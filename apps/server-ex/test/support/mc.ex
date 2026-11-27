@@ -1594,11 +1594,15 @@ defmodule HalC2.Test.Mc.World do
     context
   end
 
-  @doc "The fake CLI calls so far whose joined args contain `fragment`, as `%{cmd, args, stdin, cwd}` maps."
+  @doc """
+  The fake CLI calls so far whose joined args contain `fragment`, as `%{cmd, args, stdin, cwd}`
+  maps. A call still writing its line (the text after the last newline) is left out until it ends.
+  """
   def cli_calls(context, fragment \\ "") do
     context.cli.log
     |> File.read!()
-    |> String.split("\n", trim: true)
+    |> String.split("\n")
+    |> Enum.drop(-1)
     |> Enum.map(&JSON.decode!/1)
     |> Enum.filter(&(Enum.join(&1["args"], " ") =~ fragment))
   end
