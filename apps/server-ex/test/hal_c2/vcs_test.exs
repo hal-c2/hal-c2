@@ -351,11 +351,22 @@ defmodule HalC2.VcsTest do
   end
 
   # Git's auto maintenance after another thread's fetch pruned the entry `git worktree add`
-  # had made and not yet locked; the add failed where a second one goes through.
-  test "a worktree whose entry a prune took away mid-add is added again", %{
-    repo: repo,
-    tmp_dir: dir
-  } do
+  # had made and not yet locked, or another add's entry was not yet written when this add
+  # read it; the add failed where a second one goes through.
+  for {race, message} <- [
+        pruned:
+          "fatal: could not open '.git/worktrees/x/locked' for writing: No such file or directory",
+        unwritten: "fatal: failed to read .git/worktrees/hal-c2-008893f5/commondir: Success"
+      ] do
+    test "a worktree add that lost the #{race} entry race is added again", %{
+      repo: repo,
+      tmp_dir: dir
+    } do
+      add_after_race(repo, dir, unquote(message))
+    end
+  end
+
+  defp add_after_race(repo, dir, message) do
     git = Path.join(dir, "git-pruned")
 
     # The first add fails as git does then: its branch made, its entry gone.
@@ -366,7 +377,7 @@ defmodule HalC2.VcsTest do
         touch "$0.failed"
         for arg; do shift; [ "$arg" = "-b" ] && break; done
         git branch "$1" "$3"
-        echo "fatal: could not open '.git/worktrees/x/locked' for writing: No such file or directory" >&2
+        echo "#{message}" >&2
         exit 128
       fi;;
     esac

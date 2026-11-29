@@ -802,15 +802,18 @@ defmodule HalC2.Vcs do
   # A `git worktree prune` in between takes the entry away, and the add fails with
   # "could not open '.git/worktrees/<id>/locked'". The auto maintenance git runs after a
   # fetch prunes, so a dozen threads launched at once, each fetching while the others
-  # add, hit it. `cleanup` puts back what the failed add left before it is tried again.
+  # add, hit it. An add also reads every other worktree's entry, and one another add has
+  # made but not yet written fails it with "failed to read .git/worktrees/<id>/commondir".
+  # `cleanup` puts back what the failed add left before it is tried again.
   @add_tries 3
+  @add_races ~r{could not open '[^']*worktrees/[^']*/locked'|failed to read '?[^' ]*worktrees/[^/ ]+/(commondir|gitdir)}
   defp add_worktree(cwd, args, opts, cleanup, tries \\ @add_tries) do
     result = run(cwd, args, "vcs.createWorktree", "git worktree add failed", opts)
     cleanup.(result)
 
     case result do
       {:error, %{"detail" => detail}} when tries > 1 ->
-        if detail =~ ~r{could not open '[^']*worktrees/[^']*/locked'},
+        if detail =~ @add_races,
           do: add_worktree(cwd, args, opts, cleanup, tries - 1),
           else: result
 
