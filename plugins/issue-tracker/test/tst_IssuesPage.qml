@@ -184,6 +184,14 @@ Item {
             compare(keys(), [11, 9, 7, 3]);
             loader.item.order = "oldest";
             compare(keys(), [3, 7, 9, 11]);
+            // Equal timestamps keep the tracker's order, whatever the numbers.
+            plugin.publish(Object.assign({}, test.tracker, {
+                issues: [test.issue(9, "Flaky test"), test.issue(7, "Add limits"), test.issue(12, "Later")]
+            }));
+            for (const order of ["priority", "updated", "newest", "oldest"]) {
+                loader.item.order = order;
+                compare(keys(), [9, 7, 12], order);
+            }
         }
 
         function test_search_narrows_the_queue() {

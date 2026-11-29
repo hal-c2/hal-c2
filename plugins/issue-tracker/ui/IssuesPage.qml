@@ -82,9 +82,9 @@ Item {
             case "updated":
                 return page.newer(a.updatedAt, b.updatedAt);
             case "newest":
-                return page.newer(a.createdAt, b.createdAt) || b.number - a.number;
+                return page.newer(a.createdAt, b.createdAt);
             case "oldest":
-                return page.newer(b.createdAt, a.createdAt) || a.number - b.number;
+                return page.newer(b.createdAt, a.createdAt);
             default:
                 return 0;
             }
