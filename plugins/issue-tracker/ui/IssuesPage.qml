@@ -96,8 +96,9 @@ Item {
         const words = search.toLowerCase().split(/\s+/).filter(word => word.length > 0);
         if (words.length === 0)
             return true;
-        const text = ["#" + issue.number, issue.key, issue.title, issue.author, issue.milestone].concat(issue.labels ?? [], issue.assignees ?? []).filter(part => part).join(" ").toLowerCase();
-        return words.every(word => text.includes(word));
+        const text = [issue.title, issue.author, issue.milestone].concat(issue.labels ?? [], issue.assignees ?? []).filter(part => part).join(" ").toLowerCase();
+        // "#7" is that issue, not #70; a bare word also finds a number it is part of.
+        return words.every(word => /^#\d+$/.test(word) ? word === "#" + issue.number : text.includes(word) || String(issue.number).includes(word));
     }
 
     function follow() {
@@ -332,7 +333,8 @@ Item {
 
                     ShellButton {
                         objectName: "issueTrackerPrioritise"
-                        enabled: page.repository !== "" && page.issues.length > 0
+                        // The whole repository's queue, whatever the search shows.
+                        enabled: page.repository !== "" && (page.tracker?.issues ?? []).some(issue => issue.repository === page.repository)
                         text: qsTr("Prioritise")
                         Accessible.description: qsTr("Starts the prioritising agent on this repository's queue")
                         onClicked: page.start("prioritise", {

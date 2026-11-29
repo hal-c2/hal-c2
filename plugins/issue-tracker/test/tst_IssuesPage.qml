@@ -194,6 +194,35 @@ Item {
             }
         }
 
+        function test_each_repository_sorts_under_its_own_heading() {
+            const web = (number, labels, updatedAt) => Object.assign(test.issue(number, "Web " + number), {
+                    key: "acme/web#" + number,
+                    repository: "acme/web",
+                    labels: labels,
+                    updatedAt: updatedAt
+                });
+            plugin.publish(Object.assign({}, test.tracker, {
+                repositories: test.tracker.repositories.concat([{
+                        repository: "acme/web",
+                        project: "web",
+                        truncated: false
+                    }]),
+                issues: [test.issue(7, "Add limits"), Object.assign(test.issue(9, "Flaky test"), {
+                        labels: ["priority: low"]
+                    }), web(2, [], "2026-10-28T00:00:00Z"), web(4, ["priority: critical"], "2026-10-01T00:00:00Z")]
+            }));
+            compare(loader.item.issues.map(each => each.key), ["acme/api#9", "acme/api#7", "acme/web#4", "acme/web#2"]);
+            loader.item.order = "updated";
+            compare(loader.item.issues.map(each => each.key), ["acme/api#7", "acme/api#9", "acme/web#2", "acme/web#4"]);
+        }
+
+        function test_a_search_leaves_prioritising_the_whole_queue() {
+            loader.item.repository = "acme/api";
+            loader.item.search = "nothing like it";
+            compare(loader.item.issues.length, 0);
+            verify(find("issueTrackerPrioritise").enabled);
+        }
+
         function test_search_narrows_the_queue() {
             const search = find("issueTrackerSearch");
             search.forceActiveFocus();
@@ -207,6 +236,10 @@ Item {
             keyClick(Qt.Key_NumberSign, Qt.ShiftModifier);
             keyClick(Qt.Key_7);
             compare(loader.item.issues.map(each => each.key), ["acme/api#7"]);
+            loader.item.search = "#70";
+            compare(loader.item.issues.length, 0);
+            loader.item.search = "acme";
+            compare(loader.item.issues.length, 0);
             loader.item.search = "dana backend";
             compare(loader.item.issues.length, 2);
             loader.item.search = "nothing like it";

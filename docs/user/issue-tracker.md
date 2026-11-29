@@ -27,7 +27,7 @@ newest activity first within each priority, with their authors, labels and,
 when opened, their body, milestone and what blocks them. The sort picker also
 orders them by recent activity alone, or by when they were opened. The search
 field narrows the list to issues whose number, title, author, labels, milestone
-or assignees contain every word you type. From there:
+or assignees contain every word you type; `#7` finds that issue alone. From there:
 
 - **Prioritise** (with a repository picked in the page's filter) ranks that
   repository's queue and gives each issue a priority with its reason.
