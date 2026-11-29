@@ -2486,7 +2486,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp claude_message(%{"type" => "user", "message" => %{"content" => content}} = message, state)
        when is_list(content) do
     state =
-      Enum.reduce(content, state, fn
+      Enum.reduce(content, moved_to_background(state, content, message["tool_use_result"]), fn
         %{"type" => "tool_result", "tool_use_id" => tool_id} = result, state ->
           tool_result(state, tool_id, result)
 
@@ -2634,6 +2634,33 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp claude_message(_message, state), do: state
+
+  # A foreground command that outlived its timeout goes on in the background: its result
+  # names the task it became (`tool_use_result.backgroundTaskId`), and the command is
+  # background work from then on, as a `run_in_background` launch is (#1507). Claude's
+  # `task_updated` for the move names only the task, which a foreground command's start
+  # left unmapped, and may come either side of the result.
+  defp moved_to_background(state, [%{"type" => "tool_result", "tool_use_id" => tool}], %{
+         "backgroundTaskId" => task_id
+       })
+       when is_binary(task_id) and task_id != "" do
+    cond do
+      state.work[tool] ->
+        %{state | tasks: Map.put(state.tasks, task_id, tool)}
+
+      match?(%{kind: :command}, state.items[tool]) ->
+        %{
+          state
+          | work: Map.put(state.work, tool, %{sub: nil, item: nil, background: true}),
+            tasks: Map.put(state.tasks, task_id, tool)
+        }
+
+      true ->
+        state
+    end
+  end
+
+  defp moved_to_background(state, _content, _result), do: state
 
   # --- the goal (`/goal`) ---------------------------------------------------------------
   # In SDK mode Claude reports its goal only in the transcript: a synthetic answer to
