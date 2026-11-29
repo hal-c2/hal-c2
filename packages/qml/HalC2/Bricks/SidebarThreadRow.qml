@@ -283,9 +283,11 @@ Item {
     // tooltip: the status icon's word, the whole title, project, branch and
     // the latest activity. A hidden list (the phone's, under the thread a tap
     // opened) keeps its hover, so the row must be on screen too. The tip
-    // stays in the row's column, under the row (over it when the window ends
-    // first), so it covers the rows below for a moment and never the thread
-    // beside the list. It is built only while the pointer rests here.
+    // stays in the row's column, under the row (above it when the window ends
+    // first), so it covers the rows beside it for a moment and never the
+    // thread beside the list. It never covers the row itself: a popup takes
+    // the presses that land on it, so the row could not be clicked. It is
+    // built only while the pointer rests here.
     readonly property ToolTip previewCard: previewLoader.item?.card ?? null
 
     Loader {
@@ -301,9 +303,13 @@ Item {
                 objectName: "rowPreview"
                 parent: row
                 x: 0
-                y: row.height + Theme.space.xxs
-                // Wraps rather than reach past the column; the window's edge
-                // flips it over the row.
+                // Read when it opens: the row stays put while it is hovered.
+                y: {
+                    const below = row.height + Theme.space.xxs;
+                    const room = row.Window.window ? row.Window.height : Number.MAX_VALUE;
+                    return row.mapToItem(null, 0, below).y + height <= room ? below : -height - Theme.space.xxs;
+                }
+                // Wraps rather than reach past the column.
                 width: Math.min(implicitWidth, row.width)
                 visible: true
                 delay: 600
