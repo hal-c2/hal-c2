@@ -5735,6 +5735,123 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # As Claude Code 2.1 sends it: a foreground command's task, then, on its timeout, the
+  # move to the background and a result that names the task it became.
+  step "Claude's command outlives its timeout and goes on in the background", context do
+    context = running_turn(context)
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-check",
+        "content" => [
+          %{
+            "type" => "tool_use",
+            "id" => "check-1",
+            "name" => "Bash",
+            "input" => %{"command" => "cargo check", "timeout" => 600_000}
+          }
+        ]
+      }
+    })
+
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_started",
+      "task_id" => "task-check-1",
+      "tool_use_id" => "check-1",
+      "task_type" => "local_bash",
+      "is_backgrounded" => false,
+      "description" => "Check"
+    })
+
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_updated",
+      "task_id" => "task-check-1",
+      "patch" => %{"is_backgrounded" => true}
+    })
+
+    claude_says(context, %{
+      "type" => "user",
+      "message" => %{
+        "role" => "user",
+        "content" => [
+          %{
+            "type" => "tool_result",
+            "tool_use_id" => "check-1",
+            "content" =>
+              "Command did not complete within its 600s timeout and was moved to the " <>
+                "background (ID: task-check-1).",
+            "is_error" => false
+          }
+        ]
+      },
+      "tool_use_result" => %{
+        "stdout" => "",
+        "backgroundTaskId" => "task-check-1",
+        "timedOutAfterMs" => 600_000
+      }
+    })
+
+    claude_says(context, %{"type" => "result", "subtype" => "success", "is_error" => false})
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the command still runs after the turn, as background work Claude can wait on",
+       context do
+    id = World.thread_id(context, @thread)
+
+    assert %{"status" => "running"} =
+             context
+             |> World.stream(@thread)
+             |> StreamState.list("turn-item")
+             |> Enum.find(&(&1["input"] == "cargo check"))
+
+    assert {:ok, ["task-check-1"]} =
+             HalC2.Claude.ThreadRuntime.await_background(id, ["task-check-1"], true)
+
+    World.await_row(id, &match?([%{"awaited" => true}], &1["pendingBackgroundTasks"]))
+    context
+  end
+
+  step "Claude reports the moved command ended", context do
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_notification",
+      "task_id" => "task-check-1",
+      "tool_use_id" => "check-1",
+      "status" => "completed",
+      "summary" => "Check passed"
+    })
+
+    # Claude answers the notice in a turn of its own, which the held notice waits for.
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-check-done",
+        "content" => [%{"type" => "text", "text" => "The check passed"}]
+      }
+    })
+
+    claude_says(context, %{"type" => "result", "subtype" => "success", "is_error" => false})
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  step "the command ends with what Claude reported", context do
+    World.await_value(context, @thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["input"] == "cargo check" and &1["status"] == "completed" and
+            &1["output"] == "Check passed")
+      )
+    end)
+
+    context
+  end
+
   defp subagent_notification(context, status, summary) do
     claude_says(context, %{
       "type" => "system",
