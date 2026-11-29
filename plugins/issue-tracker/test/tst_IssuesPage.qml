@@ -160,6 +160,52 @@ Item {
             tryVerify(() => find("issueTrackerBody").text === "We need limits.");
         }
 
+        function test_the_queue_sorts_by_priority_then_activity() {
+            plugin.publish(Object.assign({}, test.tracker, {
+                issues: [Object.assign(test.issue(3, "Old"), {
+                        updatedAt: "2026-10-25T00:00:00Z",
+                        createdAt: "2026-09-01T00:00:00Z"
+                    }), Object.assign(test.issue(7, "Add limits"), {
+                        labels: ["backend", "priority: low"]
+                    }), Object.assign(test.issue(9, "Flaky test"), {
+                        labels: ["Priority: High"],
+                        updatedAt: "2026-10-02T00:00:00Z",
+                        createdAt: "2026-10-02T00:00:00Z"
+                    }), Object.assign(test.issue(11, "New"), {
+                        updatedAt: "2026-10-21T00:00:00Z",
+                        createdAt: "2026-10-21T00:00:00Z"
+                    })]
+            }));
+            const keys = () => loader.item.issues.map(each => each.number);
+            compare(keys(), [9, 7, 3, 11]);
+            loader.item.order = "updated";
+            compare(keys(), [3, 11, 7, 9]);
+            loader.item.order = "newest";
+            compare(keys(), [11, 9, 7, 3]);
+            loader.item.order = "oldest";
+            compare(keys(), [3, 7, 9, 11]);
+        }
+
+        function test_search_narrows_the_queue() {
+            const search = find("issueTrackerSearch");
+            search.forceActiveFocus();
+            keyClick(Qt.Key_F);
+            keyClick(Qt.Key_L);
+            keyClick(Qt.Key_A);
+            compare(loader.item.issues.map(each => each.key), ["acme/api#9"]);
+            tryVerify(() => loader.item.selected === "acme/api#9");
+            search.selectAll();
+            keyClick(Qt.Key_Backspace);
+            keyClick(Qt.Key_NumberSign, Qt.ShiftModifier);
+            keyClick(Qt.Key_7);
+            compare(loader.item.issues.map(each => each.key), ["acme/api#7"]);
+            loader.item.search = "dana backend";
+            compare(loader.item.issues.length, 2);
+            loader.item.search = "nothing like it";
+            compare(loader.item.issues.length, 0);
+            compare(find("issueTrackerListEmpty").text, "No open issue matches “nothing like it”.");
+        }
+
         function test_each_action_starts_from_the_issue() {
             mouseClick(find("issueTrackerFollowUp"));
             mouseClick(find("issueTrackerSummarise"));

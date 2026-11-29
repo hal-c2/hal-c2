@@ -24,7 +24,14 @@ Item {
     // "" follows every repository in the list.
     property string repository: ""
     readonly property var repositories: tracker?.repositories ?? []
-    readonly property var issues: (tracker?.issues ?? []).filter(issue => repository === "" || issue.repository === repository)
+    // What the list is ordered by: "priority" (its `priority:` label, then
+    // newest activity), "updated" (newest activity), "newest" or "oldest"
+    // (when opened).
+    property string order: "priority"
+    // Words every listed issue matches, in its number, title, author, labels,
+    // milestone or assignees.
+    property string search: ""
+    readonly property var issues: sorted((tracker?.issues ?? []).filter(issue => (repository === "" || issue.repository === repository) && matches(issue, search)), order)
     property string selected: ""
     readonly property var issue: issues.find(each => each.key === selected) ?? null
     // The picked issue with its body, read when it is opened.
@@ -41,6 +48,57 @@ Item {
     readonly property color border: Theme.palette.color("border", "#27272a")
     readonly property color warningColor: Theme.palette.color("warning", "#f59e0b")
     readonly property color successColor: Theme.palette.color("success", "#22c55e")
+
+    // A priority label's rank: critical first, an issue without one last.
+    function priorityRank(issue) {
+        const ranks = ["critical", "high", "medium", "low"];
+        for (const label of issue.labels ?? []) {
+            const match = /^priority:\s*(\w+)/i.exec(label);
+            const rank = match ? ranks.indexOf(match[1].toLowerCase()) : -1;
+            if (rank >= 0)
+                return rank;
+        }
+        return ranks.length;
+    }
+
+    // Newest first for timestamps GitHub gives as ISO strings.
+    function newer(a, b) {
+        return (b ?? "").localeCompare(a ?? "");
+    }
+
+    // The issues in `order`, each repository's kept together in the order the
+    // tracker lists them, so the list's repository headings stay one per group.
+    // Ties keep the tracker's order (newest activity first).
+    function sorted(issues, order) {
+        const groups = [];
+        for (const issue of issues) {
+            if (!groups.includes(issue.repository))
+                groups.push(issue.repository);
+        }
+        const compare = (a, b) => {
+            switch (order) {
+            case "priority":
+                return page.priorityRank(a) - page.priorityRank(b) || page.newer(a.updatedAt, b.updatedAt);
+            case "updated":
+                return page.newer(a.updatedAt, b.updatedAt);
+            case "newest":
+                return page.newer(a.createdAt, b.createdAt) || b.number - a.number;
+            case "oldest":
+                return page.newer(b.createdAt, a.createdAt) || a.number - b.number;
+            default:
+                return 0;
+            }
+        };
+        return issues.slice().sort((a, b) => groups.indexOf(a.repository) - groups.indexOf(b.repository) || compare(a, b));
+    }
+
+    function matches(issue, search) {
+        const words = search.toLowerCase().split(/\s+/).filter(word => word.length > 0);
+        if (words.length === 0)
+            return true;
+        const text = ["#" + issue.number, issue.key, issue.title, issue.author, issue.milestone].concat(issue.labels ?? [], issue.assignees ?? []).filter(part => part).join(" ").toLowerCase();
+        return words.every(word => text.includes(word));
+    }
 
     function follow() {
         const watches = {};
@@ -283,6 +341,42 @@ Item {
                     }
                 }
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    ShellTextField {
+                        objectName: "issueTrackerSearch"
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Search by number, title, author or label")
+                        text: page.search
+                        Accessible.name: qsTr("Search issues")
+                        onTextEdited: page.search = text
+                        Keys.onEscapePressed: event => {
+                            if (text.length === 0) {
+                                event.accepted = false;
+                                return;
+                            }
+                            page.search = "";
+                            text = "";
+                        }
+                    }
+
+                    ShellComboBox {
+                        id: orderPicker
+
+                        readonly property var orders: ["priority", "updated", "newest", "oldest"]
+
+                        objectName: "issueTrackerOrder"
+                        outline: true
+                        implicitWidth: 200
+                        model: [qsTr("Priority"), qsTr("Recently updated"), qsTr("Newest"), qsTr("Oldest")]
+                        currentIndex: orders.indexOf(page.order)
+                        Accessible.name: qsTr("Sort by")
+                        onActivated: index => page.order = orders[index]
+                    }
+                }
+
                 Text {
                     objectName: "issueTrackerProblem"
                     Layout.fillWidth: true
@@ -328,7 +422,7 @@ Item {
                     // The first issue of a repository names it.
                     Text {
                         width: entry.width
-                        visible: page.repository === "" && (entry.index === 0 || page.issues[entry.index - 1].repository !== entry.modelData.repository)
+                        visible: page.repository === "" && (entry.index === 0 || page.issues[entry.index - 1]?.repository !== entry.modelData.repository)
                         leftPadding: 16
                         topPadding: entry.index > 0 ? 14 : 10
                         bottomPadding: 4
@@ -390,7 +484,7 @@ Item {
                     anchors.centerIn: parent
                     width: parent.width - 48
                     visible: page.issues.length === 0
-                    text: page.tracker === null ? qsTr("Waiting for the tracker…") : page.tracker.looking ? qsTr("Looking at GitHub…") : qsTr("No open issues here. Pick the repositories to follow in the tracker's settings if that is a surprise.")
+                    text: page.tracker === null ? qsTr("Waiting for the tracker…") : page.search.trim() !== "" && (page.tracker.issues ?? []).length > 0 ? qsTr("No open issue matches “%1”.").arg(page.search.trim()) : page.tracker.looking ? qsTr("Looking at GitHub…") : qsTr("No open issues here. Pick the repositories to follow in the tracker's settings if that is a surprise.")
                     color: page.muted
                     wrapMode: Text.Wrap
                     horizontalAlignment: Text.AlignHCenter
