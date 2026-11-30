@@ -10,14 +10,7 @@ arch="${arch/x86_64/x64}"
 arch="${arch/aarch64/arm64}"
 case "$os" in
   Linux) platform="linux-$arch" ;;
-  Darwin)
-    platform="darwin-$arch"
-    # The bundle below takes CEF's framework from it; say so before the build.
-    if [[ -z ${CEF_PATH:-} ]]; then
-      echo "release:desktop-ljos on macOS needs CEF_PATH: the CEF distribution the cef crate builds against." >&2
-      exit 1
-    fi
-    ;;
+  Darwin) platform="darwin-$arch" ;;
   *)
     echo "release:desktop-ljos builds on Linux and macOS only." >&2
     exit 1
@@ -42,16 +35,22 @@ if [[ $os == Darwin ]]; then
   # On macOS CEF is a framework inside the app's bundle and starts its other
   # processes from helper apps of their own: Ljós's ljos-webengine-bundle
   # makes that bundle around the executable (plain files; the tool itself
-  # needs no CEF), with CEF's framework from $CEF_PATH, the same place the
-  # cef crate's build fetched it. Its own bundle beside desktop-qt's
-  # HAL-C2.app, as the Dock names an app by its bundle.
+  # needs no CEF), with CEF's framework from where the cef crate's build
+  # downloaded it ($CEF_PATH, which mise.toml sets). Its own bundle beside
+  # desktop-qt's HAL-C2.app, as the Dock names an app by its bundle.
   #
   # Keep this in step with how `mise run desktop-ljos` runs on macOS
   # (mise-tasks/desktop-ljos), which will need the same bundle before a dev
   # shell's browser tabs can load there.
   (cd apps/desktop-ljos && mise exec -- cargo build --locked --release -q -p ljos_webengine --bin ljos-webengine-bundle)
+  # The framework of the CEF the binary was built against: an older one stays
+  # under CEF_PATH after a bump, and the tool's own pick wants only one there.
+  cef_version="$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}' apps/desktop-ljos/Cargo.lock)"
+  cef_arch="$(uname -m)"
+  [[ $cef_arch != arm64 ]] || cef_arch=aarch64
+  framework="$CEF_PATH/$cef_version/cef_macos_$cef_arch/Chromium Embedded Framework.framework"
   mkdir -p "$out"
-  "$target/ljos-webengine-bundle" --id io.github.halc2.desktop-ljos --out "$out" "$target/hal-c2-ljos" >/dev/null
+  "$target/ljos-webengine-bundle" --id io.github.halc2.desktop-ljos --framework "$framework" --out "$out" "$target/hal-c2-ljos" >/dev/null
   mv "$out/hal-c2-ljos.app" "$out/HAL-C2 Ljós.app"
   app="$out/HAL-C2 Ljós.app/Contents"
   bin="$app/MacOS"
@@ -84,6 +83,12 @@ else
     "$target/chrome-sandbox" "$target/CREDITS.html" "$bin/"
   shopt -u nullglob
   cp -R "$target/locales" "$bin/"
+  # CEF ships them unstripped: libcef.so is 1.48 GB, about 1 GB of it debug
+  # info, and 278 MB stripped. The originals under CEF_PATH keep their symbols,
+  # with the same build id, for symbolising a crash.
+  for lib in libcef.so libvk_swiftshader.so libvulkan.so.1; do
+    [[ ! -f $bin/$lib ]] || strip --strip-unneeded "$bin/$lib"
+  done
 fi
 
 # Node and the MC beside the binary (no Node host: the shell launches the
