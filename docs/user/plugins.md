@@ -276,6 +276,11 @@ the proxy's log.
   `plugin_cliproxyapi_codex` stays yours, and the page says it was not added. Each
   machine runs its own proxy and instances: the plugin does not change instances on
   other machines of a cluster.
+- **Its port.** Leave **Port** empty and the plugin picks one no other program on
+  the machine uses and keeps it, so several MCs on one machine each run their own
+  proxy; if something takes it later, the plugin moves to another and the provider
+  instances follow. A port you set yourself that another program holds stops the
+  proxy with a message saying so: set another, or clear it.
 - **A refused management key** (with **Connect**) is not tried again by itself,
   since the proxy locks out an address that keeps failing. Fix the key in the
   plugin's settings, or click **Retry** on the page.

@@ -182,8 +182,11 @@ SettingsPage {
                 onTextEdited: {
                     if (field.modelData.type !== "number")
                         page.set(field.modelData.key, text);
+                    else if (text.trim().length === 0)
+                        // Cleared: the plugin's own default, as if it had never been set.
+                        page.set(field.modelData.key, null);
                     else
-                        page.set(field.modelData.key, text.trim().length > 0 && !isNaN(Number(text)) ? Number(text) : text);
+                        page.set(field.modelData.key, !isNaN(Number(text)) ? Number(text) : text);
                 }
             }
 

@@ -325,12 +325,99 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     refresh(context)
   end
 
-  step "the proxy exits saying its port is taken", context do
-    pid = status(context)["pid"]
-    assert is_integer(pid)
-    # The pid the plugin reports is the fake this scenario started.
-    {_, 0} = System.cmd("kill", ["-USR1", to_string(pid)])
-    Map.put(context, :pid, pid)
+  step "the proxy exits saying {string}", %{args: [_line]} = context do
+    # The fake says "fatal: the proxy failed" as it exits on USR1.
+    fail_now(context)
+  end
+
+  # The fake run on that port again finds it taken as it starts, as the real proxy does
+  # when another program listens there.
+  step "another program takes the proxy's port and the proxy restarts", context do
+    port = config()["server"]["port"]
+    File.write!(Path.join(dir(), "fake-taken-#{port}"), "")
+    context |> Map.put(:taken_port, port) |> fail_now()
+  end
+
+  # --- the port ------------------------------------------------------------------------
+
+  step "the CLIProxyAPI plugin is set to run the fake binary without a port", context do
+    save(context, %{"mode" => "run", "binaryPath" => @binary})
+  end
+
+  # Nothing answers on the port the plugin picked, so the proxy runs but never answers.
+  step "the CLIProxyAPI plugin runs the fake binary without a port", context do
+    context
+    |> save(%{"mode" => "run", "binaryPath" => @binary})
+    |> turn_on()
+    |> await_status(&(&1["state"] == "starting"))
+  end
+
+  step "the plugin's data folder holds the config of a proxy that ran on port {int}",
+       %{args: [port]} = context do
+    # As the proxy writes it back after its API changed it: YAML, not the plugin's JSON.
+    File.write!(
+      Path.join(dir(), "config.yaml"),
+      "config-version: 8\nserver:\n    host: 127.0.0.1\n    port: #{port}\n"
+    )
+
+    context
+  end
+
+  step "the config listens on 127.0.0.1 at the port the plugin picked", context do
+    port = picked()
+    assert config()["server"] == %{"host" => "127.0.0.1", "port" => port}
+    assert status(context)["address"] == "http://127.0.0.1:#{port}"
+    Map.put(context, :picked, port)
+  end
+
+  step "the config listens on 127.0.0.1 at the port the plugin picked before", context do
+    assert picked() == context.picked
+    assert config()["server"] == %{"host" => "127.0.0.1", "port" => context.picked}
+    context
+  end
+
+  step "the config listens on 127.0.0.1 at port {int}", %{args: [port]} = context do
+    assert picked() == port
+    assert config()["server"] == %{"host" => "127.0.0.1", "port" => port}
+    context
+  end
+
+  step "the agent of {string} is sent to the port the plugin picked", %{args: [id]} = context do
+    assert HalC2.Settings.instance_env(id)["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:#{picked()}"
+    context
+  end
+
+  step "the proxy runs on another port the plugin picked", context do
+    old = context.taken_port
+
+    context =
+      await_status(
+        context,
+        &(&1["address"] != "http://127.0.0.1:#{old}" and is_integer(&1["pid"]))
+      )
+
+    port = picked()
+    assert port != old
+    assert config()["server"]["port"] == port
+    assert alive?(status(context)["pid"])
+    context
+  end
+
+  # No restart is waiting: the supervisor holds no timer, and no fake it ran still runs.
+  step "the proxy is not started again", context do
+    assert %{"state" => "failed", "pid" => nil, "taken" => true} =
+             HalC2Plugins.CliProxyApi.Proxy.status()
+
+    assert :sys.get_state(HalC2Plugins.CliProxyApi.Proxy).timer == nil
+    refute Enum.any?(runs(), &alive?(&1.pid))
+    context
+  end
+
+  step "the proxy runs on port {int}", %{args: [port]} = context do
+    context = await_status(context, &is_integer(&1["pid"]))
+    assert config()["server"]["port"] == port
+    assert alive?(status(context)["pid"])
+    context
   end
 
   # --- the page ------------------------------------------------------------------------
@@ -849,6 +936,19 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   end
 
   defp server, do: Process.whereis(HalC2Plugins.CliProxyApi)
+
+  # Makes the running fake fail (USR1); the pid the plugin reports is the fake this
+  # scenario started.
+  defp fail_now(context) do
+    pid = status(context)["pid"]
+    assert is_integer(pid)
+    {_, 0} = System.cmd("kill", ["-USR1", to_string(pid)])
+    Map.put(context, :pid, pid)
+  end
+
+  # The port the plugin picked, in its data folder.
+  defp picked,
+    do: Path.join(dir(), "port") |> File.read!() |> String.trim() |> String.to_integer()
 
   defp answer(context, request, reply) do
     Fake.update(context.fake, fn fake ->

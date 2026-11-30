@@ -4,7 +4,9 @@ defmodule HalC2Plugins.CliProxyApi.Proxy do
   it (and is a no-op when the same spec already runs), `halt/0` stops it. A process
   that exits, or a restart that fails to start, is started again after a backoff that
   doubles from a second to a minute, and starts over at a second once one has run for a
-  minute. Every start, exit and
+  minute. A process that exits because its port is taken is not started again: it is
+  `failed`, with `taken`, until the next `run/1`, since another program holds the port
+  and trying it every minute would only fail the same way. Every start, exit and
   restart is sent to the process that last called `run/1` as
   `{:cliproxyapi_proxy, status}`.
 
@@ -27,15 +29,15 @@ defmodule HalC2Plugins.CliProxyApi.Proxy do
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc """
-  Runs `spec`: `%{binary, args, env, cd, pidfile}`, `env` a map of variables. Answers
-  the status.
+  Runs `spec`: `%{binary, args, env, cd, pidfile, port}`, `env` a map of variables,
+  `port` the one it listens on (on 127.0.0.1). Answers the status.
   """
   def run(spec), do: GenServer.call(__MODULE__, {:run, spec}, @stop_ms * 3)
 
   @doc "Stops the proxy and forgets its spec."
   def halt, do: GenServer.call(__MODULE__, :halt, @stop_ms * 3)
 
-  @doc "The status: `%{state, pid, restarts, lines, code}`."
+  @doc "The status: `%{state, pid, restarts, lines, code, taken}`."
   def status, do: GenServer.call(__MODULE__, :status)
 
   @impl true
@@ -53,7 +55,10 @@ defmodule HalC2Plugins.CliProxyApi.Proxy do
        backoff: first_backoff(),
        timer: nil,
        lines: [],
+       # How many of `lines` the process running now printed.
+       printed: 0,
        code: nil,
+       taken: false,
        state: "stopped"
      }}
   end
@@ -74,19 +79,39 @@ defmodule HalC2Plugins.CliProxyApi.Proxy do
   end
 
   def handle_call(:halt, _from, state) do
-    state = %{stop(state) | spec: nil, state: "stopped"}
+    state = %{stop(state) | spec: nil, taken: false, state: "stopped"}
     {:reply, view(state), state}
   end
 
   def handle_call(:status, _from, state), do: {:reply, view(state), state}
 
   @impl true
-  def handle_info({port, {:data, {_eol, line}}}, %{port: port} = state),
-    do:
-      {:noreply, %{state | lines: Enum.take([String.slice(line, 0, 500) | state.lines], @lines)}}
+  def handle_info({port, {:data, {_eol, line}}}, %{port: port} = state) do
+    lines = Enum.take([String.slice(line, 0, 500) | state.lines], @lines)
+    {:noreply, %{state | lines: lines, printed: min(state.printed + 1, @lines)}}
+  end
 
   def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
     File.rm(state.spec.pidfile)
+    if taken?(state), do: gave_up(state, code), else: exited(state, code)
+  end
+
+  # Only a proxy waiting to restart: a timer that fired as `run/1` or `halt/0` cancelled
+  # it leaves its message behind, and starting on it would start a second process.
+  def handle_info(:restart, %{state: "restarting", port: nil} = state),
+    do: {:noreply, start(%{state | timer: nil, restarts: state.restarts + 1}, true)}
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state), do: stop(state)
+
+  defp gave_up(state, code) do
+    state = %{state | port: nil, os_pid: nil, code: code, taken: true, state: "failed"}
+    {:noreply, tell(state, %{})}
+  end
+
+  defp exited(state, code) do
     ran = System.monotonic_time(:millisecond) - state.started
     backoff = if ran >= @healthy_ms, do: first_backoff(), else: state.backoff
     timer = Process.send_after(self(), :restart, backoff)
@@ -104,15 +129,15 @@ defmodule HalC2Plugins.CliProxyApi.Proxy do
     {:noreply, tell(state, %{"retryInMs" => backoff})}
   end
 
-  # Only a proxy waiting to restart: a timer that fired as `run/1` or `halt/0` cancelled
-  # it leaves its message behind, and starting on it would start a second process.
-  def handle_info(:restart, %{state: "restarting", port: nil} = state),
-    do: {:noreply, start(%{state | timer: nil, restarts: state.restarts + 1}, true)}
+  # What Go prints when the listener's address is taken: `listen tcp 127.0.0.1:8317:
+  # bind: address already in use`, among the lines this process printed.
+  defp taken?(%{spec: %{port: port}} = state) when is_integer(port) do
+    state.lines
+    |> Enum.take(state.printed)
+    |> Enum.any?(&String.contains?(&1, "127.0.0.1:#{port}: bind: address already in use"))
+  end
 
-  def handle_info(_message, state), do: {:noreply, state}
-
-  @impl true
-  def terminate(_reason, state), do: stop(state)
+  defp taken?(_state), do: false
 
   # `restart?` is a start the restart timer asked for: one that fails is tried again
   # after the next backoff, as an exit is. A first start that fails is reported failed.
@@ -158,7 +183,9 @@ defmodule HalC2Plugins.CliProxyApi.Proxy do
         | port: port,
           os_pid: os_pid,
           started: System.monotonic_time(:millisecond),
+          printed: 0,
           code: nil,
+          taken: false,
           state: "running"
       }
 
@@ -180,6 +207,7 @@ defmodule HalC2Plugins.CliProxyApi.Proxy do
         timer: timer,
         backoff: min(backoff * 2, max_backoff()),
         state: "restarting",
+        taken: false,
         lines: Enum.take([message | state.lines], @lines)
     }
 
@@ -193,6 +221,7 @@ defmodule HalC2Plugins.CliProxyApi.Proxy do
         | port: nil,
           os_pid: nil,
           state: "failed",
+          taken: false,
           lines: Enum.take([message | state.lines], @lines)
       },
       %{}
@@ -295,6 +324,7 @@ defmodule HalC2Plugins.CliProxyApi.Proxy do
       "pid" => state.os_pid,
       "restarts" => state.restarts,
       "code" => state.code,
+      "taken" => state.taken,
       "lines" => Enum.reverse(state.lines)
     }
   end
