@@ -1115,6 +1115,14 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     sandbox(context, refuse_input: true)
   end
 
+  # Each made it, as the next try finds (#1900).
+  step "OpenShell answers too late, twice, that it made the review sandbox's provider",
+       context do
+    World.put_app_env(:openshell_setup_backoff, 0)
+    FakeOpenShell.lose(context.gateway, ["CreateProvider", "CreateProvider"])
+    context
+  end
+
   step "the sandboxed agent works until it is stopped", context do
     sandbox(context, hang: true)
   end

@@ -645,6 +645,16 @@ Feature: Agent code review
       When the user starts a review of #12
       Then the review of #12 is failed saying "OpenShell refused to take the review's checkout into its sandbox. Starting the review again may get through."
 
+    # The gateway makes its changes one at a time behind a lock it waits 10 s for, so
+    # while another change holds it a review's provider may be made after the MC
+    # stopped waiting for the answer (#1900).
+    @mc
+    Scenario: A review whose sandbox OpenShell is slow to set up is tried again and still runs
+      Given pull requests are not trusted and OpenShell is installed
+      And OpenShell answers too late, twice, that it made the review sandbox's provider
+      When #12 is reviewed
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
     # The API key is the user's, and the rest of the API opens the rest of their
     # account with it, their uploaded files among them.
     @mc

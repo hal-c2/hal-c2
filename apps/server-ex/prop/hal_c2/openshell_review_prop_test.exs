@@ -1,7 +1,8 @@
 defmodule HalC2.OpenShellReviewPropTest do
   @moduledoc """
   `HalC2.OpenShell.Review` (#1412) against a model of a review sandbox's lease, over
-  any sequence of reviews opened, stopped, past their budget or their time, ended
+  any sequence of reviews opened (some on a gateway whose answers to their setup come
+  too late), stopped, past their budget or their time, ended
   threads forgotten, sandboxes left on the gateway from before, reconciles and
   restarts of the review process, reaps (some on a gateway that will not list
   sandboxes or providers), and a gateway that for a while only accepts provider
@@ -10,6 +11,8 @@ defmodule HalC2.OpenShellReviewPropTest do
 
     * a review opens once: a thread stopped before its sandbox was made gets none
       while its end is kept;
+    * a review whose setup calls the gateway answered too late, a provider made
+      before its answer was lost among them, still opens once tried again (#1900);
     * a thread's sandbox is the first owner's to open or close it: another owner's
       open or close is refused and changes nothing, until a restart, or its end
       being forgotten, forgets owners;
@@ -46,6 +49,8 @@ defmodule HalC2.OpenShellReviewPropTest do
   @budget 100
   @threads ~w(T1 T2 T3)
   @owners ~w(code-review other)
+  # Setup calls whose answers come too late, fewer for each than `Review` tries it.
+  @losses [[], ["CreateProvider"], ~w(GetProviderProfile CreateProvider CreateProvider)]
 
   property "a review sandbox is open exactly while its review is, and ends once",
     numtests: HalC2.Prop.numtests(25),
@@ -66,6 +71,7 @@ defmodule HalC2.OpenShellReviewPropTest do
 
         Application.put_env(:hal_c2, :service_user_home, Path.join(home, "user"))
         Application.put_env(:hal_c2, :service_platform, {:unix, :linux})
+        Application.put_env(:hal_c2, :openshell_setup_backoff, 0)
 
         roots = Path.join(home, "sandboxes")
         sink = spawn(fn -> discard() end)
@@ -110,6 +116,7 @@ defmodule HalC2.OpenShellReviewPropTest do
             Application.delete_env(:hal_c2, :openshell_broker)
             Application.delete_env(:hal_c2, :service_user_home)
             Application.delete_env(:hal_c2, :service_platform)
+            Application.delete_env(:hal_c2, :openshell_setup_backoff)
 
             if key,
               do: System.put_env("OPENAI_API_KEY", key),
@@ -143,7 +150,7 @@ defmodule HalC2.OpenShellReviewPropTest do
 
     frequency(
       [
-        {4, {:call, __MODULE__, :open, [oneof(@threads), oneof(@owners)]}},
+        {4, {:call, __MODULE__, :open, [oneof(@threads), oneof(@owners), oneof(@losses)]}},
         {3,
          {:call, __MODULE__, :close,
           [oneof(@threads), oneof(["stopped", "discarded"]), oneof(@owners)]}},
@@ -173,7 +180,7 @@ defmodule HalC2.OpenShellReviewPropTest do
 
   # A provider the gateway kept takes its name: a review of that thread cannot open
   # until it goes (`CreateProvider` refuses it).
-  def precondition(state, {:call, _, :open, [t, _owner]}),
+  def precondition(state, {:call, _, :open, [t, _owner, _lost]}),
     do: not open?(state, t) and Review.name(t) not in state.pending
 
   # A reap here deletes everything past a far deadline, open reviews' sandboxes too.
@@ -189,7 +196,7 @@ defmodule HalC2.OpenShellReviewPropTest do
 
   def next_state(state, _result, call), do: model(state, call)
 
-  defp model(state, {:call, _, :open, [t, owner]}) do
+  defp model(state, {:call, _, :open, [t, owner, _lost]}) do
     cond do
       theirs?(state, t, owner) -> state
       Map.has_key?(state.threads, t) -> claimed(state, t, owner)
@@ -317,7 +324,7 @@ defmodule HalC2.OpenShellReviewPropTest do
         Enum.sort(Enum.uniq(names ++ (observed.left -- after_.bare) ++ after_.pending))
   end
 
-  defp result_ok(state, {:call, _, :open, [t, owner]}, result) do
+  defp result_ok(state, {:call, _, :open, [t, owner, _lost]}, result) do
     cond do
       theirs?(state, t, owner) -> result == {:error, theirs(t)}
       state.threads[t] == nil -> match?({:ok, %{sandbox: _}}, result)
@@ -363,7 +370,22 @@ defmodule HalC2.OpenShellReviewPropTest do
 
   # --- commands -------------------------------------------------------------------
 
-  def open(t, owner), do: observe(fn -> Review.open(Map.put(spec(t), :owner, owner)) end, [])
+  # The gateway answers each of `lost` too late once, having done it.
+  def open(t, owner, lost) do
+    g = Process.get(:review_prop).gateway
+    FakeOpenShell.lose(g, lost)
+
+    observe(
+      fn ->
+        try do
+          Review.open(Map.put(spec(t), :owner, owner))
+        after
+          FakeOpenShell.lose(g, [])
+        end
+      end,
+      []
+    )
+  end
 
   def close(t, reason, owner), do: ending(t, fn -> Review.close(t, reason, owner) end)
 
