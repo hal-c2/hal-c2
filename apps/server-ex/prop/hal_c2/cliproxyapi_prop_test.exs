@@ -15,14 +15,17 @@ defmodule HalC2.CliProxyApiPropTest do
   binary (`test/support/fake_cli_proxy_api.sh`): runs with one config or another, the
   same one again, halts, the proxy failing (and failing again while it waits to
   restart, as `run/1` and `halt/0` come in, or with its binary gone so the restart
-  cannot start), and the MC dying with the proxy still up. After every step at most
-  one of the processes it ever started still runs, the one its status and pidfile
-  name; a failed proxy, or a restart that could not start, is started again after a
-  backoff that doubles to its cap and starts over with a new config; a halted one
-  stays down; and the proxy a dead MC left behind is stopped by the next run. Every
-  wait is on a message the supervisor sends, never a sleep.
+  cannot start, or with its port taken by another program so the restart fails to
+  bind), and the MC dying with the proxy still up. After every step at most one of the
+  processes it ever started still runs, the one its status and pidfile name; a failed
+  proxy, or a restart that could not start, is started again after a backoff that
+  doubles to its cap and starts over with a new config; one whose port is taken is
+  `failed` with no restart waiting, until the next run; a halted one stays down; and
+  the proxy a dead MC left behind is stopped by the next run. Every wait is on a
+  message the supervisor sends, never a sleep.
 
-  The plugin process is not modelled here. What it decides is what the proxy's
+  The plugin process is modelled only for the port it runs the proxy on
+  (`cliproxyapi_port_prop_test.exs`). The rest of what it decides is what the proxy's
   management API, the MC's settings and the host answer it, so a model of it would be
   a model of the fake proxy; `features/plugins/cliproxyapi.feature` drives it through
   each of those answers instead, and `HalC2Plugins.CliProxyApi.Instances`, the part
@@ -40,6 +43,8 @@ defmodule HalC2.CliProxyApiPropTest do
   @backoff {10, 80}
   @binary Path.expand("../../test/support/fake_cli_proxy_api.sh", __DIR__)
   @wait_ms 10_000
+  # The port the config names: the fake listens on nothing, so any port does.
+  @port 18_317
 
   # -- Usage ---------------------------------------------------------------------
 
@@ -170,6 +175,7 @@ defmodule HalC2.CliProxyApiPropTest do
         Process.put(:home, home)
         Process.put(:pids, [])
         put_binary()
+        put_config(home)
         start_proxy()
 
         {history, state, result} =
@@ -198,6 +204,7 @@ defmodule HalC2.CliProxyApiPropTest do
       {2, {:call, __MODULE__, :fail_then_halt, []}},
       {2, {:call, __MODULE__, :fail_then_run, [config()]}},
       {1, {:call, __MODULE__, :fail_unstartable_then_run, [other(s.spec)]}},
+      {2, {:call, __MODULE__, :port_taken, []}},
       {1, {:call, __MODULE__, :mc_dies, []}}
     ])
   end
@@ -212,7 +219,14 @@ defmodule HalC2.CliProxyApiPropTest do
   defp config, do: elements([:a, :b])
 
   def precondition(%{up: up}, {:call, _, name, _})
-      when name in [:fail, :fail_then_halt, :fail_then_run, :fail_unstartable_then_run, :mc_dies],
+      when name in [
+             :fail,
+             :fail_then_halt,
+             :fail_then_run,
+             :fail_unstartable_then_run,
+             :port_taken,
+             :mc_dies
+           ],
       do: up
 
   def precondition(_s, _call), do: true
@@ -240,6 +254,10 @@ defmodule HalC2.CliProxyApiPropTest do
   # Runs the other config, so it starts over whatever the failed restarts counted.
   def next_state(s, _result, {:call, _, :fail_unstartable_then_run, [spec]}),
     do: %{s | spec: spec, up: true, restarts: 0, backoff: first(), orphan: false}
+
+  # Down until the next run, which starts it over.
+  def next_state(s, _result, {:call, _, :port_taken, []}),
+    do: %{s | up: false, restarts: 0, backoff: first()}
 
   def next_state(s, _result, {:call, _, :mc_dies, []}),
     do: %{s | spec: nil, up: false, restarts: 0, backoff: first(), orphan: true}
@@ -290,6 +308,18 @@ defmodule HalC2.CliProxyApiPropTest do
     do:
       seen.retry == s.backoff and seen.retry_failed == min(s.backoff * 2, elem(@backoff, 1)) and
         seen.pid != seen.before and running?(seen, 0)
+
+  # The process that found its port taken is not tried again: nothing waits to restart
+  # it and nothing it started runs. It is the restart, or the process that ran when it
+  # had not reached its listener yet.
+  def postcondition(s, {:call, _, :port_taken, []}, seen) do
+    restarted = if seen.retry == :at_start, do: 0, else: 1
+
+    seen.retry in [:at_start, s.backoff] and
+      match?(%{"state" => "failed", "pid" => nil, "taken" => true}, seen.status) and
+      seen.status["restarts"] == s.restarts + restarted and seen.timer == nil and
+      seen.alive == [] and seen.pidfile == nil
+  end
 
   # The proxy it ran is still up, and no supervisor knows it.
   def postcondition(_s, {:call, _, :mc_dies, []}, seen),
@@ -355,6 +385,35 @@ defmodule HalC2.CliProxyApiPropTest do
     seen(before) |> Map.merge(%{retry: retry, retry_failed: retry_failed})
   end
 
+  # The proxy fails, and its restart finds the config's port held by another program. A
+  # process reported running may not have reached its listener yet, though: then it
+  # finds the port taken itself (`:at_start`), before the signal, with no restart.
+  def port_taken do
+    # Flushed before the marker: a proxy that reads it as it starts reports `failed` at
+    # once, and a flush after would throw that report away.
+    flush()
+    before = current()
+    marker = Path.join(Process.get(:home), "fake-taken-#{@port}")
+    File.write!(marker, "")
+    signal_fail(before)
+
+    retry =
+      receive do
+        {:cliproxyapi_proxy, %{"state" => "restarting"} = status} ->
+          await_state("failed")
+          status["retryInMs"]
+
+        {:cliproxyapi_proxy, %{"state" => "failed"}} ->
+          :at_start
+      after
+        @wait_ms -> :timeout
+      end
+
+    File.rm!(marker)
+    timer = :sys.get_state(Proxy).timer
+    seen(before) |> Map.merge(%{retry: retry, timer: timer})
+  end
+
   def mc_dies do
     before = current()
     proxy = Process.whereis(Proxy)
@@ -380,6 +439,13 @@ defmodule HalC2.CliProxyApiPropTest do
     File.chmod!(fake_binary(), 0o755)
   end
 
+  defp put_config(home),
+    do:
+      File.write!(
+        Path.join(home, "config.yaml"),
+        JSON.encode!(%{"server" => %{"host" => "127.0.0.1", "port" => @port}})
+      )
+
   defp spec(name) do
     home = Process.get(:home)
 
@@ -388,7 +454,8 @@ defmodule HalC2.CliProxyApiPropTest do
       args: ["-config", Path.join(home, "config.yaml")],
       env: %{"MANAGEMENT_PASSWORD" => password(name), "WRITABLE_PATH" => home},
       cd: home,
-      pidfile: Path.join(home, "cli-proxy-api.pid")
+      pidfile: Path.join(home, "cli-proxy-api.pid"),
+      port: @port
     }
   end
 
@@ -396,14 +463,15 @@ defmodule HalC2.CliProxyApiPropTest do
 
   defp current, do: Proxy.status()["pid"]
 
-  # Makes the proxy fail as one whose port is taken does: it exits 3, or by the signal
-  # when it has not set its trap yet.
+  # Makes the proxy fail: it exits 3, or by the signal when it has not set its trap yet.
   defp fail_now do
     flush()
     pid = current()
-    System.cmd("kill", ["-USR1", to_string(pid)])
+    signal_fail(pid)
     pid
   end
+
+  defp signal_fail(pid), do: System.cmd("kill", ["-USR1", to_string(pid)])
 
   defp await_restarting do
     receive do

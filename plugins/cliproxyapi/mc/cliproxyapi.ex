@@ -15,8 +15,14 @@ defmodule HalC2Plugins.CliProxyApi do
   the user asks to retry: the proxy bans an address after five refusals.
 
   Everything it keeps is in the plugin's data folder: the management secret and the
-  client key agents use (`0600`), the config it starts the proxy with, the accounts
-  (`auths/`), the downloaded release, the usage and its ledger of instances.
+  client key agents use (`0600`), the config it starts the proxy with, the port it
+  picked, the accounts (`auths/`), the downloaded release, the usage and its ledger of
+  instances.
+
+  Each MC on a machine runs a proxy of its own, so the port is the MC's: without one
+  in the settings, the plugin picks a free one on 127.0.0.1 once and keeps it in
+  `port`, and picks again when another program has taken it since. A port the user
+  set that is taken is theirs to change: the proxy is not started again on it.
 
   `config :hal_c2, :cliproxyapi, drain_ms: ms` sets the timer, as the tests do.
   """
@@ -105,6 +111,10 @@ defmodule HalC2Plugins.CliProxyApi do
       management: secret(dir, "management.key", ""),
       client: secret(dir, "client.key", "hal-c2-"),
       ledger: read_json(dir, "providers.json", %{}),
+      # The port when the settings name none (`auto_port/1`), and whether it was picked
+      # again since the proxy last answered: a second taken port is not chased.
+      auto_port: auto_port(dir),
+      repicked: false,
       usage: Usage.load(read_json(dir, "usage.json", [])),
       # Why the proxy gives no usage, when it refuses its usage queue.
       usage_note: nil,
@@ -150,7 +160,7 @@ defmodule HalC2Plugins.CliProxyApi do
   # another proxy, or with another key, is that proxy's.
   @impl GenServer
   def handle_cast({:settings, settings}, state) do
-    next = %{state | settings: settings, blocked: nil, failure: nil}
+    next = %{state | settings: settings, blocked: nil, failure: nil, repicked: false}
     next = if conn(next) == conn(state), do: next, else: %{next | sign_in: nil}
 
     # A cursor and its lines are the proxy's at that address; another address starts
@@ -175,10 +185,15 @@ defmodule HalC2Plugins.CliProxyApi do
 
   def handle_info({:drain, _stale}, state), do: {:noreply, state}
 
-  # A proxy that just started is asked soon rather than at the next drain.
+  # A proxy that just started is asked soon rather than at the next drain. One whose
+  # port, picked by the plugin, another program took meanwhile runs on a new one.
   def handle_info({:cliproxyapi_proxy, proxy}, state) do
     state = %{state | proxy: proxy, answering: state.answering and proxy["state"] == "running"}
-    {:noreply, state |> soon() |> publish()}
+
+    if proxy["taken"] == true and mode(state) == "run" and state.settings["port"] == nil and
+         not state.repicked,
+       do: {:noreply, state |> repick() |> apply_now()},
+       else: {:noreply, state |> soon() |> publish()}
   end
 
   def handle_info({:hal_c2_settings, _mc, _settings}, state),
@@ -218,7 +233,11 @@ defmodule HalC2Plugins.CliProxyApi do
   end
 
   defp handle("retry", _input, state) do
-    state = %{state | blocked: nil, failure: nil, error: nil} |> apply_settings() |> drain()
+    state =
+      %{state | blocked: nil, failure: nil, error: nil, repicked: false}
+      |> apply_settings()
+      |> drain()
+
     {:ok, view(state), state}
   end
 
@@ -417,6 +436,7 @@ defmodule HalC2Plugins.CliProxyApi do
       env: %{"MANAGEMENT_PASSWORD" => state.management, "WRITABLE_PATH" => state.dir},
       cd: state.dir,
       pidfile: Path.join(state.dir, "cli-proxy-api.pid"),
+      port: port(state),
       # The managed config: a change of port or key restarts the proxy on it.
       config: :erlang.phash2(config(state))
     }
@@ -516,7 +536,7 @@ defmodule HalC2Plugins.CliProxyApi do
       case usage(state, conn) do
         {:ok, state} ->
           was = state.answering
-          state = %{state | answering: true, unreachable: nil}
+          state = %{state | answering: true, unreachable: nil, repicked: false}
 
           # A refusal ends the drain: a refused key is not sent again (`refused/3`).
           Enum.reduce(
@@ -1023,6 +1043,9 @@ defmodule HalC2Plugins.CliProxyApi do
       state.proxy["state"] == "restarting" ->
         {"restarting", exited(state.proxy)}
 
+      state.proxy["state"] == "failed" and state.proxy["taken"] == true ->
+        {"failed", taken(state)}
+
       state.proxy["state"] == "failed" ->
         {"failed", List.last(state.proxy["lines"] || []) || "The proxy did not start."}
 
@@ -1048,6 +1071,14 @@ defmodule HalC2Plugins.CliProxyApi do
 
   defp newer(_latest), do: nil
 
+  defp taken(state) do
+    if state.settings["port"] == nil,
+      do:
+        "Port #{port(state)} on 127.0.0.1, which the plugin picked as free, is in use by another program. Retry to pick another.",
+      else:
+        "Port #{port(state)} on 127.0.0.1 is in use by another program, perhaps another MC's CLIProxyAPI. Set another port in the plugin's settings, or clear it so the plugin picks a free one."
+  end
+
   defp exited(proxy) do
     last = List.last(proxy["lines"] || [])
 
@@ -1057,7 +1088,63 @@ defmodule HalC2Plugins.CliProxyApi do
   # --- settings and files ---
 
   defp mode(state), do: if(state.settings["mode"] == "connect", do: "connect", else: "run")
-  defp port(state), do: state.settings["port"] || 8317
+  defp port(state), do: state.settings["port"] || state.auto_port
+
+  # The port when the settings name none, kept in `port` so the instances' address stays
+  # put across restarts: free when picked, so no other MC's proxy has it. An install
+  # from before keeps the port its proxy ran on, from the config it was started with.
+  defp auto_port(dir) do
+    with {:ok, text} <- File.read(Path.join(dir, "port")),
+         {port, ""} when port in 1..65_535 <- Integer.parse(String.trim(text)) do
+      port
+    else
+      _ -> keep_port(dir, config_port(dir) || free_port())
+    end
+  end
+
+  # The config is the JSON the plugin wrote, or the YAML the proxy wrote back: its
+  # `server` block's port, never another key's.
+  defp config_port(dir) do
+    with {:ok, text} <- File.read(Path.join(dir, "config.yaml")),
+         port when port in 1..65_535 <- server_port(text) do
+      port
+    else
+      _ -> nil
+    end
+  end
+
+  defp server_port(text) do
+    case JSON.decode(text) do
+      {:ok, %{"server" => %{"port" => port}}} ->
+        port
+
+      _ ->
+        case Regex.run(~r/^server:[ \t]*\n(?:[ \t]+.*\n)*?[ \t]+port:[ \t]*(\d+)/m, text) do
+          [_, digits] -> String.to_integer(digits)
+          nil -> nil
+        end
+    end
+  end
+
+  # A picked port another program took: the proxy moves to a free one, and the
+  # instances with it (`sync/1`). Its log is that of another address, and a refusal
+  # was that program's: another CLIProxyAPI there refuses the plugin's key.
+  defp repick(state) do
+    port = keep_port(state.dir, free_port())
+    %{state | auto_port: port, repicked: true, cursor: nil, logs: [], blocked: nil}
+  end
+
+  defp free_port do
+    {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, port} = :inet.port(socket)
+    :gen_tcp.close(socket)
+    port
+  end
+
+  defp keep_port(dir, port) do
+    File.write!(Path.join(dir, "port"), "#{port}\n")
+    port
+  end
 
   defp base(state) do
     case mode(state) do
