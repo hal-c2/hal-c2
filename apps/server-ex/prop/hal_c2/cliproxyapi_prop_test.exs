@@ -24,7 +24,8 @@ defmodule HalC2.CliProxyApiPropTest do
   the proxy a dead MC left behind is stopped by the next run. Every wait is on a
   message the supervisor sends, never a sleep.
 
-  The plugin process is not modelled here. What it decides is what the proxy's
+  The plugin process is modelled only for the port it runs the proxy on
+  (`cliproxyapi_port_prop_test.exs`). The rest of what it decides is what the proxy's
   management API, the MC's settings and the host answer it, so a model of it would be
   a model of the fake proxy; `features/plugins/cliproxyapi.feature` drives it through
   each of those answers instead, and `HalC2Plugins.CliProxyApi.Instances`, the part

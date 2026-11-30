@@ -101,23 +101,24 @@ defmodule HalC2.CliProxyApiProxyTest do
   test "a restart whose port another program took is not tried again", %{tmp_dir: dir} do
     File.write!(Path.join(dir, "config.yaml"), ~s({"port":18400}))
     spec = Map.put(spec(dir, "a"), :port, 18_400)
-    # The restart, a backoff after the exit, finds the port taken as it starts, as Go's
-    # listener does. The backoff leaves time to take the port after the exit: the
-    # process reported running may not have reached its listener yet. Set before the
-    # run, which keeps the backoff it starts with.
-    Application.put_env(:hal_c2, :cliproxyapi, backoff_ms: {300, 300})
+    # The restart finds the port taken as it starts, as Go's listener does. The port is
+    # taken once the first process has exited, so that process never reads the marker,
+    # and before the restart starts: the test fires the restart itself, in place of a
+    # timer set too long to fire first. Set before the run, which keeps that backoff.
+    Application.put_env(:hal_c2, :cliproxyapi, backoff_ms: {60_000, 60_000})
     %{"pid" => first} = Proxy.run(spec)
     assert_receive {:cliproxyapi_proxy, %{"state" => "running", "pid" => ^first}}, 5_000
 
     System.cmd("kill", ["-USR1", to_string(first)])
     assert_receive {:cliproxyapi_proxy, %{"state" => "restarting", "taken" => false}}, 5_000
     File.write!(Path.join(dir, "fake-taken-18400"), "")
+    Process.cancel_timer(:sys.get_state(Proxy).timer)
+    send(Proxy, :restart)
     assert_receive {:cliproxyapi_proxy, %{"state" => "running", "restarts" => 1}}, 5_000
     assert_receive {:cliproxyapi_proxy, %{"state" => "failed", "taken" => true}}, 5_000
 
-    # Waiting for the next `run/1`, not a timer.
+    # Waiting for the next `run/1`: nothing set a timer for another restart.
     assert :sys.get_state(Proxy).timer == nil
-    refute_receive {:cliproxyapi_proxy, _}, 400
     assert %{"state" => "failed", "pid" => nil, "taken" => true} = Proxy.status()
 
     # Another port is a fresh start.
