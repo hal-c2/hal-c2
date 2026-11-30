@@ -111,8 +111,10 @@ defmodule HalC2.CliProxyApiProxyTest do
 
     System.cmd("kill", ["-USR1", to_string(first)])
     assert_receive {:cliproxyapi_proxy, %{"state" => "restarting", "taken" => false}}, 5_000
+    # Cancelled before the marker exists: an integer means the timer had not fired, so no
+    # restart can start until the `:restart` sent below, after the marker is on disk.
+    assert is_integer(Process.cancel_timer(:sys.get_state(Proxy).timer))
     File.write!(Path.join(dir, "fake-taken-18400"), "")
-    Process.cancel_timer(:sys.get_state(Proxy).timer)
     send(Proxy, :restart)
     assert_receive {:cliproxyapi_proxy, %{"state" => "running", "restarts" => 1}}, 5_000
     assert_receive {:cliproxyapi_proxy, %{"state" => "failed", "taken" => true}}, 5_000
