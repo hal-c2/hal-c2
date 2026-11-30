@@ -101,6 +101,17 @@ Feature: CLIProxyAPI
       And the agent of "plugin_cliproxyapi_claude" is sent to the port the plugin picked
 
     @mc
+    Scenario: A picked port another CLIProxyAPI holds is traded with its refusal of the key
+      Given the fake CLIProxyAPI refuses every management key saying "invalid management key"
+      And the plugin picked the fake CLIProxyAPI's port
+      And the CLIProxyAPI plugin is set to run the fake binary without a port
+      When the user turns the CLIProxyAPI plugin on
+      Then the page shows the proxy "blocked" saying "invalid management key"
+      When another program takes the proxy's port and the proxy restarts
+      Then the proxy runs on another port the plugin picked
+      And the page shows the proxy "starting"
+
+    @mc
     Scenario: A port the user set that another program holds stops the proxy and says so
       Given the CLIProxyAPI plugin runs the fake binary
       When another program takes the proxy's port and the proxy restarts
@@ -483,6 +494,13 @@ Feature: CLIProxyAPI
       And the page shows usage for "user@example.com"
       And the page shows the "claude" key "sk-a…mnop"
       And the page shows the log line "POST /v1/messages 200"
+
+    # The MC scenarios above check the state and message the page is given; no page step
+    # shows them yet.
+    @desktop @mobile @backlog
+    Scenario: The page says why the proxy is not running
+      Given the CLIProxyAPI page with the proxy "failed" saying "Port 18561 is in use by another program"
+      Then the page says the proxy did not start, saying "Port 18561 is in use by another program"
 
     @desktop @mobile @backlog-mobile
     Scenario: The page says when it is connected to a proxy it did not start

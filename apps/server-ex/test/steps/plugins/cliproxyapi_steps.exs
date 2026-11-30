@@ -355,11 +355,20 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   step "the plugin's data folder holds the config of a proxy that ran on port {int}",
        %{args: [port]} = context do
     # As the proxy writes it back after its API changed it: YAML, not the plugin's JSON.
+    # Another block's port comes first: only the server's is the proxy's.
     File.write!(
       Path.join(dir(), "config.yaml"),
-      "config-version: 8\nserver:\n    host: 127.0.0.1\n    port: #{port}\n"
+      "config-version: 8\npprof:\n    port: 6060\nserver:\n    host: 127.0.0.1\n    port: #{port}\n"
     )
 
+    context
+  end
+
+  # The fake's management API stands for another CLIProxyAPI on the port the plugin
+  # picked: the fake binary started there runs, but the fake answers.
+  step "the plugin picked the fake CLIProxyAPI's port", context do
+    File.mkdir_p!(dir())
+    File.write!(Path.join(dir(), "port"), "#{context.fake.port}\n")
     context
   end
 

@@ -1102,22 +1102,36 @@ defmodule HalC2Plugins.CliProxyApi do
     end
   end
 
-  # The config is the JSON the plugin wrote, or the YAML the proxy wrote back.
+  # The config is the JSON the plugin wrote, or the YAML the proxy wrote back: its
+  # `server` block's port, never another key's.
   defp config_port(dir) do
     with {:ok, text} <- File.read(Path.join(dir, "config.yaml")),
-         [_, digits] <- Regex.run(~r/"?port"?\s*:\s*(\d+)/, text),
-         {port, ""} when port in 1..65_535 <- Integer.parse(digits) do
+         port when port in 1..65_535 <- server_port(text) do
       port
     else
       _ -> nil
     end
   end
 
+  defp server_port(text) do
+    case JSON.decode(text) do
+      {:ok, %{"server" => %{"port" => port}}} ->
+        port
+
+      _ ->
+        case Regex.run(~r/^server:[ \t]*\n(?:[ \t]+.*\n)*?[ \t]+port:[ \t]*(\d+)/m, text) do
+          [_, digits] -> String.to_integer(digits)
+          nil -> nil
+        end
+    end
+  end
+
   # A picked port another program took: the proxy moves to a free one, and the
-  # instances with it (`sync/1`). Its log is that of another address.
+  # instances with it (`sync/1`). Its log is that of another address, and a refusal
+  # was that program's: another CLIProxyAPI there refuses the plugin's key.
   defp repick(state) do
     port = keep_port(state.dir, free_port())
-    %{state | auto_port: port, repicked: true, cursor: nil, logs: []}
+    %{state | auto_port: port, repicked: true, cursor: nil, logs: [], blocked: nil}
   end
 
   defp free_port do

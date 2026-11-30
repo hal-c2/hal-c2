@@ -388,9 +388,13 @@ defmodule HalC2.CliProxyApiPropTest do
   # process reported running may not have reached its listener yet, though: then it
   # finds the port taken itself (`:at_start`), before the signal, with no restart.
   def port_taken do
+    # Flushed before the marker: a proxy that reads it as it starts reports `failed` at
+    # once, and a flush after would throw that report away.
+    flush()
+    before = current()
     marker = Path.join(Process.get(:home), "fake-taken-#{@port}")
     File.write!(marker, "")
-    before = fail_now()
+    signal_fail(before)
 
     retry =
       receive do
@@ -462,9 +466,11 @@ defmodule HalC2.CliProxyApiPropTest do
   defp fail_now do
     flush()
     pid = current()
-    System.cmd("kill", ["-USR1", to_string(pid)])
+    signal_fail(pid)
     pid
   end
+
+  defp signal_fail(pid), do: System.cmd("kill", ["-USR1", to_string(pid)])
 
   defp await_restarting do
     receive do
