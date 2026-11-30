@@ -825,13 +825,13 @@ defmodule HalC2.OpenShell.Review do
 
   # Again, a provider by its name with every label this attempt gives it, its lease
   # to the second included, is the one an earlier try made before its answer was lost.
+  # A listing that fails says nothing about whose it is: its error goes to `setup/2`,
+  # which tries again if it is transient.
   defp create_provider(conn, name, model, labels, again) do
     case Client.create_provider(conn, name, model.type, model.credentials, labels: labels) do
       {:error, %{status: :already_exists}} = taken when again ->
-        case Client.list_providers(conn, labels) do
-          {:ok, names} -> if name in names, do: :ok, else: taken
-          _ -> taken
-        end
+        with {:ok, names} <- Client.list_providers(conn, labels),
+             do: if(name in names, do: :ok, else: taken)
 
       result ->
         result

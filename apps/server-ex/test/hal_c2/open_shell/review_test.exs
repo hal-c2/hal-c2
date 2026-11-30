@@ -173,6 +173,21 @@ defmodule HalC2.OpenShell.ReviewTest do
     refute_received {:openshell_request, "CreateProvider", _}
   end
 
+  # A listing that fails says nothing about whose the provider is, so it is tried again.
+  test "a review whose provider listing OpenShell answered too late is tried again and opens",
+       %{gateway: g, repo: repo} do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    FakeOpenShell.lose(g, ~w(CreateProvider ListProviders))
+
+    assert {:ok, %{sandbox: name}} = Review.open(spec(repo))
+    assert Map.keys(FakeOpenShell.providers(g)) == [name]
+    assert Review.binding(@thread)
+
+    for _ <- 1..3, do: assert_received({:openshell_request, "CreateProvider", _})
+    for _ <- 1..2, do: assert_received({:openshell_request, "ListProviders", _})
+    refute_received {:openshell_request, "CreateProvider", _}
+  end
+
   # Its provider carries the lease label, so the reaper deletes it.
   test "a review whose setup OpenShell keeps answering too late fails, and stops trying", %{
     gateway: g,

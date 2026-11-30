@@ -650,6 +650,7 @@ defmodule HalC2.Test.FakeOpenShell do
 
     defp unary(conn, "ListProviders", body, config) do
       request = Pb.ListProvidersRequest.decode(body)
+      notify(config, "ListProviders", request)
 
       wanted =
         for pair <- String.split(request.label_selector, ",", trim: true), into: %{} do
