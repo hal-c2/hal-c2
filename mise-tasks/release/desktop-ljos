@@ -48,11 +48,13 @@ if [[ $os == Darwin ]]; then
   # that version is there (an older one stays after a bump, and the tool's own
   # pick wants only one), else CEF_PATH itself, a distribution named directly.
   cef_version="$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}' apps/desktop-ljos/Cargo.lock)"
+  [[ -n $cef_version ]] || { echo "release:desktop-ljos: no cef version in apps/desktop-ljos/Cargo.lock" >&2; exit 1; }
   cef_arch="$(uname -m)"
   [[ $cef_arch != arm64 ]] || cef_arch=aarch64
   cef_dist="$CEF_PATH/$cef_version/cef_macos_$cef_arch"
   [[ -d "$CEF_PATH/$cef_version" ]] || cef_dist="$CEF_PATH"
   framework="$cef_dist/Chromium Embedded Framework.framework"
+  [[ -d $framework ]] || { echo "release:desktop-ljos: no CEF framework at $framework" >&2; exit 1; }
   mkdir -p "$out"
   "$target/ljos-webengine-bundle" --id io.github.halc2.desktop-ljos --framework "$framework" --out "$out" "$target/hal-c2-ljos" >/dev/null
   mv "$out/hal-c2-ljos.app" "$out/HAL-C2 Ljós.app"
