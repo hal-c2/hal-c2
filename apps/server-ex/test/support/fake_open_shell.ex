@@ -241,6 +241,14 @@ defmodule HalC2.Test.FakeOpenShell do
   def failing(%{store: store}, methods),
     do: Agent.update(store, &Map.put(&1, :failing, methods))
 
+  @doc """
+  Makes the next calls of `methods` (gRPC names, one call per entry) do their work
+  and answer DEADLINE_EXCEEDED, as a gateway whose answer came after the caller's
+  deadline; `[]` heals it.
+  """
+  def lose(%{store: store}, methods),
+    do: Agent.update(store, &Map.put(&1, :lost, methods))
+
   @doc "The providers in the fake's store, by name: `%{type, credentials, labels}`."
   def providers(%{store: store}), do: Agent.get(store, & &1.providers)
 
@@ -414,11 +422,33 @@ defmodule HalC2.Test.FakeOpenShell do
         true ->
           {:ok, body, conn} = read_body(conn)
           [message] = frames(body) |> elem(0)
-          unary(conn, method, message, config)
+          unary(lost(conn, method, config), method, message, config)
       end
     end
 
     def call(conn, _config), do: send_resp(conn, 404, "")
+
+    # A call `FakeOpenShell.lose/2` named answers DEADLINE_EXCEEDED, whatever it did.
+    defp lost(conn, method, config) do
+      lost =
+        Agent.get_and_update(config.store, fn store ->
+          methods = store[:lost] || []
+
+          if method in methods,
+            do: {true, Map.put(store, :lost, List.delete(methods, method))},
+            else: {false, store}
+        end)
+
+      if lost do
+        register_before_send(conn, fn conn ->
+          %{conn | resp_body: ""}
+          |> put_resp_header("grpc-status", "4")
+          |> put_resp_header("grpc-message", "Deadline expired before operation could complete")
+        end)
+      else
+        conn
+      end
+    end
 
     defp unary(conn, "Health", _body, config),
       do:
@@ -470,8 +500,7 @@ defmodule HalC2.Test.FakeOpenShell do
       request = Pb.CreateSandboxRequest.decode(body)
       notify(config, "CreateSandbox", request)
       # How long the caller waits: 0.1.7 answers once the sandbox's images are pulled.
-      if pid = Map.get(config, :notify),
-        do: send(pid, {:openshell_timeout, "CreateSandbox", get_req_header(conn, "grpc-timeout")})
+      waits(conn, config, "CreateSandbox")
 
       sandbox = FakeOpenShell.sandbox(request.name, request.labels)
       policy = request.spec && request.spec.policy
@@ -541,6 +570,7 @@ defmodule HalC2.Test.FakeOpenShell do
     defp unary(conn, "CreateProvider", body, config) do
       %{provider: provider} = request = Pb.CreateProviderRequest.decode(body)
       notify(config, "CreateProvider", request)
+      waits(conn, config, "CreateProvider")
 
       entry = %{
         type: provider.type,
@@ -589,6 +619,7 @@ defmodule HalC2.Test.FakeOpenShell do
     defp unary(conn, "ImportProviderProfiles", body, config) do
       request = Pb.ImportProviderProfilesRequest.decode(body)
       notify(config, "ImportProviderProfiles", request)
+      waits(conn, config, "ImportProviderProfiles")
       profiles = Enum.map(request.profiles, & &1.profile)
       taken = Agent.get(config.store, & &1.profiles)
 
@@ -619,6 +650,7 @@ defmodule HalC2.Test.FakeOpenShell do
 
     defp unary(conn, "ListProviders", body, config) do
       request = Pb.ListProvidersRequest.decode(body)
+      notify(config, "ListProviders", request)
 
       wanted =
         for pair <- String.split(request.label_selector, ",", trim: true), into: %{} do
@@ -1029,6 +1061,12 @@ defmodule HalC2.Test.FakeOpenShell do
       |> put_resp_header("grpc-status", Integer.to_string(status))
       |> put_resp_header("grpc-message", message)
       |> send_resp(200, "")
+    end
+
+    # How long the caller of a call it may wait long for waits, by its gRPC header.
+    defp waits(conn, config, method) do
+      if pid = Map.get(config, :notify),
+        do: send(pid, {:openshell_timeout, method, get_req_header(conn, "grpc-timeout")})
     end
 
     defp notify(config, method, request) do

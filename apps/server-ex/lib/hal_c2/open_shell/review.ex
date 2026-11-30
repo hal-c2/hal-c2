@@ -41,6 +41,9 @@ defmodule HalC2.OpenShell.Review do
   @bundle "/review/review.bundle"
   @limits %{cpu: "2", memory: "4Gi"}
   @ready_ms 300_000
+  # How often a setup call is tried while the gateway is too busy to answer it.
+  @setup_tries 3
+  @transient [:deadline_exceeded, :unavailable]
   # How long a thread's end and owner are kept once it ended: its plugin asks why it
   # ended as its turn finishes, and a run stopped before its sandbox was made is
   # refused one, well within this.
@@ -362,8 +365,10 @@ defmodule HalC2.OpenShell.Review do
       # taken by one it does not own. One whose answer was lost carries the lease
       # label, so the reaper deletes it.
       result =
-        with {:made, :ok} <- {:made, Client.ensure_profile(conn, profile(model))},
-             {:made, :ok} <- {:made, create_provider(conn, name, model, labels)},
+        with {:made, :ok} <-
+               {:made, setup(fn _again -> Client.ensure_profile(conn, profile(model)) end)},
+             {:made, :ok} <-
+               {:made, setup(&create_provider(conn, name, model, labels, &1))},
              {:ok, _} <-
                Client.create_sandbox(conn, name,
                  labels: labels,
@@ -803,8 +808,34 @@ defmodule HalC2.OpenShell.Review do
     }
   end
 
-  defp create_provider(conn, name, model, labels) do
-    Client.create_provider(conn, name, model.type, model.credentials, labels: labels)
+  # A setup call the gateway did not answer in time, or could not take, is tried
+  # again after a while, up to `@setup_tries` times: it serialises mutations behind
+  # a lock that a slow one holds for the others (#1900). `step` is told whether an
+  # earlier try's answer was lost, which may have landed.
+  defp setup(step, tried \\ 0) do
+    case step.(tried > 0) do
+      {:error, %{status: status}} when status in @transient and tried + 1 < @setup_tries ->
+        Process.sleep(Application.get_env(:hal_c2, :openshell_setup_backoff, 2_000) * (tried + 1))
+        setup(step, tried + 1)
+
+      result ->
+        result
+    end
+  end
+
+  # Again, a provider by its name with every label this attempt gives it, its lease
+  # to the second included, is the one an earlier try made before its answer was lost.
+  # A listing that fails says nothing about whose it is: its error goes to `setup/2`,
+  # which tries again if it is transient.
+  defp create_provider(conn, name, model, labels, again) do
+    case Client.create_provider(conn, name, model.type, model.credentials, labels: labels) do
+      {:error, %{status: :already_exists}} = taken when again ->
+        with {:ok, names} <- Client.list_providers(conn, labels),
+             do: if(name in names, do: :ok, else: taken)
+
+      result ->
+        result
+    end
   end
 
   defp ready(conn, name, deadline) do
@@ -1130,6 +1161,10 @@ defmodule HalC2.OpenShell.Review do
   def why({:shared_gateway, _environments}),
     do:
       "This MC's OpenShell gateway holds another HAL-C2 environment's sandboxes, so it makes no review sandbox. Give each environment a gateway of its own."
+
+  # A gateway that did not answer, which setup tries again first (#1900).
+  def why(%{status: status, message: message}) when status in @transient,
+    do: "OpenShell did not answer (#{message}). Starting the review again may get through."
 
   # The gateway's cap on the mutations it remembers, a day each (#1883).
   def why(%{message: message}) when is_binary(message) do

@@ -27,8 +27,9 @@ defmodule HalC2.OpenShell.Client do
   environment's sandboxes (`other_environments/2`), since under that same lack of
   scoping the two would see each other's; it never touches theirs.
 
-  Each call is bounded (10 s by default, `:timeout` to change it); an exec runs
-  until it exits or is cancelled (`HalC2.OpenShell.Exec`).
+  Each call is bounded (10 s by default, longer for those that wait on the gateway's
+  work or its mutation lock, `:timeout` to change it); an exec runs until it exits or
+  is cancelled (`HalC2.OpenShell.Exec`).
   """
 
   alias HalC2.OpenShell
@@ -49,6 +50,10 @@ defmodule HalC2.OpenShell.Client do
   # 45 s stop timeout (OpenShell 0.1.7); both get longer than other calls by default.
   @create_timeout 300_000
   @delete_call_timeout 90_000
+  # The gateway serialises mutations behind a workspace lock it waits 10 s for, so a
+  # profile import or provider create bounded as other calls are runs out of time
+  # whenever another mutation holds it (#1900).
+  @setup_timeout 60_000
   @max_name 19
   # A label value the gateway accepts: what Kubernetes allows.
   @label_key ~r/\A([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?\z/
@@ -467,8 +472,11 @@ defmodule HalC2.OpenShell.Client do
   starts with none), so one it lacks is imported. One it has already, imported here
   before or by anyone else, must say what `profile` does of where its credentials
   go and how: `{:error, {:profile_differs, id}}` otherwise, and nothing is changed.
+  Each call waits `:timeout` ms (#{@setup_timeout}).
   """
   def ensure_profile(%__MODULE__{} = conn, %Pb.ProviderProfile{id: id} = profile, opts \\ []) do
+    opts = Keyword.put_new(opts, :timeout, @setup_timeout)
+
     case get_profile(conn, id, opts) do
       {:ok, found} ->
         same_profile(found, profile)
@@ -526,8 +534,11 @@ defmodule HalC2.OpenShell.Client do
   `credentials` (`%{"ANTHROPIC_API_KEY" => key}`), with this MC's owner label. A
   sandbox created with it in `:providers` gets the credentials as OpenShell injects
   them, never as an environment value the MC set. Nothing here reads them back.
+  Waits `:timeout` ms (#{@setup_timeout}) for the answer.
   """
   def create_provider(%__MODULE__{} = conn, name, type, credentials, opts \\ []) do
+    opts = Keyword.put_new(opts, :timeout, @setup_timeout)
+
     with {:ok, labels} <- owned_labels(Keyword.get(opts, :labels, %{})) do
       request = %Pb.CreateProviderRequest{
         workspace_scope: scope(),
