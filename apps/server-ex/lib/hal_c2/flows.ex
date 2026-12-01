@@ -82,6 +82,7 @@ defmodule HalC2.Flows do
 
       Streams.transact(@index, :flow, fn _ -> {[{"flow", id, Patch.delete()}], :ok} end)
       State.remove(id)
+      HalC2.Plugins.forget_flow(id)
 
       for {key, _} <- HalC2.Store.metas(HalC2.Store.path(), Live.receipt_prefix(id)),
           do: HalC2.Store.delete_meta(key)
@@ -356,7 +357,8 @@ defmodule HalC2.Flows do
               payload: inputs,
               key: "manual:" <> HalC2.Environment.uuid4(),
               summary: "Run by hand",
-              coalesce: true
+              coalesce: true,
+              by_hand: true
             })
           end)
           |> List.last()
@@ -458,10 +460,19 @@ defmodule HalC2.Flows do
     :ok
   end
 
-  @doc "The tools the flows that are on offer agents (`HalC2.Mcp`)."
+  @doc """
+  The tools the flows that are on offer agents (`HalC2.Mcp`): one per name, the one
+  `call_tool/2` runs when two flows offer the same name.
+  """
   def tools do
-    for {_flow_id, _node_id, config} <- Live.armed(:mcp),
+    for {_flow_id, _node_id, config} <- offered(),
         do: HalC2.Flows.Nodes.McpTool.tool(config)
+  end
+
+  defp offered do
+    Live.armed(:mcp)
+    |> Enum.sort_by(fn {flow_id, node_id, _} -> {flow_id, node_id} end)
+    |> Enum.uniq_by(fn {_, _, config} -> HalC2.Flows.Nodes.McpTool.name(config) end)
   end
 
   @doc """
@@ -469,7 +480,7 @@ defmodule HalC2.Flows do
   tool answer took, or nil when no flow that is on offers it.
   """
   def call_tool(name, arguments) do
-    case Enum.find(Live.armed(:mcp), fn {_, _, config} ->
+    case Enum.find(offered(), fn {_, _, config} ->
            HalC2.Flows.Nodes.McpTool.name(config) == name
          end) do
       nil ->
@@ -534,15 +545,19 @@ defmodule HalC2.Flows do
 
   @doc """
   Fails what a stop cut off: every run of every flow still queued, running or waiting
-  ends failed. Run once as the MC starts flows, before any starts again.
+  ends failed, saying `reason` (by default, that the MC restarted). Run as the MC starts
+  flows, and again whenever the processes they run in restart, before any starts again.
   """
-  def fail_cut_off do
+  def fail_cut_off(reason \\ nil) do
+    cut_off =
+      if reason, do: &HalC2.Flows.Run.cut_off(&1, reason), else: &HalC2.Flows.Run.cut_off/1
+
     for flow <- list() do
       Streams.transact(stream_id(flow["id"]), :flow, fn state ->
         changes =
           for run <- StreamState.list(state, "flowRun"),
               run["status"] in ~w(queued running waiting),
-              do: {"flowRun", run["id"], Patch.diff(run, HalC2.Flows.Run.cut_off(run))}
+              do: {"flowRun", run["id"], Patch.diff(run, cut_off.(run))}
 
         {changes, :ok}
       end)

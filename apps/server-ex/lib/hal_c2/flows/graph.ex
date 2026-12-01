@@ -81,18 +81,24 @@ defmodule HalC2.Flows.Graph do
   @doc """
   The node ids so each comes after every node that feeds it; among nodes free at the
   same time, the one placed higher, then further left, comes first, so a run walks a
-  drawing as it reads.
+  drawing as it reads. An edge naming a node that is not there orders nothing.
   """
   def order(graph) do
+    edges =
+      for {_, e} <- graph.edges,
+          Map.has_key?(graph.nodes, e["from"]["nodeId"]),
+          Map.has_key?(graph.nodes, e["to"]["nodeId"]),
+          do: e
+
     indegree =
-      Enum.reduce(graph.edges, Map.new(graph.nodes, fn {id, _} -> {id, 0} end), fn {_, e}, acc ->
-        Map.update(acc, e["to"]["nodeId"], 1, &(&1 + 1))
+      Enum.reduce(edges, Map.new(graph.nodes, fn {id, _} -> {id, 0} end), fn e, acc ->
+        Map.update!(acc, e["to"]["nodeId"], &(&1 + 1))
       end)
 
-    walk(graph, indegree, [])
+    walk(graph, edges, indegree, [])
   end
 
-  defp walk(graph, indegree, acc) do
+  defp walk(graph, edges, indegree, acc) do
     case indegree |> Enum.filter(fn {_, n} -> n == 0 end) |> Enum.map(&elem(&1, 0)) do
       [] ->
         Enum.reverse(acc)
@@ -101,13 +107,13 @@ defmodule HalC2.Flows.Graph do
         id = Enum.min_by(free, &place(graph.nodes[&1]))
 
         indegree =
-          Enum.reduce(graph.edges, Map.delete(indegree, id), fn {_, e}, acc ->
+          Enum.reduce(edges, Map.delete(indegree, id), fn e, acc ->
             if e["from"]["nodeId"] == id and Map.has_key?(acc, e["to"]["nodeId"]),
               do: Map.update!(acc, e["to"]["nodeId"], &(&1 - 1)),
               else: acc
           end)
 
-        walk(graph, indegree, [id | acc])
+        walk(graph, edges, indegree, [id | acc])
     end
   end
 

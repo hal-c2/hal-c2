@@ -12,7 +12,15 @@ defmodule HalC2.Flows.Live do
   store's meta (`flow-receipt:<flowId>:<key>`), so a trigger delivered again (a Slack
   retry, a schedule fired twice) answers the same run instead of starting another, as
   `HalC2.Orchestration.dispatch_once` does for messages. A trigger that arrives while a
-  run is going waits; triggers that `coalesce` join one queued run.
+  run is going waits; triggers from the same source that `coalesce` join one queued run,
+  and each other source queues its own. Only a trigger fired by hand starts a flow that
+  is off or held: one armed as the flow was turned off is refused.
+
+  A run's task is linked to its Live, so a Live that crashes takes its run with it, and
+  ends what it was running and had queued as it goes. One killed outright cannot, so a
+  Live starting takes over its flow's runs: it waits for a task the last one left to be
+  gone, then ends what that one left queued, running or waiting, before it accepts a
+  trigger.
   """
 
   use GenServer, restart: :temporary
@@ -22,6 +30,8 @@ defmodule HalC2.Flows.Live do
   alias HalC2.{Patch, ScheduledTasks, Store, StreamState, Streams}
 
   @runs_kept 20
+  @ended ~w(completed failed cancelled)
+  @stopped "The flow stopped during this run."
 
   def start_link(flow_id), do: GenServer.start_link(__MODULE__, flow_id, name: via(flow_id))
 
@@ -63,7 +73,8 @@ defmodule HalC2.Flows.Live do
   end
 
   @doc """
-  Fires the flow from one of its sources: `%{node_id, payload, key, summary, coalesce}`.
+  Fires the flow from one of its sources: `%{node_id, payload, key, summary, coalesce}`,
+  and `by_hand: true` for a run the user asked for, which a flow that is off still takes.
   Answers the run it started, or the one its key already started.
   """
   def fire(flow_id, trigger), do: live_call(flow_id, {:fire, trigger, false}, 5_000)
@@ -105,8 +116,36 @@ defmodule HalC2.Flows.Live do
 
   @impl true
   def init(flow_id) do
+    Process.flag(:trap_exit, true)
+    take_over(flow_id)
     state = %{flow_id: flow_id, running: nil, queue: [], tasks: MapSet.new()}
     {:ok, arm(state)}
+  end
+
+  # A Live that stopped without ending its runs (it crashed, or the processes around it
+  # restarted) left them to this one: its task is stopped, and what it left going ends.
+  defp take_over(flow_id) do
+    for {pid, _} <- Registry.lookup(HalC2.Flows.Registry, {:run, flow_id}) do
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+
+      # A killed process is gone at once; the bound only keeps a stuck VM from hanging here.
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        5_000 -> :ok
+      end
+    end
+
+    left =
+      Streams.transact(Flows.stream_id(flow_id), :flow, fn stream ->
+        left =
+          for run <- StreamState.list(stream, "flowRun"), run["status"] not in @ended, do: run
+
+        {Enum.map(left, &{"flowRun", &1["id"], Patch.diff(&1, Run.cut_off(&1, @stopped))}), left}
+      end)
+
+    Enum.each(left, &stop_turns/1)
   end
 
   @impl true
@@ -121,15 +160,23 @@ defmodule HalC2.Flows.Live do
   def handle_call({:fire, trigger, wait?}, from, state) do
     receipt = receipt_prefix(state.flow_id) <> trigger.key
 
+    armed =
+      Map.get(trigger, :by_hand, false) or
+        match?(%{"enabled" => true, "held" => nil}, Flows.get(state.flow_id))
+
     case Store.meta(Store.path(), receipt) do
       run_id when is_binary(run_id) ->
         {:reply, {:ok, run_id}, state} |> idle()
+
+      nil when not armed ->
+        {:reply, {:error, %{"message" => "The flow is turned off."}}, state} |> idle()
 
       nil ->
         waiters = if wait?, do: [from], else: []
 
         {run_id, state} =
-          case trigger.coalesce && Enum.find(state.queue, & &1.coalesce) do
+          case trigger.coalesce &&
+                 Enum.find(state.queue, &(&1.coalesce and &1.node_id == trigger.node_id)) do
             %{run_id: run_id} ->
               {run_id, update_queued(state, run_id, &%{&1 | waiters: &1.waiters ++ waiters})}
 
@@ -151,6 +198,8 @@ defmodule HalC2.Flows.Live do
         true -> state
       end
 
+    prune(state.flow_id)
+
     {:reply, {:ok, %{}}, state} |> idle()
   end
 
@@ -158,16 +207,39 @@ defmodule HalC2.Flows.Live do
   def handle_info({ref, {run, answer}}, %{running: %{ref: ref} = running} = state) do
     Process.demonitor(ref, [:flush])
     answer_waiters(running.waiters, {:ok, run, answer})
+    prune(state.flow_id)
     {:noreply, next(%{state | running: nil})} |> idle()
   end
 
   def handle_info({:DOWN, ref, :process, _, reason}, %{running: %{ref: ref} = running} = state) do
     run = Run.crashed(state.flow_id, running.run_id, reason)
     answer_waiters(running.waiters, {:ok, run, nil})
+    prune(state.flow_id)
     {:noreply, next(%{state | running: nil})} |> idle()
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  # A Live that crashes stops its run's task and ends its runs, rather than leave them to
+  # look as if they were going. A stop it chose ended them already, and the runs of one
+  # its supervisor stops end as flows start again (`HalC2.Flows.Boot`).
+  @impl true
+  def terminate(reason, _state) when reason in [:normal, :shutdown], do: :ok
+  def terminate({:shutdown, _}, _state), do: :ok
+
+  def terminate(_reason, state) do
+    if state.running, do: Task.Supervisor.terminate_child(HalC2.Flows.Tasks, state.running.pid)
+
+    ids = MapSet.new([state.running && state.running.run_id | Enum.map(state.queue, & &1.run_id)])
+
+    left =
+      Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
+        left = for run <- StreamState.list(stream, "flowRun"), run["id"] in ids, do: run
+        {Enum.map(left, &{"flowRun", &1["id"], Patch.diff(&1, Run.cut_off(&1, @stopped))}), left}
+      end)
+
+    Enum.each(left, &stop_turns/1)
+  end
 
   # A Live of a flow that is off, started to run it by hand, stops once it has nothing
   # left to run.
@@ -193,7 +265,7 @@ defmodule HalC2.Flows.Live do
 
     gone =
       Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
-        gone = pruned(stream)
+        gone = pruned(stream, @runs_kept - 1)
 
         {[
            {"flowRun", run_id, Patch.diff(nil, run)}
@@ -214,13 +286,25 @@ defmodule HalC2.Flows.Live do
     {run_id, %{state | queue: state.queue ++ [entry]}}
   end
 
-  # The oldest runs that ended, past the newest `@runs_kept` with the one being added.
-  defp pruned(stream) do
+  # Drops the oldest runs that ended past the newest `@runs_kept`, once a run ended: runs
+  # queued behind a long one may have kept more than that.
+  defp prune(flow_id) do
+    gone =
+      Streams.transact(Flows.stream_id(flow_id), :flow, fn stream ->
+        gone = pruned(stream, @runs_kept)
+        {Enum.map(gone, &{"flowRun", &1, Patch.delete()}), gone}
+      end)
+
+    forget(flow_id, gone)
+  end
+
+  # The oldest runs that ended, past the newest `keep`.
+  defp pruned(stream, keep) do
     stream
     |> StreamState.list("flowRun")
     |> Enum.sort_by(&StreamState.created(stream, "flowRun", &1["id"]), :desc)
-    |> Enum.drop(@runs_kept - 1)
-    |> Enum.filter(&(&1["status"] in ~w(completed failed cancelled)))
+    |> Enum.drop(keep)
+    |> Enum.filter(&(&1["status"] in @ended))
     |> Enum.map(& &1["id"])
   end
 
@@ -242,8 +326,10 @@ defmodule HalC2.Flows.Live do
     do: %{state | queue: Enum.map(state.queue, &if(&1.run_id == run_id, do: fun.(&1), else: &1))}
 
   defp next(%{running: nil, queue: [entry | rest]} = state) do
+    # Linked: the run goes if its Live does. A node that fails ends only its node (the
+    # run catches it), and a task that crashes is a `:DOWN` here, as the Live traps exits.
     task =
-      Task.Supervisor.async_nolink(HalC2.Flows.Tasks, Run, :execute, [
+      Task.Supervisor.async(HalC2.Flows.Tasks, Run, :execute, [
         state.flow_id,
         entry.run_id,
         entry.node_id,
@@ -262,14 +348,18 @@ defmodule HalC2.Flows.Live do
     Process.demonitor(running.ref, [:flush])
     Task.Supervisor.terminate_child(HalC2.Flows.Tasks, running.pid)
     run = Run.cancel(state.flow_id, running.run_id)
-
-    # An agent node the cancel cut off leaves a turn going on its thread; stop it too.
-    for {_, %{"status" => "cancelled", "threadId" => thread}} <- run["nodes"] || %{},
-        is_binary(thread),
-        do: Task.start(fn -> HalC2.Flows.Nodes.AgentRun.stop_turn(thread) end)
-
+    stop_turns(run)
     answer_waiters(running.waiters, {:ok, run, nil})
     %{state | running: nil}
+  end
+
+  # An agent node a cancel or a stop cut off leaves a turn going on its thread; stop it
+  # too. `run` is the receipt as it was before it ended, or as it ended.
+  defp stop_turns(run) do
+    for {_, %{"status" => status, "threadId" => thread}} <- run["nodes"] || %{},
+        status in ~w(running waiting cancelled),
+        is_binary(thread),
+        do: Task.start(fn -> HalC2.Flows.Nodes.AgentRun.stop_turn(thread) end)
   end
 
   defp drop_queued(state, entry) do

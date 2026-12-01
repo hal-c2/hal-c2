@@ -13,7 +13,14 @@ defmodule HalC2.Flows.Run do
   that did not fire is skipped, and a failure stops only what depends on it. An input
   takes the value of its first feeder that completed, in the run's order; an optional
   one whose feeders did not complete gets no value. A required input that nothing is
-  connected to fails the step. The run fails when any node failed.
+  connected to fails the step, once nothing above has skipped it: a step on a branch
+  that did not run is skipped, however it is wired. The run fails when any node failed.
+
+  A run whose trigger left the flow while it was queued fails saying so, rather than
+  skip every node and report that it completed.
+
+  An ended receipt never changes again: a run cancelled, or failed because its `Live`
+  stopped, keeps that end, whatever its task still writes as it goes.
   """
 
   alias HalC2.Flows
@@ -23,6 +30,7 @@ defmodule HalC2.Flows.Run do
 
   @preview_bytes 2 * 1024
   @restarted "The MC restarted during this run."
+  @ended ~w(completed failed cancelled)
 
   @doc "A new run's receipt, queued until the flow's run before it ends."
   def queued(flow_id, run_id, node_id, key, summary) do
@@ -43,7 +51,16 @@ defmodule HalC2.Flows.Run do
   `payload`. Answers the ended receipt and what its tool answer took, if it has one.
   """
   def execute(flow_id, run_id, node_id, payload) do
+    # The flow's Live waits for this task to be gone before it takes over the flow's runs.
+    Registry.register(HalC2.Flows.Registry, {:run, flow_id}, run_id)
     graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
+
+    if graph.nodes[node_id],
+      do: walk(flow_id, run_id, graph, node_id, payload),
+      else: {orphaned(flow_id, run_id), nil}
+  end
+
+  defp walk(flow_id, run_id, graph, node_id, payload) do
     order = Graph.order(graph)
     owner = (Flows.get(flow_id) || %{})["owner"] || %{"type" => "user"}
 
@@ -83,6 +100,17 @@ defmodule HalC2.Flows.Run do
     {ended, walked.answer}
   end
 
+  defp orphaned(flow_id, run_id) do
+    update(flow_id, run_id, fn run ->
+      %{
+        run
+        | "status" => "failed",
+          "endedAt" => Entities.now(),
+          "error" => "Its trigger was removed from the flow before it ran."
+      }
+    end)
+  end
+
   defp step(flow_id, run_id, graph, node, {fired, payload}, acc) do
     id = node["id"]
     module = NodeTypes.module(node["type"])
@@ -92,7 +120,7 @@ defmodule HalC2.Flows.Run do
     required = if spec, do: for(%{"optional" => false} = p <- spec["inputs"], do: p), else: []
 
     cond do
-      (spec && spec["role"] == "source") and id != fired ->
+      spec != nil and spec["role"] == "source" and id != fired ->
         skip(flow_id, run_id, id, acc)
 
       edges != [] and done == [] ->
@@ -230,6 +258,9 @@ defmodule HalC2.Flows.Run do
         nil ->
           {[], nil}
 
+        %{"status" => status} = run when status in @ended ->
+          {[], run}
+
         run ->
           next = fun.(run)
           {[{"flowRun", run_id, Patch.diff(run, next)}], next}
@@ -249,12 +280,10 @@ defmodule HalC2.Flows.Run do
     update(flow_id, run_id, &stopped(&1, "failed", "failed", message))
   end
 
-  @doc "A run the MC stopped during, ended failed."
-  def cut_off(run), do: stopped(run, "failed", "failed", @restarted)
+  @doc "A run the MC, or what ran it, stopped during, ended failed with `reason`."
+  def cut_off(run, reason \\ @restarted), do: stopped(run, "failed", "failed", reason)
 
-  defp stopped(%{"status" => status} = run, _, _, _)
-       when status in ~w(completed failed cancelled),
-       do: run
+  defp stopped(%{"status" => status} = run, _, _, _) when status in @ended, do: run
 
   defp stopped(run, status, going, error) do
     at = Entities.now()
