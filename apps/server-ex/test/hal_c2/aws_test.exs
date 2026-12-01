@@ -30,44 +30,7 @@ defmodule HalC2.AwsTest do
     %{dir: dir}
   end
 
-  # A fake `aws`: who each set of credentials is, and Cost Explorer pages. It tells the
-  # test every call it gets.
-  defp fake(test) do
-    fn env, args ->
-      send(test, {:aws, env, args})
-      env = Map.new(env)
-
-      case args do
-        ["sts", "get-caller-identity" | _] ->
-          account =
-            if env["AWS_ACCESS_KEY_ID"] == "ASIAROLE", do: "222222222222", else: "111111111111"
-
-          {:ok, %{"Account" => account, "Arn" => "arn:aws:iam::#{account}:user/reader"}}
-
-        ["sts", "assume-role" | _] ->
-          {:ok,
-           %{
-             "Credentials" => %{
-               "AccessKeyId" => "ASIAROLE",
-               "SecretAccessKey" => "role-secret",
-               "SessionToken" => "role-token"
-             }
-           }}
-
-        ["ce", "get-cost-and-usage" | rest] ->
-          if "--next-page-token" in rest,
-            do: {:ok, %{"ResultsByTime" => [%{"page" => 2}]}},
-            else: {:ok, %{"ResultsByTime" => [%{"page" => 1}], "NextPageToken" => "two"}}
-
-        ["budgets", "describe-budgets" | _] ->
-          {:error,
-           "An error occurred (AccessDeniedException): not authorized to perform budgets:ViewBudget"}
-
-        _ ->
-          {:ok, %{}}
-      end
-    end
-  end
+  defp fake(test), do: HalC2.Test.FakeAws.cli(test)
 
   @usage %{
     "timePeriod" => %{"start" => "2026-11-01", "end" => "2026-12-01"},
@@ -324,22 +287,8 @@ defmodule HalC2.AwsTest do
     end
 
     test "an SSO profile signs in with a device code, shown with the status", %{dir: dir} do
-      File.write!(Path.join(dir, "aws-config"), """
-      [profile prod]
-      sso_start_url = https://example.awsapps.com/start
-      sso_region = us-east-1
-      sso_account_id = 111111111111
-      sso_role_name = Billing
-      """)
-
-      test = self()
-
-      Application.put_env(:hal_c2, :aws_sso_login, fn profile, told ->
-        send(test, {:signing_in, profile, self()})
-        told.("https://device.sso.us-east-1.amazonaws.com/?user_code=ABCD-EFGH", "ABCD-EFGH")
-        receive do: (:confirmed -> :ok)
-      end)
-
+      File.write!(Path.join(dir, "aws-config"), HalC2.Test.FakeAws.sso_profile("prod"))
+      Application.put_env(:hal_c2, :aws_sso_login, HalC2.Test.FakeAws.sso_login(self()))
       Application.put_env(:hal_c2, :aws_cli, fake(self()))
 
       {:ok, _} =
@@ -348,7 +297,7 @@ defmodule HalC2.AwsTest do
         })
 
       assert {:ok, %{"status" => "starting"}} = Aws.handle("signIn", %{"id" => "prod"})
-      assert_receive {:signing_in, "prod", login}
+      assert_receive {:aws_signing_in, "prod", login}
 
       assert_receive {:hal_c2_aws, _,
                       %{
@@ -363,6 +312,16 @@ defmodule HalC2.AwsTest do
       assert_receive {:hal_c2_aws, _, %{"signIn" => nil}}
       # Signed in, it says who it is at once.
       assert_receive {:hal_c2_aws, _, %{"connections" => [%{"accountId" => "111111111111"}]}}
+    end
+
+    test "forgetting keys is refused for a connection that has none, and keeps who it is" do
+      Application.put_env(:hal_c2, :aws_cli, fake(self()))
+      {:ok, _} = Aws.handle("save", %{"connection" => %{"name" => "Mine", "type" => "default"}})
+      {:ok, _} = Aws.handle("verify", %{"id" => "mine"})
+
+      assert {:error, _} = Aws.handle("forgetKeys", %{"id" => "mine"})
+      assert {:error, _} = Aws.handle("forgetKeys", %{"id" => "nobody"})
+      assert %{"connections" => [%{"accountId" => "111111111111"}]} = Aws.status()
     end
 
     test "a profile that is not SSO does not sign in" do

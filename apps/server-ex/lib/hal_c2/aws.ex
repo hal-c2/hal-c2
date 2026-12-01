@@ -281,9 +281,18 @@ defmodule HalC2.Aws do
   end
 
   def handle_call({:forget_keys, id}, _from, state) do
-    HalC2.Secrets.delete(secret(id))
-    state = update(state, id, &Map.drop(&1, ~w(accountId arn verifiedAt error)))
-    {:reply, {:ok, view(state)}, publish(state)}
+    case Enum.find(state.connections, &(&1["id"] == id)) do
+      %{"type" => "keys"} ->
+        HalC2.Secrets.delete(secret(id))
+        state = update(state, id, &Map.drop(&1, ~w(accountId arn verifiedAt error)))
+        {:reply, {:ok, view(state)}, publish(state)}
+
+      nil ->
+        {:reply, {:error, "#{id} is not an AWS connection on this MC."}, state}
+
+      _ ->
+        {:reply, {:error, "#{id} does not sign in with access keys."}, state}
+    end
   end
 
   def handle_call({:sign_in, id}, _from, state) do
