@@ -629,6 +629,15 @@ defmodule HalC2.Steps.Flows.Flows do
     context
   end
 
+  step "the scheduled task of {string} records its run as succeeded",
+       %{args: [name]} = context do
+    {:ok, _} = HalC2.ScheduledTasks.subscribe(self())
+    task = await_task_ran(context, name)
+    HalC2.ScheduledTasks.unsubscribe(self())
+    assert %{"lastRunStatus" => "succeeded", "lastRunError" => nil} = task
+    context
+  end
+
   step "the flow {string} with a Slack mention trigger and a state writer",
        %{args: [name]} = context do
     context
@@ -1023,6 +1032,19 @@ defmodule HalC2.Steps.Flows.Flows do
   defp scheduled(context, name) do
     id = flow_id(context, name)
     Enum.find(HalC2.ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == id))
+  end
+
+  # The flow's scheduled task once its run ended; the scheduler tells subscribers of
+  # every change, so each wait is for its next one.
+  defp await_task_ran(context, name) do
+    case scheduled(context, name) do
+      %{"runCount" => n, "lastRunStatus" => status} = task when n > 0 and status != "running" ->
+        task
+
+      _ ->
+        assert_receive {:hal_c2_scheduled_tasks, _, _}, 10_000
+        await_task_ran(context, name)
+    end
   end
 
   defp ok({:ok, at, _offset}), do: {:ok, at}

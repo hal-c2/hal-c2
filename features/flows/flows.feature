@@ -215,6 +215,7 @@ Feature: Flows the user builds from nodes
       And "Digest" is turned on
       When the schedule of "Digest" comes due
       Then "Digest" has run once, started by its schedule
+      And the scheduled task of "Digest" records its run as succeeded
 
     Scenario: A Slack mention starts the flow once, even when Slack delivers it again
       Given Slack is connected
