@@ -9,13 +9,18 @@ import HalC2.Shell
 // `deviceSettings`): the device hub and agent device access on the selected
 // environments, and one environment's device status. Then the environment's
 // Slack connection (SlackSettingsController's `slackSettings`), which its
-// plugins post and listen through.
+// plugins post and listen through, and its AWS connections (`awsSettings`),
+// which flow nodes read billing data with. A client without `awsSettings`
+// leaves the AWS section out.
 SettingsPage {
     id: page
 
     readonly property var settings: Shell.state.deviceSettings ?? null
     readonly property var slack: Shell.state.slackSettings ?? null
     readonly property bool slackIdle: (slack?.pending ?? "") === ""
+    readonly property var aws: Shell.state.awsSettings ?? null
+    readonly property bool awsIdle: (aws?.pending ?? "") === ""
+    readonly property bool awsEditable: awsIdle && (aws?.editable ?? false)
     readonly property bool idle: (settings?.pending ?? "") === ""
     readonly property color muted: Theme.palette.color("inkTertiary", "#a1a1aa")
     readonly property color warning: Theme.palette.color("warningForeground", "#fbbf24")
@@ -399,6 +404,458 @@ SettingsPage {
             enabled: page.slackIdle && (page.slack?.editable ?? false) && slackBot.text.trim().length > 0 && slackApp.text.trim().length > 0
             text: page.slack?.pending === "connect" ? qsTr("Connecting…") : ((page.slack?.tokensSet ?? false) ? qsTr("Replace tokens") : qsTr("Connect"))
             onClicked: slackSection.connectSlack()
+        }
+    }
+
+    SettingsHeading {
+        visible: page.aws !== null
+        text: qsTr("AWS")
+    }
+
+    // Keys are sent once and cleared, like Slack's tokens: the MC keeps them
+    // in its secret store and the page only learns `keysSet`.
+    ColumnLayout {
+        id: awsSection
+
+        readonly property var types: [
+            {
+                id: "profile",
+                label: qsTr("Profile")
+            },
+            {
+                id: "keys",
+                label: qsTr("Access keys")
+            },
+            {
+                id: "assumeRole",
+                label: qsTr("Assume role")
+            },
+            {
+                id: "default",
+                label: qsTr("This MC's credentials")
+            }
+        ]
+        readonly property string type: types[awsType.currentIndex]?.id ?? "profile"
+        readonly property var connections: page.aws?.connections ?? []
+        readonly property var profiles: page.aws?.profiles ?? []
+        readonly property var signIn: page.aws?.signIn ?? null
+
+        function typeLabel(type) {
+            return types.find(t => t.id === type)?.label ?? type;
+        }
+
+        function sso(profile) {
+            return profiles.some(p => p.name === profile && p.sso);
+        }
+
+        function busy(name, id) {
+            return page.aws?.pending === name && page.aws?.pendingId === id;
+        }
+
+        function addConnection() {
+            const connection = {
+                name: awsName.text,
+                type: type,
+                region: awsRegion.text
+            };
+            const payload = {
+                connection: connection
+            };
+            if (type === "profile")
+                connection.profile = awsProfile.currentText;
+            if (type === "assumeRole") {
+                connection.roleArn = awsRoleArn.text;
+                connection.externalId = awsExternalId.text;
+                connection.source = connections[awsSource.currentIndex]?.id ?? "";
+            }
+            if (type === "keys") {
+                payload.accessKeyId = awsKeyId.text;
+                payload.secretAccessKey = awsSecret.text;
+                payload.sessionToken = awsToken.text;
+            }
+            Shell.dispatch("awsSettings.save", payload);
+            awsKeyId.clear();
+            awsSecret.clear();
+            awsToken.clear();
+        }
+
+        objectName: "aws"
+        visible: page.aws !== null
+        Layout.fillWidth: true
+        spacing: Theme.space.sm
+
+        Caption {
+            text: qsTr("Sign-ins this environment uses to read AWS billing data for the nodes you allow.")
+        }
+
+        Caption {
+            objectName: "awsStatusNote"
+            visible: text.length > 0
+            text: page.aws?.statusNote ?? ""
+        }
+
+        RowLayout {
+            visible: (page.aws?.failed ?? false) || !(page.aws?.loaded ?? false) || awsSection.connections.length === 0
+            Layout.fillWidth: true
+            spacing: Theme.space.md
+
+            Label {
+                objectName: "awsStatus"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: (page.aws?.failed ?? false) ? page.danger : page.muted
+                font.pixelSize: Theme.type.body.size
+                text: (page.aws?.failed ?? false) ? qsTr("Could not load AWS") : (page.aws?.loaded ?? false) ? qsTr("No connections yet") : qsTr("Loading…")
+            }
+
+            ShellButton {
+                objectName: "awsRetry"
+                visible: page.aws?.failed ?? false
+                text: qsTr("Try again")
+                onClicked: Shell.dispatch("awsSettings.retry", {})
+            }
+        }
+
+        Repeater {
+            model: awsSection.connections
+
+            delegate: ColumnLayout {
+                id: awsConnection
+
+                required property var modelData
+                readonly property string connectionId: modelData.id
+                readonly property bool keys: modelData.type === "keys"
+                readonly property var usedBy: modelData.usedBy ?? []
+
+                objectName: "aws:" + connectionId
+                Layout.fillWidth: true
+                spacing: Theme.space.xxs
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.space.sm
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space.xxs
+
+                        Label {
+                            text: awsConnection.modelData.name
+                            color: page.foreground
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: Font.Medium
+                        }
+
+                        Caption {
+                            text: {
+                                const c = awsConnection.modelData;
+                                let detail = awsSection.typeLabel(c.type);
+                                if (c.type === "profile" && c.profile)
+                                    detail += " · " + c.profile;
+                                if (c.type === "assumeRole" && c.roleArn)
+                                    detail += " · " + c.roleArn;
+                                if (awsConnection.keys)
+                                    detail += " · " + (c.keysSet ? qsTr("key set") : qsTr("key not set"));
+                                if (c.region)
+                                    detail += " · " + c.region;
+                                return detail;
+                            }
+                        }
+                    }
+
+                    ShellButton {
+                        objectName: "verify"
+                        subtle: true
+                        enabled: page.awsEditable
+                        text: awsSection.busy("verify", awsConnection.connectionId) ? qsTr("Checking…") : qsTr("Verify")
+                        onClicked: Shell.dispatch("awsSettings.verify", {
+                            id: awsConnection.connectionId
+                        })
+                    }
+
+                    ShellButton {
+                        objectName: "signIn"
+                        visible: awsConnection.modelData.type === "profile" && awsSection.sso(awsConnection.modelData.profile)
+                        subtle: true
+                        enabled: page.awsEditable
+                        text: qsTr("Sign in")
+                        onClicked: Shell.dispatch("awsSettings.signIn", {
+                            id: awsConnection.connectionId
+                        })
+                    }
+
+                    ShellButton {
+                        objectName: "forgetKeys"
+                        visible: awsConnection.keys && awsConnection.modelData.keysSet
+                        subtle: true
+                        enabled: page.awsEditable
+                        text: qsTr("Forget key")
+                        onClicked: Shell.dispatch("awsSettings.forgetKeys", {
+                            id: awsConnection.connectionId
+                        })
+                    }
+
+                    ShellButton {
+                        objectName: "remove"
+                        subtle: true
+                        enabled: page.awsEditable && awsConnection.usedBy.length === 0
+                        toolTip: awsConnection.usedBy.length > 0 ? qsTr("%1 takes on its role with this connection.").arg(awsConnection.usedBy.join(", ")) : ""
+                        text: qsTr("Remove")
+                        onClicked: Shell.dispatch("awsSettings.remove", {
+                            id: awsConnection.connectionId
+                        })
+                    }
+                }
+
+                Label {
+                    objectName: "identity"
+                    visible: text.length > 0
+                    Layout.fillWidth: true
+                    text: awsConnection.modelData.error ?? (awsConnection.modelData.accountId ? qsTr("Account %1 · %2").arg(awsConnection.modelData.accountId).arg(awsConnection.modelData.arn ?? "") : "")
+                    color: awsConnection.modelData.error ? page.danger : page.muted
+                    font.pixelSize: Theme.type.meta.size
+                    wrapMode: Text.WrapAnywhere
+                }
+
+                // A key forgotten is set again here, without making the
+                // connection anew.
+                RowLayout {
+                    visible: awsConnection.keys && !awsConnection.modelData.keysSet
+                    Layout.fillWidth: true
+                    spacing: Theme.space.sm
+
+                    ShellTextField {
+                        id: keyId
+                        Layout.fillWidth: true
+                        enabled: page.aws?.editable ?? false
+                        echoMode: TextInput.Password
+                        maximumLength: 128
+                        placeholderText: qsTr("Access key ID")
+                        Accessible.name: qsTr("Access key ID for %1").arg(awsConnection.modelData.name)
+                    }
+
+                    ShellTextField {
+                        id: secret
+                        Layout.fillWidth: true
+                        enabled: page.aws?.editable ?? false
+                        echoMode: TextInput.Password
+                        maximumLength: 512
+                        placeholderText: qsTr("Secret access key")
+                        Accessible.name: qsTr("Secret access key for %1").arg(awsConnection.modelData.name)
+                    }
+
+                    ShellButton {
+                        objectName: "saveKeys"
+                        enabled: page.awsEditable && keyId.text.trim().length > 0 && secret.text.trim().length > 0
+                        text: qsTr("Save key")
+                        onClicked: {
+                            Shell.dispatch("awsSettings.saveKeys", {
+                                id: awsConnection.connectionId,
+                                accessKeyId: keyId.text,
+                                secretAccessKey: secret.text
+                            });
+                            keyId.clear();
+                            secret.clear();
+                        }
+                    }
+                }
+            }
+        }
+
+        // The SSO sign-in under way: its device code and where to confirm it.
+        RowLayout {
+            objectName: "awsSignIn"
+            visible: awsSection.signIn !== null
+            Layout.fillWidth: true
+            spacing: Theme.space.md
+
+            TextEdit {
+                Layout.fillWidth: true
+                readOnly: true
+                selectByMouse: true
+                wrapMode: Text.Wrap
+                color: awsSection.signIn?.status === "failed" ? page.danger : page.foreground
+                font.pixelSize: Theme.type.body.size
+                text: {
+                    const signIn = awsSection.signIn;
+                    switch (signIn?.status) {
+                    case "waiting":
+                        return qsTr("Enter the code %1 at %2 to sign in %3.").arg(signIn.code).arg(signIn.url).arg(signIn.profile);
+                    case "failed":
+                        return signIn.error ?? qsTr("The sign-in failed.");
+                    default:
+                        return qsTr("Starting the sign-in…");
+                    }
+                }
+            }
+
+            ShellButton {
+                objectName: "awsCopyCode"
+                visible: awsSection.signIn?.status === "waiting"
+                subtle: true
+                text: qsTr("Copy code")
+                onClicked: Shell.dispatch("awsSettings.copyCode", {})
+            }
+        }
+
+        Label {
+            objectName: "awsError"
+            visible: text.length > 0
+            Layout.fillWidth: true
+            text: page.aws?.error ?? ""
+            color: page.danger
+            font.pixelSize: Theme.type.meta.size
+            wrapMode: Text.Wrap
+        }
+
+        Label {
+            text: qsTr("Add a connection")
+            color: page.foreground
+            font.pixelSize: Theme.type.body.size
+            font.weight: Font.Medium
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.space.sm
+
+            ShellTextField {
+                id: awsName
+                objectName: "awsName"
+                Layout.fillWidth: true
+                enabled: page.aws?.editable ?? false
+                maximumLength: 120
+                placeholderText: qsTr("Name")
+                Accessible.name: qsTr("AWS connection name")
+            }
+
+            ShellComboBox {
+                id: awsType
+                objectName: "awsType"
+                outline: true
+                implicitWidth: 200
+                enabled: page.aws?.editable ?? false
+                model: awsSection.types
+                textRole: "label"
+                Accessible.name: qsTr("How it signs in")
+            }
+        }
+
+        ShellComboBox {
+            id: awsProfile
+            objectName: "awsProfile"
+            visible: awsSection.type === "profile"
+            outline: true
+            Layout.fillWidth: true
+            enabled: (page.aws?.editable ?? false) && awsSection.profiles.length > 0
+            model: awsSection.profiles
+            textRole: "name"
+            displayText: awsSection.profiles.length > 0 ? currentText : qsTr("No profiles in this MC's AWS config")
+            Accessible.name: qsTr("AWS profile")
+        }
+
+        ColumnLayout {
+            visible: awsSection.type === "assumeRole"
+            Layout.fillWidth: true
+            spacing: Theme.space.sm
+
+            ShellTextField {
+                id: awsRoleArn
+                objectName: "awsRoleArn"
+                Layout.fillWidth: true
+                enabled: page.aws?.editable ?? false
+                maximumLength: 2048
+                placeholderText: qsTr("Role ARN (arn:aws:iam::…:role/…)")
+                Accessible.name: qsTr("Role ARN")
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space.sm
+
+                ShellTextField {
+                    id: awsExternalId
+                    objectName: "awsExternalId"
+                    Layout.fillWidth: true
+                    enabled: page.aws?.editable ?? false
+                    maximumLength: 1224
+                    placeholderText: qsTr("External ID (optional)")
+                    Accessible.name: qsTr("External ID")
+                }
+
+                ShellComboBox {
+                    id: awsSource
+                    objectName: "awsSource"
+                    outline: true
+                    implicitWidth: 200
+                    enabled: (page.aws?.editable ?? false) && awsSection.connections.length > 0
+                    model: awsSection.connections
+                    textRole: "name"
+                    displayText: awsSection.connections.length > 0 ? qsTr("With %1").arg(currentText) : qsTr("Add a connection to take it on with")
+                    Accessible.name: qsTr("Connection the role is taken on with")
+                }
+            }
+        }
+
+        ColumnLayout {
+            visible: awsSection.type === "keys"
+            Layout.fillWidth: true
+            spacing: Theme.space.sm
+
+            ShellTextField {
+                id: awsKeyId
+                objectName: "awsAccessKeyId"
+                Layout.fillWidth: true
+                enabled: page.aws?.editable ?? false
+                echoMode: TextInput.Password
+                maximumLength: 128
+                placeholderText: qsTr("Access key ID (AKIA…)")
+                Accessible.name: qsTr("AWS access key ID")
+            }
+
+            ShellTextField {
+                id: awsSecret
+                objectName: "awsSecretAccessKey"
+                Layout.fillWidth: true
+                enabled: page.aws?.editable ?? false
+                echoMode: TextInput.Password
+                maximumLength: 512
+                placeholderText: qsTr("Secret access key")
+                Accessible.name: qsTr("AWS secret access key")
+            }
+
+            ShellTextField {
+                id: awsToken
+                objectName: "awsSessionToken"
+                Layout.fillWidth: true
+                enabled: page.aws?.editable ?? false
+                echoMode: TextInput.Password
+                maximumLength: 4096
+                placeholderText: qsTr("Session token (optional)")
+                Accessible.name: qsTr("AWS session token")
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.space.sm
+
+            ShellTextField {
+                id: awsRegion
+                objectName: "awsRegion"
+                Layout.fillWidth: true
+                enabled: page.aws?.editable ?? false
+                maximumLength: 32
+                placeholderText: qsTr("Region (optional, e.g. us-east-1)")
+                Accessible.name: qsTr("AWS region")
+            }
+
+            ShellButton {
+                objectName: "awsAdd"
+                enabled: page.awsEditable && awsName.text.trim().length > 0
+                text: page.aws?.pending === "save" ? qsTr("Adding…") : qsTr("Add")
+                onClicked: awsSection.addConnection()
+            }
         }
     }
 }

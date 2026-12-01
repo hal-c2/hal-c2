@@ -10,6 +10,7 @@ pub mod alert;
 pub mod appearance_rows;
 pub mod archived_threads;
 pub mod attachment_viewer;
+pub mod aws_settings;
 pub mod centre;
 pub mod checkpoint_edit;
 pub mod cliproxyapi;
@@ -236,6 +237,7 @@ pub fn register(steps: &mut Steps) {
     header::register(steps);
     idle::register(steps);
     integrations_settings::register(steps);
+    aws_settings::register(steps);
     keybinding::register(steps);
     keymap::register(steps);
     launch::register(steps);
