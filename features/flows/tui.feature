@@ -106,7 +106,12 @@ Feature: Flows in the terminal
       And the user runs the flow now
       Then the MC is asked to run the flow
       And the status says "Run requested."
-      And the outline offers to cancel the "running" run
+
+    Scenario: A run that is going can be cancelled
+      Given the MC has a flow "Triage" that is on
+      And a run of "Triage" is going
+      When the user opens the flow "Triage"
+      Then the outline offers to cancel the "running" run
 
     Scenario: A run that waits behind another reads as queued
       Given the MC has a flow "Triage" that is on
