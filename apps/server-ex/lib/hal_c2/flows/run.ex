@@ -91,7 +91,7 @@ defmodule HalC2.Flows.Run do
     required = if spec, do: for(%{"optional" => false} = p <- spec["inputs"], do: p), else: []
 
     cond do
-      (spec && spec["role"] == "source") and id != fired ->
+      spec != nil and spec["role"] == "source" and id != fired ->
         skip(flow_id, run_id, id, acc)
 
       edges != [] and done == [] ->
