@@ -1,0 +1,197 @@
+defmodule HalC2.Flows.ShippedTest do
+  @moduledoc """
+  A plugin's flow on a running MC, driven as clients drive it (`HalC2.Flows.Rpc`): made
+  when its plugin starts, rebased when the plugin's package changes, held while a change
+  no longer fits, and put back by `flow.node.reset`, `flow.reset` and `flow.duplicate`.
+  """
+  use ExUnit.Case, async: false
+
+  alias HalC2.{Flows, Plugins, Streams}
+  alias HalC2.Flows.{Rpc, Shipped}
+
+  @moduletag :tmp_dir
+  @moduletag capture_log: true
+
+  @flow "plugin:shipper:actions"
+
+  setup %{tmp_dir: dir} do
+    bundled = Application.fetch_env(:hal_c2, :bundled_plugins)
+
+    on_exit(fn ->
+      case bundled do
+        {:ok, value} -> Application.put_env(:hal_c2, :bundled_plugins, value)
+        :error -> Application.delete_env(:hal_c2, :bundled_plugins)
+      end
+    end)
+
+    Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
+    Application.put_env(:hal_c2, :settings_check_ms, nil)
+    Application.put_env(:hal_c2, :bundled_plugins, [])
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(HalC2.Streams)
+    start_supervised!(HalC2.Settings)
+    start_supervised!(Plugins)
+    start_supervised!(Flows.Supervisor)
+    :ok
+  end
+
+  test "a plugin's flow is made, rebased onto its update, held, and put back over the wire" do
+    package(actions(ask("m1", "Answer in full.")))
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "shipper", "acceptPermissions" => []})
+
+    assert %{"enabled" => false, "held" => nil, "owner" => %{"pluginId" => "shipper"}} =
+             Flows.get(@flow)
+
+    assert {:ok, _} = rpc("node.update", %{"nodeId" => "ask", "config" => %{"prompt" => "Mine."}})
+    assert stored("ask")["overrides"] == ["config.prompt"]
+
+    # An update keeps what the user changed and takes the rest.
+    package(actions(ask("m2", "Answer briefly.")))
+    assert %{"model" => "m2", "prompt" => "Mine."} = stored("ask")["config"]
+
+    assert {:ok, %{"flowId" => copy}} = rpc("duplicate", %{"name" => "Mine"})
+
+    # An update without the node the user changed holds the flow until it is reset.
+    package(%{"nodes" => [vertex("go", "trigger.manual")], "edges" => []})
+    assert %{"code" => "overrideConflict", "reason" => reason} = Flows.get(@flow)["held"]
+    assert reason =~ "node ask"
+    assert {:error, %{"_tag" => "FlowHeld"}} = rpc("runNow", %{})
+
+    assert {:ok, _} = rpc("node.reset", %{"nodeIds" => ["ask"]})
+    assert stored("ask") == nil
+    assert Flows.get(@flow)["held"] == nil
+
+    # A reset forgets every change; the copy is the user's and keeps theirs.
+    package(actions(ask("m3", "Answer in full.")))
+    assert {:ok, _} = rpc("node.update", %{"nodeId" => "ask", "label" => "Mine"})
+    assert {:ok, _} = rpc("reset", %{})
+    assert %{"label" => nil, "overrides" => [], "config" => %{"model" => "m3"}} = stored("ask")
+    assert %{"config" => %{"prompt" => "Mine.", "model" => "m2"}} = stored("ask", copy)
+
+    assert {:error, message} = Rpc.handle("reset", %{"flowId" => copy})
+    assert message =~ "Only a plugin's flow"
+  end
+
+  # Regression: only a reset or a plugin's change worked a hold out again, so removing the
+  # wire a hold named left the flow held.
+  test "removing the wire a hold names lets the flow run" do
+    package(%{
+      "nodes" => [vertex("go", "trigger.manual"), ask("m1", "Answer in full.")],
+      "edges" => [edge("go", "event", "ask", "prompt")]
+    })
+
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "shipper", "acceptPermissions" => []})
+    assert %{"code" => "overrideConflict", "reason" => reason} = Flows.get(@flow)["held"]
+    assert reason =~ "The plugin's wire from the trigger.manual node go"
+
+    [edge] = Map.keys(Shipped.full_graph(Streams.state(Flows.stream_id(@flow))).edges)
+    assert {:ok, _} = rpc("edge.disconnect", %{"edgeIds" => [edge]})
+    assert Flows.get(@flow)["held"] == nil
+  end
+
+  # Regression: a removed plugin's flows stayed, held as if the plugin were only off.
+  test "removing a plugin deletes the flows it shipped and keeps the user's copy" do
+    package(actions(ask("m1", "Answer in full.")))
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "shipper", "acceptPermissions" => []})
+    assert {:ok, %{"flowId" => copy}} = rpc("duplicate", %{"name" => "Mine"})
+
+    assert {:ok, _} = Plugins.handle("disable", %{"id" => "shipper"})
+    assert %{"code" => "pluginOff"} = Flows.get(@flow)["held"]
+
+    # Regression: the refusal to put a flow back while its plugin is off had no tag.
+    for {method, input} <- [{"reset", %{}}, {"node.reset", %{"nodeIds" => ["ask"]}}] do
+      assert {:error, %{"_tag" => "FlowHeld", "hold" => %{"code" => "pluginOff"}}} =
+               rpc(method, input)
+    end
+
+    File.rm_rf!(dir())
+    assert {:ok, _} = Plugins.handle("rescan", %{})
+    assert Flows.get(@flow) == nil
+    assert %{"name" => "Mine"} = Flows.get(copy)
+  end
+
+  # A new flow's row takes its revision only once its graph is written, so a write the
+  # store refuses leaves it without one, and the next refresh writes the graph.
+  test "a plugin's flow whose graph was never written gets it on the next refresh" do
+    package(actions(ask("m1", "Answer in full.")))
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "shipper", "acceptPermissions" => []})
+    shipped = stored("ask")
+
+    assert {:ok, _} = Shipped.write(@flow, fn _ -> HalC2.Flows.Overrides.empty() end)
+
+    Streams.transact(Flows.index(), :flow, fn state ->
+      now = HalC2.StreamState.get(state, "flow")[@flow]
+      next = put_in(now, ["owner", "revision"], nil)
+      {[{"flow", @flow, HalC2.Patch.diff(now, next)}], :ok}
+    end)
+
+    assert stored("ask") == nil
+    assert Shipped.refresh() == :ok
+    assert stored("ask") == shipped
+    assert is_binary(Flows.get(@flow)["owner"]["revision"])
+  end
+
+  defp rpc(method, input), do: Rpc.handle(method, Map.put_new(input, "flowId", @flow))
+
+  defp stored(id, flow \\ @flow),
+    do: Shipped.full_graph(Streams.state(Flows.stream_id(flow))).nodes[id]
+
+  defp vertex(id, type, config \\ %{}),
+    do: %{"id" => id, "type" => type, "config" => config, "position" => %{"x" => 0, "y" => 0}}
+
+  defp ask(model, prompt),
+    do: vertex("ask", "agent.run", %{"model" => model, "prompt" => prompt})
+
+  defp edge(a, pa, b, pb),
+    do: %{"from" => %{"nodeId" => a, "port" => pa}, "to" => %{"nodeId" => b, "port" => pb}}
+
+  # A manual trigger feeding a template feeding `ask`.
+  defp actions(ask) do
+    %{
+      "nodes" => [
+        vertex("go", "trigger.manual"),
+        vertex("brief", "text.template", %{"template" => "Plan."}),
+        ask
+      ],
+      "edges" => [
+        edge("go", "event", "brief", "variables"),
+        edge("brief", "text", "ask", "prompt")
+      ]
+    }
+  end
+
+  defp dir, do: Path.join([HalC2.Paths.data_dir(), "plugins", "shipper"])
+
+  # Writes the package `shipper` shipping `graph` as its flow `actions`, and rescans; a
+  # changed file is a new revision.
+  defp package(graph) do
+    File.mkdir_p!(Path.join(dir(), "flows"))
+    File.mkdir_p!(Path.join(dir(), "mc"))
+
+    File.write!(Path.join([dir(), "mc", "shipper.ex"]), """
+    defmodule HalC2FlowsShippedTest.Shipper do
+      @behaviour HalC2.Plugins.Extension
+      def node_types, do: []
+    end
+    """)
+
+    File.write!(Path.join([dir(), "flows", "actions.json"]), JSON.encode!(graph))
+
+    File.write!(
+      Path.join(dir(), "plugin.json"),
+      JSON.encode!(%{
+        "id" => "shipper",
+        "name" => "shipper",
+        "version" => "1",
+        "description" => "Ships a flow.",
+        "apiVersion" => 1,
+        "permissions" => [],
+        "contributes" => %{
+          "flows" => [%{"id" => "actions", "name" => "Actions", "path" => "flows/actions.json"}]
+        }
+      })
+    )
+
+    assert {:ok, _} = Plugins.handle("rescan", %{})
+  end
+end

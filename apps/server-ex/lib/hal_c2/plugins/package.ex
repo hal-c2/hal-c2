@@ -379,6 +379,9 @@ defmodule HalC2.Plugins.Package do
       problem = undeclared_node_permission(json) ->
         {:error, "plugin.json #{problem}"}
 
+      type = core_node_type(json) ->
+        {:error, "plugin.json names a node type #{type}, which is HAL-C2's own."}
+
       unknown = Enum.find(list(json["permissions"]), &(not Map.has_key?(@permissions, &1["id"]))) ->
         {:error, "plugin.json asks for the unknown permission #{inspect(unknown["id"])}."}
 
@@ -467,6 +470,13 @@ defmodule HalC2.Plugins.Package do
     Enum.find_value(Enum.with_index(values), fn {value, i} ->
       if value in Enum.take(values, i), do: "contributes.#{part}[#{i}].#{key}"
     end)
+  end
+
+  # A node type goes by `<pluginId>.<type>`, which must not be a core type's name.
+  defp core_node_type(json) do
+    list((json["contributes"] || %{})["nodeTypes"])
+    |> Enum.map(&"#{json["id"]}.#{&1["type"]}")
+    |> Enum.find(&HalC2.Flows.NodeTypes.module/1)
   end
 
   # A node type may only use what the plugin asks for, so the consent covers it.

@@ -2086,10 +2086,13 @@ defmodule HalC2.Plugins do
     for {key, _} <- :ets.tab2list(@flows), key not in keys, do: :ets.delete(@flows, key)
     :ets.insert(@flows, flows)
 
-    # The flows that use them follow: a plugin's flow is made or rebased, and a flow is
-    # held or let go (`HalC2.Flows.Shipped`). Not before flows start, whose boot does it.
-    if offering() != offered_before and Process.whereis(HalC2.Flows.Lives),
-      do: HalC2.Flows.Shipped.refresh()
+    # The flows that use them follow: a removed plugin's flows go, a plugin's flow is
+    # made or rebased, and a flow is held or let go (`HalC2.Flows.Shipped`). Not before
+    # flows start, whose boot does it.
+    if Process.whereis(HalC2.Flows.Lives) do
+      HalC2.Flows.Shipped.prune(Map.keys(state.plugins))
+      if offering() != offered_before, do: HalC2.Flows.Shipped.refresh()
+    end
 
     # What a plugin that does not run published, gone: one stopped, removed, or removed
     # while the host was down (the heir keeps the values; this run never held the id).

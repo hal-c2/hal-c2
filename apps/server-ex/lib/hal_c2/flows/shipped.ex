@@ -9,7 +9,8 @@ defmodule HalC2.Flows.Shipped do
   flow's hold: its plugin is off (`pluginOff`), a node's type is not offered
   (`nodeTypeMissing`), or a change of the user's no longer fits the plugin's update
   (`overrideConflict`). `HalC2.Plugins` calls it when what the running plugins offer
-  changes, and `HalC2.Flows.boot/0` as flows start.
+  changes, and `HalC2.Flows.boot/0` as flows start; `prune/1` deletes the flows of a
+  plugin that is gone.
 
   The user edits a plugin's flow as any other (`HalC2.Flows`), and the way back is here:
   `reset_nodes/1`, `reset/1`, and `duplicate/1`, a copy of their own.
@@ -31,27 +32,55 @@ defmodule HalC2.Flows.Shipped do
     shipped = HalC2.Plugins.shipped_flows()
     Enum.each(shipped, &materialise/1)
     shipped = Map.new(shipped, &{&1.id, &1})
+    for flow <- Flows.list(), do: settle(flow, shipped[flow["id"]])
+    :ok
+  end
 
-    for flow <- Flows.list() do
-      hold = hold(flow, shipped[flow["id"]])
+  @doc """
+  Works out the flow `flow_id`'s hold again: `HalC2.Flows.transact/2` calls it after an
+  edit of a held flow, so removing the wire or node a hold names lets the flow run.
+  """
+  def settle(flow_id) when is_binary(flow_id) do
+    case Flows.get(flow_id) do
+      nil -> :ok
+      flow -> settle(flow, HalC2.Plugins.shipped_flow(flow_id))
+    end
+  end
 
-      if hold != flow["held"] do
-        Streams.transact(Flows.index(), :flow, fn state ->
-          case StreamState.get(state, "flow")[flow["id"]] do
-            nil -> {[], :ok}
-            now -> {[{"flow", flow["id"], Patch.diff(now, Map.put(now, "held", hold))}], :ok}
-          end
-        end)
+  defp settle(flow, shipped) do
+    hold = hold(flow, shipped)
 
-        if flow["enabled"], do: Live.rearm(flow["id"])
-      end
+    if hold != flow["held"] do
+      Streams.transact(Flows.index(), :flow, fn state ->
+        case StreamState.get(state, "flow")[flow["id"]] do
+          nil -> {[], :ok}
+          now -> {[{"flow", flow["id"], Patch.diff(now, Map.put(now, "held", hold))}], :ok}
+        end
+      end)
+
+      if flow["enabled"], do: Live.rearm(flow["id"])
     end
 
     :ok
   end
 
+  @doc """
+  Deletes the flows of the plugins that are no longer on this MC; `installed` are the
+  ids of those that are, running or not. A copy the user duplicated is theirs and stays.
+  """
+  def prune(installed) do
+    for %{"owner" => %{"type" => "plugin", "pluginId" => plugin}, "id" => id} <- Flows.list(),
+        plugin not in installed,
+        do: Flows.drop(id)
+
+    :ok
+  end
+
   # A shipped flow the MC has not got yet starts as the plugin ships it, turned off; one
-  # it has from another revision is rebased onto this one.
+  # it has from another revision is rebased onto this one. The flow takes the revision
+  # only once its graph is written, so a write the store refuses is tried again on the
+  # next refresh: a new flow starts without one, and a rebase onto nothing is the
+  # plugin's flow as it ships.
   defp materialise(%{id: id} = shipped) do
     owner = %{
       "type" => "plugin",
@@ -61,38 +90,39 @@ defmodule HalC2.Flows.Shipped do
     }
 
     case Flows.get(id) do
-      nil ->
-        at = Entities.now()
-
-        flow = %{
-          "id" => id,
-          "name" => shipped.name,
-          "enabled" => false,
-          "concurrency" => 1,
-          "owner" => owner,
-          "held" => nil,
-          "createdAt" => at,
-          "updatedAt" => at
-        }
-
-        Streams.transact(Flows.index(), :flow, fn _ ->
-          {[{"flow", id, Patch.diff(nil, flow)}], :ok}
-        end)
-
-        write(id, fn _graph -> Overrides.materialise(shipped.base) end)
-
       %{"owner" => %{"revision" => revision}} when revision == shipped.revision ->
         :ok
 
       flow ->
-        write(id, &Overrides.rebase(&1, shipped.base))
-
-        Streams.transact(Flows.index(), :flow, fn state ->
-          now = StreamState.get(state, "flow")[id] || flow
-          next = %{now | "owner" => owner, "updatedAt" => Entities.now()}
-          {[{"flow", id, Patch.diff(now, next)}], :ok}
-        end)
+        with {:ok, flow} <-
+               if(flow, do: {:ok, flow}, else: create(shipped, %{owner | "revision" => nil})),
+             {:ok, _} <- write(id, &Overrides.rebase(&1, shipped.base)) do
+          Streams.transact(Flows.index(), :flow, fn state ->
+            now = StreamState.get(state, "flow")[id] || flow
+            next = %{now | "owner" => owner, "updatedAt" => Entities.now()}
+            {[{"flow", id, Patch.diff(now, next)}], :ok}
+          end)
+        end
     end
+  end
+
+  defp create(%{id: id} = shipped, owner) do
+    at = Entities.now()
+
+    flow = %{
+      "id" => id,
+      "name" => shipped.name,
+      "enabled" => false,
+      "concurrency" => 1,
+      "owner" => owner,
+      "held" => nil,
+      "createdAt" => at,
+      "updatedAt" => at
+    }
+
+    Streams.transact(Flows.index(), :flow, fn _ ->
+      {[{"flow", id, Patch.diff(nil, flow)}], {:ok, flow}}
+    end)
   end
 
   # Why `flow` does not run, or nil. `shipped` is what its plugin ships now, or nil.
@@ -110,7 +140,8 @@ defmodule HalC2.Flows.Shipped do
       |> Enum.sort()
       |> Enum.find(&(NodeTypes.spec(&1) == nil))
 
-    conflicts = if shipped, do: Overrides.conflicts(graph, shipped.base, &port?/3), else: []
+    conflicts =
+      if shipped, do: Overrides.conflicts(graph, shipped.base, &NodeTypes.spec/1), else: []
 
     cond do
       missing ->
@@ -124,13 +155,6 @@ defmodule HalC2.Flows.Shipped do
 
       true ->
         nil
-    end
-  end
-
-  defp port?(type, side, port) do
-    case NodeTypes.spec(type) do
-      nil -> false
-      spec -> Enum.any?(spec[if(side == :in, do: "inputs", else: "outputs")], &(&1["id"] == port))
     end
   end
 
@@ -164,10 +188,18 @@ defmodule HalC2.Flows.Shipped do
       nil ->
         Flows.not_found(flow_id)
 
-      %{"owner" => %{"type" => "plugin", "pluginId" => plugin}} ->
+      %{"owner" => %{"type" => "plugin", "pluginId" => plugin}} = flow ->
         case HalC2.Plugins.shipped_flow(flow_id) do
-          nil -> {:error, "The plugin #{plugin} is off, so its flow cannot be put back now."}
-          shipped -> {:ok, shipped}
+          nil ->
+            {:error,
+             %{
+               "_tag" => "FlowHeld",
+               "message" => "The plugin #{plugin} is off, so its flow cannot be put back now.",
+               "hold" => hold(flow, nil)
+             }}
+
+          shipped ->
+            {:ok, shipped}
         end
 
       _ ->

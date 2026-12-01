@@ -72,7 +72,16 @@ defmodule HalC2.Flows do
   """
   def delete(id) do
     with {:ok, flow} <- fetch(id),
-         :ok <- users(flow) do
+         :ok <- users(flow),
+         do: drop(id)
+  end
+
+  @doc """
+  Deletes the flow `id` whoever owns it, as `delete/1` does: what goes with a plugin
+  that is gone (`HalC2.Flows.Shipped.prune/1`).
+  """
+  def drop(id) do
+    with {:ok, _flow} <- fetch(id) do
       Live.stop(id)
 
       Streams.transact(stream_id(id), :flow, fn state ->
@@ -158,7 +167,8 @@ defmodule HalC2.Flows do
 
   @doc """
   Decides `fun.(state)` in the flow's stream, refusing a flow that does not exist, and
-  re-arms a flow that is on once its nodes changed.
+  re-arms a flow that is on once its nodes changed. A held flow's hold is worked out
+  again, so the edit that settles it lets the flow run (`HalC2.Flows.Shipped.settle/1`).
   """
   def transact(flow_id, fun) when is_binary(flow_id) do
     reply =
@@ -166,7 +176,11 @@ defmodule HalC2.Flows do
         if get(flow_id), do: fun.(state), else: {[], not_found(flow_id)}
       end)
 
-    with {:ok, _} <- reply, do: Live.rearm(flow_id)
+    with {:ok, _} <- reply do
+      if get(flow_id)["held"], do: Shipped.settle(flow_id)
+      Live.rearm(flow_id)
+    end
+
     reply
   end
 
@@ -231,7 +245,8 @@ defmodule HalC2.Flows do
               )
             )
             |> record(
-              Map.keys(input["config"] || %{}) ++ Enum.filter(["label"], &Map.has_key?(input, &1))
+              Enum.map(Map.keys(input["config"] || %{}), &Overrides.config_key/1) ++
+                Enum.filter(["label"], &Map.has_key?(input, &1))
             )
 
           {[{"flowNode", node_id, Patch.diff(node, next)}], {:ok, next}}
@@ -535,9 +550,9 @@ defmodule HalC2.Flows do
 
   @doc """
   Fires a flow's schedule trigger from its scheduled task (`HalC2.ScheduledTasks`):
-  `:ok` once the run is queued, or why not. The scheduler starts before flows do, so
-  a task overdue as the MC starts can fire first; that run fails saying so, and the
-  next goes on schedule.
+  `{:ok, flow_id}` once the run is queued (the scheduler records any other answer as a
+  failed run), or why not. The scheduler starts before flows do, so a task overdue as
+  the MC starts can fire first; that run fails saying so, and the next goes on schedule.
   """
   def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
     with :ok <- started(),
@@ -550,7 +565,7 @@ defmodule HalC2.Flows do
              summary: "On schedule",
              coalesce: true
            }) do
-      :ok
+      {:ok, flow_id}
     else
       {:ok, _} -> {:error, "The flow is turned off."}
       {:error, %{"message" => message}} -> {:error, message}

@@ -53,10 +53,15 @@ Feature: Plugins made of flows, and the user's changes to them
       When the MC looks for plugins
       Then the plugin "greedy" is listed as not loading, naming "slack:write"
 
-    Scenario: A package shipping a flow file that is missing or broken is refused
+    Scenario: A package shipping a flow file that is not there is refused
       Given a plugin "shipper" whose package ships the flow "actions" from a file that is not there
       When the MC looks for plugins
       Then the plugin "shipper" is listed as not loading, naming the flow "actions"
+
+    Scenario: A package shipping a flow whose own edges make a loop is refused
+      Given a plugin "shipper" whose package ships the flow "actions" with edges that make a loop
+      When the MC looks for plugins
+      Then the plugin "shipper" is listed as not loading, naming the flow "actions" and its file
 
   @mc
   Rule: What a plugin ships is listed for the user to accept
@@ -66,7 +71,7 @@ Feature: Plugins made of flows, and the user's changes to them
       When the user lists the MC's plugins
       Then the plugin "shipper" lists the flow "Actions" and the node type "Action"
 
-  @mc @backlog
+  @mc
   Rule: A plugin's flows are listed beside the user's
 
     Scenario: Enabling a plugin lists the flows it ships, owned by it
@@ -81,7 +86,7 @@ Feature: Plugins made of flows, and the user's changes to them
       Then the flow "plugin:shipper:actions" is held because the plugin is off
       And the flow "plugin:shipper:actions" does not run when its trigger fires
 
-    Scenario: A plugin's flow runs again once the plugin is back
+    Scenario: A plugin's flow is no longer held once the plugin is back
       Given the flow "plugin:shipper:actions" held because the plugin "shipper" is off
       When the user enables the plugin "shipper"
       Then the flow "plugin:shipper:actions" is not held
@@ -91,6 +96,12 @@ Feature: Plugins made of flows, and the user's changes to them
       When the user disables the plugin "typer"
       Then the flow "Echoes" is held because the node type "typer.echo" is missing
 
+    Scenario: A plugin's flow whose own wire joins ports that do not fit waits, naming the wire
+      Given a plugin "shipper" whose package ships the flow "actions" with a wire from an event to a text
+      When the user enables the plugin "shipper"
+      Then the flow "plugin:shipper:actions" is held because a wire does not fit
+      And the reason names the plugin's wire
+
     Scenario: Removing a plugin removes the flows it shipped and leaves the user's copies
       Given the plugin "shipper" with its flow "actions"
       And the user duplicated the flow "plugin:shipper:actions" as "My actions"
@@ -98,13 +109,13 @@ Feature: Plugins made of flows, and the user's changes to them
       Then no flow "plugin:shipper:actions" is listed
       And the flow "My actions" is listed
 
-  @mc @backlog
+  @mc
   Rule: The MC remembers what the user changed on a plugin's flow
 
     Scenario: Changing a plugin's node records what was changed
       Given the plugin "shipper" with its flow "actions"
       When the user sets the prompt of the node "ask" in the flow "plugin:shipper:actions" to "Be brief."
-      Then the node "ask" records that its "prompt" was changed by the user
+      Then the node "ask" records that its setting "prompt" was changed by the user
 
     Scenario: Moving or renaming a plugin's node is a change too
       Given the plugin "shipper" with its flow "actions"
@@ -143,7 +154,7 @@ Feature: Plugins made of flows, and the user's changes to them
       Then the node "ask" is gone from the flow "plugin:shipper:actions"
       And the flow "plugin:shipper:actions" is not held
 
-  @mc @backlog
+  @mc
   Rule: The way back from the user's changes
 
     Scenario: Resetting a node puts back what the plugin ships
@@ -177,7 +188,7 @@ Feature: Plugins made of flows, and the user's changes to them
       Then the flow "My actions" is the user's, turned off, with the node "ask" prompting "Be brief."
       And a plugin update leaves the flow "My actions" as it was
 
-  @mc @backlog
+  @mc
   Rule: A plugin's flow reads its plugin's settings when it runs
 
     Scenario: A setting node hands on the plugin's setting as it is when the flow runs
@@ -197,6 +208,7 @@ Feature: Plugins made of flows, and the user's changes to them
       When the flow "plugin:shipper:actions" runs
       Then the setting node fails with "secret"
 
+  # Backlog: needs node types the MC does not have yet (hal-c2/hal-c2#1931).
   @mc @backlog
   Rule: Agent pipelines share their nodes
 
@@ -253,6 +265,7 @@ Feature: Plugins made of flows, and the user's changes to them
       When the flow runs for issue 12
       Then issue 12 has the comment
 
+  # Backlog: needs the planner's settings and its flow kept as one (hal-c2/hal-c2#1932).
   @mc @backlog @plugin-planner
   Rule: The planner's actions are a flow it ships
 
@@ -265,7 +278,7 @@ Feature: Plugins made of flows, and the user's changes to them
       Given the planner is enabled
       When the user sets the prompt of the planner's action "validate" to "Check it twice."
       Then the node "validate" in the flow "plugin:planner:actions" prompts "Check it twice."
-      And the node "validate" records that its "prompt" was changed by the user
+      And the node "validate" records that its setting "prompt" was changed by the user
 
     Scenario: Resetting an action's prompt resets its node
       Given the user changed the prompt of the planner's action "validate"
@@ -299,9 +312,15 @@ Feature: Plugins made of flows, and the user's changes to them
       When the user opens it in the editor
       Then the editor says why it is held and offers to reset the node it names
 
-    Scenario: The user resets or duplicates a plugin's flow from the editor
+    Scenario: The user resets a plugin's flow from the editor
+      Given the user changed the node "ask" in the flow "plugin:shipper:actions"
+      When the user resets the flow from the editor
+      Then no node of the flow shows changes
+
+    Scenario: The user duplicates a plugin's flow from the editor
       Given the flow "plugin:shipper:actions" open in the editor
-      Then the user can reset the flow or duplicate it as their own
+      When the user duplicates the flow from the editor as "Mine"
+      Then the editor opens the user's flow "Mine"
 
     Scenario: Accepting a plugin names the flows and node types it ships
       Given a plugin "shipper" waiting for the user to accept it

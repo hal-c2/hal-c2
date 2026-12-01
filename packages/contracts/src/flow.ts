@@ -113,7 +113,10 @@ export const FlowNode = Schema.Struct({
   position: FlowPosition,
   collapsed: Schema.Boolean,
   origin: FlowOrigin,
-  /** What the user changed on a plugin's node: config keys, `"label"`, `"position"`. */
+  /**
+   * What the user changed on a plugin's node: `"config.<key>"` for each config key,
+   * `"label"` and `"position"`.
+   */
   overrides: Schema.Array(Schema.String),
   hidden: Schema.Boolean,
 });
