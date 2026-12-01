@@ -623,25 +623,31 @@ defmodule HalC2.Muse.ThreadRuntime do
   end
 
   # HAL-C2's tools, optional: Muse fails a whole run when a required server is unreachable.
+  # The user's HTTP connectors (`HalC2.Mcp.Connectors.muse/1`) join them, optional too.
   defp config(%{mcp?: true} = state, _turn) do
-    case HalC2.Mcp.for_agent(state.thread_id, Entities.instance(state.turn.ids)) do
-      %{url: url, authorization: authorization} ->
-        %{
-          "config" => %{
-            "mcpServers" => %{
-              "hal-c2" => %{
-                "transport" => "streamableHttp",
-                "mode" => "optional",
-                "url" => url,
-                "headers" => %{"Authorization" => authorization}
-              }
+    hal_c2 =
+      case HalC2.Mcp.for_agent(state.thread_id, Entities.instance(state.turn.ids)) do
+        %{url: url, authorization: authorization} ->
+          %{
+            "hal-c2" => %{
+              "transport" => "streamableHttp",
+              "mode" => "optional",
+              "url" => url,
+              "headers" => %{"Authorization" => authorization}
             }
           }
-        }
 
-      _ ->
-        %{}
-    end
+        _ ->
+          %{}
+      end
+
+    servers =
+      Map.merge(
+        HalC2.Mcp.Connectors.muse(HalC2.Mcp.Connectors.for_thread(state.thread_id)),
+        hal_c2
+      )
+
+    if servers == %{}, do: %{}, else: %{"config" => %{"mcpServers" => servers}}
   end
 
   defp config(_state, _turn), do: %{}

@@ -380,6 +380,10 @@ export function applyServerSettingsPatch(
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
       : {}),
+    ...(patch.mcpConnectors !== undefined ? { mcpConnectors: patch.mcpConnectors } : {}),
+    ...(patch.disabledMcpConnectors !== undefined
+      ? { disabledMcpConnectors: patch.disabledMcpConnectors }
+      : {}),
     ...(usageLimitSourcesPatch !== undefined
       ? {
           usageLimitSources: mergeSettingsEntries(
