@@ -498,8 +498,15 @@ defmodule HalC2.Plugins.Sandbox do
   @impl true
   def terminate(_reason, state) do
     # Now rather than when the registry hears of the exit, so the plugin starting
-    # again at once can name its new sandbox.
-    if state.registered, do: Registry.unregister(__MODULE__.Registry, state.id)
+    # again at once can name its new sandbox. A registry already gone has forgotten it.
+    if state.registered do
+      try do
+        Registry.unregister(__MODULE__.Registry, state.id)
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
     if state.sub, do: Subprocess.stop(state.sub, 1_000)
     fail_pending(state, "#{state.id}'s sandbox stopped with the plugin.")
 

@@ -39,6 +39,7 @@ defmodule HalC2.Test.Features do
       # Module names come from the file path: `Features.Threads.SettleTest`.
       |> Enum.map(&%{&1 | file: Path.relative_to(&1.file, Path.dirname(@root))})
       |> Enum.map(&skip_without_fuse/1)
+      |> Enum.map(&skip_without_bwrap/1)
 
     Cucumber.RunCoordinator.ensure_started()
 
@@ -136,6 +137,20 @@ defmodule HalC2.Test.Features do
           "(vp run build:machine-files): #{reason}"
       )
 
+      %{feature | tags: ["skip" | feature.tags]}
+    else
+      _ -> feature
+    end
+  end
+
+  # These run a plugin's pure code in its sandbox (`HalC2.Plugins.Sandbox`); a machine
+  # without bubblewrap and unprivileged user namespaces skips them, saying why.
+  @bwrap ~w(features/flows/sandbox.feature)
+
+  defp skip_without_bwrap(feature) do
+    with true <- feature.file in @bwrap,
+         {:error, reason} <- HalC2.Plugins.Sandbox.check() do
+      IO.puts(:stderr, "skipping #{feature.file}: #{reason}")
       %{feature | tags: ["skip" | feature.tags]}
     else
       _ -> feature
