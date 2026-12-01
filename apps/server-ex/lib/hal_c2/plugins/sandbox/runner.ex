@@ -70,6 +70,8 @@ defmodule HalC2.Plugins.Sandbox.Runner do
   end
 
   # The compiler's first error says why, where the exception only says that it failed.
+  # Compiling the plugin's pure code is the sandbox's purpose; this runs only inside it.
+  # sobelow_skip ["RCE.Compile"]
   defp compile_file(file) do
     {result, diagnostics} =
       Code.with_diagnostics(fn ->

@@ -144,7 +144,8 @@ defmodule HalC2.Test.Features do
   end
 
   # These run a plugin's pure code in its sandbox (`HalC2.Plugins.Sandbox`); a machine
-  # without bubblewrap and unprivileged user namespaces skips them, saying why.
+  # without bubblewrap and unprivileged user namespaces skips them, saying why
+  # (Ubuntu 24.04's AppArmor refuses the namespaces, hal-c2/hal-c2#1909).
   @bwrap ~w(features/flows/sandbox.feature)
 
   defp skip_without_bwrap(feature) do

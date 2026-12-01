@@ -52,6 +52,7 @@ defmodule HalC2.Plugins.Sandbox do
   # Below what `HalC2.Plugins.Sandbox.Runner` and `HalC2.Subprocess` take.
   @max_request 8 * 1024 * 1024
   @apps [:kernel, :stdlib, :compiler, :elixir, :logger]
+  @namespaces ~w(--unshare-all --unshare-user --disable-userns)
 
   @type server :: String.t() | GenServer.server()
 
@@ -159,14 +160,37 @@ defmodule HalC2.Plugins.Sandbox do
 
   @doc """
   Whether this machine can sandbox plugin code: `:ok`, or `{:error, reason}` saying
-  what it lacks. Linux with bubblewrap and prlimit only, for now.
+  what it lacks. Linux with bubblewrap and prlimit only, for now, and only where
+  bubblewrap may create user namespaces, which it tries by running `true` in them.
   """
   @spec check() :: :ok | {:error, String.t()}
   def check do
     with {:ok, _tools} <- tools(), do: :ok
   end
 
+  # The tools, once bubblewrap has shown it can make the sandbox's namespaces. Not
+  # cached: it takes milliseconds, boots are rare, and a fixed machine works at once.
+  # bubblewrap as found on PATH, with fixed arguments and no shell.
+  # sobelow_skip ["CI.System"]
   defp tools do
+    with {:ok, tools} <- executables() do
+      argv = @namespaces ++ ~w(--ro-bind / / true)
+
+      case System.cmd(tools.bwrap, argv, stderr_to_stdout: true) do
+        {_, 0} ->
+          {:ok, tools}
+
+        {output, status} ->
+          {:error,
+           "Sandboxed plugin code needs unprivileged user namespaces, and bubblewrap could " <>
+             "not create them here (status #{status}: #{String.trim(output)}). Ubuntu 24.04 " <>
+             "and later block them with AppArmor: give bwrap an AppArmor profile, or set " <>
+             "the sysctl kernel.apparmor_restrict_unprivileged_userns=0."}
+      end
+    end
+  end
+
+  defp executables do
     linux? = Application.get_env(:hal_c2, :os_type, :os.type()) == {:unix, :linux}
 
     case {linux?, System.find_executable("bwrap"), System.find_executable("prlimit")} do
@@ -199,7 +223,8 @@ defmodule HalC2.Plugins.Sandbox do
 
       {:ok,
        [tools.prlimit, "--as=#{@memory}", tools.bwrap] ++
-         ~w(--unshare-all --unshare-user --disable-userns --die-with-parent --new-session --clearenv) ++
+         @namespaces ++
+         ~w(--die-with-parent --new-session --clearenv) ++
          ["--setenv", "ROOTDIR", "/otp", "--setenv", "BINDIR", "/otp/#{erts}/bin"] ++
          ~w(--setenv EMU beam --setenv PROGNAME erl) ++
          system_libraries() ++
@@ -245,6 +270,8 @@ defmodule HalC2.Plugins.Sandbox do
   end
 
   # The runner's code as this MC has it, written whole before it replaces the last.
+  # A fixed folder in the MC's cache and the runner's own module name: no plugin input.
+  # sobelow_skip ["Traversal.FileModule"]
   defp write_runner do
     dir = Path.join(HalC2.Paths.cache_dir(), "plugin-sandbox")
     {Runner, binary, _} = :code.get_object_code(Runner)

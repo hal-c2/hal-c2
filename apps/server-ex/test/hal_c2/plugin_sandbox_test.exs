@@ -211,6 +211,29 @@ defmodule HalC2.PluginSandboxTest do
     assert message =~ "undefined variable"
   end
 
+  test "a machine whose bubblewrap is refused user namespaces says so, and nothing boots",
+       %{pure: pure, tmp_dir: dir} do
+    bin = Path.join(dir, "bin")
+    File.mkdir_p!(bin)
+    refusal = "bwrap: setting up uid map: Permission denied"
+
+    for {tool, script} <- [{"bwrap", "echo '#{refusal}' >&2; exit 1"}, {"prlimit", "exit 0"}] do
+      File.write!(Path.join(bin, tool), "#!/bin/sh\n#{script}\n")
+      File.chmod!(Path.join(bin, tool), 0o755)
+    end
+
+    path = System.get_env("PATH")
+    on_exit(fn -> System.put_env("PATH", path) end)
+    System.put_env("PATH", bin)
+
+    assert {:error, why} = Sandbox.check()
+    assert why =~ refusal
+    assert why =~ "kernel.apparmor_restrict_unprivileged_userns"
+
+    assert Sandbox.call(sandbox(pure), "Probe", "add", [1, 1]) ==
+             {:error, "probe's sandbox cannot start: #{why}"}
+  end
+
   describe "in the plugin host" do
     setup %{tmp_dir: dir} do
       Application.put_env(:hal_c2, :settings_check_ms, nil)
