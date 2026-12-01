@@ -13,7 +13,8 @@ Feature: Searching a Space and following its links
   so they follow every edit, rename, trash and restore; nothing is kept beside the Space.
 
   Background:
-    Given the Space "Knowledge"
+    Given a connected environment
+    And the Space "Knowledge"
 
   @mc
   Rule: The MC answers searches and link questions
