@@ -63,6 +63,9 @@ defmodule HalC2.Plugins do
   # `{type, %{plugin_id, module, pure, spec}}` per flow node type a running plugin offers; see
   # `node_types/0`.
   @node_types __MODULE__.NodeTypes
+  # `{flowId, %{id, plugin_id, flow_id, name, revision, base}}` per flow a running plugin
+  # ships, `flowId` being `plugin:<pluginId>:<flowId>`; see `shipped_flows/0`.
+  @flows __MODULE__.Flows
   # The pure node types' sandbox, which `feat/flows-sandbox` (#1911) brings.
   @compile {:no_warn_undefined, HalC2.Plugins.Sandbox}
   # `{{:list, pid}, ref}`, `{{:topic, id, topic, pid}, ref}` and `{{:last, id, topic}, value}`.
@@ -433,6 +436,30 @@ defmodule HalC2.Plugins do
       else: @node_types |> :ets.tab2list() |> Enum.map(&elem(&1, 1))
   rescue
     ArgumentError -> []
+  end
+
+  @doc """
+  The flows the running plugins ship (`contributes.flows`), `%{id, plugin_id, flow_id,
+  name, revision, base}` each: `id` is the flow's on this MC (`HalC2.Flows.Shipped`),
+  `base` the shipped file as `HalC2.Flows.Overrides.base/1` reads it, and `revision`
+  the plugin's, which moves when the plugin does. Never waits on the host.
+  """
+  def shipped_flows do
+    if :ets.whereis(@flows) == :undefined,
+      do: [],
+      else: @flows |> :ets.tab2list() |> Enum.map(&elem(&1, 1)) |> Enum.sort_by(& &1.id)
+  rescue
+    ArgumentError -> []
+  end
+
+  @doc "The shipped flow `id` (`plugin:<pluginId>:<flowId>`) while its plugin runs, or nil."
+  def shipped_flow(id) when is_binary(id) do
+    case :ets.whereis(@flows) != :undefined and :ets.lookup(@flows, id) do
+      [{_, entry}] -> entry
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
   end
 
   @doc "The running plugin node type named `type` (`<pluginId>.<type>`), or nil."
@@ -956,6 +983,14 @@ defmodule HalC2.Plugins do
   # runs with the saved ones.
   def settings_now(id, fields), do: current(id, fields)
 
+  @doc """
+  The value the running plugin `id` uses now for its setting `key`, as a flow's
+  `setting` node reads it (`HalC2.Flows.Nodes.Setting`). A secret setting is refused:
+  a run keeps what its nodes hand on.
+  """
+  def setting(id, key) when is_binary(id) and is_binary(key),
+    do: GenServer.call(__MODULE__, {:setting, id, key})
+
   # --- server -------------------------------------------------------------------------
 
   @impl true
@@ -964,6 +999,7 @@ defmodule HalC2.Plugins do
     :ets.new(@providers, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@stays, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@node_types, [:named_table, :protected, :set, read_concurrency: true])
+    :ets.new(@flows, [:named_table, :protected, :set, read_concurrency: true])
     :ok = HalC2.Settings.watch(self())
     dir = Path.join(HalC2.Paths.data_dir(), "plugins")
 
@@ -1000,6 +1036,23 @@ defmodule HalC2.Plugins do
           do: {id, plugin.module, settings(plugin), sup}
 
     {:reply, running, state}
+  end
+
+  def handle_call({:setting, id, key}, _from, state) do
+    reply =
+      case state.plugins[id] do
+        %{sup: sup} = plugin when sup != nil ->
+          case Enum.find(fields(plugin), &(&1["key"] == key)) do
+            nil -> {:error, "The plugin #{id} has no setting #{key}."}
+            %{"secret" => true} -> {:error, "The setting #{key} of #{id} is secret."}
+            _ -> {:ok, Map.get(settings(plugin), key)}
+          end
+
+        _ ->
+          {:error, "The plugin #{id} is off."}
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:running?, id}, _from, state),
@@ -1348,6 +1401,9 @@ defmodule HalC2.Plugins do
 
     if :ets.whereis(@node_types) == :undefined,
       do: :ets.new(@node_types, [:named_table, :protected, :set, read_concurrency: true])
+
+    if :ets.whereis(@flows) == :undefined,
+      do: :ets.new(@flows, [:named_table, :protected, :set, read_concurrency: true])
 
     plugins =
       Map.new(state.plugins, fn {id, plugin} ->
@@ -1866,6 +1922,15 @@ defmodule HalC2.Plugins do
   # it) and is rebuilt as the plugins load when the host starts again.
   # The node types plugin `id` offers: those its manifest declares that its module lists
   # (run in the MC) or, `pure: true`, whose `module` its sandbox answered a spec for.
+  # What the running plugins offer flows: the node types and each shipped flow's revision.
+  defp offering do
+    {@node_types |> :ets.tab2list() |> Enum.map(&elem(&1, 0)) |> Enum.sort(),
+     @flows
+     |> :ets.tab2list()
+     |> Enum.map(fn {key, entry} -> {key, entry.revision} end)
+     |> Enum.sort()}
+  end
+
   defp offered(id, plugin) do
     declared =
       Map.new(
@@ -1910,14 +1975,44 @@ defmodule HalC2.Plugins do
 
   defp namespaced(id, local, module, pure, spec) do
     type = "#{id}.#{local}"
+    spec = spec |> HalC2.Flows.NodeType.spec() |> Map.merge(%{"type" => type, "pluginId" => id})
+    {type, %{plugin_id: id, module: module, pure: pure, spec: spec}}
+  end
 
-    {type,
-     %{
-       plugin_id: id,
-       module: module,
-       pure: pure,
-       spec: Map.merge(spec, %{"type" => type, "pluginId" => id})
-     }}
+  # The flows plugin `id` ships, read from its files once per revision.
+  defp shipped(id, plugin) do
+    revision = revision(plugin)
+    dir = plugin.files || plugin.package
+
+    for %{"id" => flow_id, "path" => path} = flow <-
+          get_in(plugin.manifest, [:package, "contributes", "flows"]) || [],
+        is_binary(dir),
+        key = HalC2.Flows.Shipped.id(id, flow_id),
+        entry = known(key, revision) || read_shipped(dir, path),
+        do:
+          {key,
+           %{
+             id: key,
+             plugin_id: id,
+             flow_id: flow_id,
+             name: flow["name"] || flow_id,
+             revision: revision,
+             base: entry
+           }}
+  end
+
+  defp known(key, revision) do
+    case :ets.lookup(@flows, key) do
+      [{_, %{revision: ^revision, base: base}}] -> base
+      _ -> nil
+    end
+  end
+
+  defp read_shipped(dir, path) do
+    case Package.read_flow(dir, path) do
+      {:ok, base} -> base
+      {:error, _} -> nil
+    end
   end
 
   defp sync(state) do
@@ -1954,9 +2049,25 @@ defmodule HalC2.Plugins do
           row <- offered(id, plugin),
           do: row
 
+    offered_before = offering()
     keys = MapSet.new(types, &elem(&1, 0))
     for {key, _} <- :ets.tab2list(@node_types), key not in keys, do: :ets.delete(@node_types, key)
     :ets.insert(@node_types, types)
+
+    flows =
+      for {id, %{sup: sup} = plugin} <- state.plugins,
+          sup != nil,
+          row <- shipped(id, plugin),
+          do: row
+
+    keys = MapSet.new(flows, &elem(&1, 0))
+    for {key, _} <- :ets.tab2list(@flows), key not in keys, do: :ets.delete(@flows, key)
+    :ets.insert(@flows, flows)
+
+    # The flows that use them follow: a plugin's flow is made or rebased, and a flow is
+    # held or let go (`HalC2.Flows.Shipped`). Not before flows start, whose boot does it.
+    if offering() != offered_before and Process.whereis(HalC2.Flows.Lives),
+      do: HalC2.Flows.Shipped.refresh()
 
     # What a plugin that does not run published, gone: one stopped, removed, or removed
     # while the host was down (the heir keeps the values; this run never held the id).

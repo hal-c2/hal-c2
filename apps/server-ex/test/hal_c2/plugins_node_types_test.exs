@@ -62,6 +62,36 @@ defmodule HalC2.PluginsNodeTypesTest do
     assert reason =~ "typer.echo"
   end
 
+  test "a setting node reads its plugin's setting when it runs, and only in a flow the plugin ships" do
+    package("typer")
+
+    assert {:ok, _} =
+             Plugins.handle("enable", %{"id" => "typer", "acceptPermissions" => ["agentTools"]})
+
+    alias HalC2.Flows.Nodes.Setting
+    ctx = %{flow_id: "plugin:typer:f", owner: %{"type" => "plugin", "pluginId" => "typer"}}
+    assert Setting.run(%{}, %{"key" => "budget"}, ctx) == {:ok, %{"value" => 10}}
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{"id" => "typer", "settings" => %{"budget" => 25}})
+
+    # Read when it runs: the saved value, with nothing copied into the node's config.
+    assert Setting.run(%{}, %{"key" => "budget"}, ctx) == {:ok, %{"value" => 25}}
+
+    assert {:error, reason} = Setting.run(%{}, %{"key" => "token"}, ctx)
+    assert reason =~ "secret"
+    assert {:error, reason} = Setting.run(%{}, %{"key" => "nope"}, ctx)
+    assert reason =~ "no setting nope"
+
+    user = %{ctx | owner: %{"type" => "user"}}
+    assert {:error, reason} = Setting.run(%{}, %{"key" => "budget"}, user)
+    assert reason =~ "only runs in a plugin's flow"
+
+    assert {:ok, _} = Plugins.handle("disable", %{"id" => "typer"})
+    assert {:error, reason} = Setting.run(%{}, %{"key" => "budget"}, ctx)
+    assert reason =~ "is off"
+  end
+
   test "a manifest declaring a node type with a permission the plugin does not ask for is refused" do
     package("greedy", ["slack:write"])
     assert {:ok, %{"plugins" => plugins}} = Plugins.handle("list", %{})
@@ -83,6 +113,10 @@ defmodule HalC2.PluginsNodeTypesTest do
         "description" => "A package offering flow node types.",
         "apiVersion" => 1,
         "permissions" => [%{"id" => "agentTools", "reason" => "The test."}],
+        "settings" => [
+          %{"key" => "budget", "label" => "Budget", "type" => "number", "default" => 10},
+          %{"key" => "token", "label" => "Token", "type" => "secret"}
+        ],
         "contributes" => %{
           "nodeTypes" => [
             %{"type" => "echo", "label" => "Echo", "permissions" => type_permissions}

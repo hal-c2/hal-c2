@@ -71,8 +71,7 @@ defmodule HalC2.Flows.Run do
 
   defp step(flow_id, run_id, graph, node, {fired, payload}, acc) do
     id = node["id"]
-    module = NodeTypes.module(node["type"])
-    spec = module && module.spec()
+    spec = NodeTypes.spec(node["type"])
     edges = Graph.inputs(graph, id)
 
     cond do
@@ -82,7 +81,7 @@ defmodule HalC2.Flows.Run do
       Enum.any?(edges, &(acc.status[&1["from"]["nodeId"]] != "completed")) ->
         skip(flow_id, run_id, id, acc)
 
-      module == nil ->
+      spec == nil ->
         fail(flow_id, run_id, node, "There is no node type #{node["type"]} on this MC.", acc)
 
       missing = Enum.find(spec["inputs"], &(not &1["optional"] and not fed?(edges, &1["id"]))) ->
@@ -94,13 +93,13 @@ defmodule HalC2.Flows.Run do
             {e["to"]["port"], get_in(acc.outputs, [e["from"]["nodeId"], e["from"]["port"]])}
           end)
 
-        run_node(flow_id, run_id, node, module, spec, inputs, payload, acc)
+        run_node(flow_id, run_id, node, spec, inputs, payload, acc)
     end
   end
 
   defp fed?(edges, port), do: Enum.any?(edges, &(&1["to"]["port"] == port))
 
-  defp run_node(flow_id, run_id, node, module, spec, inputs, payload, acc) do
+  defp run_node(flow_id, run_id, node, spec, inputs, payload, acc) do
     id = node["id"]
     set_node(flow_id, run_id, id, %{"status" => "running", "startedAt" => Entities.now()})
 
@@ -117,7 +116,7 @@ defmodule HalC2.Flows.Run do
       counts: fn counts -> set_node(flow_id, run_id, id, %{"counts" => counts}) end
     }
 
-    case safely(fn -> module.run(inputs, node["config"] || %{}, ctx) end) do
+    case safely(fn -> NodeTypes.run(node["type"], inputs, node["config"] || %{}, ctx) end) do
       {:ok, outputs} when is_map(outputs) ->
         typed =
           for %{"id" => port, "type" => type} <- spec["outputs"],

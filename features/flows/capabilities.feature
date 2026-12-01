@@ -128,7 +128,9 @@ Feature: What a flow's nodes may do
         | the user adds the connection "Staging keys" to the node        |
         | the user adds the operation "ce:GetAnomalies" to the node      |
 
-    # Plugin flows are not yet installed into flow streams (HalC2.Flows.Overrides is pure).
+    # Waits on plugin-flows.feature's "A plugin's flows are listed beside the user's", which
+    # installs a plugin's flow; the update's rebase and refresh keep the grant hold today
+    # (test/hal_c2/flows/flow_grants_test.exs).
     @backlog
     Scenario: An update of the plugin that shipped the flow that needs more holds it again
       Given the flow "AWS costs" whose aws.billing node was granted reading with "Prod keys"

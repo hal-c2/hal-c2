@@ -39,6 +39,9 @@ defmodule HalC2.Flows.Rpc do
   defp call("run.cancel", input), do: ack(Flows.cancel_run(input))
   defp call("run.value", input), do: Flows.run_value(input)
   defp call("mermaid", %{"flowId" => id}), do: Flows.mermaid(id)
+  defp call("node.reset", input), do: Flows.Shipped.reset_nodes(input)
+  defp call("reset", input), do: Flows.Shipped.reset(input)
+  defp call("duplicate", input), do: Flows.Shipped.duplicate(input)
 
   defp call(method, _input),
     do: {:error, "flow.#{method} is not served by this MC, or its input is not its shape."}
