@@ -58,6 +58,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.threads_stay?/1" => @reads,
       "HalC2.Plugins.node_types/0" => @reads,
       "HalC2.Plugins.node_type/1" => @reads,
+      "HalC2.Plugins.shipped_flows/0" => @reads,
+      "HalC2.Plugins.shipped_flow/1" => @reads,
       "HalC2.Plugins.run_node/4" =>
         "runs a plugin node type the plugin tables name; changes nothing the model keeps",
       "HalC2.Plugins.sessions/1" => @reads,

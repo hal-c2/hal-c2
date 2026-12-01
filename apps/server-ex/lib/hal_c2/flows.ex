@@ -11,7 +11,7 @@ defmodule HalC2.Flows do
   run at a time; each run is a `HalC2.Flows.Run`.
   """
 
-  alias HalC2.Flows.{Graph, Live, NodeTypes, State}
+  alias HalC2.Flows.{Graph, Live, NodeTypes, Overrides, Shipped, State}
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState, Streams}
 
@@ -66,9 +66,13 @@ defmodule HalC2.Flows do
 
   def set_enabled(_id, _enabled), do: invalid("enabled is true or false.")
 
-  @doc "Deletes a flow with its nodes, edges, runs, files and receipts."
+  @doc """
+  Deletes a flow with its nodes, edges, runs, files and receipts. A plugin's flow goes
+  with its plugin; the user turns it off, or duplicates it to have one of their own.
+  """
   def delete(id) do
-    with {:ok, _} <- fetch(id) do
+    with {:ok, flow} <- fetch(id),
+         :ok <- users(flow) do
       Live.stop(id)
 
       Streams.transact(stream_id(id), :flow, fn state ->
@@ -110,6 +114,14 @@ defmodule HalC2.Flows do
     end)
   end
 
+  defp users(%{"owner" => %{"type" => "plugin", "pluginId" => plugin}}),
+    do:
+      invalid(
+        "The plugin #{plugin} ships this flow, so it goes with the plugin. Turn it off instead."
+      )
+
+  defp users(_flow), do: :ok
+
   defp fetch(id) do
     case get(id) do
       nil -> not_found(id)
@@ -128,9 +140,21 @@ defmodule HalC2.Flows do
 
   # --- nodes and edges ---------------------------------------------------------------
 
-  @doc "The flow's nodes and edges as a `HalC2.Flows.Graph`."
-  def graph(state),
-    do: Graph.new(StreamState.get(state, "flowNode"), StreamState.get(state, "flowEdge"))
+  @doc """
+  The flow's nodes and edges as a `HalC2.Flows.Graph`: what runs and what an edit is
+  checked against. A plugin's nodes and edges the user removed stay in the stream
+  hidden (`HalC2.Flows.Overrides`), and are not in it.
+  """
+  def graph(state) do
+    shown = fn entities ->
+      for {id, e} <- entities, e["hidden"] != true, into: %{}, do: {id, e}
+    end
+
+    Graph.new(
+      shown.(StreamState.get(state, "flowNode")),
+      shown.(StreamState.get(state, "flowEdge"))
+    )
+  end
 
   @doc """
   Decides `fun.(state)` in the flow's stream, refusing a flow that does not exist, and
@@ -180,7 +204,7 @@ defmodule HalC2.Flows do
 
   def update_node(%{"flowId" => flow_id, "nodeId" => node_id} = input) do
     transact(flow_id, fn state ->
-      case StreamState.get(state, "flowNode")[node_id] do
+      case graph(state).nodes[node_id] do
         nil ->
           {[], node_not_found(node_id)}
 
@@ -206,6 +230,9 @@ defmodule HalC2.Flows do
                 else: &1
               )
             )
+            |> record(
+              Map.keys(input["config"] || %{}) ++ Enum.filter(["label"], &Map.has_key?(input, &1))
+            )
 
           {[{"flowNode", node_id, Patch.diff(node, next)}], {:ok, next}}
       end
@@ -217,7 +244,7 @@ defmodule HalC2.Flows do
   def move_nodes(%{"flowId" => flow_id, "moves" => moves}) when is_list(moves) do
     if Enum.all?(moves, &(is_binary(&1["nodeId"]) and position(&1["position"]) == :ok)) do
       transact(flow_id, fn state ->
-        nodes = StreamState.get(state, "flowNode")
+        nodes = graph(state).nodes
 
         case Enum.find(moves, &(nodes[&1["nodeId"]] == nil)) do
           nil ->
@@ -225,6 +252,7 @@ defmodule HalC2.Flows do
               for %{"nodeId" => id, "position" => p} <- moves,
                   node = nodes[id],
                   next = Map.put(node, "position", Map.take(p, ~w(x y))),
+                  next = if(next != node, do: record(next, ["position"]), else: next),
                   next != node,
                   do: {"flowNode", id, Patch.diff(node, next)}
 
@@ -243,10 +271,10 @@ defmodule HalC2.Flows do
 
   def remove_nodes(%{"flowId" => flow_id, "nodeIds" => ids}) when is_list(ids) do
     transact(flow_id, fn state ->
-      graph = graph(state)
-      {_, edges} = Graph.remove_nodes(graph, ids)
-      nodes = for id <- ids, Map.has_key?(graph.nodes, id), do: {"flowNode", id, Patch.delete()}
-      {nodes ++ Enum.map(edges, &{"flowEdge", &1, Patch.delete()}), {:ok, %{}}}
+      graph = Shipped.full_graph(state)
+      shown = graph(state).nodes
+      ids = Enum.filter(ids, &Map.has_key?(shown, &1))
+      {Shipped.changes(graph, Overrides.remove_nodes(graph, ids), flow_id), {:ok, %{}}}
     end)
   end
 
@@ -278,12 +306,19 @@ defmodule HalC2.Flows do
 
   def disconnect(%{"flowId" => flow_id, "edgeIds" => ids}) when is_list(ids) do
     transact(flow_id, fn state ->
-      edges = StreamState.get(state, "flowEdge")
-      {for(id <- ids, Map.has_key?(edges, id), do: {"flowEdge", id, Patch.delete()}), {:ok, %{}}}
+      graph = Shipped.full_graph(state)
+      {Shipped.changes(graph, Overrides.disconnect(graph, ids), flow_id), {:ok, %{}}}
     end)
   end
 
   def disconnect(_input), do: invalid("flowId and edgeIds are required.")
+
+  # On a plugin's node, what the user changed joins its overrides, so the plugin's
+  # update keeps it (`HalC2.Flows.Overrides`).
+  defp record(%{"origin" => "plugin"} = node, keys),
+    do: Map.update(node, "overrides", keys, &Enum.sort(Enum.uniq(&1 ++ keys)))
+
+  defp record(node, _keys), do: node
 
   defp position(%{"x" => x, "y" => y}) when is_number(x) and is_number(y), do: :ok
   defp position(_), do: invalid("A position has a number x and y.")
@@ -542,6 +577,8 @@ defmodule HalC2.Flows do
 
   @doc "Starts the flows that are on, and drops schedule tasks no flow arms any more."
   def boot do
+    # The running plugins' flows, and every flow's hold, before any is armed.
+    Shipped.refresh()
     on = for flow <- list(), flow["enabled"], do: flow["id"]
     Enum.each(on, &Live.ensure/1)
     armed = MapSet.new(Live.armed(:schedule), fn {flow, node, _} -> Live.task_id(flow, node) end)
