@@ -365,6 +365,23 @@ export type FlowMermaidInput = typeof FlowMermaidInput.Type;
 export const FlowMermaidResult = Schema.Struct({ text: Schema.String });
 export type FlowMermaidResult = typeof FlowMermaidResult.Type;
 
+// A plugin's flows: what the user changed on one, and the way back
+
+/** Puts the plugin's nodes back as the plugin ships them; nodes it no longer has go. */
+export const FlowNodeResetInput = Schema.Struct({
+  flowId: FlowId,
+  nodeIds: Schema.Array(FlowNodeId),
+});
+export type FlowNodeResetInput = typeof FlowNodeResetInput.Type;
+
+/** Puts a plugin's flow back as the plugin ships it, forgetting every change. */
+export const FlowResetInput = Schema.Struct({ flowId: FlowId });
+export type FlowResetInput = typeof FlowResetInput.Type;
+
+/** A copy the user owns, turned off; a plugin's update never touches it. */
+export const FlowDuplicateInput = Schema.Struct({ flowId: FlowId, name: TrimmedNonEmptyString });
+export type FlowDuplicateInput = typeof FlowDuplicateInput.Type;
+
 // Errors
 
 /** No such flow, or no such node, edge, run or value in it. */

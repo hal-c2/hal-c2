@@ -23,15 +23,19 @@ defmodule HalC2Plugins.Planner do
   alias HalC2Plugins.Planner.{Plan, Slack, Sync}
 
   @id "planner"
-  @manifest Path.join(__DIR__, "../plugin.json")
-  @external_resource @manifest
-  # The built-in actions as the manifest gives them, so a prompt can be reset to its own.
-  @default_actions @manifest
+  @actions_flow Path.join(__DIR__, "../flows/actions.json")
+  @external_resource @actions_flow
+  # The built-in actions as the plugin's `actions` flow ships them, one
+  # `planner.action` node each, so a prompt can be reset to its own. The manifest's
+  # `actions` setting defaults to the same (`test/planner_actions_flow_test.exs`).
+  @default_actions @actions_flow
                    |> File.read!()
                    |> JSON.decode!()
-                   |> Map.fetch!("settings")
-                   |> Enum.find(&(&1["key"] == "actions"))
-                   |> Map.fetch!("default")
+                   |> Map.fetch!("nodes")
+                   |> Map.new(fn node ->
+                     {node["id"],
+                      Map.merge(node["config"], %{"label" => node["label"], "builtin" => true})}
+                   end)
   @builtin ~w(validate reschedule feedback breakdown status work)
   @modes ~w(approval-required auto-accept-edits auto full-access)
   @choices %{
@@ -141,6 +145,10 @@ defmodule HalC2Plugins.Planner do
   end
 
   defp check_action(id, _action), do: {:error, "actions: #{id} is not an action."}
+
+  # The `planner.action` node the `actions` flow is made of.
+  @impl HalC2.Plugins.Extension
+  def node_types, do: [HalC2Plugins.Planner.ActionNode]
 
   @impl HalC2.Plugins.Extension
   def call("plan", _input, _context), do: {:ok, server(:plan)}
