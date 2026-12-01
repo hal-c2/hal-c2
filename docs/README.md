@@ -16,6 +16,7 @@
 - [Spaces](./user/spaces.md)
 - [Charts on a page](./user/charts.md)
 - [Publishing a page as a site](./user/sites.md)
+- [Flows](./user/flows.md)
 - [SnapShots](./user/snap-shot.md)
 - [Import browser sessions](./user/browser-import.md)
 - [Devices](./user/devices.md)

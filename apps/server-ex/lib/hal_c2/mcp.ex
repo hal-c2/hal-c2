@@ -573,10 +573,14 @@ defmodule HalC2.Mcp do
   defp listed(caller), do: HalC2.Mcp.Tools.list() ++ plugin_tools(caller)
 
   # Tools of the enabled tool packs and extensions (`HalC2.Plugins`) for the caller's
-  # thread; HAL-C2's own keep their names.
+  # thread, then those flows offer (`HalC2.Flows.tools/0`); HAL-C2's own keep their names.
   defp plugin_tools(caller) do
     own = MapSet.new(HalC2.Mcp.Tools.list(), & &1["name"])
-    Enum.reject(HalC2.Plugins.tools(caller.thread_id), &MapSet.member?(own, &1["name"]))
+
+    Enum.reject(
+      HalC2.Plugins.tools(caller.thread_id) ++ HalC2.Flows.tools(),
+      &MapSet.member?(own, &1["name"])
+    )
   end
 
   # A tool's answer as MCP content; a failure is an error result the agent can read.
@@ -606,6 +610,7 @@ defmodule HalC2.Mcp do
 
         true ->
           HalC2.Plugins.call_tool(name, arguments, caller.thread_id) ||
+            HalC2.Flows.call_tool(name, arguments) ||
             HalC2.Mcp.Tools.call(name, arguments, caller)
       end
 

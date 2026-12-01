@@ -1,0 +1,957 @@
+defmodule HalC2.Steps.Flows.Flows do
+  @moduledoc """
+  Steps for `features/flows/flows.feature`. The user's edits and runs go over the
+  socket as `flow.*` RPCs; outcomes are read from the flow's stream. The scenario's
+  flows are `context.flows` (name → id), its current flow `context.flow`, and the
+  nodes it placed `context.nodes` (role → id), the role being how the scenario names
+  the node ("trigger", "template", "state writer"). The last run is `context.run`.
+  The test node types `test.fail` and `test.hold` (`HalC2.Test.FlowNodes`) are on the
+  MC's catalog in every scenario.
+  """
+  use Cucumber.StepDefinition
+  import ExUnit.Assertions
+
+  alias HalC2.{Flows, Patch, StreamState, Streams}
+  alias HalC2.Test.{FakeSlack, Mc, WsClient}
+  alias HalC2.Test.Mc.World
+
+  @follow 81
+  @ended ~w(completed failed cancelled)
+
+  # --- building ------------------------------------------------------------------------
+
+  step "the user creates the flow {string}", %{args: [name]} = context do
+    create(context, name)
+  end
+
+  step("the flow {string}", %{args: [name]} = context, do: create(context, name))
+
+  step "the flow {string} is listed", %{args: [name]} = context do
+    assert listed(context, name)
+    context
+  end
+
+  step "no flow {string} is listed", %{args: [name]} = context do
+    refute listed(context, name)
+    context
+  end
+
+  step "the flow {string} is turned off", %{args: [name]} = context do
+    assert %{"enabled" => false} = Flows.get(flow_id(context, name))
+    context
+  end
+
+  step "the user renames the flow {string} to {string}", %{args: [name, next]} = context do
+    id = flow_id(context, name)
+    {_, context} = World.call!(context, "flow.rename", %{"flowId" => id, "name" => next})
+    put_in(context, [:flows, next], id)
+  end
+
+  step "the user deletes the flow {string}", %{args: [name]} = context do
+    {_, context} = World.call!(context, "flow.delete", %{"flowId" => flow_id(context, name)})
+    context
+  end
+
+  step "nothing is left of the flow {string}", %{args: [name]} = context do
+    id = flow_id(context, name)
+    state = Streams.state(Flows.stream_id(id))
+
+    for kind <- ~w(flowNode flowEdge flowRun), do: assert(StreamState.list(state, kind) == [])
+
+    refute File.exists?(Flows.State.dir(id))
+    assert HalC2.Store.metas(HalC2.Store.path(), Flows.Live.receipt_prefix(id)) == %{}
+    context
+  end
+
+  step "the flow {string} with a manual trigger connected to a template",
+       %{args: [name]} = context do
+    context
+    |> create(name)
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => "Hello {{name}}"})
+    |> connect!({"trigger", "event"}, {"template", "variables"})
+  end
+
+  step "the flow {string} has run once", %{args: [name]} = context do
+    context |> run_now(name) |> await_run()
+  end
+
+  step "the user lists the node types", context do
+    {%{"nodeTypes" => types}, context} = World.call!(ready(context), "flow.nodeTypes", %{})
+    Map.put(context, :node_types, types)
+  end
+
+  step "the catalog has these node types", %{datatable: table} = context do
+    [_header | rows] = table.raw
+    roles = Map.new(context.node_types, &{&1["type"], &1["role"]})
+
+    for [type, role] <- rows,
+        do: assert(roles[type] == role, "#{type} is #{inspect(roles[type])}")
+
+    context
+  end
+
+  step "each node type names its inputs, outputs and settings with their types", context do
+    for spec <- context.node_types do
+      assert is_binary(spec["label"]) and is_binary(spec["category"])
+
+      for port <- spec["inputs"] ++ spec["outputs"],
+          do: assert(%{"id" => _, "label" => _, "type" => type} = port) && is_binary(type)
+
+      for setting <- spec["config"],
+          do: assert(%{"key" => _, "label" => _, "type" => type} = setting) && is_binary(type)
+    end
+
+    context
+  end
+
+  step "another client follows the flow {string}", %{args: [name]} = context do
+    shape = %{
+      "type" => "stream",
+      "mc" => Atom.to_string(node()),
+      "stream" => Flows.stream_id(flow_id(context, name))
+    }
+
+    client = context.mc |> Mc.connect() |> Mc.sub(@follow, shape)
+
+    {_live, frames, client} =
+      WsClient.recv_until(client, &(&1["t"] == "live" and &1["id"] == @follow), 10_000)
+
+    # A snapshot's rows, then the events after it.
+    seen =
+      Enum.reduce(frames, %{}, fn
+        %{"t" => "snapshot", "id" => @follow, "rows" => rows}, seen ->
+          Enum.reduce(rows, seen, fn [kind, id, entity], acc ->
+            Map.put(acc, {kind, id}, entity)
+          end)
+
+        %{"t" => "events", "id" => @follow, "events" => events}, seen ->
+          Enum.reduce(events, seen, fn [_seq, kind, id, patch | _], acc ->
+            Map.put(acc, {kind, id}, Patch.apply(acc[{kind, id}], patch))
+          end)
+
+        _, seen ->
+          seen
+      end)
+
+    context |> World.put_client("follower", client) |> Map.put(:followed, seen)
+  end
+
+  step "it sees both nodes, where they were placed, and the edge between them", context do
+    seen = context.followed
+
+    for role <- ["trigger", "template"] do
+      id = node_id(context, role)
+      assert %{"position" => position} = seen[{"flowNode", id}]
+      assert position == node(context, role)["position"]
+    end
+
+    assert [edge] = for({{"flowEdge", _}, edge} <- seen, edge, do: edge)
+    assert edge["from"] == %{"nodeId" => node_id(context, "trigger"), "port" => "event"}
+    assert edge["to"] == %{"nodeId" => node_id(context, "template"), "port" => "variables"}
+    context
+  end
+
+  step "the user adds a node of the type {string} to {string}",
+       %{args: [type, name]} = context do
+    payload = %{
+      "flowId" => flow_id(context, name),
+      "type" => type,
+      "position" => %{"x" => 0, "y" => 0}
+    }
+
+    {reply, context} = World.call(context, "flow.node.add", payload)
+    Map.put(context, :reply, reply)
+  end
+
+  step "the node is refused because its type is unknown", context do
+    assert {:error, _, %{"_tag" => "FlowNodeTypeUnknown"}} = context.reply
+    context
+  end
+
+  step "the flow {string} has no nodes", %{args: [name]} = context do
+    assert nodes(context, name) == []
+    context
+  end
+
+  step "the user drops both nodes of {string} somewhere else at once",
+       %{args: [name]} = context do
+    dropped = %{"trigger" => %{"x" => 40, "y" => 120}, "template" => %{"x" => 520, "y" => -80}}
+    moves = for {role, at} <- dropped, do: %{"nodeId" => node_id(context, role), "position" => at}
+
+    {_, context} =
+      World.call!(context, "flow.node.move", %{
+        "flowId" => flow_id(context, name),
+        "moves" => moves
+      })
+
+    Map.put(context, :dropped, dropped)
+  end
+
+  step "both nodes are where they were dropped", context do
+    for {role, at} <- context.dropped, do: assert(node(context, role)["position"] == at)
+    context
+  end
+
+  step "the flow {string} with a template {string} named {string}",
+       %{args: [name, template, label]} = context do
+    context
+    |> create(name)
+    |> add("template", "text.template", %{"template" => template}, %{"label" => label})
+  end
+
+  step "the user renames the node {string} to {string}", %{args: [_label, next]} = context do
+    update_node(context, "template", %{"label" => next})
+  end
+
+  step "the user sets the node's template to {string}", %{args: [template]} = context do
+    update_node(context, "template", %{"config" => %{"template" => template}})
+  end
+
+  step "the node {string} has the template {string}", %{args: [label, template]} = context do
+    assert %{"label" => ^label, "config" => %{"template" => ^template}} =
+             node(context, "template")
+
+    context
+  end
+
+  step "the user removes the template from {string}", %{args: [name]} = context do
+    payload = %{"flowId" => flow_id(context, name), "nodeIds" => [node_id(context, "template")]}
+    {_, context} = World.call!(context, "flow.node.remove", payload)
+    context
+  end
+
+  step "the flow {string} has one node and no edges", %{args: [name]} = context do
+    assert [_] = nodes(context, name)
+    assert edges(context, name) == []
+    context
+  end
+
+  step "the flow {string} has two nodes and no edges", %{args: [name]} = context do
+    assert [_, _] = nodes(context, name)
+    assert edges(context, name) == []
+    context
+  end
+
+  step "a page writer in {string}", %{args: [_name]} = context do
+    add(context, "page writer", "page.write")
+  end
+
+  step "a second template in {string}", %{args: [_name]} = context do
+    add(context, "second template", "text.template", %{"template" => "From the second"})
+  end
+
+  step ~r/^the user connects (?<from>the [a-z ]+'s (?:[a-z]+|"[a-z]+" output)|a node that is not in the flow) to (?<to>the [a-z ]+'s [a-z]+)$/,
+       %{args: [from, to]} = context do
+    {reply, context} = connect(context, endpoint(from), endpoint(to))
+    Map.put(context, :reply, reply)
+  end
+
+  step ~r/^the edge is refused because (?<reason>the types differ|it would make a loop|the port is not there|the node is not there)$/,
+       %{args: [reason]} = context do
+    expected =
+      %{
+        "the types differ" => "type",
+        "it would make a loop" => "cycle",
+        "the port is not there" => "port",
+        "the node is not there" => "node"
+      }[reason]
+
+    assert {:error, _, %{"_tag" => "FlowEdgeRefused", "reason" => ^expected}} = context.reply
+    context
+  end
+
+  step "the first template's variables come only from the second template", context do
+    template = node_id(context, "template")
+    into = for e <- edges(context, context.flow), e["to"]["nodeId"] == template, do: e
+    assert [%{"from" => %{"nodeId" => from}, "to" => %{"port" => "variables"}}] = into
+    assert from == node_id(context, "second template")
+    context
+  end
+
+  step "the user disconnects the edge between them", context do
+    [edge] = edges(context, context.flow)
+    payload = %{"flowId" => context.flow, "edgeIds" => [edge["id"]]}
+    {_, context} = World.call!(context, "flow.edge.disconnect", payload)
+    context
+  end
+
+  step "the user asks for the flow {string} as Mermaid", %{args: [name]} = context do
+    {%{"text" => text}, context} =
+      World.call!(context, "flow.mermaid", %{"flowId" => flow_id(context, name)})
+
+    Map.put(context, :mermaid, text)
+  end
+
+  step "the Mermaid has both nodes and an arrow from the trigger to the template", context do
+    text = context.mermaid
+    assert text =~ ~r/^flowchart/
+    assert text =~ ~s(n1["Run by hand"])
+    assert text =~ ~s(n2["Template"])
+    assert text =~ ~r/n1 -->\|"event → variables"\| n2/
+    context
+  end
+
+  # --- runs ----------------------------------------------------------------------------
+
+  step "the flow {string} with a manual trigger, a template {string} and a state writer",
+       %{args: [name, template]} = context do
+    context
+    |> create(name)
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => template})
+    |> add("state writer", "state.write")
+    |> connect!({"trigger", "event"}, {"template", "variables"})
+    |> connect!({"template", "text"}, {"state writer", "value"})
+  end
+
+  step "the user runs {string} now with the name {string}", %{args: [name, person]} = context do
+    context |> run_now(name, %{"name" => person}) |> await_run()
+  end
+
+  step "{string} has run with the name {string}", %{args: [name, person]} = context do
+    context |> run_now(name, %{"name" => person}) |> await_run()
+  end
+
+  step "the user runs {string} now with a name {int} characters long",
+       %{args: [name, length]} = context do
+    context
+    |> Map.put(:long_name, String.duplicate("a", length))
+    |> then(&run_now(&1, name, %{"name" => &1.long_name}))
+    |> await_run()
+  end
+
+  step "the user runs {string} now", %{args: [name]} = context do
+    context |> run_now(name) |> await_run()
+  end
+
+  step "the user runs {string} now twice", %{args: [name]} = context do
+    first = context |> run_now(name) |> await_run()
+    second = first |> run_now(name) |> await_run()
+    Map.put(second, :runs, [first.run, second.run])
+  end
+
+  step ~r/^the run ends (?<status>completed|failed|cancelled)$/,
+       %{args: [status]} = context do
+    context = await_run(context)
+    assert %{"status" => ^status} = run(context), inspect(run(context))
+    context
+  end
+
+  step "the run ends failed with {string}", %{args: [error]} = context do
+    context = await_run(context)
+    assert %{"status" => "failed", "error" => ^error} = run(context)
+    context
+  end
+
+  step "every node of the run is completed", context do
+    statuses = Map.new(run(context)["nodes"], fn {id, entry} -> {id, entry["status"]} end)
+    assert map_size(statuses) == map_size(context.nodes)
+    assert Enum.all?(Map.values(statuses), &(&1 == "completed")), inspect(statuses)
+    context
+  end
+
+  step "the template's preview is {string}", %{args: [preview]} = context do
+    assert run_node(context, "template")["preview"] == preview
+    context
+  end
+
+  step "the user asks for the template's text in that run", context do
+    {reply, context} = value(context, "template", "text")
+    Map.put(context, :reply, reply)
+  end
+
+  step "they get the text {string}", %{args: [text]} = context do
+    assert {:ok, %{"type" => "text", "value" => ^text}} = context.reply
+    context
+  end
+
+  step "the template's preview is at most 2 KB", context do
+    preview = run_node(context, "template")["preview"]
+    assert byte_size(preview) <= 2048
+    assert String.starts_with?(preview, "Hello aaa")
+    context
+  end
+
+  step "the template's whole text can still be fetched", context do
+    {reply, context} = value(context, "template", "text")
+    expected = "Hello " <> context.long_name
+    assert {:ok, %{"value" => ^expected}} = reply
+    context
+  end
+
+  step "the flow {string} where a manual trigger feeds a template and a node that fails",
+       %{args: [name]} = context do
+    context
+    |> create(name)
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => "Fine"})
+    |> add("node that fails", "test.fail")
+    |> connect!({"trigger", "event"}, {"template", "variables"})
+    |> connect!({"trigger", "event"}, {"node that fails", "value"})
+  end
+
+  step "a state writer after the node that fails", context do
+    context
+    |> add("state writer", "state.write")
+    |> connect!({"node that fails", "value"}, {"state writer", "value"})
+  end
+
+  step ~r/^the (?<role>template|state writer) is (?<status>completed|skipped)$/,
+       %{args: [role, status]} = context do
+    assert run_node(context, role)["status"] == status
+    context
+  end
+
+  step "the node that fails is failed with its reason", context do
+    assert %{"status" => "failed", "error" => "It was made to fail."} =
+             run_node(context, "node that fails")
+
+    context
+  end
+
+  step "the flow {string} has run {int} times", %{args: [name, times]} = context do
+    context =
+      context
+      |> create(name)
+      |> add("trigger", "trigger.manual")
+      |> add("template", "text.template", %{"template" => "Hello"})
+      |> connect!({"trigger", "event"}, {"template", "variables"})
+
+    {runs, context} =
+      Enum.map_reduce(1..times, context, fn _, context ->
+        context = context |> run_now(name) |> await_run()
+        {context.run, context}
+      end)
+
+    Map.put(context, :runs, runs)
+  end
+
+  step "the flow {string} keeps {int} runs", %{args: [name, kept]} = context do
+    runs = StreamState.list(flow_state(flow_id(context, name)), "flowRun")
+    assert length(runs) == kept
+    assert MapSet.new(runs, & &1["id"]) == MapSet.new(Enum.take(context.runs, -kept))
+    context
+  end
+
+  step "its first run is gone", context do
+    [first | _] = context.runs
+
+    {reply, context} =
+      World.call(context, "flow.run.value", %{
+        "flowId" => context.flow,
+        "runId" => first,
+        "nodeId" => node_id(context, "template"),
+        "port" => "text"
+      })
+
+    assert {:error, _, %{"_tag" => "FlowNotFound"}} = reply
+    context
+  end
+
+  step "the flow {string} whose run waits until it is let go", %{args: [name]} = context do
+    World.put_app_env(:flow_test_hold, self())
+
+    context
+    |> create(name)
+    |> add("trigger", "trigger.manual")
+    |> add("hold", "test.hold")
+    |> connect!({"trigger", "event"}, {"hold", "value"})
+  end
+
+  step "a run of {string} is going", %{args: [name]} = context do
+    context = run_now(context, name)
+    run_id = context.run
+    assert_receive {:flow_held, ^run_id, pid}, 10_000
+    await_run(context, &(&1["status"] == "waiting"))
+    Map.put(context, :held, pid)
+  end
+
+  step "{string} is triggered three more times", %{args: [name]} = context do
+    going = context.run
+
+    queued =
+      for _ <- 1..3 do
+        {%{"runId" => run}, _} =
+          World.call!(context, "flow.runNow", %{"flowId" => flow_id(context, name)})
+
+        run
+      end
+
+    # The three wait together in one queued run.
+    assert [queued] = Enum.uniq(queued)
+    refute queued == going
+    Map.put(context, :queued, queued)
+  end
+
+  step "the going run is let go", context do
+    Application.put_env(:hal_c2, :flow_test_hold, nil)
+    send(context.held, :let_go)
+    context
+  end
+
+  step "{string} has run twice", %{args: [name]} = context do
+    id = flow_id(context, name)
+
+    runs =
+      World.await_stream(Flows.stream_id(id), fn state ->
+        runs = StreamState.list(state, "flowRun")
+        Enum.all?(runs, &(&1["status"] in @ended)) and length(runs) >= 2 and runs
+      end)
+
+    assert [_, _] = runs
+    assert Enum.all?(runs, &(&1["status"] == "completed"))
+    context
+  end
+
+  step "the user cancels that run", context do
+    payload = %{"flowId" => context.flow, "runId" => context.run}
+    {_, context} = World.call!(context, "flow.run.cancel", payload)
+    context
+  end
+
+  step "the node that was waiting is cancelled", context do
+    assert run_node(context, "hold")["status"] == "cancelled"
+    context
+  end
+
+  step "{string} is turned on", %{args: [name]} = context do
+    turn(context, name, true)
+  end
+
+  step ~r/^the user turns "(?<name>[^"]+)" (?<state>on|off)$/,
+       %{args: [name, state]} = context do
+    turn(context, name, state == "on")
+  end
+
+  # --- triggers ------------------------------------------------------------------------
+
+  step "the flow {string} with a schedule trigger every hour and a state writer",
+       %{args: [name]} = context do
+    Mc.ensure(HalC2.ScheduledTasks)
+
+    context
+    |> create(name)
+    |> add("trigger", "trigger.schedule", %{"everyMinutes" => 60})
+    |> add("state writer", "state.write")
+    |> connect!({"trigger", "event"}, {"state writer", "value"})
+  end
+
+  step "{string} is scheduled to run within the hour", %{args: [name]} = context do
+    assert {:ok, next} = DateTime.from_iso8601(scheduled(context, name)["nextRunAt"]) |> ok()
+    assert DateTime.diff(next, DateTime.utc_now()) in 0..3600
+    context
+  end
+
+  step "{string} is not scheduled to run", %{args: [name]} = context do
+    assert scheduled(context, name) == nil
+    context
+  end
+
+  step "the schedule of {string} comes due", %{args: [name]} = context do
+    {:ok, next} = DateTime.from_iso8601(scheduled(context, name)["nextRunAt"]) |> ok()
+    at = DateTime.add(next, 1)
+    Application.put_env(:hal_c2, :scheduled_tasks_clock, fn -> at end)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_clock) end)
+    send(HalC2.ScheduledTasks, :tick)
+    context
+  end
+
+  step "{string} has run once, started by its schedule", %{args: [name]} = context do
+    [run] = ended_runs(context, name, 1)
+    assert %{"summary" => "On schedule", "key" => "schedule:" <> _} = run["trigger"]
+    assert run["status"] == "completed"
+    context
+  end
+
+  step "the flow {string} with a Slack mention trigger and a state writer",
+       %{args: [name]} = context do
+    context
+    |> create(name)
+    |> add("trigger", "trigger.slack")
+    |> add("state writer", "state.write")
+    |> connect!({"trigger", "text"}, {"state writer", "value"})
+  end
+
+  step "Slack delivers the same mention twice", context do
+    mention = mention()
+    deliver(context, [mention, mention])
+  end
+
+  step("Slack delivers a mention", context, do: deliver(context, [mention()]))
+
+  step "{string} has run once", %{args: [name]} = context do
+    [run] = ended_runs(context, name, 1)
+    Map.put(context, :run, run["id"])
+  end
+
+  step "the run's trigger names the mention", context do
+    %{"channel" => channel, "ts" => ts} = mention()
+    assert run(context)["trigger"]["key"] == "slack:#{channel}:#{ts}"
+    context
+  end
+
+  step "{string} has not run", %{args: [name]} = context do
+    assert StreamState.list(flow_state(flow_id(context, name)), "flowRun") == []
+    context
+  end
+
+  step "the flow {string} with a tool trigger {string}, a template {string} and a tool answer",
+       %{args: [name, tool, template]} = context do
+    config = %{"name" => tool, "description" => "Who owns a file.", "arguments" => ["path"]}
+
+    context
+    |> create(name)
+    |> add("trigger", "trigger.mcpTool", config)
+    |> add("template", "text.template", %{"template" => template})
+    |> add("tool answer", "tool.answer")
+    |> connect!({"trigger", "arguments"}, {"template", "variables"})
+    |> connect!({"template", "text"}, {"tool answer", "value"})
+  end
+
+  step "an agent calls the tool {string} with the path {string}",
+       %{args: [tool, path]} = context do
+    context = agent_thread(context)
+    Map.put(context, :reply, World.mcp_tool(context, "agent", tool, %{"path" => path}))
+  end
+
+  step "the agent gets {string}", %{args: [answer]} = context do
+    assert {:ok, %{"answer" => ^answer}} = context.reply
+    context
+  end
+
+  step "agents are not offered the tool {string}", %{args: [tool]} = context do
+    context = agent_thread(context)
+    assert {200, %{"result" => %{"tools" => tools}}} = World.mcp(context, "agent", "tools/list")
+    refute Enum.any?(tools, &(&1["name"] == tool))
+    context
+  end
+
+  # --- the core's nodes ----------------------------------------------------------------
+
+  step "the flow {string} that reads its state {string} and writes it back",
+       %{args: [name, key]} = context do
+    context
+    |> create(name)
+    |> add("trigger", "trigger.manual")
+    |> add("state reader", "state.read", %{"key" => key, "default" => "0"})
+    |> add("template", "text.template", %{"template" => "{{value}}1"})
+    |> add("state writer", "state.write", %{"key" => key})
+    |> connect!({"state reader", "value"}, {"template", "variables"})
+    |> connect!({"template", "text"}, {"state writer", "value"})
+  end
+
+  step "the second run read what the first run wrote", context do
+    [first, second] = context.runs
+    {{:ok, %{"value" => wrote}}, context} = value(context, "template", "text", first)
+    {{:ok, %{"value" => read}}, context} = value(context, "state reader", "value", second)
+    assert wrote == "01"
+    assert read == wrote
+    context
+  end
+
+  step "a project {string}", %{args: [title]} = context do
+    context |> World.providers() |> World.create_project(title)
+  end
+
+  step "the flow {string} with a manual trigger, a template {string} and an agent run in {string}",
+       %{args: [name, template, project]} = context do
+    context
+    |> create(name)
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => template})
+    |> add("agent", "agent.run", %{"projectId" => World.project(context, project).id})
+    |> connect!({"template", "text"}, {"agent", "prompt"})
+  end
+
+  step "the agent node's text is {string} and it names the thread it started",
+       %{args: [text]} = context do
+    context = await_run(context)
+    {{:ok, %{"value" => ^text}}, context} = value(context, "agent", "text")
+    {{:ok, %{"value" => %{"threadId" => thread}}}, context} = value(context, "agent", "thread")
+    assert run_node(context, "agent")["threadId"] == thread
+    assert StreamState.list(Streams.state(thread), "message") != []
+    context
+  end
+
+  step "the flow {string} with a manual trigger, a template {string} and a Slack post to {string}",
+       %{args: [name, template, channel]} = context do
+    context
+    |> create(name)
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => template})
+    |> add("Slack post", "slack.post", %{"channel" => channel})
+    |> connect!({"template", "text"}, {"Slack post", "text"})
+  end
+
+  step "Slack was sent {string} in {string}", %{args: [text, "#" <> channel]} = context do
+    context = await_run(context)
+    assert %{"status" => "completed"} = run(context), inspect(run(context))
+    id = %{"planning" => "CPLAN", "random" => "CRANDOM"}[channel]
+    posts = FakeSlack.calls("chat.postMessage")
+    assert Enum.any?(posts, &(&1["text"] == text and &1["channel"] == id)), inspect(posts)
+
+    context
+  end
+
+  step "the flow {string} with a manual trigger, a template {string} and a page writer to {string}",
+       %{args: [name, template, page]} = context do
+    space = context.space
+    page_id = page_id(space, page)
+
+    context
+    |> create(name)
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => template})
+    |> add("page writer", "page.write", %{"spaceId" => space, "pageId" => page_id})
+    |> connect!({"template", "text"}, {"page writer", "text"})
+  end
+
+  step "the page {string} says {string}", %{args: [page, text]} = context do
+    context = await_run(context)
+    assert %{"status" => "completed"} = run(context), inspect(run(context))
+    state = Streams.state(HalC2.Space.stream_id(context.space))
+
+    texts =
+      for b <- HalC2.Space.Blocks.of_page(state, page_id(context.space, page)), do: b["text"]
+
+    assert Enum.any?(texts, &(&1 =~ text)), inspect(texts)
+    context
+  end
+
+  step "the flow {string} with a manual trigger, a template {string} and an image generator in {string}",
+       %{args: [name, template, space]} = context do
+    context
+    |> create(name)
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => template})
+    |> add("image", "image.generate", %{"spaceId" => context.spaces[space]})
+    |> connect!({"template", "text"}, {"image", "prompt"})
+  end
+
+  step "the image node's output names that image", context do
+    {{:ok, %{"type" => "image", "value" => image}}, context} = value(context, "image", "image")
+    space = image["spaceId"]
+    state = Streams.state(HalC2.Space.stream_id(space))
+    assert %{"prompt" => prompt} = StreamState.get(state, "image")[image["id"]]
+    assert prompt == run_node(context, "template")["preview"]
+    context
+  end
+
+  step "the flow {string} with a manual trigger, a template {string} and a publish to {string}",
+       %{args: [name, template, topic]} = context do
+    Mc.ensure(HalC2.Plugins)
+
+    context
+    |> create(name)
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => template})
+    |> add("publish", "topic.publish", %{"topic" => topic})
+    |> connect!({"template", "text"}, {"publish", "value"})
+  end
+
+  step "a client watching the topic {string} of the flow {string}",
+       %{args: [topic, name]} = context do
+    shape = %{
+      "type" => "plugin",
+      "environment" => context.mc.environment,
+      "id" => "flow:" <> flow_id(context, name),
+      "topic" => topic
+    }
+
+    client = context.mc |> Mc.connect() |> Mc.sub(@follow, shape)
+    World.put_client(context, "watcher", client)
+  end
+
+  step "the watching client sees {string}", %{args: [text]} = context do
+    {_frame, client} =
+      Mc.await(World.client(context, "watcher"), fn frame ->
+        frame["t"] == "plugin" and frame["id"] == @follow and frame["value"] == text
+      end)
+
+    World.put_client(context, "watcher", client)
+  end
+
+  # --- helpers -------------------------------------------------------------------------
+
+  # Flows run on the scenario's MC with the test node types on its catalog.
+  defp ready(%{flows_ready: true} = context), do: context
+
+  defp ready(context) do
+    World.put_app_env(:flow_node_types, HalC2.Test.FlowNodes.modules())
+    Mc.ensure(HalC2.Flows.Supervisor)
+
+    context
+    |> Map.put(:flows_ready, true)
+    |> Map.put_new(:flows, %{})
+    |> Map.put_new(:nodes, %{})
+  end
+
+  defp create(context, name) do
+    context = ready(context)
+    {%{"flowId" => id}, context} = World.call!(context, "flow.create", %{"name" => name})
+    context |> put_in([:flows, name], id) |> Map.put(:flow, id)
+  end
+
+  defp flow_id(context, name),
+    do: (context[:flows] || %{})[name] || flunk("no flow #{inspect(name)} in this scenario")
+
+  defp listed(_context, name), do: Enum.any?(Flows.list(), &(&1["name"] == name))
+
+  defp flow_state(id), do: Streams.state(Flows.stream_id(id))
+
+  defp nodes(context, name),
+    do: StreamState.list(flow_state(flow_id(context, name)), "flowNode")
+
+  defp edges(context, name) when is_binary(name) do
+    id = if Map.has_key?(context.flows, name), do: context.flows[name], else: name
+    StreamState.list(flow_state(id), "flowEdge")
+  end
+
+  defp node_id(context, role),
+    do: context.nodes[role] || flunk("no #{role} node in this scenario")
+
+  defp node(context, role),
+    do: StreamState.get(flow_state(context.flow), "flowNode")[node_id(context, role)]
+
+  # Places the node `role` to the right of the ones before it.
+  defp add(context, role, type, config \\ %{}, extra \\ %{}) do
+    payload =
+      Map.merge(
+        %{
+          "flowId" => context.flow,
+          "type" => type,
+          "position" => %{"x" => map_size(context.nodes) * 300, "y" => 40},
+          "config" => config
+        },
+        extra
+      )
+
+    {%{"nodeId" => id}, context} = World.call!(context, "flow.node.add", payload)
+    put_in(context, [:nodes, role], id)
+  end
+
+  defp connect(context, {from, out}, {to, in_}) do
+    World.call(context, "flow.edge.connect", %{
+      "flowId" => context.flow,
+      "from" => %{"nodeId" => context.nodes[from] || "not-in-the-flow", "port" => out},
+      "to" => %{"nodeId" => context.nodes[to] || "not-in-the-flow", "port" => in_}
+    })
+  end
+
+  defp connect!(context, from, to) do
+    case connect(context, from, to) do
+      {{:ok, %{"edgeId" => _}}, context} -> context
+      {reply, _} -> flunk("connecting #{inspect(from)} to #{inspect(to)}: #{inspect(reply)}")
+    end
+  end
+
+  # "the template's text", "the template's \"nowhere\" output", "a node that is not in
+  # the flow": `{role, port}`; "first template" is the template.
+  defp endpoint("a node that is not in the flow"), do: {"not in the flow", "text"}
+
+  defp endpoint(phrase) do
+    [_, role, port] = Regex.run(~r/^the ([a-z ]+)'s "?([a-z]+)"?(?: output)?$/, phrase)
+    {String.replace_prefix(role, "first ", ""), port}
+  end
+
+  defp update_node(context, role, fields) do
+    payload = Map.merge(%{"flowId" => context.flow, "nodeId" => node_id(context, role)}, fields)
+    {_, context} = World.call!(context, "flow.node.update", payload)
+    context
+  end
+
+  defp turn(context, name, on?) do
+    payload = %{"flowId" => flow_id(context, name), "enabled" => on?}
+    {_, context} = World.call!(context, "flow.setEnabled", payload)
+    context
+  end
+
+  defp run_now(context, name, inputs \\ %{}) do
+    payload = %{"flowId" => flow_id(context, name), "inputs" => inputs}
+    {%{"runId" => run}, context} = World.call!(context, "flow.runNow", payload)
+    Map.put(context, :run, run)
+  end
+
+  # Waits until the scenario's run satisfies `done?` (by default, until it ended).
+  defp await_run(context, done? \\ &(&1["status"] in @ended)) do
+    run_id = context.run
+
+    World.await_stream(Flows.stream_id(context.flow), fn state ->
+      run = StreamState.get(state, "flowRun")[run_id]
+      run && done?.(run)
+    end)
+
+    context
+  end
+
+  defp run(context), do: StreamState.get(flow_state(context.flow), "flowRun")[context.run]
+
+  defp run_node(context, role), do: run(context)["nodes"][node_id(context, role)] || %{}
+
+  defp value(context, role, port, run \\ nil) do
+    World.call(context, "flow.run.value", %{
+      "flowId" => context.flow,
+      "runId" => run || context.run,
+      "nodeId" => node_id(context, role),
+      "port" => port
+    })
+  end
+
+  # The flow's runs once `count` of them ended and none is going.
+  defp ended_runs(context, name, count) do
+    World.await_stream(Flows.stream_id(flow_id(context, name)), fn state ->
+      runs = StreamState.list(state, "flowRun")
+      length(runs) >= count and Enum.all?(runs, &(&1["status"] in @ended)) and runs
+    end)
+  end
+
+  defp scheduled(context, name) do
+    id = flow_id(context, name)
+    Enum.find(HalC2.ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == id))
+  end
+
+  defp ok({:ok, at, _offset}), do: {:ok, at}
+  defp ok(other), do: other
+
+  defp mention do
+    %{
+      "type" => "app_mention",
+      "channel" => "CPLAN",
+      "user" => "UDANA",
+      "text" => "<@UHAL> what shipped?",
+      "ts" => "1700000200.000001"
+    }
+  end
+
+  # Delivers each event and waits until the MC handled them all: the socket reads them
+  # before the ping behind them, and each runs in a `HalC2.Slack.Tasks` child.
+  defp deliver(context, events) do
+    FakeSlack.hello(true, self())
+    Enum.each(events, &FakeSlack.event/1)
+    FakeSlack.ping()
+    assert_receive :fake_slack_pong, 10_000
+
+    refs = for pid <- Task.Supervisor.children(HalC2.Slack.Tasks), do: Process.monitor(pid)
+
+    for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _}, 30_000)
+    context
+  end
+
+  defp agent_thread(%{agent_thread: true} = context), do: context
+
+  defp agent_thread(context) do
+    context
+    |> World.providers()
+    |> World.create_project("shop")
+    |> World.create_thread("agent", "shop")
+    |> Map.put(:agent_thread, true)
+  end
+
+  defp page_id(space, title) do
+    state = Streams.state(HalC2.Space.stream_id(space))
+
+    (Enum.find(StreamState.list(state, "page"), &(&1["title"] == title)) ||
+       flunk("no page #{inspect(title)}"))["id"]
+  end
+end
