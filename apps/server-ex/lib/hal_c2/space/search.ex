@@ -2,8 +2,9 @@ defmodule HalC2.Space.Search do
   @moduledoc """
   Full-text search of a Space's live pages (`space.search`). Every word of the query must
   be in the page's title or its blocks' text, ignoring case and possibly inside a longer
-  word ("sour" finds "sourcing"); a query with no words, such as `C++` or `->`, is looked
-  for as written. Pages whose title matches come first, then by title.
+  word ("sour" finds "sourcing"). A one-letter word written against symbols, as in `C++`,
+  `C#` or `e.g.`, is looked for with them, and a query with no words, such as `->`, is
+  looked for as written. Pages whose title matches come first, then by title.
 
   Like `HalC2.Space.Links`, it reads the Space's state when asked and stores nothing.
   """
@@ -15,6 +16,8 @@ defmodule HalC2.Space.Search do
   @max 50
   @before 40
   @snippet 160
+  @word ~r/[\p{L}\p{N}_]+/u
+  @around ~r/^[\p{Ps}\p{Pe}\p{Pi}\p{Pf}"'.,;:!?]+|[\p{Ps}\p{Pe}\p{Pi}\p{Pf}"'.,;:!?]+$/u
 
   @doc """
   The live pages matching `query`, at most `limit` (20 by default, 50 at most), each with
@@ -48,10 +51,22 @@ defmodule HalC2.Space.Search do
   defp terms(query) do
     folded = query |> String.trim() |> String.downcase()
 
-    case ~r/[\p{L}\p{N}_]+/u |> Regex.scan(folded) |> List.flatten() |> Enum.uniq() do
+    case folded |> String.split() |> Enum.flat_map(&words/1) |> Enum.uniq() do
       [] when folded != "" -> [folded]
       words -> words
     end
+  end
+
+  # The words of one run of the query, between spaces. A one-letter word with symbols
+  # against it would be found nearly anywhere, so such a run is looked for whole, less
+  # the quotes, brackets and sentence marks around it.
+  defp words(run) do
+    words = @word |> Regex.scan(run) |> List.flatten()
+    whole = Regex.replace(@around, run, "")
+
+    if words != [whole] and Enum.any?(words, &(String.length(&1) == 1)),
+      do: [whole],
+      else: words
   end
 
   defp hit(page, blocks, terms) do

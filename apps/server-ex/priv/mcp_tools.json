@@ -4619,7 +4619,7 @@
   },
   {
     "name": "hal_c2_page_search",
-    "description": "Search a Space's live pages by title and block text. Every word must appear; title matches come first. Each hit has a snippet and the first matching block.",
+    "description": "Search a Space's live pages by title and block text. Every word must appear, and a one-letter word against symbols (C++, C#) is matched with them; title matches come first. Each hit has a snippet and the first matching block.",
     "inputSchema": {
       "type": "object",
       "properties": {

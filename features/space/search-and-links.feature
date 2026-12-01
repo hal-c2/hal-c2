@@ -26,6 +26,12 @@ Feature: Searching a Space and following its links
       And the search result for "Telemetry Overview" matched in "title"
       And the search result for "Daily Notes" matched in "body"
 
+    Scenario: A name written with symbols is not found by its letter alone
+      Given the page "Toolchain" reads "We build the helpers in C++."
+      And the page "Caches" reads "Every cluster keeps a cache."
+      When the user searches the Space for "C++"
+      Then the search results are "Toolchain"
+
     Scenario: Trashing a page removes it from search and restoring brings it back
       Given the page "Scratchpad" reads "Unique obsidian notes"
       When the user searches the Space for "obsidian"
@@ -67,6 +73,14 @@ Feature: Searching a Space and following its links
       And the page "Style Guide" reads "Write `[[Architecture]]` to create a link."
       When the user inspects links on "Architecture"
       Then "Architecture" has no backlinks
+
+  @desktop
+  Rule: The desktop draws wikilinks as the MC reads them
+
+    Scenario: A wikilink inside code is not drawn as a link
+      Given the page "Hub" reads "``[[Roadmap]]`` is how [[Roadmap|the plan]] is linked."
+      When the user opens the page "Hub"
+      Then only the wikilink outside the code is drawn as a link
 
   # The clients have these; their feature runners' fake MCs do not answer the three
   # methods yet, so no runner proves them.

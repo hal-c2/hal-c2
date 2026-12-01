@@ -33,7 +33,8 @@ and never what you wrote by hand. See [charts](charts.md) for charts on a page a
 ## Search and links
 
 Search a Space from the box at the top of its page list. Every word you type must appear in a
-page's title or text; pages whose title matches come first. Pages in the trash are left out.
+page's title or text; pages whose title matches come first. Pages in the trash are left out. Names like `C++` or `C#` are
+found as written.
 
 Link to another page by writing `[[Page title]]`, or `[[Page title|other words]]` to show other
 words; a subpage is linked too. A page's links, opened from its menu or its **Links** button, list the pages it links to,

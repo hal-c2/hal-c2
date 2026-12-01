@@ -88,7 +88,13 @@ defmodule HalC2.SpaceLinksTest do
                Space.search(space, "event quoted")
 
       assert {:ok, [%{"pageId" => ^p}]} = Space.search(space, "sour (\"QUOTED\")")
+      other = page!(space, "Caches")
+      _ = block!(space, other, "A cluster of c caches, e and g.")
       assert {:ok, [%{"pageId" => ^p}]} = Space.search(space, "C++")
+      assert {:ok, [%{"pageId" => ^p}]} = Space.search(space, "notes (c++).")
+      assert {:ok, []} = Space.search(space, "C#")
+      assert {:ok, []} = Space.search(space, "e.g.")
+      assert {:ok, [_, _]} = Space.search(space, "(\"c\")")
       assert {:ok, []} = Space.search(space, "event missing")
       assert {:ok, []} = Space.search(space, "->")
       assert {:ok, []} = Space.search(space, "   ")
