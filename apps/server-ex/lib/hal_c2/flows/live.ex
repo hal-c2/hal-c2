@@ -262,6 +262,12 @@ defmodule HalC2.Flows.Live do
     Process.demonitor(running.ref, [:flush])
     Task.Supervisor.terminate_child(HalC2.Flows.Tasks, running.pid)
     run = Run.cancel(state.flow_id, running.run_id)
+
+    # An agent node the cancel cut off leaves a turn going on its thread; stop it too.
+    for {_, %{"status" => "cancelled", "threadId" => thread}} <- run["nodes"] || %{},
+        is_binary(thread),
+        do: Task.start(fn -> HalC2.Flows.Nodes.AgentRun.stop_turn(thread) end)
+
     answer_waiters(running.waiters, {:ok, run, nil})
     %{state | running: nil}
   end

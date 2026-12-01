@@ -56,7 +56,8 @@ end
 defmodule HalC2.Flows.Nodes.AgentRun do
   @moduledoc """
   Starts a thread in a project with the prompt as its first message, waits up to an
-  hour for that turn to end, and gives the agent's last words and the thread.
+  hour for that turn to end, and gives the agent's last words and the thread. A run
+  that gives up on the turn, at the hour or cancelled, stops it (`stop_turn/1`).
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -64,6 +65,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   alias HalC2.StreamState
 
   @cap :timer.hours(1)
+  @recheck :timer.seconds(5)
   @ended ~w(completed failed cancelled interrupted)
 
   @impl true
@@ -127,12 +129,38 @@ defmodule HalC2.Flows.Nodes.AgentRun do
       end)
 
     case Task.yield(task, @cap) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, text}} -> {:ok, %{"text" => text, "thread" => %{"threadId" => thread_id}}}
-      {:ok, {:error, message}} -> {:error, message}
-      nil -> {:error, "The agent did not finish within an hour."}
+      {:ok, {:ok, text}} ->
+        {:ok, %{"text" => text, "thread" => %{"threadId" => thread_id}}}
+
+      {:ok, {:error, message}} ->
+        {:error, message}
+
+      nil ->
+        stop_turn(thread_id)
+        {:error, "The agent did not finish within an hour."}
     end
   end
 
+  @doc "Stops the turn going on `thread_id`, if any, for a run that gave up on it."
+  def stop_turn(thread_id) do
+    if Enum.any?(
+         StreamState.list(HalC2.Streams.state(thread_id), "run"),
+         &(&1["status"] not in @ended)
+       ) do
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => thread_id,
+        "holdQueue" => false
+      })
+    end
+
+    :ok
+  end
+
+  # Waits for the turn `message_id` started to end, as the thread's stream says. Each
+  # wait is bounded, so the loop looks again at least every few seconds, and the wait
+  # as a whole ends from outside: `start/3` gives up at `@cap`, and cancelling the run
+  # kills the run's process and this one, linked to it.
   defp await(thread_id, message_id) do
     state = HalC2.Streams.state(thread_id)
 
@@ -146,6 +174,8 @@ defmodule HalC2.Flows.Nodes.AgentRun do
       _ ->
         receive do
           {:hal_c2_stream, ^thread_id, _} -> await(thread_id, message_id)
+        after
+          @recheck -> await(thread_id, message_id)
         end
     end
   end
