@@ -9,8 +9,8 @@ defmodule HalC2.Flows.Shipped do
   flow's hold: its plugin is off (`pluginOff`), a node's type is not offered
   (`nodeTypeMissing`), or a change of the user's no longer fits the plugin's update
   (`overrideConflict`). `HalC2.Plugins` calls it when what the running plugins offer
-  changes, and `HalC2.Flows.boot/0` as flows start; `prune/1` deletes the flows of a
-  plugin that is gone.
+  changes, and `HalC2.Flows.boot/0` as flows start; `prune/1`, called from both, deletes
+  the flows of a plugin that is gone.
 
   The user edits a plugin's flow as any other (`HalC2.Flows`), and the way back is here:
   `reset_nodes/1`, `reset/1`, and `duplicate/1`, a copy of their own.
@@ -51,9 +51,11 @@ defmodule HalC2.Flows.Shipped do
     hold = hold(flow, shipped)
 
     if hold != flow["held"] do
+      # Another write (a grant, a refresh) may have set the same hold since `flow` was read.
       Streams.transact(Flows.index(), :flow, fn state ->
         case StreamState.get(state, "flow")[flow["id"]] do
           nil -> {[], :ok}
+          %{"held" => ^hold} -> {[], :ok}
           now -> {[{"flow", flow["id"], Patch.diff(now, Map.put(now, "held", hold))}], :ok}
         end
       end)
@@ -100,7 +102,11 @@ defmodule HalC2.Flows.Shipped do
           Streams.transact(Flows.index(), :flow, fn state ->
             now = StreamState.get(state, "flow")[id] || flow
             next = %{now | "owner" => owner, "updatedAt" => Entities.now()}
-            {[{"flow", id, Patch.diff(now, next)}], :ok}
+
+            case Patch.diff(now, next) do
+              :unchanged -> {[], :ok}
+              patch -> {[{"flow", id, patch}], :ok}
+            end
           end)
         end
     end
