@@ -12,6 +12,7 @@ defmodule HalC2.PluginsProofTest do
   @consent "permissions and the settings a plugin declares: not part of its lifecycle"
   @dispatch "decodes a client's request into the calls the model lists"
   @checked "records what a compile check found on a plugin's entry; starts and stops nothing"
+  @flows "deletes the flows of plugins the host does not hold, in the flows' streams; starts and stops no plugin"
   @hooks "reads the hook registry, never the host: a plugin's feed (HalC2.Plugins.Feed) runs under its supervisor, sv, and its entries go with it"
 
   use HalC2.Proof,
@@ -60,6 +61,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.node_type/1" => @reads,
       "HalC2.Plugins.shipped_flows/0" => @reads,
       "HalC2.Plugins.shipped_flow/1" => @reads,
+      "HalC2.Plugins.prune_flows/0" => @flows,
+      "HalC2.Plugins handle_call :prune_flows" => @flows,
       "HalC2.Plugins.setting/2" => @reads,
       "HalC2.Plugins handle_call {:setting, _, _}" => @reads,
       "HalC2.Plugins.run_node/4" =>

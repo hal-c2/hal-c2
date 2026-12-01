@@ -758,7 +758,10 @@ defmodule HalC2.Flows do
 
   @doc "Starts the flows that are on, and drops schedule tasks no flow arms any more."
   def boot do
-    # The running plugins' flows, and every flow's hold, before any is armed.
+    # The flows of plugins removed while the MC was down go, then the running plugins'
+    # flows and every flow's hold are worked out, before any is armed. An MC without its
+    # plugins (a test's) has none to prune.
+    if Process.whereis(HalC2.Plugins), do: HalC2.Plugins.prune_flows()
     Shipped.refresh()
     on = for flow <- list(), flow["enabled"], do: flow["id"]
     Enum.each(on, &Live.ensure/1)

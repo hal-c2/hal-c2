@@ -110,6 +110,34 @@ defmodule HalC2.Flows.ShippedTest do
     assert %{"name" => "Mine"} = Flows.get(copy)
   end
 
+  # Regression: a plugin removed while the MC was down left its flow held as if the
+  # plugin were only off, when the plugins' scan ended before flows started.
+  test "a plugin removed while the MC was down takes its flows when flows boot" do
+    package(actions(ask("m1", "Answer in full.")))
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "shipper", "acceptPermissions" => []})
+    assert {:ok, %{"flowId" => copy}} = rpc("duplicate", %{"name" => "Mine"})
+
+    :ok = stop_supervised(Flows.Supervisor)
+    :ok = stop_supervised(Plugins)
+    File.rm_rf!(dir())
+
+    # The scan, with flows not started, leaves their flows to the boot.
+    start_supervised!(Plugins)
+    assert {:ok, %{"plugins" => _}} = Plugins.handle("list", %{})
+    assert %{"owner" => %{"pluginId" => "shipper"}} = Flows.get(@flow)
+
+    # The boot is the supervisor's task; it is done once it is gone.
+    start_supervised!(Flows.Supervisor)
+
+    for {:boot, pid, _, _} when is_pid(pid) <- Supervisor.which_children(Flows.Supervisor) do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+    end
+
+    assert Flows.get(@flow) == nil
+    assert %{"name" => "Mine"} = Flows.get(copy)
+  end
+
   # A new flow's row takes its revision only once its graph is written, so a write the
   # store refuses leaves it without one, and the next refresh writes the graph.
   test "a plugin's flow whose graph was never written gets it on the next refresh" do

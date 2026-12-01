@@ -387,6 +387,12 @@ defmodule HalC2.Steps.Flows.PluginFlows do
     Fixtures.rescan(context)
   end
 
+  # While the MC is down, so nothing rescans until it starts again.
+  step "the plugin {string} is taken out of the plugins directory", %{args: [id]} = context do
+    File.rm_rf!(Path.join([context.mc.home, "plugins", id]))
+    Map.update!(context, :flow_packages, &Map.delete(&1, id))
+  end
+
   # --- the user's changes --------------------------------------------------------------
 
   step "the user sets the prompt of the node {string} in the flow {string} to {string}",
