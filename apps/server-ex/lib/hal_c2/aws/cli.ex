@@ -144,22 +144,6 @@ defmodule HalC2.Aws.Cli do
   @doc "Who `env` signs in as: `%{\"Account\", \"Arn\", \"UserId\"}`."
   def identity(env, run), do: run.(env, ["sts", "get-caller-identity"])
 
-  @doc "A request to Cost Explorer or Budgets, which answer in #{@billing_region} only."
-  def billing(env, args, run), do: run.(env, args ++ ["--region", @billing_region])
-
-  @doc "Every page of a Cost Explorer request, following `NextPageToken`."
-  def pages(env, args_for, run, token \\ nil, read \\ []) do
-    with {:ok, page} <- billing(env, args_for.(token), run) do
-      case page["NextPageToken"] do
-        next when is_binary(next) and next != "" and length(read) < 20 ->
-          pages(env, args_for, run, next, [page | read])
-
-        _ ->
-          {:ok, Enum.reverse([page | read])}
-      end
-    end
-  end
-
   @doc """
   Runs `aws` with `args` and `env`, and answers its JSON. What it says on stderr
   is the error when it fails, and is kept apart from the JSON when it does not.
