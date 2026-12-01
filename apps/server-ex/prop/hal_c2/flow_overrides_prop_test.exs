@@ -3,8 +3,9 @@ defmodule HalC2.FlowOverridesPropTest do
   The laws of `HalC2.Flows.Overrides`, the algebra of a plugin's flow and the user's
   changes to it: a rebase onto the base the graph already has changes nothing, a reset
   forgets every change, and a value the user set survives any update of the plugin
-  that keeps its node. The module holds no state, so these are plain `forall`s over a
-  base, a run of user edits and a second base.
+  that keeps its node; and the patches `HalC2.Flows.Shipped` writes to the flow's stream
+  take it to the graph the algebra gave. Neither holds state, so these are plain
+  `forall`s over a base, a run of user edits and a second base.
   """
 
   use ExUnit.Case, async: true
@@ -14,7 +15,7 @@ defmodule HalC2.FlowOverridesPropTest do
 
   @node_ids ~w(a b c d)
   @types ~w(t1 t2)
-  @keys ~w(k1 k2 prompt)
+  @keys ~w(k1 label prompt)
   @ports ~w(in out)
 
   # --- generators ----------------------------------------------------------------------
@@ -54,9 +55,35 @@ defmodule HalC2.FlowOverridesPropTest do
           %{"from" => %{"nodeId" => a, "port" => pa}, "to" => %{"nodeId" => b, "port" => pb}}
         end
 
-      {:ok, base} = Overrides.base(%{"nodes" => nodes, "edges" => Enum.uniq(edges)})
+      # A shipped file whose edges make a loop is refused (`Overrides.base/1`), so a
+      # base keeps only the edges that close none.
+      {:ok, base} = Overrides.base(%{"nodes" => nodes, "edges" => without_loops(edges)})
       base
     end
+  end
+
+  defp without_loops(edges) do
+    edges
+    |> Enum.reduce([], fn %{"from" => %{"nodeId" => a}, "to" => %{"nodeId" => b}} = e, kept ->
+      if reaches?(kept, b, a), do: kept, else: [e | kept]
+    end)
+    |> Enum.reverse()
+  end
+
+  # Whether following `edges` from node `a` reaches node `b`; `a` reaches itself.
+  defp reaches?(edges, a, b), do: reach(edges, [a], MapSet.new()) |> MapSet.member?(b)
+
+  defp reach(_edges, [], seen), do: seen
+
+  defp reach(edges, [id | rest], seen) do
+    if MapSet.member?(seen, id),
+      do: reach(edges, rest, seen),
+      else:
+        reach(
+          edges,
+          for(e <- edges, e["from"]["nodeId"] == id, do: e["to"]["nodeId"]) ++ rest,
+          MapSet.put(seen, id)
+        )
   end
 
   defp node_ref, do: elements(@node_ids ++ ~w(u1 u2))
@@ -120,6 +147,32 @@ defmodule HalC2.FlowOverridesPropTest do
 
   # --- laws ----------------------------------------------------------------------------
 
+  property "a shipped file is refused when an edge closes a loop, and every base has none",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {b, pick, ports} <- {base(), integer(0, 5), {elements(@ports), elements(@ports)}} do
+      nodes = Map.values(b.nodes)
+      edges = for {_, e} <- b.edges, do: Map.take(e, ["from", "to"])
+      {pa, pb} = ports
+
+      # A wire back from the end of any shipped edge to its start, on other ports.
+      closing =
+        case Enum.at(Enum.sort_by(edges, &{&1["from"], &1["to"]}), pick) do
+          nil -> nil
+          e -> %{"from" => %{e["to"] | "port" => pa}, "to" => %{e["from"] | "port" => pb}}
+        end
+
+      refused =
+        closing == nil or
+          match?(
+            {:error, "Its edges make a loop" <> _},
+            Overrides.base(%{"nodes" => nodes, "edges" => edges ++ [closing]})
+          )
+
+      (refused and HalC2.Flows.Graph.stuck(Overrides.materialise(b)) == [])
+      |> when_fail(IO.inspect({b, closing}, label: "base, closing edge"))
+    end
+  end
+
   property "a rebase onto the base the graph already has changes nothing",
     numtests: HalC2.Prop.numtests(300) do
     forall {b, g} <- edited() do
@@ -138,7 +191,8 @@ defmodule HalC2.FlowOverridesPropTest do
       plugin_ids = for {id, %{"origin" => "plugin"}} <- g.nodes, do: id
       nodes_reset = Overrides.reset_nodes(g, b, plugin_ids)
 
-      Enum.all?(reset.nodes, fn {_, n} -> n["overrides"] == [] and not n["hidden"] end) and
+      reset == Overrides.materialise(b) and
+        Enum.all?(reset.nodes, fn {_, n} -> n["overrides"] == [] and not n["hidden"] end) and
         Enum.all?(reset.edges, fn {_, e} -> not e["hidden"] and e["origin"] == "plugin" end) and
         Map.keys(reset.nodes) == Map.keys(b.nodes) and
         Enum.all?(nodes_reset.nodes, fn {_, n} -> n["overrides"] == [] and not n["hidden"] end) and
@@ -162,13 +216,55 @@ defmodule HalC2.FlowOverridesPropTest do
         after_ = rebased.nodes[id]
 
         after_["overrides"] == node["overrides"] and after_["hidden"] == node["hidden"] and
-          Enum.all?(node["overrides"], fn key ->
-            if key in ["label", "position"],
-              do: after_[key] == node[key],
-              else: Map.fetch(after_["config"], key) == Map.fetch(node["config"], key)
+          Enum.all?(node["overrides"], fn
+            "config." <> key -> Map.fetch(after_["config"], key) == Map.fetch(node["config"], key)
+            key -> after_[key] == node[key]
           end)
       end) and Enum.all?(user, fn {id, node} -> rebased.nodes[id] == node end)
     end
+  end
+
+  # `HalC2.Flows.Shipped.write/2` appends `Shipped.changes/3` to the flow's stream, so the
+  # stream's entities after any update, reset, node reset or edit from a client are the
+  # graph the algebra gave, each stamped with its flow; and an entity's stamp never
+  # changes what the algebra gives.
+  property "the patches a plugin's flow is written with take its stream to the graph given",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {{b1, g}, b2, step} <-
+             {edited(), base(),
+              oneof([:rebase, :reset, {:reset_nodes, resize(2, list(node_ref()))}, edit()])} do
+      stored = stamp(g)
+      to = step(stored, b1, b2, step)
+      changes = HalC2.Flows.Shipped.changes(stored, to, "f")
+
+      kinds = %{"flowNode" => :nodes, "flowEdge" => :edges}
+
+      replayed =
+        Enum.reduce(changes, stored, fn {kind, id, patch}, graph ->
+          update_in(graph, [kinds[kind]], fn entities ->
+            case HalC2.Patch.apply(entities[id], patch) do
+              nil -> Map.delete(entities, id)
+              entity -> Map.put(entities, id, entity)
+            end
+          end)
+        end)
+
+      (replayed == stamp(to) and stamp(to) == stamp(step(g, b1, b2, step)) and
+         HalC2.Flows.Shipped.changes(replayed, to, "f") == [])
+      |> when_fail(
+        IO.inspect({g, step, changes, replayed}, label: "graph, step, patches, replayed")
+      )
+    end
+  end
+
+  defp step(graph, _b1, b2, :rebase), do: Overrides.rebase(graph, b2)
+  defp step(_graph, _b1, b2, :reset), do: Overrides.reset(b2)
+  defp step(graph, b1, _b2, {:reset_nodes, ids}), do: Overrides.reset_nodes(graph, b1, ids)
+  defp step(graph, b1, _b2, edit), do: apply_edit(graph, b1, edit)
+
+  defp stamp(graph) do
+    put = &Map.new(&1, fn {id, e} -> {id, Map.put(e, "flowId", "f")} end)
+    %{graph | nodes: put.(graph.nodes), edges: put.(graph.edges)}
   end
 
   property "a rebase is idempotent, joins no ports twice and leaves no edge without its nodes",
