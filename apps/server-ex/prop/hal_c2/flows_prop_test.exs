@@ -283,6 +283,10 @@ defmodule HalC2.FlowsPropTest do
                  ])
                )
              ) do
+      # More restarts than `HalC2.Flows.Supervisor`'s intensity (3 in 5 s) end it, as
+      # OTP should, and hand the restart to the supervisor above.
+      steps = restarts_at_most(steps, 3)
+
       trap_exit do
         start()
         HalC2.Prop.put_env(:flow_node_types, HalC2.Test.FlowNodes.modules())
@@ -306,6 +310,17 @@ defmodule HalC2.FlowsPropTest do
         end
       end
     end
+  end
+
+  defp restarts_at_most(steps, n) do
+    {kept, _} =
+      Enum.flat_map_reduce(steps, 0, fn
+        :restart, seen when seen >= n -> {[], seen}
+        :restart, seen -> {[:restart], seen + 1}
+        step, seen -> {[step], seen}
+      end)
+
+    kept
   end
 
   # A flow that is on, whose two sources each feed a step that holds until let go.

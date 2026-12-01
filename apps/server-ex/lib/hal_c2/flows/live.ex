@@ -228,13 +228,28 @@ defmodule HalC2.Flows.Live do
   def terminate({:shutdown, _}, _state), do: :ok
 
   def terminate(_reason, state) do
-    if state.running, do: Task.Supervisor.terminate_child(HalC2.Flows.Tasks, state.running.pid)
+    # The task supervisor is gone when the flows' processes restart around this crash;
+    # the link stops the task then, and the runs must still end.
+    if state.running do
+      try do
+        Task.Supervisor.terminate_child(HalC2.Flows.Tasks, state.running.pid)
+      catch
+        :exit, _ -> :ok
+      end
+    end
 
     ids = MapSet.new([state.running && state.running.run_id | Enum.map(state.queue, & &1.run_id)])
 
     left =
       Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
-        left = for run <- StreamState.list(stream, "flowRun"), run["id"] in ids, do: run
+        # A run whose receipt ended already (its task crashed, or the flows restarted
+        # around it) has nothing to change: a patch of no change would stop the stream.
+        left =
+          for run <- StreamState.list(stream, "flowRun"),
+              run["id"] in ids,
+              run["status"] not in @ended,
+              do: run
+
         {Enum.map(left, &{"flowRun", &1["id"], Patch.diff(&1, Run.cut_off(&1, @stopped))}), left}
       end)
 

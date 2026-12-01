@@ -102,6 +102,32 @@ defmodule HalC2.Flows.LiveTest do
     end
   end
 
+  # Regression (found by the flows property): a Live that crashed with a run whose
+  # receipt had ended already wrote a patch of no change, which stopped the flow's stream.
+  test "a Live that crashes leaves runs that ended already as they ended" do
+    {flow_id, a, b} = two_sources()
+    {:ok, %{"runId" => first}} = Flows.run_now(%{"flowId" => flow_id, "nodeId" => a})
+    held(first)
+    {:ok, %{"runId" => second}} = Flows.run_now(%{"flowId" => flow_id, "nodeId" => b})
+
+    # Something else ended both receipts before the Live went.
+    :ok = Flows.fail_cut_off("Ended elsewhere.")
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+    stream_ref = Process.monitor(stream)
+
+    live = live(flow_id)
+    live_ref = Process.monitor(live)
+    catch_exit(GenServer.call(live, :no_such_call))
+    assert_receive {:DOWN, ^live_ref, :process, _, _}, @wait
+
+    refute_received {:DOWN, ^stream_ref, :process, _, _}
+
+    for run_id <- [first, second],
+        do: assert(%{"status" => "failed", "error" => "Ended elsewhere."} = run(flow_id, run_id))
+
+    assert Process.alive?(stream)
+  end
+
   test "a Live killed outright takes its run's task with it, and the next one ends its runs" do
     {flow_id, a, _b} = two_sources()
     {:ok, %{"runId" => first}} = Flows.run_now(%{"flowId" => flow_id, "nodeId" => a})
