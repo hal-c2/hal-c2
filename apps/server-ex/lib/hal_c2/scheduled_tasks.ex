@@ -69,6 +69,17 @@ defmodule HalC2.ScheduledTasks do
   """
   def put_page_task(input), do: GenServer.call(__MODULE__, {:put_page_task, input})
 
+  @doc "The tasks that start a flow."
+  def flow_tasks, do: GenServer.call(__MODULE__, :flow_tasks)
+
+  @doc """
+  Saves the task of a flow's schedule trigger (`id`, `flow`: `%{"flowId", "nodeId"}`,
+  `title`, `schedule`). Its run starts the flow (`HalC2.Flows.scheduled/2`); like a
+  page's, it is seen on its flow and left out of `list/1`. It runs while it exists: the
+  flow deletes it when it is turned off.
+  """
+  def put_flow_task(input), do: GenServer.call(__MODULE__, {:put_flow_task, input})
+
   @doc "Starts a task's run and replies at once, with its status `running`."
   def start(%{"id" => id}), do: GenServer.call(__MODULE__, {:start, id})
 
@@ -132,6 +143,24 @@ defmodule HalC2.ScheduledTasks do
   def handle_call(:list, _from, state), do: {:reply, public(state), state}
 
   def handle_call(:page_tasks, _from, state), do: {:reply, page_tasks(state), state}
+
+  def handle_call(:flow_tasks, _from, state),
+    do: {:reply, state |> sorted() |> Enum.filter(& &1["flow"]), state}
+
+  def handle_call({:put_flow_task, input}, _from, state) do
+    if invalid_schedule?(input["schedule"]) do
+      {:reply, error("The schedule is not valid.", input["id"]), state}
+    else
+      task =
+        input
+        |> Map.merge(%{"enabled" => true, "creationSource" => "flow"})
+        |> build(state.tasks[input["id"]], now())
+        |> Map.put("flow", input["flow"])
+
+      state = state |> put(task) |> changed()
+      {:reply, {:ok, %{"task" => state.tasks[task["id"]]}}, state}
+    end
+  end
 
   def handle_call({:put_page_task, input}, _from, state) do
     existing = state.tasks[input["id"]]
@@ -349,8 +378,10 @@ defmodule HalC2.ScheduledTasks do
     # The thread this run's prompt lands in: the task's own, or — for a task
     # that starts a new thread each run — one minted now and handed to the
     # launch, so a run that times out mid-launch still has a thread to clean up.
-    # A task that writes a page sends no prompt, so it has no thread at all.
-    thread_id = task["threadId"] || if(!task["page"], do: HalC2.Environment.uuid4())
+    # A task that writes a page or starts a flow sends no prompt, so it has no thread.
+    thread_id =
+      task["threadId"] || if(!task["page"] and !task["flow"], do: HalC2.Environment.uuid4())
+
     # Linked, so a scheduler that dies takes its runs with it, and monitored, so a run
     # that exits fails its task.
     parent = self()
@@ -623,6 +654,9 @@ defmodule HalC2.ScheduledTasks do
         task["page"] ->
           HalC2.Space.Schedule.run(task)
 
+        task["flow"] ->
+          HalC2.Flows.scheduled(task, fire_key)
+
         task["threadId"] ->
           Orchestration.dispatch(%{
             "type" => "message.dispatch",
@@ -811,7 +845,7 @@ defmodule HalC2.ScheduledTasks do
 
   defp sorted(state), do: state.tasks |> Map.values() |> Enum.sort_by(& &1["createdAt"])
 
-  defp public(state), do: state |> sorted() |> Enum.reject(& &1["page"])
+  defp public(state), do: state |> sorted() |> Enum.reject(&(&1["page"] || &1["flow"]))
   defp page_tasks(state), do: state |> sorted() |> Enum.filter(& &1["page"])
 
   # Saves, tells watchers, shows page tasks on their pages, and re-arms the timer.
