@@ -80,6 +80,35 @@ defmodule HalC2.Plugins.PackageFlowsTest do
     assert {:error, _, _} = Package.read(write(tmp, flows.("../a.json")))
   end
 
+  test "a shipped flow whose own edges make a loop is refused, naming its file", %{tmp_dir: tmp} do
+    loop =
+      JSON.encode!(%{
+        "nodes" => [
+          %{"id" => "a", "type" => "text.template"},
+          %{"id" => "b", "type" => "text.template"}
+        ],
+        "edges" => [
+          %{
+            "from" => %{"nodeId" => "a", "port" => "text"},
+            "to" => %{"nodeId" => "b", "port" => "variables"}
+          },
+          %{
+            "from" => %{"nodeId" => "b", "port" => "text"},
+            "to" => %{"nodeId" => "a", "port" => "variables"}
+          }
+        ]
+      })
+
+    flows = %{
+      "flows" => [%{"id" => "actions", "name" => "Actions", "path" => "flows/actions.json"}]
+    }
+
+    assert {:error, message, _} =
+             Package.read(write(tmp, flows, %{"flows/actions.json" => loop}))
+
+    assert message =~ ~s(ships the flow "actions", but flows/actions.json: Its edges make a loop)
+  end
+
   test "a flow or node type declared twice is refused", %{tmp_dir: tmp} do
     twice = %{"id" => "a", "name" => "A", "path" => "a.json"}
 
@@ -94,6 +123,19 @@ defmodule HalC2.Plugins.PackageFlowsTest do
     type = %{"type" => "post", "label" => "Post", "permissions" => ["slack:write"]}
     assert {:error, message, _} = Package.read(write(tmp, %{"nodeTypes" => [type]}))
     assert message =~ "slack:write"
+  end
+
+  # Regression: the plugin "trigger"'s node type "manual" was named as the core's
+  # trigger.manual, which every flow then ran instead of the plugin's.
+  test "a node type named as one of the core's is refused", %{tmp_dir: tmp} do
+    dir = write(tmp, %{"nodeTypes" => [%{"type" => "manual", "label" => "Manual"}]})
+    json = dir |> Path.join("plugin.json") |> File.read!() |> JSON.decode!()
+    trigger = Path.join(tmp, "trigger")
+    File.rename!(dir, trigger)
+    File.write!(Path.join(trigger, "plugin.json"), JSON.encode!(%{json | "id" => "trigger"}))
+
+    assert {:error, message, _} = Package.read(trigger)
+    assert message =~ "trigger.manual"
   end
 
   test "a node type's name is a dotted identifier", %{tmp_dir: tmp} do
