@@ -97,7 +97,7 @@ defmodule HalC2Plugins.Memory do
   # Runs in the plugin's feed, one event at a time; each call into the server is
   # synchronous, so `Host.await_feed/2` waiting on the feed has waited for the server too.
   # Every event reaches the server, which also tells from them whether events were lost
-  # (`heard/3`).
+  # (`dropped/2`, and `follow/2` for a feed that went down or was replaced).
   @impl HalC2.Plugins.Extension
   def observe(event, _context) do
     case GenServer.call(__MODULE__, {:heard, Map.take(event, @heard)}) do
