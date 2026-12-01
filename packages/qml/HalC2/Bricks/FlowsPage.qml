@@ -150,7 +150,7 @@ Rectangle {
                             ShellSwitch {
                                 objectName: "flowEnabled"
                                 checked: row.modelData.enabled
-                                Accessible.name: qsTr("Turn %1 on").arg(row.modelData.name)
+                                Accessible.name: (row.modelData.enabled ? qsTr("Turn %1 off") : qsTr("Turn %1 on")).arg(row.modelData.name)
                                 onToggled: {
                                     Shell.dispatch("flow.setEnabled", { flowId: row.modelData.id, enabled: checked });
                                     checked = Qt.binding(() => row.modelData.enabled);
