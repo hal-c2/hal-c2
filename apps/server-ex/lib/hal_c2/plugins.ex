@@ -1252,7 +1252,9 @@ defmodule HalC2.Plugins do
   # Only a running plugin publishes: one sent as a plugin stopped, or after it was
   # removed, is not passed on.
   def handle_cast({:publish, id, topic, value}, state) do
-    if match?(%{sup: sup} when sup != nil, state.plugins[id]) do
+    # A flow publishes as `flow:<flowId>` (`HalC2.Flows.Nodes.TopicPublish`).
+    if match?(%{sup: sup} when sup != nil, state.plugins[id]) or
+         String.starts_with?(id, "flow:") do
       for {{:topic, _, _, pid}, entry} <-
             :ets.match_object(@watchers, {{:topic, id, topic, :_}, :_}),
           do: HalC2.Watchers.tell(pid, entry, {:hal_c2_plugin_topic, node(), id, topic, value})

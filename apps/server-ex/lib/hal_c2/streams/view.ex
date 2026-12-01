@@ -197,6 +197,12 @@ defmodule HalC2.Streams.View do
        when type in @tools,
        do: Map.put(event, :progress, true)
 
+  # A flow run going before and after only moves its nodes along: the socket may send
+  # only its latest state too. Where it starts and how it ends always go out.
+  defp mark_progress(event, "flowRun", %{"status" => was}, %{"status" => now})
+       when was in ~w(running waiting) and now in ~w(running waiting),
+       do: Map.put(event, :progress, true)
+
   defp mark_progress(event, _kind, _was, _now), do: event
 
   # What a subagent item was just before an event of the commit, for the wire to tell
