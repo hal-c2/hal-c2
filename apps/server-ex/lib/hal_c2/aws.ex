@@ -122,19 +122,23 @@ defmodule HalC2.Aws do
   with the connection either way.
   """
   def verify(id, run \\ cli()) do
-    with {:ok, connections, keys} <- resolve([id]) do
-      connection = connections[id]
+    {connections, keys} = resolve()
 
-      result =
-        with {:ok, env} <- Cli.env(connection, connections, keys, run),
-             {:ok, identity} <- Cli.identity(env, run) do
-          {:ok, %{"accountId" => identity["Account"], "arn" => identity["Arn"]}}
-        else
-          {:error, message} -> {:error, Cli.explain(message, connection)}
-        end
+    case connections[id] do
+      nil ->
+        {:error, "#{id} is not an AWS connection on this MC."}
 
-      GenServer.cast(__MODULE__, {:verified, id, result})
-      result
+      connection ->
+        result =
+          with {:ok, env} <- Cli.env(connection, connections, keys, run),
+               {:ok, identity} <- Cli.identity(env, run) do
+            {:ok, %{"accountId" => identity["Account"], "arn" => identity["Arn"]}}
+          else
+            {:error, message} -> {:error, Cli.explain(message, connection)}
+          end
+
+        GenServer.cast(__MODULE__, {:verified, id, result})
+        result
     end
   end
 
@@ -144,15 +148,7 @@ defmodule HalC2.Aws do
   each connection signed in as is kept with it.
   """
   def billing(requests, allowed?, run \\ cli()) when is_list(requests) do
-    ids =
-      requests
-      |> Enum.flat_map(fn
-        %{"connection" => id} when is_binary(id) -> [id]
-        _ -> []
-      end)
-      |> Enum.uniq()
-
-    {:ok, connections, keys} = resolve(ids)
+    {connections, keys} = resolve()
     result = Billing.answer(requests, connections, keys, run, allowed?)
 
     for {id, identity} <- result["identities"] do
@@ -166,23 +162,18 @@ defmodule HalC2.Aws do
   # The CLI, or the fake `:aws_cli` names in tests.
   defp cli, do: Application.get_env(:hal_c2, :aws_cli, &Cli.cli/2)
 
-  # The connections and the keys `ids` sign in with, assumed roles' sources included.
-  defp resolve(ids) do
+  # The connections, and the access keys of those that sign in with keys. A request that
+  # names no connection here is answered so by `Billing.answer/5`.
+  defp resolve do
     connections = GenServer.call(__MODULE__, :connections)
 
-    case Enum.reject(ids, &Map.has_key?(connections, &1)) do
-      [id] when length(ids) == 1 ->
-        {:error, "#{id} is not an AWS connection on this MC."}
+    keys =
+      for {id, %{"type" => "keys"}} <- connections,
+          stored = read_keys(id),
+          into: %{},
+          do: {id, stored}
 
-      _ ->
-        keys =
-          for {id, %{"type" => "keys"}} <- connections,
-              stored = read_keys(id),
-              into: %{},
-              do: {id, stored}
-
-        {:ok, connections, keys}
-    end
+    {connections, keys}
   end
 
   # --- server -----------------------------------------------------------------------------

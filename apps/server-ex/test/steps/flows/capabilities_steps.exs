@@ -3,16 +3,26 @@ defmodule HalC2.Steps.Flows.Capabilities do
   What a flow's nodes may do (`features/flows/capabilities.feature`): the MC's AWS
   connections over `integrations.aws.*` and the `aws` shape, against the fake `aws` of
   `HalC2.Test.FakeAws`, so nothing reaches AWS. The `"aws"` client watches the shape.
+
+  The billing flows are a `test.requests` source (`HalC2.Test.FlowNodes`) feeding an
+  `aws.billing` node; a run is run by hand with the requests it asks.
   """
   use Cucumber.StepDefinition
 
   import ExUnit.Assertions
 
+  alias HalC2.{Flows, StreamState, Streams}
   alias HalC2.Test.{FakeAws, Mc}
   alias HalC2.Test.Mc.World
 
   @key "AKIAIOSFODNN7EXAMPLE"
   @secret "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+  @usage %{
+    "timePeriod" => %{"start" => "2026-11-01", "end" => "2026-12-01"},
+    "granularity" => "DAILY",
+    "metrics" => ["UnblendedCost"]
+  }
+  @ended ~w(completed failed cancelled)
 
   # --- the connections ------------------------------------------------------------------
 
@@ -163,6 +173,179 @@ defmodule HalC2.Steps.Flows.Capabilities do
     context
   end
 
+  # --- the aws.billing node -------------------------------------------------------------
+
+  step "a flow whose aws.billing node may read billing data with {string}",
+       %{args: [name]} = context do
+    context |> billing_flow("AWS costs", [name]) |> grant_node()
+  end
+
+  step "the flow runs with two Cost Explorer requests for {string}",
+       %{args: [name]} = context do
+    run_billing(context, [usage("first", context, name), usage("second", context, name)])
+  end
+
+  step "the flow runs with a request for {string} with {string}",
+       %{args: [op, name]} = context do
+    run_billing(context, [%{usage("only", context, name) | "op" => op}])
+  end
+
+  step "the flow runs with a Cost Explorer request whose granularity is {string}",
+       %{args: [granularity]} = context do
+    request = usage("only", context, "Prod keys")
+    run_billing(context, [put_in(request, ["params", "granularity"], granularity)])
+  end
+
+  step "the flow runs with a Cost Explorer request that comes back in two pages", context do
+    run_billing(context, [usage("only", context, "Prod keys")])
+  end
+
+  step "both requests are answered", context do
+    answers = output(context, "answers")
+    assert %{"first" => %{"ok" => _}, "second" => %{"ok" => _}} = answers
+    context
+  end
+
+  step "the node's output says {string} is the account {string}",
+       %{args: [name, account]} = context do
+    assert %{"accountId" => ^account} = output(context, "identities")[id(context, name)]
+    context
+  end
+
+  step "{string} signed in once", %{args: [name]} = context do
+    id = id(context, name)
+
+    signed_in =
+      for {env, ["sts", "get-caller-identity" | _]} <- context.aws_calls,
+          env = Map.new(env),
+          env["AWS_ACCESS_KEY_ID"] == @key,
+          do: id
+
+    assert signed_in == [id]
+    context
+  end
+
+  step "that request is refused as not one of the operations it may run", context do
+    assert %{"only" => %{"error" => why}} = output(context, "answers")
+    assert why =~ "is not one of"
+    context
+  end
+
+  step "that request is refused", context do
+    assert %{"only" => %{"error" => _}} = output(context, "answers")
+    context
+  end
+
+  step "nothing reached AWS", context do
+    assert context.aws_calls == []
+    context
+  end
+
+  step "the run shows the node made {int} {string} requests", %{args: [n, op]} = context do
+    assert %{^op => ^n} = billing_run_node(context)["counts"]
+    context
+  end
+
+  # --- grants ---------------------------------------------------------------------------
+
+  # "the flow {string}" is `HalC2.Steps.Flows`'s.
+
+  step "the user adds an aws.billing node reading with {string}", %{args: [name]} = context do
+    add_billing(context, [name], nil)
+  end
+
+  step "the flow {string} is held awaiting a grant", %{args: [name]} = context do
+    assert %{"code" => "awaitingGrant", "missing" => [_ | _]} = held(context, name)
+    context
+  end
+
+  step "the grant asked for says {string}", %{args: [consent]} = context do
+    assert [%{"consent" => ^consent}] = Flows.get(context.flow)["held"]["missing"]
+    context
+  end
+
+  step "the flow {string} does not run", %{args: [name]} = context do
+    {reply, context} = World.call(context, "flow.runNow", %{"flowId" => flow(context, name)})
+    assert {:error, _, %{"_tag" => "FlowHeld"}} = reply
+    context
+  end
+
+  step "the flow {string} held for its aws.billing node reading with {string}",
+       %{args: [flow, name]} = context do
+    context = billing_flow(context, flow, [name])
+    assert %{"code" => "awaitingGrant"} = held(context, flow)
+    context
+  end
+
+  step "the user grants the node", context do
+    grant_node(context)
+  end
+
+  step "the flow {string} is no longer held", %{args: [name]} = context do
+    assert held(context, name) == nil
+    context
+  end
+
+  step "the flow {string} is not held", %{args: [name]} = context do
+    assert held(context, name) == nil
+    context
+  end
+
+  step "the flow {string} runs", %{args: [name]} = context do
+    assert flow(context, name) == context.flow
+    context = run_billing(context, [])
+    assert billing_run_node(context)["status"] == "completed"
+    context
+  end
+
+  step "the flow {string} whose aws.billing node was granted reading with {string}",
+       %{args: [flow, name]} = context do
+    context |> billing_flow(flow, [name], ["ce:GetCostAndUsage"]) |> grant_node()
+  end
+
+  step "the flow {string} whose aws.billing node was granted reading with {string} and {string}",
+       %{args: [flow, first, second]} = context do
+    context |> billing_flow(flow, [first, second], ["ce:GetCostAndUsage"]) |> grant_node()
+  end
+
+  step "the user adds the connection {string} to the node", %{args: [name]} = context do
+    context = connection(context, name)
+    update_billing(context, "connections", &(&1 ++ [id(context, name)]))
+  end
+
+  step "the user removes the connection {string} from the node", %{args: [name]} = context do
+    update_billing(context, "connections", &(&1 -- [id(context, name)]))
+  end
+
+  step "the user adds the operation {string} to the node", %{args: [op]} = context do
+    update_billing(context, "ops", &(&1 ++ [op]))
+  end
+
+  # A run is under way, its first Cost Explorer page asked, when the grant is revoked.
+  step "the user revokes the node's grant", context do
+    World.put_app_env(:aws_cli, FakeAws.cli(self(), pause: true))
+    context = start_run(context, [usage("only", context, "Prod keys")])
+    assert_receive {:aws_paused, call}, 10_000
+
+    {_, context} =
+      World.call!(context, "flow.revoke", %{
+        "flowId" => context.flow,
+        "nodeId" => context.billing,
+        "permission" => "aws:read"
+      })
+
+    flush_aws()
+    send(call, :go)
+    context
+  end
+
+  step "a run already under way fails that node as not granted", context do
+    context = await_run(context)
+    assert %{"status" => "failed", "error" => why} = billing_run_node(context)
+    assert why =~ "not granted"
+    context
+  end
+
   # --- helpers --------------------------------------------------------------------------
 
   # The MC's AWS service with the fake CLI, and an AWS config of the scenario's own.
@@ -204,6 +387,168 @@ defmodule HalC2.Steps.Flows.Capabilities do
   end
 
   defp id(context, name), do: Map.fetch!(context.aws_ids, name)
+
+  # --- flows ----------------------------------------------------------------------------
+
+  defp flows_ready(%{flows_ready: true} = context), do: context
+
+  defp flows_ready(context) do
+    World.put_app_env(:flow_node_types, HalC2.Test.FlowNodes.modules())
+    Mc.ensure(HalC2.Flows.Supervisor)
+    context |> Map.put(:flows_ready, true) |> Map.put_new(:flows, %{})
+  end
+
+  defp create_flow(context, name) do
+    context = context |> ready() |> flows_ready()
+    {%{"flowId" => id}, context} = World.call!(context, "flow.create", %{"name" => name})
+    context |> put_in([:flows, name], id) |> Map.put(:flow, id)
+  end
+
+  defp flow(context, name), do: Map.fetch!(context.flows, name)
+
+  defp held(context, name), do: Flows.get(flow(context, name))["held"]
+
+  # The connection `name` with an access key, added unless the scenario has it.
+  defp connection(context, name) do
+    context = ready(context)
+    if Map.has_key?(context.aws_ids, name), do: context, else: add_keys(context, name)
+  end
+
+  # The flow `name`: requests fed to an aws.billing node reading with `connections`, and
+  # `ops` when given (all five otherwise).
+  defp billing_flow(context, name, connections, ops \\ nil) do
+    context |> create_flow(name) |> add_billing(connections, ops)
+  end
+
+  defp add_billing(context, connections, ops) do
+    context = Enum.reduce(connections, flows_ready(context), &connection(&2, &1))
+    {source, context} = add_node(context, "test.requests", %{}, 0)
+    config = %{"connections" => Enum.map(connections, &id(context, &1))}
+    config = if ops, do: Map.put(config, "ops", ops), else: config
+    {billing, context} = add_node(context, "aws.billing", config, 300)
+
+    {_, context} =
+      World.call!(context, "flow.edge.connect", %{
+        "flowId" => context.flow,
+        "from" => %{"nodeId" => source, "port" => "requests"},
+        "to" => %{"nodeId" => billing, "port" => "requests"}
+      })
+
+    Map.merge(context, %{source: source, billing: billing})
+  end
+
+  defp add_node(context, type, config, x) do
+    {%{"nodeId" => id}, context} =
+      World.call!(context, "flow.node.add", %{
+        "flowId" => context.flow,
+        "type" => type,
+        "position" => %{"x" => x, "y" => 40},
+        "config" => config
+      })
+
+    {id, context}
+  end
+
+  defp update_billing(context, key, fun) do
+    node =
+      StreamState.get(Streams.state(Flows.stream_id(context.flow)), "flowNode")[context.billing]
+
+    value = fun.(node["config"][key])
+
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => context.flow,
+        "nodeId" => context.billing,
+        "config" => %{key => value}
+      })
+
+    context
+  end
+
+  # Grants what the held flow asks for, as the editor does with the hold's `missing`.
+  defp grant_node(context) do
+    %{"missing" => missing} = Flows.get(context.flow)["held"]
+
+    Enum.reduce(missing, context, fn need, context ->
+      {_, context} =
+        World.call!(context, "flow.grant", %{
+          "flowId" => context.flow,
+          "nodeId" => need["nodeId"],
+          "permission" => need["permission"],
+          "scope" => need["scope"]
+        })
+
+      context
+    end)
+  end
+
+  defp usage(key, context, name),
+    do: %{
+      "key" => key,
+      "connection" => id(context, name),
+      "op" => "ce:GetCostAndUsage",
+      "params" => @usage
+    }
+
+  # Runs the flow with `requests` and keeps what reached AWS meanwhile (`await_run/1`).
+  defp run_billing(context, requests), do: context |> start_run(requests) |> await_run()
+
+  defp start_run(context, requests) do
+    flush_aws()
+
+    {%{"runId" => run}, context} =
+      World.call!(context, "flow.runNow", %{
+        "flowId" => context.flow,
+        "nodeId" => context.source,
+        "inputs" => %{"requests" => requests}
+      })
+
+    Map.put(context, :run, run)
+  end
+
+  defp await_run(context) do
+    run_id = context.run
+
+    World.await_stream(Flows.stream_id(context.flow), fn state ->
+      run = StreamState.get(state, "flowRun")[run_id]
+      run && run["status"] in @ended
+    end)
+
+    Map.put(context, :aws_calls, aws_calls())
+  end
+
+  defp billing_run_node(context) do
+    run = StreamState.get(Streams.state(Flows.stream_id(context.flow)), "flowRun")[context.run]
+    run["nodes"][context.billing]
+  end
+
+  defp output(context, port) do
+    {%{"value" => value}, _} =
+      World.call!(context, "flow.run.value", %{
+        "flowId" => context.flow,
+        "runId" => context.run,
+        "nodeId" => context.billing,
+        "port" => port
+      })
+
+    value
+  end
+
+  defp flush_aws do
+    receive do
+      {:aws, _, _} -> flush_aws()
+    after
+      0 -> :ok
+    end
+  end
+
+  defp aws_calls do
+    receive do
+      {:aws, env, args} -> [{env, args} | aws_calls()]
+    after
+      0 -> []
+    end
+  end
 
   defp named(status, name), do: Enum.find(status["connections"], &(&1["name"] == name))
 

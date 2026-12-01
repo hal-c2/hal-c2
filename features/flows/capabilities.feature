@@ -68,7 +68,7 @@ Feature: What a flow's nodes may do
       When the MC restarts
       Then the AWS connection "Prod keys" is listed with its access key set
 
-  @mc @backlog
+  @mc
   Rule: The aws.billing node reads billing data and nothing else
 
     Scenario: Each request is answered, and each connection signs in once a run
@@ -102,7 +102,7 @@ Feature: What a flow's nodes may do
       When the flow runs with a Cost Explorer request that comes back in two pages
       Then the run shows the node made 2 "ce:GetCostAndUsage" requests
 
-  @mc @backlog
+  @mc
   Rule: A node that needs more than it was granted holds its flow until the user grants it
 
     Scenario: A new aws.billing node holds its flow with consent that names it
@@ -127,7 +127,13 @@ Feature: What a flow's nodes may do
         | the node is changed                                            |
         | the user adds the connection "Staging keys" to the node        |
         | the user adds the operation "ce:GetAnomalies" to the node      |
-        | the plugin that shipped the flow adds "Staging keys" in an update |
+
+    # Plugin flows are not yet installed into flow streams (HalC2.Flows.Overrides is pure).
+    @backlog
+    Scenario: An update of the plugin that shipped the flow that needs more holds it again
+      Given the flow "AWS costs" whose aws.billing node was granted reading with "Prod keys"
+      When the plugin that shipped the flow adds "Staging keys" in an update
+      Then the flow "AWS costs" is held awaiting a grant
 
     Scenario: A change that needs less keeps the grant
       Given the flow "AWS costs" whose aws.billing node was granted reading with "Prod keys" and "Staging keys"

@@ -10,11 +10,28 @@ defmodule HalC2.Flows.NodeType do
 
   `ctx` carries `flow_id`, `run_id`, `node_id`, `trigger` and `waiting`, a function a
   node calls when it starts waiting on something outside the MC (an agent's turn, a
-  person), so the run shows it waiting rather than working.
+  person), so the run shows it waiting rather than working. `allowed?.(permission,
+  name, value)` reads the node's grant as it stands now, so a revoke stops the node at
+  its next check, and `counts.(%{what => n})` puts on the run what the node asked of a
+  service that bills by the request.
   """
 
   @callback spec() :: map
   @callback run(inputs :: map, config :: map, ctx :: map) :: {:ok, map} | {:error, String.t()}
+
+  @doc """
+  What a node with `config` needs the user to grant before the flow runs, by
+  permission (`HalC2.Flows.Grants`): `%{"aws:read" => %{"connections" => [...]}}`.
+  Only a type that reaches outside the MC has it; the run asks `ctx.allowed?` before
+  each thing it does.
+  """
+  @callback needs(config :: map) :: %{optional(String.t()) => map}
+
+  @doc "The sentence the user accepts for a grant of `scope`, naming the node by `label`."
+  @callback consent(label :: String.t() | nil, permission :: String.t(), scope :: map) ::
+              String.t()
+
+  @optional_callbacks needs: 1, consent: 3
 
   @doc "An input port; `optional` ones may be left unconnected."
   def input(id, label, type, optional \\ false),

@@ -22,10 +22,21 @@ defmodule HalC2.Test.FakeAws do
 
   def cli(test, opts \\ []) do
     expired = Keyword.get(opts, :expired, [])
+    pause? = Keyword.get(opts, :pause, false)
 
     fn env, args ->
       send(test, {:aws, env, args})
       env = Map.new(env)
+
+      # With `pause: true` the first page of Cost Explorer waits for `:go`, telling the
+      # test `{:aws_paused, pid}`, so it can change things while a call is under way.
+      if pause? and match?(["ce" | _], args) and "--next-page-token" not in args do
+        send(test, {:aws_paused, self()})
+
+        receive do
+          :go -> :ok
+        end
+      end
 
       case args do
         ["sts", "get-caller-identity" | _] ->

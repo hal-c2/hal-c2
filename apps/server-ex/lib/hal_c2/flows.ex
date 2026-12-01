@@ -3,7 +3,7 @@ defmodule HalC2.Flows do
   Flows: graphs of typed nodes the user builds (`packages/contracts/src/flow.ts`).
 
   The `flows` stream holds one `flow` entity per flow, and `flow:<id>` that flow's
-  `flowNode`, `flowEdge` and `flowRun` entities. Every edit is a
+  `flowNode`, `flowEdge`, `flowGrant` and `flowRun` entities. Every edit is a
   `HalC2.Streams.transact/3` on the flow's stream, decided against
   `HalC2.Flows.Graph`'s rules, so clients follow flows as they follow Spaces.
 
@@ -11,7 +11,7 @@ defmodule HalC2.Flows do
   run at a time; each run is a `HalC2.Flows.Run`.
   """
 
-  alias HalC2.Flows.{Graph, Live, NodeTypes, State}
+  alias HalC2.Flows.{Graph, Grants, Live, NodeTypes, State}
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState, Streams}
 
@@ -73,7 +73,7 @@ defmodule HalC2.Flows do
 
       Streams.transact(stream_id(id), :flow, fn state ->
         changes =
-          for kind <- ~w(flowNode flowEdge flowRun),
+          for kind <- ~w(flowNode flowEdge flowGrant flowRun),
               {entity, _} <- StreamState.get(state, kind),
               do: {kind, entity, Patch.delete()}
 
@@ -133,8 +133,9 @@ defmodule HalC2.Flows do
     do: Graph.new(StreamState.get(state, "flowNode"), StreamState.get(state, "flowEdge"))
 
   @doc """
-  Decides `fun.(state)` in the flow's stream, refusing a flow that does not exist, and
-  re-arms a flow that is on once its nodes changed.
+  Decides `fun.(state)` in the flow's stream, refusing a flow that does not exist, then
+  holds the flow for the grants its nodes now lack (or lets it go once none is) and
+  re-arms a flow that is on.
   """
   def transact(flow_id, fun) when is_binary(flow_id) do
     reply =
@@ -142,7 +143,11 @@ defmodule HalC2.Flows do
         if get(flow_id), do: fun.(state), else: {[], not_found(flow_id)}
       end)
 
-    with {:ok, _} <- reply, do: Live.rearm(flow_id)
+    with {:ok, _} <- reply do
+      settle_grants(flow_id)
+      Live.rearm(flow_id)
+    end
+
     reply
   end
 
@@ -246,7 +251,14 @@ defmodule HalC2.Flows do
       graph = graph(state)
       {_, edges} = Graph.remove_nodes(graph, ids)
       nodes = for id <- ids, Map.has_key?(graph.nodes, id), do: {"flowNode", id, Patch.delete()}
-      {nodes ++ Enum.map(edges, &{"flowEdge", &1, Patch.delete()}), {:ok, %{}}}
+      gone = MapSet.new(ids)
+
+      grants =
+        for {key, %{"nodeId" => node_id}} <- StreamState.get(state, "flowGrant"),
+            MapSet.member?(gone, node_id),
+            do: {"flowGrant", key, Patch.delete()}
+
+      {nodes ++ Enum.map(edges, &{"flowEdge", &1, Patch.delete()}) ++ grants, {:ok, %{}}}
     end)
   end
 
@@ -318,6 +330,145 @@ defmodule HalC2.Flows do
          "message" => @refusals[reason],
          "reason" => to_string(reason)
        }}
+
+  # --- grants ------------------------------------------------------------------------
+
+  @doc """
+  Grants node `nodeId` `permission` with `scope` (`FlowGrantInput`), replacing what it
+  had; a flow held only for that lets go. Only a permission the node's type asks for
+  can be granted.
+  """
+  def grant(%{
+        "flowId" => flow_id,
+        "nodeId" => node_id,
+        "permission" => permission,
+        "scope" => scope
+      })
+      when is_binary(node_id) and is_binary(permission) and is_map(scope) do
+    transact(flow_id, fn state ->
+      with {:ok, node} <- grantable(state, node_id, permission) do
+        key = grant_id(node_id, permission)
+        previous = StreamState.get(state, "flowGrant")[key]
+
+        grant = %{
+          "id" => key,
+          "flowId" => flow_id,
+          "nodeId" => node["id"],
+          "permission" => permission,
+          "scope" => Grants.scope(scope),
+          "grantedAt" => Entities.now()
+        }
+
+        if previous && previous["scope"] == grant["scope"],
+          do: {[], {:ok, previous}},
+          else: {[{"flowGrant", key, Patch.diff(previous, grant)}], {:ok, grant}}
+      else
+        error -> {[], error}
+      end
+    end)
+  end
+
+  def grant(_input), do: invalid("flowId, nodeId, permission and scope are required.")
+
+  @doc "Takes back node `nodeId`'s `permission` (`FlowRevokeInput`); the flow is held again."
+  def revoke(%{"flowId" => flow_id, "nodeId" => node_id, "permission" => permission})
+      when is_binary(node_id) and is_binary(permission) do
+    transact(flow_id, fn state ->
+      key = grant_id(node_id, permission)
+
+      if Map.has_key?(StreamState.get(state, "flowGrant"), key),
+        do: {[{"flowGrant", key, Patch.delete()}], {:ok, %{}}},
+        else: {[], {:ok, %{}}}
+    end)
+  end
+
+  def revoke(_input), do: invalid("flowId, nodeId and permission are required.")
+
+  @doc """
+  Whether node `node_id` of the flow may use `value` of `name` under `permission` now,
+  as its run asks before each thing it does (`HalC2.Flows.Grants.allowed?/5`).
+  """
+  def allowed?(flow_id, node_id, permission, name, value) do
+    case Streams.get(stream_id(flow_id), "flowGrant", grant_id(node_id, permission)) do
+      %{"scope" => scope} ->
+        Grants.allowed?(%{{node_id, permission} => scope}, node_id, permission, name, value)
+
+      _ ->
+        false
+    end
+  end
+
+  defp grant_id(node_id, permission), do: node_id <> ":" <> permission
+
+  defp grantable(state, node_id, permission) do
+    with %{} = node <- StreamState.get(state, "flowNode")[node_id] || node_not_found(node_id) do
+      if permission in ((NodeTypes.spec(node["type"]) || %{})["permissions"] || []),
+        do: {:ok, node},
+        else: invalid("That node does not ask for #{permission}.")
+    end
+  end
+
+  # Holds the flow `awaitingGrant` while a node needs what no grant covers, and lets go
+  # of that hold once nothing is missing; another hold stays. Decided in the flow's
+  # stream, so holds follow its edits in order.
+  defp settle_grants(flow_id) do
+    Streams.transact(stream_id(flow_id), :flow, fn state ->
+      hold = grant_hold(state)
+
+      update_flow(flow_id, fn
+        %{"held" => %{"code" => code}} = flow when code != "awaitingGrant" -> flow
+        flow -> Map.put(flow, "held", hold)
+      end)
+
+      {[], :ok}
+    end)
+  end
+
+  @doc """
+  The hold a flow with `state` waits on for its grants (`FlowHold` with `missing`), or
+  nil when its nodes have every grant they need.
+  """
+  def grant_hold(state) do
+    nodes = StreamState.get(state, "flowNode")
+
+    needs =
+      for {node_id, node} <- nodes,
+          module = NodeTypes.module(node["type"]),
+          module && function_exported?(module, :needs, 1),
+          {permission, scope} <- module.needs(node["config"] || %{}),
+          scope = Grants.scope(scope),
+          scope != %{},
+          into: %{},
+          do: {{node_id, permission}, scope}
+
+    grants =
+      for {_, %{"nodeId" => node_id, "permission" => permission, "scope" => scope}} <-
+            StreamState.get(state, "flowGrant"),
+          into: %{},
+          do: {{node_id, permission}, scope}
+
+    consent = fn node_id, permission, scope ->
+      node = nodes[node_id]
+      NodeTypes.module(node["type"]).consent(node["label"], permission, scope)
+    end
+
+    missing = Grants.missing(needs, grants)
+
+    with %{} = hold <- Grants.hold(missing, consent) do
+      Map.put(
+        hold,
+        "missing",
+        for {node_id, permission, scope} <- missing do
+          %{
+            "nodeId" => node_id,
+            "permission" => permission,
+            "scope" => scope,
+            "consent" => consent.(node_id, permission, scope)
+          }
+        end
+      )
+    end
+  end
 
   # --- runs --------------------------------------------------------------------------
 

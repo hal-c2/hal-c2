@@ -110,7 +110,11 @@ defmodule HalC2.Flows.Run do
       node_id: id,
       trigger: if(spec["role"] == "source", do: payload),
       waiting: fn -> set_node(flow_id, run_id, id, %{"status" => "waiting"}, "waiting") end,
-      thread: fn thread_id -> set_node(flow_id, run_id, id, %{"threadId" => thread_id}) end
+      thread: fn thread_id -> set_node(flow_id, run_id, id, %{"threadId" => thread_id}) end,
+      allowed?: fn permission, name, value ->
+        Flows.allowed?(flow_id, id, permission, name, value)
+      end,
+      counts: fn counts -> set_node(flow_id, run_id, id, %{"counts" => counts}) end
     }
 
     case safely(fn -> module.run(inputs, node["config"] || %{}, ctx) end) do
