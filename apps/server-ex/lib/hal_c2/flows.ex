@@ -756,8 +756,18 @@ defmodule HalC2.Flows do
     :ok
   end
 
-  @doc "Starts the flows that are on, and drops schedule tasks no flow arms any more."
+  @doc """
+  Deletes the flows of plugins removed while the MC was down, starts the flows that are
+  on, and drops schedule tasks no flow arms any more.
+  """
   def boot do
+    # The plugins' scan ran before flows started, so it pruned nothing. With no plugin
+    # host here (a test's), nothing is pruned.
+    case HalC2.Plugins.installed() do
+      nil -> :ok
+      installed -> Shipped.prune(installed)
+    end
+
     # The running plugins' flows, and every flow's hold, before any is armed.
     Shipped.refresh()
     on = for flow <- list(), flow["enabled"], do: flow["id"]

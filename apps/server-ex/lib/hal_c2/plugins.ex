@@ -406,6 +406,17 @@ defmodule HalC2.Plugins do
   end
 
   @doc """
+  The ids of the plugins on this MC, running or not: `HalC2.Flows.Shipped.prune/1` deletes
+  the flows of the rest. Nil with no host here, or one too busy to answer in a minute,
+  say while it compiles packages; the host prunes itself once that is done.
+  """
+  def installed do
+    GenServer.call(__MODULE__, :installed, @compiles)
+  catch
+    :exit, _ -> nil
+  end
+
+  @doc """
   Whether plugin `id` declares that its threads never leave the machine
   (`"threadsStay"`): the version loaded here says so, running or not, or the package
   on disk does (`Package.threads_stay?/1`). The version loaded answers while a reload
@@ -1023,6 +1034,7 @@ defmodule HalC2.Plugins do
 
   @impl true
   def handle_call(:list, _from, state), do: {:reply, list(state), state}
+  def handle_call(:installed, _from, state), do: {:reply, installed(state), state}
 
   def handle_call(:rescan, _from, state) do
     state = state |> scan() |> reconcile() |> push()
@@ -2066,9 +2078,10 @@ defmodule HalC2.Plugins do
 
     # The flows that use them follow: a removed plugin's flows go, a plugin's flow is
     # made or rebased, and a flow is held or let go (`HalC2.Flows.Shipped`). Not before
-    # flows start, whose boot does it.
+    # flows start: their boot asks for `installed/0`, which answers only once this scan
+    # is done, prunes, and refreshes.
     if Process.whereis(HalC2.Flows.Lives) do
-      HalC2.Flows.Shipped.prune(Map.keys(state.plugins))
+      HalC2.Flows.Shipped.prune(installed(state))
       if offering() != offered_before, do: HalC2.Flows.Shipped.refresh()
     end
 
@@ -2082,6 +2095,9 @@ defmodule HalC2.Plugins do
 
     state
   end
+
+  # The plugins on this MC, running or not.
+  defp installed(state), do: Map.keys(state.plugins)
 
   # What plugin `id` last published, gone: see `subscribe_topic/4`.
   defp forget_topics(id), do: :ets.match_delete(@watchers, {{:last, id, :_}, :_})
