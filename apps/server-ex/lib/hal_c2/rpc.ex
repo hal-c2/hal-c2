@@ -213,6 +213,7 @@ defmodule HalC2.Rpc do
   def handle("slack." <> method, input), do: HalC2.Slack.handle(method, input)
   def handle("integrations.aws." <> method, input), do: HalC2.Aws.handle(method, input)
   def handle("space." <> method, input), do: HalC2.Space.Rpc.handle(method, input)
+  def handle("flow." <> method, input), do: HalC2.Flows.Rpc.handle(method, input)
   def handle("mermaid.render", input), do: HalC2.Mermaid.handle(input)
   def handle("scheduledTasks.list", input), do: HalC2.ScheduledTasks.list(input)
   def handle("scheduledTasks.upsert", input), do: HalC2.ScheduledTasks.upsert(input)
@@ -482,6 +483,7 @@ defmodule HalC2.Rpc do
     assets.createUrl mcpApps.toolInfo mcpApps.readResource vcs.refreshStatus vcs.listRefs preview.list device.list device.detail
     slack.status slack.manifest integrations.aws.status space.list space.files.list space.page.exportMarkdown space.page.history
     space.page.version space.image.providers mermaid.render
+    flow.nodeTypes flow.run.value flow.mermaid
   )
   @pull_request_writes ~w(
     runAction update comment updateComment submitReview replyToThread setThreadResolution
