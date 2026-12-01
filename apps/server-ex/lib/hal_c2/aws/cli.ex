@@ -148,6 +148,8 @@ defmodule HalC2.Aws.Cli do
   Runs `aws` with `args` and `env`, and answers its JSON. What it says on stderr
   is the error when it fails, and is kept apart from the JSON when it does not.
   """
+  # The only file it touches is the uniquely named stderr file it makes in the temp directory.
+  # sobelow_skip ["Traversal.FileModule"]
   def cli(env, args) do
     case System.find_executable("aws") do
       nil ->
@@ -317,6 +319,9 @@ defmodule HalC2.Aws.Cli do
 
   # `[section]` → `%{key => value}`, in file order. Values that continue on indented
   # lines (nested settings such as `s3 =`) are left out.
+  # Reads only the AWS CLI's own config and credentials files (`config_file/0`,
+  # `credentials_file/0`), never a path from a request.
+  # sobelow_skip ["Traversal.FileModule"]
   defp ini(path) do
     case File.read(path) do
       {:ok, text} ->

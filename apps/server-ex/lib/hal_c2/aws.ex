@@ -507,6 +507,8 @@ defmodule HalC2.Aws do
 
   defp file, do: Path.join([HalC2.Paths.data_dir(), "aws", "connections.json"])
 
+  # Reads only `file/0`, the fixed connections file in the MC's data directory.
+  # sobelow_skip ["Traversal.FileModule"]
   defp load do
     with {:ok, bytes} <- File.read(file()),
          {:ok, %{"connections" => connections}} when is_list(connections) <- JSON.decode(bytes) do
@@ -521,6 +523,8 @@ defmodule HalC2.Aws do
     end
   end
 
+  # Writes only `file/0` and a uniquely named temporary file beside it.
+  # sobelow_skip ["Traversal.FileModule"]
   defp store(state) do
     path = file()
     File.mkdir_p!(Path.dirname(path))
