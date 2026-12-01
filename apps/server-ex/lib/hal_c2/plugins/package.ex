@@ -52,7 +52,15 @@ defmodule HalC2.Plugins.Package do
                       %{"rowMark" => :path, "header" => :path}}},
                   "slots" =>
                     {:list, {:map, %{"slot" => :text, "qml" => :path}, %{"order" => :int}}},
-                  "settingsPage" => :path
+                  "settingsPage" => :path,
+                  "flows" =>
+                    {:list,
+                     {:map, %{"id" => :slug, "name" => :text, "path" => :path},
+                      %{"description" => :string}}},
+                  "nodeTypes" =>
+                    {:list,
+                     {:map, %{"type" => :node_type, "label" => :text},
+                      %{"description" => :string, "permissions" => {:list, :text}}}}
                 }}
   @shape {:map, %{},
           %{
@@ -73,6 +81,8 @@ defmodule HalC2.Plugins.Package do
   # `PackagePath`'s pattern: never absolute, never `..`.
   @path ~r/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.\/-]+$/
   @text ~w(.qml .js .mjs .json .md .txt .svg .css)
+  # `PluginNodeTypeContribution`'s pattern; flows name the type `<pluginId>.<type>`.
+  @node_type ~r/^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*$/
 
   @doc "A permission's label as the consent shows it."
   def permission_label(id), do: @permissions[id] || id
@@ -96,7 +106,8 @@ defmodule HalC2.Plugins.Package do
 
     with {:ok, text} <- File.read(file),
          {:ok, json} <- decode(text),
-         :ok <- check(json, Path.basename(dir)) do
+         :ok <- check(json, Path.basename(dir)),
+         :ok <- check_flows(json, dir) do
       sources = dir |> Path.join("mc/*.ex") |> Path.wildcard() |> Enum.sort()
       {:ok, manifest(json), sources, hash}
     else
@@ -354,6 +365,12 @@ defmodule HalC2.Plugins.Package do
         {:error,
          "plugin.json does not fit its schema: #{at} must differ from the other pages' ids."}
 
+      at = repeated(json, "flows", "id") || repeated(json, "nodeTypes", "type") ->
+        {:error, "plugin.json does not fit its schema: #{at} must differ from the others."}
+
+      problem = undeclared_node_permission(json) ->
+        {:error, "plugin.json #{problem}"}
+
       unknown = Enum.find(list(json["permissions"]), &(not Map.has_key?(@permissions, &1["id"]))) ->
         {:error, "plugin.json asks for the unknown permission #{inspect(unknown["id"])}."}
 
@@ -398,6 +415,11 @@ defmodule HalC2.Plugins.Package do
       do: "#{at} must be lowercase letters, digits and dashes, starting with a letter"
   end
 
+  defp misshapen(value, :node_type, at) when is_binary(value) do
+    if not Regex.match?(@node_type, value),
+      do: "#{at} must be camelCase words joined by dots, such as resolveTitle"
+  end
+
   defp misshapen(value, :path, at) when is_binary(value) do
     if not Regex.match?(@path, value), do: "#{at} must be a relative path inside the package"
   end
@@ -424,6 +446,60 @@ defmodule HalC2.Plugins.Package do
     Enum.find_value(Enum.with_index(ids), fn {id, i} ->
       if id in Enum.take(ids, i), do: "contributes.pages[#{i}].id"
     end)
+  end
+
+  defp repeated(json, part, key) do
+    values = Enum.map(list((json["contributes"] || %{})[part]), & &1[key])
+
+    Enum.find_value(Enum.with_index(values), fn {value, i} ->
+      if value in Enum.take(values, i), do: "contributes.#{part}[#{i}].#{key}"
+    end)
+  end
+
+  # A node type may only use what the plugin asks for, so the consent covers it.
+  defp undeclared_node_permission(json) do
+    asked = MapSet.new(list(json["permissions"]), & &1["id"])
+
+    list((json["contributes"] || %{})["nodeTypes"])
+    |> Enum.find_value(fn node_type ->
+      case Enum.reject(node_type["permissions"] || [], &MapSet.member?(asked, &1)) do
+        [] ->
+          nil
+
+        [id | _] ->
+          "gives the node type #{inspect(node_type["type"])} the permission #{inspect(id)}, which the plugin does not ask for."
+      end
+    end)
+  end
+
+  # Each shipped flow's file is there and holds a flow (`HalC2.Flows.Overrides.base/1`).
+  defp check_flows(json, dir) do
+    list((json["contributes"] || %{})["flows"])
+    |> Enum.find_value(:ok, fn flow ->
+      case read_flow(dir, flow["path"]) do
+        {:ok, _base} ->
+          nil
+
+        {:error, message} ->
+          {:error, "plugin.json ships the flow #{inspect(flow["id"])}, but #{message}"}
+      end
+    end)
+  end
+
+  @doc """
+  The base of a flow the package at `dir` ships at `path` (`HalC2.Flows.Overrides.base/1`).
+  """
+  def read_flow(dir, path) do
+    with path when is_binary(path) <- safe(dir, path),
+         {:ok, text} <- File.read(Path.join(dir, path)),
+         {:json, {:ok, json}} <- {:json, JSON.decode(text)},
+         {:ok, base} <- HalC2.Flows.Overrides.base(json) do
+      {:ok, base}
+    else
+      {:error, message} when is_binary(message) -> {:error, "#{path}: #{message}"}
+      {:json, _} -> {:error, "#{path} is not valid JSON."}
+      _ -> {:error, "#{path} is not a file of this plugin."}
+    end
   end
 
   defp list(value) when is_list(value), do: Enum.filter(value, &is_map/1)
