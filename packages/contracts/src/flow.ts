@@ -1,0 +1,398 @@
+import * as Schema from "effect/Schema";
+
+import {
+  FlowEdgeId,
+  FlowId,
+  FlowNodeId,
+  FlowRunId,
+  IsoDateTime,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { PluginSettingField } from "./plugin.ts";
+
+/**
+ * Flows are typed graphs of nodes the user builds ("Nodes" in the UI). Clients read them
+ * from streams, the same subscribe/resume path as Spaces: `FLOWS_STREAM_ID` holds one
+ * `flow` entity per flow, and `flowStreamId(id)` holds that flow's `flowNode`, `flowEdge`
+ * and `flowRun` entities. An editor follows `flowNode` and `flowEdge` (the `kinds` view
+ * filter); a run panel adds `flowRun`. The RPCs below change them. A run's full values are
+ * never on a stream: `flow.run.value` fetches one on demand.
+ *
+ * Never call these `node` or `workflow` on the wire: `NodeId` is the orchestration
+ * ExecutionNode and "workflow" is Claude's workflow scripts.
+ */
+export const FLOWS_STREAM_ID = "flows";
+
+export const flowStreamId = (flowId: FlowId) => `flow:${flowId}`;
+
+/** What a run keeps of each node's output on the stream. */
+export const FLOW_LIMITS = {
+  previewBytes: 2 * 1024,
+  valueBytes: 256 * 1024,
+  runsKept: 20,
+} as const;
+
+/**
+ * What travels on an edge. An edge is allowed when both ends have the same type or either
+ * is `any`. There is no secret type, ever: credentials configure connector nodes and never
+ * travel on an edge.
+ */
+export const FlowPortType = Schema.Literals([
+  "any",
+  "signal",
+  "event",
+  "text",
+  "number",
+  "boolean",
+  "json",
+  "list",
+  "thread",
+  "project",
+  "issue",
+  "pullRequest",
+  "slackMessage",
+  "page",
+  "image",
+  "proposal",
+  "decision",
+]);
+export type FlowPortType = typeof FlowPortType.Type;
+
+/** Who a flow belongs to: the user, or a plugin that shipped it (its `revision` is the plugin's). */
+export const FlowOwner = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("user") }),
+  Schema.Struct({
+    type: Schema.Literal("plugin"),
+    pluginId: TrimmedNonEmptyString,
+    flowId: TrimmedNonEmptyString,
+    revision: Schema.String,
+  }),
+]);
+export type FlowOwner = typeof FlowOwner.Type;
+
+/** Why a flow does not run although it is turned on. */
+export const FlowHold = Schema.Struct({
+  code: Schema.Literals(["pluginOff", "overrideConflict", "awaitingGrant", "nodeTypeMissing"]),
+  reason: Schema.String,
+});
+export type FlowHold = typeof FlowHold.Type;
+
+/** A `flow` entity on the `flows` stream. */
+export const Flow = Schema.Struct({
+  id: FlowId,
+  name: TrimmedNonEmptyString,
+  /** True while its triggers are live. */
+  enabled: Schema.Boolean,
+  /** Runs at once; extra triggers while one runs coalesce into one more run. */
+  concurrency: Schema.Literal(1),
+  owner: FlowOwner,
+  held: Schema.NullOr(FlowHold),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type Flow = typeof Flow.Type;
+
+export const FlowPosition = Schema.Struct({ x: Schema.Finite, y: Schema.Finite });
+export type FlowPosition = typeof FlowPosition.Type;
+
+/** Where a node came from: the user, or the plugin that shipped its flow. */
+export const FlowOrigin = Schema.Literals(["user", "plugin"]);
+export type FlowOrigin = typeof FlowOrigin.Type;
+
+/** A `flowNode` entity on `flowStreamId(flowId)`. */
+export const FlowNode = Schema.Struct({
+  id: FlowNodeId,
+  flowId: FlowId,
+  /** A node type from `flow.nodeTypes`: `"trigger.slack"`, or `"<pluginId>.<type>"`. */
+  type: TrimmedNonEmptyString,
+  /** Null shows the node type's label. */
+  label: Schema.NullOr(Schema.String),
+  /** Values for the node type's `config` fields, by key. */
+  config: Schema.Record(Schema.String, Schema.Unknown),
+  position: FlowPosition,
+  collapsed: Schema.Boolean,
+  origin: FlowOrigin,
+  /** What the user changed on a plugin's node: config keys, `"label"`, `"position"`. */
+  overrides: Schema.Array(Schema.String),
+  hidden: Schema.Boolean,
+});
+export type FlowNode = typeof FlowNode.Type;
+
+/** One end of an edge: a node and the id of one of its ports. */
+export const FlowPortRef = Schema.Struct({
+  nodeId: FlowNodeId,
+  port: TrimmedNonEmptyString,
+});
+export type FlowPortRef = typeof FlowPortRef.Type;
+
+/** A `flowEdge` entity: an output port (`from`) feeding an input port (`to`). */
+export const FlowEdge = Schema.Struct({
+  id: FlowEdgeId,
+  flowId: FlowId,
+  from: FlowPortRef,
+  to: FlowPortRef,
+  origin: FlowOrigin,
+  hidden: Schema.Boolean,
+});
+export type FlowEdge = typeof FlowEdge.Type;
+
+export const FlowRunStatus = Schema.Literals([
+  "queued",
+  "running",
+  "waiting",
+  "completed",
+  "failed",
+  "cancelled",
+]);
+export type FlowRunStatus = typeof FlowRunStatus.Type;
+
+export const FlowRunNodeStatus = Schema.Literals([
+  "pending",
+  "running",
+  "waiting",
+  "completed",
+  "failed",
+  "skipped",
+  "cancelled",
+]);
+export type FlowRunNodeStatus = typeof FlowRunNodeStatus.Type;
+
+/** What one node did in a run. Its status changes ride progress patches. */
+export const FlowRunNode = Schema.Struct({
+  status: FlowRunNodeStatus,
+  startedAt: Schema.optional(IsoDateTime),
+  endedAt: Schema.optional(IsoDateTime),
+  error: Schema.optional(Schema.String),
+  /** Its output, cut to `FLOW_LIMITS.previewBytes`; `flow.run.value` has the whole. */
+  preview: Schema.optional(Schema.String),
+  /** The thread it started, if it started one. */
+  threadId: Schema.optional(ThreadId),
+  counts: Schema.optional(Schema.Record(Schema.String, Schema.Finite)),
+});
+export type FlowRunNode = typeof FlowRunNode.Type;
+
+/** What fired a run: the source node, its dedupe key, and a line saying what happened. */
+export const FlowRunTrigger = Schema.Struct({
+  nodeId: FlowNodeId,
+  key: Schema.String,
+  summary: Schema.String,
+});
+export type FlowRunTrigger = typeof FlowRunTrigger.Type;
+
+/**
+ * A `flowRun` entity: a run's receipt. The MC keeps the last `FLOW_LIMITS.runsKept` runs
+ * per flow, and fails a run it restarted during with "The MC restarted during this run."
+ */
+export const FlowRun = Schema.Struct({
+  id: FlowRunId,
+  flowId: FlowId,
+  trigger: FlowRunTrigger,
+  status: FlowRunStatus,
+  startedAt: IsoDateTime,
+  endedAt: Schema.NullOr(IsoDateTime),
+  error: Schema.NullOr(Schema.String),
+  nodes: Schema.Record(Schema.String, FlowRunNode),
+});
+export type FlowRun = typeof FlowRun.Type;
+
+// The node type catalog
+
+export const FlowNodeCategory = Schema.Literals([
+  "trigger",
+  "read",
+  "transform",
+  "ai",
+  "human",
+  "effect",
+  "control",
+]);
+export type FlowNodeCategory = typeof FlowNodeCategory.Type;
+
+/** A source starts runs (triggers), a step takes inputs and gives outputs, a sink only takes. */
+export const FlowNodeRole = Schema.Literals(["source", "step", "sink"]);
+export type FlowNodeRole = typeof FlowNodeRole.Type;
+
+export const FlowInputPort = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  type: FlowPortType,
+  /** A node runs once every input that is not optional has a value. */
+  optional: Schema.Boolean,
+});
+export type FlowInputPort = typeof FlowInputPort.Type;
+
+export const FlowOutputPort = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  type: FlowPortType,
+});
+export type FlowOutputPort = typeof FlowOutputPort.Type;
+
+export const FlowNodeTypeSpec = Schema.Struct({
+  /** `"trigger.manual"` for a core type, `"<pluginId>.<type>"` for a plugin's. */
+  type: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  description: Schema.String,
+  category: FlowNodeCategory,
+  role: FlowNodeRole,
+  /** Null for the core's own node types. */
+  pluginId: Schema.NullOr(TrimmedNonEmptyString),
+  inputs: Schema.Array(FlowInputPort),
+  outputs: Schema.Array(FlowOutputPort),
+  /** Settings-shaped fields, so the node inspector reuses the settings rows. */
+  config: Schema.Array(PluginSettingField),
+  /** What the node needs to be allowed to do (plugin permission ids). */
+  permissions: Schema.Array(Schema.String),
+});
+export type FlowNodeTypeSpec = typeof FlowNodeTypeSpec.Type;
+
+// RPC payloads and results
+
+export const FlowNodeTypesInput = Schema.Struct({});
+export type FlowNodeTypesInput = typeof FlowNodeTypesInput.Type;
+
+export const FlowNodeTypesResult = Schema.Struct({ nodeTypes: Schema.Array(FlowNodeTypeSpec) });
+export type FlowNodeTypesResult = typeof FlowNodeTypesResult.Type;
+
+export const FlowCreateInput = Schema.Struct({ name: TrimmedNonEmptyString });
+export type FlowCreateInput = typeof FlowCreateInput.Type;
+
+export const FlowIdResult = Schema.Struct({ flowId: FlowId });
+export type FlowIdResult = typeof FlowIdResult.Type;
+
+export const FlowRenameInput = Schema.Struct({ flowId: FlowId, name: TrimmedNonEmptyString });
+export type FlowRenameInput = typeof FlowRenameInput.Type;
+
+export const FlowDeleteInput = Schema.Struct({ flowId: FlowId });
+export type FlowDeleteInput = typeof FlowDeleteInput.Type;
+
+export const FlowSetEnabledInput = Schema.Struct({ flowId: FlowId, enabled: Schema.Boolean });
+export type FlowSetEnabledInput = typeof FlowSetEnabledInput.Type;
+
+/** What an edit that names no new entity answers. */
+export const FlowAck = Schema.Struct({});
+export type FlowAck = typeof FlowAck.Type;
+
+export const FlowNodeAddInput = Schema.Struct({
+  flowId: FlowId,
+  type: TrimmedNonEmptyString,
+  position: FlowPosition,
+  config: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  label: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type FlowNodeAddInput = typeof FlowNodeAddInput.Type;
+
+export const FlowNodeAddResult = Schema.Struct({ nodeId: FlowNodeId });
+export type FlowNodeAddResult = typeof FlowNodeAddResult.Type;
+
+/** `config` is partial: the keys it names are set, a null value clears one, the rest stay. */
+export const FlowNodeUpdateInput = Schema.Struct({
+  flowId: FlowId,
+  nodeId: FlowNodeId,
+  config: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  label: Schema.optional(Schema.NullOr(Schema.String)),
+  collapsed: Schema.optional(Schema.Boolean),
+});
+export type FlowNodeUpdateInput = typeof FlowNodeUpdateInput.Type;
+
+/** Sent once per drop, never per drag frame; one call moves every node dropped. */
+export const FlowNodeMoveInput = Schema.Struct({
+  flowId: FlowId,
+  moves: Schema.Array(Schema.Struct({ nodeId: FlowNodeId, position: FlowPosition })),
+});
+export type FlowNodeMoveInput = typeof FlowNodeMoveInput.Type;
+
+/** Removes the nodes and every edge touching them. */
+export const FlowNodeRemoveInput = Schema.Struct({
+  flowId: FlowId,
+  nodeIds: Schema.Array(FlowNodeId),
+});
+export type FlowNodeRemoveInput = typeof FlowNodeRemoveInput.Type;
+
+export const FlowEdgeConnectInput = Schema.Struct({
+  flowId: FlowId,
+  from: FlowPortRef,
+  to: FlowPortRef,
+});
+export type FlowEdgeConnectInput = typeof FlowEdgeConnectInput.Type;
+
+export const FlowEdgeConnectResult = Schema.Struct({ edgeId: FlowEdgeId });
+export type FlowEdgeConnectResult = typeof FlowEdgeConnectResult.Type;
+
+export const FlowEdgeDisconnectInput = Schema.Struct({
+  flowId: FlowId,
+  edgeIds: Schema.Array(FlowEdgeId),
+});
+export type FlowEdgeDisconnectInput = typeof FlowEdgeDisconnectInput.Type;
+
+/**
+ * Runs the flow now. `nodeId` names the trigger to fire; without it the flow's manual
+ * triggers fire, or every trigger when it has none. `inputs` become the trigger's event.
+ */
+export const FlowRunNowInput = Schema.Struct({
+  flowId: FlowId,
+  nodeId: Schema.optional(FlowNodeId),
+  inputs: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type FlowRunNowInput = typeof FlowRunNowInput.Type;
+
+export const FlowRunNowResult = Schema.Struct({ runId: FlowRunId });
+export type FlowRunNowResult = typeof FlowRunNowResult.Type;
+
+export const FlowRunCancelInput = Schema.Struct({ flowId: FlowId, runId: FlowRunId });
+export type FlowRunCancelInput = typeof FlowRunCancelInput.Type;
+
+/** One node output of a kept run, whole (at most `FLOW_LIMITS.valueBytes`). */
+export const FlowRunValueInput = Schema.Struct({
+  flowId: FlowId,
+  runId: FlowRunId,
+  nodeId: FlowNodeId,
+  port: TrimmedNonEmptyString,
+});
+export type FlowRunValueInput = typeof FlowRunValueInput.Type;
+
+export const FlowRunValueResult = Schema.Struct({
+  type: FlowPortType,
+  value: Schema.Unknown,
+});
+export type FlowRunValueResult = typeof FlowRunValueResult.Type;
+
+export const FlowMermaidInput = Schema.Struct({ flowId: FlowId });
+export type FlowMermaidInput = typeof FlowMermaidInput.Type;
+
+/** The flow as Mermaid flowchart text, for clients that show a picture instead of a canvas. */
+export const FlowMermaidResult = Schema.Struct({ text: Schema.String });
+export type FlowMermaidResult = typeof FlowMermaidResult.Type;
+
+// Errors
+
+/** No such flow, or no such node, edge, run or value in it. */
+export class FlowNotFound extends Schema.TaggedError<FlowNotFound>()("FlowNotFound", {
+  message: Schema.String,
+}) {}
+
+/** The node type is not in the catalog (a plugin that is off or gone). */
+export class FlowNodeTypeUnknown extends Schema.TaggedError<FlowNodeTypeUnknown>()(
+  "FlowNodeTypeUnknown",
+  {
+    message: Schema.String,
+    type: Schema.String,
+  },
+) {}
+
+/**
+ * An edge the flow cannot hold: it would make a loop (`cycle`), its ends carry different
+ * types (`type`), a port is not on its node or is not that side's (`port`), or a node is
+ * not in the flow (`node`).
+ */
+export class FlowEdgeRefused extends Schema.TaggedError<FlowEdgeRefused>()("FlowEdgeRefused", {
+  message: Schema.String,
+  reason: Schema.Literals(["cycle", "type", "port", "node"]),
+}) {}
+
+/** The flow is held and cannot run until what `hold` names is settled. */
+export class FlowHeld extends Schema.TaggedError<FlowHeld>()("FlowHeld", {
+  message: Schema.String,
+  hold: FlowHold,
+}) {}

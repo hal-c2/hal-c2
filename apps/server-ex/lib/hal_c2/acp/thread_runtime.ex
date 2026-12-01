@@ -1854,9 +1854,15 @@ defmodule HalC2.Acp.ThreadRuntime do
   # HAL-C2's own MCP server, in the form this agent takes servers
   # (`HalC2.Mcp.AcpServers`): by address over HTTP, as a local stdio
   # command, and over the ACP connection itself when it can carry MCP.
+  # The user's own connectors (`HalC2.Mcp.Connectors`) follow it.
   defp mcp_servers(state, turn) do
     server = HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
-    HalC2.Mcp.AcpServers.build(state.capabilities, server).servers
+
+    HalC2.Mcp.AcpServers.build(state.capabilities, server).servers ++
+      HalC2.Mcp.Connectors.acp(
+        HalC2.Mcp.Connectors.for_thread(state.thread_id),
+        state.capabilities
+      )
   end
 
   # Runs `answer` off the runtime and responds with its result; a dead

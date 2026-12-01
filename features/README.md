@@ -28,6 +28,7 @@ One directory per product domain, not per surface. Surfaces are tags.
 | `source-control/` | git status, refs, worktrees, review, pull requests and stacks, Snap Shot     |
 | `planning/`       | plans of tasks and milestones, timelines, boards, agent actions on a plan    |
 | `space/`          | Spaces: pages people and agents write together, their blocks and comments    |
+| `flows/`          | flows: graphs of nodes that triggers start, their runs, and plugin flows     |
 | `terminal/`       | terminal sessions, tabs, restart, graphics                                   |
 | `preview/`        | in-app preview surfaces                                                      |
 | `files/`          | project files, explorer, folder operations, project scripts and actions      |

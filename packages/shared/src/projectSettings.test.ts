@@ -370,3 +370,28 @@ describe("resolveWorktreeCleanup", () => {
     ).toBe(8);
   });
 });
+
+describe("MCP connectors", () => {
+  it("replaces the connector list wholesale and lets a project disable one by id", () => {
+    const withTwo = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      mcpConnectors: [
+        { id: "c1", name: "github", transport: "stdio", command: "github-mcp" },
+        { id: "c2", name: "docs", transport: "http", url: "https://mcp.example.test" },
+      ],
+    });
+    const withOne = applyServerSettingsPatch(withTwo, {
+      mcpConnectors: [
+        { id: "c2", name: "docs", transport: "http", url: "https://mcp.example.test" },
+      ],
+      projectSettingsOverrides: { [projectId]: { disabledMcpConnectors: ["c2"] } },
+    });
+    // A removed connector is gone, not merged back in by list index.
+    expect(withOne.mcpConnectors.map((connector) => connector.id)).toEqual(["c2"]);
+    const resolved = resolveProjectSettings(withOne, projectId);
+    expect(resolved.settings.disabledMcpConnectors).toEqual(["c2"]);
+    expect(resolved.sources.disabledMcpConnectors).toBe("project");
+    expect(resolveProjectSettings(withOne, otherProjectId).settings.disabledMcpConnectors).toEqual(
+      [],
+    );
+  });
+});

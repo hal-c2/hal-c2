@@ -131,6 +131,13 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp mcp(_state, %{sandbox: true} = turn), do: HalC2.OpenShell.Review.mcp(turn)
   defp mcp(state, turn), do: HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
 
+  # The user's own MCP connectors (`HalC2.Mcp.Connectors`), read at launch like
+  # HAL-C2's server: an edit restarts the CLI with the next turn. A sandboxed
+  # review's agent gets none. The launch keeps only their fingerprint, since this
+  # state is snapshotted to disk; the CLI is handed the values as it starts.
+  defp mcp_connectors(_state, %{sandbox: true}), do: []
+  defp mcp_connectors(state, _turn), do: HalC2.Mcp.Connectors.for_thread(state.thread_id)
+
   defp workers_only?(%{sandbox: true}, _mcp), do: false
   defp workers_only?(_turn, mcp), do: HalC2.Mcp.workers_only?(mcp)
 
@@ -436,6 +443,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       |> auto_compact(Entities.instance(ids))
       |> with_launch_args(turn, Entities.instance(ids))
       |> Map.put(:mcp, mcp(state, turn))
+      |> Map.put(:mcp_connectors, HalC2.Mcp.Connectors.fingerprint(mcp_connectors(state, turn)))
       |> then(&Map.put(&1, :workers_only, workers_only?(turn, &1.mcp)))
       |> then(&Map.put(&1, :disallowed_tools, disallowed_tools(&1.workers_only, turn)))
       |> Map.put(:instance, Entities.instance(ids))
@@ -1221,9 +1229,10 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:task_list, nil)
        |> Map.put_new(:task_calls, %{})
        |> Map.put_new(:sandbox_spent, nil)
-       |> Map.update!(:launch, &upgrade_launch(&1, state))
+       |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
        |> Map.update!(:requests, &upgrade_requests/1)
        |> upgrade_turn(Map.get(state, :v, 0))
+       |> fingerprint_turn()
        |> Map.put(:v, @state_version)}
 
   # A turn from before v13 did not record whether Claude answered in it, so it may
@@ -1231,7 +1240,21 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp upgrade_turn(%{turn: %{}} = state, v) when v < 13, do: answered(state)
   defp upgrade_turn(state, _v), do: state
 
-  # A session started before launches recorded their MCP server has the thread's own.
+  # A launch that recorded its connectors' values (before they were fingerprinted)
+  # keeps only their fingerprint, the session's and the running turn's copy alike:
+  # either would be snapshotted again. Connectors are read afresh at session start.
+  defp fingerprinted(%{mcp_connectors: connectors} = launch),
+    do: %{launch | mcp_connectors: HalC2.Mcp.Connectors.fingerprint(connectors)}
+
+  defp fingerprinted(launch), do: launch
+
+  defp fingerprint_turn(%{turn: %{launch: %{} = launch} = turn} = state),
+    do: %{state | turn: %{turn | launch: fingerprinted(launch)}}
+
+  defp fingerprint_turn(state), do: state
+
+  # A session started before launches recorded their MCP server has the thread's own,
+  # and one from before they recorded connectors was started without any.
   # One from before they recorded their instance cannot be told from the latest
   # turn's ids: a start that failed on another instance left those naming it while
   # this CLI still runs on the earlier one (restoring them now cannot repair a
@@ -1240,6 +1263,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp upgrade_launch(%{} = launch, %{last_ids: %{} = ids, thread_id: thread_id}) do
     launch
     |> Map.put_new_lazy(:mcp, fn -> HalC2.Mcp.for_agent(thread_id, Entities.instance(ids)) end)
+    |> Map.put_new(:mcp_connectors, [])
     |> Map.put_new(:disallowed_tools, [])
     |> then(&Map.put_new(&1, :workers_only, kept_to_workers?(&1.disallowed_tools)))
     |> Map.put_new(:context_window, 200_000)
@@ -1938,6 +1962,9 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp new_conversation(turn), do: %{turn | native_thread_id: nil} |> Map.delete(:head)
 
   defp start_session(state, turn) do
+    connectors = mcp_connectors(state, turn)
+    launch = Map.put(turn.launch, :mcp_connectors, HalC2.Mcp.Connectors.fingerprint(connectors))
+
     opts = [
       handler: self(),
       model: turn.launch.model,
@@ -1952,6 +1979,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       thinking_display: Map.get(turn.launch, :thinking_summaries, false),
       tools: if(Map.get(turn, :read_only), do: ["Read", "Glob", "Grep"]),
       mcp: turn.launch.mcp,
+      mcp_connectors: connectors,
       mcp_allowed:
         if(Map.get(turn, :read_only) and turn.launch.mcp,
           do: HalC2.Mcp.Tools.read_only_allowed()
@@ -1972,7 +2000,7 @@ defmodule HalC2.Claude.ThreadRuntime do
          state
          | session: session,
            permission_mode: permission_mode(turn),
-           launch: turn.launch,
+           launch: launch,
            sandbox_spent: spent
        }}
     end
