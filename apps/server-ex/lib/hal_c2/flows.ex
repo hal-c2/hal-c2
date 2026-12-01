@@ -550,9 +550,9 @@ defmodule HalC2.Flows do
 
   @doc """
   Fires a flow's schedule trigger from its scheduled task (`HalC2.ScheduledTasks`):
-  `:ok` once the run is queued, or why not. The scheduler starts before flows do, so
-  a task overdue as the MC starts can fire first; that run fails saying so, and the
-  next goes on schedule.
+  `{:ok, flow_id}` once the run is queued (the scheduler records any other answer as a
+  failed run), or why not. The scheduler starts before flows do, so a task overdue as
+  the MC starts can fire first; that run fails saying so, and the next goes on schedule.
   """
   def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
     with :ok <- started(),
@@ -565,7 +565,7 @@ defmodule HalC2.Flows do
              summary: "On schedule",
              coalesce: true
            }) do
-      :ok
+      {:ok, flow_id}
     else
       {:ok, _} -> {:error, "The flow is turned off."}
       {:error, %{"message" => message}} -> {:error, message}
