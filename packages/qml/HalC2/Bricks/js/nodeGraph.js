@@ -246,9 +246,9 @@ function frame(rect, width, height, margin) {
 // The nodes in the order a run reaches them: sources first, each node after
 // every node that feeds it; ties go top to bottom, then left to right, then by
 // id, as the MC's run does (HalC2.Flows.Graph.order). An input fed by several
-// wires takes the later feeder's value, so this order is what the user reads
-// as "which one wins". A loop the MC would refuse cannot be here, but its
-// nodes still come last.
+// wires takes the value of the first feeder in this order that completed, so
+// this order is what the user reads as "which one wins". A loop the MC would
+// refuse cannot be here, but its nodes still come last.
 function topoOrder(nodes, edges) {
     var byId = {};
     var incoming = {};

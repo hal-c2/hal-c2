@@ -18,7 +18,7 @@ something it lacks) the page says why.
   that take that kind of value light up; the MC refuses a wire that would make a loop, and the
   editor says why. An input can take several wires, for example a schedule and a manual
   trigger both starting one step. When more than one of them delivers a value in a run, the
-  input keeps the one the run reached last (top to bottom, then left to right).
+  input keeps the one the run reached first (top to bottom, then left to right).
 - **Select** by clicking a node, or by dragging a box on the canvas; `Ctrl+A` selects everything.
   `Delete`, `Backspace` or `X` removes the selection with its wires, and `H` collapses or expands
   it.
