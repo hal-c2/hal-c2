@@ -2,7 +2,8 @@ defmodule HalC2.ProjectTrustPropTest do
   @moduledoc """
   A project's workspace trust (`HalC2.Projects`) under reads, reversals and
   stream restarts. A new project begins untrusted; every explicit value is what
-  clients read back, and a restart cannot change it.
+  clients read back, and a restart cannot change it. An id naming no project is
+  never trusted, whatever the real project's trust is (the gate fails closed).
   """
 
   use ExUnit.Case, async: false
@@ -51,6 +52,7 @@ defmodule HalC2.ProjectTrustPropTest do
     frequency([
       {4, {:call, __MODULE__, :set_trust, [boolean()]}},
       {2, {:call, __MODULE__, :read_trust, []}},
+      {1, {:call, __MODULE__, :read_missing, []}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
@@ -69,6 +71,8 @@ defmodule HalC2.ProjectTrustPropTest do
   def postcondition(state, {:call, _, :read_trust, []}, actual),
     do: actual == state.trusted
 
+  def postcondition(_state, {:call, _, :read_missing, []}, actual), do: actual == false
+
   def postcondition(state, {:call, _, :restart, []}, {result, actual}),
     do: result == :ok and actual == state.trusted
 
@@ -85,6 +89,8 @@ defmodule HalC2.ProjectTrustPropTest do
   end
 
   def read_trust, do: HalC2.Projects.trusted?("p1")
+
+  def read_missing, do: HalC2.Projects.trusted?("p-missing")
 
   def restart do
     result = HalC2.Prop.restart_service(HalC2.Streams)

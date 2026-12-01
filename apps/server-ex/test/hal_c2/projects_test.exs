@@ -233,6 +233,19 @@ defmodule HalC2.ProjectsTest do
     assert Projects.trusted?(%{"id" => "legacy"})
   end
 
+  # Regression (#1922 review): the gate failed open on a lookup it could not make.
+  test "trust fails closed when the project cannot be read or found" do
+    # An id naming no project is untrusted; no project at all has nothing to defer.
+    refute Projects.trusted?("missing")
+    assert Projects.trusted?(nil)
+
+    # A store that cannot be read is untrusted for an id and a record alike, even a
+    # record that would be trusted by its own flag.
+    stop_supervised!(HalC2.Store)
+    refute Projects.trusted?("p1")
+    refute Projects.trusted?(%{"id" => "p1", "trusted" => true})
+  end
+
   test "browse lists matching folders, hiding dot-folders unless asked", %{tmp_dir: dir} do
     for name <- ~w(alpha alps beta .hidden), do: File.mkdir_p!(Path.join(dir, name))
     File.write!(Path.join(dir, "alpine.txt"), "")

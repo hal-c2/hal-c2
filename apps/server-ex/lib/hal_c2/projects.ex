@@ -225,26 +225,32 @@ defmodule HalC2.Projects do
   @doc """
   Whether repository-supplied commands may run for a project. Records written before
   workspace trust have no flag and stay trusted; only an explicit `false` defers them.
+
+  The gate fails closed: a store that cannot be read, or an id naming no project,
+  is untrusted. A record passed in whose id is not stored yet goes by its own flag,
+  and no project at all (`nil`) has no repository configuration to defer.
   """
   def trusted?(%{} = project) do
     case is_binary(project["id"]) and stored_project(project["id"]) do
-      %{} = latest -> Map.get(latest, "trusted", true) != false
-      _ -> Map.get(project, "trusted", true) != false
+      %{} = latest -> flag(latest)
+      _ -> flag(project)
     end
   catch
-    :exit, _ -> Map.get(project, "trusted", true) != false
+    :exit, _ -> false
   end
 
   def trusted?(id) when is_binary(id) do
     case stored_project(id) do
-      %{} = project -> Map.get(project, "trusted", true) != false
-      _ -> true
+      %{} = project -> flag(project)
+      _ -> false
     end
   catch
-    :exit, _ -> true
+    :exit, _ -> false
   end
 
-  def trusted?(_), do: true
+  def trusted?(nil), do: true
+
+  defp flag(project), do: Map.get(project, "trusted", true) != false
 
   defp stored_project(id) do
     HalC2.StreamState.get(HalC2.StreamState.load(HalC2.Store.path(), id), "project")[id]
