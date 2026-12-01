@@ -105,11 +105,17 @@ Feature: Flows the user builds from nodes
         | a node that is not in the flow    | the page writer's text           | the node is not there     |
 
     @backlog
-    Scenario: Connecting to an input that already has an edge replaces that edge
+    Scenario: Two nodes can feed the same input
       Given the flow "Triage" with a manual trigger connected to a template
       And a second template in "Triage"
       When the user connects the second template's text to the first template's variables
-      Then the first template's variables come only from the second template
+      Then the first template's variables come from both the trigger and the second template
+
+    @backlog
+    Scenario: Connecting the same ports again keeps the one edge
+      Given the flow "Triage" with a manual trigger connected to a template
+      When the user connects the trigger's event to the template's variables
+      Then the flow "Triage" has two nodes and one edge
 
     @backlog
     Scenario: The user disconnects an edge
@@ -148,7 +154,6 @@ Feature: Flows the user builds from nodes
       Then the template's preview is at most 2 KB
       And the template's whole text can still be fetched
 
-    @backlog
     Scenario: A node that fails stops only what depends on it
       Given the flow "Split" where a manual trigger feeds a template and a node that fails
       And a state writer after the node that fails
@@ -159,12 +164,26 @@ Feature: Flows the user builds from nodes
       And the state writer is skipped
 
     @backlog
+    Scenario: A step fed by two triggers runs on whichever fired
+      Given the flow "Either" where a schedule and a manual trigger both feed a template
+      When the user runs "Either" now
+      Then the run ends completed
+      And the schedule is skipped
+      And the template is completed
+
+    @backlog
+    Scenario: A branch off a trigger that did not fire is skipped
+      Given the flow "Branches" where a schedule feeds a template and a manual trigger feeds a state writer
+      When the user runs "Branches" now
+      Then the run ends completed
+      And the template is skipped
+      And the state writer is completed
+
     Scenario: The MC keeps only a flow's last 20 runs
       Given the flow "Greeter" has run 21 times
       Then the flow "Greeter" keeps 20 runs
       And its first run is gone
 
-    @backlog
     Scenario: Triggers that arrive while a run is going wait, and run once together
       Given the flow "Slow" whose run waits until it is let go
       And a run of "Slow" is going
@@ -172,7 +191,6 @@ Feature: Flows the user builds from nodes
       And the going run is let go
       Then "Slow" has run twice
 
-    @backlog
     Scenario: The user cancels a running run
       Given the flow "Slow" whose run waits until it is let go
       And a run of "Slow" is going
@@ -180,7 +198,6 @@ Feature: Flows the user builds from nodes
       Then the run ends cancelled
       And the node that was waiting is cancelled
 
-    @backlog
     Scenario: Turning a flow off cancels its run and stops its triggers
       Given the flow "Slow" whose run waits until it is let go
       And "Slow" is turned on
@@ -189,7 +206,6 @@ Feature: Flows the user builds from nodes
       Then the run ends cancelled
       And the flow "Slow" is turned off
 
-    @backlog
     Scenario: A run the MC restarted during ends failed with that reason
       Given the flow "Slow" whose run waits until it is let go
       And a run of "Slow" is going
@@ -199,7 +215,6 @@ Feature: Flows the user builds from nodes
   @mc
   Rule: Triggers start a flow
 
-    @backlog
     Scenario: A scheduled flow runs on its cadence and not while it is turned off
       Given the flow "Digest" with a schedule trigger every hour and a state writer
       When the user turns "Digest" on
@@ -207,14 +222,12 @@ Feature: Flows the user builds from nodes
       When the user turns "Digest" off
       Then "Digest" is not scheduled to run
 
-    @backlog
     Scenario: A scheduled flow's run is recorded as started by its schedule
       Given the flow "Digest" with a schedule trigger every hour and a state writer
       And "Digest" is turned on
       When the schedule of "Digest" comes due
       Then "Digest" has run once, started by its schedule
 
-    @backlog
     Scenario: A Slack mention starts the flow once, even when Slack delivers it again
       Given Slack is connected
       And the flow "Ask" with a Slack mention trigger and a state writer
@@ -268,6 +281,16 @@ Feature: Flows the user builds from nodes
       And the run ends completed
 
     @backlog
+    Scenario: Cancelling a run stops the turn its agent node started
+      Given a project "Demo"
+      And the flow "Ask agent" with a manual trigger, a template "wait for me" and an agent run in "Demo"
+      And the user runs "Ask agent" now
+      And the agent node is waiting on its turn
+      When the user cancels that run
+      Then the run ends cancelled
+      And the agent's thread has no turn going
+
+    @backlog
     Scenario: A flow posts to Slack
       Given Slack is connected
       And the flow "Announce" with a manual trigger, a template "Shipped" and a Slack post to "#planning"
@@ -296,3 +319,10 @@ Feature: Flows the user builds from nodes
       And a client watching the topic "status" of the flow "Reporter"
       When the user runs "Reporter" now
       Then the watching client sees "All good"
+
+    @backlog
+    Scenario: A plugin's flow publishes as the plugin, so the plugin's pages hear it
+      Given the running plugin "costs" owns the flow "Costs" with a manual trigger, a template "12 USD" and a publish to "total"
+      And a client watching the topic "total" of the plugin "costs"
+      When the user runs "Costs" now
+      Then the watching client sees "12 USD"

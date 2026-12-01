@@ -4,17 +4,21 @@ defmodule HalC2.Flows.State do
   `state.write` nodes keep between runs, and `runs/<runId>.json`, each kept run's node
   outputs whole (`flow.run.value`), every one cut to `FLOW_LIMITS.valueBytes`. A flow
   runs one run at a time (`HalC2.Flows.Live`), so nothing writes them at once.
+
+  Only ids reach a path: a flow's and a run's, both the MC's own uuids, and each must
+  still be one plain file name (`path/1`), so no id from a client or a plugin climbs
+  out of `flows/`. A `state.write` node's key, which the flow's editor sets, is a key
+  inside `state.json` and never names a file.
   """
 
   @value_bytes 256 * 1024
 
-  def dir(flow_id), do: Path.join([HalC2.Paths.data_dir(), "flows", flow_id])
-
   @doc "The values the flow keeps, by key."
-  def read(flow_id), do: read_json(Path.join(dir(flow_id), "state.json"))
+  def read(flow_id), do: read_json(path([flow_id, "state.json"]))
 
-  def write(flow_id, key, value) do
-    write_json(Path.join(dir(flow_id), "state.json"), Map.put(read(flow_id), key, value))
+  @doc "Keeps `value` under `key`; `:error` when `flow_id` is not a plain file name."
+  def write(flow_id, key, value) when is_binary(key) do
+    write_json(path([flow_id, "state.json"]), Map.put(read(flow_id), key, value))
   end
 
   @doc "Keeps one node's outputs, by port, each with its port type."
@@ -33,10 +37,18 @@ defmodule HalC2.Flows.State do
   def output(flow_id, run_id, node_id, port),
     do: get_in(read_json(run_path(flow_id, run_id)), [node_id, port])
 
-  def drop_run(flow_id, run_id), do: File.rm(run_path(flow_id, run_id))
+  # The path is one `path/1` built from checked ids, or nil.
+  # sobelow_skip ["Traversal.FileModule"]
+  def drop_run(flow_id, run_id) do
+    with path when is_binary(path) <- run_path(flow_id, run_id), do: File.rm(path)
+  end
 
   @doc "Removes everything the flow kept."
-  def remove(flow_id), do: File.rm_rf(dir(flow_id))
+  # The path is one `path/1` built from a checked id, or nil.
+  # sobelow_skip ["Traversal.FileModule"]
+  def remove(flow_id) do
+    with dir when is_binary(dir) <- path([flow_id]), do: File.rm_rf(dir)
+  end
 
   @doc "`text` cut to at most `bytes` bytes, never inside a character."
   def cut(text, bytes) when byte_size(text) <= bytes, do: text
@@ -49,10 +61,28 @@ defmodule HalC2.Flows.State do
     |> Enum.join()
   end
 
-  defp run_path(flow_id, run_id), do: Path.join([dir(flow_id), "runs", run_id <> ".json"])
+  defp run_path(flow_id, run_id) when is_binary(run_id),
+    do: path([flow_id, "runs", run_id <> ".json"])
 
+  defp run_path(_flow_id, _run_id), do: nil
+
+  # A path under the MC's `flows/` dir, or nil when a part is not one plain file name:
+  # empty, `.` or `..`, or holding a separator or a NUL.
+  defp path(parts) do
+    if Enum.all?(parts, &name?/1),
+      do: Path.join([HalC2.Paths.data_dir(), "flows" | parts])
+  end
+
+  defp name?(part) do
+    is_binary(part) and part not in ["", ".", ".."] and
+      not String.contains?(part, ["/", "\\", <<0>>]) and Path.safe_relative(part) == {:ok, part}
+  end
+
+  # The path is one `path/1` built from checked ids, or nil.
+  # sobelow_skip ["Traversal.FileModule"]
   defp read_json(path) do
-    with {:ok, text} <- File.read(path),
+    with path when is_binary(path) <- path,
+         {:ok, text} <- File.read(path),
          {:ok, %{} = map} <- JSON.decode(text) do
       map
     else
@@ -60,8 +90,14 @@ defmodule HalC2.Flows.State do
     end
   end
 
+  # The path is one `path/1` built from checked ids, or nil.
+  # sobelow_skip ["Traversal.FileModule"]
   defp write_json(path, map) do
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, JSON.encode!(map))
+    if is_binary(path) do
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, JSON.encode!(map))
+    else
+      :error
+    end
   end
 end

@@ -2,8 +2,10 @@ defmodule HalC2.Flows.Graph do
   @moduledoc """
   A flow's nodes and edges as plain data, and the rules every edit keeps: no edge
   names a node or port that is not there, no edge joins ports whose types differ
-  (`any` takes and gives anything), no edges form a loop, and an input has at most
-  one edge. `HalC2.Flows` decides each edit here inside the flow's stream, and
+  (`any` takes and gives anything), no edges form a loop, and no two edges join the
+  same ports. An input may have several edges (a schedule and a manual trigger both
+  feeding one step); a run takes it from whichever completed (`HalC2.Flows.Run`).
+  `HalC2.Flows` decides each edit here inside the flow's stream, and
   `HalC2.Flows.Run` walks `order/1`.
 
   A graph is `%{nodes: %{id => flowNode}, edges: %{id => flowEdge}}`, the entities as
@@ -18,16 +20,14 @@ defmodule HalC2.Flows.Graph do
 
   @doc """
   Whether an edge from `from` to `to` (each `%{"nodeId", "port"}`) may be added:
-  `:ok`, or the first rule it breaks. An edge already on `to` does not count, since
-  connecting replaces it (`connect/4`).
+  `:ok`, or the first rule it breaks.
   """
   @spec check(graph, map, map, (String.t() -> map | nil)) :: :ok | {:error, reason}
   def check(graph, from, to, spec_of) do
     with {:ok, out} <- port(graph, from, "outputs", spec_of),
          {:ok, in_} <- port(graph, to, "inputs", spec_of),
          :ok <- types(out["type"], in_["type"]) do
-      rest = drop_into(graph, to)
-      if reaches?(rest, to["nodeId"], from["nodeId"]), do: {:error, :cycle}, else: :ok
+      if reaches?(graph, to["nodeId"], from["nodeId"]), do: {:error, :cycle}, else: :ok
     end
   end
 
@@ -48,21 +48,19 @@ defmodule HalC2.Flows.Graph do
   defp types(out, in_), do: if(fits?(out, in_), do: :ok, else: {:error, :type})
 
   @doc """
-  Adds `edge` once `check/4` allows it: `{:ok, graph, replaced}`, where `replaced`
-  holds the ids of the edge it took the input from (none or one).
+  Adds `edge` once `check/4` allows it: `{:ok, graph, kept}`, where `kept` is `edge`,
+  or the edge already joining the same ports, which stays as it is.
   """
   def connect(graph, edge, spec_of) do
     with :ok <- check(graph, edge["from"], edge["to"], spec_of) do
-      replaced = for {id, e} <- graph.edges, same_port?(e["to"], edge["to"]), do: id
-      rest = drop_into(graph, edge["to"])
-      {:ok, %{rest | edges: Map.put(rest.edges, edge["id"], edge)}, replaced}
+      case Enum.find(Map.values(graph.edges), &same_ports?(&1, edge)) do
+        nil -> {:ok, %{graph | edges: Map.put(graph.edges, edge["id"], edge)}, edge}
+        kept -> {:ok, graph, kept}
+      end
     end
   end
 
-  defp drop_into(graph, to),
-    do: %{graph | edges: Map.reject(graph.edges, fn {_, e} -> same_port?(e["to"], to) end)}
-
-  defp same_port?(a, b), do: a["nodeId"] == b["nodeId"] and a["port"] == b["port"]
+  defp same_ports?(a, b), do: a["from"] == b["from"] and a["to"] == b["to"]
 
   @doc "Removes nodes and every edge that touches them: `{graph, removed_edge_ids}`."
   def remove_nodes(graph, ids) do
@@ -132,8 +130,8 @@ defmodule HalC2.Flows.Graph do
 
   @doc """
   The rules broken in `graph`, for the property tests and a flow read back from disk:
-  edges to missing nodes or ports, edges whose types do not fit, inputs with two
-  edges, and loops. Empty when the graph is sound.
+  edges to missing nodes or ports, edges whose types do not fit, two edges joining
+  the same ports, and loops. Empty when the graph is sound.
   """
   def problems(graph, spec_of) do
     edges =
@@ -143,9 +141,9 @@ defmodule HalC2.Flows.Graph do
 
     doubled =
       graph.edges
-      |> Enum.group_by(fn {_, e} -> {e["to"]["nodeId"], e["to"]["port"]} end)
+      |> Enum.group_by(fn {_, e} -> {e["from"], e["to"]} end)
       |> Enum.filter(fn {_, es} -> length(es) > 1 end)
-      |> Enum.map(fn {port, _} -> {:doubled, port} end)
+      |> Enum.map(fn {ports, _} -> {:doubled, ports} end)
 
     loop = if length(order(graph)) < map_size(graph.nodes), do: [:cycle], else: []
     edges ++ doubled ++ loop
