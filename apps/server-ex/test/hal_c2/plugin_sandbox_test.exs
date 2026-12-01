@@ -276,6 +276,36 @@ defmodule HalC2.PluginSandboxTest do
       :ok
     end
 
+    test "a flow's pure node type runs in its plugin's sandbox once that told its spec, and not when off" do
+      # The host offers the type once the sandbox's specs reach it.
+      host = Process.whereis(HalC2.Plugins)
+      :erlang.trace(host, true, [:receive])
+
+      assert {:ok, _} =
+               HalC2.Plugins.handle("enable", %{"id" => "pure-demo", "acceptPermissions" => []})
+
+      assert_receive {:trace, ^host, :receive, {:sandbox_specs, "pure-demo", _}}, 30_000
+      :erlang.trace(host, false, [:receive])
+      # Answered only after the host has handled what it received before.
+      :sys.get_state(host)
+
+      assert %{module: nil, pure: "Probe.Sum"} = HalC2.Plugins.node_type("pure-demo.sum")
+
+      # The MC's `ctx` holds more than may cross: a process would not even encode.
+      ctx = %{flow_id: "f1", run_id: "r1", node_id: "n1", trigger: nil, mc: self()}
+
+      assert HalC2.Plugins.run_node("pure-demo.sum", %{"a" => 1}, %{"b" => 2}, ctx) ==
+               {:ok, %{"sum" => 3}}
+
+      # The MC never loaded the code that answered.
+      refute :code.is_loaded(Module.concat(["Probe", "Sum"]))
+
+      assert {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => "pure-demo"})
+
+      assert HalC2.Plugins.run_node("pure-demo.sum", %{"a" => 1}, %{"b" => 2}, ctx) ==
+               {:error, "No running plugin offers the node type pure-demo.sum."}
+    end
+
     test "a plugin of pure code runs it in its sandbox, says so, and starts it again with the plugin" do
       assert {:ok, entry} =
                HalC2.Plugins.handle("enable", %{"id" => "pure-demo", "acceptPermissions" => []})
