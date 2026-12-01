@@ -19,7 +19,7 @@ defmodule HalC2.Flows.Overrides do
 
   A rebase can leave what the new base no longer fits: a node the user changed that
   the update dropped or gave another type. Those stay in the graph as they were, and
-  `conflicts/3` names them; a flow with conflicts is held until the user resets or
+  `conflicts/3`, asked of the rebased graph, names them; a flow with conflicts is held until the user resets or
   removes them. Held is a function of the graph and its base, so recomputing it after
   any edit is what lets the flow run again.
 
@@ -445,7 +445,7 @@ defmodule HalC2.Flows.Overrides do
   @spec describe(conflict(), graph()) :: String.t()
   def describe({:removed, id}, graph),
     do:
-      "The plugin's update no longer has #{name(graph, id)}, which you changed. Reset it or remove it."
+      "The plugin's update no longer has #{name(graph, id)}, which you changed or wired. Reset it or remove it."
 
   def describe({:retyped, id}, graph),
     do:

@@ -14,7 +14,8 @@ defmodule HalC2.Slack.Bot do
   """
 
   @doc """
-  Hands plugins the event for a Slack event, if any; `bot` is the identity of the
+  Hands plugins, and flows' Slack triggers (`HalC2.Flows.slack_event/1`), the event for
+  a Slack event, if any; `bot` is the identity of the
   connection that took it, `id` the Events API's `event_id` (nil for a slash command).
   Reading the event can wait on Slack (`users.info`), so one whose connection stopped or
   was replaced meanwhile is dropped. Slack delivers an event again when its ack was lost
@@ -27,9 +28,12 @@ defmodule HalC2.Slack.Bot do
         :ok
 
       event ->
-        if HalC2.Slack.identity() == bot and HalC2.Slack.first_delivery?(id),
-          do: HalC2.Plugins.slack_event(event),
-          else: :ok
+        if HalC2.Slack.identity() == bot and HalC2.Slack.first_delivery?(id) do
+          HalC2.Plugins.slack_event(event)
+          HalC2.Flows.slack_event(event)
+        else
+          :ok
+        end
     end
   end
 
