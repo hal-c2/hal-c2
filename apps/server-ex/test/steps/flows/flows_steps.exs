@@ -58,7 +58,8 @@ defmodule HalC2.Steps.Flows.Flows do
 
     for kind <- ~w(flowNode flowEdge flowRun), do: assert(StreamState.list(state, kind) == [])
 
-    refute File.exists?(Flows.State.dir(id))
+    # `HalC2.Flows.State` keeps a flow's files under `flows/<flowId>/` in the data dir.
+    refute File.exists?(Path.join([HalC2.Paths.data_dir(), "flows", id]))
     assert HalC2.Store.metas(HalC2.Store.path(), Flows.Live.receipt_prefix(id)) == %{}
     context
   end
@@ -344,6 +345,9 @@ defmodule HalC2.Steps.Flows.Flows do
     context |> run_now(name) |> await_run()
   end
 
+  # Starts a run and leaves it going; a later step waits on what it must reach.
+  step("the user starts {string}", %{args: [name]} = context, do: run_now(context, name))
+
   step "the user runs {string} now twice", %{args: [name]} = context do
     first = context |> run_now(name) |> await_run()
     second = first |> run_now(name) |> await_run()
@@ -622,6 +626,15 @@ defmodule HalC2.Steps.Flows.Flows do
     [run] = ended_runs(context, name, 1)
     assert %{"summary" => "On schedule", "key" => "schedule:" <> _} = run["trigger"]
     assert run["status"] == "completed"
+    context
+  end
+
+  step "the scheduled task of {string} records its run as succeeded",
+       %{args: [name]} = context do
+    {:ok, _} = HalC2.ScheduledTasks.subscribe(self())
+    task = await_task_ran(context, name)
+    HalC2.ScheduledTasks.unsubscribe(self())
+    assert %{"lastRunStatus" => "succeeded", "lastRunError" => nil} = task
     context
   end
 
@@ -1019,6 +1032,19 @@ defmodule HalC2.Steps.Flows.Flows do
   defp scheduled(context, name) do
     id = flow_id(context, name)
     Enum.find(HalC2.ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == id))
+  end
+
+  # The flow's scheduled task once its run ended; the scheduler tells subscribers of
+  # every change, so each wait is for its next one.
+  defp await_task_ran(context, name) do
+    case scheduled(context, name) do
+      %{"runCount" => n, "lastRunStatus" => status} = task when n > 0 and status != "running" ->
+        task
+
+      _ ->
+        assert_receive {:hal_c2_scheduled_tasks, _, _}, 10_000
+        await_task_ran(context, name)
+    end
   end
 
   defp ok({:ok, at, _offset}), do: {:ok, at}

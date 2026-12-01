@@ -19,7 +19,7 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks.set_enabled/1" => "set-enabled",
       "HalC2.ScheduledTasks.run_now/1" => ~w(run-now run-now-gone run-now-running),
       "HalC2.ScheduledTasks.put_page_task/1" => "put-page-task",
-      "HalC2.ScheduledTasks.put_flow_task/1" => "put-page-task",
+      "HalC2.ScheduledTasks.put_flow_task/1" => "put-flow-task",
       "HalC2.ScheduledTasks.start/1" => "start",
       "HalC2.ScheduledTasks.reconcile_pages/1" => "reconcile-pages",
       "HalC2.ScheduledTasks.subscribe/2" => "subscribe",
@@ -30,7 +30,7 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks handle_call {:run_now, _}" =>
         ~w(run-now run-now-gone run-now-running),
       "HalC2.ScheduledTasks handle_call {:put_page_task, _}" => "put-page-task",
-      "HalC2.ScheduledTasks handle_call {:put_flow_task, _}" => "put-page-task",
+      "HalC2.ScheduledTasks handle_call {:put_flow_task, _}" => "put-flow-task",
       "HalC2.ScheduledTasks handle_call {:start, _}" => "start",
       "HalC2.ScheduledTasks handle_call {:reconcile_pages, _}" => "reconcile-pages",
       "HalC2.ScheduledTasks handle_call {:subscribe, _, _}" => "subscribe",
