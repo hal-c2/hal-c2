@@ -508,7 +508,9 @@ defmodule HalC2.Settings do
     {settings, changed} = HalC2.UsageLimitSources.seal_keys(settings, %{})
     {settings, secrets_changed} = HalC2.ProviderSecrets.seal(settings, settings)
     {settings, password_changed} = HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
-    {settings, connectors_changed} = HalC2.Mcp.Connectors.seal(settings, settings)
+    {settings, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, settings)
+    connectors_changed = connector_secrets != %{}
+    HalC2.Mcp.Connectors.store(connector_secrets)
 
     # Taken before the startup write below replaces the file: what changed while this
     # MC was down is stamped at the time its file changed, not at this restart, or an
@@ -936,11 +938,24 @@ defmodule HalC2.Settings do
     {settings, password_changed} =
       HalC2.ProviderSecrets.seal_server_passwords(settings, state.settings)
 
-    {settings, connectors_changed} = HalC2.Mcp.Connectors.seal(settings, state.settings)
+    {settings, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, state.settings)
+    connectors_changed = connector_secrets != %{}
+
+    # A connector's secrets go in first, so the document never names one that is not
+    # there, and come back out if the document cannot be written: the save is refused
+    # and what the old document redacts must still read back.
+    replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
     if write? or records_changed or keys_changed or secrets_changed or password_changed or
-         connectors_changed,
-       do: write!(state.path, settings)
+         connectors_changed do
+      try do
+        write!(state.path, settings)
+      rescue
+        exception ->
+          HalC2.Mcp.Connectors.store(replaced)
+          reraise exception, __STACKTRACE__
+      end
+    end
 
     state =
       put_shared(

@@ -3,9 +3,10 @@ defmodule HalC2.McpConnectorsPropTest do
   One MCP connector's sensitive env value (`HalC2.Mcp.Connectors`) against a
   model of the secret store, through the real `HalC2.Settings` writes a
   client makes: type a token, save the redacted document back, clear it,
-  make it plain, or remove the connector. Whatever happens, the document
-  never holds the token while it is sensitive, and the connector a session
-  gets reads the stored token back.
+  make it plain, or remove the connector, and any of those refused because
+  settings.json cannot be written. Whatever happens, the document never holds
+  the token while it is sensitive, and the connector a session gets reads the
+  stored token back: a refused save changes no secret.
   """
 
   use ExUnit.Case, async: false
@@ -46,6 +47,7 @@ defmodule HalC2.McpConnectorsPropTest do
   def command(_state) do
     frequency([
       {5, {:call, __MODULE__, :save, [edit()]}},
+      {1, {:call, __MODULE__, :refused_save, [edit()]}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
@@ -63,6 +65,7 @@ defmodule HalC2.McpConnectorsPropTest do
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :restart, []}), do: state
+  def next_state(state, _result, {:call, _, :refused_save, [_edit]}), do: state
   def next_state(state, _result, {:call, _, :save, [:as_read]}), do: state
 
   def next_state(_state, _result, {:call, _, :save, [{:type, token}]}),
@@ -76,6 +79,9 @@ defmodule HalC2.McpConnectorsPropTest do
 
   def next_state(_state, _result, {:call, _, :save, [:remove]}),
     do: %{present: false, token: nil, sensitive: true}
+
+  def postcondition(_state, {:call, _, :refused_save, _}, result) when result != :refused,
+    do: false
 
   def postcondition(state, call, _result) do
     state = next_state(state, nil, call)
@@ -110,6 +116,27 @@ defmodule HalC2.McpConnectorsPropTest do
 
   # A client's save: the document it read, with the connector edited.
   def save(edit) do
+    {:ok, _} = put(edit)
+    :ok
+  end
+
+  # The same save while settings.json's directory cannot be written to.
+  def refused_save(edit) do
+    config = HalC2.Paths.config_dir()
+    File.mkdir_p!(config)
+    File.chmod!(config, 0o500)
+
+    try do
+      case put(edit) do
+        {:error, _} -> :refused
+        other -> other
+      end
+    after
+      File.chmod!(config, 0o700)
+    end
+  end
+
+  defp put(edit) do
     {settings, version} = Settings.get()
 
     connectors =
@@ -121,8 +148,7 @@ defmodule HalC2.McpConnectorsPropTest do
         {:plain, token} -> [connector(%{"value" => token}, sensitive: false)]
       end
 
-    {:ok, _} = Settings.put(Map.put(settings, "mcpConnectors", connectors), version)
-    :ok
+    Settings.put(Map.put(settings, "mcpConnectors", connectors), version)
   end
 
   def restart do

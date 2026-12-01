@@ -8,8 +8,8 @@ defmodule HalC2.Mcp.Connectors do
 
   A connector is a stdio server (`command`, `args`, `env`) or an HTTP server
   (`url`, `headers`). An env or header entry the user marked sensitive keeps
-  its value in the secret store (`seal/2`, run by `HalC2.Settings` on every
-  write, like `HalC2.ProviderSecrets`): the document a client reads carries
+  its value in the secret store (`seal/2` and `store/1`, run by
+  `HalC2.Settings` on every write): the document a client reads carries
   `"valueRedacted": true` and no value, and sending a redacted entry back
   means "keep what is stored".
 
@@ -48,14 +48,15 @@ defmodule HalC2.Mcp.Connectors do
 
   @doc """
   The connectors for the agent of `thread_id`: its project's view of the
-  settings, and none for a thread kept to a plugin's tools or while the
-  settings service is not there to read.
+  settings, and none for a thread kept to a plugin's tools, while the
+  settings service is not there to read, or when the thread itself cannot
+  be read (its project's turned-off connectors must not leak through).
   """
   def for_thread(thread_id) do
     cond do
       Process.whereis(HalC2.Settings) == nil -> []
       HalC2.Mcp.kept_to(thread_id) != nil -> []
-      true -> enabled(HalC2.Settings.for_project(project(thread_id)))
+      true -> for_project(project(thread_id))
     end
   rescue
     _ -> []
@@ -63,20 +64,26 @@ defmodule HalC2.Mcp.Connectors do
     :exit, _ -> []
   end
 
-  # The thread's project from its own stream, as `HalC2.Mcp` reads it: the
-  # sidebar row lands a moment after the thread's first run can start, and a
-  # thread that cannot be read falls back to the environment's settings.
+  defp for_project({:ok, project_id}), do: enabled(HalC2.Settings.for_project(project_id))
+  defp for_project(:unreadable), do: []
+
+  # The thread's project from its own stream, as `HalC2.Mcp` reads it: without
+  # streams (a bare test MC) the environment's settings apply, and a thread
+  # that is not there or cannot be read gets no connectors rather than the
+  # environment's, which may hold ones its project turned off.
   defp project(thread_id) do
     if Process.whereis(HalC2.Streams.Registry) do
       case HalC2.Streams.get(thread_id, "thread", thread_id) do
-        %{} = thread -> thread["projectId"]
-        _ -> nil
+        %{} = thread -> {:ok, thread["projectId"]}
+        _ -> :unreadable
       end
+    else
+      {:ok, nil}
     end
   rescue
-    _ -> nil
+    _ -> :unreadable
   catch
-    :exit, _ -> nil
+    :exit, _ -> :unreadable
   end
 
   defp connectors(settings) do
@@ -245,26 +252,33 @@ defmodule HalC2.Mcp.Connectors do
   # --- sealing -------------------------------------------------------------------
 
   @doc """
-  The settings to store for `next`, given the stored `current`, and whether a
-  secret changed (which the stored document alone cannot show): a sensitive
-  env/header value moves to the secret store and leaves
+  The settings to store for `next`, given the stored `current`, and the secret
+  changes that go with it (`%{secret name => value | nil}`, nil forgetting
+  it), which the stored document alone cannot show. A sensitive env/header
+  value moves to the secret store and leaves
   `%{"value" => "", "valueRedacted" => true}` behind, a redacted entry keeps
   what is stored (or says so when nothing is), and a value made plain,
-  emptied or dropped forgets its secret.
+  emptied or dropped forgets its secret. A sensitive value of an entry or
+  connector that cannot be sealed (no id, no name) is dropped, never kept
+  in the document.
+
+  Nothing is written: the caller applies the changes with `store/1` around
+  its own write of the document, so a failed write can put them back.
   """
   def seal(next, current) when is_map(next) and is_map(current) do
-    {sealed, {changed, kept}} =
-      Enum.map_reduce(connectors(next), {false, MapSet.new()}, fn connector, acc ->
+    {sealed, {secrets, kept}} =
+      Enum.map_reduce(connectors(next), {%{}, MapSet.new()}, fn connector, acc ->
         seal_connector(connector, acc)
       end)
 
-    changed =
+    secrets =
       for %{"id" => id} = connector <- connectors(current),
+          is_binary(id) and id != "",
           kind <- @kinds,
           %{"name" => name, "sensitive" => true} <- entries(connector, kind),
           not MapSet.member?(kept, {id, kind, name}),
-          reduce: changed do
-        changed -> forget(id, kind, name) or changed
+          reduce: secrets do
+        secrets -> forget(secrets, id, kind, name)
       end
 
     settings =
@@ -272,60 +286,176 @@ defmodule HalC2.Mcp.Connectors do
         do: Map.put(next, "mcpConnectors", sealed),
         else: next
 
-    {settings, changed}
+    {settings, secrets}
   end
 
-  def seal(next, _current), do: {next, false}
+  def seal(next, _current), do: {next, %{}}
+
+  @doc """
+  Applies `seal/2`'s secret changes and returns what they replaced, in the
+  same shape: `store(store(changes))` undoes them. A change that fails puts
+  back the ones before it and raises.
+  """
+  def store(secrets) do
+    Enum.reduce(secrets, %{}, fn {name, value}, previous ->
+      previous = Map.put(previous, name, HalC2.Secrets.get(name))
+
+      try do
+        if value, do: HalC2.Secrets.put(name, value), else: HalC2.Secrets.delete(name)
+      rescue
+        error ->
+          store(previous)
+          reraise error, __STACKTRACE__
+      end
+
+      previous
+    end)
+  end
 
   defp seal_connector(%{"id" => id} = connector, acc) when is_binary(id) and id != "" do
     Enum.reduce(@kinds, {connector, acc}, fn kind, {connector, acc} ->
-      if is_list(connector[kind]) do
-        {entries, acc} =
-          Enum.map_reduce(connector[kind], acc, fn entry, acc ->
-            seal_entry(id, kind, entry, acc)
-          end)
+      case kind_entries(connector, kind) do
+        nil ->
+          {connector, acc}
 
-        {Map.put(connector, kind, entries), acc}
-      else
-        {connector, acc}
+        entries ->
+          {entries, acc} =
+            Enum.map_reduce(entries, acc, fn entry, acc -> seal_entry(id, kind, entry, acc) end)
+
+          {Map.put(connector, kind, entries), acc}
       end
     end)
   end
 
-  defp seal_connector(connector, acc), do: {connector, acc}
+  # A connector without an id has nowhere to keep a secret: its sensitive
+  # values are dropped rather than stored in the document.
+  defp seal_connector(connector, acc) do
+    connector =
+      Enum.reduce(@kinds, connector, fn kind, connector ->
+        case kind_entries(connector, kind) do
+          nil -> connector
+          entries -> Map.put(connector, kind, Enum.map(entries, &strip/1))
+        end
+      end)
 
-  defp seal_entry(id, kind, %{"name" => name, "sensitive" => true} = entry, {changed, kept})
-       when is_binary(name) do
-    kept = MapSet.put(kept, {id, kind, name})
+    {connector, acc}
+  end
 
-    cond do
-      entry["valueRedacted"] == true ->
-        if HalC2.Secrets.get(secret(id, kind, name)) != nil,
-          do: {redacted(entry), {changed, kept}},
-          else: {unset(entry), {forget(id, kind, name) or changed, kept}}
-
-      is_binary(entry["value"]) and entry["value"] != "" ->
-        HalC2.Secrets.put(secret(id, kind, name), entry["value"])
-        {redacted(entry), {true, kept}}
-
-      true ->
-        {unset(entry), {forget(id, kind, name) or changed, kept}}
+  # A kind's entries as `entries/2` reads them for delivery, a lone map
+  # included, so whatever reaches an agent went through sealing.
+  defp kind_entries(connector, kind) do
+    case connector[kind] do
+      list when is_list(list) -> list
+      %{} = entry -> [entry]
+      _ -> nil
     end
   end
 
-  defp seal_entry(id, kind, %{"name" => name} = entry, {changed, kept}) when is_binary(name),
-    do: {Map.delete(entry, "valueRedacted"), {forget(id, kind, name) or changed, kept}}
+  defp seal_entry(id, kind, %{"name" => name, "sensitive" => true} = entry, {secrets, kept})
+       when is_binary(name) and name != "" do
+    kept = MapSet.put(kept, {id, kind, name})
+    secret = secret(id, kind, name)
 
-  defp seal_entry(_id, _kind, entry, acc), do: {entry, acc}
+    cond do
+      entry["valueRedacted"] == true ->
+        if stored(secrets, secret) != nil,
+          do: {redacted(entry), {secrets, kept}},
+          else: {unset(entry), {forget(secrets, id, kind, name), kept}}
+
+      is_binary(entry["value"]) and entry["value"] != "" ->
+        {redacted(entry), {Map.put(secrets, secret, entry["value"]), kept}}
+
+      true ->
+        {unset(entry), {forget(secrets, id, kind, name), kept}}
+    end
+  end
+
+  defp seal_entry(id, kind, %{"name" => name} = entry, {secrets, kept})
+       when is_binary(name) and name != "",
+       do: {Map.delete(entry, "valueRedacted"), {forget(secrets, id, kind, name), kept}}
+
+  defp seal_entry(_id, _kind, entry, acc), do: {strip(entry), acc}
+
+  defp strip(%{"sensitive" => true} = entry), do: unset(entry)
+  defp strip(entry), do: entry
 
   defp redacted(entry), do: entry |> Map.put("value", "") |> Map.put("valueRedacted", true)
   defp unset(entry), do: entry |> Map.put("value", "") |> Map.delete("valueRedacted")
 
-  defp forget(id, kind, name) do
+  # Forgets one entry's secret when there is one to forget, counting what
+  # this seal already decided for it.
+  defp forget(secrets, id, kind, name) do
     secret = secret(id, kind, name)
-    existed = HalC2.Secrets.get(secret) != nil
-    HalC2.Secrets.delete(secret)
-    existed
+    if stored(secrets, secret) != nil, do: Map.put(secrets, secret, nil), else: secrets
+  end
+
+  defp stored(secrets, secret) do
+    case secrets do
+      %{^secret => value} -> value
+      _ -> HalC2.Secrets.get(secret)
+    end
+  end
+
+  # --- what a running session remembers -------------------------------------------
+
+  @doc """
+  `connectors` (as `enabled/1` returns them) with every env and header value
+  replaced by a keyed digest of it, for a runtime that compares the
+  connectors it started with against the ones a new turn would start with
+  but must not keep their values: its state is snapshotted in plain to disk
+  (`HalC2.Subprocess.Durable`). A changed value still changes the result,
+  and an already hidden value is left as it is.
+  """
+  def fingerprint(connectors) when is_list(connectors), do: Enum.map(connectors, &hide/1)
+  def fingerprint(_connectors), do: []
+
+  defp hide(%{env: env, headers: headers} = connector),
+    do: %{connector | env: hide_pairs(env), headers: hide_pairs(headers)}
+
+  defp hide(connector), do: connector
+
+  defp hide_pairs(pairs) when is_list(pairs) do
+    Enum.map(pairs, fn
+      {name, {:hmac, _} = digest} ->
+        {name, digest}
+
+      {name, value} when is_binary(value) ->
+        {name, {:hmac, :crypto.mac(:hmac, :sha256, key(), value)}}
+
+      {name, _value} ->
+        {name, {:hmac, nil}}
+    end)
+  end
+
+  defp hide_pairs(_pairs), do: []
+
+  # The digest key, kept in the secret store so a fingerprint taken before an
+  # MC restart still matches the same values after it. Without a store to
+  # keep it in, one for this boot: a mismatch only restarts a session.
+  @key "mcp-fingerprint-key"
+  defp key do
+    home = HalC2.Paths.data_dir()
+
+    case :persistent_term.get({__MODULE__, :key, home}, nil) do
+      nil ->
+        key = load_key()
+        :persistent_term.put({__MODULE__, :key, home}, key)
+        key
+
+      key ->
+        key
+    end
+  end
+
+  defp load_key do
+    HalC2.Secrets.create(@key, :crypto.strong_rand_bytes(32))
+
+    case HalC2.Secrets.get(@key) do
+      <<_::binary-size(32)>> = key -> key
+      _ -> :crypto.strong_rand_bytes(32)
+    end
+  rescue
+    _ -> :crypto.strong_rand_bytes(32)
   end
 
   # The secret store's name for one entry's value: url-safe base64 keeps a

@@ -14,7 +14,12 @@ import HalC2.Shell
 SettingsPage {
     id: page
 
-    readonly property bool projectScope: (Shell.state.settingsScope?.kind ?? "") === "project"
+    readonly property bool projectScope: (scope?.kind ?? "") === "project"
+    // What the page edits (`scope`, SettingsPage's): another environment,
+    // selection of them or project discards the draft, which belongs to the
+    // list it was read from.
+    readonly property string scopeKey: JSON.stringify([scope?.kind ?? "", scope?.projectKey ?? "",
+        scope?.environmentId ?? "", scope?.targets ?? []])
     readonly property bool ready: Settings.ready
     readonly property string blocked: Settings.disabledReason("mcpConnectors")
     readonly property bool editable: ready && blocked === ""
@@ -35,20 +40,42 @@ SettingsPage {
     // something, and again once a save lands.
     property var connectors: []
     property bool dirty: false
+    // The save in flight: what it wrote and the stored list it replaces. The
+    // draft stays until the stored list becomes what was written, so a save
+    // the MC refused (the failure is toasted) is still there to retry.
+    property var pending: null
 
     function reload() {
         connectors = JSON.parse(JSON.stringify(stored));
         dirty = false;
+        pending = null;
     }
 
-    onStoredChanged: if (!dirty) reload()
+    onStoredChanged: {
+        if (!dirty || (pending !== null && landed(pending)))
+            reload();
+    }
+    onScopeKeyChanged: reload()
     Component.onCompleted: reload()
+
+    // Whether the stored list is now what `save` wrote: as written, or as the
+    // MC reads it back, its secrets redacted.
+    function landed(save) {
+        const now = JSON.stringify(cleanedOf(stored));
+        return now === save.wrote || (now !== save.before && JSON.stringify(redactedOf(stored)) === save.shape);
+    }
+
+    function edited(next) {
+        connectors = next;
+        dirty = true;
+        // An edit after a save started is not in it.
+        pending = null;
+    }
 
     function patch(index, changes) {
         const next = connectors.slice();
         next[index] = Object.assign({}, next[index], changes);
-        connectors = next;
-        dirty = true;
+        edited(next);
     }
 
     function patchEntries(index, kind, entries) {
@@ -72,7 +99,11 @@ SettingsPage {
     // What is written: no entry without a name, and a secret left blank
     // stays the redacted entry the MC keeps, never an empty new secret.
     function cleaned() {
-        return connectors.map(c => {
+        return cleanedOf(connectors);
+    }
+
+    function cleanedOf(list) {
+        return (list ?? []).map(c => {
             const out = {
                 id: c.id, name: (c.name ?? "").trim(), transport: c.transport ?? "stdio",
                 enabled: c.enabled !== false
@@ -96,17 +127,96 @@ SettingsPage {
         });
     }
 
+    // `list` as written, with no secret's value: what the MC reads back.
+    function redactedOf(list) {
+        return cleanedOf(list).map(c => {
+            const out = Object.assign({}, c);
+            for (const kind of ["env", "headers"]) {
+                if (out[kind])
+                    out[kind] = out[kind].map(e => e.sensitive ? { name: e.name, sensitive: true } : e);
+            }
+            return out;
+        });
+    }
+
     function save() {
-        Settings.set("mcpConnectors", cleaned());
-        dirty = false;
+        const wrote = cleaned();
+        const before = JSON.stringify(cleanedOf(stored));
+        if (JSON.stringify(wrote) === before) {
+            reload();
+            return;
+        }
+        pending = { wrote: JSON.stringify(wrote), before: before, shape: JSON.stringify(redactedOf(wrote)) };
+        Settings.set("mcpConnectors", wrote);
+    }
+
+    // Turning a connector on or off and removing it take effect at once, on
+    // the stored list: the rest of an unsaved draft (one another connector
+    // makes unsaveable, say) is neither written with it nor in its way.
+    function commitNow(id, change) {
+        if (!dirty) {
+            connectors = change(connectors);
+            dirty = true;
+            save();
+            return;
+        }
+        edited(change(connectors));
+        if (stored.some(c => c.id === id))
+            Settings.set("mcpConnectors", cleanedOf(change(stored)));
+    }
+
+    function setEnabled(id, on) {
+        commitNow(id, list => list.map(c => c.id === id ? Object.assign({}, c, { enabled: on }) : c));
+    }
+
+    function removeConnector(id) {
+        commitNow(id, list => list.filter(c => c.id !== id));
     }
 
     function addConnector() {
-        connectors = connectors.concat([{
+        edited(connectors.concat([{
             id: "mcp-" + Date.now().toString(36) + "-" + connectors.length,
             name: "", transport: "stdio", command: "", args: [], env: [], url: "", headers: []
-        }]);
-        dirty = true;
+        }]));
+    }
+
+    // Arguments on one line, each kept whole across an edit: one that is
+    // empty or holds a space, a quote or a backslash is written in double
+    // quotes with `"` and `\` escaped, and read back the way a shell would.
+    function joinArgs(args) {
+        return (args ?? []).map(a => /^[^\s"'\\]+$/.test(a) ? a
+            : '"' + a.replace(/[\\"]/g, m => "\\" + m) + '"').join(" ");
+    }
+
+    function splitArgs(text) {
+        const args = [];
+        let current = null;
+        let quote = "";
+        for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (quote !== "") {
+                if (ch === quote)
+                    quote = "";
+                else if (ch === "\\" && quote === '"' && i + 1 < text.length)
+                    current += text[++i];
+                else
+                    current += ch;
+            } else if (/\s/.test(ch)) {
+                if (current !== null)
+                    args.push(current);
+                current = null;
+            } else if (ch === '"' || ch === "'") {
+                quote = ch;
+                current = current ?? "";
+            } else if (ch === "\\" && i + 1 < text.length) {
+                current = (current ?? "") + text[++i];
+            } else {
+                current = (current ?? "") + ch;
+            }
+        }
+        if (current !== null)
+            args.push(current);
+        return args;
     }
 
     function setProjectEnabled(connector, on) {
@@ -277,10 +387,7 @@ SettingsPage {
                     enabled: page.editable
                     checked: connector.modelData.enabled !== false
                     Accessible.name: qsTr("Enabled")
-                    onToggled: {
-                        page.patch(connector.index, { enabled: checked });
-                        if (page.saveable) page.save();
-                    }
+                    onToggled: page.setEnabled(connector.modelData.id, checked)
                 }
 
                 ShellButton {
@@ -289,11 +396,7 @@ SettingsPage {
                     subtle: true
                     enabled: page.editable
                     text: qsTr("Remove")
-                    onClicked: {
-                        page.connectors = page.connectors.filter((c, i) => i !== connector.index);
-                        page.dirty = true;
-                        if (page.saveable) page.save();
-                    }
+                    onClicked: page.removeConnector(connector.modelData.id)
                 }
             }
 
@@ -330,11 +433,10 @@ SettingsPage {
                     visible: !connector.http
                     Layout.fillWidth: true
                     enabled: page.editable
-                    text: (connector.modelData.args ?? []).join(" ")
-                    placeholderText: qsTr("Arguments, space separated")
+                    text: page.joinArgs(connector.modelData.args)
+                    placeholderText: qsTr("Arguments, space separated; quote one with spaces")
                     Accessible.name: qsTr("Arguments")
-                    onEditingFinished: page.patch(connector.index,
-                        { args: text.split(/\s+/).filter(a => a.length > 0) })
+                    onEditingFinished: page.patch(connector.index, { args: page.splitArgs(text) })
                 }
 
                 ShellTextField {

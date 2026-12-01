@@ -9,6 +9,8 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
   import ExUnit.Assertions
 
   alias HalC2.Mcp.Connectors
+  alias HalC2.Test.FakeAcp
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   @token "conn-token-123"
@@ -140,18 +142,36 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
     context
   end
 
-  # --- Claude and Muse shapes -------------------------------------------------------
+  # --- Claude and Muse sessions ------------------------------------------------------
 
-  step "a Claude agent of {string} is given the {string} server and both connectors in Claude's shape",
-       %{args: [thread, name]} = context do
-    thread_id = World.thread_id(context, thread)
-    mcp = HalC2.Mcp.for_agent(thread_id, "claudeAgent")
-    servers = HalC2.Claude.Protocol.mcp_servers(mcp, Connectors.for_thread(thread_id))
+  @claude_thread "claude caller"
+  @muse_thread "muse caller"
+
+  step "a Claude thread starts its agent", context do
+    context =
+      context
+      |> World.create_thread(@claude_thread, "demo", %{
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-haiku"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default"
+      })
+      |> World.send_turn(@claude_thread, "hello")
+
+    World.await_runs(context, @claude_thread, ["completed"])
+    context
+  end
+
+  # What the fake Claude CLI was handed over stdin (`World.claude_mcp_servers/1`).
+  step "the Claude agent is given the {string} server and both connectors in Claude's shape",
+       %{args: [name]} = context do
+    assert [_ | _] = starts = World.claude_mcp_servers(context)
+    servers = List.last(starts)
 
     assert %{"type" => "http", "url" => url} = servers[name]
     assert String.ends_with?(url, "/mcp")
 
-    assert servers["github"] == %{
+    # The fake logs every server with the headers it expanded, a stdio one's empty.
+    assert Map.delete(servers["github"], "headers") == %{
              "type" => "stdio",
              "command" => "github-mcp",
              "args" => ["--read-only"],
@@ -167,11 +187,34 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
     context
   end
 
-  step "a Muse agent of {string} is given the connector {string} as an optional HTTP server",
-       %{args: [thread, name]} = context do
-    servers = muse_servers(context, thread)
+  # The runtime's state is what `HalC2.Subprocess.Durable` snapshots to disk.
+  step "the Claude agent's runtime keeps no connector's secret", context do
+    thread_id = World.thread_id(context, @claude_thread)
+    assert [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+    state = :sys.get_state(runtime)
+    refute inspect(state, limit: :infinity, printable_limit: :infinity) =~ @token
+    context
+  end
 
-    assert servers[name] == %{
+  step "a Muse thread starts its session", context do
+    Mc.ensure(HalC2.Mcp)
+
+    context =
+      context
+      |> FakeAcp.install_muse(%{},
+        enabled: true,
+        turns: [%{"match" => "hello", "steps" => [%{"text" => "Done."}]}]
+      )
+      |> FakeAcp.thread(@muse_thread)
+      |> FakeAcp.send_message("hello")
+
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  step "the Muse session is given the connector {string} as an optional HTTP server",
+       %{args: [name]} = context do
+    assert muse_servers(context)[name] == %{
              "transport" => "streamableHttp",
              "mode" => "optional",
              "url" => "https://mcp.example.test/v1",
@@ -181,9 +224,8 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
     context
   end
 
-  step "a Muse agent of {string} is given no connector {string}",
-       %{args: [thread, name]} = context do
-    refute Map.has_key?(muse_servers(context, thread), name)
+  step "the Muse session is given no connector {string}", %{args: [name]} = context do
+    refute Map.has_key?(muse_servers(context), name)
     context
   end
 
@@ -240,11 +282,10 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
     server
   end
 
-  defp muse_servers(context, thread) do
-    thread
-    |> then(&World.thread_id(context, &1))
-    |> Connectors.for_thread()
-    |> Connectors.muse()
+  # The servers the fake Muse host's last session was started with.
+  defp muse_servers(context) do
+    assert [_ | _] = starts = FakeAcp.received(context, "session/start")
+    List.last(starts)["params"]["config"]["mcpServers"] || %{}
   end
 
   defp acp_servers(context, name) do

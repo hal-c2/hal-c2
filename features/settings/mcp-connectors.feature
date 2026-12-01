@@ -52,6 +52,35 @@ Feature: Configuring MCP connectors in Settings
     When the user turns "github" off for the project
     Then "github" is off for that project and still on for the environment
 
+  @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: Turning a connector off while another one is incomplete
+    Given connectors "github" and "docs" in the MCP connectors settings
+    And the user has added a connector that is not complete yet
+    When the user turns "github" off
+    Then "github" stays off after the settings reload
+    And the incomplete connector is still there to finish
+
+  @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: A save the machine refuses keeps the edits
+    Given a connector "github" in the MCP connectors settings
+    When the user edits "github" and saves
+    And the machine refuses the save
+    Then the page says why and still shows the edits
+
+  @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: Switching environments drops unsaved edits
+    Given a connector "github" in the MCP connectors settings
+    And the user has edited "github" without saving
+    When the user switches settings to another environment
+    Then the page shows that environment's connectors without the edits
+
+  @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: An argument with spaces stays one argument
+    Given a connector "files" in the MCP connectors settings
+    When the user gives it the arguments --root "/home/me/My Projects"
+    And saves
+    Then the connector runs with the two arguments "--root" and "/home/me/My Projects"
+
   @tui @backlog-tui @priority-low
   Scenario: Configuring MCP connectors from the terminal client
     Given the user opens settings in the terminal client

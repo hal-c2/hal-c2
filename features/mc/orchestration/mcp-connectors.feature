@@ -75,7 +75,9 @@ Feature: MCP connectors configured once for every agent
   Scenario: A Claude agent is given the connectors beside HAL-C2's server
     Given the user configured a stdio MCP connector "github" running "github-mcp" with a secret token
     And the user configured an HTTP MCP connector "docs" at "https://mcp.example.test/v1" with a secret authorization header
-    Then a Claude agent of "caller" is given the "hal-c2" server and both connectors in Claude's shape
+    When a Claude thread starts its agent
+    Then the Claude agent is given the "hal-c2" server and both connectors in Claude's shape
+    And the Claude agent's runtime keeps no connector's secret
 
   @mc
   Scenario: An ACP agent is given a stdio connector as a local command
@@ -105,8 +107,9 @@ Feature: MCP connectors configured once for every agent
   Scenario: A Muse agent is given HTTP connectors, and no stdio ones
     Given the user configured a stdio MCP connector "github" running "github-mcp" with a secret token
     And the user configured an HTTP MCP connector "docs" at "https://mcp.example.test/v1" with a secret authorization header
-    Then a Muse agent of "caller" is given the connector "docs" as an optional HTTP server
-    And a Muse agent of "caller" is given no connector "github"
+    When a Muse thread starts its session
+    Then the Muse session is given the connector "docs" as an optional HTTP server
+    And the Muse session is given no connector "github"
 
   # Pi's only MCP path is HAL-C2's own extension, which speaks to the hal-c2
   # server alone; it has no config a second server could be written into.

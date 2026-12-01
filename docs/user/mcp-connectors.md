@@ -7,7 +7,8 @@ CLI.
 
 Add connectors in **Settings > MCP connectors** for the environment. A
 connector is either a command the provider runs (with arguments and
-environment variables) or an HTTP address (with headers). Mark a value
+environment variables; quote an argument that holds spaces, as in
+`--root "My Projects"`) or an HTTP address (with headers). Mark a value
 **Secret** to keep it in the machine's secret store: it is typed once, given
 to agents at session start, and never shown in settings again — the field
 only says that a secret is set, and typing a new value replaces it.
