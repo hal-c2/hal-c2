@@ -546,9 +546,10 @@ defmodule HalC2.MemoryServerTest do
     assert id != earlier
   end
 
-  test "an approval a page sends from before starting afresh approves nothing", %{
-    memory_file: file
-  } do
+  # The process cannot set the clock back; "two graphs never give the same id" covers
+  # ids repeating whatever the clock does. This is the page's refusal end to end.
+  test "the page's approval of a proposal from memory set aside is refused, and what waits now stays",
+       %{memory_file: file} do
     start_supervised!({Memory, %{}})
     {:ok, %{"pending" => stale}} = write("t1")
     :ok = stop_supervised(Memory)
