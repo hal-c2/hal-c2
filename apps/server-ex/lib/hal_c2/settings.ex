@@ -508,8 +508,13 @@ defmodule HalC2.Settings do
     {settings, changed} = HalC2.UsageLimitSources.seal_keys(settings, %{})
     {settings, secrets_changed} = HalC2.ProviderSecrets.seal(settings, settings)
     {settings, password_changed} = HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
-    {settings, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, settings)
-    connectors_changed = connector_secrets != %{}
+    {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, settings)
+    # A value with nowhere to be sealed is dropped from the document without a secret
+    # changing: the file must still be rewritten without it.
+    connectors_changed =
+      connector_secrets != %{} or sealed["mcpConnectors"] != settings["mcpConnectors"]
+
+    settings = sealed
     HalC2.Mcp.Connectors.store(connector_secrets)
 
     # Taken before the startup write below replaces the file: what changed while this
@@ -938,8 +943,12 @@ defmodule HalC2.Settings do
     {settings, password_changed} =
       HalC2.ProviderSecrets.seal_server_passwords(settings, state.settings)
 
-    {settings, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, state.settings)
-    connectors_changed = connector_secrets != %{}
+    {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, state.settings)
+
+    connectors_changed =
+      connector_secrets != %{} or sealed["mcpConnectors"] != settings["mcpConnectors"]
+
+    settings = sealed
 
     # A connector's secrets go in first, so the document never names one that is not
     # there, and come back out if the document cannot be written: the save is refused
@@ -952,7 +961,7 @@ defmodule HalC2.Settings do
         write!(state.path, settings)
       rescue
         exception ->
-          HalC2.Mcp.Connectors.store(replaced)
+          HalC2.Mcp.Connectors.undo(replaced)
           reraise exception, __STACKTRACE__
       end
     end

@@ -68,6 +68,13 @@ Feature: Configuring MCP connectors in Settings
     Then the page says why and still shows the edits
 
   @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: Giving a secret a new value saves like any other edit
+    Given a connector "github" in the MCP connectors settings with a secret token
+    When the user types a new token and saves
+    Then the token's field says a secret is set instead of showing the new token
+    And there is nothing left to save
+
+  @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: Switching environments drops unsaved edits
     Given a connector "github" in the MCP connectors settings
     And the user has edited "github" without saving

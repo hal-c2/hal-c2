@@ -233,7 +233,7 @@ defmodule HalC2.McpConnectorsTest do
     assert replaced == Map.new(secrets, fn {name, _} -> {name, nil} end)
     assert List.keyfind(hd(Connectors.enabled(sealed)).env, "TOKEN", 0) == {"TOKEN", "s3cret"}
 
-    # Putting back what a change replaced undoes it: a new value and a forget alike.
+    # Undoing what a change replaced puts it back: a new value and a forget alike.
     {_, changed} =
       Connectors.seal(
         settings([
@@ -242,12 +242,12 @@ defmodule HalC2.McpConnectorsTest do
         sealed
       )
 
-    Connectors.store(changed) |> Connectors.store()
+    Connectors.store(changed) |> Connectors.undo()
     assert List.keyfind(hd(Connectors.enabled(sealed)).env, "TOKEN", 0) == {"TOKEN", "s3cret"}
 
     {_, forgot} = Connectors.seal(settings([]), sealed)
     assert Enum.all?(forgot, fn {_name, value} -> value == nil end)
-    Connectors.store(forgot) |> Connectors.store()
+    Connectors.store(forgot) |> Connectors.undo()
     assert List.keyfind(hd(Connectors.enabled(sealed)).env, "TOKEN", 0) == {"TOKEN", "s3cret"}
   end
 
@@ -315,6 +315,92 @@ defmodule HalC2.McpConnectorsTest do
     assert Connectors.fingerprint(nil) == []
   end
 
+  # A secret store held in the test process, whose `put` of a name listed as
+  # broken raises.
+  defmodule BrokenSecrets do
+    def get(name), do: Process.get({:secret, name})
+
+    def put(name, value) do
+      if name in Process.get(:broken, []), do: raise(File.Error, reason: :eacces, action: "write")
+      Process.put({:secret, name}, value)
+      :ok
+    end
+
+    def delete(name) do
+      Process.delete({:secret, name})
+      :ok
+    end
+  end
+
+  test "a change the secret store refuses undoes the ones before it and raises once" do
+    Process.put({:secret, "a"}, "old a")
+    Process.put({:secret, "b"}, "old b")
+    Process.put(:broken, ["b"])
+
+    # Replacing a stored secret the store refuses: the undo must not retry it.
+    assert_raise File.Error, fn ->
+      Connectors.store([{"a", "new a"}, {"b", "new b"}], BrokenSecrets)
+    end
+
+    assert BrokenSecrets.get("a") == "old a"
+    assert BrokenSecrets.get("b") == "old b"
+
+    # An undo the store refuses too leaves that secret and finishes.
+    Process.put(:broken, [])
+    replaced = Connectors.store(%{"a" => "new a", "b" => nil}, BrokenSecrets)
+    Process.put(:broken, ["a"])
+    assert Connectors.undo(replaced, BrokenSecrets) == :ok
+    assert BrokenSecrets.get("a") == "new a"
+    assert BrokenSecrets.get("b") == "old b"
+  end
+
+  test "a runtime restored from a snapshot that kept connector values keeps only their fingerprint" do
+    {sealed, _} = seal(settings([connector()]), %{})
+    plain = Connectors.enabled(sealed)
+    assert inspect(plain, limit: :infinity) =~ "s3cret"
+
+    launch = %{mcp: nil, mcp_connectors: plain}
+
+    snapshot = %{
+      v: 13,
+      thread_id: "t1",
+      last_ids: %{run: "r1"},
+      requests: %{},
+      launch: launch,
+      turn: %{launch: launch}
+    }
+
+    {:ok, restored} = HalC2.Claude.ThreadRuntime.code_change(nil, snapshot, nil)
+
+    refute inspect(restored, limit: :infinity) =~ "s3cret"
+    assert restored.launch.mcp_connectors == Connectors.fingerprint(plain)
+    assert restored.turn.launch.mcp_connectors == Connectors.fingerprint(plain)
+  end
+
+  test "a hand-written plain value that cannot be sealed is gone from the file once the MC starts" do
+    path = Path.join(HalC2.Paths.config_dir(), "settings.json")
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(
+      path,
+      JSON.encode!(%{
+        "mcpConnectors" => [
+          %{
+            "name" => "no-id",
+            "transport" => "stdio",
+            "command" => "x",
+            "env" => [%{"name" => "TOKEN", "value" => "s3cret", "sensitive" => true}]
+          }
+        ]
+      })
+    )
+
+    start_supervised!(HalC2.Settings)
+
+    refute File.read!(path) =~ "s3cret"
+    refute inspect(HalC2.Settings.get(), limit: :infinity) =~ "s3cret"
+  end
+
   test "a save whose document cannot be written keeps the secrets the old one redacts" do
     start_supervised!(HalC2.Settings)
     assert {:ok, version} = HalC2.Settings.put(%{"mcpConnectors" => [connector()]}, 0)
@@ -368,6 +454,19 @@ defmodule HalC2.McpConnectorsTest do
       assert [%{name: "github"}] = Connectors.for_thread("t2")
       # Not the environment's list, which holds what t1's project turned off.
       assert Connectors.for_thread("missing") == []
+    end
+
+    test "a thread gets none while its stream cannot be read" do
+      {:ok, _} =
+        HalC2.Streams.commit("t2", :thread, [
+          {"thread", "t2", %{"s" => %{"id" => "t2", "projectId" => "p2"}}}
+        ])
+
+      assert [%{name: "github"}] = Connectors.for_thread("t2")
+
+      stop_supervised!(HalC2.Streams)
+      refute Process.whereis(HalC2.Streams.Registry)
+      assert Connectors.for_thread("t2") == []
     end
   end
 end

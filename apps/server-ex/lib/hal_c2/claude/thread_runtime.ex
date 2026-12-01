@@ -1229,9 +1229,10 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:task_list, nil)
        |> Map.put_new(:task_calls, %{})
        |> Map.put_new(:sandbox_spent, nil)
-       |> Map.update!(:launch, &upgrade_launch(&1, state))
+       |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
        |> Map.update!(:requests, &upgrade_requests/1)
        |> upgrade_turn(Map.get(state, :v, 0))
+       |> fingerprint_turn()
        |> Map.put(:v, @state_version)}
 
   # A turn from before v13 did not record whether Claude answered in it, so it may
@@ -1239,9 +1240,21 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp upgrade_turn(%{turn: %{}} = state, v) when v < 13, do: answered(state)
   defp upgrade_turn(state, _v), do: state
 
-  # A session started before launches recorded their MCP server has the thread's own;
-  # one from before they recorded connectors was started without any, and one that
-  # recorded their values keeps only their fingerprint from now on.
+  # A launch that recorded its connectors' values (before they were fingerprinted)
+  # keeps only their fingerprint, the session's and the running turn's copy alike:
+  # either would be snapshotted again. Connectors are read afresh at session start.
+  defp fingerprinted(%{mcp_connectors: connectors} = launch),
+    do: %{launch | mcp_connectors: HalC2.Mcp.Connectors.fingerprint(connectors)}
+
+  defp fingerprinted(launch), do: launch
+
+  defp fingerprint_turn(%{turn: %{launch: %{} = launch} = turn} = state),
+    do: %{state | turn: %{turn | launch: fingerprinted(launch)}}
+
+  defp fingerprint_turn(state), do: state
+
+  # A session started before launches recorded their MCP server has the thread's own,
+  # and one from before they recorded connectors was started without any.
   # One from before they recorded their instance cannot be told from the latest
   # turn's ids: a start that failed on another instance left those naming it while
   # this CLI still runs on the earlier one (restoring them now cannot repair a
@@ -1250,7 +1263,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp upgrade_launch(%{} = launch, %{last_ids: %{} = ids, thread_id: thread_id}) do
     launch
     |> Map.put_new_lazy(:mcp, fn -> HalC2.Mcp.for_agent(thread_id, Entities.instance(ids)) end)
-    |> Map.update(:mcp_connectors, [], &HalC2.Mcp.Connectors.fingerprint/1)
+    |> Map.put_new(:mcp_connectors, [])
     |> Map.put_new(:disallowed_tools, [])
     |> then(&Map.put_new(&1, :workers_only, kept_to_workers?(&1.disallowed_tools)))
     |> Map.put_new(:context_window, 200_000)

@@ -40,9 +40,9 @@ SettingsPage {
     // something, and again once a save lands.
     property var connectors: []
     property bool dirty: false
-    // The save in flight: what it wrote and the stored list it replaces. The
-    // draft stays until the stored list becomes what was written, so a save
-    // the MC refused (the failure is toasted) is still there to retry.
+    // The save in flight: what it wrote, and that with its secrets redacted.
+    // The draft stays until the save lands, so one the MC refused (the
+    // failure is toasted) is still there to retry.
     property var pending: null
 
     function reload() {
@@ -59,10 +59,12 @@ SettingsPage {
     Component.onCompleted: reload()
 
     // Whether the stored list is now what `save` wrote: as written, or as the
-    // MC reads it back, its secrets redacted.
+    // MC reads it back with its secrets redacted, unrefused. A save that only
+    // gives a secret a new value reads back as before, so the refusal (which
+    // sets `Settings.error`; a landed save clears it) is what tells them apart.
     function landed(save) {
-        const now = JSON.stringify(cleanedOf(stored));
-        return now === save.wrote || (now !== save.before && JSON.stringify(redactedOf(stored)) === save.shape);
+        return JSON.stringify(cleanedOf(stored)) === save.wrote
+            || (Settings.error === "" && JSON.stringify(redactedOf(stored)) === save.shape);
     }
 
     function edited(next) {
@@ -141,12 +143,11 @@ SettingsPage {
 
     function save() {
         const wrote = cleaned();
-        const before = JSON.stringify(cleanedOf(stored));
-        if (JSON.stringify(wrote) === before) {
+        if (JSON.stringify(wrote) === JSON.stringify(cleanedOf(stored))) {
             reload();
             return;
         }
-        pending = { wrote: JSON.stringify(wrote), before: before, shape: JSON.stringify(redactedOf(wrote)) };
+        pending = { wrote: JSON.stringify(wrote), shape: JSON.stringify(redactedOf(wrote)) };
         Settings.set("mcpConnectors", wrote);
     }
 

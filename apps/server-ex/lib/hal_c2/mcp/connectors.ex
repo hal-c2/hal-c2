@@ -8,7 +8,7 @@ defmodule HalC2.Mcp.Connectors do
 
   A connector is a stdio server (`command`, `args`, `env`) or an HTTP server
   (`url`, `headers`). An env or header entry the user marked sensitive keeps
-  its value in the secret store (`seal/2` and `store/1`, run by
+  its value in the secret store (`seal/2`, `store/2` and `undo/2`, run by
   `HalC2.Settings` on every write): the document a client reads carries
   `"valueRedacted": true` and no value, and sending a redacted entry back
   means "keep what is stored".
@@ -67,18 +67,13 @@ defmodule HalC2.Mcp.Connectors do
   defp for_project({:ok, project_id}), do: enabled(HalC2.Settings.for_project(project_id))
   defp for_project(:unreadable), do: []
 
-  # The thread's project from its own stream, as `HalC2.Mcp` reads it: without
-  # streams (a bare test MC) the environment's settings apply, and a thread
-  # that is not there or cannot be read gets no connectors rather than the
-  # environment's, which may hold ones its project turned off.
+  # The thread's project from its own stream. A thread whose stream cannot be
+  # read (streams down or restarting, the thread not there) gets no connectors
+  # rather than the environment's, which may hold ones its project turned off.
   defp project(thread_id) do
-    if Process.whereis(HalC2.Streams.Registry) do
-      case HalC2.Streams.get(thread_id, "thread", thread_id) do
-        %{} = thread -> {:ok, thread["projectId"]}
-        _ -> :unreadable
-      end
-    else
-      {:ok, nil}
+    case HalC2.Streams.get(thread_id, "thread", thread_id) do
+      %{} = thread -> {:ok, thread["projectId"]}
+      _ -> :unreadable
     end
   rescue
     _ -> :unreadable
@@ -262,7 +257,7 @@ defmodule HalC2.Mcp.Connectors do
   connector that cannot be sealed (no id, no name) is dropped, never kept
   in the document.
 
-  Nothing is written: the caller applies the changes with `store/1` around
+  Nothing is written: the caller applies the changes with `store/2` around
   its own write of the document, so a failed write can put them back.
   """
   def seal(next, current) when is_map(next) and is_map(current) do
@@ -292,25 +287,46 @@ defmodule HalC2.Mcp.Connectors do
   def seal(next, _current), do: {next, %{}}
 
   @doc """
-  Applies `seal/2`'s secret changes and returns what they replaced, in the
-  same shape: `store(store(changes))` undoes them. A change that fails puts
-  back the ones before it and raises.
+  Applies `seal/2`'s secret changes to `secrets` (the secret store) and returns
+  what they replaced, for `undo/2`. A change that fails undoes the ones before
+  it and raises.
   """
-  def store(secrets) do
-    Enum.reduce(secrets, %{}, fn {name, value}, previous ->
-      previous = Map.put(previous, name, HalC2.Secrets.get(name))
+  def store(changes, secrets \\ HalC2.Secrets) do
+    Enum.reduce(changes, %{}, fn {name, value}, replaced ->
+      old = secrets.get(name)
 
       try do
-        if value, do: HalC2.Secrets.put(name, value), else: HalC2.Secrets.delete(name)
+        write(secrets, name, value)
       rescue
         error ->
-          store(previous)
+          undo(replaced, secrets)
           reraise error, __STACKTRACE__
       end
 
-      previous
+      # Only a change that landed is undone: putting back the one that just failed
+      # would fail again.
+      Map.put(replaced, name, old)
     end)
   end
+
+  @doc """
+  Puts back what `store/2` replaced, as far as the secret store allows: one that
+  cannot be put back is left, so a broken store fails the save instead of looping.
+  """
+  def undo(replaced, secrets \\ HalC2.Secrets) do
+    for {name, value} <- replaced do
+      try do
+        write(secrets, name, value)
+      rescue
+        _ -> :error
+      end
+    end
+
+    :ok
+  end
+
+  defp write(secrets, name, nil), do: secrets.delete(name)
+  defp write(secrets, name, value), do: secrets.put(name, value)
 
   defp seal_connector(%{"id" => id} = connector, acc) when is_binary(id) and id != "" do
     Enum.reduce(@kinds, {connector, acc}, fn kind, {connector, acc} ->
