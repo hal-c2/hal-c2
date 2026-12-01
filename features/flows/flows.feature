@@ -21,7 +21,7 @@ Feature: Flows the user builds from nodes
   Background:
     Given a connected environment
 
-  @mc @backlog
+  @mc
   Rule: The user builds a flow
 
     Scenario: A new flow is listed and starts turned off
@@ -35,6 +35,7 @@ Feature: Flows the user builds from nodes
       Then the flow "Inbox triage" is listed
       And no flow "Triage" is listed
 
+    @backlog
     Scenario: The user deletes a flow, and its nodes and runs go with it
       Given the flow "Triage" with a manual trigger connected to a template
       And the flow "Triage" has run once
@@ -61,6 +62,7 @@ Feature: Flows the user builds from nodes
         | state.write      | sink   |
       And each node type names its inputs, outputs and settings with their types
 
+    @backlog
     Scenario: A flow's nodes and edges reach every client following it
       Given the flow "Triage" with a manual trigger connected to a template
       When another client follows the flow "Triage"
@@ -88,6 +90,7 @@ Feature: Flows the user builds from nodes
       When the user removes the template from "Triage"
       Then the flow "Triage" has one node and no edges
 
+    @backlog
     Scenario Outline: An edge that cannot carry data is refused with its reason
       Given the flow "Triage" with a manual trigger connected to a template
       And a page writer in "Triage"
@@ -97,29 +100,33 @@ Feature: Flows the user builds from nodes
       Examples:
         | from                              | to                               | reason                    |
         | the trigger's event               | the page writer's page           | the types differ          |
-        | the template's text               | the trigger                      | it would make a loop      |
+        | the template's text               | the template's variables         | it would make a loop      |
         | the template's "nowhere" output   | the page writer's text           | the port is not there     |
         | a node that is not in the flow    | the page writer's text           | the node is not there     |
 
+    @backlog
     Scenario: Connecting to an input that already has an edge replaces that edge
       Given the flow "Triage" with a manual trigger connected to a template
       And a second template in "Triage"
       When the user connects the second template's text to the first template's variables
       Then the first template's variables come only from the second template
 
+    @backlog
     Scenario: The user disconnects an edge
       Given the flow "Triage" with a manual trigger connected to a template
       When the user disconnects the edge between them
       Then the flow "Triage" has two nodes and no edges
 
+    @backlog
     Scenario: A flow is drawn as a Mermaid picture
       Given the flow "Triage" with a manual trigger connected to a template
       When the user asks for the flow "Triage" as Mermaid
       Then the Mermaid has both nodes and an arrow from the trigger to the template
 
-  @mc @backlog
+  @mc
   Rule: A run leaves a record of what each node did
 
+    @backlog
     Scenario: Running a flow records each node's outcome
       Given the flow "Greeter" with a manual trigger, a template "Hello {{name}}" and a state writer
       When the user runs "Greeter" now with the name "Ada"
@@ -127,18 +134,21 @@ Feature: Flows the user builds from nodes
       And every node of the run is completed
       And the template's preview is "Hello Ada"
 
+    @backlog
     Scenario: A node's whole output can be fetched after the run
       Given the flow "Greeter" with a manual trigger, a template "Hello {{name}}" and a state writer
       And "Greeter" has run with the name "Ada"
       When the user asks for the template's text in that run
       Then they get the text "Hello Ada"
 
+    @backlog
     Scenario: A long output is cut in the run's preview, not in its value
       Given the flow "Greeter" with a manual trigger, a template "Hello {{name}}" and a state writer
       When the user runs "Greeter" now with a name 5000 characters long
       Then the template's preview is at most 2 KB
       And the template's whole text can still be fetched
 
+    @backlog
     Scenario: A node that fails stops only what depends on it
       Given the flow "Split" where a manual trigger feeds a template and a node that fails
       And a state writer after the node that fails
@@ -148,11 +158,13 @@ Feature: Flows the user builds from nodes
       And the node that fails is failed with its reason
       And the state writer is skipped
 
+    @backlog
     Scenario: The MC keeps only a flow's last 20 runs
       Given the flow "Greeter" has run 21 times
       Then the flow "Greeter" keeps 20 runs
       And its first run is gone
 
+    @backlog
     Scenario: Triggers that arrive while a run is going wait, and run once together
       Given the flow "Slow" whose run waits until it is let go
       And a run of "Slow" is going
@@ -160,6 +172,7 @@ Feature: Flows the user builds from nodes
       And the going run is let go
       Then "Slow" has run twice
 
+    @backlog
     Scenario: The user cancels a running run
       Given the flow "Slow" whose run waits until it is let go
       And a run of "Slow" is going
@@ -167,6 +180,7 @@ Feature: Flows the user builds from nodes
       Then the run ends cancelled
       And the node that was waiting is cancelled
 
+    @backlog
     Scenario: Turning a flow off cancels its run and stops its triggers
       Given the flow "Slow" whose run waits until it is let go
       And "Slow" is turned on
@@ -175,15 +189,17 @@ Feature: Flows the user builds from nodes
       Then the run ends cancelled
       And the flow "Slow" is turned off
 
+    @backlog
     Scenario: A run the MC restarted during ends failed with that reason
       Given the flow "Slow" whose run waits until it is let go
       And a run of "Slow" is going
       When the MC restarts
       Then the run ends failed with "The MC restarted during this run."
 
-  @mc @backlog
+  @mc
   Rule: Triggers start a flow
 
+    @backlog
     Scenario: A scheduled flow runs on its cadence and not while it is turned off
       Given the flow "Digest" with a schedule trigger every hour and a state writer
       When the user turns "Digest" on
@@ -191,12 +207,14 @@ Feature: Flows the user builds from nodes
       When the user turns "Digest" off
       Then "Digest" is not scheduled to run
 
+    @backlog
     Scenario: A scheduled flow's run is recorded as started by its schedule
       Given the flow "Digest" with a schedule trigger every hour and a state writer
       And "Digest" is turned on
       When the schedule of "Digest" comes due
       Then "Digest" has run once, started by its schedule
 
+    @backlog
     Scenario: A Slack mention starts the flow once, even when Slack delivers it again
       Given Slack is connected
       And the flow "Ask" with a Slack mention trigger and a state writer
@@ -205,66 +223,76 @@ Feature: Flows the user builds from nodes
       Then "Ask" has run once
       And the run's trigger names the mention
 
+    @backlog
     Scenario: A flow that is turned off does not hear Slack
       Given Slack is connected
       And the flow "Ask" with a Slack mention trigger and a state writer
       When Slack delivers a mention
       Then "Ask" has not run
 
+    @backlog
     Scenario: A flow offers a tool to agents and answers with its result
       Given the flow "Lookup" with a tool trigger "lookup_owner", a template "Owner of {{path}}" and a tool answer
       And "Lookup" is turned on
       When an agent calls the tool "lookup_owner" with the path "src/app.ts"
       Then the agent gets "Owner of src/app.ts"
 
+    @backlog
     Scenario: A flow's tool goes away when the flow is turned off
       Given the flow "Lookup" with a tool trigger "lookup_owner", a template "Owner of {{path}}" and a tool answer
       And "Lookup" is turned on
       When the user turns "Lookup" off
       Then agents are not offered the tool "lookup_owner"
 
-  @mc @backlog
+  @mc
   Rule: What the core's nodes do
 
+    @backlog
     Scenario: A template leaves a name it does not know as written
       Given the flow "Greeter" with a manual trigger, a template "Hello {{name}} from {{place}}" and a state writer
       When the user runs "Greeter" now with the name "Ada"
       Then the template's preview is "Hello Ada from {{place}}"
 
+    @backlog
     Scenario: A flow remembers a value between runs
       Given the flow "Counter" that reads its state "count" and writes it back
       When the user runs "Counter" now twice
       Then the second run read what the first run wrote
 
+    @backlog
     Scenario: An agent node starts a thread, waits for its turn and passes on its answer
       Given a project "Demo"
-      And the flow "Ask agent" with a manual trigger, a template "Say hi" and an agent run in "Demo"
+      And the flow "Ask agent" with a manual trigger, a template "say Hi!" and an agent run in "Demo"
       When the user runs "Ask agent" now
-      And the agent in "Demo" answers "Say hi" with "Hi!"
       Then the agent node's text is "Hi!" and it names the thread it started
       And the run ends completed
 
+    @backlog
     Scenario: A flow posts to Slack
       Given Slack is connected
-      And the flow "Announce" with a manual trigger, a template "Shipped" and a Slack post to "#releases"
+      And the flow "Announce" with a manual trigger, a template "Shipped" and a Slack post to "#planning"
       When the user runs "Announce" now
-      Then Slack was sent "Shipped" in "#releases"
+      Then Slack was sent "Shipped" in "#planning"
 
+    @backlog
     Scenario: A flow writes a page
       Given the Space "Notes" with the page "Log"
       And the flow "Logger" with a manual trigger, a template "Ran today" and a page writer to "Log"
       When the user runs "Logger" now
       Then the page "Log" says "Ran today"
 
+    @backlog
     Scenario: A flow makes an image
-      Given the Space "Art" and an image provider
+      Given the Space "Art"
+      And image generation is available
       And the flow "Painter" with a manual trigger, a template "A red fox" and an image generator in "Art"
       When the user runs "Painter" now
-      Then the Space "Art" has an image made from "A red fox"
+      Then "Art" has a generated image of "A red fox"
       And the image node's output names that image
 
+    @backlog
     Scenario: A flow publishes a value clients watch
-      Given a client watching the topic "status" of the flow "Reporter"
-      And the flow "Reporter" with a manual trigger, a template "All good" and a publish to "status"
+      Given the flow "Reporter" with a manual trigger, a template "All good" and a publish to "status"
+      And a client watching the topic "status" of the flow "Reporter"
       When the user runs "Reporter" now
       Then the watching client sees "All good"
