@@ -239,6 +239,16 @@ public:
 
   explicit SpaceLinks(QObject* parent = nullptr);
 
+  // The page a link opens among `pages`: a live page's id, or none with
+  // `trashed` set when the only pages it names are hidden by the trash.
+  struct Target {
+    QString pageId;
+    bool trashed = false;
+  };
+  // Resolved as the MC's HalC2.Space.Links does: by id, else the oldest live
+  // page of the title, ignoring case, by `createdAt` then id.
+  static Target resolve(const QHash<QString, QJsonObject>& pages, const QString& targetPageId, const QString& targetTitle);
+
   bool shown() const { return m_shown; }
   QString pageId() const { return m_pageId; }
   bool loading() const { return m_loading; }

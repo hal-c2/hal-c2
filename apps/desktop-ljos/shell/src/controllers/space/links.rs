@@ -4,11 +4,13 @@
 //! Pure state machine matching `history.rs`: tracks independent stale tokens
 //! for page-level links and Space-wide dead links.
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::{Value, json};
 
 use super::history::Request;
 use super::rows::Row;
-use super::stream::Entity;
+use super::stream::{Entity, text};
 
 fn str_field(obj: &Entity, key: &str) -> String {
     obj.get(key)
@@ -19,6 +21,65 @@ fn str_field(obj: &Entity, key: &str) -> String {
 
 fn bool_field(obj: &Entity, key: &str) -> bool {
     obj.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Whether neither `page` nor a page above it is in the trash.
+pub fn live_in(pages: &HashMap<String, Entity>, page: &Entity) -> bool {
+    let mut seen = HashSet::new();
+    let mut at = Some(page);
+    while let Some(page) = at {
+        if !text(page, "trashedAt").is_empty() {
+            return false;
+        }
+        let parent = text(page, "parentPageId");
+        if parent.is_empty() || !seen.insert(parent.clone()) {
+            break;
+        }
+        at = pages.get(&parent);
+    }
+    true
+}
+
+/// What a link opens.
+#[derive(Debug, PartialEq)]
+pub enum Target {
+    Live(String),
+    /// The only pages it names are hidden by the trash.
+    Trashed,
+    Missing,
+}
+
+/// Resolves a link as the MC's `HalC2.Space.Links` does: by id, else the oldest
+/// live page of the title, ignoring case, by `createdAt` then id.
+pub fn resolve(pages: &HashMap<String, Entity>, page_id: &str, title: &str) -> Target {
+    if let Some(page) = pages.get(page_id).filter(|_| !page_id.is_empty()) {
+        return if live_in(pages, page) {
+            Target::Live(page_id.to_owned())
+        } else {
+            Target::Trashed
+        };
+    }
+    if title.is_empty() {
+        return Target::Missing;
+    }
+    let folded = title.trim().to_lowercase();
+    let named = || {
+        pages.iter().filter(|(_, page)| {
+            let title = text(page, "title");
+            match title.trim() {
+                "" => folded == "untitled",
+                title => title.to_lowercase() == folded,
+            }
+        })
+    };
+    match named()
+        .filter(|(_, page)| live_in(pages, page))
+        .min_by_key(|(id, page)| (text(page, "createdAt"), id.as_str()))
+    {
+        Some((id, _)) => Target::Live(id.clone()),
+        None if named().next().is_some() => Target::Trashed,
+        None => Target::Missing,
+    }
 }
 
 #[derive(Default)]
@@ -325,6 +386,40 @@ mod tests {
 
         l.clear();
         assert_eq!(l.dead_count(), 0);
+    }
+
+    #[test]
+    fn a_title_opens_its_oldest_live_page() {
+        let page = |title: &str, created: &str, parent: &str, trashed: &str| {
+            json!({ "title": title, "createdAt": created, "parentPageId": parent, "trashedAt": trashed })
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        let mut pages = HashMap::from([
+            (
+                "bin".to_owned(),
+                page("Bin", "2026-01-01", "", "2026-02-01"),
+            ),
+            // Older than every other Plan, but under a page in the trash.
+            ("under".to_owned(), page("Plan", "2026-01-02", "bin", "")),
+            ("c-tie".to_owned(), page("plan", "2026-01-03", "", "")),
+            // Same age as "c-tie", so the id decides; the rest are younger.
+            ("b-first".to_owned(), page("Plan", "2026-01-03", "", "")),
+            ("blank".to_owned(), page("", "2026-01-09", "", "")),
+        ]);
+        for i in 0..20 {
+            pages.insert(format!("a-{i}"), page(" PLAN ", "2026-01-04", "", ""));
+        }
+
+        assert_eq!(resolve(&pages, "", "Plan"), Target::Live("b-first".into()));
+        assert_eq!(
+            resolve(&pages, "", "untitled"),
+            Target::Live("blank".into())
+        );
+        assert_eq!(resolve(&pages, "under", ""), Target::Trashed);
+        assert_eq!(resolve(&pages, "", "Bin"), Target::Trashed);
+        assert_eq!(resolve(&pages, "", "Gone"), Target::Missing);
     }
 
     #[test]

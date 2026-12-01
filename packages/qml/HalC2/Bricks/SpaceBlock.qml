@@ -97,7 +97,8 @@ Item {
     // marker, so a second paragraph stays in the item.
     // Code is drawn inside a fence longer than any it holds.
     readonly property string drawnSource: kind === "code" ? fenced(text, language)
-                                        : renderWikilinks(marker === "" ? text : marker + text.replace(/\n/g, "\n" + " ".repeat(marker.length)))
+                                        : marker === "" ? renderWikilinks(text)
+                                        : marker + renderWikilinks(text).replace(/\n/g, "\n" + " ".repeat(marker.length))
 
     signal commentRequested(string blockId)
     signal addBelowRequested(string blockId)
@@ -130,34 +131,44 @@ Item {
             Shell.dispatch("space.block.update", { blockId: block.blockId, text: typed });
     }
 
+    // `source` with its fenced code and inline code spans blanked, everything
+    // else where it was, as the MC's HalC2.Space.Links reads it: a span ends at
+    // the next run of backticks as long as the one that opened it, or at the
+    // start of a longer one, and may run over lines.
+    function withoutCode(source) {
+        let fence = "";
+        const lines = source.split("\n").map(line => {
+            if (fence === "") {
+                const opened = /^[\t\v\f\r ]{0,3}(`{3,}|~{3,})/.exec(line);
+                if (opened === null)
+                    return line;
+                fence = opened[1];
+            } else if (new RegExp("^[\\t\\v\\f\\r ]{0,3}" + fence[0] + "{" + fence.length + ",}[\\t\\v\\f\\r ]*$").test(line)) {
+                fence = "";
+            }
+            return " ".repeat(line.length);
+        });
+        return lines.join("\n").replace(/(`+)(?:(?!\1)[\s\S])+?\1/g, code => " ".repeat(code.length));
+    }
+
     // Draws [[Title]] and [[Title|label]] outside code as links that open the
-    // page of that title, read as the MC's HalC2.Space.Links reads them.
+    // page of that title.
     function renderWikilinks(source) {
         if (!source || source.indexOf("[[") < 0)
             return source;
-        const lines = source.split("\n");
-        let inFence = false;
-        for (let i = 0; i < lines.length; i++) {
-            const trimmed = lines[i].trimStart();
-            if (/^(`{3,}|~{3,})/.test(trimmed)) {
-                inFence = !inFence;
+        const wikilink = /\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]*))?\]\]/g;
+        const masked = withoutCode(source);
+        let drawn = "";
+        let from = 0;
+        for (let found = wikilink.exec(masked); found !== null; found = wikilink.exec(masked)) {
+            const title = found[1].trim();
+            if (title.length === 0)
                 continue;
-            }
-            if (inFence || lines[i].indexOf("[[") < 0)
-                continue;
-            const parts = lines[i].split("`");
-            for (let j = 0; j < parts.length; j += 2) {
-                parts[j] = parts[j].replace(/\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]*))?\]\]/g, (whole, target, alias) => {
-                    const title = target.trim();
-                    const label = (alias ?? "").trim() || title;
-                    if (title.length === 0)
-                        return whole;
-                    return "[" + label + "](hal-c2-space-wiki://" + encodeURIComponent(title) + ")";
-                });
-            }
-            lines[i] = parts.join("`");
+            const label = (found[2] ?? "").trim() || title;
+            drawn += source.slice(from, found.index) + "[" + label + "](hal-c2-space-wiki://" + encodeURIComponent(title) + ")";
+            from = found.index + found[0].length;
         }
-        return lines.join("\n");
+        return drawn + source.slice(from);
     }
 
     // The link a drawn block opens: a wikilink, a `#pageId` page link, the web,

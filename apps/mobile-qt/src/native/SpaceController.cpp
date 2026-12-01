@@ -104,6 +104,19 @@ QJsonObject spaceShape(const QString& environment, const QString& stream) {
 
 bool trashed(const QJsonObject& page) { return !page.value(QLatin1String("trashedAt")).toString().isEmpty(); }
 
+// Whether neither `page` nor a page above it is in the trash.
+bool liveIn(const QHash<QString, QJsonObject>& pages, const QJsonObject& page) {
+  QSet<QString> seen;
+  for (QJsonObject at = page; !at.isEmpty();) {
+    if (trashed(at)) return false;
+    const QString parent = text(at, QLatin1String("parentPageId"));
+    if (parent.isEmpty() || seen.contains(parent)) break;
+    seen.insert(parent);
+    at = pages.value(parent);
+  }
+  return true;
+}
+
 QJsonValue nullable(const QString& value) { return value.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(value); }
 
 // A list item where the MC writes it (`HalC2.Space.Markdown.list_items/1`): under the
@@ -1137,18 +1150,7 @@ void SpacePages::followPresenter() {
   m_slideId = m_slides->get(m_slideIndex).value(QStringLiteral("id")).toString();
 }
 
-bool SpacePages::live(const QJsonObject& page) const {
-  const QHash<QString, QJsonObject>& pages = shown().of(QStringLiteral("page"));
-  QSet<QString> seen;
-  for (QJsonObject at = page; !at.isEmpty();) {
-    if (trashed(at)) return false;
-    const QString parent = text(at, QLatin1String("parentPageId"));
-    if (parent.isEmpty() || seen.contains(parent)) break;
-    seen.insert(parent);
-    at = pages.value(parent);
-  }
-  return true;
-}
+bool SpacePages::live(const QJsonObject& page) const { return liveIn(shown().of(QStringLiteral("page")), page); }
 
 int SpacePages::pend(const QString& blockId, const QString& field, const QVariant& value) {
   const int token = ++m_tokens;
@@ -2239,35 +2241,40 @@ void SpaceController::askDeadLinks(const SpaceLinks::Next& request) {
       });
 }
 
-void SpaceController::openLink(const QString& targetPageId, const QString& targetTitle) {
-  const auto isLive = [](const QJsonObject& page) {
-    return page.value(QLatin1String("trashedAt")).toString().isEmpty();
-  };
-  const QHash<QString, QJsonObject>& pages = shown().of(QStringLiteral("page"));
-  QString foundLive;
-  bool foundTrashed = false;
+SpaceLinks::Target SpaceLinks::resolve(const QHash<QString, QJsonObject>& pages, const QString& targetPageId,
+                                       const QString& targetTitle) {
   if (!targetPageId.isEmpty()) {
     const auto it = pages.constFind(targetPageId);
     if (it != pages.constEnd()) {
-      if (isLive(it.value())) foundLive = targetPageId;
-      else foundTrashed = true;
+      return liveIn(pages, it.value()) ? Target{targetPageId, false} : Target{{}, true};
     }
   }
-  if (foundLive.isEmpty() && !foundTrashed && !targetTitle.isEmpty()) {
-    const QString folded = targetTitle.trimmed().toLower();
-    for (auto it = pages.constBegin(); it != pages.constEnd(); ++it) {
-      if (it.value().value(QLatin1String("title")).toString().trimmed().toLower() == folded) {
-        if (isLive(it.value())) {
-          foundLive = it.key();
-          break;
-        }
-        foundTrashed = true;
-      }
+  if (targetTitle.isEmpty()) return {};
+  const QString folded = targetTitle.trimmed().toLower();
+  Target target;
+  std::pair<QString, QString> oldest;
+  for (auto it = pages.constBegin(); it != pages.constEnd(); ++it) {
+    const QString title = text(it.value(), QLatin1String("title")).trimmed();
+    if ((title.isEmpty() ? QStringLiteral("untitled") : title.toLower()) != folded) continue;
+    if (!liveIn(pages, it.value())) {
+      target.trashed = true;
+      continue;
+    }
+    const std::pair<QString, QString> made{text(it.value(), QLatin1String("createdAt")), it.key()};
+    if (target.pageId.isEmpty() || made < oldest) {
+      oldest = made;
+      target.pageId = it.key();
     }
   }
-  if (!foundLive.isEmpty()) {
-    selectPage(foundLive);
-  } else if (foundTrashed) {
+  if (!target.pageId.isEmpty()) target.trashed = false;
+  return target;
+}
+
+void SpaceController::openLink(const QString& targetPageId, const QString& targetTitle) {
+  const SpaceLinks::Target target = SpaceLinks::resolve(shown().of(QStringLiteral("page")), targetPageId, targetTitle);
+  if (!target.pageId.isEmpty()) {
+    selectPage(target.pageId);
+  } else if (target.trashed) {
     toast(QStringLiteral("info"), tr("Linked page is in the trash"), targetTitle);
   } else {
     toast(QStringLiteral("info"), tr("Linked page not found"),

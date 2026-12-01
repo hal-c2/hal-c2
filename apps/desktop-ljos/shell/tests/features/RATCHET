@@ -3134,6 +3134,7 @@ space/prompt.feature: The palette's key opens the palette over a page, whatever 
 space/prompt.feature: The palette's key opens the palette over a page, whatever has the keyboard [the page's title, ]
 space/prompt.feature: The prompt says where an ask would run before it is sent
 space/prompt.feature: Words to @agent on a page's prompt ask an agent
+space/search-and-links.feature: A wikilink inside code is not drawn as a link
 space/self-updating-pages.feature: A failed run leaves the page as it was and says so
 space/self-updating-pages.feature: The generated part cannot be edited by hand
 space/self-updating-pages.feature: The user changes the instruction and the cadence

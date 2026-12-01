@@ -45,7 +45,7 @@ use crate::store;
 use crate::this_machine;
 
 use history::{History, Next, Request};
-use links::Links;
+use links::{Links, Target};
 use markdown::{list_items, markdown_frame};
 use projects::Projects;
 use rows::{Row, Rows};
@@ -665,23 +665,7 @@ impl Space {
     }
 
     fn live_page(&self, page: &Entity) -> bool {
-        let stream = self.shown_stream();
-        let stream = stream.borrow();
-        let pages = stream.of("page");
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut at = page.clone();
-        while !at.is_empty() {
-            if trashed(&at) {
-                return false;
-            }
-            let parent = text(&at, "parentPageId");
-            if parent.is_empty() || seen.contains(&parent) {
-                break;
-            }
-            seen.insert(parent.clone());
-            at = pages.get(&parent).cloned().unwrap_or_default();
-        }
-        true
+        links::live_in(self.shown_stream().borrow().of("page"), page)
     }
 
     pub fn page(&self, engine: &Engine) -> Row {
@@ -2543,47 +2527,22 @@ impl Space {
     }
 
     fn open_link(&mut self, engine: &Engine, target_page_id: &str, target_title: &str) {
-        let mut found_live: Option<String> = None;
-        let mut found_trashed = false;
-        {
-            let stream = self.shown_stream();
-            let stream = stream.borrow();
-            let pages = stream.of("page");
-            if let Some(page) = pages
-                .get(target_page_id)
-                .filter(|_| !target_page_id.is_empty())
-            {
-                if trashed(page) {
-                    found_trashed = true;
+        let target = links::resolve(
+            self.shown_stream().borrow().of("page"),
+            target_page_id,
+            target_title,
+        );
+        match target {
+            Target::Live(id) => self.select_page(engine, &id),
+            Target::Trashed => toast(engine, "info", "Linked page is in the trash", target_title),
+            Target::Missing => {
+                let label = if !target_title.is_empty() {
+                    target_title
                 } else {
-                    found_live = Some(target_page_id.to_owned());
-                }
+                    target_page_id
+                };
+                toast(engine, "info", "Linked page not found", label);
             }
-            if found_live.is_none() && !found_trashed && !target_title.is_empty() {
-                let folded = target_title.trim().to_lowercase();
-                for (id, page) in pages {
-                    if text(page, "title").trim().to_lowercase() == folded {
-                        if trashed(page) {
-                            found_trashed = true;
-                        } else {
-                            found_live = Some(id.clone());
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(id) = found_live {
-            self.select_page(engine, &id);
-        } else if found_trashed {
-            toast(engine, "info", "Linked page is in the trash", target_title);
-        } else {
-            let label = if !target_title.is_empty() {
-                target_title
-            } else {
-                target_page_id
-            };
-            toast(engine, "info", "Linked page not found", label);
         }
     }
 
