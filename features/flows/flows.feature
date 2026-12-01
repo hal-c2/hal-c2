@@ -35,7 +35,6 @@ Feature: Flows the user builds from nodes
       Then the flow "Inbox triage" is listed
       And no flow "Triage" is listed
 
-    @backlog
     Scenario: The user deletes a flow, and its nodes and runs go with it
       Given the flow "Triage" with a manual trigger connected to a template
       And the flow "Triage" has run once
@@ -62,7 +61,6 @@ Feature: Flows the user builds from nodes
         | state.write      | sink   |
       And each node type names its inputs, outputs and settings with their types
 
-    @backlog
     Scenario: A flow's nodes and edges reach every client following it
       Given the flow "Triage" with a manual trigger connected to a template
       When another client follows the flow "Triage"
@@ -90,7 +88,6 @@ Feature: Flows the user builds from nodes
       When the user removes the template from "Triage"
       Then the flow "Triage" has one node and no edges
 
-    @backlog
     Scenario Outline: An edge that cannot carry data is refused with its reason
       Given the flow "Triage" with a manual trigger connected to a template
       And a page writer in "Triage"
@@ -104,26 +101,22 @@ Feature: Flows the user builds from nodes
         | the template's "nowhere" output   | the page writer's text           | the port is not there     |
         | a node that is not in the flow    | the page writer's text           | the node is not there     |
 
-    @backlog
     Scenario: Two nodes can feed the same input
       Given the flow "Triage" with a manual trigger connected to a template
       And a second template in "Triage"
       When the user connects the second template's text to the first template's variables
       Then the first template's variables come from both the trigger and the second template
 
-    @backlog
     Scenario: Connecting the same ports again keeps the one edge
       Given the flow "Triage" with a manual trigger connected to a template
       When the user connects the trigger's event to the template's variables
       Then the flow "Triage" has two nodes and one edge
 
-    @backlog
     Scenario: The user disconnects an edge
       Given the flow "Triage" with a manual trigger connected to a template
       When the user disconnects the edge between them
       Then the flow "Triage" has two nodes and no edges
 
-    @backlog
     Scenario: A flow is drawn as a Mermaid picture
       Given the flow "Triage" with a manual trigger connected to a template
       When the user asks for the flow "Triage" as Mermaid
@@ -132,7 +125,6 @@ Feature: Flows the user builds from nodes
   @mc
   Rule: A run leaves a record of what each node did
 
-    @backlog
     Scenario: Running a flow records each node's outcome
       Given the flow "Greeter" with a manual trigger, a template "Hello {{name}}" and a state writer
       When the user runs "Greeter" now with the name "Ada"
@@ -140,14 +132,12 @@ Feature: Flows the user builds from nodes
       And every node of the run is completed
       And the template's preview is "Hello Ada"
 
-    @backlog
     Scenario: A node's whole output can be fetched after the run
       Given the flow "Greeter" with a manual trigger, a template "Hello {{name}}" and a state writer
       And "Greeter" has run with the name "Ada"
       When the user asks for the template's text in that run
       Then they get the text "Hello Ada"
 
-    @backlog
     Scenario: A long output is cut in the run's preview, not in its value
       Given the flow "Greeter" with a manual trigger, a template "Hello {{name}}" and a state writer
       When the user runs "Greeter" now with a name 5000 characters long
@@ -163,7 +153,6 @@ Feature: Flows the user builds from nodes
       And the node that fails is failed with its reason
       And the state writer is skipped
 
-    @backlog
     Scenario: A step fed by two triggers runs on whichever fired
       Given the flow "Either" where a schedule and a manual trigger both feed a template
       When the user runs "Either" now
@@ -171,7 +160,6 @@ Feature: Flows the user builds from nodes
       And the schedule is skipped
       And the template is completed
 
-    @backlog
     Scenario: A branch off a trigger that did not fire is skipped
       Given the flow "Branches" where a schedule feeds a template and a manual trigger feeds a state writer
       When the user runs "Branches" now
@@ -236,21 +224,18 @@ Feature: Flows the user builds from nodes
       Then "Ask" has run once
       And the run's trigger names the mention
 
-    @backlog
     Scenario: A flow that is turned off does not hear Slack
       Given Slack is connected
       And the flow "Ask" with a Slack mention trigger and a state writer
       When Slack delivers a mention
       Then "Ask" has not run
 
-    @backlog
     Scenario: A flow offers a tool to agents and answers with its result
       Given the flow "Lookup" with a tool trigger "lookup_owner", a template "Owner of {{path}}" and a tool answer
       And "Lookup" is turned on
       When an agent calls the tool "lookup_owner" with the path "src/app.ts"
       Then the agent gets "Owner of src/app.ts"
 
-    @backlog
     Scenario: A flow's tool goes away when the flow is turned off
       Given the flow "Lookup" with a tool trigger "lookup_owner", a template "Owner of {{path}}" and a tool answer
       And "Lookup" is turned on
@@ -260,19 +245,16 @@ Feature: Flows the user builds from nodes
   @mc
   Rule: What the core's nodes do
 
-    @backlog
     Scenario: A template leaves a name it does not know as written
       Given the flow "Greeter" with a manual trigger, a template "Hello {{name}} from {{place}}" and a state writer
       When the user runs "Greeter" now with the name "Ada"
       Then the template's preview is "Hello Ada from {{place}}"
 
-    @backlog
     Scenario: A flow remembers a value between runs
       Given the flow "Counter" that reads its state "count" and writes it back
       When the user runs "Counter" now twice
       Then the second run read what the first run wrote
 
-    @backlog
     Scenario: An agent node starts a thread, waits for its turn and passes on its answer
       Given a project "Demo"
       And the flow "Ask agent" with a manual trigger, a template "say Hi!" and an agent run in "Demo"
@@ -280,31 +262,27 @@ Feature: Flows the user builds from nodes
       Then the agent node's text is "Hi!" and it names the thread it started
       And the run ends completed
 
-    @backlog
     Scenario: Cancelling a run stops the turn its agent node started
       Given a project "Demo"
       And the flow "Ask agent" with a manual trigger, a template "wait for me" and an agent run in "Demo"
-      And the user runs "Ask agent" now
+      And the user starts "Ask agent"
       And the agent node is waiting on its turn
       When the user cancels that run
       Then the run ends cancelled
       And the agent's thread has no turn going
 
-    @backlog
     Scenario: A flow posts to Slack
       Given Slack is connected
       And the flow "Announce" with a manual trigger, a template "Shipped" and a Slack post to "#planning"
       When the user runs "Announce" now
       Then Slack was sent "Shipped" in "#planning"
 
-    @backlog
     Scenario: A flow writes a page
       Given the Space "Notes" with the page "Log"
       And the flow "Logger" with a manual trigger, a template "Ran today" and a page writer to "Log"
       When the user runs "Logger" now
       Then the page "Log" says "Ran today"
 
-    @backlog
     Scenario: A flow makes an image
       Given the Space "Art"
       And image generation is available
@@ -313,14 +291,12 @@ Feature: Flows the user builds from nodes
       Then "Art" has a generated image of "A red fox"
       And the image node's output names that image
 
-    @backlog
     Scenario: A flow publishes a value clients watch
       Given the flow "Reporter" with a manual trigger, a template "All good" and a publish to "status"
       And a client watching the topic "status" of the flow "Reporter"
       When the user runs "Reporter" now
       Then the watching client sees "All good"
 
-    @backlog
     Scenario: A plugin's flow publishes as the plugin, so the plugin's pages hear it
       Given the running plugin "costs" owns the flow "Costs" with a manual trigger, a template "12 USD" and a publish to "total"
       And a client watching the topic "total" of the plugin "costs"

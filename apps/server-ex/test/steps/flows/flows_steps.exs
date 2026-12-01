@@ -58,7 +58,8 @@ defmodule HalC2.Steps.Flows.Flows do
 
     for kind <- ~w(flowNode flowEdge flowRun), do: assert(StreamState.list(state, kind) == [])
 
-    refute File.exists?(Flows.State.dir(id))
+    # `HalC2.Flows.State` keeps a flow's files under `flows/<flowId>/` in the data dir.
+    refute File.exists?(Path.join([HalC2.Paths.data_dir(), "flows", id]))
     assert HalC2.Store.metas(HalC2.Store.path(), Flows.Live.receipt_prefix(id)) == %{}
     context
   end
@@ -343,6 +344,9 @@ defmodule HalC2.Steps.Flows.Flows do
   step "the user runs {string} now", %{args: [name]} = context do
     context |> run_now(name) |> await_run()
   end
+
+  # Starts a run and leaves it going; a later step waits on what it must reach.
+  step("the user starts {string}", %{args: [name]} = context, do: run_now(context, name))
 
   step "the user runs {string} now twice", %{args: [name]} = context do
     first = context |> run_now(name) |> await_run()
