@@ -914,6 +914,7 @@ files/search.feature: The search is cleared when the user switches project
 flows/editor.feature: A dragged wire only offers sockets of a matching type
 flows/editor.feature: A flow the MC holds says why
 flows/editor.feature: A node added on the canvas lands where the add menu was opened
+flows/editor.feature: A node the run skipped is shown skipped, not failed
 flows/editor.feature: A wire the MC refuses is not drawn and the reason is said
 flows/editor.feature: Another client's edit shows without a reload
 flows/editor.feature: Closing a flow stops following it
@@ -940,8 +941,10 @@ flows/editor.feature: The user selects nodes with a box
 flows/editor.feature: The user turns a flow <state> [off]
 flows/editor.feature: The user turns a flow <state> [on]
 flows/editor.feature: The user undoes and redoes an edit
+flows/editor.feature: The user wires a second feeder into an input that is already wired
 flows/editor.feature: The user wires an output to an input of the same type
 flows/editor.feature: Undoing a deletion brings the node and its wires back
+flows/editor.feature: Wiring the same two sockets again keeps the one wire
 flows/editor.feature: Zoom moves in steps and frames the whole graph on request
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
 mc/orchestration/runs.feature: A failed turn keeps the output it had already produced

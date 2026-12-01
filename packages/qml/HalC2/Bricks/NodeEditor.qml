@@ -117,6 +117,8 @@ FocusScope {
             return Theme.palette.color("errorForeground", "#ef4444");
         case "waiting":
             return Theme.palette.color("warningForeground", "#f59e0b");
+        // Skipped (an input had no completed feeder) and cancelled are muted:
+        // the card is dimmed and its dot hollow, never drawn as failing.
         default:
             return editor.muted;
         }
@@ -286,10 +288,19 @@ FocusScope {
         perform(Graph.updateStep(node, changes));
     }
 
-    function connect(a, b) {
+    // The step wiring socket `a` to socket `b`, or null when they are wired
+    // already. An input takes any number of wires.
+    function connectStep(a, b) {
         const from = a.side === "out" ? a : b;
         const to = a.side === "out" ? b : a;
-        perform(Graph.connectStep({ nodeId: from.nodeId, port: from.port }, { nodeId: to.nodeId, port: to.port }));
+        const ends = [{ nodeId: from.nodeId, port: from.port }, { nodeId: to.nodeId, port: to.port }];
+        return Graph.wireBetween(edges, ends[0], ends[1]) ? null : Graph.connectStep(ends[0], ends[1]);
+    }
+
+    function connect(a, b) {
+        const step = connectStep(a, b);
+        if (step)
+            perform(step);
     }
 
     function commitDrag() {
@@ -365,11 +376,12 @@ FocusScope {
     }
 
     // A socket was pressed: start a wire from it, or, from an input that is
-    // wired, pick that wire up by its other end (Blender).
+    // wired, pick up its newest wire by the other end (Blender). Dropping a
+    // wire on an input that has one adds to it: an input takes several.
     function beginWire(nodeId, side, port, type, worldPoint) {
         if (readOnly)
             return;
-        const wired = side === "in" ? edges.find(e => e.to.nodeId === nodeId && e.to.port === port) : undefined;
+        const wired = side === "in" ? edges.filter(e => e.to.nodeId === nodeId && e.to.port === port).pop() : undefined;
         if (wired) {
             const fromNode = byId[wired.from.nodeId];
             const spec = fromNode ? specOf(fromNode) : null;
@@ -397,9 +409,9 @@ FocusScope {
         if (wire.detach)
             steps.push(Graph.disconnectStep([wire.detach]));
         if (target && target.side !== wire.side && target.nodeId !== wire.nodeId && takes(target.nodeId, target.side, target.type)) {
-            const from = wire.side === "out" ? wire : target;
-            const to = wire.side === "out" ? target : wire;
-            steps.push(Graph.connectStep({ nodeId: from.nodeId, port: from.port }, { nodeId: to.nodeId, port: to.port }));
+            const step = connectStep(wire, target);
+            if (step)
+                steps.push(step);
         }
         if (steps.length > 0)
             perform(merged(steps, "Connect"));
@@ -758,6 +770,7 @@ FocusScope {
                 width: Graph.WIDTH
                 height: Graph.heightOf(spec, modelData.collapsed)
                 radius: 6
+                opacity: status === "skipped" ? 0.55 : 1
                 color: editor.cardColor
                 border.width: selected ? 2 : 1
                 border.color: selected ? (editor.activeId === modelData.id ? editor.foreground : editor.focusColor) : status.length > 0 && status !== "pending" ? editor.statusColour(status) : editor.borderColor
@@ -867,7 +880,9 @@ FocusScope {
                     width: 8
                     height: 8
                     radius: 4
-                    color: editor.statusColour(card.status)
+                    color: card.status === "skipped" ? "transparent" : editor.statusColour(card.status)
+                    border.width: card.status === "skipped" ? 1.5 : 0
+                    border.color: editor.statusColour(card.status)
                 }
 
                 // The run's error under a failed node, outside the card.

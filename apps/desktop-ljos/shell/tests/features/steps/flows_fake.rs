@@ -19,10 +19,13 @@ pub fn stream_of(flow_id: &str) -> String {
 
 /// The node types the scenarios use: two that mention Slack in different
 /// categories (the add menu's search), a text output and a number input
-/// (a dragged wire's hint).
+/// (a dragged wire's hint), and two triggers to feed one input.
 pub fn node_types() -> Value {
     json!([
         {"type": "trigger.manual", "label": "Manual trigger", "description": "Starts when someone runs the flow.",
+         "category": "trigger", "role": "source", "pluginId": null, "inputs": [],
+         "outputs": [{"id": "event", "label": "Event", "type": "event"}], "config": [], "permissions": []},
+        {"type": "trigger.schedule", "label": "Schedule", "description": "Starts on a timer.",
          "category": "trigger", "role": "source", "pluginId": null, "inputs": [],
          "outputs": [{"id": "event", "label": "Event", "type": "event"}], "config": [], "permissions": []},
         {"type": "slack.read", "label": "Slack message", "description": "A message from a channel.",
@@ -216,6 +219,14 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
                 let detail =
                     json!({"_tag": "FlowEdgeRefused", "reason": "cycle", "message": message});
                 return Answer::Refused(message, detail);
+            }
+            // An input takes several wires, but the same two ports join once
+            // (HalC2.Flows.Graph.connect): the edge already there is kept.
+            if let Some(kept) = of(mc, &flow_id, "flowEdge")
+                .into_iter()
+                .find(|e| e["from"] == input["from"] && e["to"] == input["to"])
+            {
+                return Answer::Ok(json!({"edgeId": kept["id"]}));
             }
             let id = next_id(mc, "edge");
             put(

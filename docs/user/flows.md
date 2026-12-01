@@ -16,7 +16,9 @@ something it lacks) the page says why.
   canvas; it lands where you opened the menu. Type to search the node types by name.
 - **Wire** an output socket to an input by dragging between them. While you drag, only inputs
   that take that kind of value light up; the MC refuses a wire that would make a loop, and the
-  editor says why.
+  editor says why. An input can take several wires, for example a schedule and a manual
+  trigger both starting one step. When more than one of them delivers a value in a run, the
+  input keeps the one the run reached last (top to bottom, then left to right).
 - **Select** by clicking a node, or by dragging a box on the canvas; `Ctrl+A` selects everything.
   `Delete`, `Backspace` or `X` removes the selection with its wires, and `H` collapses or expands
   it.
@@ -32,5 +34,7 @@ them.
 
 **Run now** starts the flow by hand, and **Cancel run** stops a run in progress. While a flow is
 open, each node shows how it did in the latest run, with the error on a node that failed, and
-each wire a short preview of the value it carried. Select a node and choose **Full value** on an
+each wire a short preview of the value it carried. A node is skipped, and drawn dimmed, when one
+of its required inputs had nothing that completed, so the nodes after it are skipped too. A
+trigger that did not start the run is skipped as well. Select a node and choose **Full value** on an
 output to fetch the whole of what it produced.
