@@ -488,7 +488,7 @@ defmodule HalC2.Plugins do
           module,
           inputs,
           config,
-          Map.take(ctx, [:flow_id, :run_id, :node_id, :trigger])
+          Map.take(ctx, [:flow_id, :run_id, :node_id, :trigger, :owner])
         )
 
       %{module: module} ->

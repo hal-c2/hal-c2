@@ -308,9 +308,11 @@ defmodule HalC2.Flows do
 
     transact(flow_id, fn state ->
       case Graph.connect(graph(state), edge, &NodeTypes.spec/1) do
-        {:ok, _graph, replaced} ->
-          gone = Enum.map(replaced, &{"flowEdge", &1, Patch.delete()})
-          {gone ++ [{"flowEdge", edge["id"], Patch.diff(nil, edge)}], {:ok, edge}}
+        {:ok, _graph, ^edge} ->
+          {[{"flowEdge", edge["id"], Patch.diff(nil, edge)}], {:ok, edge}}
+
+        {:ok, _graph, kept} ->
+          {[], {:ok, kept}}
 
         {:error, reason} ->
           {[], refused(reason)}
@@ -688,10 +690,13 @@ defmodule HalC2.Flows do
 
   @doc """
   Fires a flow's schedule trigger from its scheduled task (`HalC2.ScheduledTasks`):
-  `:ok` once the run is queued, or why not.
+  `:ok` once the run is queued, or why not. The scheduler starts before flows do, so
+  a task overdue as the MC starts can fire first; that run fails saying so, and the
+  next goes on schedule.
   """
   def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
-    with {:ok, %{"enabled" => true}} <- fetch(flow_id),
+    with :ok <- started(),
+         {:ok, %{"enabled" => true}} <- fetch(flow_id),
          {:ok, _} <-
            Live.fire(flow_id, %{
              node_id: node_id,
@@ -708,6 +713,12 @@ defmodule HalC2.Flows do
   end
 
   def scheduled(_task, _fire_key), do: {:error, "The task names no flow."}
+
+  defp started do
+    if Process.whereis(HalC2.Flows.Lives),
+      do: :ok,
+      else: {:error, %{"message" => "Flows had not started yet on this MC."}}
+  end
 
   # --- boot --------------------------------------------------------------------------
 

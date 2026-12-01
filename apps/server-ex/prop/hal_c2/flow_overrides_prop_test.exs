@@ -125,7 +125,8 @@ defmodule HalC2.FlowOverridesPropTest do
     forall {b, g} <- edited() do
       rebased = Overrides.rebase(g, b)
 
-      (rebased == g and Overrides.conflicts(g, b) == [])
+      # The user's own wires may make a loop on any base; nothing else conflicts.
+      (rebased == g and Enum.all?(Overrides.conflicts(g, b), &match?({:loop, _}, &1)))
       |> when_fail(IO.inspect({b, g, rebased}, label: "base, graph, rebased"))
     end
   end
@@ -170,12 +171,14 @@ defmodule HalC2.FlowOverridesPropTest do
     end
   end
 
-  property "a rebase is idempotent and leaves no edge without its nodes",
+  property "a rebase is idempotent, joins no ports twice and leaves no edge without its nodes",
     numtests: HalC2.Prop.numtests(300) do
     forall {{_b1, g}, b2} <- {edited(), base()} do
       once = Overrides.rebase(g, b2)
 
-      Overrides.rebase(once, b2) == once and
+      wires = for {_, %{"hidden" => false} = e} <- once.edges, do: {e["from"], e["to"]}
+
+      Overrides.rebase(once, b2) == once and wires == Enum.uniq(wires) and
         Enum.all?(once.edges, fn {_, e} ->
           Map.has_key?(once.nodes, e["from"]["nodeId"]) and
             Map.has_key?(once.nodes, e["to"]["nodeId"])

@@ -8,7 +8,9 @@ defmodule HalC2.Flows.NodeType do
   and answers its outputs by port id. A source answers from `ctx.trigger`, what started
   the run.
 
-  `ctx` carries `flow_id`, `run_id`, `node_id`, `trigger` and `waiting`, a function a
+  `ctx` carries `flow_id`, `run_id`, `node_id`, `owner` (the flow's `FlowOwner`:
+  `%{"type" => "user"}`, or a plugin's with its `"pluginId"`), `trigger`, `thread`
+  (a function a node calls with the thread it started) and `waiting`, a function a
   node calls when it starts waiting on something outside the MC (an agent's turn, a
   person), so the run shows it waiting rather than working. `allowed?.(permission,
   name, value)` reads the node's grant as it stands now, so a revoke stops the node at

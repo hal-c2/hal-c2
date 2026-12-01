@@ -71,8 +71,11 @@ end
 
 defmodule HalC2.Flows.Nodes.TopicPublish do
   @moduledoc """
-  Publishes a value on one of the flow's topics; clients watch it as they watch a
-  plugin's (`HalC2.Plugins.publish/3`), with the plugin id `flow:<flowId>`.
+  Publishes a value on a topic clients watch as they watch a plugin's
+  (`HalC2.Plugins.publish/3`). A flow a plugin owns, the user's override of it
+  included, publishes as that plugin, so the plugin's own pages hear it; the user's
+  own flows publish as `flow:<flowId>`, which no plugin id can be. Only the MC sets a
+  flow's owner, so a user's flow cannot speak for a plugin.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -97,8 +100,11 @@ defmodule HalC2.Flows.Nodes.TopicPublish do
         {:error, "Name the topic to publish on."}
 
       topic ->
-        HalC2.Plugins.publish("flow:" <> ctx.flow_id, topic, inputs["value"])
+        HalC2.Plugins.publish(publisher(ctx), topic, inputs["value"])
         {:ok, %{}}
     end
   end
+
+  defp publisher(%{owner: %{"type" => "plugin", "pluginId" => id}}) when is_binary(id), do: id
+  defp publisher(ctx), do: "flow:" <> ctx.flow_id
 end
