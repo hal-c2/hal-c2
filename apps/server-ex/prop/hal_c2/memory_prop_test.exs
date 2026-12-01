@@ -19,7 +19,8 @@ defmodule HalC2.MemoryPropTest do
   waits for the user. Nothing kept holds a secret. What is on disk reads back as the
   graph. Held memory refuses every change, the page's included, and starting afresh
   keeps the unreadable file it was given and never gives a proposal an id one had
-  before.
+  before. An approval or rejection a page sends for a proposal of memory set aside
+  does nothing.
 
   Turn events reach the plugin from a feed process of the test's, as the MC's feed
   calls the plugin's `observe/2`, with the thread's earlier turns judged as the
@@ -62,6 +63,7 @@ defmodule HalC2.MemoryPropTest do
         Process.put(:issued, MapSet.new())
         Process.put(:unreadable, 0)
         Process.put(:kept, [])
+        Process.put(:set_aside, [])
         HalC2.Prop.start_services([{Memory, %{}}])
 
         {history, state, result} =
@@ -84,8 +86,10 @@ defmodule HalC2.MemoryPropTest do
   # threads: what the plugin knows of each thread it follows, :clean or :tainted;
   # facts: {scope, entity} => [{content, tier}]; pending: [{scope, entity, content}];
   # unsure: how many of the next events the feed delivers may have been sent before
-  # events it dropped.
-  def initial_state, do: %{threads: %{}, facts: %{}, pending: [], held: false, unsure: 0}
+  # events it dropped; set_aside: how many proposals were waiting in memory a restart
+  # over an unreadable file set aside.
+  def initial_state,
+    do: %{threads: %{}, facts: %{}, pending: [], held: false, unsure: 0, set_aside: 0}
 
   defp thread, do: elements(~w(t1 t2))
   defp scope, do: elements(["user", @api])
@@ -117,6 +121,14 @@ defmodule HalC2.MemoryPropTest do
             {2, {:call, __MODULE__, :reject, [integer(0, length(s.pending) - 1)]}}
           ]
         ) ++
+        if(s.set_aside == 0,
+          do: [],
+          else: [
+            {2,
+             {:call, __MODULE__, :stale,
+              [elements(["approve", "reject"]), integer(0, s.set_aside - 1)]}}
+          ]
+        ) ++
         if(s.facts == %{},
           do: [],
           else: [{2, {:call, __MODULE__, :edit, [elements(Map.keys(s.facts)), text()]}}]
@@ -127,6 +139,7 @@ defmodule HalC2.MemoryPropTest do
   def precondition(s, {:call, _, name, [index]}) when name in [:approve, :reject],
     do: index < length(s.pending)
 
+  def precondition(s, {:call, _, :stale, [_, index]}), do: index < s.set_aside
   def precondition(s, {:call, _, :edit, [at, _]}), do: Map.has_key?(s.facts, at)
   def precondition(_s, _call), do: true
 
@@ -205,7 +218,11 @@ defmodule HalC2.MemoryPropTest do
   # The plugin forgets the threads it followed; memory stays.
   defp step(s, :restart, []), do: {%{s | threads: %{}, unsure: 0}, :ok}
 
-  defp step(_s, :restart_unreadable, []), do: {%{initial_state() | held: true}, :ok}
+  defp step(s, :restart_unreadable, []),
+    do: {%{initial_state() | held: true, set_aside: s.set_aside + length(s.pending)}, :ok}
+
+  # Held or not, a proposal of memory set aside is no proposal here.
+  defp step(s, :stale, [_action, _index]), do: {s, :error}
   defp step(%{held: true} = s, :read_again, []), do: {s, :error}
   defp step(s, :read_again, []), do: {s, :ok}
   defp step(s, :start_afresh, []), do: {%{s | held: false}, :ok}
@@ -412,9 +429,15 @@ defmodule HalC2.MemoryPropTest do
   def restart, do: HalC2.Prop.restart_service(Memory)
 
   def restart_unreadable do
+    waiting = Enum.map(:sys.get_state(Memory).graph["pending"], & &1["id"])
+    Process.put(:set_aside, Process.get(:set_aside) ++ waiting)
     Process.put(:unreadable, Process.get(:unreadable) + 1)
     HalC2.Prop.restart_service(Memory, fn -> File.write!(file(), unreadable()) end)
   end
+
+  # The page's approve or reject of the `index`th proposal waiting when memory was set aside.
+  def stale(action, index),
+    do: Memory.call(action, %{"id" => Enum.at(Process.get(:set_aside), index)}, %{})
 
   def read_again, do: Memory.call("readAgain", %{}, %{})
   def start_afresh, do: Memory.call("startAfresh", %{}, %{})
