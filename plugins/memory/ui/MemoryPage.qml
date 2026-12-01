@@ -27,6 +27,11 @@ Item {
     property string refusal: ""
     property string editing: ""
     property string forgetting: ""
+    // What the user is typing, kept here: each change to memory replaces the scope's
+    // delegates, and the fields in them with it.
+    property string editDraft: ""
+    property string addEntityDraft: ""
+    property string addFactDraft: ""
 
     readonly property var scopes: summary?.scopes ?? []
     readonly property var pending: summary?.pending ?? []
@@ -53,6 +58,9 @@ Item {
         page.refusal = "";
         page.editing = "";
         page.forgetting = "";
+        page.editDraft = "";
+        page.addEntityDraft = "";
+        page.addFactDraft = "";
         if (page.environment.length === 0)
             return;
         const environment = page.environment;
@@ -78,7 +86,11 @@ Item {
         page.plugin.call("scope", {
             key: key
         }, (result, error) => {
-            if (page.environment === environment && page.openKey === key && !error)
+            if (page.environment !== environment || page.openKey !== key)
+                return;
+            if (error)
+                page.refusal = error;
+            else
                 page.opened = result;
         }, environment);
     }
@@ -86,6 +98,8 @@ Item {
     function open(key) {
         page.editing = "";
         page.forgetting = "";
+        page.addEntityDraft = "";
+        page.addFactDraft = "";
         if (page.openKey === key) {
             page.openKey = "";
             page.opened = null;
@@ -559,6 +573,7 @@ Item {
                                     subtle: true
                                     text: qsTr("Edit")
                                     onClicked: {
+                                        page.editDraft = fact.modelData.content;
                                         page.editing = fact.modelData.id;
                                         editor.text = fact.modelData.content;
                                     }
@@ -586,7 +601,10 @@ Item {
 
                                     objectName: "memoryEditor:" + fact.modelData.id
                                     Layout.fillWidth: true
+                                    text: fact.isEditing ? page.editDraft : ""
                                     Accessible.name: qsTr("Fact")
+                                    onTextChanged: if (fact.isEditing)
+                                        page.editDraft = text
                                     onAccepted: save.clicked()
                                 }
 
@@ -675,8 +693,10 @@ Item {
                     objectName: "memoryAddEntity"
                     Layout.preferredWidth: page.narrow ? -1 : 200
                     Layout.fillWidth: page.narrow
+                    text: page.addEntityDraft
                     placeholderText: qsTr("Entity, such as auth-service")
                     Accessible.name: qsTr("Entity")
+                    onTextChanged: page.addEntityDraft = text
                 }
 
                 ShellTextField {
@@ -684,8 +704,10 @@ Item {
 
                     objectName: "memoryAddFact"
                     Layout.fillWidth: true
+                    text: page.addFactDraft
                     placeholderText: qsTr("A fact to remember")
                     Accessible.name: qsTr("Fact")
+                    onTextChanged: page.addFactDraft = text
                     onAccepted: add.clicked()
                 }
 
@@ -699,7 +721,11 @@ Item {
                         key: page.openKey,
                         entity: addEntity.text.trim(),
                         content: addFact.text
-                    }, () => addFact.clear())
+                    }, () => {
+                        page.addFactDraft = "";
+                        if (addFact)
+                            addFact.clear();
+                    })
                 }
             }
         }

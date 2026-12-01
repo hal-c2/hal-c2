@@ -33,13 +33,55 @@ defmodule HalC2Plugins.Memory.Graph do
   @max_items 50
   @max_entities 2_000
   @max_observations 200
+  @max_relations 5_000
   @max_pending 500
   @search_limit 20
   @open_limit 20
   @read_limit 200
 
-  @doc "A graph with nothing in it."
-  def new, do: %{"scopes" => %{}, "pending" => [], "next" => 1}
+  @doc "A graph with nothing in it, its ids counting from `next`."
+  def new(next \\ 1), do: %{"scopes" => %{}, "pending" => [], "next" => next}
+
+  @doc "Whether `graph` has the shape this module keeps, as read back from a file."
+  def valid?(%{"scopes" => scopes, "pending" => pending, "next" => next})
+      when is_map(scopes) and is_list(pending) and is_integer(next) do
+    Enum.all?(scopes, fn {key, scope} -> is_binary(key) and valid_scope?(scope) end) and
+      Enum.all?(pending, &valid_proposal?/1)
+  end
+
+  def valid?(_graph), do: false
+
+  defp valid_scope?(%{"title" => title, "entities" => entities, "relations" => relations})
+       when (is_binary(title) or is_nil(title)) and is_map(entities) and is_list(relations) do
+    Enum.all?(entities, fn {name, entity} -> valid_entity?(name, entity) end) and
+      Enum.all?(relations, &valid_relation?/1)
+  end
+
+  defp valid_scope?(_scope), do: false
+
+  defp valid_entity?(name, %{"name" => name, "type" => type, "observations" => observations})
+       when is_binary(name) and is_binary(type) and is_list(observations),
+       do:
+         Enum.all?(
+           observations,
+           &match?(%{"id" => id, "content" => c} when is_binary(id) and is_binary(c), &1)
+         )
+
+  defp valid_entity?(_name, _entity), do: false
+
+  defp valid_relation?(%{"from" => from, "type" => type, "to" => to}),
+    do: is_binary(from) and is_binary(type) and is_binary(to)
+
+  defp valid_relation?(_relation), do: false
+
+  # A proposal is applied as it was checked when it was made; one whose input no longer
+  # checks the same would apply what nobody checked.
+  defp valid_proposal?(%{"id" => id, "scope" => scope, "op" => op, "input" => input, "by" => by})
+       when is_binary(id) and is_binary(scope) and op in ["create", "observe", "delete"] and
+              is_map(input) and is_map(by),
+       do: match?({:ok, ^input, _}, check(op, input))
+
+  defp valid_proposal?(_proposal), do: false
 
   @doc "The limits the tools describe, for the plugin's tool texts."
   def limits,
@@ -81,7 +123,8 @@ defmodule HalC2Plugins.Memory.Graph do
          :ok <- some(entities ++ observations ++ relations, "Give something to delete."),
          {:ok, entities} <- each(entities, &text(&1, "an entity name", @max_name)),
          {:ok, observations} <- each(observations, &text(&1, "an observation id", 40)),
-         {:ok, relations} <- each(relations, &relation/1) do
+         {:ok, relations} <- each(relations, &relation/1),
+         :ok <- no_secrets([entities, observations, relations]) do
       {:ok, %{"entities" => entities, "observations" => observations, "relations" => relations},
        0}
     end
@@ -95,6 +138,16 @@ defmodule HalC2Plugins.Memory.Graph do
       items when is_list(items) -> {:error, "#{key}: at most #{@max_items} at once."}
       _ -> {:error, "#{key}: give a list."}
     end
+  end
+
+  # What memory holds is redacted, so a selector holding a secret matches nothing, and
+  # a delete keeps its selectors as they were given: in a proposal, and on the page.
+  defp no_secrets(selectors) do
+    if elem(redact_all(selectors, 0), 1) == 0,
+      do: :ok,
+      else:
+        {:error,
+         "A name to delete looks like a secret; memory holds none, so nothing matches it."}
   end
 
   defp some([], message), do: {:error, message}
@@ -323,7 +376,10 @@ defmodule HalC2Plugins.Memory.Graph do
        "No entity #{Enum.join(Enum.uniq(missing), ", ")} in this memory; create it first."}
     else
       new = Enum.reject(Enum.uniq(relations), &(&1 in scope["relations"]))
-      {:ok, %{scope | "relations" => scope["relations"] ++ new}, length(new)}
+
+      if length(scope["relations"]) + length(new) > @max_relations,
+        do: {:error, "This memory holds at most #{@max_relations} relations; delete some first."},
+        else: {:ok, %{scope | "relations" => scope["relations"] ++ new}, length(new)}
     end
   end
 
@@ -487,31 +543,34 @@ defmodule HalC2Plugins.Memory.Graph do
   that touches them, at most #{@open_limit} entities.
   """
   def open(graph, keys, names) do
-    wanted = names |> Enum.take(@open_limit) |> MapSet.new()
+    wanted = MapSet.new(names)
 
-    for {key, scope} <- scopes(graph, keys), reduce: %{"entities" => [], "relations" => []} do
-      acc ->
-        entities =
-          for {name, e} <- Enum.sort(scope["entities"]),
-              MapSet.member?(wanted, name),
-              do: %{
-                "scope" => key,
-                "name" => name,
-                "type" => e["type"],
-                "observations" => Enum.map(e["observations"], &shown/1)
-              }
+    opened =
+      for {key, scope} <- scopes(graph, keys),
+          {name, e} <- Enum.sort(scope["entities"]),
+          MapSet.member?(wanted, name),
+          do: {key, name, e}
 
-        relations =
-          for r <- scope["relations"],
-              MapSet.member?(wanted, r["from"]) or MapSet.member?(wanted, r["to"]),
-              do: Map.put(r, "scope", key)
+    opened = Enum.take(opened, @open_limit)
+    shown = MapSet.new(opened, fn {key, name, _} -> {key, name} end)
 
+    entities =
+      for {key, name, e} <- opened do
         %{
-          acc
-          | "entities" => acc["entities"] ++ entities,
-            "relations" => acc["relations"] ++ relations
+          "scope" => key,
+          "name" => name,
+          "type" => e["type"],
+          "observations" => Enum.map(e["observations"], &shown/1)
         }
-    end
+      end
+
+    relations =
+      for {key, scope} <- scopes(graph, keys),
+          r <- scope["relations"],
+          MapSet.member?(shown, {key, r["from"]}) or MapSet.member?(shown, {key, r["to"]}),
+          do: Map.put(r, "scope", key)
+
+    %{"entities" => entities, "relations" => relations}
   end
 
   @doc """

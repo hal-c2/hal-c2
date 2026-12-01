@@ -89,22 +89,15 @@ defmodule HalC2.Steps.Plugins.Memory do
   # heard nothing of it.
   step "a Codex thread {string} in {string} whose earlier turn called {string} while the memory plugin was off",
        %{args: [title, project, tool]} = context do
-    context = create(context, title, project, "codex")
-    run = "run-#{System.unique_integer([:positive])}"
-    context = World.add_run(context, title, "completed", nil, %{"id" => run})
-    item = "turn-item:#{run}:fetch"
+    context |> create(title, project, "codex") |> ended_turn(title, tool)
+  end
 
-    World.put_entity(context, title, "turn-item", item, %{
-      "s" => %{
-        "id" => item,
-        "threadId" => World.thread_id(context, title),
-        "runId" => run,
-        "ordinal" => HalC2.Orchestration.next_ordinal(World.state(context, title)),
-        "type" => "dynamic_tool_call",
-        "toolName" => tool,
-        "status" => "completed"
-      }
-    })
+  # More turns than one page of the thread's history holds, the one that took in
+  # outside content the oldest.
+  step "a Codex thread {string} in {string} that ran {int} turns while the memory plugin was off, the first calling {string}",
+       %{args: [title, project, turns, tool]} = context do
+    context = context |> create(title, project, "codex") |> ended_turn(title, tool)
+    Enum.reduce(2..turns//1, context, fn _, context -> ended_turn(context, title, nil) end)
   end
 
   step "the agent in {string} calls {string}", %{args: [title, tool]} = context do
@@ -203,6 +196,11 @@ defmodule HalC2.Steps.Plugins.Memory do
     context
   end
 
+  step "that was written in a thread titled {string}", %{args: [title]} = context do
+    assert %{"threadTitle" => ^title} = context.found
+    context
+  end
+
   step "memory tells the agent {string}", %{args: [message]} = context do
     assert context.tool_result["isError"] == true, inspect(context.tool_result)
     assert inspect(context.tool_result) =~ message
@@ -212,6 +210,13 @@ defmodule HalC2.Steps.Plugins.Memory do
   step "the agent is told its change waits for the user", context do
     assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
     assert message =~ "Memory page"
+    context
+  end
+
+  step "the agent is told its change waits for the user because it called {string}",
+       %{args: [tool]} = context do
+    assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
+    assert message =~ "(it called #{tool})"
     context
   end
 
@@ -229,8 +234,8 @@ defmodule HalC2.Steps.Plugins.Memory do
   end
 
   step "the agent in {string} searches memory and finds it empty", %{args: [title]} = context do
-    context = tool(context, title, "memory_search", %{"query" => "auth"})
-    assert answer!(context)["entities"] == []
+    context = tool(context, title, "memory_read", %{})
+    assert %{"entities" => [], "relations" => []} = answer!(context)
     context
   end
 
@@ -332,6 +337,31 @@ defmodule HalC2.Steps.Plugins.Memory do
       World.create_thread(context, title, project, %{"modelSelection" => @on[instance]})
 
     Map.update(context, :instances, %{title => instance}, &Map.put(&1, title, instance))
+  end
+
+  # A turn of the thread that ended, calling `tool` (or nothing) on the way, that the
+  # plugin did not hear.
+  defp ended_turn(context, title, tool) do
+    run = "run-#{System.unique_integer([:positive])}"
+    context = World.add_run(context, title, "completed", nil, %{"id" => run})
+
+    if tool do
+      item = "turn-item:#{run}:fetch"
+
+      World.put_entity(context, title, "turn-item", item, %{
+        "s" => %{
+          "id" => item,
+          "threadId" => World.thread_id(context, title),
+          "runId" => run,
+          "ordinal" => HalC2.Orchestration.next_ordinal(World.state(context, title)),
+          "type" => "dynamic_tool_call",
+          "toolName" => tool,
+          "status" => "completed"
+        }
+      })
+    else
+      context
+    end
   end
 
   # A thread whose first turn the plugin heard start.

@@ -46,6 +46,14 @@ defmodule HalC2.MemoryTest do
       assert {"the key: [redacted] ends", 1} = Guard.redact("the key: #{key} ends")
     end
 
+    test "blanks a quoted value whole, whatever it holds, keeping its quotes" do
+      assert {~s({"password": "[redacted]", "user": "bob"}), 1} =
+               Guard.redact(~s({"password": "correct horse, battery", "user": "bob"}))
+
+      assert {"api_key='[redacted]'", 1} = Guard.redact("api_key='abc'")
+      assert {~s(token: "[redacted]"), 0} = Guard.redact(~s(token: "[redacted]"))
+    end
+
     test "leaves ordinary text alone, and redacting twice changes nothing" do
       text = "The API uses tokens that expire after 15 minutes; see docs/auth.md."
       assert {^text, 0} = Guard.redact(text)
@@ -181,6 +189,68 @@ defmodule HalC2.MemoryTest do
     end
   end
 
+  test "a delete naming a secret is refused, and one naming what was redacted is not" do
+    assert {:error, "A name to delete looks like a secret" <> _} =
+             Graph.check("delete", %{"entities" => ["deploy ghp_abcdefghijklmnopqrstuvwxyz0123"]})
+
+    assert {:error, _} =
+             Graph.check("delete", %{
+               "relations" => [%{"from" => "a", "type" => "password: hunter22x", "to" => "b"}]
+             })
+
+    assert {:ok, %{"entities" => ["password: [redacted]"]}, 0} =
+             Graph.check("delete", %{"entities" => ["password: [redacted]"]})
+  end
+
+  test "a scope holds a bounded number of relations, and a duplicate is not one more" do
+    {graph, _} =
+      create!(Graph.new(), "user", %{
+        "entities" => [%{"name" => "a"}, %{"name" => "b"}]
+      })
+
+    full = for n <- 1..5_000, do: %{"from" => "a", "type" => "r#{n}", "to" => "b"}
+    graph = put_in(graph, ["scopes", "user", "relations"], full)
+
+    {:ok, again, 0} = Graph.check("create", %{"relations" => [hd(full)]})
+
+    assert {:ok, _, %{"related" => 0}} =
+             Graph.apply_op(graph, "user", "You", "create", again, @by, "now")
+
+    {:ok, more, 0} =
+      Graph.check("create", %{"relations" => [%{"from" => "b", "type" => "r", "to" => "a"}]})
+
+    assert {:error, "This memory holds at most 5000 relations" <> _} =
+             Graph.apply_op(graph, "user", "You", "create", more, @by, "now")
+  end
+
+  test "valid?/1 takes only the graph's own shape, with proposals that check as made" do
+    assert Graph.valid?(Graph.new())
+    {graph, _} = create!(Graph.new(), "user", %{"entities" => [%{"name" => "a"}]})
+    assert Graph.valid?(graph)
+
+    {:ok, input, _} =
+      Graph.check("observe", %{"observations" => [%{"entity" => "a", "contents" => ["x"]}]})
+
+    {:ok, proposed, _} = Graph.propose(graph, "user", "You", "observe", input, @by, "why", "now")
+    assert Graph.valid?(proposed)
+
+    refute Graph.valid?(%{"scopes" => %{"user" => %{}}, "pending" => [], "next" => 1})
+    refute Graph.valid?(put_in(graph, ["scopes", "user", "entities", "a", "observations"], [%{}]))
+    refute Graph.valid?(put_in(graph, ["scopes", "user", "relations"], [%{"from" => "a"}]))
+
+    unchecked = %{
+      "entities" => [%{"name" => "a", "type" => "t", "observations" => ["token: abcdefgh1"]}],
+      "relations" => []
+    }
+
+    [p] = proposed["pending"]
+
+    refute Graph.valid?(%{
+             proposed
+             | "pending" => [%{p | "op" => "create", "input" => unchecked}]
+           })
+  end
+
   describe "proposals" do
     test "approving applies the change as the user's, keeping who proposed it" do
       {:ok, input, _} =
@@ -275,6 +345,13 @@ defmodule HalC2.MemoryTest do
              } =
                Graph.open(graph, keys, ["auth", "nothing"])
 
+      both =
+        create!(graph, "user", %{"entities" => [%{"name" => "auth", "observations" => ["Mine"]}]})
+        |> elem(0)
+
+      assert %{"entities" => [%{"scope" => "user"}, %{"scope" => "git:github.com/acme/api"}]} =
+               Graph.open(both, keys, ["auth"])
+
       outline = Graph.read(graph, keys, 0)
       assert Enum.map(outline["entities"], & &1["name"]) == ["auth", "billing", "style"]
       assert Enum.all?(outline["entities"], &(&1["observations"] == []))
@@ -284,6 +361,21 @@ defmodule HalC2.MemoryTest do
       assert [%{"observations" => [%{"content" => "Login at /login"}]} | _] =
                Graph.read(graph, keys, 1)["entities"]
     end
+  end
+
+  test "open gives at most 20 entities across scopes, and only their relations" do
+    names = for n <- 1..15, do: "e#{String.pad_leading("#{n}", 2, "0")}"
+    entities = for name <- names, do: %{"name" => name}
+    relations = [%{"from" => "e14", "type" => "next", "to" => "e15"}]
+
+    {graph, _} = create!(Graph.new(), "user", %{"entities" => entities})
+    {graph, _} = create!(graph, "p", %{"entities" => entities, "relations" => relations})
+
+    opened = Graph.open(graph, ["user", "p"], names)
+    assert length(opened["entities"]) == 20
+    assert Enum.take(opened["entities"], 15) |> Enum.all?(&(&1["scope"] == "user"))
+    assert List.last(opened["entities"])["name"] == "e05"
+    assert opened["relations"] == []
   end
 
   test "the user's edit replaces a fact as theirs, redacted" do
@@ -343,6 +435,128 @@ defmodule HalC2.MemoryServerTest do
 
     assert {:error, "Memory is held: " <> _} = Memory.call("forget", %{"key" => "user"}, %{})
     assert File.read!(file) == "not memory"
+  end
+
+  @create %{"entities" => [%{"name" => "auth", "observations" => ["Issues JWTs"]}]}
+
+  defp write(thread_id, key \\ "user") do
+    {:ok, input, 0} = Memory.Graph.check("create", @create)
+
+    GenServer.call(
+      Memory,
+      {:write, thread_id, :ok, key, key, "create", input, %{"threadId" => thread_id}}
+    )
+  end
+
+  defp heard(event), do: GenServer.call(Memory, {:heard, event})
+
+  defp new_conversation(thread_id, extra \\ %{}),
+    do:
+      heard(
+        Map.merge(
+          %{"type" => "turn.started", "threadId" => thread_id, "newConversation" => true},
+          extra
+        )
+      )
+
+  # Runs `fun` in a process that is a feed of its own, gone when `fun` returns.
+  defp from_another_feed(fun), do: Task.async(fun) |> Task.await()
+
+  test "a start the feed delivered from before events it dropped leaves the thread in doubt" do
+    start_supervised!({Memory, %{}})
+    :ok = new_conversation("t1")
+    # The feed dropped events and still held one behind this one: both may have been
+    # sent before the dropped ones, which may have been t1's.
+    :ok = new_conversation("t2", %{"dropped" => 3, "waiting" => 1})
+    :ok = new_conversation("t1")
+    assert {:ok, %{"pending" => _}} = write("t1")
+
+    # Sent after the dropped events.
+    :ok = new_conversation("t1")
+    assert {:ok, %{"created" => ["auth"]}} = write("t1")
+  end
+
+  test "a thread's writes wait for review once the feed that followed it is gone" do
+    start_supervised!({Memory, %{}})
+    from_another_feed(fn -> new_conversation("t1") end)
+    assert {:ok, %{"pending" => _}} = write("t1")
+
+    # A thread a new feed heard start since is followed again.
+    :ok = new_conversation("t1")
+    assert {:ok, %{"created" => ["auth"]}} = write("t1")
+  end
+
+  test "a feed that replaced another leaves what the old one followed in doubt" do
+    start_supervised!({Memory, %{}})
+    :ok = new_conversation("t1")
+    from_another_feed(fn -> new_conversation("t2") end)
+    assert {:ok, %{"pending" => _}} = write("t1")
+  end
+
+  test "reading memory again while it is not held keeps what has not been saved", %{
+    memory_file: file
+  } do
+    start_supervised!({Memory, %{}})
+    :ok = new_conversation("t1")
+    {:ok, _} = write("t1")
+    File.write!(file, JSON.encode!(Memory.Graph.new()))
+
+    assert {:ok, %{}} = Memory.call("readAgain", %{}, %{})
+    assert [%{"entities" => 1} | _] = Memory.summary(:sys.get_state(Memory))["scopes"]
+  end
+
+  test "starting afresh never gives an id an earlier proposal had", %{memory_file: file} do
+    start_supervised!({Memory, %{}})
+    {:ok, %{"pending" => earlier}} = write("t1")
+    :ok = stop_supervised(Memory)
+    File.write!(file, "not memory")
+    start_supervised!({Memory, %{}})
+
+    {:ok, _} = Memory.call("startAfresh", %{}, %{})
+    assert {:ok, %{"pending" => id}} = write("t1")
+    assert id != earlier
+  end
+
+  test "starting afresh keeps every unreadable file set aside before", %{memory_file: file} do
+    File.write!(file, "not memory")
+    start_supervised!({Memory, %{}})
+    now = System.os_time(:second)
+    earlier = for at <- [now, now + 1], do: "#{file}.unreadable-#{at}"
+    Enum.each(earlier, &File.write!(&1, "set aside before"))
+
+    {:ok, %{"keptAs" => kept}} = Memory.call("startAfresh", %{}, %{})
+    assert File.read!(Path.join(Path.dirname(file), kept)) == "not memory"
+    assert Enum.all?(earlier, &(File.read!(&1) == "set aside before"))
+  end
+
+  test "a file of the wrong shape is held, not read", %{memory_file: file} do
+    File.write!(file, ~s({"scopes":{"user":{}},"pending":[],"next":1}))
+    start_supervised!({Memory, %{}})
+
+    assert {:error, "Memory is held: memory.json is not memory" <> _} =
+             GenServer.call(Memory, {:read, &Memory.Graph.read(&1, ["user"], 0)})
+  end
+
+  test "memory whose folder cannot be made is held, and the plugin runs", %{tmp_dir: dir} do
+    home = Path.join(dir, "a-file")
+    File.write!(home, "")
+    Application.put_env(:hal_c2, :home, home)
+    start_supervised!({Memory, %{}})
+
+    assert {:error, "Memory is held: memory.json's folder could not be made" <> _} =
+             GenServer.call(Memory, {:read, &Memory.Graph.read(&1, ["user"], 0)})
+
+    assert {:error, "memory.json's folder could not be made" <> _} =
+             Memory.call("startAfresh", %{}, %{})
+  end
+
+  test "forgetting a scope drops the proposals waiting for it" do
+    start_supervised!({Memory, %{}})
+    {:ok, %{"pending" => _}} = write("t1", "git:github.com/acme/api")
+    {:ok, %{"pending" => kept}} = write("t1", "user")
+    {:ok, _} = Memory.call("forget", %{"key" => "git:github.com/acme/api"}, %{})
+
+    assert [%{"id" => ^kept}] = Memory.summary(:sys.get_state(Memory))["pending"]
   end
 
   test "the page adds nothing to a scope another client forgot" do

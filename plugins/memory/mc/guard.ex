@@ -34,8 +34,10 @@ defmodule HalC2Plugins.Memory.Guard do
     ~r{(?<=://)[^/\s:@]+:[^/\s@]+(?=@)}
   ]
 
-  # `Authorization: Bearer x`, `password = x`, `"api_key": "x"`: the value goes.
-  @assigned ~r/(?i)(\bbearer\s+|\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?)([^\s"',;]{6,})/
+  # `Authorization: Bearer x`, `password = x`, `"api_key": "x"`: the value goes, a
+  # quoted one whole, whatever it holds, keeping its quotes.
+  @assigned ~r/(?i)(\bbearer\s+|\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*)("[^"\r\n]+"|'[^'\r\n]+'|[^\s"',;]{6,})/
+  @already [@redacted, ~s("#{@redacted}"), "'#{@redacted}'"]
 
   @doc """
   `text` with each secret it holds replaced by `[redacted]`, and how many were.
@@ -47,11 +49,13 @@ defmodule HalC2Plugins.Memory.Guard do
       end)
 
     assigned =
-      @assigned |> Regex.scan(text) |> Enum.count(fn [_, _, value] -> value != @redacted end)
+      @assigned |> Regex.scan(text) |> Enum.count(fn [_, _, value] -> value not in @already end)
 
     text =
       Regex.replace(@assigned, text, fn
-        whole, _key, @redacted -> whole
+        whole, _key, value when value in @already -> whole
+        _whole, key, "\"" <> _ -> key <> ~s("#{@redacted}")
+        _whole, key, "'" <> _ -> key <> "'#{@redacted}'"
         _whole, key, _value -> key <> @redacted
       end)
 

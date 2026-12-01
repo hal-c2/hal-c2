@@ -372,6 +372,32 @@ Item {
             verify(!find("memoryHeld").visible);
         }
 
+        function test_what_the_user_types_outlives_a_change_to_memory() {
+            openApi();
+            mouseClick(find("memoryEdit:o1"));
+            find("memoryEditor:o1").text = "Issues JWTs signed";
+            find("memoryAddEntity").text = "deploy";
+            find("memoryAddFact").text = "Ships on";
+            const scopes = test.summary().scopes;
+            plugin.publish("memory", test.summary({
+                revision: 4,
+                scopes: [scopes[0], Object.assign({}, scopes[1], {
+                        observations: 3
+                    })]
+            }));
+            tryVerify(() => find("memoryEditor:o1") !== null && find("memoryEditor:o1").visible);
+            compare(find("memoryEditor:o1").text, "Issues JWTs signed");
+            compare(find("memoryAddEntity").text, "deploy");
+            compare(find("memoryAddFact").text, "Ships on");
+        }
+
+        function test_a_scope_that_cannot_be_read_says_why() {
+            plugin.refusal = "Memory is held: memory.json is not memory.";
+            mouseClick(find("memoryOpen:git:github.com/acme/api"));
+            compare(find("memoryProblem").text, "Memory is held: memory.json is not memory.");
+            verify(find("memoryProblem").visible);
+        }
+
         function test_a_refusal_says_why() {
             plugin.refusal = "memory: no such proposal";
             mouseClick(find("memoryApprove:p1"));

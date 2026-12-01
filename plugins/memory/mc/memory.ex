@@ -91,51 +91,59 @@ defmodule HalC2Plugins.Memory do
 
   # --- turns ----------------------------------------------------------------------------
 
+  # What of a turn event the server looks at.
+  @heard ~w(type threadId provider model newConversation tool dropped waiting)
+
   # Runs in the plugin's feed, one event at a time; each call into the server is
   # synchronous, so `Host.await_feed/2` waiting on the feed has waited for the server too.
+  # Every event reaches the server, which also tells from them whether events were lost
+  # (`heard/3`).
   @impl HalC2.Plugins.Extension
   def observe(event, _context) do
-    if is_integer(event["dropped"]) and event["dropped"] > 0,
-      do: GenServer.call(__MODULE__, :dropped)
+    case GenServer.call(__MODULE__, {:heard, Map.take(event, @heard)}) do
+      {:judge, thread_id} ->
+        GenServer.call(__MODULE__, {:judged, thread_id, from_history(thread_id)})
 
-    heard(event)
-  end
-
-  defp heard(%{"type" => "turn.started", "threadId" => thread_id} = event) do
-    by = %{"provider" => event["provider"], "model" => event["model"]}
-
-    case GenServer.call(__MODULE__, {:started, thread_id, by, event["newConversation"] == true}) do
-      :known -> :ok
-      :unknown -> GenServer.call(__MODULE__, {:judged, thread_id, from_history(thread_id)})
+      :ok ->
+        :ok
     end
   end
 
-  defp heard(%{"type" => "turn.item", "threadId" => thread_id, "tool" => tool}) do
-    if Guard.external?(tool),
-      do: GenServer.call(__MODULE__, {:taint, thread_id, "it called #{tool}"})
-  end
-
-  defp heard(_event), do: :ok
+  # How many ended turns a history page holds, and how many pages back the plugin reads.
+  @history_page 50
+  @history_pages 10
 
   # What a conversation the plugin joined late took in before: its ended turns, as far
-  # back as the host keeps them. A provider's subagent's calls are its own thread's,
-  # out of reach here, so a turn one worked in counts as outside content too.
-  defp from_history(thread_id) do
-    case Host.history(@id, thread_id) do
-      {:ok, turns} ->
-        Enum.find_value(turns, :clean, fn turn ->
-          tool =
-            Enum.find_value(turn["items"] || [], &(Guard.external?(&1["tool"]) && &1["tool"]))
+  # back as the plugin reads. The history does not say where the conversation began, so
+  # every turn the thread ran counts, and a thread with more than the plugin reads is
+  # judged to have taken in outside content. A provider's subagent's calls are its own
+  # thread's, out of reach here, so a turn one worked in counts as outside content too.
+  defp from_history(thread_id, before \\ nil, pages \\ @history_pages)
 
-          cond do
-            tool -> {:tainted, "it called #{tool}"}
-            turn["subagents"] == true -> {:tainted, "a subagent worked in it"}
-            true -> nil
-          end
-        end)
+  defp from_history(_thread_id, _before, 0),
+    do: {:tainted, "it ran more turns than the memory plugin reads back"}
+
+  defp from_history(thread_id, before, pages) do
+    case Host.history(@id, thread_id, before: before, limit: @history_page) do
+      {:ok, turns} ->
+        case Enum.find_value(turns, &outside/1) do
+          nil when length(turns) < @history_page -> :clean
+          nil -> from_history(thread_id, hd(turns)["runId"], pages - 1)
+          reason -> {:tainted, reason}
+        end
 
       {:error, _} ->
         {:tainted, "its earlier turns could not be read"}
+    end
+  end
+
+  defp outside(turn) do
+    tool = Enum.find_value(turn["items"] || [], &(Guard.external?(&1["tool"]) && &1["tool"]))
+
+    cond do
+      tool -> "it called #{tool}"
+      turn["subagents"] == true -> "a subagent worked in it"
+      true -> nil
     end
   end
 
@@ -311,11 +319,12 @@ defmodule HalC2Plugins.Memory do
       )
 
   # `{key, title}` of each scope a thread reads: the user's, its project's, or both.
+  defp read_scopes(_thread_id, "user"), do: {:ok, [{"user", "You"}]}
+
   defp read_scopes(thread_id, scope) do
     user = {"user", "You"}
 
     case {scope, project(thread_id)} do
-      {"user", _} -> {:ok, [user]}
       {"project", {:ok, key, title}} -> {:ok, [{key, title}]}
       {"project", {:error, message}} -> {:error, message}
       {_, {:ok, key, title}} -> {:ok, [user, {key, title}]}
@@ -375,7 +384,7 @@ defmodule HalC2Plugins.Memory do
     with {:ok, rows} <- Host.threads(@id),
          %{"projectTitle" => title} when is_binary(title) <-
            Enum.find(rows, &(&1["projectId"] == project_id)) do
-      title
+      title |> Guard.redact() |> elem(0)
     else
       _ -> project_id
     end
@@ -383,7 +392,7 @@ defmodule HalC2Plugins.Memory do
 
   defp thread_title(thread_id) do
     case Host.thread(@id, thread_id) do
-      {:ok, %{"title" => title}} when is_binary(title) -> title
+      {:ok, %{"title" => title}} when is_binary(title) -> title |> Guard.redact() |> elem(0)
       _ -> nil
     end
   end
@@ -392,7 +401,16 @@ defmodule HalC2Plugins.Memory do
 
   @impl GenServer
   def init(_settings) do
-    state = %{graph: Graph.new(), held: nil, threads: %{}, projects: %{}, revision: 0}
+    state = %{
+      graph: Graph.new(),
+      held: nil,
+      threads: %{},
+      projects: %{},
+      revision: 0,
+      feed: nil,
+      unsure: 0
+    }
+
     {:ok, state |> load() |> publish()}
   end
 
@@ -406,6 +424,7 @@ defmodule HalC2Plugins.Memory do
     do: {:reply, {:error, held_message(held)}, state}
 
   def handle_call({:write, thread_id, fed, key, title, op, input, by}, _from, state) do
+    state = feed_lost(state)
     thread = state.threads[thread_id]
     by = Map.merge(by, Map.take(thread || %{}, ["provider", "model"]))
     at = now()
@@ -489,9 +508,17 @@ defmodule HalC2Plugins.Memory do
   end
 
   def handle_call({:forget, key}, _from, state) do
-    graph = update_in(state.graph, ["scopes"], &Map.delete(&1, key))
+    graph =
+      state.graph
+      |> update_in(["scopes"], &Map.delete(&1, key))
+      |> update_in(["pending"], &Enum.reject(&1, fn proposal -> proposal["scope"] == key end))
+
     {:reply, {:ok, %{}}, changed(state, graph)}
   end
+
+  # Memory that is not held is what the file has, or newer: reading it again would drop
+  # changes that could not be saved.
+  def handle_call(:read_again, _from, %{held: nil} = state), do: {:reply, {:ok, %{}}, state}
 
   def handle_call(:read_again, _from, state) do
     state = load(%{state | held: nil})
@@ -503,32 +530,23 @@ defmodule HalC2Plugins.Memory do
   def handle_call(:start_afresh, _from, %{held: nil} = state), do: {:reply, {:ok, %{}}, state}
 
   def handle_call(:start_afresh, _from, state) do
-    path = path()
-    aside = "#{path}.unreadable-#{System.os_time(:second)}"
+    with {:ok, path} <- path() do
+      aside = aside(path, System.os_time(:second), 0)
 
-    case File.rename(path, aside) do
-      result when result == :ok or result == {:error, :enoent} ->
-        {:reply, {:ok, %{"keptAs" => Path.basename(aside)}},
-         changed(%{state | held: nil}, Graph.new())}
+      case File.rename(path, aside) do
+        result when result == :ok or result == {:error, :enoent} ->
+          # The unreadable file's proposals and observations may still be on a page, or
+          # read again from the kept file: new ids never repeat them.
+          graph = Graph.new(System.os_time(:microsecond))
 
-      {:error, reason} ->
-        {:reply, {:error, "#{Path.basename(path)} could not be moved aside: #{reason}"}, state}
-    end
-  end
+          {:reply, {:ok, %{"keptAs" => Path.basename(aside)}},
+           changed(%{state | held: nil}, graph)}
 
-  def handle_call({:started, thread_id, by, new?}, _from, state) do
-    known = Map.get(state.threads, thread_id)
-
-    cond do
-      new? ->
-        {:reply, :known, put_thread(state, thread_id, Map.put(by, "taint", nil))}
-
-      known != nil and known["status"] != "judging" ->
-        {:reply, :known,
-         put_thread(state, thread_id, known |> Map.merge(by) |> Map.delete("status"))}
-
-      true ->
-        {:reply, :unknown, put_thread(state, thread_id, Map.put(by, "status", "judging"))}
+        {:error, reason} ->
+          {:reply, {:error, "#{@file_name} could not be moved aside: #{reason}"}, state}
+      end
+    else
+      {:error, message} -> {:reply, {:error, message}, state}
     end
   end
 
@@ -545,21 +563,12 @@ defmodule HalC2Plugins.Memory do
     {:reply, :ok, put_thread(state, thread_id, Map.put(thread, "taint", taint))}
   end
 
-  def handle_call({:taint, thread_id, reason}, _from, state) do
-    thread = state.threads[thread_id] || %{"status" => "unfollowed"}
-    thread = if thread["taint"], do: thread, else: Map.put(thread, "taint", reason)
-    {:reply, :ok, put_thread(state, thread_id, thread)}
-  end
-
-  def handle_call(:dropped, _from, state) do
-    missed = "the memory plugin missed some of what agents did"
-
-    threads =
-      Map.new(state.threads, fn {id, thread} ->
-        {id, Map.update(thread, "taint", missed, &(&1 || missed))}
-      end)
-
-    {:reply, :ok, %{state | threads: threads}}
+  # A turn event, from the feed that delivers it. `{:judge, thread_id}` asks the feed to
+  # read the thread's earlier turns (`from_history/1`) and answer `{:judged, ...}`.
+  def handle_call({:heard, event}, {feed, _tag}, state) do
+    state = state |> follow(feed) |> dropped(event)
+    {reply, state} = heard(event, state)
+    {:reply, reply, %{state | unsure: max(state.unsure - 1, 0)}}
   end
 
   def handle_call({:project, project_id}, _from, state) do
@@ -571,6 +580,14 @@ defmodule HalC2Plugins.Memory do
 
     {:reply, reply, state}
   end
+
+  # The feed went down with whatever events it still held, and those sent until the next
+  # one starts are lost.
+  @impl GenServer
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{feed: {_, ref}} = state),
+    do: {:noreply, %{missed(state) | feed: nil}}
+
+  def handle_info(_message, state), do: {:noreply, state}
 
   @impl GenServer
   def handle_cast({:project, project_id, value}, state),
@@ -587,6 +604,100 @@ defmodule HalC2Plugins.Memory do
   end
 
   defp put_thread(state, thread_id, thread), do: put_in(state.threads[thread_id], thread)
+
+  @missed "the memory plugin missed some of what agents did"
+
+  defp heard(%{"type" => "turn.started", "threadId" => thread_id} = event, state)
+       when is_binary(thread_id) do
+    by = %{"provider" => event["provider"], "model" => event["model"]}
+    known = state.threads[thread_id]
+    # A start that may have been sent before events the feed missed is followed by
+    # events the plugin never heard, of this thread too.
+    unsure = if state.unsure > 0, do: @missed
+
+    cond do
+      event["newConversation"] == true ->
+        taint = if unsure, do: (known || %{})["taint"] || unsure
+        {:ok, put_thread(state, thread_id, Map.put(by, "taint", taint))}
+
+      known != nil and known["status"] != "judging" ->
+        thread =
+          known
+          |> Map.merge(by)
+          |> Map.delete("status")
+          |> Map.update("taint", unsure, &(&1 || unsure))
+
+        {:ok, put_thread(state, thread_id, thread)}
+
+      true ->
+        thread = by |> Map.put("status", "judging") |> Map.put("taint", unsure)
+        {{:judge, thread_id}, put_thread(state, thread_id, thread)}
+    end
+  end
+
+  defp heard(%{"type" => "turn.item", "threadId" => thread_id, "tool" => tool}, state)
+       when is_binary(thread_id) do
+    if Guard.external?(tool) do
+      thread = state.threads[thread_id] || %{"status" => "unfollowed"}
+      thread = Map.update(thread, "taint", "it called #{tool}", &(&1 || "it called #{tool}"))
+      {:ok, put_thread(state, thread_id, thread)}
+    else
+      {:ok, state}
+    end
+  end
+
+  defp heard(_event, state), do: {:ok, state}
+
+  # The feed tells the next event it delivers how many it dropped, and how many were
+  # still waiting behind that one (`HalC2.Plugins.Feed`): those, and it, may have been
+  # sent before the dropped ones.
+  defp dropped(state, %{"dropped" => n} = event) when is_integer(n) and n > 0 do
+    waiting = if is_integer(event["waiting"]), do: event["waiting"], else: 0
+    %{missed(state) | unsure: max(state.unsure, waiting + 1)}
+  end
+
+  defp dropped(state, _event), do: state
+
+  # The feed delivering events. One that is not the feed the plugin heard before
+  # replaced a feed that went down: what the old one held, and what was sent while
+  # there was none, is lost. A new feed hears only what was sent after it started.
+  defp follow(%{feed: {feed, _}} = state, feed), do: state
+
+  defp follow(state, feed) do
+    state =
+      case state.feed do
+        nil ->
+          state
+
+        {_old, ref} ->
+          Process.demonitor(ref, [:flush])
+          %{missed(state) | unsure: 0}
+      end
+
+    %{state | feed: {feed, Process.monitor(feed)}}
+  end
+
+  # A feed that went down without the plugin hearing of it yet.
+  defp feed_lost(%{feed: {feed, ref}} = state) do
+    if Process.alive?(feed) do
+      state
+    else
+      Process.demonitor(ref, [:flush])
+      %{missed(state) | feed: nil}
+    end
+  end
+
+  defp feed_lost(state), do: state
+
+  # Every thread the plugin follows may have done what it did not hear.
+  defp missed(state) do
+    threads =
+      Map.new(state.threads, fn {id, thread} ->
+        {id, Map.update(thread, "taint", @missed, &(&1 || @missed))}
+      end)
+
+    %{state | threads: threads}
+  end
 
   # Why a write from a thread waits for the user, or nil when it need not.
   defp review_reason(_thread, :busy),
@@ -607,25 +718,42 @@ defmodule HalC2Plugins.Memory do
 
   # --- keeping it ------------------------------------------------------------------------
 
-  defp path, do: Path.join(Host.data_dir(@id), @file_name)
+  defp path do
+    {:ok, Path.join(Host.data_dir(@id), @file_name)}
+  rescue
+    error in File.Error ->
+      {:error, "#{@file_name}'s folder could not be made (#{:file.format_error(error.reason)})."}
+  end
+
+  # A name beside `path` for the unreadable file that no file set aside before has.
+  defp aside(path, at, n) do
+    name = if n == 0, do: "#{path}.unreadable-#{at}", else: "#{path}.unreadable-#{at}-#{n}"
+    if File.exists?(name), do: aside(path, at, n + 1), else: name
+  end
 
   defp load(state) do
-    case File.read(path()) do
-      {:ok, text} ->
-        case JSON.decode(text) do
-          {:ok, %{"scopes" => %{}, "pending" => pending, "next" => next} = graph}
-          when is_list(pending) and is_integer(next) ->
-            %{state | graph: graph}
+    with {:ok, path} <- path(),
+         {:ok, text} <- read_file(path) do
+      case JSON.decode(text) do
+        {:ok, graph} ->
+          if Graph.valid?(graph),
+            do: %{state | graph: graph},
+            else: hold(state, "#{@file_name} is not memory this plugin can read.")
 
-          _ ->
-            hold(state, "#{@file_name} is not memory this plugin can read.")
-        end
+        _ ->
+          hold(state, "#{@file_name} is not memory this plugin can read.")
+      end
+    else
+      :none -> %{state | graph: Graph.new()}
+      {:error, message} -> hold(state, message)
+    end
+  end
 
-      {:error, :enoent} ->
-        %{state | graph: Graph.new()}
-
-      {:error, reason} ->
-        hold(state, "#{@file_name} could not be read (#{reason}).")
+  defp read_file(path) do
+    case File.read(path) do
+      {:ok, text} -> {:ok, text}
+      {:error, :enoent} -> :none
+      {:error, reason} -> {:error, "#{@file_name} could not be read (#{reason})."}
     end
   end
 
@@ -638,11 +766,12 @@ defmodule HalC2Plugins.Memory do
   # memory, and the page says so.
   defp changed(state, graph) do
     state = %{state | graph: graph}
-    file = path()
-    tmp = file <> ".tmp"
 
     saved =
-      with :ok <- File.write(tmp, JSON.encode!(graph)), do: File.rename(tmp, file)
+      with {:ok, file} <- path(),
+           tmp = file <> ".tmp",
+           :ok <- File.write(tmp, JSON.encode!(graph)),
+           do: File.rename(tmp, file)
 
     state =
       case saved do

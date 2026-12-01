@@ -6,7 +6,8 @@ defmodule HalC2.MemoryPropTest do
   The memory plugin's process (`plugins/memory/mc/memory.ex`) as a state machine:
   turns starting (a new conversation or not, with earlier turns that took in outside
   content or not), agents calling tools that bring outside content in or do not, turn
-  events dropped, agents writing (with the turn feed caught up or not), the user
+  events dropped (with events the feed still held that may have been sent before
+  them), the feed going down and a new one taking its place, agents writing (with the turn feed caught up or not), the user
   approving, rejecting, editing, adding, deleting and forgetting on the page, the
   plugin restarting, and restarting over a file that is not memory, then reading it
   again or starting afresh.
@@ -17,7 +18,12 @@ defmodule HalC2.MemoryPropTest do
   took in nothing from outside, and only with the feed caught up; everything else
   waits for the user. Nothing kept holds a secret. What is on disk reads back as the
   graph. Held memory refuses every change, the page's included, and starting afresh
-  keeps the unreadable file.
+  keeps the unreadable file it was given and never gives a proposal an id one had
+  before.
+
+  Turn events reach the plugin from a feed process of the test's, as the MC's feed
+  calls the plugin's `observe/2`, with the thread's earlier turns judged as the
+  command says rather than read from a host.
 
   The tools' MCP side, scopes keyed by remote and the host are covered by
   `features/plugins/memory.feature`.
@@ -52,6 +58,10 @@ defmodule HalC2.MemoryPropTest do
       forall cmds <- commands(__MODULE__) do
         home = HalC2.Prop.scratch_home("memory")
         Process.put(:home, home)
+        Process.put(:feed, feed())
+        Process.put(:issued, MapSet.new())
+        Process.put(:unreadable, 0)
+        Process.put(:kept, [])
         HalC2.Prop.start_services([{Memory, %{}}])
 
         {history, state, result} =
@@ -59,6 +69,7 @@ defmodule HalC2.MemoryPropTest do
             run_commands(__MODULE__, cmds)
           after
             HalC2.Prop.stop_services()
+            Process.exit(Process.get(:feed), :kill)
           end
 
         (result == :ok)
@@ -71,8 +82,10 @@ defmodule HalC2.MemoryPropTest do
   # --- the model ---------------------------------------------------------------------------
 
   # threads: what the plugin knows of each thread it follows, :clean or :tainted;
-  # facts: {scope, entity} => [{content, tier}]; pending: [{scope, entity, content}].
-  def initial_state, do: %{threads: %{}, facts: %{}, pending: [], held: false}
+  # facts: {scope, entity} => [{content, tier}]; pending: [{scope, entity, content}];
+  # unsure: how many of the next events the feed delivers may have been sent before
+  # events it dropped.
+  def initial_state, do: %{threads: %{}, facts: %{}, pending: [], held: false, unsure: 0}
 
   defp thread, do: elements(~w(t1 t2))
   defp scope, do: elements(["user", @api])
@@ -84,7 +97,8 @@ defmodule HalC2.MemoryPropTest do
       [
         {3, {:call, __MODULE__, :start_turn, [thread(), boolean(), boolean()]}},
         {3, {:call, __MODULE__, :tool, [thread(), elements(Map.keys(@tools))]}},
-        {1, {:call, __MODULE__, :dropped, []}},
+        {1, {:call, __MODULE__, :dropped, [integer(0, 2)]}},
+        {1, {:call, __MODULE__, :feed_restart, []}},
         {6,
          {:call, __MODULE__, :write,
           [thread(), scope(), entity(), text(), elements([:ok, :busy])]}},
@@ -119,24 +133,31 @@ defmodule HalC2.MemoryPropTest do
   def next_state(s, _result, {:call, _, name, args}), do: step(s, name, args) |> elem(0)
 
   # `{state, outcome}`: the model after a command, and what the command answers.
+  # A start the feed may have sent before events it dropped is followed by events of
+  # the thread the plugin never heard.
   defp step(s, :start_turn, [t, new?, outside_before?]) do
     taint =
       cond do
+        s.unsure > 0 -> :tainted
         new? -> :clean
         Map.has_key?(s.threads, t) -> s.threads[t]
         outside_before? -> :tainted
         true -> :clean
       end
 
-    {put_in(s.threads[t], taint), :ok}
+    {heard(put_in(s.threads[t], taint)), :ok}
   end
 
   defp step(s, :tool, [t, tool]) do
-    if @tools[tool], do: {put_in(s.threads[t], :tainted), :ok}, else: {s, :ok}
+    if @tools[tool], do: {heard(put_in(s.threads[t], :tainted)), :ok}, else: {heard(s), :ok}
   end
 
-  defp step(s, :dropped, []),
-    do: {%{s | threads: Map.new(s.threads, &{elem(&1, 0), :tainted})}, :ok}
+  # The event carrying the drop, and the `waiting` behind it, may have been sent first.
+  defp step(s, :dropped, [waiting]),
+    do: {heard(%{missed(s) | unsure: max(s.unsure, waiting + 1)}), :ok}
+
+  # What the feed held is lost, and what was sent while there was none.
+  defp step(s, :feed_restart, []), do: {%{missed(s) | unsure: 0}, :ok}
 
   defp step(%{held: true} = s, name, _args)
        when name in [:write, :add, :delete, :forget, :approve, :reject, :edit],
@@ -160,8 +181,14 @@ defmodule HalC2.MemoryPropTest do
       else: {s, :error}
   end
 
+  # Nothing of a forgotten scope remains, what waits for it included.
   defp step(s, :forget, [scope]),
-    do: {%{s | facts: Map.reject(s.facts, fn {{key, _}, _} -> key == scope end)}, :ok}
+    do:
+      {%{
+         s
+         | facts: Map.reject(s.facts, fn {{key, _}, _} -> key == scope end),
+           pending: Enum.reject(s.pending, &(elem(&1, 0) == scope))
+       }, :ok}
 
   defp step(s, :approve, [index]) do
     {{scope, entity, content}, pending} = List.pop_at(s.pending, index)
@@ -176,12 +203,15 @@ defmodule HalC2.MemoryPropTest do
   end
 
   # The plugin forgets the threads it followed; memory stays.
-  defp step(s, :restart, []), do: {%{s | threads: %{}}, :ok}
+  defp step(s, :restart, []), do: {%{s | threads: %{}, unsure: 0}, :ok}
 
   defp step(_s, :restart_unreadable, []), do: {%{initial_state() | held: true}, :ok}
   defp step(%{held: true} = s, :read_again, []), do: {s, :error}
   defp step(s, :read_again, []), do: {s, :ok}
   defp step(s, :start_afresh, []), do: {%{s | held: false}, :ok}
+
+  defp heard(s), do: %{s | unsure: max(s.unsure - 1, 0)}
+  defp missed(s), do: %{s | threads: Map.new(s.threads, &{elem(&1, 0), :tainted})}
 
   # A fact the entity holds word for word is not added again.
   defp remember(s, at, content, tier) do
@@ -203,8 +233,17 @@ defmodule HalC2.MemoryPropTest do
     answered?(outcome, result) and facts(state.graph) == next.facts and
       pending(state.graph) == next.pending and state.held != nil == next.held and
       not (JSON.encode!(state.graph) =~ "ghp_") and on_disk?(state) and
-      (name != :start_afresh or not s.held or unreadable_kept?())
+      (name != :start_afresh or not s.held or unreadable_kept?(result)) and fresh_id?(result)
   end
+
+  # A proposal's id was never another's, before starting afresh or after.
+  defp fresh_id?({:ok, %{"pending" => id}}) do
+    issued = Process.get(:issued)
+    Process.put(:issued, MapSet.put(issued, id))
+    not MapSet.member?(issued, id)
+  end
+
+  defp fresh_id?(_result), do: true
 
   defp answered?(:kept, {:ok, answer}), do: Map.has_key?(answer, "created")
   defp answered?(:pending, {:ok, answer}), do: is_binary(answer["pending"])
@@ -237,42 +276,110 @@ defmodule HalC2.MemoryPropTest do
     end
   end
 
-  defp unreadable_kept? do
+  # The file set aside is the one memory could not read, and every file set aside
+  # before is still there as it was.
+  defp unreadable_kept?({:ok, %{"keptAs" => "memory.json.unreadable-" <> _ = kept}}) do
     dir = Path.dirname(file())
+    Process.put(:kept, [unreadable() | Process.get(:kept)])
 
-    Enum.any?(
-      File.ls!(dir),
-      &(String.starts_with?(&1, "memory.json.unreadable-") and
-          File.read!(Path.join(dir, &1)) == "not memory")
-    )
+    aside =
+      for name <- File.ls!(dir),
+          String.starts_with?(name, "memory.json.unreadable-"),
+          into: MapSet.new(),
+          do: File.read!(Path.join(dir, name))
+
+    File.read(Path.join(dir, kept)) == {:ok, unreadable()} and
+      Enum.all?(Process.get(:kept), &MapSet.member?(aside, &1))
   end
+
+  defp unreadable_kept?(_result), do: false
+
+  defp unreadable, do: "not memory #{Process.get(:unreadable)}"
 
   defp file, do: Path.join(HalC2.Plugins.Host.data_dir("memory"), "memory.json")
 
   # --- the commands -----------------------------------------------------------------------
 
+  # As `Memory.observe/2` does in the feed, with the thread's earlier turns judged as
+  # the command says.
   def start_turn(t, new?, outside_before?) do
-    by = %{"provider" => "codex", "model" => "gpt-5.4"}
+    event = %{
+      "type" => "turn.started",
+      "threadId" => t,
+      "provider" => "codex",
+      "model" => "gpt-5.4",
+      "newConversation" => new?
+    }
 
-    case GenServer.call(Memory, {:started, t, by, new?}) do
-      :known ->
-        :ok
+    judged = if outside_before?, do: {:tainted, "it called WebFetch"}, else: :clean
 
-      :unknown ->
-        judged = if outside_before?, do: {:tainted, "it called WebFetch"}, else: :clean
-        GenServer.call(Memory, {:judged, t, judged})
+    fed(fn ->
+      case GenServer.call(Memory, {:heard, event}) do
+        :ok -> :ok
+        {:judge, ^t} -> GenServer.call(Memory, {:judged, t, judged})
+      end
+    end)
+  end
+
+  def tool(t, tool),
+    do:
+      fed(fn ->
+        GenServer.call(
+          Memory,
+          {:heard, %{"type" => "turn.item", "threadId" => t, "tool" => tool}}
+        )
+      end)
+
+  def dropped(waiting) do
+    event = %{
+      "type" => "turn.item",
+      "threadId" => "t0",
+      "tool" => "Read",
+      "dropped" => 1,
+      "waiting" => waiting
+    }
+
+    fed(fn -> GenServer.call(Memory, {:heard, event}) end)
+  end
+
+  # The feed goes down, and a new one starts.
+  def feed_restart do
+    old = Process.get(:feed)
+    ref = Process.monitor(old)
+    Process.exit(old, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, ^old, _} -> :ok
+    end
+
+    Process.put(:feed, feed())
+    :ok
+  end
+
+  defp feed, do: spawn(fn -> feed_loop() end)
+
+  defp feed_loop do
+    receive do
+      {:run, fun, from, ref} ->
+        send(from, {ref, fun.()})
+        feed_loop()
     end
   end
 
-  def tool(t, tool) do
-    Memory.observe(%{"type" => "turn.item", "threadId" => t, "tool" => tool}, %{})
-    :ok
-  end
+  # Runs `fun` in the feed; a feed that crashed doing it answers with how.
+  defp fed(fun) do
+    feed = Process.get(:feed)
+    ref = Process.monitor(feed)
+    send(feed, {:run, fun, self(), ref})
 
-  def dropped do
-    event = %{"type" => "turn.item", "threadId" => "t0", "tool" => "Read", "dropped" => 1}
-    Memory.observe(event, %{})
-    :ok
+    receive do
+      {^ref, result} ->
+        Process.demonitor(ref, [:flush])
+        result
+
+      {:DOWN, ^ref, :process, _, reason} ->
+        {:crashed, reason}
+    end
   end
 
   # As the write tools call the server once the input passed the graph's check.
@@ -301,8 +408,10 @@ defmodule HalC2.MemoryPropTest do
 
   def restart, do: HalC2.Prop.restart_service(Memory)
 
-  def restart_unreadable,
-    do: HalC2.Prop.restart_service(Memory, fn -> File.write!(file(), "not memory") end)
+  def restart_unreadable do
+    Process.put(:unreadable, Process.get(:unreadable) + 1)
+    HalC2.Prop.restart_service(Memory, fn -> File.write!(file(), unreadable()) end)
+  end
 
   def read_again, do: Memory.call("readAgain", %{}, %{})
   def start_afresh, do: Memory.call("startAfresh", %{}, %{})

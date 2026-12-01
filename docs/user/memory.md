@@ -35,8 +35,10 @@ these changes under **Waiting for you**, with the thread that proposed them and
 why they wait: **Approve** applies one, **Reject** drops it. When the agent
 starts a new conversation in that thread, it writes to memory directly again.
 
-Changes also wait when the plugin could not follow the conversation, such as
-one that was already running when you turned the plugin on or restarted it.
+Changes also wait when the plugin could not follow the conversation: one that
+was already running when you turned the plugin on or restarted it, one with
+more turns behind it than the plugin reads back, or any conversation running
+while the plugin missed turn events because the MC was busy.
 
 The plugin judges a conversation by the names of the tools its agent called. It
 does not see a page downloaded with a shell command, or what a file in the
@@ -45,16 +47,18 @@ repository says.
 ## Secrets
 
 Tokens, keys, passwords and credentials in URLs are replaced by `[redacted]`
-before anything is kept, and the agent is told.
+before anything is kept, in facts and in the thread titles kept with them, and
+the agent is told. Only secrets that look like one are caught, so keep
+credentials out of memory all the same.
 
 ## Change and remove memory
 
 On the **Memory** page, open a scope to see its entities and facts, each with
 the thread and provider that wrote it, how far it is trusted and when. You can
 **Edit** or **Delete** a fact, delete an entity or a relation, add a fact of
-your own, or **Forget all** to clear a scope. A fact you edit, add or approve is
-marked as approved by you. With more than one machine running the plugin, pick
-the machine at the top.
+your own, or **Forget all** to clear a scope, which also drops the changes
+waiting for it. A fact you edit, add or approve is marked as approved by you.
+With more than one machine running the plugin, pick the machine at the top.
 
 If the plugin cannot read its memory file, memory is held: agents can neither
 read nor change it. **Read it again** tries once more; **Start afresh** begins an

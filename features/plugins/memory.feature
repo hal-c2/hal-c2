@@ -137,7 +137,14 @@ Feature: Memory
       Given a Codex thread "Auth" in "api" whose earlier turn called "WebFetch" while the memory plugin was off
       When the agent in "Auth" continues its conversation
       And the agent in "Auth" remembers that "auth-service" "Issues JWTs"
-      Then the agent is told its change waits for the user
+      Then the agent is told its change waits for the user because it called "WebFetch"
+
+    @mc
+    Scenario: A conversation the plugin joins late is judged by every turn it ran, not only the latest
+      Given a Codex thread "Auth" in "api" that ran 60 turns while the memory plugin was off, the first calling "WebFetch"
+      When the agent in "Auth" continues its conversation
+      And the agent in "Auth" remembers that "auth-service" "Issues JWTs"
+      Then the agent is told its change waits for the user because it called "WebFetch"
 
   Rule: Memory never keeps a secret
 
@@ -147,6 +154,20 @@ Feature: Memory
       When the agent in "Auth" remembers that "deploy" "Deploy with ghp_abcdefghijklmnopqrstuvwxyz0123"
       Then the agent is told a secret was redacted
       And the agent in "Auth" finds "deploy" holding "Deploy with [redacted]"
+
+    @mc
+    Scenario: A quoted secret is redacted whole
+      Given a Codex thread "Auth" in "api"
+      When the agent in "Auth" remembers that "db" "Connect with password: 'correct horse battery'"
+      Then the agent is told a secret was redacted
+      And the agent in "Auth" finds "db" holding "Connect with password: '[redacted]'"
+
+    @mc
+    Scenario: A secret in a thread's title is not kept with what the thread wrote
+      Given a Codex thread "Rotate token: abcdef123456" in "api"
+      When the agent in "Rotate token: abcdef123456" remembers that "auth-service" "Issues JWTs"
+      Then the agent in "Rotate token: abcdef123456" finds "auth-service" holding "Issues JWTs"
+      And that was written in a thread titled "Rotate token: [redacted]"
 
   Rule: The user owns memory: every way in has a way out
 
@@ -159,15 +180,28 @@ Feature: Memory
       And that was written by the agent of "Auth" on "codex", trusted as "human-approved"
 
     @mc
-    Scenario: The user deletes a fact, and forgets a project's memory
+    Scenario: The user deletes a fact
       Given a Codex thread "Auth" in "api"
       And the agent in "Auth" remembered that "auth-service" "Issues JWTs"
-      And the agent in "Auth" remembered that "billing" "Bills monthly"
       When the user deletes the fact "Issues JWTs" on the Memory page
       Then the agent in "Auth" finds "auth-service" in memory without "Issues JWTs"
+
+    @mc
+    Scenario: The user forgets a project's memory
+      Given a Codex thread "Auth" in "api"
+      And the agent in "Auth" remembered that "billing" "Bills monthly"
       When the user forgets the memory of "acme/api" on the Memory page
       Then the agent in "Auth" does not find "billing" in memory
       And the Memory page lists only the user's memory
+
+    @mc
+    Scenario: Forgetting a project's memory drops the proposals waiting for it
+      Given a Codex thread "Auth" in "api"
+      And the agent in "Auth" remembered that "billing" "Bills monthly"
+      And the agent in "Auth" calls "WebFetch"
+      And the agent in "Auth" remembers that "billing" "Bills yearly"
+      When the user forgets the memory of "acme/api" on the Memory page
+      Then the Memory page has no proposals
 
     @mc
     Scenario: Memory outlives a restart of the plugin
@@ -197,14 +231,43 @@ Feature: Memory
       And opening "acme/api" shows "auth-service" with "Issues JWTs", by "Auth" on codex, trusted as agent
 
     @desktop @mobile @backlog-desktop @backlog-mobile
-    Scenario: The page's review queue approves or rejects each proposal
+    Scenario: The page's review queue shows why each proposal waits
       Given the agent of "Auth" proposed remembering "Tokens last a day" after calling "WebFetch"
       When the user opens the Memory page
       Then the review queue shows the proposal, why it waits and which thread made it
-      And the user can approve it or reject it
 
     @desktop @mobile @backlog-desktop @backlog-mobile
-    Scenario: The user edits, deletes and adds facts, and forgets a scope, on the page
+    Scenario: The user approves a proposal on the page
+      Given the agent of "Auth" proposed remembering "Tokens last a day" after calling "WebFetch"
+      When the user approves the proposal on the Memory page
+      Then "Tokens last a day" is in the memory of "acme/api", trusted as human-approved
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: The user rejects a proposal on the page
+      Given the agent of "Auth" proposed remembering "Tokens last a day" after calling "WebFetch"
+      When the user rejects the proposal on the Memory page
+      Then the review queue is empty and memory does not hold "Tokens last a day"
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: The user changes a fact on the page
       Given the memory of "acme/api" holds "auth-service" with "Issues JWTs"
-      When the user opens the Memory page on "acme/api"
-      Then the user can change "Issues JWTs", delete it, add a fact and forget the scope
+      When the user changes "Issues JWTs" to "Issues JWTs signed with RS256" on the Memory page
+      Then the page shows "auth-service" with "Issues JWTs signed with RS256", trusted as human-approved
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: The user deletes a fact on the page
+      Given the memory of "acme/api" holds "auth-service" with "Issues JWTs"
+      When the user deletes "Issues JWTs" on the Memory page
+      Then the page shows "auth-service" without "Issues JWTs"
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: The user adds a fact on the page
+      Given the memory of "acme/api" holds "auth-service" with "Issues JWTs"
+      When the user adds "Signs with RS256" to "auth-service" on the Memory page
+      Then the page shows "auth-service" with "Signs with RS256", trusted as human-approved
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: The user forgets a scope on the page
+      Given the memory of "acme/api" holds "auth-service" with "Issues JWTs"
+      When the user forgets the memory of "acme/api" on the Memory page
+      Then the page lists only the user's memory

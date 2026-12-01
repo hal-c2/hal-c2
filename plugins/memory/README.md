@@ -33,9 +33,10 @@ newest observations as asked, up to 20), `memory_create` (entities, relations,
 and observations of entities that exist), `memory_add_observations` and
 `memory_delete`. Each takes a `scope`, `user` or `project`, and reads both when
 it is left out; writes go to the project's memory unless they say `user`. Every
-call is bounded: 20 search hits, 20 entities opened, 50 items written at once,
-2,000 characters an observation, 200 observations an entity and 2,000 entities
-a scope.
+call is bounded: 20 search hits, 20 entities opened across both scopes, 50 entries
+in each list written (entities, relations, each entity's observations),
+2,000 characters an observation, 200 observations an entity, 2,000 entities
+and 5,000 relations a scope.
 
 ## Scopes
 
@@ -62,17 +63,24 @@ reads. Nothing of a turn is kept.
   (`curl` in `Bash`) is not seen as outside content, and neither is what a
   file in the repository says.
 - A conversation the plugin did not follow from its start (it was off, or was
-  restarted) is judged by its ended turns as the MC keeps them. A turn a
-  provider's subagent worked in counts as outside content, since the
-  subagent's calls are out of the plugin's sight. If the history cannot be read,
-  or turn events were dropped, the thread's writes wait for review.
+  restarted) is judged by its ended turns as the MC keeps them, read back 50 at a
+  time up to 500. A turn a provider's subagent worked in counts as outside
+  content, since the subagent's calls are out of the plugin's sight. If the
+  history cannot be read or runs longer, the thread's writes wait for review.
+- When the feed drops turn events, every thread the plugin follows is treated as
+  having taken in outside content, and so is each conversation that starts while
+  events sent before the drop may still be arriving. The same holds when the feed
+  process goes away or is replaced: what it would have delivered is unknown.
 - Which thread wrote a fact is known for certain: the MCP server binds each
-  tool call to its thread. Which provider and model wrote it is what the
+  tool call to its thread. Its title is kept with the fact, redacted like the
+  fact. Which provider and model wrote it is what the
   thread's last turn started with.
 - Secrets that look like one (provider and cloud tokens, private keys, JWTs,
   credentials in a URL, `password=…`-style assignments) are replaced by
   `[redacted]` before anything is kept, in what agents and the user write alike,
-  and the agent is told. Anything else secret is up to the agents and the user.
+  and the agent is told. A delete naming something that looks like a secret is
+  refused, since memory holds none. Anything else secret is up to the agents
+  and the user.
 
 ## Keeping memory
 
@@ -80,7 +88,9 @@ The graph is kept in `memory.json` in the plugin's data folder, written whole
 (to a temporary file, then renamed) after each change. A file that cannot be
 read is left alone and memory is held: the tools refuse until the user reads it
 again or starts afresh on the page, which keeps the unreadable file beside the
-new one as `memory.json.unreadable-<time>`. Proposals are kept with the graph.
+new one as `memory.json.unreadable-<time>` (never over an earlier one). A file
+that parses but is not a graph this plugin wrote is held the same way. Proposals
+are kept with the graph; forgetting a scope drops the ones waiting for it.
 Which threads took in outside content is not kept: after a restart, what a
 thread writes waits for review until its next turn starts, and the plugin then
 judges its conversation by its history.
