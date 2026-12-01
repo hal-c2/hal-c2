@@ -1,6 +1,7 @@
 # Sources:
 #   /run/media/…/claude-node-editor/spec.md, phase 3 (the flows campaign's agreed design)
-#   hal-c2/aws-budget-plugin mc/aws.ex and mc/costs.ex (the AWS calls the MC took over)
+#   hal-c2/aws-budget-plugin 762afb6 mc/aws.ex and mc/costs.ex (the AWS calls the MC took over)
+#   hal-c2/aws-budget-plugin 6dc3b56 (hal-c2/aws-budget-plugin#2: its flow over aws.billing and these grants)
 #   apps/server-ex/lib/hal_c2/aws.ex (the MC's AWS connections; keys in the secret store)
 #   apps/server-ex/lib/hal_c2/aws/cli.ex (signing in: profiles, SSO device codes, keys, roles)
 #   apps/server-ex/lib/hal_c2/aws/billing.ex (the five read-only billing operations)
