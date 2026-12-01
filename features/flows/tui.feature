@@ -347,6 +347,12 @@ Feature: Flows in the terminal
       And the node "Only bugs" is removed on another client
       Then the page no longer asks a question
 
+    Scenario: A pick list for a node removed elsewhere closes
+      When the user opens the node "Only bugs"
+      And the user asks to connect the node
+      And the node "Only bugs" is removed on another client
+      Then the node's page says "This node is not in the flow."
+
   Rule: The picture
 
     Background:

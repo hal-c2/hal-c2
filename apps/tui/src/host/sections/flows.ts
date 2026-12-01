@@ -373,8 +373,11 @@ export function flowsSection(
           content = entities;
           contentProblem = null;
           graph = readFlowGraph(content);
-          // A question or field open on a node's page was about the node that is gone.
-          if (had && !shown(graph)) host.dismiss();
+          // A question, field or pick list open on a node's page was about the node that is gone.
+          if (had && !shown(graph)) {
+            host.dismiss();
+            picker = null;
+          }
           if (view.kind === "picture" && picture && picture.shape !== shapeOf()) {
             drawPicture(flowId);
           }
