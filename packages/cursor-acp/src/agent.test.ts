@@ -494,9 +494,17 @@ describe("Cursor over ACP", () => {
       },
     };
     const { call } = client(counting, "full-access", false);
-    await call("session/new", { cwd: "/work" });
+    await call("session/new", {
+      cwd: "/work",
+      mcpServers: [
+        { type: "http", name: "hal-c2", url: "http://127.0.0.1:3780/mcp", headers: [] },
+        { name: "github", command: "github-mcp", args: [], env: [] },
+      ],
+    });
 
     expect(created[0]?.local?.settingSources).toEqual(["user", "team", "mdm", "plugins"]);
+    // Trust defers the repository's servers, never the MC's: HAL-C2's and the user's connectors stay.
+    expect(Object.keys(created[0]?.mcpServers ?? {}).toSorted()).toEqual(["github", "hal-c2"]);
   });
 
   it("reads the account only for a probe, and refuses it before any agent exists", async () => {

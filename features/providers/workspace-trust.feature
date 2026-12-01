@@ -4,6 +4,9 @@
 #   apps/server-ex/lib/hal_c2/codex/thread_runtime.ex (per-working-directory trust_level)
 #   apps/server-ex/lib/hal_c2/acp.ex, packages/cursor-acp/src/agent.ts (Cursor setting sources)
 #   apps/server-ex/lib/hal_c2/pi.ex (discovered extensions, MCP and project files)
+#   apps/server-ex/lib/hal_c2/claude/session.ex (HAL-C2's servers sent with mcp_set_servers,
+#     which `--strict-mcp-config` keeps: checked against Claude Code 2.1.333)
+#   features/mc/orchestration/mcp-connectors.feature (the user's connectors)
 #   https://developers.openai.com/codex/config-file/config-advanced (Codex project trust)
 #   https://opencode.ai/changelog/v1.1.29 (OPENCODE_DISABLE_PROJECT_CONFIG)
 @mc
@@ -19,6 +22,16 @@ Feature: Provider workspace trust
     When a Claude thread in "shop" runs a turn
     Then Claude starts with repository configuration deferred
 
+  # Trust defers the repository's own configuration, never the MC's: HAL-C2's server
+  # and the user's connectors are the MC's, so an untrusted thread still has them.
+  @plugin-claude
+  Scenario: An untrusted Claude thread still gets HAL-C2's server and the user's connectors
+    Given the MC serves HAL-C2's own MCP server to its agents
+    And the user configured a stdio MCP connector "github" running "github-mcp" with a secret token
+    When a Claude thread in "shop" runs a turn
+    Then Claude starts with repository configuration deferred
+    And Claude is given the "hal-c2" server and the connector "github"
+
   Scenario: Codex treats the thread's working directory as untrusted
     Given the MC logs fake provider requests
     When a Codex thread in "shop" runs a turn
@@ -27,6 +40,14 @@ Feature: Provider workspace trust
   Scenario: OpenCode disables project configuration
     When an OpenCode thread in "shop" runs a turn
     Then OpenCode starts with repository configuration deferred
+
+  Scenario: An untrusted Codex thread still gets HAL-C2's server and the user's connectors
+    Given the MC logs fake provider requests
+    And the MC serves HAL-C2's own MCP server to its agents
+    And the user configured a stdio MCP connector "github" running "github-mcp" with a secret token
+    When a Codex thread in "shop" runs a turn
+    Then Codex starts with the working directory marked untrusted
+    And Codex is given the "hal-c2" server and the connector "github"
 
   Scenario: Cursor omits its project setting source
     When a Cursor thread in "shop" runs a turn
