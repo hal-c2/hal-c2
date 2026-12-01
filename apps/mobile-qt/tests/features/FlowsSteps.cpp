@@ -40,6 +40,7 @@ const QJsonArray& catalog() {
   static const QJsonArray types{
       spec(S("trigger.manual"), S("Manual trigger"), S("trigger"), S("trigger"), {}, {port(S("event"), S("Event"), S("event"))}),
       spec(S("trigger.slack"), S("Slack message"), S("trigger"), S("trigger"), {}, {port(S("message"), S("Message"), S("text"))}),
+      spec(S("trigger.schedule"), S("Schedule"), S("trigger"), S("trigger"), {}, {port(S("event"), S("Event"), S("event"))}),
       spec(S("text.template"), S("Template"), S("transform"), S("step"), {port(S("input"), S("Input"), S("any"))}, {port(S("text"), S("Text"), S("text"))},
            {QJsonObject{{S("key"), S("template")}, {S("label"), S("Template")}, {S("type"), S("text")}}}),
       spec(S("slack.post"), S("Post to Slack"), S("effect"), S("effect"), {port(S("text"), S("Text"), S("text"))}, {}),
@@ -453,6 +454,18 @@ const Steps steps([] {
     wire(world.mc, flowId, c[3], c[2]);
     wire(world.mc, flowId, c[2], c[1]);
   });
+  // The first feeder is added first but sits lower, so it runs second.
+  step(S("the flow %1 has an? %1 node fed by an? %1 node below an? %1 node").arg(q), [](World& world, const Captures& c, const Table&) {
+    const QString flowId = flowCalled(world.mc, c[0]);
+    const auto at = [&](const QString& title, int y) {
+      addNode(world.mc, flowId, typeLabelled(title)[S("type")].toString(), QJsonObject{{S("x"), 0}, {S("y"), y}});
+    };
+    at(c[2], 160);
+    at(c[3], 0);
+    at(c[1], 320);
+    wire(world.mc, flowId, c[2], c[1]);
+    wire(world.mc, flowId, c[3], c[1]);
+  });
   step(S("the latest run of %1 completed %1 and failed %1 with %1").arg(q), [](World& world, const Captures& c, const Table&) {
     const QString flowId = flowCalled(world.mc, c[0]);
     runOf(world.mc, flowId, S("failed"),
@@ -465,6 +478,12 @@ const Steps steps([] {
     const bool has = std::any_of(nodes.cbegin(), nodes.cend(), [&](const QJsonObject& node) { return titleOf(node) == c[1]; });
     if (!has) addNodeTitled(world.mc, flowId, c[1]);
     runOf(world.mc, flowId, S("completed"), {{nodeTitled(world.mc, flowId, c[1]), QJsonObject{{S("status"), S("completed")}, {S("preview"), c[2]}}}});
+  });
+  step(S("the latest run of %1 failed %1 with %1 and skipped %1").arg(q), [](World& world, const Captures& c, const Table&) {
+    const QString flowId = flowCalled(world.mc, c[0]);
+    runOf(world.mc, flowId, S("failed"),
+          {{nodeTitled(world.mc, flowId, c[1]), QJsonObject{{S("status"), S("failed")}, {S("error"), c[2]}}},
+           {nodeTitled(world.mc, flowId, c[3]), QJsonObject{{S("status"), S("skipped")}}}});
   });
   step(S("the flow %1 has a run in progress").arg(q), [](World& world, const Captures& c, const Table&) {
     const QString flowId = flowCalled(world.mc, c[0]);
@@ -611,6 +630,13 @@ const Steps steps([] {
                   [&] { return S("%1; the node says %2").arg(c[1], textsIn(world.find(name)).join(S(" | "))); });
   });
 
+  step(S("the %1 node's feeders read %1").arg(q), [](World& world, const Captures& c, const Table&) {
+    nodeRow(world, c[0]);
+    const QString name = S("flowOutlineNode:") + nodeTitled(world.mc, openFlowId(world), c[0]);
+    const auto feeders = [&] { return textsIn(world.find(name)).filter(S("←")); };
+    world.waitFor([&] { return feeders() == listed(c[1]); }, [&] { return S("%1; the node says %2").arg(c[1], feeders().join(S(", "))); });
+  });
+
   // Editing it.
   step(S("the user adds an? %1 node from the add menu").arg(q), [](World& world, const Captures& c, const Table&) {
     world.tap(S("flowAddNode"));
@@ -622,11 +648,29 @@ const Steps steps([] {
     awaitCall(world, S("flow.node.add"), [&](const QJsonObject& in) { return in[S("flowId")] == flowId && in[S("type")] == c[0]; }, S("to add a %1 node").arg(c[0]));
   });
   step(S("the user wires %1 to %1").arg(q), [](World& world, const Captures& c, const Table&) {
-    const QString to = nodeTitled(world.mc, openFlowId(world), c[1]);
+    const QString flowId = openFlowId(world);
+    const QString from = nodeTitled(world.mc, flowId, c[0]);
+    const QString to = nodeTitled(world.mc, flowId, c[1]);
     world.tap(within(world, nodeRow(world, c[0]), S("flowOutlineConnect")));
     pick(world, offered(world, S("out:")));
-    pick(world, offered(world, to + QLatin1Char('/')));
+    const QList<QJsonObject> edges = edgesOf(world.mc, flowId);
+    const bool joined = std::any_of(edges.cbegin(), edges.cend(),
+                                    [&](const QJsonObject& edge) { return edge[S("from")][S("nodeId")] == from && edge[S("to")][S("nodeId")] == to; });
+    if (joined) {
+      // Wired already, so the list of ends does not offer that one: the user backs out.
+      world.awaitPopup(S("spaceSheet"), true);
+      for (const QVariant& row : sheetRows(world)) {
+        expect(!row.toMap().value(S("id")).toString().startsWith(to + QLatin1Char('/')), S("%1 is offered although it is wired to %2").arg(c[1], c[0]));
+      }
+      world.back();
+    } else {
+      pick(world, offered(world, to + QLatin1Char('/')));
+    }
     world.awaitPopup(S("spaceSheet"), false);
+  });
+  step(S("the MC is not asked to connect anything"), [](World& world, const Captures&, const Table&) {
+    world.sync();
+    expect(callsTo(world, S("flow.edge.connect")) == 0, S("the MC was asked to connect"));
   });
   step(S("the MC is asked to connect %1 to %1").arg(q), [](World& world, const Captures& c, const Table&) {
     const QString flowId = openFlowId(world);

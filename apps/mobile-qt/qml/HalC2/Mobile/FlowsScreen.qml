@@ -123,7 +123,8 @@ Item {
                 endRows.push({ id: "", label: qsTr("Nothing here fits"), enabled: false });
             sheet.ask(endRows, picked => {
                 const end = ends.find(candidate => candidate.id === picked);
-                if (end)
+                // Joined while the list was up (another client): nothing to ask.
+                if (end && !outline.joined(end.connect))
                     Shell.dispatch("flow.edge.connect", end.connect);
             });
         });
@@ -218,7 +219,7 @@ Item {
                     Switch {
                         objectName: "flowEnabled"
                         checked: flowRow.modelData.enabled
-                        Accessible.name: qsTr("%1 on").arg(flowRow.modelData.name)
+                        Accessible.name: (flowRow.modelData.enabled ? qsTr("Turn %1 off") : qsTr("Turn %1 on")).arg(flowRow.modelData.name)
                         // The MC's answer sets it; until then it shows what it was.
                         onToggled: {
                             Shell.dispatch("flow.setEnabled", { flowId: flowRow.modelData.id, enabled: checked });

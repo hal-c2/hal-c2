@@ -22,7 +22,7 @@ TestCase {
 
     // The MC's run (HalC2.Flows.Graph.order) takes the free node placed
     // higher first, then further left, then by id; an input fed twice keeps
-    // the later feeder, so the outline must read the same order.
+    // the first feeder that completed, so the outline must read the same order.
     function test_free_nodes_on_one_row_go_left_to_right() {
         const nodes = [node("b", 300, 40), node("a", 20, 40)];
         compare(ids(Graph.topoOrder(nodes, [])), ["a", "b"]);

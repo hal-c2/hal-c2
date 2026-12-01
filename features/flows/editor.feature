@@ -129,7 +129,7 @@ Feature: Editing flows as nodes
       Then the MC is asked to connect "Manual trigger" to "Template"
       And the editor shows 1 wire
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: The user wires a second feeder into an input that is already wired
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the flow "Triage" has a "Schedule" node
@@ -138,7 +138,7 @@ Feature: Editing flows as nodes
       Then the MC is asked to connect "Schedule" to "Template"
       And the editor shows 2 wires
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: Wiring the same two sockets again keeps the one wire
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the user has the flow "Triage" open
@@ -256,7 +256,7 @@ Feature: Editing flows as nodes
       Then the "Manual trigger" node is shown completed
       And the "Template" node is shown failed with "Missing name"
 
-    @desktop @mobile @backlog-mobile
+    @desktop @mobile
     Scenario: A node the run skipped is shown skipped, not failed
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the latest run of "Triage" failed "Manual trigger" with "No token" and skipped "Template"

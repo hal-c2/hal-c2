@@ -9,7 +9,10 @@
 // {node, spec, title, status, error, preview, inputs, outputs}: `status` is
 // the node's in `run` ("" when the run has not reached it or there is none),
 // and `inputs` and `outputs` are its wires as {edgeId, port, other, otherPort},
-// `other` the title of the node at the far end.
+// `other` the title of the node at the far end. An input takes any number of
+// wires: `inputs` lists every feeder, by port and then in run order, so the
+// input keeps the value of the first one listed for its port that completed.
+// `outputs` keep the edges' order.
 function rows(nodes, edges, nodeTypes, run) {
     var byId = {};
     for (var i = 0; i < nodes.length; ++i)
@@ -19,6 +22,9 @@ function rows(nodes, edges, nodeTypes, run) {
         return node ? Graph.titleOf(node, Graph.specOf(nodeTypes, node.type)) : id;
     };
     var ordered = Graph.topoOrder(nodes, edges);
+    var rank = {};
+    for (var r = 0; r < ordered.length; ++r)
+        rank[ordered[r].id] = r;
     var result = [];
     for (var j = 0; j < ordered.length; ++j) {
         var node = ordered[j];
@@ -29,10 +35,13 @@ function rows(nodes, edges, nodeTypes, run) {
         for (var k = 0; k < edges.length; ++k) {
             var edge = edges[k];
             if (edge.to.nodeId === node.id)
-                inputs.push({ edgeId: edge.id, port: portLabel(spec, "in", edge.to.port), other: titleOf(edge.from.nodeId), otherPort: portLabel(Graph.specOf(nodeTypes, (byId[edge.from.nodeId] || {}).type), "out", edge.from.port) });
+                inputs.push({ edgeId: edge.id, at: portIndex(spec.inputs, edge.to.port), rank: rank[edge.from.nodeId], port: portLabel(spec, "in", edge.to.port), other: titleOf(edge.from.nodeId), otherPort: portLabel(Graph.specOf(nodeTypes, (byId[edge.from.nodeId] || {}).type), "out", edge.from.port) });
             if (edge.from.nodeId === node.id)
                 outputs.push({ edgeId: edge.id, port: portLabel(spec, "out", edge.from.port), other: titleOf(edge.to.nodeId), otherPort: portLabel(Graph.specOf(nodeTypes, (byId[edge.to.nodeId] || {}).type), "in", edge.to.port) });
         }
+        inputs.sort(function (a, b) {
+            return a.at - b.at || a.rank - b.rank;
+        });
         result.push({
             node: node,
             spec: spec,
@@ -45,6 +54,15 @@ function rows(nodes, edges, nodeTypes, run) {
         });
     }
     return result;
+}
+
+// Where a port is in its node type's list; one it does not name comes last.
+function portIndex(ports, port) {
+    for (var i = 0; i < ports.length; ++i) {
+        if (ports[i].id === port)
+            return i;
+    }
+    return ports.length;
 }
 
 // A port's label from its node type, or its id when the type does not name it.
@@ -76,9 +94,9 @@ function ports(nodes, nodeTypes, nodeId) {
 // The other ends a port of `nodeId` can be wired to: for an input, every other
 // node's compatible output; for an output, every other node's compatible
 // input. Each is {id: "<nodeId>/<port>", nodeId, port, label, connect}, where
-// `connect` is the flow.edge.connect payload's {from, to}. A wire that is
-// already there is left out; one the MC would refuse (a loop, a second wire
-// into an input) is its to refuse.
+// `connect` is the flow.edge.connect payload's {from, to}. An input that has a
+// feeder is offered again, since it takes several; two ports already joined are
+// left out. A wire the MC would refuse (a loop) is its to refuse.
 function ends(nodes, edges, nodeTypes, nodeId, side, port) {
     var node = find(nodes, nodeId);
     if (!node)
@@ -97,21 +115,12 @@ function ends(nodes, edges, nodeTypes, nodeId, side, port) {
                 continue;
             var from = side === "in" ? { nodeId: other.id, port: candidate.id } : { nodeId: nodeId, port: port };
             var to = side === "in" ? { nodeId: nodeId, port: port } : { nodeId: other.id, port: candidate.id };
-            if (wired(edges, from, to))
+            if (Graph.wireBetween(edges, from, to))
                 continue;
             result.push({ id: other.id + "/" + candidate.id, nodeId: other.id, port: candidate.id, label: Graph.titleOf(other, spec) + " · " + candidate.label, connect: { from: from, to: to } });
         }
     }
     return result;
-}
-
-function wired(edges, from, to) {
-    for (var i = 0; i < edges.length; ++i) {
-        var edge = edges[i];
-        if (edge.from.nodeId === from.nodeId && edge.from.port === from.port && edge.to.nodeId === to.nodeId && edge.to.port === to.port)
-            return true;
-    }
-    return false;
 }
 
 function find(nodes, id) {

@@ -34,6 +34,11 @@ Feature: Flows on a phone
       Then the "Template" node says "Input ← Manual trigger · Event"
       And the "Manual trigger" node says "Event → Template · Input"
 
+    Scenario: An input with several feeders lists each in the order they run
+      Given the flow "Triage" has a "Template" node fed by a "Manual trigger" node below a "Schedule" node
+      When the user opens the flow "Triage"
+      Then the "Template" node's feeders read "Input ← Schedule · Event, Input ← Manual trigger · Event"
+
     Scenario: Back from an open flow goes to the list of flows, and back again leaves it
       Given the user has the flow "Triage" open
       When the user goes back
@@ -49,6 +54,13 @@ Feature: Flows on a phone
       And the user has the flow "Triage" open
       When the user asks to connect the "Post to Slack" node's "Text" input
       Then the user is offered "Template · Text"
+
+    Scenario: "Connect…" offers an input that is already fed, but no pair already joined
+      Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
+      And the flow "Triage" has a "Schedule" node
+      And the user has the flow "Triage" open
+      When the user asks to connect the "Template" node's "Input" input
+      Then the user is offered "Schedule · Event"
 
     Scenario: A node's settings open in a sheet, and back closes it
       Given the flow "Triage" has a "Template" node

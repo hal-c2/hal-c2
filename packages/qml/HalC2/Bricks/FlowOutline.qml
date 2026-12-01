@@ -43,6 +43,12 @@ ListView {
         return Outline.ends(nodes, edges, nodeTypes, nodeId, side, port);
     }
 
+    // Whether the two ports of an end's {from, to} are joined already: wiring
+    // them again is no edit, so a host sends nothing.
+    function joined(connect) {
+        return Graph.wireBetween(edges, connect.from, connect.to) !== null;
+    }
+
     // The wires a node has, as the outline writes them: {edgeId, label}.
     function wiresOf(nodeId) {
         const row = Outline.rows(nodes, edges, nodeTypes, run).find(candidate => candidate.node.id === nodeId);
@@ -85,6 +91,8 @@ ListView {
             return Theme.palette.color("errorForeground", "#ef4444");
         case "waiting":
             return Theme.palette.color("warningForeground", "#f59e0b");
+        // Skipped (an input had no completed feeder) and cancelled are muted:
+        // the row of a skipped node is dimmed too, never drawn as failing.
         default:
             return muted;
         }
@@ -171,6 +179,8 @@ ListView {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 2
+                // A skipped node's words are dimmed; its buttons still work.
+                opacity: row.modelData.status === "skipped" ? 0.55 : 1
 
                 RowLayout {
                     Layout.fillWidth: true
