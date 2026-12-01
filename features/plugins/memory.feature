@@ -1,0 +1,210 @@
+# Sources:
+#   plugins/memory/plugin.json (permissions, the page)
+#   plugins/memory/mc/memory.ex (agent tools, scopes, following turns, proposals, keeping memory, the memory topic)
+#   plugins/memory/mc/graph.ex (entities, relations, observations and their provenance; proposals; search, open, read)
+#   plugins/memory/mc/guard.ex (secrets redacted, tools that bring outside content in, project keys)
+#   plugins/memory/ui/MemoryPage.qml (scopes, provenance, the review queue, edit and delete)
+#   apps/server-ex/lib/hal_c2/plugins/host.ex (await_feed/2, thread_project/2, history/3, projects/1 for plugins)
+#   apps/server-ex/lib/hal_c2/plugins/feed.ex (turn events reach a plugin in order, one at a time)
+#   docs/user/memory.md
+#
+# The MC scenarios run from apps/server-ex with
+#   mise exec -- mix features plugins/memory.feature
+# (steps in test/steps/plugins/memory_steps.exs); what the agents call is fed to the
+# plugin as the MC's turn feed would. The page is covered by
+# plugins/memory/test/tst_MemoryPage.qml against a fake MC part; desktop tst_Features
+# steps are the follow-up that takes the @backlog-desktop tags off, and phones show
+# no plugin pages yet (@backlog-mobile).
+
+@plugin-memory
+Feature: Memory
+  The memory plugin is memory every agent shares, whatever its provider: entities
+  (people, services, conventions, decisions), the relations between them and
+  observations about them. Agents search, read and change it through the plugin's
+  tools in HAL-C2's MCP server. Memory is the user's, read in every project, or a
+  project's, shared by every clone and worktree of its repository. Each observation
+  keeps the thread, provider and model that wrote it, when, and how far to trust it.
+  A conversation that took in outside content may still read memory, but what it
+  writes waits for the user to approve it on the Memory page.
+
+  Background:
+    Given an MC running the memory plugin
+    And a project "api" whose remote is "git@github.com:acme/api.git"
+
+  Rule: Agents of every provider share one memory through the plugin's tools
+
+    @mc
+    Scenario: What one agent remembers, an agent of another provider finds
+      Given a Codex thread "Auth" and a Claude thread "Billing" in "api"
+      When the agent in "Auth" remembers that "auth-service" "Issues JWTs that last 15 minutes"
+      And the agent in "Billing" searches memory for "jwt"
+      Then it finds "auth-service" holding "Issues JWTs that last 15 minutes"
+      And that was written by the agent of "Auth" on "codex", trusted as "agent"
+
+    @mc
+    Scenario: Agents get a small set of memory tools
+      Given a Codex thread "Auth" in "api"
+      Then the agent in "Auth" has the memory tools search, open, read, create, add observations and delete
+
+    @mc
+    Scenario: Every clone of a repository shares its memory, and a project without a remote keeps its own
+      Given a project "api-clone" whose remote is "https://github.com/Acme/API.git"
+      And a project "scratch" without a remote
+      And Codex threads "Auth" in "api", "Clone" in "api-clone" and "Notes" in "scratch"
+      When the agent in "Auth" remembers that "auth-service" "Issues JWTs"
+      Then the agent in "Clone" finds "auth-service" in memory
+      And the agent in "Notes" does not find "auth-service" in memory
+
+    @mc
+    Scenario: What holds for the user is read in every project
+      Given a project "scratch" without a remote
+      And Codex threads "Auth" in "api" and "Notes" in "scratch"
+      When the agent in "Auth" remembers for the user that "style" "Prefers small pull requests"
+      Then the agent in "Notes" finds "style" in memory
+
+    @mc
+    Scenario: An agent deletes what became wrong
+      Given a Codex thread "Auth" in "api"
+      And the agent in "Auth" remembered that "auth-service" "Issues JWTs"
+      When the agent in "Auth" deletes "auth-service" from memory
+      Then the agent in "Auth" does not find "auth-service" in memory
+
+    @mc
+    Scenario: A fact about an entity memory does not have is refused
+      Given a Codex thread "Auth" in "api"
+      When the agent in "Auth" adds "Issues JWTs" to "auth-service"
+      Then memory tells the agent "No entity auth-service in this memory; create it first."
+
+  Rule: A conversation that took in outside content proposes what it writes
+
+    @mc
+    Scenario Outline: A thread that called <tool> still reads memory, but its writes wait for the user
+      Given a Codex thread "Auth" in "api"
+      And the agent in "Auth" remembered that "auth-service" "Issues JWTs"
+      When the agent in "Auth" calls <tool>
+      And the agent in "Auth" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user
+      And the agent in "Auth" finds "auth-service" in memory without "Tokens last a day"
+      And the Memory page has a proposal from "Auth" to remember "Tokens last a day"
+
+      Examples:
+        | tool                            |
+        | "WebFetch"                      |
+        | "web_search"                    |
+        | "github.get_issue"              |
+        | "mcp__hal-c2__preview_navigate" |
+
+    @mc
+    Scenario: HAL-C2's own tools and the agent's own work bring nothing in from outside
+      Given a Codex thread "Auth" in "api"
+      When the agent in "Auth" calls "Bash"
+      And the agent in "Auth" calls "hal-c2.delegate_task"
+      And the agent in "Auth" remembers that "auth-service" "Issues JWTs"
+      Then the agent in "Auth" finds "auth-service" in memory
+
+    @mc
+    Scenario: The user approves a proposal, which keeps who proposed it
+      Given a Codex thread "Auth" in "api" whose agent called "WebFetch"
+      And the agent in "Auth" remembers that "auth-service" "Tokens last a day"
+      When the user approves the proposal on the Memory page
+      Then the agent in "Auth" finds "auth-service" holding "Tokens last a day"
+      And that was written by the agent of "Auth" on "codex", trusted as "human-approved"
+      And the Memory page has no proposals
+
+    @mc
+    Scenario: The user rejects a proposal, and memory stays as it was
+      Given a Codex thread "Auth" in "api" whose agent called "WebFetch"
+      And the agent in "Auth" remembers that "auth-service" "Tokens last a day"
+      When the user rejects the proposal on the Memory page
+      Then the Memory page has no proposals
+      And the agent in "Auth" does not find "auth-service" in memory
+
+    @mc
+    Scenario: A new conversation in the thread writes straight to memory again
+      Given a Codex thread "Auth" in "api" whose agent called "WebFetch"
+      When the agent in "Auth" starts a new conversation
+      And the agent in "Auth" remembers that "auth-service" "Issues JWTs"
+      Then the agent in "Auth" finds "auth-service" in memory
+
+    @mc
+    Scenario: A thread whose turn the plugin did not follow from its start proposes
+      Given a Codex thread "Auth" in "api" whose turn started before the memory plugin heard of it
+      When the agent in "Auth" remembers that "auth-service" "Issues JWTs"
+      Then the agent is told its change waits for the user
+
+    @mc
+    Scenario: A conversation the plugin joins late is judged by the turns it ran before
+      Given a Codex thread "Auth" in "api" whose earlier turn called "WebFetch" while the memory plugin was off
+      When the agent in "Auth" continues its conversation
+      And the agent in "Auth" remembers that "auth-service" "Issues JWTs"
+      Then the agent is told its change waits for the user
+
+  Rule: Memory never keeps a secret
+
+    @mc
+    Scenario: A token in what an agent remembers is redacted, and the agent is told
+      Given a Codex thread "Auth" in "api"
+      When the agent in "Auth" remembers that "deploy" "Deploy with ghp_abcdefghijklmnopqrstuvwxyz0123"
+      Then the agent is told a secret was redacted
+      And the agent in "Auth" finds "deploy" holding "Deploy with [redacted]"
+
+  Rule: The user owns memory: every way in has a way out
+
+    @mc
+    Scenario: The user edits a fact, which becomes theirs
+      Given a Codex thread "Auth" in "api"
+      And the agent in "Auth" remembered that "auth-service" "Issues JWTs"
+      When the user changes that fact to "Issues JWTs signed with RS256" on the Memory page
+      Then the agent in "Auth" finds "auth-service" holding "Issues JWTs signed with RS256"
+      And that was written by the agent of "Auth" on "codex", trusted as "human-approved"
+
+    @mc
+    Scenario: The user deletes a fact, and forgets a project's memory
+      Given a Codex thread "Auth" in "api"
+      And the agent in "Auth" remembered that "auth-service" "Issues JWTs"
+      And the agent in "Auth" remembered that "billing" "Bills monthly"
+      When the user deletes the fact "Issues JWTs" on the Memory page
+      Then the agent in "Auth" finds "auth-service" in memory without "Issues JWTs"
+      When the user forgets the memory of "acme/api" on the Memory page
+      Then the agent in "Auth" does not find "billing" in memory
+      And the Memory page lists only the user's memory
+
+    @mc
+    Scenario: Memory outlives a restart of the plugin
+      Given a Codex thread "Auth" in "api"
+      And the agent in "Auth" remembered that "auth-service" "Issues JWTs"
+      When the memory plugin restarts
+      Then the agent in "Auth" finds "auth-service" in memory
+
+    @mc
+    Scenario: Memory that cannot be read is held until the user starts afresh
+      Given a Codex thread "Auth" in "api"
+      And the memory plugin's file holds something that is not memory
+      When the memory plugin restarts
+      Then the agent in "Auth" is told memory is held when it searches memory
+      And the Memory page says memory is held
+      When the user starts afresh on the Memory page
+      Then the unreadable file is kept beside the new memory
+      And the agent in "Auth" searches memory and finds it empty
+
+  Rule: The Memory page shows memory by scope, and the user reviews and changes it
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: The page lists memory by scope with where each fact came from
+      Given the agent of "Auth" on codex remembered that "auth-service" "Issues JWTs" in "acme/api"
+      When the user opens the Memory page
+      Then it lists the user's memory and the memory of "acme/api"
+      And opening "acme/api" shows "auth-service" with "Issues JWTs", by "Auth" on codex, trusted as agent
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: The page's review queue approves or rejects each proposal
+      Given the agent of "Auth" proposed remembering "Tokens last a day" after calling "WebFetch"
+      When the user opens the Memory page
+      Then the review queue shows the proposal, why it waits and which thread made it
+      And the user can approve it or reject it
+
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: The user edits, deletes and adds facts, and forgets a scope, on the page
+      Given the memory of "acme/api" holds "auth-service" with "Issues JWTs"
+      When the user opens the Memory page on "acme/api"
+      Then the user can change "Issues JWTs", delete it, add a fact and forget the scope

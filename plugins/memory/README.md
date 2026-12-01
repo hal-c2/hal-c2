@@ -1,0 +1,86 @@
+# Memory
+
+Memory every agent shares, whatever its provider: entities (people, services,
+conventions, decisions), the relations between them and observations about them.
+Agents of every provider reach it through six tools in HAL-C2's MCP server. Each
+fact keeps the thread, provider and model that wrote it, when, and how far to
+trust it. How to use it is in [docs/user/memory.md](../../docs/user/memory.md);
+what it does, scenario by scenario, is in
+[features/plugins/memory.feature](../../features/plugins/memory.feature).
+
+It is an ordinary MC plugin and needs nothing from this repository but the
+plugin API: copy the folder into an MC's `plugins` folder to install it.
+
+## The package
+
+- `plugin.json`: the name, description, the permissions it asks for and why, and
+  the page it adds.
+- `mc/memory.ex`: the MC part. It offers the agent tools, follows turns, decides
+  whether a write is kept or waits for review, keeps the graph on disk and
+  publishes the `memory` topic the page follows.
+- `mc/graph.ex`: the graph and its proposals as plain functions: validating
+  writes, applying them, search, open and read.
+- `mc/guard.ex`: secrets redacted, the tools that bring outside content in, and
+  the key of a project's memory.
+- `ui/MemoryPage.qml`: the **Memory** page. `test/tst_MemoryPage.qml` runs it
+  against a fake MC part.
+
+## The tools
+
+`memory_search`, `memory_open` (entities by name, with their relations),
+`memory_read` (an outline of at most 200 entities, with as many of each one's
+newest observations as asked, up to 20), `memory_create` (entities, relations,
+and observations of entities that exist), `memory_add_observations` and
+`memory_delete`. Each takes a `scope`, `user` or `project`, and reads both when
+it is left out; writes go to the project's memory unless they say `user`. Every
+call is bounded: 20 search hits, 20 entities opened, 50 items written at once,
+2,000 characters an observation, 200 observations an entity and 2,000 entities
+a scope.
+
+## Scopes
+
+- **The user's**, read in every thread on the MC.
+- **A project's**, keyed by its git remote as the MC reads it (`git:<host>/<owner>/<repo>`,
+  lower-cased), so every clone and worktree of a repository shares it whatever
+  its path. A project without a remote the MC can read gets `project:<id>`, its
+  own. A path on disk is never a key.
+
+## What the plugin observes, and what it cannot
+
+The plugin API gives a plugin turns as events (`turns:observe`): when a turn
+starts, with its provider, model and whether it starts a new conversation, and
+each item, with the name of the tool it called. That is all the poisoning guard
+reads. Nothing of a turn is kept.
+
+- A thread whose conversation called a tool that brings outside content in may
+  still read memory, but what it writes waits for the user as a proposal. Outside
+  content is a tool by name: web fetch and search under the names providers give
+  them, any MCP server's tool other than HAL-C2's, and HAL-C2's browser and device
+  tools (`preview_*`, `device_*`). The thread writes straight to memory again once
+  its agent starts a new conversation.
+- A tool is judged by its name only. A shell command that downloads a page
+  (`curl` in `Bash`) is not seen as outside content, and neither is what a
+  file in the repository says.
+- A conversation the plugin did not follow from its start (it was off, or was
+  restarted) is judged by its ended turns as the MC keeps them. A turn a
+  provider's subagent worked in counts as outside content, since the
+  subagent's calls are out of the plugin's sight. If the history cannot be read,
+  or turn events were dropped, the thread's writes wait for review.
+- Which thread wrote a fact is known for certain: the MCP server binds each
+  tool call to its thread. Which provider and model wrote it is what the
+  thread's last turn started with.
+- Secrets that look like one (provider and cloud tokens, private keys, JWTs,
+  credentials in a URL, `password=…`-style assignments) are replaced by
+  `[redacted]` before anything is kept, in what agents and the user write alike,
+  and the agent is told. Anything else secret is up to the agents and the user.
+
+## Keeping memory
+
+The graph is kept in `memory.json` in the plugin's data folder, written whole
+(to a temporary file, then renamed) after each change. A file that cannot be
+read is left alone and memory is held: the tools refuse until the user reads it
+again or starts afresh on the page, which keeps the unreadable file beside the
+new one as `memory.json.unreadable-<time>`. Proposals are kept with the graph.
+Which threads took in outside content is not kept: after a restart, what a
+thread writes waits for review until its next turn starts, and the plugin then
+judges its conversation by its history.

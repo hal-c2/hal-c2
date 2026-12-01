@@ -1,0 +1,32 @@
+{
+  "id": "memory",
+  "name": "Memory",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Memory every agent shares, whatever its provider: people, services, conventions and decisions, and what is known about each, kept for you and for each repository. Every fact keeps which thread and agent wrote it and when. An agent that has read the web or another outside source can still read memory, but what it wants to remember waits for you to approve it here.",
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/memory",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "permissions": [
+    {
+      "id": "agentTools",
+      "reason": "Agents search, read and change memory through tools of this plugin."
+    },
+    {
+      "id": "turns:observe",
+      "reason": "To know which project a thread is in, and whether its conversation took in outside content (a web page, a search, the browser, another MCP server), whose writes then wait for your review. Only the names of the tools agents call are looked at; nothing of a turn is kept."
+    },
+    {
+      "id": "projects:read",
+      "reason": "To key each project's memory by its git remote, so every clone and worktree of a repository shares it."
+    },
+    {
+      "id": "threads:read",
+      "reason": "To record which thread wrote each fact, by its title, and to name a project without a remote."
+    }
+  ],
+  "contributes": {
+    "pages": [{ "id": "memory", "title": "Memory", "qml": "ui/MemoryPage.qml" }]
+  }
+}

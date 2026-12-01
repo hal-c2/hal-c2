@@ -1,0 +1,119 @@
+defmodule HalC2Plugins.Memory.Guard do
+  @moduledoc """
+  What the memory plugin checks before it stores anything, as plain functions:
+
+    * `redact/1` blanks what looks like a secret (tokens, keys, passwords) in text an
+      agent or the user gives, so memory never holds one;
+    * `external?/1` says whether a tool an agent called brings outside content into its
+      conversation (a web page, a search, the browser, another MCP server), which is
+      what makes a thread's writes wait for review;
+    * `project_key/2` names a project's memory by its git remote, so every clone and
+      worktree of one repository shares it, and by the MC's project id only when the
+      project has no remote it can be known by.
+  """
+
+  @redacted "[redacted]"
+
+  # Each pattern matches a whole secret; `key=value` forms keep the key so the
+  # observation still reads.
+  @secrets [
+    # PEM private keys, whole block.
+    ~r/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|\z)/s,
+    # GitHub, GitLab, Slack, OpenAI and Anthropic, Google, AWS, Stripe, npm tokens.
+    ~r/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/,
+    ~r/\bglpat-[A-Za-z0-9_-]{20,}/,
+    ~r/\bxox[abposr]-[A-Za-z0-9-]{10,}|\bxapp-[A-Za-z0-9-]{10,}/,
+    ~r/\bsk-(ant-)?[A-Za-z0-9_-]{20,}/,
+    ~r/\bAIza[0-9A-Za-z_-]{35}/,
+    ~r/\b(AKIA|ASIA)[0-9A-Z]{16}\b/,
+    ~r/\b[rs]k_live_[0-9A-Za-z]{16,}/,
+    ~r/\bnpm_[A-Za-z0-9]{30,}/,
+    # A JSON web token.
+    ~r/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
+    # Credentials in a URL: scheme://user:secret@host.
+    ~r{(?<=://)[^/\s:@]+:[^/\s@]+(?=@)}
+  ]
+
+  # `Authorization: Bearer x`, `password = x`, `"api_key": "x"`: the value goes.
+  @assigned ~r/(?i)(\bbearer\s+|\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*["']?)([^\s"',;]{6,})/
+
+  @doc """
+  `text` with each secret it holds replaced by `[redacted]`, and how many were.
+  """
+  def redact(text) when is_binary(text) do
+    {text, count} =
+      Enum.reduce(@secrets, {text, 0}, fn pattern, {text, count} ->
+        {Regex.replace(pattern, text, @redacted), count + length(Regex.scan(pattern, text))}
+      end)
+
+    assigned =
+      @assigned |> Regex.scan(text) |> Enum.count(fn [_, _, value] -> value != @redacted end)
+
+    text =
+      Regex.replace(@assigned, text, fn
+        whole, _key, @redacted -> whole
+        _whole, key, _value -> key <> @redacted
+      end)
+
+    {text, count + assigned}
+  end
+
+  # The tools that fetch or search the web, by the names providers give them
+  # (Claude's `WebFetch`, Codex's and HAL-C2's `web_search`, OpenCode's `webfetch`),
+  # compared without case, `_` or `-`.
+  @web ~w(webfetch websearch fetch webrequest browse browser)
+  # HAL-C2's own MCP server, whose tools are safe but for its browser.
+  @own ~w(hal-c2 hal_c2)
+  # HAL-C2's tools that read pages or devices from outside.
+  @own_external ~w(preview_ device_)
+
+  @doc """
+  Whether a tool call named `tool` (as plugins hear it: Claude's `mcp__<server>__<tool>`,
+  Codex's `<server>.<tool>`, or a provider's own name) brings outside content into the
+  conversation that made it. A name it does not know is no outside content: the
+  plugin can only judge tools by name.
+  """
+  def external?(tool) when is_binary(tool) do
+    case server_tool(tool) do
+      {server, name} when server in @own ->
+        Enum.any?(@own_external, &String.starts_with?(name, &1))
+
+      {_server, _name} ->
+        true
+
+      nil ->
+        bare(tool) in @web or String.starts_with?(bare(tool), "websearch") or
+          String.starts_with?(bare(tool), "webfetch")
+    end
+  end
+
+  def external?(_tool), do: false
+
+  defp server_tool("mcp__" <> rest) do
+    case String.split(rest, "__", parts: 2) do
+      [server, name] when server != "" and name != "" -> {server, name}
+      _ -> nil
+    end
+  end
+
+  defp server_tool(tool) do
+    case String.split(tool, ".", parts: 2) do
+      [server, name] when server != "" and name != "" -> {server, name}
+      _ -> nil
+    end
+  end
+
+  defp bare(tool), do: tool |> String.downcase() |> String.replace(["_", "-", " "], "")
+
+  @doc """
+  The key of a project's memory: `git:<host>/<owner>/<name>` from its remote as the MC
+  reads it (`%{"host", "repository"}`, as `HalC2.Plugins.Host.projects/1` gives it),
+  lower-cased so every clone spelling the remote differently agrees, or
+  `project:<id>` when it has none.
+  """
+  def project_key(%{"host" => host, "repository" => repository}, _project_id)
+      when is_binary(host) and host != "" and is_binary(repository) and repository != "",
+      do: String.downcase("git:#{host}/#{repository}")
+
+  def project_key(_remote, project_id), do: "project:#{project_id}"
+end

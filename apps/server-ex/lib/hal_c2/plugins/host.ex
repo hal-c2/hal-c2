@@ -960,6 +960,27 @@ defmodule HalC2.Plugins.Host do
     )
   end
 
+  @doc """
+  Waits until plugin `id`'s feed has delivered every turn event sent to it before this
+  call: `:ok`, or `:busy` when it has not within `timeout` ms. For a plugin whose agent
+  tools answer by what it heard of the calling thread's turn (a tool call the turn made
+  just before), so it never answers from a feed that lags. Call it from the agent tool's
+  own process, never the plugin's: the feed delivers each event by calling the plugin.
+  """
+  def await_feed(id, timeout \\ 5_000) do
+    feeds = for {pid, %{id: ^id}} <- Plugins.Feed.lookup(:observe), do: pid
+
+    if Enum.all?(feeds, &delivered?(&1, timeout)), do: :ok, else: :busy
+  end
+
+  # A system message is handled after the events queued before it.
+  defp delivered?(pid, timeout) do
+    _ = :sys.get_state(pid, timeout)
+    true
+  catch
+    :exit, _ -> false
+  end
+
   @ended ~w(completed interrupted failed cancelled)
 
   defp turns(stream, limit, cut) do
