@@ -126,10 +126,10 @@ defmodule HalC2.Claude.Session do
             })
 
           servers =
-            if opts[:mcp],
+            if opts[:mcp] || opts[:mcp_connectors] not in [nil, []],
               do: [
                 Protocol.control_request("mcp", "mcp_set_servers", %{
-                  "servers" => Protocol.mcp_servers(opts[:mcp])
+                  "servers" => Protocol.mcp_servers(opts[:mcp], opts[:mcp_connectors] || [])
                 })
               ],
               else: []

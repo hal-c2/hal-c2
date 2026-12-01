@@ -20,7 +20,8 @@ defmodule HalC2.Settings do
 
   Hub management keys and sensitive provider variables never stay in the document:
   `HalC2.UsageLimitSources.seal_keys/2` and `HalC2.ProviderSecrets.seal/2` move them to
-  the secret store on every write, so nothing a client reads carries one.
+  the secret store on every write, so nothing a client reads carries one. So do an
+  MCP connector's sensitive env and header values (`HalC2.Mcp.Connectors.seal/2`).
 
   The settings that belong to the person rather than the machine
   (`HalC2.Settings.Shared`) follow them across their cluster. Each carries a stamp in
@@ -58,7 +59,8 @@ defmodule HalC2.Settings do
                      textGenerationModelSelection sourceControlWriterModelSelection
                      sourceControlWritingStyle threadTitleInstructions pullRequestMergeMethod sidebarAutoSettleOnMerge
                      sidebarAutoSettleAfterDays continueThreadsAfterServerUpdate
-                     responseStreamingMode projectEnvironment projectEnvironmentFile)
+                     responseStreamingMode projectEnvironment projectEnvironmentFile
+                     disabledMcpConnectors)
 
   @doc """
   The settings as they apply to one project: its `projectSettingsOverrides` entry
@@ -506,13 +508,14 @@ defmodule HalC2.Settings do
     {settings, changed} = HalC2.UsageLimitSources.seal_keys(settings, %{})
     {settings, secrets_changed} = HalC2.ProviderSecrets.seal(settings, settings)
     {settings, password_changed} = HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
+    {settings, connectors_changed} = HalC2.Mcp.Connectors.seal(settings, settings)
 
     # Taken before the startup write below replaces the file: what changed while this
     # MC was down is stamped at the time its file changed, not at this restart, or an
     # offline edit would outrank a member's newer one (`start_shared/1`).
     document_at = file_ms(path)
 
-    if records_changed or changed or secrets_changed or password_changed,
+    if records_changed or changed or secrets_changed or password_changed or connectors_changed,
       do: write!(path, settings)
 
     schedule_check()
@@ -933,8 +936,11 @@ defmodule HalC2.Settings do
     {settings, password_changed} =
       HalC2.ProviderSecrets.seal_server_passwords(settings, state.settings)
 
-    if write? or records_changed or keys_changed or secrets_changed or password_changed,
-      do: write!(state.path, settings)
+    {settings, connectors_changed} = HalC2.Mcp.Connectors.seal(settings, state.settings)
+
+    if write? or records_changed or keys_changed or secrets_changed or password_changed or
+         connectors_changed,
+       do: write!(state.path, settings)
 
     state =
       put_shared(

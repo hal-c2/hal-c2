@@ -131,6 +131,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp mcp(_state, %{sandbox: true} = turn), do: HalC2.OpenShell.Review.mcp(turn)
   defp mcp(state, turn), do: HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
 
+  # The user's own MCP connectors (`HalC2.Mcp.Connectors`), read at launch like
+  # HAL-C2's server: an edit restarts the CLI with the next turn. A sandboxed
+  # review's agent gets none.
+  defp mcp_connectors(_state, %{sandbox: true}), do: []
+  defp mcp_connectors(state, _turn), do: HalC2.Mcp.Connectors.for_thread(state.thread_id)
+
   defp workers_only?(%{sandbox: true}, _mcp), do: false
   defp workers_only?(_turn, mcp), do: HalC2.Mcp.workers_only?(mcp)
 
@@ -436,6 +442,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       |> auto_compact(Entities.instance(ids))
       |> with_launch_args(turn, Entities.instance(ids))
       |> Map.put(:mcp, mcp(state, turn))
+      |> Map.put(:mcp_connectors, mcp_connectors(state, turn))
       |> then(&Map.put(&1, :workers_only, workers_only?(turn, &1.mcp)))
       |> then(&Map.put(&1, :disallowed_tools, disallowed_tools(&1.workers_only, turn)))
       |> Map.put(:instance, Entities.instance(ids))
@@ -1240,6 +1247,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp upgrade_launch(%{} = launch, %{last_ids: %{} = ids, thread_id: thread_id}) do
     launch
     |> Map.put_new_lazy(:mcp, fn -> HalC2.Mcp.for_agent(thread_id, Entities.instance(ids)) end)
+    |> Map.put_new_lazy(:mcp_connectors, fn -> HalC2.Mcp.Connectors.for_thread(thread_id) end)
     |> Map.put_new(:disallowed_tools, [])
     |> then(&Map.put_new(&1, :workers_only, kept_to_workers?(&1.disallowed_tools)))
     |> Map.put_new(:context_window, 200_000)
@@ -1951,6 +1959,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       thinking_display: Map.get(turn.launch, :thinking_summaries, false),
       tools: if(Map.get(turn, :read_only), do: ["Read", "Glob", "Grep"]),
       mcp: turn.launch.mcp,
+      mcp_connectors: Map.get(turn.launch, :mcp_connectors, []),
       mcp_allowed:
         if(Map.get(turn, :read_only) and turn.launch.mcp,
           do: HalC2.Mcp.Tools.read_only_allowed()
