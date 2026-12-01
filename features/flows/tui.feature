@@ -33,6 +33,15 @@ Feature: Flows in the terminal
       Then the MC is asked to create the flow "Release notes"
       And the outline of "Release notes" says it has no nodes yet
 
+    Scenario: A flow created after the user moved on does not take over
+      Given the MC has a flow "Triage" that is on
+      And the MC is slow to create flows
+      When the user opens the flows from the command palette
+      And the user creates a flow named "Release notes"
+      And the user opens "Triage" from the flows list
+      And the MC finishes creating the flow
+      Then the outline is titled "Triage"
+
     Scenario: Renaming a flow
       Given the MC has a flow "Triage" that is on
       When the user opens the flow "Triage"
@@ -137,18 +146,36 @@ Feature: Flows in the terminal
       Then the MC is asked to clear the node's label
       And the node's page is titled "2. Filter"
 
-    Scenario: Each kind of setting is edited its own way
+    Scenario: A text setting is typed
       When the user opens the node "Only bugs"
       And the user sets the node's "Contains" to "bug"
       Then the node's setting "contains" is the text "bug"
-      When the user sets the node's "Limit" to "20"
+
+    Scenario: A number setting is typed
+      When the user opens the node "Only bugs"
+      And the user sets the node's "Limit" to "20"
       Then the node's setting "limit" is the number 20
-      When the user toggles the node's "Ignore case"
+
+    Scenario: An on or off setting is toggled
+      When the user opens the node "Only bugs"
+      And the user toggles the node's "Ignore case"
       Then the node's setting "ignoreCase" is on
-      When the user chooses "Any word" for the node's "Match"
+
+    Scenario: A choice setting is picked from its options
+      When the user opens the node "Only bugs"
+      And the user chooses "Any word" for the node's "Match"
       Then the node's setting "match" is the text "any"
-      When the user sets the node's "Channels" to "bugs, support"
+
+    Scenario: A list setting is typed with commas between its entries
+      When the user opens the node "Only bugs"
+      And the user sets the node's "Channels" to "bugs, support"
       Then the node's setting "channels" is the list "bugs" and "support"
+
+    Scenario: A list entry that holds a comma stays one entry
+      Given the node "Only bugs" lists the channels "bugs, urgent" and "support"
+      When the user opens the node "Only bugs"
+      And the user adds "triage" to the list in the node's "Channels"
+      Then the node's setting "channels" is the list "bugs, urgent", "support" and "triage"
 
     Scenario: A long text keeps its lines
       When the user opens the node "Only bugs"
@@ -172,6 +199,22 @@ Feature: Flows in the terminal
       When the user adds a node, searching for "summarize" and choosing "Summarize"
       Then the MC is asked to add a "ai.summarize" node to the right of the others
       And the node's page is titled "4. Summarize"
+
+    Scenario: Node types that arrive late fill the open catalog
+      Given the MC is slow to list its node types
+      When the user opens the flow "Triage" again
+      And the user adds a node, searching for "summarize" before the types arrive
+      Then the page says it is loading the node types
+      When the MC lists its node types
+      Then the choices offer "Summarize" and keep the search "summarize"
+      And the choices leave out the node type "Filter"
+
+    Scenario: A node added after the user moved on does not take over
+      Given the MC is slow to add nodes
+      When the user adds a node, searching for "summarize" and choosing "Summarize"
+      And the user opens the node "Only bugs"
+      And the MC finishes adding the node
+      Then the node's page is titled "2. Only bugs"
 
     Scenario: Connecting two nodes offers only ports that fit
       Given "Triage" also has an unconnected "Summarize" node

@@ -21,4 +21,5 @@ not start the run, or a node whose required input got nothing, and what depends 
 **Picture** draws the whole flow as text. It can't be edited there.
 
 A setting is typed on one line: separate the entries of a list with commas, and write `\n`
-where a long text starts a new line.
+where a long text starts a new line. When an entry itself holds a comma, write the list as
+JSON: `["bugs, urgent", "support"]`.

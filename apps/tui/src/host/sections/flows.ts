@@ -57,9 +57,10 @@ interface Option {
 
 interface Picker {
   readonly title: string;
-  readonly options: ReadonlyArray<Option>;
+  /** Read on every rebuild, so what arrives while the picker is open shows up. */
+  readonly options: () => ReadonlyArray<Option>;
   /** What the picker says when it has nothing to offer. */
-  readonly empty: string;
+  readonly empty: () => string;
   /** Whether the user can narrow it by words; the words typed so far. */
   readonly query: string | null;
   /** The row to return to when the picker closes. */
@@ -101,10 +102,39 @@ const runTone = (status: string): SectionTone =>
           ? "warning"
           : "dim";
 
+/** A list as typed: entries separated by commas, or a JSON array when it starts with `[`. */
+function readList(text: string): unknown {
+  if (text.startsWith("[")) {
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  return text
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+/** Whether the entries joined with commas read back as the same list. */
+const commaSafe = (entries: ReadonlyArray<unknown>) =>
+  entries.every(
+    (entry, at) =>
+      typeof entry === "string" &&
+      entry !== "" &&
+      entry === entry.trim() &&
+      !/[,\r\n]/.test(entry) &&
+      !(at === 0 && entry.startsWith("[")),
+  );
+
 /** A config value as its one-line field holds it. */
 export function fieldText(field: PluginSettingField, value: unknown): string {
   if (value === undefined || value === null || field.type === "secret") return "";
-  if (field.type === "list") return Array.isArray(value) ? value.join(", ") : String(value);
+  if (field.type === "list") {
+    if (!Array.isArray(value)) return String(value);
+    return commaSafe(value) ? value.join(", ") : JSON.stringify(value);
+  }
   if (field.type === "object") return JSON.stringify(value);
   // The field is one line, so a long text's line breaks are written `\n`.
   if (field.type === "longText") {
@@ -126,13 +156,12 @@ export function parseFieldText(
         ? { value: number }
         : { problem: `${field.label} takes a number.` };
     }
-    case "list":
-      return {
-        value: text
-          .split(",")
-          .map((entry) => entry.trim())
-          .filter(Boolean),
-      };
+    case "list": {
+      const list = readList(text);
+      return Array.isArray(list) && list.every((entry) => typeof entry === "string")
+        ? { value: list }
+        : { problem: `${field.label} takes a JSON list of text, like ["a, b", "c"].` };
+    }
     case "object":
       if (text === "") return { value: null };
       try {
@@ -371,9 +400,11 @@ export function flowsSection(
   const create = () =>
     host.ask({ label: "Name", placeholder: "Triage new issues" }, (name) => {
       if (name === "") return;
-      call<FlowIdResult>("flow.create", { name }, "Could not create the flow", (result) =>
-        openFlow(result.flowId),
-      );
+      const asked = view;
+      call<FlowIdResult>("flow.create", { name }, "Could not create the flow", (result) => {
+        // Only while the user is still where they asked from.
+        if (view === asked) openFlow(result.flowId);
+      });
     });
 
   const rename = (flow: Flow) =>
@@ -390,35 +421,39 @@ export function flowsSection(
       }),
     );
 
-  const addNode = (flowId: FlowId) => {
-    const offered = [...types.values()].toSorted(
-      (a, b) =>
-        CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category) ||
-        a.label.localeCompare(b.label),
-    );
+  const addNode = (flowId: FlowId) =>
     pick(
       {
         title: "Add a node",
         query: "",
-        empty: typesProblem ?? (types.size === 0 ? "Loading the node types…" : "No node matches."),
-        options: offered.map((type) => ({
-          label: type.label,
-          value: `${type.category} · ${type.description}`,
-          keywords: `${type.type} ${type.pluginId ?? ""}`,
-          run: () =>
-            call<FlowNodeAddResult>(
-              "flow.node.add",
-              { flowId, type: type.type, position: placeNewNode(graph.nodes) },
-              "Could not add the node",
-              (result) => {
-                if (followed === flowId) openNode(flowId, result.nodeId);
+        empty: () =>
+          typesProblem ?? (types.size === 0 ? "Loading the node types…" : "No node matches."),
+        options: () =>
+          [...types.values()]
+            .toSorted(
+              (a, b) =>
+                CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category) ||
+                a.label.localeCompare(b.label),
+            )
+            .map((type) => ({
+              label: type.label,
+              value: `${type.category} · ${type.description}`,
+              keywords: `${type.type} ${type.pluginId ?? ""}`,
+              run: () => {
+                const asked = view;
+                call<FlowNodeAddResult>(
+                  "flow.node.add",
+                  { flowId, type: type.type, position: placeNewNode(graph.nodes) },
+                  "Could not add the node",
+                  (result) => {
+                    if (view === asked) openNode(flowId, result.nodeId);
+                  },
+                );
               },
-            ),
-        })),
+            })),
       },
       "add",
     );
-  };
 
   const update = (flowId: FlowId, nodeId: FlowNodeId, patch: Record<string, unknown>) =>
     call("flow.node.update", { flowId, nodeId, ...patch }, "Could not change the node");
@@ -444,10 +479,11 @@ export function flowsSection(
         {
           title: field.label,
           query: null,
-          empty: "Nothing to choose.",
-          options: field.options
-            .filter((option) => option.disabled !== true)
-            .map((option) => ({ label: option.label, run: () => set(option.value) })),
+          empty: () => "Nothing to choose.",
+          options: () =>
+            field.options
+              .filter((option) => option.disabled !== true)
+              .map((option) => ({ label: option.label, run: () => set(option.value) })),
         },
         `config:${field.key}`,
       );
@@ -469,20 +505,25 @@ export function flowsSection(
       {
         title: `Connect ${numbered(node)}`,
         query: null,
-        empty: "No other node has a port that fits this one's.",
-        options: connectionChoices(graph, types, node.id).map(({ from, to }) => ({
-          label: `${numbered(from.node)} · ${from.port.label} → ${numbered(to.node)} · ${to.port.label}`,
-          run: () =>
-            call(
-              "flow.edge.connect",
-              {
-                flowId,
-                from: { nodeId: from.node.id, port: from.port.id },
-                to: { nodeId: to.node.id, port: to.port.id },
-              },
-              "Could not connect",
-            ),
-        })),
+        empty: () =>
+          typesProblem ??
+          (types.size === 0
+            ? "Loading the node types…"
+            : "No other node has a port that fits this one's."),
+        options: () =>
+          connectionChoices(graph, types, node.id).map(({ from, to }) => ({
+            label: `${numbered(from.node)} · ${from.port.label} → ${numbered(to.node)} · ${to.port.label}`,
+            run: () =>
+              call(
+                "flow.edge.connect",
+                {
+                  flowId,
+                  from: { nodeId: from.node.id, port: from.port.id },
+                  to: { nodeId: to.node.id, port: to.port.id },
+                },
+                "Could not connect",
+              ),
+          })),
       },
       "connect",
     );
@@ -492,14 +533,19 @@ export function flowsSection(
       {
         title: `Disconnect ${numbered(node)}`,
         query: null,
-        empty: "This node has no connections.",
-        options: graph.edges
-          .filter((edge) => edge.from.nodeId === node.id || edge.to.nodeId === node.id)
-          .map((edge) => ({
-            label: edgeText(edge),
-            run: () =>
-              call("flow.edge.disconnect", { flowId, edgeIds: [edge.id] }, "Could not disconnect"),
-          })),
+        empty: () => "This node has no connections.",
+        options: () =>
+          graph.edges
+            .filter((edge) => edge.from.nodeId === node.id || edge.to.nodeId === node.id)
+            .map((edge) => ({
+              label: edgeText(edge),
+              run: () =>
+                call(
+                  "flow.edge.disconnect",
+                  { flowId, edgeIds: [edge.id] },
+                  "Could not disconnect",
+                ),
+            })),
       },
       "disconnect",
     );
@@ -726,7 +772,7 @@ export function flowsSection(
 
   const pickerItems = (open: Picker): SectionItem[] => {
     const words = (open.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-    const matches = open.options.filter((option) => {
+    const matches = open.options().filter((option) => {
       const text = `${option.label} ${option.value ?? ""} ${option.keywords ?? ""}`.toLowerCase();
       return words.every((word) => text.includes(word));
     });
@@ -746,7 +792,7 @@ export function flowsSection(
           }),
       });
     }
-    if (matches.length === 0) items.push({ kind: "note", text: open.empty });
+    if (matches.length === 0) items.push({ kind: "note", text: open.empty() });
     matches.forEach((option, at) => {
       items.push({
         kind: "row",

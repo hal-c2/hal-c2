@@ -4,7 +4,7 @@ import { expect } from "bun:test";
 import type { FlowNodeId, FlowRunNode } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
-import { fakeFlows, type FakeFlow, type FakeFlows } from "../fakeFlows.ts";
+import { fakeFlows, NODE_TYPES, type FakeFlow, type FakeFlows } from "../fakeFlows.ts";
 import {
   chooseRow,
   connected,
@@ -21,6 +21,8 @@ interface FlowsWorld extends SettingsWorld {
   flows?: FakeFlows;
   /** The id each node was given, by the name the scenario calls it. */
   flowNodes?: Map<string, FlowNodeId>;
+  /** Answer the call the MC is sitting on. */
+  release?: () => Promise<void>;
 }
 
 const flows = (ctx: FlowsWorld) => ctx.flows!;
@@ -137,6 +139,83 @@ step("the flows are closed", async (ctx: FlowsWorld) => {
 step("the user creates a flow named {string}", async (ctx: FlowsWorld, name: string) => {
   await chooseRow(ctx, "New flow…");
   await fillField(ctx, name);
+});
+
+/** Make the MC sit on its answer to `method` until `release` runs it. */
+function hold(ctx: FlowsWorld, method: string, answer: (payload: any) => unknown): void {
+  const gate = Promise.withResolvers<void>();
+  mc(ctx).on(method, async (payload) => {
+    await gate.promise;
+    return answer(payload);
+  });
+  ctx.held = (ctx.held ?? 0) + 1;
+  ctx.release = async () => {
+    ctx.held! -= 1;
+    gate.resolve();
+    await settle(ctx);
+  };
+}
+
+step("the MC is slow to create flows", (ctx: FlowsWorld) => {
+  hold(ctx, "flow.create", ({ name }) => ({ flowId: flows(ctx).add(name).flow.id }));
+});
+
+step("the MC is slow to add nodes", (ctx: FlowsWorld) => {
+  hold(ctx, "flow.node.add", () => ({ nodeId: addNode(ctx, only(ctx), "Summarize") }));
+});
+
+step("the MC finishes adding the node", async (ctx: FlowsWorld) => {
+  await ctx.release!();
+});
+
+step("the user opens {string} from the flows list", async (ctx: FlowsWorld, name: string) => {
+  await chooseRow(ctx, name);
+  expect(sectionState(ctx).title).toBe(name);
+});
+
+step("the MC finishes creating the flow", async (ctx: FlowsWorld) => {
+  await ctx.release!();
+});
+
+step("the MC is slow to list its node types", (ctx: FlowsWorld) => {
+  hold(ctx, "flow.nodeTypes", () => ({ nodeTypes: NODE_TYPES }));
+});
+
+// Leaving and coming back asks for the node types afresh.
+step("the user opens the flow {string} again", async (ctx: FlowsWorld, name: string) => {
+  ctx.host!.dispatch("section.close", {});
+  await runPaletteCommand(ctx, "Flows");
+  await chooseRow(ctx, name);
+  expect(sectionState(ctx).title).toBe(name);
+});
+
+step(
+  "the user adds a node, searching for {string} before the types arrive",
+  async (ctx: FlowsWorld, query: string) => {
+    await chooseRow(ctx, "Add node…");
+    await chooseRow(ctx, "Search…");
+    await fillField(ctx, query);
+  },
+);
+
+step("the page says it is loading the node types", (ctx: FlowsWorld) => {
+  expect(pageText(ctx)).toContain("Loading the node types…");
+});
+
+step("the MC lists its node types", async (ctx: FlowsWorld) => {
+  await ctx.release!();
+});
+
+step(
+  "the choices offer {string} and keep the search {string}",
+  (ctx: FlowsWorld, type: string, query: string) => {
+    expect(lines(ctx)).toContain(`Search… ${query}`);
+    expect(lines(ctx).some((line) => line.startsWith(`${type} `))).toBe(true);
+  },
+);
+
+step("the choices leave out the node type {string}", (ctx: FlowsWorld, type: string) => {
+  expect(lines(ctx).some((line) => line.startsWith(`${type} `))).toBe(false);
 });
 
 step("the MC is asked to create the flow {string}", (ctx: FlowsWorld, name: string) => {
@@ -369,6 +448,36 @@ step(
 step("the node's setting {string} is on", (ctx: FlowsWorld, key: string) => {
   expect(setting(ctx, key)).toBe(true);
 });
+
+step(
+  "the node {string} lists the channels {string} and {string}",
+  (ctx: FlowsWorld, name: string, first: string, second: string) => {
+    const flow = only(ctx);
+    const node = nodeNamed(ctx, name);
+    flow.nodes = flow.nodes.map((each) =>
+      each === node ? { ...each, config: { ...each.config, channels: [first, second] } } : each,
+    );
+    flows(ctx).changed();
+  },
+);
+
+step(
+  "the user adds {string} to the list in the node's {string}",
+  async (ctx: FlowsWorld, entry: string, row: string) => {
+    await chooseRow(ctx, row);
+    // The list is shown as JSON: the new entry goes inside its brackets.
+    const shown = sectionState(ctx).input!.value;
+    expect(shown).toEndWith("]");
+    await fillField(ctx, `${shown.slice(0, -1)},${JSON.stringify(entry)}]`);
+  },
+);
+
+step(
+  "the node's setting {string} is the list {string}, {string} and {string}",
+  (ctx: FlowsWorld, key: string, first: string, second: string, third: string) => {
+    expect(setting(ctx, key)).toEqual([first, second, third]);
+  },
+);
 
 step(
   "the node's setting {string} is the list {string} and {string}",
