@@ -97,7 +97,7 @@ Item {
     // marker, so a second paragraph stays in the item.
     // Code is drawn inside a fence longer than any it holds.
     readonly property string drawnSource: kind === "code" ? fenced(text, language)
-                                        : marker === "" ? text : marker + text.replace(/\n/g, "\n" + " ".repeat(marker.length))
+                                        : renderWikilinks(marker === "" ? text : marker + text.replace(/\n/g, "\n" + " ".repeat(marker.length)))
 
     signal commentRequested(string blockId)
     signal addBelowRequested(string blockId)
@@ -130,10 +130,66 @@ Item {
             Shell.dispatch("space.block.update", { blockId: block.blockId, text: typed });
     }
 
-    // The link a drawn block opens: the web, mail and the app's own, which
-    // Shell.openExternal opens. A path or an in-page anchor is text to edit.
+    // Draws [[Title]] and [[Title|label]] outside code as links that open the
+    // page of that title, read as the MC's HalC2.Space.Links reads them.
+    function renderWikilinks(source) {
+        if (!source || source.indexOf("[[") < 0)
+            return source;
+        const lines = source.split("\n");
+        let inFence = false;
+        for (let i = 0; i < lines.length; i++) {
+            const trimmed = lines[i].trimStart();
+            if (/^(`{3,}|~{3,})/.test(trimmed)) {
+                inFence = !inFence;
+                continue;
+            }
+            if (inFence || lines[i].indexOf("[[") < 0)
+                continue;
+            const parts = lines[i].split("`");
+            for (let j = 0; j < parts.length; j += 2) {
+                parts[j] = parts[j].replace(/\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]*))?\]\]/g, (whole, target, alias) => {
+                    const title = target.trim();
+                    const label = (alias ?? "").trim() || title;
+                    if (title.length === 0)
+                        return whole;
+                    return "[" + label + "](hal-c2-space-wiki://" + encodeURIComponent(title) + ")";
+                });
+            }
+            lines[i] = parts.join("`");
+        }
+        return lines.join("\n");
+    }
+
+    // The link a drawn block opens: a wikilink, a `#pageId` page link, the web,
+    // mail and the app's own, which Shell.openExternal opens. A path or an
+    // in-page anchor (`#setup`, not a page id's shape) is text to edit.
     function openable(link) {
+        if (!link)
+            return "";
+        if (/^hal-c2-space-wiki:\/\//i.test(link))
+            return link;
+        if (/^#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(link))
+            return link;
         return /^(https?|mailto|hal-c2):/i.test(link) ? link : "";
+    }
+
+    function openTarget(target) {
+        if (target.startsWith("hal-c2-space-wiki://")) {
+            const title = decodeURIComponent(target.slice("hal-c2-space-wiki://".length));
+            Shell.dispatch("space.openLink", { targetTitle: title });
+        } else if (target.startsWith("#")) {
+            Shell.dispatch("space.openLink", { targetPageId: target.slice(1) });
+        } else if (target.length > 0) {
+            Shell.openExternal(target);
+        }
+    }
+
+    function linkTip(target) {
+        if (target.startsWith("hal-c2-space-wiki://"))
+            return qsTr("Open page: %1").arg(decodeURIComponent(target.slice("hal-c2-space-wiki://".length)));
+        if (target.startsWith("#"))
+            return qsTr("Open the linked page");
+        return target;
     }
 
     // Whether an item's text, after its marker, is Markdown that is no list
@@ -425,12 +481,12 @@ Item {
                                 onClicked: mouse => {
                                     const target = block.openable(drawnText.linkAt(mouse.x, mouse.y));
                                     if (target.length > 0)
-                                        Shell.openExternal(target);
+                                        block.openTarget(target);
                                     else
                                         block.edit(mouse.x, mouse.y);
                                 }
                                 ToolTip.visible: drawnMouse.link.length > 0
-                                ToolTip.text: drawnMouse.link
+                                ToolTip.text: block.linkTip(drawnMouse.link)
                                 ToolTip.delay: 600
                             }
                         }

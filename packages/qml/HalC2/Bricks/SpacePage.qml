@@ -263,6 +263,16 @@ Rectangle {
                 onClicked: actionsMenu.popup(pageActions, 0, pageActions.height + 4)
             }
 
+            ShellButton {
+                objectName: "spaceLinksToggle"
+                subtle: true
+                iconName: "link"
+                text: Spaces.links.deadCount > 0 ? qsTr("Links (%1)").arg(Spaces.links.deadCount) : ""
+                tint: Spaces.links.deadCount > 0 ? Theme.palette.color("error", "#ef4444") : page.muted
+                Accessible.name: qsTr("Links and backlinks")
+                onClicked: Shell.dispatch(Spaces.links.shown ? "space.links.close" : "space.links.open", { pageId: Spaces.pageId })
+            }
+
             TextInput {
                 id: titleField
 
@@ -322,6 +332,13 @@ Rectangle {
                 text: qsTr("History")
                 iconName: "clock"
                 onTriggered: Shell.dispatch("space.history.open", { pageId: Spaces.pageId })
+            }
+
+            ShellMenuItem {
+                objectName: "spaceLinksOpen"
+                text: qsTr("Links & backlinks")
+                iconName: "link"
+                onTriggered: Shell.dispatch("space.links.open", { pageId: Spaces.pageId })
             }
 
             ShellMenuItem {

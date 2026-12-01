@@ -42,6 +42,9 @@ import {
   type SpacePageSchedule,
   type SpacePageVersion,
   type SpacePageVersionContent,
+  type SpaceDeadLinksResult,
+  type SpacePageLinksResult,
+  type SpaceSearchResult,
   type SpaceSite,
   type SpaceSlide,
   spaceStreamId,
@@ -95,7 +98,9 @@ export type TuiSpaceView =
   | "present"
   | "images"
   | "history"
-  | "version";
+  | "version"
+  | "search"
+  | "links";
 
 export interface TuiSpaceRow {
   /**
@@ -118,6 +123,10 @@ export interface TuiSpaceRow {
     | "version"
     | "project"
     | "folder"
+    | "searchHit"
+    | "link"
+    | "backlink"
+    | "deadLink"
     | "file"
     | "more"
     | "label";
@@ -250,12 +259,14 @@ const CLOSED: TuiSpaceState = {
 const HINTS: Record<TuiSpaceView, string> = {
   spaces: "  ⏎ open · n new · e rename · d delete · esc close",
   pages:
-    "  ⏎ open, expand a project · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · v images · esc back",
-  page: "  ^P write · ⏎ edit · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
+    "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · v images · esc back",
+  page: "  ^P write · ⏎ edit · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
   deck: "  ⏎ edit · n add · m move · d delete · p present · r restore · v images · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
   images: "  n generate · i add a file · d trash · r restore · D delete · esc back",
   history: "  ⏎ read · r restore · esc back",
+  search: "  ⏎ open page · / search again · esc back",
+  links: "  ⏎ open page · b refresh · esc back",
   version: "  r restore · esc back",
 };
 
@@ -465,6 +476,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     images: null,
     history: null,
     version: null,
+    search: null,
+    links: null,
   };
   // The last selected index per level: where the selection lands when its row goes away.
   const selectedIndex: Record<TuiSpaceView, number> = {
@@ -476,6 +489,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     images: 0,
     history: 0,
     version: 0,
+    search: 0,
+    links: 0,
   };
   let top = 0;
   // Bumped whenever the open Space or page changes (or the pane closes): a reply
@@ -490,6 +505,28 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   // One history request at a time; a refresh asked for meanwhile goes after it.
   let askAgain = false;
   let historyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  interface SpaceSearchState {
+    query: string;
+    results: SpaceSearchResult["results"];
+    loading: boolean;
+    failed: boolean;
+    from: "pages" | "page";
+  }
+  interface SpaceLinksState {
+    pageId: string | null;
+    deadOnly: boolean;
+    outgoing: SpacePageLinksResult["outgoing"];
+    backlinks: SpacePageLinksResult["backlinks"];
+    deadLinks: SpaceDeadLinksResult["deadLinks"];
+    loading: boolean;
+    failed: boolean;
+    from: "pages" | "page";
+  }
+  let searchState: SpaceSearchState | null = null;
+  let searchAsked = 0;
+  let linksState: SpaceLinksState | null = null;
+  let linksAsked = 0;
   // The open page's prompt: whether it has the keys, what its plain words write (as "/"
   // chose), where an ask naming no project runs (as the MC last said), and what it
   // last published, so the prompt is told only when that changes.
@@ -1224,6 +1261,61 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       if (history?.nextBefore != null) rows.push(entryRow("more:more", "more", "Load more…"));
       return rows;
     }
+    if (view === "search") {
+      return (searchState?.results ?? []).map((hit) => {
+        const suffix = hit.snippet ? ` — ${clip(hit.snippet.replace(/\s+/g, " "), 80)}` : "";
+        return entryRow(`searchHit:${hit.pageId}`, "searchHit", `${hit.title}${suffix}`);
+      });
+    }
+    if (view === "links") {
+      const rows: TuiSpaceRow[] = [];
+      if (!linksState?.deadOnly) {
+        if ((linksState?.outgoing.length ?? 0) > 0) {
+          rows.push(label("Outgoing links"));
+          for (const [i, item] of (linksState?.outgoing ?? []).entries()) {
+            const title = item.targetTitle ?? item.label ?? item.raw;
+            const status = item.dead
+              ? ` [dead: ${item.reason === "trashed" ? "in trash" : "missing"}]`
+              : "";
+            const key =
+              item.dead || !item.targetPageId ? `linkDead:${i}` : `link:${item.targetPageId}`;
+            rows.push(
+              entryRow(key, "link", `${title}${status}`, {}, item.dead ? palette.dim : undefined),
+            );
+          }
+        }
+        if ((linksState?.backlinks.length ?? 0) > 0) {
+          rows.push(label("Backlinks"));
+          for (const [i, item] of (linksState?.backlinks ?? []).entries()) {
+            const snippet = item.snippet ? ` — ${clip(item.snippet.replace(/\s+/g, " "), 70)}` : "";
+            rows.push(
+              entryRow(
+                `backlink:${item.sourcePageId}|${i}`,
+                "backlink",
+                `${item.sourceTitle}${snippet}`,
+              ),
+            );
+          }
+        }
+      }
+      if ((linksState?.deadLinks.length ?? 0) > 0) {
+        rows.push(label("Dead links in Space"));
+        for (const [i, item] of (linksState?.deadLinks ?? []).entries()) {
+          const target = item.targetTitle ?? item.label ?? item.raw;
+          const why = item.reason === "trashed" ? "in trash" : "missing";
+          rows.push(
+            entryRow(
+              `deadLink:${item.sourcePageId}|${i}`,
+              "deadLink",
+              `${item.sourceTitle} → ${target} (${why})`,
+              {},
+              palette.dim,
+            ),
+          );
+        }
+      }
+      return rows;
+    }
     if (view === "version") {
       const read = reading?.blocks ?? [];
       const items = listItems(read);
@@ -1320,6 +1412,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     if (view === "images") return `images · ${name}`;
     const page = pageById(pageId);
     if (view === "history") return `history · ${page?.title ?? ""}`;
+    if (view === "search") return `search · ${name} · ${searchState?.query ?? ""}`;
+    if (view === "links")
+      return linksState?.deadOnly ? `dead links · ${name}` : `links · ${page?.title ?? name}`;
     if (view === "version") {
       return `version · ${reading?.title ?? ""} · ${reading ? when(reading.at) : ""}`;
     }
@@ -1370,7 +1465,27 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     settleSelection();
     const rows = allRows();
     let { status, message } = feedState();
-    if (status === "ready" && view === "history") {
+    if (status === "ready" && view === "search") {
+      if (searchState?.failed) {
+        status = "error";
+        message = "Search failed · / tries again";
+      } else if (rows.length === 0) {
+        message = searchState?.loading
+          ? "Searching…"
+          : `No pages match “${searchState?.query ?? ""}”`;
+      }
+    } else if (status === "ready" && view === "links") {
+      if (linksState?.failed) {
+        status = "error";
+        message = "Links could not be loaded · b tries again";
+      } else if (rows.length === 0) {
+        message = linksState?.loading
+          ? "Loading links…"
+          : linksState?.deadOnly
+            ? "No dead links in this Space"
+            : "No links or backlinks for this page yet";
+      }
+    } else if (status === "ready" && view === "history") {
       const page = pageById(pageId);
       if (history?.failed) {
         status = "error";
@@ -1534,6 +1649,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     const onPage = view === "page" || view === "history" || view === "version";
     if (onPage && space.ready && !pageById(pageId)) {
       closeHistory();
+      closeSearch();
+      closeLinks();
       pageId = null;
       // A project's own Space has no pages to show but its files'.
       if (!spaceList().some((entry) => entry.id === spaceId)) {
@@ -1676,7 +1793,15 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   const showImages = () => {
-    if (view === "images" || view === "present" || view === "history" || view === "version") return;
+    if (
+      view === "images" ||
+      view === "present" ||
+      view === "history" ||
+      view === "version" ||
+      view === "search" ||
+      view === "links"
+    )
+      return;
     if (view === "spaces") {
       options.status("Open a Space to see its images.", "info");
       return;
@@ -1756,6 +1881,18 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     } else if (view === "history") {
       closeHistory();
       view = "page";
+      top = 0;
+      publish();
+    } else if (view === "search") {
+      const target = searchState?.from === "page" && pageById(pageId) ? "page" : "pages";
+      closeSearch();
+      view = target;
+      top = 0;
+      publish();
+    } else if (view === "links") {
+      const target = linksState?.from === "page" && pageById(pageId) ? "page" : "pages";
+      closeLinks();
+      view = target;
       top = 0;
       publish();
     } else if (view === "page" && pageById(pageId)?.file) {
@@ -1962,6 +2099,147 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     });
   };
 
+  // --- Space search and links ---
+
+  const closeSearch = () => {
+    searchAsked += 1;
+    searchState = null;
+  };
+
+  const closeLinks = () => {
+    linksAsked += 1;
+    linksState = null;
+  };
+
+  const runSearch = (query: string) => {
+    const id = spaceId;
+    const trimmed = query.trim();
+    if (!id || trimmed === "") {
+      options.status("Enter a search query.", "info");
+      return;
+    }
+    const from: "pages" | "page" =
+      view === "search" ? (searchState?.from ?? "pages") : view === "page" ? "page" : "pages";
+    searchAsked += 1;
+    const asked = searchAsked;
+    searchState = { query: trimmed, results: [], loading: true, failed: false, from };
+    selected.search = null;
+    selectedIndex.search = 0;
+    view = "search";
+    top = 0;
+    publish();
+    void track(
+      call<SpaceSearchResult>(WS_METHODS.spaceSearch, {
+        spaceId: id,
+        query: trimmed,
+        limit: 30,
+      }).then(
+        (result) => {
+          if (asked !== searchAsked || !searchState) return;
+          searchState.results = result.results;
+          searchState.loading = false;
+          searchState.failed = false;
+          publish();
+        },
+        () => {
+          if (asked !== searchAsked || !searchState) return;
+          searchState.loading = false;
+          searchState.failed = true;
+          publish();
+        },
+      ),
+    );
+  };
+
+  const showSearch = () => {
+    if (spaceId === null || view === "spaces") {
+      options.status("Open a Space to search its pages.", "info");
+      return;
+    }
+    options.ask({
+      label: "search Space",
+      placeholder: "query",
+      value: searchState?.query ?? "",
+      returnMode: "space",
+      onSubmit: (query) => runSearch(query),
+    });
+  };
+
+  const fetchLinks = (deadOnly: boolean) => {
+    const id = spaceId;
+    if (!id || view === "spaces") {
+      options.status("Open a Space to inspect links.", "info");
+      return;
+    }
+    const targetPage = deadOnly ? null : pageInView();
+    if (!deadOnly && targetPage === null) {
+      options.status("Open or select a page to see its links.", "info");
+      return;
+    }
+    const from: "pages" | "page" =
+      view === "links" ? (linksState?.from ?? "pages") : view === "page" ? "page" : "pages";
+    if (!deadOnly && view === "pages" && targetPage) {
+      openPage(targetPage, selected.pages ?? `page:${targetPage}`);
+    }
+    linksAsked += 1;
+    const asked = linksAsked;
+    linksState = {
+      pageId: targetPage,
+      deadOnly,
+      outgoing: [],
+      backlinks: [],
+      deadLinks: [],
+      loading: true,
+      failed: false,
+      from: !deadOnly ? "page" : from,
+    };
+    selected.links = null;
+    selectedIndex.links = 0;
+    view = "links";
+    top = 0;
+    publish();
+
+    const pageReq =
+      !deadOnly && targetPage
+        ? call<SpacePageLinksResult>(WS_METHODS.spacePageLinks, {
+            spaceId: id,
+            pageId: targetPage,
+          })
+        : Promise.resolve<SpacePageLinksResult | null>(null);
+    const deadReq = call<SpaceDeadLinksResult>(WS_METHODS.spaceLinksDead, { spaceId: id });
+    void track(
+      Promise.all([pageReq, deadReq]).then(
+        ([pageRes, deadRes]) => {
+          if (asked !== linksAsked || !linksState) return;
+          linksState.outgoing = pageRes?.outgoing ?? [];
+          linksState.backlinks = pageRes?.backlinks ?? [];
+          linksState.deadLinks = deadRes.deadLinks;
+          linksState.loading = false;
+          linksState.failed = false;
+          publish();
+        },
+        () => {
+          if (asked !== linksAsked || !linksState) return;
+          linksState.loading = false;
+          linksState.failed = true;
+          publish();
+        },
+      ),
+    );
+  };
+
+  const showLinks = () => {
+    if (view === "links") {
+      fetchLinks(linksState?.deadOnly ?? false);
+      return;
+    }
+    fetchLinks(false);
+  };
+
+  const showDeadLinks = () => {
+    fetchLinks(true);
+  };
+
   const activate = () => {
     const entry = selectedEntry();
     if (view === "version") return;
@@ -1969,6 +2247,28 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       if (entry?.kind === "version") readVersion(Number(entry.id));
       else if (entry?.kind === "more") askHistory(true);
       else askHistory();
+      return;
+    }
+    if (view === "search") {
+      if (entry?.kind === "searchHit") {
+        closeSearch();
+        openPage(entry.id);
+      }
+      return;
+    }
+    if (view === "links") {
+      if (!entry) return;
+      if (entry.kind === "linkDead") {
+        options.status("That linked page is missing or in the trash.", "info");
+      } else if (entry.kind === "link") {
+        closeLinks();
+        openPage(entry.id);
+      } else if (entry.kind === "backlink" || entry.kind === "deadLink") {
+        const at = entry.id.indexOf("|");
+        const sourceId = at >= 0 ? entry.id.slice(0, at) : entry.id;
+        closeLinks();
+        openPage(sourceId);
+      }
       return;
     }
     if (!entry) return;
@@ -3471,6 +3771,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     "space.deleteForGood": onPages(deleteForGood),
     "space.restore": inView(restore),
     "space.history": inView(showHistory),
+    "space.search": inView(showSearch),
+    "space.links": inView(showLinks),
+    "space.deadLinks": inView(showDeadLinks),
     "space.tick": onPages(toggle),
     "space.comment": onPages(comment),
     "space.askAgent": onPages(askAgent),
@@ -3570,6 +3873,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Write a page from a thread", action: "space.fromThread" },
           { title: "Copy page as Markdown", action: "space.export" },
           { title: "Page history", action: "space.history" },
+          { title: "Search Space", action: "space.search" },
+          { title: "Page links & backlinks", action: "space.links" },
+          { title: "Dead links in Space", action: "space.deadLinks" },
           { title: "New deck", action: "space.newDeck" },
           { title: "Make a deck from the selected page", action: "space.deckFromPage" },
           { title: "Present the selected deck", action: "space.present" },
@@ -3625,6 +3931,9 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
           { title: "Make a deck from this page", action: "space.deckFromPage" },
           { title: "Restore page from the trash", action: "space.restore" },
           { title: "Page history", action: "space.history" },
+          { title: "Search Space", action: "space.search" },
+          { title: "Page links & backlinks", action: "space.links" },
+          { title: "Dead links in Space", action: "space.deadLinks" },
           ...siteCommands(),
           { title: "Images in this Space", action: "space.images" },
         );

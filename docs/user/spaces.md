@@ -30,6 +30,17 @@ update itself on a schedule from an instruction you give it; it rewrites only it
 and never what you wrote by hand. See [charts](charts.md) for charts on a page and
 [sites](sites.md) to publish one.
 
+## Search and links
+
+Search a Space from the box at the top of its page list. Every word you type must appear in a
+page's title or text; pages whose title matches come first. Pages in the trash are left out.
+
+Link to another page by writing `[[Page title]]`, or `[[Page title|other words]]` to show other
+words; a subpage is linked too. A page's links, opened from its menu or its **Links** button, list the pages it links to,
+the pages that link to it, and every dead link in the Space: one whose page is missing or in the
+trash. Restoring or creating that page brings the link back. Links inside code are only text.
+In the terminal client, `/` searches, `b` shows the page's links and `K` the Space's dead links.
+
 ## The page's prompt
 
 A page is written from the prompt at the bottom of the page, the same prompt a thread uses. On the

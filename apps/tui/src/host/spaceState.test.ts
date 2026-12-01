@@ -1284,3 +1284,92 @@ describe("projects in the Space's pages", () => {
     expect(t.view().title).toBe("space · Research");
   });
 });
+
+describe("Space search and links", () => {
+  test("searches pages via space.search and opens the selected hit", async () => {
+    const t = inResearch([page("p1", "Roadmap"), page("p2", "Architecture")]);
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("architecture");
+    expect(t.view().view).toBe("search");
+    expect(t.view().title).toBe("search · Research · architecture");
+    expect(t.calls.at(-1)).toEqual(
+      expect.objectContaining({
+        method: "space.search",
+        payload: expect.objectContaining({ spaceId: "s1", query: "architecture" }),
+      }),
+    );
+    t.reply("space.search", {
+      results: [
+        {
+          pageId: "p2",
+          title: "Architecture",
+          snippet: "System architecture overview",
+          matchedIn: "title",
+          blockId: null,
+        },
+      ],
+    });
+    await t.controller.settled();
+    expect(t.texts("searchHit")).toEqual(["Architecture — System architecture overview"]);
+    t.select("searchHit:p2");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().view).toBe("page");
+    expect(t.view().title).toBe("page · Architecture");
+  });
+
+  test("shows outgoing links, backlinks, and dead links and navigates on Enter", async () => {
+    const t = inResearch([page("p1", "Roadmap"), page("p2", "Architecture")]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    t.controller.dispatch("space.links", {});
+    expect(t.view().view).toBe("links");
+    expect(t.view().title).toBe("links · Roadmap");
+    t.reply("space.page.links", {
+      outgoing: [
+        {
+          blockId: "b1",
+          kind: "wikilink",
+          raw: "[[Architecture]]",
+          label: "Architecture",
+          targetPageId: "p2",
+          targetTitle: "Architecture",
+          dead: false,
+          reason: null,
+        },
+      ],
+      backlinks: [
+        {
+          sourcePageId: "p2",
+          sourceTitle: "Architecture",
+          blockId: "b2",
+          kind: "wikilink",
+          label: "Roadmap",
+          snippet: "See [[Roadmap]]",
+        },
+      ],
+    });
+    t.reply("space.links.dead", {
+      deadLinks: [
+        {
+          sourcePageId: "p1",
+          sourceTitle: "Roadmap",
+          blockId: "b3",
+          kind: "wikilink",
+          raw: "[[Missing]]",
+          label: "Missing",
+          targetPageId: null,
+          targetTitle: "Missing",
+          reason: "missing",
+        },
+      ],
+    });
+    await t.controller.settled();
+    expect(t.texts("link")).toEqual(["Architecture"]);
+    expect(t.texts("backlink")).toEqual(["Architecture — See [[Roadmap]]"]);
+    expect(t.texts("deadLink")).toEqual(["Roadmap → Missing (missing)"]);
+    t.select("link:p2");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().view).toBe("page");
+    expect(t.view().title).toBe("page · Architecture");
+  });
+});

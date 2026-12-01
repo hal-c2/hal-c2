@@ -58,7 +58,7 @@ Item {
         else if (view === "version") {
             Shell.dispatch("space.history.back", {});
             view = "history";
-        } else if (view === "comments" || view === "history")
+        } else if (view === "comments" || view === "history" || view === "links")
             view = "page";
         else if (view === "page" || view === "deck")
             view = "pages";
@@ -124,6 +124,14 @@ Item {
         openPage(id);
         Shell.dispatch("space.history.open", { pageId: id });
         view = "history";
+    }
+
+    function showLinks(id, initialTab) {
+        if (id && id !== "")
+            openPage(id);
+        linksView.tab = initialTab ?? "backlinks";
+        Shell.dispatch("space.links.open", { pageId: id ?? Spaces.pageId });
+        view = "links";
     }
 
     function readVersion(version) {
@@ -699,6 +707,14 @@ Item {
     SpaceHistoryView {
         anchors.fill: parent
         visible: screen.view === "history"
+        screen: screen
+    }
+
+    SpaceLinksView {
+        id: linksView
+
+        anchors.fill: parent
+        visible: screen.view === "links"
         screen: screen
     }
 

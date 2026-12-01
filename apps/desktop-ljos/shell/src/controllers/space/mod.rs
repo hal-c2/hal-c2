@@ -15,9 +15,11 @@
 //! is done.
 
 pub mod history;
+pub mod links;
 pub mod markdown;
 pub mod projects;
 pub mod rows;
+pub mod search;
 pub mod stream;
 
 use std::cell::{Cell, RefCell};
@@ -43,9 +45,11 @@ use crate::store;
 use crate::this_machine;
 
 use history::{History, Next, Request};
+use links::Links;
 use markdown::{list_items, markdown_frame};
 use projects::Projects;
 use rows::{Row, Rows};
+use search::Search;
 use stream::{Entity, SpaceStream, sorted, text};
 
 /// The `SpaceRows` and `SpaceHistory` types, for what the bricks compile against.
@@ -53,6 +57,8 @@ pub fn register(engine: &Engine) {
     engine.register_module(ljos::module!("HalC2.Shell" 1.0 => [
         rows::SpaceRows,
         SpaceHistoryObject,
+        SpaceSearchObject,
+        SpaceLinksObject,
     ]));
 }
 
@@ -68,6 +74,8 @@ const EXPANDED_KEY: &str = "spaceExpandedProjects";
 const EXPANDED_FOLDERS_KEY: &str = "spaceExpandedFolders";
 
 const HISTORY_REFRESH_MS: i64 = 1000;
+// Search, page links and dead links are read again at most this often while the Space changes.
+const LINKS_REFRESH_MS: i64 = 1000;
 const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 const ADDRESS_MARGIN_MS: i64 = 60_000;
 const ADDRESS_AT_LEAST_MS: i64 = 5 * 60_000;
@@ -247,6 +255,10 @@ pub struct SpacesObject {
     #[qml(constant, readonly)]
     history: Value,
     #[qml(constant, readonly)]
+    search: Value,
+    #[qml(constant, readonly)]
+    links: Value,
+    #[qml(constant, readonly)]
     decks: Value,
     #[qml(constant, readonly)]
     deck_trash: Value,
@@ -297,6 +309,8 @@ impl Default for SpacesObject {
             blocks: Value::Null,
             comments: Value::Null,
             history: Value::Null,
+            search: Value::Null,
+            links: Value::Null,
             decks: Value::Null,
             deck_trash: Value::Null,
             slides: Value::Null,
@@ -347,6 +361,56 @@ pub struct SpaceHistoryObject {
 
 #[qml_impl]
 impl SpaceHistoryObject {
+    #[qml(signal)]
+    fn changed();
+}
+
+/// `Spaces.search` in QML.
+#[derive(Debug, Default, QmlObject)]
+#[qml(module = "HalC2.Shell", name = "SpaceSearch", uncreatable)]
+pub struct SpaceSearchObject {
+    #[qml(notify, readonly)]
+    query: Atom,
+    #[qml(notify, readonly)]
+    active: bool,
+    #[qml(notify, readonly)]
+    loading: bool,
+    #[qml(notify, readonly)]
+    failed: bool,
+    #[qml(constant, readonly)]
+    results: Value,
+}
+
+#[qml_impl]
+impl SpaceSearchObject {
+    #[qml(signal)]
+    fn changed();
+}
+
+/// `Spaces.links` in QML.
+#[derive(Debug, Default, QmlObject)]
+#[qml(module = "HalC2.Shell", name = "SpaceLinks", uncreatable)]
+pub struct SpaceLinksObject {
+    #[qml(notify, readonly)]
+    shown: bool,
+    #[qml(notify, readonly)]
+    page_id: Atom,
+    #[qml(notify, readonly)]
+    loading: bool,
+    #[qml(notify, readonly)]
+    failed: bool,
+    #[qml(notify, readonly)]
+    dead_count: i32,
+    #[qml(constant, readonly)]
+    outgoing: Value,
+    #[qml(constant, readonly)]
+    backlinks: Value,
+    #[qml(constant, readonly)]
+    dead_links: Value,
+}
+
+#[qml_impl]
+impl SpaceLinksObject {
     #[qml(signal)]
     fn changed();
 }
@@ -450,6 +514,17 @@ pub struct Space {
     history_blocks: Rows,
     history: History,
     history_obj: ObjectId,
+    search_results: Rows,
+    search: Search,
+    search_obj: ObjectId,
+    links_outgoing: Rows,
+    links_backlinks: Rows,
+    links_dead: Rows,
+    links: Links,
+    links_obj: ObjectId,
+    links_space: String,
+    links_offset: i64,
+    links_refresh: Held,
     projects: Projects,
     active: bool,
     open: bool,
@@ -969,6 +1044,13 @@ impl Space {
         }
         self.addresses.clear();
         self.signing.clear();
+        self.search.clear();
+        self.sync_search(engine);
+        self.links.clear();
+        self.links_space.clear();
+        self.links_offset = -1;
+        self.links_refresh.cancel(engine);
+        self.sync_links(engine);
         if !id.is_empty() {
             self.rebuild(engine);
         } else {
@@ -1826,6 +1908,7 @@ impl Space {
         self.sync_singleton(engine);
         tell(engine, shared(engine).changed.borrow().clone());
         self.follow_history(engine);
+        self.follow_links(engine);
         self.follow_viewers(engine);
         let needed = self.images_to_sign(&wanted);
         self.arm_address_refresh(engine, &wanted);
@@ -1958,6 +2041,11 @@ impl Space {
             self.history.close();
             self.sync_history(engine, false);
             self.history_refresh.cancel(engine);
+            self.search.clear();
+            self.sync_search(engine);
+            self.links.close();
+            self.links_refresh.cancel(engine);
+            self.sync_links(engine);
             self.page_shown = false;
             if !std::mem::take(&mut self.picking).is_empty() {
                 self.publish(engine);
@@ -2257,7 +2345,253 @@ impl Space {
         }
     }
 
+    fn sync_search(&mut self, engine: &Engine) {
+        if !self.search.changed {
+            return;
+        }
+        self.search.changed = false;
+        let results = self.search.results();
+        self.search_results.set(engine, results);
+        let obj = self.search_obj;
+        let _ = engine.set_internal(
+            obj,
+            SpaceSearchObject::QUERY,
+            Atom::new(self.search.query()),
+        );
+        let _ = engine.set_internal(obj, SpaceSearchObject::ACTIVE, self.search.active());
+        let _ = engine.set_internal(obj, SpaceSearchObject::LOADING, self.search.loading());
+        let _ = engine.set_internal(obj, SpaceSearchObject::FAILED, self.search.failed());
+        let _ = SpaceSearchObject::emit_changed(&Cx::new(engine, obj));
+    }
+
+    fn sync_links(&mut self, engine: &Engine) {
+        if !self.links.changed {
+            return;
+        }
+        self.links.changed = false;
+        let outgoing = self.links.outgoing();
+        let backlinks = self.links.backlinks();
+        let dead = self.links.dead_links();
+        self.links_outgoing.set(engine, outgoing);
+        self.links_backlinks.set(engine, backlinks);
+        self.links_dead.set(engine, dead);
+        let obj = self.links_obj;
+        let _ = engine.set_internal(obj, SpaceLinksObject::SHOWN, self.links.shown());
+        let _ = engine.set_internal(
+            obj,
+            SpaceLinksObject::PAGE_ID,
+            Atom::new(self.links.page_id()),
+        );
+        let _ = engine.set_internal(obj, SpaceLinksObject::LOADING, self.links.loading());
+        let _ = engine.set_internal(obj, SpaceLinksObject::FAILED, self.links.failed());
+        let _ = engine.set_internal(obj, SpaceLinksObject::DEAD_COUNT, self.links.dead_count());
+        let _ = SpaceLinksObject::emit_changed(&Cx::new(engine, obj));
+    }
+
+    /// Keeps the dead-link count, an active search and the open links panel current: at
+    /// once when another Space is shown or the panel moves to another page, and at most
+    /// once a second while the Space changes, so typing does not re-read the Space on
+    /// every keystroke.
+    fn follow_links(&mut self, engine: &Engine) {
+        let space = self.shown_space_id();
+        if space.is_empty() || !self.shown_stream().borrow().has_copy() {
+            return;
+        }
+        let offset = self.shown_stream().borrow().offset();
+        if self.links_space != space {
+            self.links_space = space;
+            self.links_offset = offset;
+            self.links_refresh.cancel(engine);
+            self.refresh_links(engine);
+        } else if self.links_offset != offset {
+            self.links_offset = offset;
+            if !self.links_refresh.is_pending() {
+                self.arm(
+                    engine,
+                    &self.links_refresh,
+                    LINKS_REFRESH_MS,
+                    |c, engine| {
+                        c.links_refresh.cancel(engine);
+                        c.refresh_links(engine);
+                    },
+                );
+            }
+        }
+        if !self.links.shown() {
+            return;
+        }
+        if !self.deck_id.is_empty() {
+            self.links.close();
+            self.sync_links(engine);
+        } else if self.links.page_id() != self.page_id {
+            let page = self.page_id.clone();
+            let req = self.links.select_page(&page);
+            self.sync_links(engine);
+            self.ask_page_links(engine, req);
+        }
+    }
+
+    fn refresh_links(&mut self, engine: &Engine) {
+        let dead = self.links.refresh_dead();
+        let page = self.links.refresh_page();
+        let search = self.search.refresh();
+        self.sync_links(engine);
+        self.sync_search(engine);
+        self.ask_dead_links(engine, dead);
+        self.ask_page_links(engine, page);
+        self.ask_search(engine, search);
+    }
+
+    fn run_search(&mut self, engine: &Engine, query: &str) {
+        let req = self.search.set_query(query);
+        self.sync_search(engine);
+        self.ask_search(engine, req);
+    }
+
+    fn ask_search(&mut self, engine: &Engine, request: Option<Request>) {
+        let Some(mut request) = request else { return };
+        let space = self.shown_space_id();
+        if space.is_empty() {
+            return;
+        }
+        if let Some(map) = request.payload.as_object_mut() {
+            map.insert("spaceId".into(), json!(space));
+        }
+        let token = request.token;
+        self.call_full(
+            engine,
+            "search",
+            request.payload,
+            move |c, engine, result| {
+                let result = result.as_object().cloned().unwrap_or_default();
+                c.search.receive(token, &result);
+                c.sync_search(engine);
+            },
+            move |c, engine, _detail| {
+                c.search.receive_failed(token);
+                c.sync_search(engine);
+                String::new()
+            },
+        );
+    }
+
+    fn open_links(&mut self, engine: &Engine, page: &str) {
+        if self.history.shown() {
+            self.history_refresh.cancel(engine);
+            self.history.close();
+            self.sync_history(engine, false);
+        }
+        self.links_offset = self.shown_stream().borrow().offset();
+        let (page_req, dead_req) = self.links.open(page);
+        self.sync_links(engine);
+        self.ask_page_links(engine, page_req);
+        self.ask_dead_links(engine, dead_req);
+    }
+
+    fn ask_page_links(&mut self, engine: &Engine, request: Option<Request>) {
+        let Some(mut request) = request else { return };
+        let space = self.shown_space_id();
+        if space.is_empty() {
+            return;
+        }
+        if let Some(map) = request.payload.as_object_mut() {
+            map.insert("spaceId".into(), json!(space));
+        }
+        let token = request.token;
+        self.call_full(
+            engine,
+            "page.links",
+            request.payload,
+            move |c, engine, result| {
+                let result = result.as_object().cloned().unwrap_or_default();
+                c.links.receive_page(token, &result);
+                c.sync_links(engine);
+            },
+            move |c, engine, _detail| {
+                c.links.receive_page_failed(token);
+                c.sync_links(engine);
+                String::new()
+            },
+        );
+    }
+
+    fn ask_dead_links(&mut self, engine: &Engine, request: Option<Request>) {
+        let Some(mut request) = request else { return };
+        let space = self.shown_space_id();
+        if space.is_empty() {
+            return;
+        }
+        if let Some(map) = request.payload.as_object_mut() {
+            map.insert("spaceId".into(), json!(space));
+        }
+        let token = request.token;
+        self.call_full(
+            engine,
+            "links.dead",
+            request.payload,
+            move |c, engine, result| {
+                let result = result.as_object().cloned().unwrap_or_default();
+                c.links.receive_dead(token, &result);
+                c.sync_links(engine);
+            },
+            move |c, engine, _detail| {
+                c.links.receive_dead_failed(token);
+                c.sync_links(engine);
+                String::new()
+            },
+        );
+    }
+
+    fn open_link(&mut self, engine: &Engine, target_page_id: &str, target_title: &str) {
+        let mut found_live: Option<String> = None;
+        let mut found_trashed = false;
+        {
+            let stream = self.shown_stream();
+            let stream = stream.borrow();
+            let pages = stream.of("page");
+            if let Some(page) = pages
+                .get(target_page_id)
+                .filter(|_| !target_page_id.is_empty())
+            {
+                if trashed(page) {
+                    found_trashed = true;
+                } else {
+                    found_live = Some(target_page_id.to_owned());
+                }
+            }
+            if found_live.is_none() && !found_trashed && !target_title.is_empty() {
+                let folded = target_title.trim().to_lowercase();
+                for (id, page) in pages {
+                    if text(page, "title").trim().to_lowercase() == folded {
+                        if trashed(page) {
+                            found_trashed = true;
+                        } else {
+                            found_live = Some(id.clone());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(id) = found_live {
+            self.select_page(engine, &id);
+        } else if found_trashed {
+            toast(engine, "info", "Linked page is in the trash", target_title);
+        } else {
+            let label = if !target_title.is_empty() {
+                target_title
+            } else {
+                target_page_id
+            };
+            toast(engine, "info", "Linked page not found", label);
+        }
+    }
+
     fn open_history(&mut self, engine: &Engine, page: &str) {
+        if self.links.shown() {
+            self.links.close();
+            self.sync_links(engine);
+        }
         self.history_refresh.cancel(engine);
         self.history_offset = self.shown_stream().borrow().offset();
         let next = self.history.open(page);
@@ -3485,6 +3819,65 @@ impl Controller for Space {
             SpaceHistoryObject::VERSION,
             Json::Object(Row::new()).to_value(),
         );
+        let search_results = rows(&["id", "pageId", "title", "snippet", "matchedIn", "blockId"]);
+        let search_obj = engine
+            .create_native(SpaceSearchObject::default(), owner)
+            .expect("Space search");
+        let _ = engine.set_internal(
+            search_obj,
+            SpaceSearchObject::RESULTS,
+            Value::Object(search_results.obj),
+        );
+        let links_outgoing = rows(&[
+            "id",
+            "blockId",
+            "kind",
+            "raw",
+            "label",
+            "targetPageId",
+            "targetTitle",
+            "dead",
+            "reason",
+        ]);
+        let links_backlinks = rows(&[
+            "id",
+            "sourcePageId",
+            "sourceTitle",
+            "blockId",
+            "kind",
+            "label",
+            "snippet",
+        ]);
+        let links_dead = rows(&[
+            "id",
+            "sourcePageId",
+            "sourceTitle",
+            "blockId",
+            "kind",
+            "raw",
+            "label",
+            "targetPageId",
+            "targetTitle",
+            "reason",
+        ]);
+        let links_obj = engine
+            .create_native(SpaceLinksObject::default(), owner)
+            .expect("Space links");
+        let _ = engine.set_internal(
+            links_obj,
+            SpaceLinksObject::OUTGOING,
+            Value::Object(links_outgoing.obj),
+        );
+        let _ = engine.set_internal(
+            links_obj,
+            SpaceLinksObject::BACKLINKS,
+            Value::Object(links_backlinks.obj),
+        );
+        let _ = engine.set_internal(
+            links_obj,
+            SpaceLinksObject::DEAD_LINKS,
+            Value::Object(links_dead.obj),
+        );
         let hook_me = me.clone();
         store::on_changed(engine, move |engine| {
             hook_me.run(engine, |c, engine| {
@@ -3555,6 +3948,17 @@ impl Controller for Space {
             history_blocks,
             history: History::new(),
             history_obj,
+            search_results,
+            search: Search::new(),
+            search_obj,
+            links_outgoing,
+            links_backlinks,
+            links_dead,
+            links: Links::new(),
+            links_obj,
+            links_space: String::new(),
+            links_offset: -1,
+            links_refresh: Held::default(),
             projects: Projects::new(),
             active: false,
             open: false,
@@ -3602,6 +4006,8 @@ impl Controller for Space {
             space.set_model_once(engine, singleton, prop, model);
         }
         let _ = engine.set_internal(singleton, SpacesObject::HISTORY, Value::Object(history_obj));
+        let _ = engine.set_internal(singleton, SpacesObject::SEARCH, Value::Object(search_obj));
+        let _ = engine.set_internal(singleton, SpacesObject::LINKS, Value::Object(links_obj));
         space
     }
 
@@ -4175,6 +4581,33 @@ impl Controller for Space {
                 self.history_refresh.cancel(engine);
                 self.history.close();
                 self.sync_history(engine, false);
+            }
+            "space.search" => {
+                let query = field("query");
+                self.run_search(engine, &query);
+            }
+            "space.search.clear" => {
+                self.search.clear();
+                self.sync_search(engine);
+            }
+            "space.links.open" => {
+                self.open_links(engine, &page_id.clone());
+            }
+            "space.links.close" => {
+                self.links.close();
+                self.sync_links(engine);
+            }
+            "space.links.refresh" => {
+                let page_req = self.links.refresh_page();
+                let dead_req = self.links.refresh_dead();
+                self.sync_links(engine);
+                self.ask_page_links(engine, page_req);
+                self.ask_dead_links(engine, dead_req);
+            }
+            "space.openLink" => {
+                let target_id = field("targetPageId");
+                let target_title = field("targetTitle");
+                self.open_link(engine, &target_id, &target_title);
             }
             "space.agent.ask" => {
                 let mut ask = Entity::new();

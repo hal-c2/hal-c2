@@ -177,6 +177,102 @@ private:
   QJsonArray m_read;
 };
 
+// Full-text search state for the open Space (`space.search`), exposed as `Spaces.search`.
+class SpaceSearch : public QObject {
+  Q_OBJECT
+  Q_PROPERTY(QString query READ query NOTIFY changed)
+  Q_PROPERTY(bool active READ active NOTIFY changed)
+  Q_PROPERTY(bool loading READ loading NOTIFY changed)
+  Q_PROPERTY(bool failed READ failed NOTIFY changed)
+  Q_PROPERTY(SpaceRows* results READ results CONSTANT)
+
+public:
+  struct Request {
+    int token = 0;
+    QJsonObject payload;
+  };
+  using Next = std::optional<Request>;
+
+  explicit SpaceSearch(QObject* parent = nullptr);
+
+  QString query() const { return m_query; }
+  bool active() const { return !m_query.trimmed().isEmpty(); }
+  bool loading() const { return m_loading; }
+  bool failed() const { return m_failed; }
+  SpaceRows* results() const { return m_results; }
+
+  Next run(const QString& spaceId, const QString& query);
+  Next refresh(const QString& spaceId);
+  void clear();
+  void receive(int token, const QJsonObject& result);
+  void failedRequest(int token);
+
+signals:
+  void changed();
+
+private:
+  SpaceRows* m_results;
+  QString m_query;
+  int m_token = 0;
+  bool m_loading = false;
+  bool m_failed = false;
+};
+
+// Page link graph (outgoing links, backlinks, Space dead links), exposed as `Spaces.links`.
+class SpaceLinks : public QObject {
+  Q_OBJECT
+  Q_PROPERTY(bool shown READ shown NOTIFY changed)
+  Q_PROPERTY(QString pageId READ pageId NOTIFY changed)
+  Q_PROPERTY(bool loading READ loading NOTIFY changed)
+  Q_PROPERTY(bool failed READ failed NOTIFY changed)
+  Q_PROPERTY(int deadCount READ deadCount NOTIFY changed)
+  Q_PROPERTY(SpaceRows* outgoing READ outgoing CONSTANT)
+  Q_PROPERTY(SpaceRows* backlinks READ backlinks CONSTANT)
+  Q_PROPERTY(SpaceRows* deadLinks READ deadLinks CONSTANT)
+
+public:
+  struct Request {
+    int token = 0;
+    QJsonObject payload;
+  };
+  using Next = std::optional<Request>;
+
+  explicit SpaceLinks(QObject* parent = nullptr);
+
+  bool shown() const { return m_shown; }
+  QString pageId() const { return m_pageId; }
+  bool loading() const { return m_loading; }
+  bool failed() const { return m_failed; }
+  int deadCount() const { return m_deadLinks->rowCount(); }
+  SpaceRows* outgoing() const { return m_outgoing; }
+  SpaceRows* backlinks() const { return m_backlinks; }
+  SpaceRows* deadLinks() const { return m_deadLinks; }
+
+  Next open(const QString& spaceId, const QString& pageId);
+  Next refreshPage(const QString& spaceId);
+  Next refreshDead(const QString& spaceId);
+  void close();
+  void reset();
+  void receivePage(int token, const QJsonObject& result);
+  void failedPage(int token);
+  void receiveDead(int token, const QJsonObject& result);
+  void failedDead(int token);
+
+signals:
+  void changed();
+
+private:
+  SpaceRows* m_outgoing;
+  SpaceRows* m_backlinks;
+  SpaceRows* m_deadLinks;
+  QString m_pageId;
+  bool m_shown = false;
+  bool m_loading = false;
+  bool m_failed = false;
+  int m_pageToken = 0;
+  int m_deadToken = 0;
+};
+
 // The project sections of the Space sidebar (features/space/project-files.feature): one
 // for each project of the MC with Space files, in the order its projects are given, each
 // holding its files as a tree by folder. A section and each folder start collapsed; which
@@ -277,6 +373,8 @@ class SpacePages : public QObject {
   Q_PROPERTY(SpaceRows* blocks READ blocks CONSTANT)
   Q_PROPERTY(SpaceRows* comments READ comments CONSTANT)
   Q_PROPERTY(SpaceHistory* history READ history CONSTANT)
+  Q_PROPERTY(SpaceSearch* search READ search CONSTANT)
+  Q_PROPERTY(SpaceLinks* links READ links CONSTANT)
   Q_PROPERTY(SpaceRows* decks READ decks CONSTANT)
   Q_PROPERTY(SpaceRows* deckTrash READ deckTrash CONSTANT)
   Q_PROPERTY(SpaceRows* slides READ slides CONSTANT)
@@ -320,6 +418,8 @@ public:
   SpaceRows* blocks() const { return m_blocks; }
   SpaceRows* comments() const { return m_comments; }
   SpaceHistory* history() const { return m_history; }
+  SpaceSearch* search() const { return m_search; }
+  SpaceLinks* links() const { return m_links; }
   SpaceRows* decks() const { return m_decks; }
   SpaceRows* deckTrash() const { return m_deckTrash; }
   SpaceRows* slides() const { return m_slides; }
@@ -520,6 +620,8 @@ private:
   SpaceRows* m_images;
   SpaceRows* m_imageTrash;
   SpaceHistory* m_history;
+  SpaceSearch* m_search;
+  SpaceLinks* m_links;
 };
 
 // The Space view (route kind `space`): follows the `spaces` index and the
@@ -695,6 +797,14 @@ private:
   // deck opening closes it, since the page and what is beside it give way.
   void followHistory();
   void askHistory(const SpaceHistory::Next& request);
+  void runSearch(const QString& query);
+  void askSearch(const SpaceSearch::Next& request);
+  void openLinks(const QString& pageId);
+  void followLinks();
+  void refreshLinks();
+  void askPageLinks(const SpaceLinks::Next& request);
+  void askDeadLinks(const SpaceLinks::Next& request);
+  void openLink(const QString& targetPageId, const QString& targetTitle);
   void presentDeck(const QString& id);
   void signImages(const QStringList& imageIds);
   void addImageFile(const QString& url);
@@ -740,4 +850,7 @@ private:
   QString m_synced;
   QTimer* m_historyRefresh;
   qint64 m_historyOffset = -1;
+  QTimer* m_linksRefresh;
+  QString m_linksSpaceId;
+  qint64 m_linksOffset = -1;
 };
