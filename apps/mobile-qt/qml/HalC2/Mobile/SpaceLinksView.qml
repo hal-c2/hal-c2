@@ -128,7 +128,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     text: outRow.targetTitle !== "" ? outRow.targetTitle : (outRow.label !== "" ? outRow.label : outRow.raw)
                     elide: Text.ElideRight
-                    color: outRow.dead ? Theme.palette.color("danger", "#ef4444") : Theme.palette.color("text", "#f4f4f5")
+                    color: outRow.dead ? Theme.palette.color("error", "#ef4444") : Theme.palette.color("text", "#f4f4f5")
                     font.pixelSize: Math.round(15 * Theme.fontScale)
                 }
 
@@ -248,7 +248,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     text: qsTr("%1 \u00b7 %2").arg(deadRow.targetTitle !== "" ? deadRow.targetTitle : (deadRow.label !== "" ? deadRow.label : deadRow.raw)).arg(deadRow.reason === "trashed" ? qsTr("In trash") : qsTr("Missing"))
                     elide: Text.ElideRight
-                    color: Theme.palette.color("danger", "#ef4444")
+                    color: Theme.palette.color("error", "#ef4444")
                     font.pixelSize: Math.round(13 * Theme.fontScale)
                 }
             }

@@ -112,7 +112,7 @@ ColumnLayout {
 
         contentItem: Label {
             text: qsTr("Dead links (%1)").arg(Spaces.links.deadCount)
-            color: Theme.palette.color("danger", "#ef4444")
+            color: Theme.palette.color("error", "#ef4444")
             font.pixelSize: Math.round(13 * Theme.fontScale)
             font.weight: Font.DemiBold
         }
