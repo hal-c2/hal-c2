@@ -130,7 +130,7 @@ defmodule HalC2.Store do
     """
   ]
 
-  @type stream_kind :: :project | :thread | :space
+  @type stream_kind :: :project | :thread | :space | :flow
   @typedoc "A patch to one entity, optionally with its own time (unix ms)."
   @type change ::
           {kind :: String.t(), entity :: String.t(), HalC2.Patch.t()}

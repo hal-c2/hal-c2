@@ -21,7 +21,7 @@ Feature: Flows the user builds from nodes
   Background:
     Given a connected environment
 
-  @mc @backlog
+  @mc
   Rule: The user builds a flow
 
     Scenario: A new flow is listed and starts turned off
@@ -97,15 +97,20 @@ Feature: Flows the user builds from nodes
       Examples:
         | from                              | to                               | reason                    |
         | the trigger's event               | the page writer's page           | the types differ          |
-        | the template's text               | the trigger                      | it would make a loop      |
+        | the template's text               | the template's variables         | it would make a loop      |
         | the template's "nowhere" output   | the page writer's text           | the port is not there     |
         | a node that is not in the flow    | the page writer's text           | the node is not there     |
 
-    Scenario: Connecting to an input that already has an edge replaces that edge
+    Scenario: Two nodes can feed the same input
       Given the flow "Triage" with a manual trigger connected to a template
       And a second template in "Triage"
       When the user connects the second template's text to the first template's variables
-      Then the first template's variables come only from the second template
+      Then the first template's variables come from both the trigger and the second template
+
+    Scenario: Connecting the same ports again keeps the one edge
+      Given the flow "Triage" with a manual trigger connected to a template
+      When the user connects the trigger's event to the template's variables
+      Then the flow "Triage" has two nodes and one edge
 
     Scenario: The user disconnects an edge
       Given the flow "Triage" with a manual trigger connected to a template
@@ -117,7 +122,7 @@ Feature: Flows the user builds from nodes
       When the user asks for the flow "Triage" as Mermaid
       Then the Mermaid has both nodes and an arrow from the trigger to the template
 
-  @mc @backlog
+  @mc
   Rule: A run leaves a record of what each node did
 
     Scenario: Running a flow records each node's outcome
@@ -147,6 +152,20 @@ Feature: Flows the user builds from nodes
       And the template is completed
       And the node that fails is failed with its reason
       And the state writer is skipped
+
+    Scenario: A step fed by two triggers runs on whichever fired
+      Given the flow "Either" where a schedule and a manual trigger both feed a template
+      When the user runs "Either" now
+      Then the run ends completed
+      And the schedule is skipped
+      And the template is completed
+
+    Scenario: A branch off a trigger that did not fire is skipped
+      Given the flow "Branches" where a schedule feeds a template and a manual trigger feeds a state writer
+      When the user runs "Branches" now
+      Then the run ends completed
+      And the template is skipped
+      And the state writer is completed
 
     Scenario: The MC keeps only a flow's last 20 runs
       Given the flow "Greeter" has run 21 times
@@ -181,7 +200,7 @@ Feature: Flows the user builds from nodes
       When the MC restarts
       Then the run ends failed with "The MC restarted during this run."
 
-  @mc @backlog
+  @mc
   Rule: Triggers start a flow
 
     Scenario: A scheduled flow runs on its cadence and not while it is turned off
@@ -196,6 +215,7 @@ Feature: Flows the user builds from nodes
       And "Digest" is turned on
       When the schedule of "Digest" comes due
       Then "Digest" has run once, started by its schedule
+      And the scheduled task of "Digest" records its run as succeeded
 
     Scenario: A Slack mention starts the flow once, even when Slack delivers it again
       Given Slack is connected
@@ -223,7 +243,7 @@ Feature: Flows the user builds from nodes
       When the user turns "Lookup" off
       Then agents are not offered the tool "lookup_owner"
 
-  @mc @backlog
+  @mc
   Rule: What the core's nodes do
 
     Scenario: A template leaves a name it does not know as written
@@ -238,17 +258,25 @@ Feature: Flows the user builds from nodes
 
     Scenario: An agent node starts a thread, waits for its turn and passes on its answer
       Given a project "Demo"
-      And the flow "Ask agent" with a manual trigger, a template "Say hi" and an agent run in "Demo"
+      And the flow "Ask agent" with a manual trigger, a template "say Hi!" and an agent run in "Demo"
       When the user runs "Ask agent" now
-      And the agent in "Demo" answers "Say hi" with "Hi!"
       Then the agent node's text is "Hi!" and it names the thread it started
       And the run ends completed
 
+    Scenario: Cancelling a run stops the turn its agent node started
+      Given a project "Demo"
+      And the flow "Ask agent" with a manual trigger, a template "wait for me" and an agent run in "Demo"
+      And the user starts "Ask agent"
+      And the agent node is waiting on its turn
+      When the user cancels that run
+      Then the run ends cancelled
+      And the agent's thread has no turn going
+
     Scenario: A flow posts to Slack
       Given Slack is connected
-      And the flow "Announce" with a manual trigger, a template "Shipped" and a Slack post to "#releases"
+      And the flow "Announce" with a manual trigger, a template "Shipped" and a Slack post to "#planning"
       When the user runs "Announce" now
-      Then Slack was sent "Shipped" in "#releases"
+      Then Slack was sent "Shipped" in "#planning"
 
     Scenario: A flow writes a page
       Given the Space "Notes" with the page "Log"
@@ -257,14 +285,21 @@ Feature: Flows the user builds from nodes
       Then the page "Log" says "Ran today"
 
     Scenario: A flow makes an image
-      Given the Space "Art" and an image provider
+      Given the Space "Art"
+      And image generation is available
       And the flow "Painter" with a manual trigger, a template "A red fox" and an image generator in "Art"
       When the user runs "Painter" now
-      Then the Space "Art" has an image made from "A red fox"
+      Then "Art" has a generated image of "A red fox"
       And the image node's output names that image
 
     Scenario: A flow publishes a value clients watch
-      Given a client watching the topic "status" of the flow "Reporter"
-      And the flow "Reporter" with a manual trigger, a template "All good" and a publish to "status"
+      Given the flow "Reporter" with a manual trigger, a template "All good" and a publish to "status"
+      And a client watching the topic "status" of the flow "Reporter"
       When the user runs "Reporter" now
       Then the watching client sees "All good"
+
+    Scenario: A plugin's flow publishes as the plugin, so the plugin's pages hear it
+      Given the running plugin "costs" owns the flow "Costs" with a manual trigger, a template "12 USD" and a publish to "total"
+      And a client watching the topic "total" of the plugin "costs"
+      When the user runs "Costs" now
+      Then the watching client sees "12 USD"

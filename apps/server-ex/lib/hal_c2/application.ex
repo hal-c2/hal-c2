@@ -116,6 +116,8 @@ defmodule HalC2.Application do
       HalC2.Plugins,
       # The Slack connection plugins borrow, made again from the stored tokens.
       HalC2.Slack,
+      # Flows the user built, their triggers and runs; ends runs a stop cut off.
+      HalC2.Flows.Supervisor,
       HalC2.Upgrade,
       HalC2.DesktopUpdate,
       HalC2.BackgroundPolicy,
