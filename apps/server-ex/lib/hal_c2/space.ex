@@ -34,9 +34,11 @@ defmodule HalC2.Space do
     ImageFile,
     ImageGeneration,
     Images,
+    Links,
     Markdown,
     PageAgent,
     Pages,
+    Search,
     Sites,
     Visualize
   }
@@ -357,6 +359,17 @@ defmodule HalC2.Space do
 
   @doc "See `HalC2.Space.History.read/3`."
   defdelegate page_version(space_id, page_id, version), to: History, as: :read
+
+  # --- search and links ----------------------------------------------------------------
+
+  @doc "See `HalC2.Space.Search.search/3`."
+  defdelegate search(space_id, query, limit \\ nil), to: Search
+
+  @doc "See `HalC2.Space.Links.page_links/2`."
+  defdelegate page_links(space_id, page_id), to: Links
+
+  @doc "See `HalC2.Space.Links.dead_links/1`."
+  defdelegate dead_links(space_id), to: Links
 
   @doc """
   Makes the page look like `version` again, as a new edit (`HalC2.Space.History`). The

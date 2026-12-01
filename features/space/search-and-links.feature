@@ -1,0 +1,93 @@
+# Sources:
+#   claude-cleanroom spec.txt, OK-FR-03 (search a Space) and OK-FR-04 (links, backlinks
+#     and dead links); clean-room design doc, no other project's source
+#   packages/contracts/src/space.ts (space.search, space.page.links, space.links.dead)
+#   apps/server-ex/lib/hal_c2/space/search.ex and apps/server-ex/lib/hal_c2/space/links.ex
+#   apps/server-ex/lib/hal_c2/space/markdown.ex (a subpage is written `[Title](#pageId)`)
+
+Feature: Searching a Space and following its links
+  Search finds a Space's live pages by their title and their blocks' text. A page links to
+  another by a subpage block, a wikilink `[[Title]]` or `[[Title|label]]`, or a Markdown
+  link to the page's id, `[label](#pageId)`; never from inside code. A link is dead when
+  its page is missing or in the trash. Search and links are read from the Space when asked,
+  so they follow every edit, rename, trash and restore; nothing is kept beside the Space.
+
+  Background:
+    Given the Space "Knowledge"
+
+  @mc
+  Rule: The MC answers searches and link questions
+
+    Scenario: Full-text search ranks title matches above body matches
+      Given the page "Daily Notes" reads "We reviewed the telemetry pipeline today."
+      And the page "Telemetry Overview" reads "Metrics and traces for the cluster."
+      When the user searches the Space for "telemetry"
+      Then the search results are "Telemetry Overview, Daily Notes"
+      And the search result for "Telemetry Overview" matched in "title"
+      And the search result for "Daily Notes" matched in "body"
+
+    Scenario: Trashing a page removes it from search and restoring brings it back
+      Given the page "Scratchpad" reads "Unique obsidian notes"
+      When the user searches the Space for "obsidian"
+      Then the search results are "Scratchpad"
+      When the user moves the page "Scratchpad" to the trash
+      And the user searches the Space for "obsidian"
+      Then the search results are empty
+      When the user restores the page "Scratchpad"
+      And the user searches the Space for "obsidian"
+      Then the search results are "Scratchpad"
+
+    Scenario: Wikilinks and subpage links populate outgoing links and backlinks
+      Given the page "Architecture"
+      And the page "Submodule" inside "Architecture"
+      And the page "Architecture" has a subpage link to "Submodule"
+      And the page "Design Notes" reads "See [[architecture|the arch]] for details."
+      When the user inspects links on "Architecture"
+      Then "Architecture" has backlinks from "Design Notes"
+      And "Architecture" has outgoing links to "Submodule"
+      When the user inspects links on "Submodule"
+      Then "Submodule" has backlinks from "Architecture"
+
+    Scenario: Missing and trashed targets appear as dead links and revive on create or restore
+      Given the page "Roadmap"
+      And the page "Hub" reads "Read [[Roadmap]] and [[Upcoming Spec]]."
+      When the user checks dead links in the Space
+      Then the dead links include "[[Upcoming Spec]]" with reason "missing"
+      And the dead links do not include "[[Roadmap]]"
+      When the user moves the page "Roadmap" to the trash
+      And the user checks dead links in the Space
+      Then the dead links include "[[Roadmap]]" with reason "trashed"
+      When the user restores the page "Roadmap"
+      And the user makes the page "Upcoming Spec"
+      And the user checks dead links in the Space
+      Then there are no dead links in the Space
+
+    Scenario: Links inside inline code are ignored
+      Given the page "Architecture"
+      And the page "Style Guide" reads "Write `[[Architecture]]` to create a link."
+      When the user inspects links on "Architecture"
+      Then "Architecture" has no backlinks
+
+  # The clients have these; their feature runners' fake MCs do not answer the three
+  # methods yet, so no runner proves them.
+  @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  Rule: The user searches and follows links in the client
+
+    Scenario: The user opens a page from the Space's search
+      Given the page "Telemetry Overview" reads "Metrics and traces for the cluster."
+      When the user searches the Space for "traces"
+      And the user opens the search result "Telemetry Overview"
+      Then the page "Telemetry Overview" is open
+
+    Scenario: The user opens the page a wikilink names
+      Given the page "Roadmap"
+      And the page "Hub" reads "Read [[Roadmap]] first."
+      When the user follows the link "Roadmap" on "Hub"
+      Then the page "Roadmap" is open
+
+    Scenario: The links of the open page list its backlinks and the Space's dead links
+      Given the page "Roadmap"
+      And the page "Hub" reads "Read [[Roadmap]] and [[Upcoming Spec]]."
+      When the user opens the links of "Roadmap"
+      Then the links show a backlink from "Hub"
+      And the links show 1 dead link in the Space
