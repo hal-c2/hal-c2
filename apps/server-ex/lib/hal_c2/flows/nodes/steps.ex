@@ -251,3 +251,43 @@ defmodule HalC2.Flows.Nodes.StateWrite do
     {:ok, %{}}
   end
 end
+
+defmodule HalC2.Flows.Nodes.Setting do
+  @moduledoc """
+  Reads one setting of the plugin that ships the flow, as the plugin uses it when the
+  node runs (`HalC2.Plugins.setting/2`): a saved change counts from the next run, and
+  the value never lands in the node's config. In a flow no plugin owns it fails.
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "setting",
+      "label" => "Setting",
+      "description" => "Reads one of the settings of the plugin that ships the flow.",
+      "category" => "read",
+      "role" => "step",
+      "outputs" => [output("value", "Value", "any")],
+      "config" => [setting("key", "Key", "text")]
+    })
+  end
+
+  @impl true
+  def run(_inputs, config, ctx) do
+    owner = ctx[:owner] || (HalC2.Flows.get(ctx.flow_id) || %{})["owner"]
+
+    case {owner, text(config, "key")} do
+      {_, nil} ->
+        {:error, "Name the setting to read."}
+
+      {%{"type" => "plugin", "pluginId" => plugin}, key} ->
+        with {:ok, value} <- HalC2.Plugins.setting(plugin, key), do: {:ok, %{"value" => value}}
+
+      _ ->
+        {:error,
+         "A setting node reads its plugin's settings, so it only runs in a plugin's flow."}
+    end
+  end
+end

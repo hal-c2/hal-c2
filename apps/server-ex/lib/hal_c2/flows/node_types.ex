@@ -20,7 +20,8 @@ defmodule HalC2.Flows.NodeTypes do
     Nodes.ImageGenerate,
     Nodes.TopicPublish,
     Nodes.StateRead,
-    Nodes.StateWrite
+    Nodes.StateWrite,
+    Nodes.Setting
   ]
 
   @doc "Every node type's module, the core's first."

@@ -5,6 +5,7 @@
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (contributes.flows, contributes.nodeTypes)
 #   apps/server-ex/lib/hal_c2/plugins.ex (node_types/0: the running plugins' node types)
 #   apps/server-ex/lib/hal_c2/plugins/kinds.ex (HalC2.Plugins.Extension node_types/0)
+#   apps/server-ex/lib/hal_c2/flows/nodes/steps.ex (HalC2.Flows.Nodes.Setting: the setting node)
 #   apps/server-ex/lib/hal_c2/flows/overrides.ex (overrides, hidden, rebase, reset, conflicts)
 #   apps/server-ex/prop/hal_c2/flow_overrides_prop_test.exs (the rebase laws)
 #   plugins/planner/plugin.json, plugins/planner/mc/planner.ex (actions, @default_actions)
@@ -175,6 +176,26 @@ Feature: Plugins made of flows, and the user's changes to them
       When the user duplicates the flow "plugin:shipper:actions" as "My actions"
       Then the flow "My actions" is the user's, turned off, with the node "ask" prompting "Be brief."
       And a plugin update leaves the flow "My actions" as it was
+
+  @mc @backlog
+  Rule: A plugin's flow reads its plugin's settings when it runs
+
+    Scenario: A setting node hands on the plugin's setting as it is when the flow runs
+      Given the plugin "shipper" with the setting "budget" at 10 ships a flow reading it
+      When the user saves 25 as the plugin's "budget"
+      And the flow "plugin:shipper:actions" runs
+      Then the setting node hands on 25
+      And the setting node's config names only the key "budget"
+
+    Scenario: A setting node in the user's own flow fails and says why
+      Given the user's flow "Mine" with a setting node reading "budget"
+      When the flow "Mine" runs
+      Then the setting node fails with "only runs in a plugin's flow"
+
+    Scenario: A setting node does not hand on a secret
+      Given the plugin "shipper" with the secret setting "token" ships a flow reading it
+      When the flow "plugin:shipper:actions" runs
+      Then the setting node fails with "secret"
 
   @mc @backlog
   Rule: Agent pipelines share their nodes

@@ -983,6 +983,14 @@ defmodule HalC2.Plugins do
   # runs with the saved ones.
   def settings_now(id, fields), do: current(id, fields)
 
+  @doc """
+  The value the running plugin `id` uses now for its setting `key`, as a flow's
+  `setting` node reads it (`HalC2.Flows.Nodes.Setting`). A secret setting is refused:
+  a run keeps what its nodes hand on.
+  """
+  def setting(id, key) when is_binary(id) and is_binary(key),
+    do: GenServer.call(__MODULE__, {:setting, id, key})
+
   # --- server -------------------------------------------------------------------------
 
   @impl true
@@ -1028,6 +1036,23 @@ defmodule HalC2.Plugins do
           do: {id, plugin.module, settings(plugin), sup}
 
     {:reply, running, state}
+  end
+
+  def handle_call({:setting, id, key}, _from, state) do
+    reply =
+      case state.plugins[id] do
+        %{sup: sup} = plugin when sup != nil ->
+          case Enum.find(fields(plugin), &(&1["key"] == key)) do
+            nil -> {:error, "The plugin #{id} has no setting #{key}."}
+            %{"secret" => true} -> {:error, "The setting #{key} of #{id} is secret."}
+            _ -> {:ok, Map.get(settings(plugin), key)}
+          end
+
+        _ ->
+          {:error, "The plugin #{id} is off."}
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:running?, id}, _from, state),
