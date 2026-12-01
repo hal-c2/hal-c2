@@ -35,8 +35,9 @@ defmodule HalC2Plugins.Memory.Guard do
   ]
 
   # `Authorization: Bearer x`, `password = x`, `"api_key": "x"`: the value goes, a
-  # quoted one whole, whatever it holds, keeping its quotes.
-  @assigned ~r/(?i)(\bbearer\s+|\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*)("[^"\r\n]+"|'[^'\r\n]+'|[^\s"',;]{6,})/
+  # quoted one whole, whatever it holds (escaped quotes too), keeping its quotes. A
+  # quote that never closes takes the rest of the line with it.
+  @assigned ~r/(?i)(\bbearer\s+|\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*)("(?:[^"\\\r\n]|\\[^\r\n])+"|'(?:[^'\\\r\n]|\\[^\r\n])+'|"[^"\r\n][^\r\n]*|'[^'\r\n][^\r\n]*|[^\s"',;]{6,})/
   @already [@redacted, ~s("#{@redacted}"), "'#{@redacted}'"]
 
   @doc """

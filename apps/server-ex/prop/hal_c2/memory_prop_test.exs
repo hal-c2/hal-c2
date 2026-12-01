@@ -271,8 +271,11 @@ defmodule HalC2.MemoryPropTest do
 
   defp on_disk?(state) do
     case File.read(file()) do
-      {:ok, text} -> JSON.decode!(text) == state.graph
-      {:error, :enoent} -> state.graph == HalC2Plugins.Memory.Graph.new()
+      {:ok, text} ->
+        JSON.decode!(text) == state.graph
+
+      {:error, :enoent} ->
+        Map.delete(state.graph, "gen") == Map.delete(HalC2Plugins.Memory.Graph.new(), "gen")
     end
   end
 
