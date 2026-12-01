@@ -1,0 +1,288 @@
+# Sources:
+#   packages/contracts/src/plugin.ts (PluginContributions: flows, nodeTypes)
+#   packages/contracts/src/flow.ts (FlowOwner, FlowHold, flowNode origin/overrides/hidden)
+#   packages/contracts/src/rpc.ts (flow.node.reset, flow.reset, flow.duplicate)
+#   apps/server-ex/lib/hal_c2/plugins/package.ex (contributes.flows, contributes.nodeTypes)
+#   apps/server-ex/lib/hal_c2/plugins.ex (node_types/0: the running plugins' node types)
+#   apps/server-ex/lib/hal_c2/plugins/kinds.ex (HalC2.Plugins.Extension node_types/0)
+#   apps/server-ex/lib/hal_c2/flows/overrides.ex (overrides, hidden, rebase, reset, conflicts)
+#   apps/server-ex/prop/hal_c2/flow_overrides_prop_test.exs (the rebase laws)
+#   plugins/planner/plugin.json, plugins/planner/mc/planner.ex (actions, @default_actions)
+#   features/planning/planner.feature (the planner's actions, which its shipped flow keeps)
+
+Feature: Plugins made of flows, and the user's changes to them
+  A plugin can ship node types and flows. Its node types are there while it runs; its
+  flows are listed beside the user's, owned by the plugin. The user can change a
+  plugin's flow like any other, and the MC remembers what they changed, so a new
+  version of the plugin keeps their changes. When an update cannot keep a change, the
+  flow waits, saying why, until the user resets what the update no longer fits. The
+  way back is always there: reset one node, reset the whole flow, or take a copy the
+  plugin never touches.
+
+  Background:
+    Given a connected environment
+
+  @mc
+  Rule: A plugin offers node types while it runs
+
+    Scenario: A running plugin's node types are named for the plugin
+      Given a plugin "typer" whose package declares the node type "echo"
+      When the user enables the plugin "typer"
+      Then the node type "typer.echo" is offered by the plugin "typer"
+
+    Scenario: A plugin's node types go when it is turned off
+      Given the plugin "typer" offering the node type "echo" is running
+      When the user disables the plugin "typer"
+      Then no node type "typer.echo" is offered
+
+    Scenario: A node type the package does not declare is not offered
+      Given a plugin "typer" whose code offers the node type "hidden" without declaring it
+      When the user enables the plugin "typer"
+      Then no node type "typer.hidden" is offered
+
+    Scenario: A node type asks for no more than the plugin declared for it
+      Given a plugin "typer" whose package declares the node type "echo" needing "agentTools"
+      And its code says the node type "echo" needs "agentTools" and "slack:write"
+      When the user enables the plugin "typer" accepting "agentTools"
+      Then the node type "typer.echo" needs only "agentTools"
+
+    Scenario: A package declaring a node type that needs a permission it does not ask for is refused
+      Given a plugin "greedy" whose package declares the node type "post" needing "slack:write"
+      And the package asks for no "slack:write" permission
+      When the MC looks for plugins
+      Then the plugin "greedy" is listed as not loading, naming "slack:write"
+
+    Scenario: A package shipping a flow file that is missing or broken is refused
+      Given a plugin "shipper" whose package ships the flow "actions" from a file that is not there
+      When the MC looks for plugins
+      Then the plugin "shipper" is listed as not loading, naming the flow "actions"
+
+  @mc
+  Rule: What a plugin ships is listed for the user to accept
+
+    Scenario: The plugin listing names the flows and node types a plugin ships
+      Given a plugin "shipper" whose package ships the flow "actions" and the node type "action"
+      When the user lists the MC's plugins
+      Then the plugin "shipper" lists the flow "Actions" and the node type "Action"
+
+  @mc @backlog
+  Rule: A plugin's flows are listed beside the user's
+
+    Scenario: Enabling a plugin lists the flows it ships, owned by it
+      Given a plugin "shipper" whose package ships the flow "actions"
+      When the user enables the plugin "shipper"
+      Then the flow "plugin:shipper:actions" is listed, owned by the plugin "shipper"
+      And every node and edge of it came from the plugin
+
+    Scenario: A plugin's flow waits while the plugin is off
+      Given the plugin "shipper" with its flow "actions" turned on
+      When the user disables the plugin "shipper"
+      Then the flow "plugin:shipper:actions" is held because the plugin is off
+      And the flow "plugin:shipper:actions" does not run when its trigger fires
+
+    Scenario: A plugin's flow runs again once the plugin is back
+      Given the flow "plugin:shipper:actions" held because the plugin "shipper" is off
+      When the user enables the plugin "shipper"
+      Then the flow "plugin:shipper:actions" is not held
+
+    Scenario: A flow with a node whose type no running plugin offers waits, naming the type
+      Given the user's flow "Echoes" with a node of type "typer.echo"
+      When the user disables the plugin "typer"
+      Then the flow "Echoes" is held because the node type "typer.echo" is missing
+
+    Scenario: Removing a plugin removes the flows it shipped and leaves the user's copies
+      Given the plugin "shipper" with its flow "actions"
+      And the user duplicated the flow "plugin:shipper:actions" as "My actions"
+      When the user removes the plugin "shipper"
+      Then no flow "plugin:shipper:actions" is listed
+      And the flow "My actions" is listed
+
+  @mc @backlog
+  Rule: The MC remembers what the user changed on a plugin's flow
+
+    Scenario: Changing a plugin's node records what was changed
+      Given the plugin "shipper" with its flow "actions"
+      When the user sets the prompt of the node "ask" in the flow "plugin:shipper:actions" to "Be brief."
+      Then the node "ask" records that its "prompt" was changed by the user
+
+    Scenario: Moving or renaming a plugin's node is a change too
+      Given the plugin "shipper" with its flow "actions"
+      When the user renames the node "ask" in the flow "plugin:shipper:actions" to "Ask briefly"
+      And the user moves the node "ask" in the flow "plugin:shipper:actions"
+      Then the node "ask" records that its "label" and "position" were changed by the user
+
+    Scenario: Removing a plugin's node hides it, and an update does not bring it back
+      Given the plugin "shipper" with its flow "actions"
+      When the user removes the node "ask" from the flow "plugin:shipper:actions"
+      And the plugin "shipper" is updated to a version that changes the node "ask"
+      Then the node "ask" is hidden in the flow "plugin:shipper:actions"
+
+    Scenario: A plugin's update keeps what the user changed and takes the rest
+      Given the plugin "shipper" with its flow "actions"
+      And the user set the prompt of the node "ask" in the flow "plugin:shipper:actions" to "Be brief."
+      When the plugin "shipper" is updated to a version that changes the node "ask"'s model and prompt
+      Then the node "ask" has the prompt "Be brief." and the update's model
+
+    Scenario: Nodes and edges the user added survive a plugin's update
+      Given the plugin "shipper" with its flow "actions"
+      And the user added a template node joined to the node "ask"
+      When the plugin "shipper" is updated
+      Then the template node and its edge are still in the flow "plugin:shipper:actions"
+
+    Scenario: An update that drops a node the user changed holds the flow with the reason
+      Given the plugin "shipper" with its flow "actions"
+      And the user set the prompt of the node "ask" in the flow "plugin:shipper:actions" to "Be brief."
+      When the plugin "shipper" is updated to a version without the node "ask"
+      Then the flow "plugin:shipper:actions" is held because an override conflicts
+      And the reason names the node "ask"
+
+    Scenario: Resetting the node the update dropped lets the flow run again
+      Given the flow "plugin:shipper:actions" held because the update dropped the changed node "ask"
+      When the user resets the node "ask"
+      Then the node "ask" is gone from the flow "plugin:shipper:actions"
+      And the flow "plugin:shipper:actions" is not held
+
+  @mc @backlog
+  Rule: The way back from the user's changes
+
+    Scenario: Resetting a node puts back what the plugin ships
+      Given the plugin "shipper" with its flow "actions"
+      And the user set the prompt of the node "ask" in the flow "plugin:shipper:actions" to "Be brief."
+      When the user resets the node "ask"
+      Then the node "ask" has the plugin's prompt
+      And the node "ask" records no changes
+
+    Scenario: Resetting a hidden node brings it back with its edges
+      Given the plugin "shipper" with its flow "actions"
+      And the user removed the node "ask" from the flow "plugin:shipper:actions"
+      When the user resets the node "ask"
+      Then the node "ask" is shown in the flow "plugin:shipper:actions" with the plugin's edges
+
+    Scenario: Resetting a flow forgets every change, the user's nodes included
+      Given the plugin "shipper" with its flow "actions"
+      And the user changed the node "ask" and added a template node
+      When the user resets the flow "plugin:shipper:actions"
+      Then the flow "plugin:shipper:actions" is as the plugin ships it
+
+    Scenario: Only a plugin's flow can be reset
+      Given the user's flow "Triage"
+      When the user resets the flow "Triage"
+      Then the reset is refused because the flow is the user's own
+
+    Scenario: Duplicating a plugin's flow gives the user a copy of their own
+      Given the plugin "shipper" with its flow "actions"
+      And the user set the prompt of the node "ask" in the flow "plugin:shipper:actions" to "Be brief."
+      When the user duplicates the flow "plugin:shipper:actions" as "My actions"
+      Then the flow "My actions" is the user's, turned off, with the node "ask" prompting "Be brief."
+      And a plugin update leaves the flow "My actions" as it was
+
+  @mc @backlog
+  Rule: Agent pipelines share their nodes
+
+    Scenario: An agent's report that does not fit the node's schema goes back to the agent
+      Given a flow whose agent node asks for a report with a "verdict" field
+      When the agent reports without a "verdict"
+      Then the agent is told what is missing in the same thread
+      And the node waits for a report that fits
+
+    Scenario: A proposal waits for a person and survives an MC restart
+      Given a flow whose agent node feeds a proposal
+      When the agent proposes "Close issue 12"
+      And the MC restarts
+      Then the run still waits on the proposal "Close issue 12"
+
+    Scenario Outline: A proposal's decision goes on as the person chose
+      Given a run waiting on the proposal "Close issue 12"
+      When the person <decides> the proposal
+      Then the decision output carries "<decision>"
+
+      Examples:
+        | decides  | decision |
+        | approves | approved |
+        | rejects  | rejected |
+
+    Scenario: A proposal set to apply goes on without waiting
+      Given a flow whose proposal node applies what is proposed
+      When the agent proposes "Close issue 12"
+      Then the decision output carries "approved" without waiting for a person
+
+    Scenario: For each runs its node once per item, at most N at a time
+      Given a flow with a for-each node limited to 2 at a time over five issues
+      When the flow runs
+      Then each issue is handled once
+      And no more than 2 are handled at once
+
+    Scenario: A lock lets one run per key through at a time
+      Given a flow with a lock on the issue number
+      When two runs for issue 12 arrive together
+      Then the second waits until the first is done
+
+    Scenario: A filter passes on only what matches
+      Given a flow with a filter keeping issues labelled "bug"
+      When the flow runs over issues labelled "bug" and "docs"
+      Then only the issue labelled "bug" goes on
+
+    Scenario: A GitHub watch starts a run for each new issue it finds, once
+      Given a flow watching the repository's issues
+      When a new issue appears and is seen on two polls
+      Then the flow runs once for it
+
+    Scenario: A GitHub write comments on the issue it is given
+      Given a flow ending in a GitHub write that comments
+      When the flow runs for issue 12
+      Then issue 12 has the comment
+
+  @mc @backlog @plugin-planner
+  Rule: The planner's actions are a flow it ships
+
+    Scenario: The planner ships its actions as one flow
+      Given the planner is enabled
+      Then the flow "plugin:planner:actions" is listed
+      And it has a node for each of the planner's actions
+
+    Scenario: Changing an action's prompt in the planner's settings changes its node
+      Given the planner is enabled
+      When the user sets the prompt of the planner's action "validate" to "Check it twice."
+      Then the node "validate" in the flow "plugin:planner:actions" prompts "Check it twice."
+      And the node "validate" records that its "prompt" was changed by the user
+
+    Scenario: Resetting an action's prompt resets its node
+      Given the user changed the prompt of the planner's action "validate"
+      When the user resets the planner's action "validate"
+      Then the node "validate" has the planner's prompt and records no changes
+
+    Scenario: Actions the user changed before the flow existed are kept as their changes
+      Given the planner's settings hold a changed prompt for the action "validate"
+      When the MC starts with the planner enabled
+      Then the node "validate" in the flow "plugin:planner:actions" has that prompt as the user's change
+
+  @desktop @backlog
+  Rule: The editor shows what the user changed on a plugin's flow
+
+    Scenario: A plugin's node looks different from the user's own
+      Given the flow "plugin:shipper:actions" open in the editor
+      Then the node "ask" shows that it came from the plugin "shipper"
+
+    Scenario: A changed setting shows the plugin's value beside the user's
+      Given the user set the prompt of the node "ask" in the flow "plugin:shipper:actions" to "Be brief."
+      When the user inspects the node "ask"
+      Then the prompt shows "Be brief." with the plugin's prompt as a ghost beside it
+
+    Scenario: The user resets one node from the editor
+      Given the user changed the node "ask" in the flow "plugin:shipper:actions"
+      When the user resets the node "ask" from the editor
+      Then the node "ask" shows no changes
+
+    Scenario: A held flow says why in the editor
+      Given the flow "plugin:shipper:actions" held because an override conflicts
+      When the user opens it in the editor
+      Then the editor says why it is held and offers to reset the node it names
+
+    Scenario: The user resets or duplicates a plugin's flow from the editor
+      Given the flow "plugin:shipper:actions" open in the editor
+      Then the user can reset the flow or duplicate it as their own
+
+    Scenario: Accepting a plugin names the flows and node types it ships
+      Given a plugin "shipper" waiting for the user to accept it
+      When the user looks at what it asks for
+      Then it names the flow "Actions" and the node type "Action"

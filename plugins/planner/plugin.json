@@ -255,6 +255,22 @@
   ],
   "contributes": {
     "pages": [{ "id": "planner", "title": "Planner", "qml": "ui/PlannerPage.qml" }],
+    "flows": [
+      {
+        "id": "actions",
+        "name": "Actions",
+        "path": "flows/actions.json",
+        "description": "The planner's actions: what each acts on, whether it proposes or applies, and its prompt."
+      }
+    ],
+    "nodeTypes": [
+      {
+        "type": "action",
+        "label": "Planner action",
+        "description": "An action on a task or the whole plan, run by the agent the planner uses.",
+        "permissions": ["threads:create", "agentTools"]
+      }
+    ],
     "threadKinds": [
       {
         "kind": "action",
