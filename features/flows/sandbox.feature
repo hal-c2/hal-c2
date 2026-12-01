@@ -84,7 +84,7 @@ Feature: A plugin's pure nodes run in a sandbox
       Then "pure-probe" is listed with an error saying no permission applies to a pure node type
 
   # bubblewrap is Linux's. On macOS the same lock is the Seatbelt profile
-  # `sandbox-exec` applies (deny network*, deny file-read outside the runtime and the
+  # `sandbox-exec` applies (#1907: deny network*, deny file-read outside the runtime and the
   # plugin, an empty environment), with `ulimit -v` for memory.
   @mc @backlog
   Rule: Pure nodes are sandboxed on macOS too
