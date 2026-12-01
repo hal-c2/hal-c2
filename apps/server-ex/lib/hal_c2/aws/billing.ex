@@ -269,7 +269,7 @@ defmodule HalC2.Aws.Billing do
 
           answer =
             case signed_in[request["connection"]] do
-              {:ok, env, _identity} -> ask(request, env, counter, connection)
+              {:ok, env, _identity} -> ask(request, env, counter, connection, allowed?)
               {:error, why} -> %{"error" => why}
             end
 
@@ -303,26 +303,32 @@ defmodule HalC2.Aws.Billing do
     end
   end
 
-  defp ask(%{"op" => "sts:GetCallerIdentity"}, env, run, _connection) do
-    case run.({"sts:GetCallerIdentity", env}, ["sts", "get-caller-identity"]) do
-      {:ok, identity} -> %{"ok" => identity}
-      {:error, message} -> %{"error" => message}
+  # One request's answer. The grant is asked again before each call, every page included,
+  # so a grant revoked while the node runs stops it at its next call.
+  defp ask(%{"op" => op, "connection" => id} = request, env, run, connection, allowed?) do
+    run = fn env, args ->
+      if allowed?.(id, op),
+        do: run.({op, env}, args),
+        else: {:error, :revoked}
+    end
+
+    case ask(request, env, run) do
+      {:ok, answer} -> %{"ok" => answer}
+      {:error, :revoked} -> %{"error" => "This node may no longer #{op} with #{id}."}
+      {:error, message} -> %{"error" => Cli.explain(message, connection)}
     end
   end
 
-  defp ask(%{"op" => op, "params" => params}, env, run, connection) do
+  defp ask(%{"op" => "sts:GetCallerIdentity"}, env, run),
+    do: run.(env, ["sts", "get-caller-identity"])
+
+  defp ask(%{"op" => op, "params" => params}, env, run) do
     {:ok, args} = args(op, params)
-    run = fn env, args -> run.({op, env}, args ++ ["--region", Cli.billing_region()]) end
+    run = fn env, args -> run.(env, args ++ ["--region", Cli.billing_region()]) end
 
-    result =
-      if op == "ce:GetCostAndUsage",
-        do: pages(env, args, run, nil, []),
-        else: run.(env, args)
-
-    case result do
-      {:ok, answer} -> %{"ok" => answer}
-      {:error, message} -> %{"error" => Cli.explain(message, connection)}
-    end
+    if op == "ce:GetCostAndUsage",
+      do: pages(env, args, run, nil, []),
+      else: run.(env, args)
   end
 
   defp pages(env, args, run, token, read) do

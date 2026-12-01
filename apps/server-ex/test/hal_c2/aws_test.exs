@@ -174,6 +174,31 @@ defmodule HalC2.AwsTest do
       refute_received {:aws, _, ["s3" | _]}
     end
 
+    test "a grant revoked while the node reads stops it before the next page" do
+      connections = %{"mc" => %{"id" => "mc", "name" => "MC", "type" => "default"}}
+      # Granted when checked and for the first page, revoked after.
+      asked = :counters.new(1, [])
+
+      allowed? = fn _connection, _op ->
+        :counters.add(asked, 1, 1)
+        :counters.get(asked, 1) <= 2
+      end
+
+      request = %{
+        "key" => "usage",
+        "connection" => "mc",
+        "op" => "ce:GetCostAndUsage",
+        "params" => @usage
+      }
+
+      result = Billing.answer([request], connections, %{}, fake(self()), allowed?)
+
+      assert result["answers"]["usage"]["error"] =~ "may no longer ce:GetCostAndUsage with mc"
+      assert result["counts"]["ce:GetCostAndUsage"] == 1
+      assert_received {:aws, _, ["ce", "get-cost-and-usage" | _]}
+      refute_received {:aws, _, ["ce", "get-cost-and-usage" | _]}
+    end
+
     test "a connection that cannot sign in costs nothing" do
       connections = %{"keys" => %{"id" => "keys", "name" => "Keys", "type" => "keys"}}
 
