@@ -421,6 +421,7 @@ import {
   FlowEdgeConnectResult,
   FlowEdgeDisconnectInput,
   FlowEdgeRefused,
+  FlowGrantInput,
   FlowHeld,
   FlowIdResult,
   FlowMermaidInput,
@@ -435,6 +436,7 @@ import {
   FlowNodeUpdateInput,
   FlowNotFound,
   FlowRenameInput,
+  FlowRevokeInput,
   FlowRunCancelInput,
   FlowRunNowInput,
   FlowRunNowResult,
@@ -684,6 +686,8 @@ export const WS_METHODS = {
   flowRunCancel: "flow.run.cancel",
   flowRunValue: "flow.run.value",
   flowMermaid: "flow.mermaid",
+  flowGrant: "flow.grant",
+  flowRevoke: "flow.revoke",
 
   // Mermaid diagrams, drawn by the MC for every client
   mermaidRender: "mermaid.render",
@@ -2443,6 +2447,18 @@ const WsFlowMermaidRpc = Rpc.make(WS_METHODS.flowMermaid, {
   error: FlowRpcError,
 });
 
+const WsFlowGrantRpc = Rpc.make(WS_METHODS.flowGrant, {
+  payload: FlowGrantInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
+const WsFlowRevokeRpc = Rpc.make(WS_METHODS.flowRevoke, {
+  payload: FlowRevokeInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
 const WsMermaidRenderRpc = Rpc.make(WS_METHODS.mermaidRender, {
   payload: MermaidRenderInput,
   success: MermaidRenderResult,
@@ -2603,6 +2619,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsFlowRunCancelRpc,
   WsFlowRunValueRpc,
   WsFlowMermaidRpc,
+  WsFlowGrantRpc,
+  WsFlowRevokeRpc,
   WsMermaidRenderRpc,
   WsServerReportClientActivityRpc,
   WsServerReportHostPowerStateRpc,

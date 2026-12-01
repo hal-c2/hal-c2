@@ -71,10 +71,30 @@ export const FlowOwner = Schema.Union([
 ]);
 export type FlowOwner = typeof FlowOwner.Type;
 
+/**
+ * What a grant allows a node, by name: `connections` and `ops` for `aws:read`. A node may
+ * use a value only when its grant names it.
+ */
+export const FlowGrantScope = Schema.Record(Schema.String, Schema.Array(Schema.String));
+export type FlowGrantScope = typeof FlowGrantScope.Type;
+
+/** A grant a node needs and lacks, with the consent that names it. */
+export const FlowGrantNeed = Schema.Struct({
+  nodeId: FlowNodeId,
+  permission: TrimmedNonEmptyString,
+  /** All the node needs, which `flow.grant` should be given to settle it. */
+  scope: FlowGrantScope,
+  /** "AWS Cost Explorer may read billing data with Production." */
+  consent: Schema.String,
+});
+export type FlowGrantNeed = typeof FlowGrantNeed.Type;
+
 /** Why a flow does not run although it is turned on. */
 export const FlowHold = Schema.Struct({
   code: Schema.Literals(["pluginOff", "overrideConflict", "awaitingGrant", "nodeTypeMissing"]),
   reason: Schema.String,
+  /** For `awaitingGrant`: each grant a node lacks. */
+  missing: Schema.optional(Schema.Array(FlowGrantNeed)),
 });
 export type FlowHold = typeof FlowHold.Type;
 
@@ -157,6 +177,20 @@ export const FlowRunNodeStatus = Schema.Literals([
   "cancelled",
 ]);
 export type FlowRunNodeStatus = typeof FlowRunNodeStatus.Type;
+
+/**
+ * A `flowGrant` entity on `flowStreamId(flowId)`, id `<nodeId>:<permission>`: what the
+ * user let one node do. It goes with its node, and `flow.revoke` takes it back.
+ */
+export const FlowGrant = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  flowId: FlowId,
+  nodeId: FlowNodeId,
+  permission: TrimmedNonEmptyString,
+  scope: FlowGrantScope,
+  grantedAt: IsoDateTime,
+});
+export type FlowGrant = typeof FlowGrant.Type;
 
 /** What one node did in a run. Its status changes ride progress patches. */
 export const FlowRunNode = Schema.Struct({
@@ -364,6 +398,26 @@ export type FlowMermaidInput = typeof FlowMermaidInput.Type;
 /** The flow as Mermaid flowchart text, for clients that show a picture instead of a canvas. */
 export const FlowMermaidResult = Schema.Struct({ text: Schema.String });
 export type FlowMermaidResult = typeof FlowMermaidResult.Type;
+
+/**
+ * Lets the node do what `scope` names under `permission`, replacing its earlier grant. A
+ * flow held for grants runs again once none is missing.
+ */
+export const FlowGrantInput = Schema.Struct({
+  flowId: FlowId,
+  nodeId: FlowNodeId,
+  permission: TrimmedNonEmptyString,
+  scope: FlowGrantScope,
+});
+export type FlowGrantInput = typeof FlowGrantInput.Type;
+
+/** Takes a node's grant back: it stops at its next call, and the flow is held for it. */
+export const FlowRevokeInput = Schema.Struct({
+  flowId: FlowId,
+  nodeId: FlowNodeId,
+  permission: TrimmedNonEmptyString,
+});
+export type FlowRevokeInput = typeof FlowRevokeInput.Type;
 
 // Errors
 
