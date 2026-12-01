@@ -246,6 +246,21 @@ step(
 );
 
 step(
+  "the last run of {string} failed {string} and skipped {string}",
+  (ctx: FlowsWorld, name: string, failed: string, skipped: string) => {
+    flows(ctx).run(flows(ctx).named(name), {
+      id: "run-last",
+      summary: "A message in #bugs",
+      status: "failed",
+      nodes: {
+        [idOf(ctx, failed)]: { status: "failed", error: "No text field." },
+        [idOf(ctx, skipped)]: { status: "skipped" },
+      },
+    });
+  },
+);
+
+step(
   "the outline lists {string}, {string}, {string} in that order",
   async (ctx: FlowsWorld, ...names: string[]) => {
     await expectOrder(ctx, names.slice(0, 3));

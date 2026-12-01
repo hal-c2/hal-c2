@@ -319,7 +319,12 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
         reason: fake.refuseEdges,
       });
     }
-    return { edgeId: newEdge(held(flowId), { from, to }) };
+    // As the MC: connecting the same two ports again keeps the one edge.
+    const flow = held(flowId);
+    const same = (a: FlowEdge["from"], b: FlowEdge["from"]) =>
+      a.nodeId === b.nodeId && a.port === b.port;
+    const kept = flow.edges.find((edge) => same(edge.from, from) && same(edge.to, to));
+    return { edgeId: kept?.id ?? newEdge(flow, { from, to }) };
   });
   server.on("flow.edge.disconnect", ({ flowId, edgeIds }) => {
     const flow = held(flowId);

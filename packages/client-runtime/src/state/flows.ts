@@ -47,8 +47,9 @@ export function readFlowGraph(state: StreamEntities): FlowGraph {
 
 /**
  * Nodes after everything that feeds them; among those ready at once, the one
- * further left (then higher) on the canvas first. The MC refuses cycles, but a
- * node caught in one is still listed, last.
+ * higher (then further left) on the canvas first, as the MC runs them. An input
+ * with several feeders takes the first of them in this order that completed. The
+ * MC refuses cycles, but a node caught in one is still listed, last.
  */
 export function orderNodes(
   nodes: ReadonlyArray<FlowNode>,
@@ -56,7 +57,9 @@ export function orderNodes(
 ): ReadonlyArray<FlowNode> {
   const waiting = new Map(nodes.map((node) => [node.id, 0]));
   for (const edge of edges) waiting.set(edge.to.nodeId, (waiting.get(edge.to.nodeId) ?? 0) + 1);
-  const rest = nodes.toSorted((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
+  const rest = nodes.toSorted(
+    (a, b) => a.position.y - b.position.y || a.position.x - b.position.x || (a.id < b.id ? -1 : 1),
+  );
   const ordered: FlowNode[] = [];
   while (rest.length > 0) {
     const ready = rest.findIndex((node) => waiting.get(node.id) === 0);
@@ -88,7 +91,9 @@ export interface FlowConnection {
 
 /**
  * Every edge that could be added at `nodeId`, to it or from it: the port types
- * match and no such edge exists. The MC has the last word (it refuses cycles).
+ * match and those two ports are not joined yet. An input takes any number of
+ * edges, so one that already has a feeder is still offered. The MC has the last
+ * word (it refuses cycles).
  */
 export function connectionChoices(
   graph: FlowGraph,

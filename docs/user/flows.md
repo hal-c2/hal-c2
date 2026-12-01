@@ -12,7 +12,11 @@ whether each flow is on, off, or held, and why.
 Open a flow to see its nodes in the order they run, each with what it did in the last run.
 From there you can run it, cancel a run, turn it on or off, add a node, and open a node to
 change its label, its settings and what it connects to. **Connect…** lists only the
-connections whose two ends carry the same kind of value.
+connections whose two ends carry the same kind of value. An input can take several
+connections, so a step can be fed by whichever of two triggers started the run.
+
+A node shows as skipped, not failed, when the run never reached it: a trigger that did
+not start the run, or a node whose required input got nothing, and what depends on it.
 
 **Picture** draws the whole flow as text. It can't be edited there.
 

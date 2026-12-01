@@ -97,6 +97,12 @@ Feature: Flows in the terminal
       When the user opens the node "Only bugs"
       Then the node's page says "No text field."
 
+    Scenario: A node the run skipped does not read as one that failed
+      Given the last run of "Triage" failed "Only bugs" and skipped "Create issue"
+      When the user opens the flow "Triage"
+      Then the outline shows "2. Only bugs" as "Filter · failed"
+      And the outline shows "3. Create issue" as "skipped"
+
     Scenario: A run's progress shows as it happens
       When the user opens the flow "Triage"
       And a run of "Triage" starts at "Slack message"
@@ -177,6 +183,16 @@ Feature: Flows in the terminal
       When the user picks the connection "2. Only bugs · Matches → 4. Summarize · Text"
       Then the MC is asked to connect "Only bugs" to "Summarize"
       And the node's page lists the connection "2. Only bugs · Matches → 4. Summarize · Text"
+
+    Scenario: Two nodes can feed one input
+      Given "Triage" also has an unconnected "Summarize" node
+      When the user opens the node "Create issue"
+      And the user connects the node with "4. Summarize · Summary → 3. Create issue · Title"
+      Then the node's page lists the connection "2. Only bugs · Matches → 4. Create issue · Title"
+      And the node's page lists the connection "3. Summarize · Summary → 4. Create issue · Title"
+      When the user asks to connect the node
+      Then the choices leave out "2. Only bugs · Matches → 4. Create issue · Title"
+      And the choices leave out "3. Summarize · Summary → 4. Create issue · Title"
 
     Scenario: A connection the MC refuses says why
       Given "Triage" also has an unconnected "Summarize" node

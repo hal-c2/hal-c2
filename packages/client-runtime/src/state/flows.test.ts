@@ -1,7 +1,13 @@
-import { FlowEdgeId, FlowId, type FlowNode, FlowNodeId } from "@hal-c2/contracts";
+import {
+  FlowEdgeId,
+  FlowId,
+  type FlowNode,
+  FlowNodeId,
+  type FlowNodeTypeSpec,
+} from "@hal-c2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { orderNodes } from "./flows.ts";
+import { connectionChoices, orderNodes } from "./flows.ts";
 
 const flowId = FlowId.make("flow");
 
@@ -40,11 +46,11 @@ describe("orderNodes", () => {
     ).toEqual(["early", "late", "join"]);
   });
 
-  it("orders nodes ready at once from the left, then from the top", () => {
-    expect(order([node("right", 200), node("low", 0, 100), node("high", 0)], [])).toEqual([
-      "high",
-      "low",
+  it("orders nodes ready at once from the top, then from the left, as the MC runs them", () => {
+    expect(order([node("low", 0, 100), node("right", 200), node("left", 0)], [])).toEqual([
+      "left",
       "right",
+      "low",
     ]);
   });
 
@@ -52,5 +58,38 @@ describe("orderNodes", () => {
     expect(
       order([node("a", 0), node("b", 100), node("free", 200)], [edge("a", "b"), edge("b", "a")]),
     ).toEqual(["free", "a", "b"]);
+  });
+});
+
+describe("connectionChoices", () => {
+  const types = new Map<string, FlowNodeTypeSpec>([
+    [
+      "text.template",
+      {
+        type: "text.template",
+        label: "Template",
+        description: "",
+        category: "transform",
+        role: "step",
+        pluginId: null,
+        inputs: [{ id: "in", label: "In", type: "text", optional: false }],
+        outputs: [{ id: "out", label: "Out", type: "text" }],
+        config: [],
+        permissions: [],
+      },
+    ],
+  ]);
+
+  it("offers an input that has a feeder to another feeder, but not the same ports again", () => {
+    const graph = {
+      nodes: [node("first", 0), node("second", 100), node("join", 200)],
+      edges: [edge("first", "join")],
+      runs: [],
+    };
+    expect(
+      connectionChoices(graph, types, "join")
+        .filter(({ to }) => to.node.id === "join")
+        .map(({ from }) => from.node.id),
+    ).toEqual(["second"]);
   });
 });
