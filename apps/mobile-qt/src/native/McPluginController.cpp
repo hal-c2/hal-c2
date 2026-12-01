@@ -404,6 +404,10 @@ void McPluginController::enable(const QString& environment, const QString& id) {
   if (entry.value(QLatin1String("runsCode")).toBool()) {
     lines.append(QStringLiteral("It runs its own code inside the MC on %1.").arg(label(environment)));
   }
+  if (entry.value(QLatin1String("sandboxed")).toBool()) {
+    lines.append(QStringLiteral("Its nodes run in a sandbox on %1, with no network, home folder or environment.")
+                     .arg(label(environment)));
+  }
   const QJsonObject input{{QStringLiteral("id"), id}, {QStringLiteral("acceptPermissions"), QJsonArray::fromStringList(accepted)}};
   const QString failed = QStringLiteral("The plugin could not be enabled");
   auto* menu = NativeShell::of(this)->controller<MenuController>();
@@ -413,7 +417,9 @@ void McPluginController::enable(const QString& environment, const QString& id) {
   }
   const QString name = str(entry.value(QLatin1String("name")));
   menu->confirm(QStringLiteral("Enable \"%1\"?").arg(name.isEmpty() ? id : name),
-                QStringLiteral("It asks to:\n%1").arg(lines.join(QLatin1Char('\n'))), QStringLiteral("Enable"), false,
+                accepted.isEmpty() ? lines.join(QLatin1Char('\n'))
+                                   : QStringLiteral("It asks to:\n%1").arg(lines.join(QLatin1Char('\n'))),
+                QStringLiteral("Enable"), false,
                 [this, environment, input, failed] { request(environment, QStringLiteral("plugins.enable"), input, failed); });
 }
 
