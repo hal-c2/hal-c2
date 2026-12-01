@@ -46,6 +46,22 @@ defmodule HalC2.PluginsNodeTypesTest do
     assert Plugins.node_type("typer.echo") == nil
   end
 
+  test "a running plugin's node type runs through the MC, and fails alone when it raises or its plugin is off" do
+    package("typer")
+
+    assert {:ok, _} =
+             Plugins.handle("enable", %{"id" => "typer", "acceptPermissions" => ["agentTools"]})
+
+    assert Plugins.run_node("typer.echo", %{"in" => 1}, %{}, %{}) == {:ok, %{"in" => 1}}
+
+    assert {:error, reason} = Plugins.run_node("typer.echo", %{"raise" => true}, %{}, %{})
+    assert reason =~ "echo broke"
+
+    assert {:ok, _} = Plugins.handle("disable", %{"id" => "typer"})
+    assert {:error, reason} = Plugins.run_node("typer.echo", %{"in" => 1}, %{}, %{})
+    assert reason =~ "typer.echo"
+  end
+
   test "a manifest declaring a node type with a permission the plugin does not ask for is refused" do
     package("greedy", ["slack:write"])
     assert {:ok, %{"plugins" => plugins}} = Plugins.handle("list", %{})
@@ -78,6 +94,7 @@ defmodule HalC2.PluginsNodeTypesTest do
     File.write!(Path.join([dir, "mc", "typer.ex"]), """
     defmodule HalC2PluginsNodeTypesTest.#{Macro.camelize(id)}.Echo do
       def spec, do: %{"type" => "echo", "label" => "Echo", "permissions" => ["agentTools", "slack:write"]}
+      def run(%{"raise" => true}, _config, _ctx), do: raise("echo broke")
       def run(inputs, _config, _ctx), do: {:ok, inputs}
     end
 

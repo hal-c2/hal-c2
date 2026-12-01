@@ -60,9 +60,11 @@ defmodule HalC2.Plugins do
   @providers __MODULE__.Providers
   # The ids whose loaded manifest declares `threadsStay`; see `threads_stay?/1`.
   @stays __MODULE__.Stays
-  # `{type, %{plugin_id, module, spec}}` per flow node type a running plugin offers; see
+  # `{type, %{plugin_id, module, pure, spec}}` per flow node type a running plugin offers; see
   # `node_types/0`.
   @node_types __MODULE__.NodeTypes
+  # The pure node types' sandbox, which `feat/flows-sandbox` (#1911) brings.
+  @compile {:no_warn_undefined, HalC2.Plugins.Sandbox}
   # `{{:list, pid}, ref}`, `{{:topic, id, topic, pid}, ref}` and `{{:last, id, topic}, value}`.
   @watchers __MODULE__.Watchers
   @heir __MODULE__.Heir
@@ -418,9 +420,10 @@ defmodule HalC2.Plugins do
   end
 
   @doc """
-  The flow node types the running plugins offer, `%{plugin_id, module, spec}` each.
-  A plugin offers what its module's `node_types/0` lists (`HalC2.Flows.NodeType`
-  modules) and its `plugin.json` declares under `contributes.nodeTypes`; the spec's
+  The flow node types the running plugins offer, `%{plugin_id, module, pure, spec}`
+  each. A plugin offers what its `plugin.json` declares under `contributes.nodeTypes`
+  and either its module's `node_types/0` lists (`HalC2.Flows.NodeType` modules, run in
+  the MC) or, for a `pure` type, its sandbox runs (`pure` is the module there); the spec's
   `type` is named `<pluginId>.<type>`, and its permissions are cut to the declared
   ones. A plugin's types are here only while it runs, and this never waits on the host.
   """
@@ -440,6 +443,37 @@ defmodule HalC2.Plugins do
     end
   rescue
     ArgumentError -> nil
+  end
+
+  @doc """
+  Runs the running plugin node type `type` on a flow node's `inputs` and `config`:
+  `{:ok, outputs}` or `{:error, reason}`, as `HalC2.Flows.NodeType.run/3` answers. A
+  type the MC runs is called in the caller; a pure one (`pure: true` in the manifest)
+  runs in its plugin's sandbox (`HalC2.Plugins.Sandbox.run_node/6`), and gets only the
+  ids and trigger from `ctx`, since what crosses there is JSON. A type that raises, or
+  is not offered (its plugin is off), answers an error, which fails only that node.
+  """
+  def run_node(type, inputs, config, ctx) when is_binary(type) do
+    case node_type(type) do
+      %{plugin_id: id, pure: module} when is_binary(module) ->
+        HalC2.Plugins.Sandbox.run_node(
+          id,
+          module,
+          inputs,
+          config,
+          Map.take(ctx, [:flow_id, :run_id, :node_id, :trigger])
+        )
+
+      %{module: module} ->
+        case safely(fn -> module.run(inputs, config, ctx) end) do
+          {:ok, outputs} when is_map(outputs) -> {:ok, outputs}
+          {:error, reason} -> {:error, text(reason)}
+          other -> {:error, "#{type} answered #{inspect(other, limit: 5)}, not {:ok, outputs}."}
+        end
+
+      nil ->
+        {:error, "No running plugin offers the node type #{type}."}
+    end
   end
 
   @doc "Whether `id` is a running text-generation backend."
@@ -1828,14 +1862,19 @@ defmodule HalC2.Plugins do
   # plugins whose loaded manifest declares `threadsStay`, for `threads_stay?/1`. The
   # second follows the loaded versions (a scan, so an uninstall, drops a plugin from
   # it) and is rebuilt as the plugins load when the host starts again.
-  # The node types plugin `id` offers: those its module lists that its manifest declares.
-  defp offered(id, %{module: module} = plugin) when module != nil do
+  # The node types plugin `id` offers: those its manifest declares that its module lists
+  # (run in the MC) or, `pure: true`, whose `module` its sandbox answered a spec for.
+  defp offered(id, plugin) do
     declared =
       Map.new(
         get_in(plugin.manifest, [:package, "contributes", "nodeTypes"]) || [],
         &{&1["type"], &1}
       )
 
+    in_mc(id, plugin, declared) ++ pure(id, plugin, declared)
+  end
+
+  defp in_mc(id, %{module: module}, declared) when module != nil do
     listed =
       if function_exported?(module, :node_types, 0),
         do: safely(fn -> module.node_types() end),
@@ -1846,22 +1885,38 @@ defmodule HalC2.Plugins do
         spec = safely(fn -> type_module.spec() end),
         is_map(spec),
         local = spec["type"],
-        %{} = declaration <- [declared[local]] do
-      type = "#{id}.#{local}"
+        %{} = declaration <- [declared[local]],
+        declaration["pure"] != true do
       allowed = declaration["permissions"] || []
-
-      spec =
-        Map.merge(spec, %{
-          "type" => type,
-          "pluginId" => id,
-          "permissions" => Enum.filter(spec["permissions"] || allowed, &(&1 in allowed))
-        })
-
-      {type, %{plugin_id: id, module: type_module, spec: spec}}
+      permissions = Enum.filter(spec["permissions"] || allowed, &(&1 in allowed))
+      namespaced(id, local, type_module, nil, Map.put(spec, "permissions", permissions))
     end
   end
 
-  defp offered(_id, _plugin), do: []
+  defp in_mc(_id, _plugin, _declared), do: []
+
+  # Pure types have no row until the plugin's sandbox has booted and answered their
+  # specs (`pure_specs`, which `HalC2.Plugins.Sandbox` sends); they need no permission.
+  defp pure(id, plugin, declared) do
+    specs = Map.get(plugin, :pure_specs) || %{}
+
+    for {local, %{"pure" => true, "module" => module}} <- declared,
+        spec = specs[module],
+        is_map(spec),
+        do: namespaced(id, local, nil, module, Map.put(spec, "permissions", []))
+  end
+
+  defp namespaced(id, local, module, pure, spec) do
+    type = "#{id}.#{local}"
+
+    {type,
+     %{
+       plugin_id: id,
+       module: module,
+       pure: pure,
+       spec: Map.merge(spec, %{"type" => type, "pluginId" => id})
+     }}
+  end
 
   defp sync(state) do
     stays = for {id, %{manifest: %{package: %{"threadsStay" => true}}}} <- state.plugins, do: {id}

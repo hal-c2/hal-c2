@@ -27,7 +27,7 @@ defmodule HalC2Plugins.Planner do
   @external_resource @actions_flow
   # The built-in actions as the plugin's `actions` flow ships them, one
   # `planner.action` node each, so a prompt can be reset to its own. The manifest's
-  # `actions` setting defaults to the same (`test/planner_actions_flow_test.exs`).
+  # `actions` setting defaults to the same (`test/hal_c2/planner_test.exs`, "the actions flow").
   @default_actions @actions_flow
                    |> File.read!()
                    |> JSON.decode!()
