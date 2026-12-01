@@ -7,7 +7,8 @@ defmodule HalC2.Aws.Billing do
       every page (up to 20) of it
     * `ce:GetCostForecast` `{timePeriod: {start, end}, granularity, metric, filter?}`
     * `ce:GetAnomalies` `{dateInterval: {start, end}, maxResults?}`
-    * `budgets:ViewBudget` `{accountId}` (`describe-budgets`)
+    * `budgets:ViewBudget` `{accountId?}` (`describe-budgets`), the connection's own account
+      when it names none
     * `sts:GetCallerIdentity` `{}`
 
   A request is `%{"key", "connection", "op", "params"}`. The CLI arguments are built here
@@ -115,6 +116,10 @@ defmodule HalC2.Aws.Billing do
       do: {:ok, ["budgets", "describe-budgets", "--account-id", account]},
       else: {:error, "accountId: give the twelve digits of an AWS account."}
   end
+
+  # Checked only: `ask/3` asks for the connection's own account, once it has signed in.
+  def args("budgets:ViewBudget", params) when params == %{},
+    do: {:ok, ["budgets", "describe-budgets"]}
 
   def args("budgets:ViewBudget", _params),
     do: {:error, "accountId: give the twelve digits of an AWS account."}
@@ -269,8 +274,13 @@ defmodule HalC2.Aws.Billing do
 
           answer =
             case signed_in[request["connection"]] do
-              {:ok, env, _identity} -> ask(request, env, counter, connection, allowed?)
-              {:error, why} -> %{"error" => why}
+              {:ok, env, identity} ->
+                request
+                |> own_account(identity)
+                |> ask(env, counter, connection, allowed?)
+
+              {:error, why} ->
+                %{"error" => why}
             end
 
           {request["key"], answer}
@@ -302,6 +312,12 @@ defmodule HalC2.Aws.Billing do
       {:error, message} -> {:error, Cli.explain(message, connection)}
     end
   end
+
+  defp own_account(%{"op" => "budgets:ViewBudget", "params" => params} = request, identity)
+       when params == %{},
+       do: %{request | "params" => %{"accountId" => identity["accountId"]}}
+
+  defp own_account(request, _identity), do: request
 
   # One request's answer. The grant is asked again before each call, every page included,
   # so a grant revoked while the node runs stops it at its next call.

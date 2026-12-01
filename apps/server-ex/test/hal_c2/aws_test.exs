@@ -199,6 +199,16 @@ defmodule HalC2.AwsTest do
       refute_received {:aws, _, ["ce", "get-cost-and-usage" | _]}
     end
 
+    test "budgets that name no account are the connection's own" do
+      connections = %{"mc" => %{"id" => "mc", "name" => "MC", "type" => "default"}}
+      request = %{"key" => "b", "connection" => "mc", "op" => "budgets:ViewBudget"}
+
+      Billing.answer([request], connections, %{}, fake(self()))
+
+      assert_received {:aws, _,
+                       ["budgets", "describe-budgets", "--account-id", "111111111111" | _]}
+    end
+
     test "a connection that cannot sign in costs nothing" do
       connections = %{"keys" => %{"id" => "keys", "name" => "Keys", "type" => "keys"}}
 
