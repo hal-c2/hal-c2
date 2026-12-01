@@ -110,6 +110,29 @@ defmodule HalC2.Flows.ShippedTest do
     assert %{"name" => "Mine"} = Flows.get(copy)
   end
 
+  # Regression: the host's scan runs before flows start, so it prunes nothing, and flows'
+  # boot did not either: a plugin removed while the MC was down left its flows, held.
+  test "a plugin removed while the MC was down takes its flows with it as flows start" do
+    package(actions(ask("m1", "Answer in full.")))
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "shipper", "acceptPermissions" => []})
+    assert {:ok, %{"flowId" => copy}} = rpc("duplicate", %{"name" => "Mine"})
+
+    :ok = stop_supervised(Flows.Supervisor)
+    :ok = stop_supervised(Plugins)
+    File.rm_rf!(dir())
+
+    # The host scans with no flows running: the flow is still here.
+    start_supervised!(Plugins)
+    assert "shipper" not in Plugins.installed()
+    assert Flows.get(@flow)
+
+    flows = start_supervised!(Flows.Supervisor)
+    await_boot(flows)
+
+    assert Flows.get(@flow) == nil
+    assert %{"name" => "Mine"} = Flows.get(copy)
+  end
+
   # A new flow's row takes its revision only once its graph is written, so a write the
   # store refuses leaves it without one, and the next refresh writes the graph.
   test "a plugin's flow whose graph was never written gets it on the next refresh" do
@@ -129,6 +152,20 @@ defmodule HalC2.Flows.ShippedTest do
     assert Shipped.refresh() == :ok
     assert stored("ask") == shipped
     assert is_binary(Flows.get(@flow)["owner"]["revision"])
+  end
+
+  # Waits for flows' boot to end; a temporary child that ended is no longer listed.
+  defp await_boot(flows) do
+    case List.keyfind(Supervisor.which_children(flows), :boot, 0) do
+      {:boot, boot, _, _} when is_pid(boot) ->
+        ref = Process.monitor(boot)
+
+        assert_receive {:DOWN, ^ref, :process, ^boot, reason} when reason in [:normal, :noproc],
+                       60_000
+
+      _ ->
+        :ok
+    end
   end
 
   defp rpc(method, input), do: Rpc.handle(method, Map.put_new(input, "flowId", @flow))

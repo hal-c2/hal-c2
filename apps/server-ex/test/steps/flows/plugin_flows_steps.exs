@@ -386,6 +386,26 @@ defmodule HalC2.Steps.Flows.PluginFlows do
     Fixtures.rescan(context)
   end
 
+  # The plugins and flows stop, the package goes, and they start again in the order the
+  # application starts them: the host scans before flows start, and flows' boot prunes.
+  step "the plugin {string} is removed while the MC is down", %{args: [id]} = context do
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.Flows.Supervisor)
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.Plugins)
+    File.rm_rf!(Path.join([context.mc.home, "plugins", id]))
+    ExUnit.Callbacks.start_supervised!(HalC2.Plugins)
+    :sys.get_state(HalC2.Plugins)
+    flows = ExUnit.Callbacks.start_supervised!(HalC2.Flows.Supervisor)
+
+    # A temporary child that ended is no longer listed.
+    with {:boot, boot, _, _} when is_pid(boot) <-
+           List.keyfind(Supervisor.which_children(flows), :boot, 0) do
+      ref = Process.monitor(boot)
+      assert_receive {:DOWN, ^ref, :process, ^boot, _}, 60_000
+    end
+
+    Map.update!(context, :flow_packages, &Map.delete(&1, id))
+  end
+
   # --- the user's changes --------------------------------------------------------------
 
   step "the user sets the prompt of the node {string} in the flow {string} to {string}",
