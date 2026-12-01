@@ -23,6 +23,11 @@ defmodule HalC2.Plugins.Sandbox.Runner do
   It uses nothing but Elixir and Erlang, since nothing else is in the sandbox.
   """
 
+  # Its read loop and output sink wait for as long as the sandbox's VM lives, and
+  # that VM takes no hot update: a change here has the MC restart, so no sandbox
+  # keeps an older runner than the MC talks to. `use` is compile time only.
+  use HalC2.Frozen
+
   # A request longer than this is refused; the MC never sends one (`HalC2.Plugins.Sandbox`).
   @max_request 16 * 1024 * 1024
   # A reply longer than this fails instead, below what `HalC2.Subprocess` reads.
