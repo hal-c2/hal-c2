@@ -129,6 +129,23 @@ Feature: Editing flows as nodes
       Then the MC is asked to connect "Manual trigger" to "Template"
       And the editor shows 1 wire
 
+    @desktop @mobile @backlog-mobile
+    Scenario: The user wires a second feeder into an input that is already wired
+      Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
+      And the flow "Triage" has a "Schedule" node
+      And the user has the flow "Triage" open
+      When the user wires "Schedule" to "Template"
+      Then the MC is asked to connect "Schedule" to "Template"
+      And the editor shows 2 wires
+
+    @desktop @mobile @backlog-mobile
+    Scenario: Wiring the same two sockets again keeps the one wire
+      Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
+      And the user has the flow "Triage" open
+      When the user wires "Manual trigger" to "Template"
+      Then the MC is not asked to connect anything
+      And the editor shows 1 wire
+
     @desktop @mobile
     Scenario: A wire the MC refuses is not drawn and the reason is said
       Given the flow "Triage" has a "Template" node and a "Post to Slack" node
@@ -238,6 +255,14 @@ Feature: Editing flows as nodes
       When the user opens the flow "Triage"
       Then the "Manual trigger" node is shown completed
       And the "Template" node is shown failed with "Missing name"
+
+    @desktop @mobile @backlog-mobile
+    Scenario: A node the run skipped is shown skipped, not failed
+      Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
+      And the latest run of "Triage" failed "Manual trigger" with "No token" and skipped "Template"
+      When the user opens the flow "Triage"
+      Then the "Manual trigger" node is shown failed with "No token"
+      And the "Template" node is shown skipped
 
     @desktop @mobile
     Scenario: The user cancels a running flow

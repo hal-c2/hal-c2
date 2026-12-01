@@ -25,6 +25,9 @@ Rectangle {
 
     readonly property var spec: node ? Graph.specOf(nodeTypes, node.type) : null
     readonly property var entry: node && run && run.nodes ? (run.nodes[node.id] ?? null) : null
+    // The latest run's word for the node; a skipped one says why (the run
+    // started from another trigger, or an input had no completed feeder).
+    readonly property string statusText: !entry ? "" : entry.status !== "skipped" ? entry.status : spec && spec.inputs.length === 0 ? qsTr("skipped: the run started elsewhere") : qsTr("skipped: an input had nothing that completed")
     readonly property var shownValue: value && node && run && value.nodeId === node.id && value.runId === run.id ? value : null
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
@@ -304,7 +307,7 @@ Rectangle {
                 Layout.leftMargin: Theme.space.md
                 Layout.rightMargin: Theme.space.md
                 visible: inspector.entry !== null
-                text: inspector.entry ? inspector.entry.status : ""
+                text: inspector.statusText
                 color: inspector.foreground
                 elide: Text.ElideRight
                 font.pixelSize: Theme.type.meta.size

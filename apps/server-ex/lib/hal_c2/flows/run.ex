@@ -6,10 +6,14 @@ defmodule HalC2.Flows.Run do
   something outside the MC, and how it ended, with a preview of its output. Whole
   outputs go to the run's file (`HalC2.Flows.State`).
 
-  The trigger that fired is the one source that runs; the others are skipped. A node
-  whose upstream did not complete is skipped, and one with a required input that
-  nothing feeds fails, so a failure stops only what depends on it. The run fails when
-  any node failed.
+  The trigger that fired is the one source that runs; the others are skipped. A step
+  runs once each of its required inputs has a feeder that completed, and, when edges
+  come into it at all, once one of them did; otherwise it is skipped. So a step fed
+  by a schedule and a manual trigger runs on either, a branch hanging off a trigger
+  that did not fire is skipped, and a failure stops only what depends on it. An input
+  takes the value of its first feeder that completed, in the run's order; an optional
+  one whose feeders did not complete gets no value. A required input that nothing is
+  connected to fails the step. The run fails when any node failed.
   """
 
   alias HalC2.Flows
@@ -41,6 +45,7 @@ defmodule HalC2.Flows.Run do
   def execute(flow_id, run_id, node_id, payload) do
     graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
     order = Graph.order(graph)
+    owner = (Flows.get(flow_id) || %{})["owner"] || %{"type" => "user"}
 
     update(flow_id, run_id, fn run ->
       %{
@@ -51,8 +56,17 @@ defmodule HalC2.Flows.Run do
       }
     end)
 
+    walk = %{
+      outputs: %{},
+      status: %{},
+      answer: nil,
+      failure: nil,
+      owner: owner,
+      rank: order |> Enum.with_index() |> Map.new()
+    }
+
     walked =
-      Enum.reduce(order, %{outputs: %{}, status: %{}, answer: nil, failure: nil}, fn id, acc ->
+      Enum.reduce(order, walk, fn id, acc ->
         step(flow_id, run_id, graph, graph.nodes[id], {node_id, payload}, acc)
       end)
 
@@ -74,23 +88,30 @@ defmodule HalC2.Flows.Run do
     module = NodeTypes.module(node["type"])
     spec = module && module.spec()
     edges = Graph.inputs(graph, id)
+    done = Enum.filter(edges, &(acc.status[&1["from"]["nodeId"]] == "completed"))
+    required = if spec, do: for(%{"optional" => false} = p <- spec["inputs"], do: p), else: []
 
     cond do
       (spec && spec["role"] == "source") and id != fired ->
         skip(flow_id, run_id, id, acc)
 
-      Enum.any?(edges, &(acc.status[&1["from"]["nodeId"]] != "completed")) ->
+      edges != [] and done == [] ->
+        skip(flow_id, run_id, id, acc)
+
+      Enum.any?(required, &(fed?(edges, &1["id"]) and not fed?(done, &1["id"]))) ->
         skip(flow_id, run_id, id, acc)
 
       module == nil ->
         fail(flow_id, run_id, node, "There is no node type #{node["type"]} on this MC.", acc)
 
-      missing = Enum.find(spec["inputs"], &(not &1["optional"] and not fed?(edges, &1["id"]))) ->
+      missing = Enum.find(required, &(not fed?(edges, &1["id"]))) ->
         fail(flow_id, run_id, node, "Nothing is connected to #{missing["label"]}.", acc)
 
       true ->
         inputs =
-          Map.new(edges, fn e ->
+          done
+          |> Enum.sort_by(&acc.rank[&1["from"]["nodeId"]], :desc)
+          |> Map.new(fn e ->
             {e["to"]["port"], get_in(acc.outputs, [e["from"]["nodeId"], e["from"]["port"]])}
           end)
 
@@ -108,6 +129,7 @@ defmodule HalC2.Flows.Run do
       flow_id: flow_id,
       run_id: run_id,
       node_id: id,
+      owner: acc.owner,
       trigger: if(spec["role"] == "source", do: payload),
       waiting: fn -> set_node(flow_id, run_id, id, %{"status" => "waiting"}, "waiting") end,
       thread: fn thread_id -> set_node(flow_id, run_id, id, %{"threadId" => thread_id}) end

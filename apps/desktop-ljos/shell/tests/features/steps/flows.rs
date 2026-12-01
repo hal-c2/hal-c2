@@ -405,6 +405,15 @@ fn node_state(world: &World, node_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Whether `card` shows a run error under it.
+fn failing(world: &World, brick: Brick, card: ObjectId) -> bool {
+    brick
+        .find_under(world, card, "flowNodeError")
+        .ok()
+        .flatten()
+        .is_some_and(|e| brick.flag(world, e, "visible"))
+}
+
 fn three_in_a_row(world: &mut World) -> Outcome<Brick> {
     for label in ["Manual trigger", "Template", "Post to Slack"] {
         given_node(world, "Row", label)?;
@@ -830,6 +839,16 @@ pub fn register(steps: &mut Steps) {
             })
         },
     );
+    steps.step("the MC is not asked to connect anything", |world, _, _| {
+        world.sync()?;
+        let asked = calls(world, "flow.edge.connect");
+        expect!(
+            asked.is_empty(),
+            "flow.edge.connect was sent: {}",
+            show(&Value::Array(asked))
+        );
+        Ok(())
+    });
     steps.step(
         &format!("the MC refuses wires in {Q} because {Q}"),
         |world, c, _| {
@@ -1184,7 +1203,25 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(
-        &format!("the {Q} node is shown (completed|failed)(?: with {Q})?"),
+        &format!("the latest run of {Q} failed {Q} with {Q} and skipped {Q}"),
+        |world, c, _| {
+            let flow_id = given_flow(world, &c[0])?;
+            let failed = given_node(world, &c[0], &c[1])?;
+            let skipped = given_node(world, &c[0], &c[3])?;
+            fake::put_run(
+                &mut world.mc,
+                &flow_id,
+                "failed",
+                json!({
+                    failed: {"status": "failed", "error": c[2]},
+                    skipped: {"status": "skipped"},
+                }),
+            );
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the {Q} node is shown (completed|failed|skipped)(?: with {Q})?"),
         |world, c, _| {
             let brick = page(world)?;
             let (label, status, error) = (c[0].clone(), c[1].clone(), c[2].clone());
@@ -1200,7 +1237,18 @@ pub fn register(steps: &mut Steps) {
                         .is_some_and(|e| {
                             brick.flag(w, e, "visible") && brick.text_of(w, e, "text") == error
                         });
-                brick.text_of(w, card, "status") == status && said
+                // A skipped node is dimmed and says no error; only a failed
+                // one is drawn as failing.
+                let dimmed = brick
+                    .text_of(w, card, "opacity")
+                    .parse::<f64>()
+                    .unwrap_or(1.0)
+                    < 1.0;
+                let shape = match status.as_str() {
+                    "skipped" => dimmed && !failing(w, brick, card),
+                    _ => !dimmed,
+                };
+                brick.text_of(w, card, "status") == status && said && shape
             })
         },
     );

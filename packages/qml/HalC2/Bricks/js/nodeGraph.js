@@ -244,8 +244,11 @@ function frame(rect, width, height, margin) {
 }
 
 // The nodes in the order a run reaches them: sources first, each node after
-// every node that feeds it; ties go left to right, then top to bottom, then by
-// id. A loop the MC would refuse cannot be here, but its nodes still come last.
+// every node that feeds it; ties go top to bottom, then left to right, then by
+// id, as the MC's run does (HalC2.Flows.Graph.order). An input fed by several
+// wires takes the later feeder's value, so this order is what the user reads
+// as "which one wins". A loop the MC would refuse cannot be here, but its
+// nodes still come last.
 function topoOrder(nodes, edges) {
     var byId = {};
     var incoming = {};
@@ -263,10 +266,10 @@ function topoOrder(nodes, edges) {
         }
     }
     function before(a, b) {
-        if (a.position.x !== b.position.x)
-            return a.position.x - b.position.x;
         if (a.position.y !== b.position.y)
             return a.position.y - b.position.y;
+        if (a.position.x !== b.position.x)
+            return a.position.x - b.position.x;
         return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     }
     var ready = nodes.filter(function (n) { return incoming[n.id] === 0; }).sort(before);
@@ -556,6 +559,18 @@ function updateStep(node, changes) {
         forward: [{ action: "flow.node.update", payload: forward }],
         backward: [{ action: "flow.node.update", payload: backward }]
     };
+}
+
+// The wire already joining output `from` to input `to`, or null. An input
+// takes several wires, but the same two ports join once: the MC keeps the
+// wire that is there, so wiring them again is no edit at all.
+function wireBetween(edges, from, to) {
+    for (var i = 0; i < edges.length; ++i) {
+        var e = edges[i];
+        if (e.from.nodeId === from.nodeId && e.from.port === from.port && e.to.nodeId === to.nodeId && e.to.port === to.port)
+            return e;
+    }
+    return null;
 }
 
 function connectStep(from, to) {
