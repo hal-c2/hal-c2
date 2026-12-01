@@ -414,6 +414,35 @@ import {
   SpaceTextGenerationError,
 } from "./space.ts";
 import {
+  FlowAck,
+  FlowCreateInput,
+  FlowDeleteInput,
+  FlowEdgeConnectInput,
+  FlowEdgeConnectResult,
+  FlowEdgeDisconnectInput,
+  FlowEdgeRefused,
+  FlowHeld,
+  FlowIdResult,
+  FlowMermaidInput,
+  FlowMermaidResult,
+  FlowNodeAddInput,
+  FlowNodeAddResult,
+  FlowNodeMoveInput,
+  FlowNodeRemoveInput,
+  FlowNodeTypesInput,
+  FlowNodeTypesResult,
+  FlowNodeTypeUnknown,
+  FlowNodeUpdateInput,
+  FlowNotFound,
+  FlowRenameInput,
+  FlowRunCancelInput,
+  FlowRunNowInput,
+  FlowRunNowResult,
+  FlowRunValueInput,
+  FlowRunValueResult,
+  FlowSetEnabledInput,
+} from "./flow.ts";
+import {
   ProjectCloneActionInput,
   ProjectCloneActionResult,
   ProjectCloneListEvent,
@@ -638,6 +667,23 @@ export const WS_METHODS = {
   spaceImageRestore: "space.image.restore",
   spaceImageDelete: "space.image.delete",
   spaceImageProviders: "space.image.providers",
+
+  // Flows: graphs of nodes (read through the `flows` and `flow:<id>` streams)
+  flowNodeTypes: "flow.nodeTypes",
+  flowCreate: "flow.create",
+  flowRename: "flow.rename",
+  flowDelete: "flow.delete",
+  flowSetEnabled: "flow.setEnabled",
+  flowNodeAdd: "flow.node.add",
+  flowNodeUpdate: "flow.node.update",
+  flowNodeMove: "flow.node.move",
+  flowNodeRemove: "flow.node.remove",
+  flowEdgeConnect: "flow.edge.connect",
+  flowEdgeDisconnect: "flow.edge.disconnect",
+  flowRunNow: "flow.runNow",
+  flowRunCancel: "flow.run.cancel",
+  flowRunValue: "flow.run.value",
+  flowMermaid: "flow.mermaid",
 
   // Mermaid diagrams, drawn by the MC for every client
   mermaidRender: "mermaid.render",
@@ -2299,6 +2345,104 @@ const WsSpaceImageProvidersRpc = Rpc.make(WS_METHODS.spaceImageProviders, {
   error: EnvironmentAuthorizationError,
 });
 
+const FlowRpcError = Schema.Union([
+  FlowNotFound,
+  FlowNodeTypeUnknown,
+  FlowEdgeRefused,
+  FlowHeld,
+  EnvironmentAuthorizationError,
+]);
+
+const WsFlowNodeTypesRpc = Rpc.make(WS_METHODS.flowNodeTypes, {
+  payload: FlowNodeTypesInput,
+  success: FlowNodeTypesResult,
+  error: FlowRpcError,
+});
+
+const WsFlowCreateRpc = Rpc.make(WS_METHODS.flowCreate, {
+  payload: FlowCreateInput,
+  success: FlowIdResult,
+  error: FlowRpcError,
+});
+
+const WsFlowRenameRpc = Rpc.make(WS_METHODS.flowRename, {
+  payload: FlowRenameInput,
+  success: FlowIdResult,
+  error: FlowRpcError,
+});
+
+const WsFlowDeleteRpc = Rpc.make(WS_METHODS.flowDelete, {
+  payload: FlowDeleteInput,
+  success: FlowIdResult,
+  error: FlowRpcError,
+});
+
+const WsFlowSetEnabledRpc = Rpc.make(WS_METHODS.flowSetEnabled, {
+  payload: FlowSetEnabledInput,
+  success: FlowIdResult,
+  error: FlowRpcError,
+});
+
+const WsFlowNodeAddRpc = Rpc.make(WS_METHODS.flowNodeAdd, {
+  payload: FlowNodeAddInput,
+  success: FlowNodeAddResult,
+  error: FlowRpcError,
+});
+
+const WsFlowNodeUpdateRpc = Rpc.make(WS_METHODS.flowNodeUpdate, {
+  payload: FlowNodeUpdateInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
+const WsFlowNodeMoveRpc = Rpc.make(WS_METHODS.flowNodeMove, {
+  payload: FlowNodeMoveInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
+const WsFlowNodeRemoveRpc = Rpc.make(WS_METHODS.flowNodeRemove, {
+  payload: FlowNodeRemoveInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
+const WsFlowEdgeConnectRpc = Rpc.make(WS_METHODS.flowEdgeConnect, {
+  payload: FlowEdgeConnectInput,
+  success: FlowEdgeConnectResult,
+  error: FlowRpcError,
+});
+
+const WsFlowEdgeDisconnectRpc = Rpc.make(WS_METHODS.flowEdgeDisconnect, {
+  payload: FlowEdgeDisconnectInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
+const WsFlowRunNowRpc = Rpc.make(WS_METHODS.flowRunNow, {
+  payload: FlowRunNowInput,
+  success: FlowRunNowResult,
+  error: FlowRpcError,
+});
+
+const WsFlowRunCancelRpc = Rpc.make(WS_METHODS.flowRunCancel, {
+  payload: FlowRunCancelInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
+const WsFlowRunValueRpc = Rpc.make(WS_METHODS.flowRunValue, {
+  payload: FlowRunValueInput,
+  success: FlowRunValueResult,
+  error: FlowRpcError,
+});
+
+const WsFlowMermaidRpc = Rpc.make(WS_METHODS.flowMermaid, {
+  payload: FlowMermaidInput,
+  success: FlowMermaidResult,
+  error: FlowRpcError,
+});
+
 const WsMermaidRenderRpc = Rpc.make(WS_METHODS.mermaidRender, {
   payload: MermaidRenderInput,
   success: MermaidRenderResult,
@@ -2444,6 +2588,21 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpaceImageRestoreRpc,
   WsSpaceImageDeleteRpc,
   WsSpaceImageProvidersRpc,
+  WsFlowNodeTypesRpc,
+  WsFlowCreateRpc,
+  WsFlowRenameRpc,
+  WsFlowDeleteRpc,
+  WsFlowSetEnabledRpc,
+  WsFlowNodeAddRpc,
+  WsFlowNodeUpdateRpc,
+  WsFlowNodeMoveRpc,
+  WsFlowNodeRemoveRpc,
+  WsFlowEdgeConnectRpc,
+  WsFlowEdgeDisconnectRpc,
+  WsFlowRunNowRpc,
+  WsFlowRunCancelRpc,
+  WsFlowRunValueRpc,
+  WsFlowMermaidRpc,
   WsMermaidRenderRpc,
   WsServerReportClientActivityRpc,
   WsServerReportHostPowerStateRpc,
