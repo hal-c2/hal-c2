@@ -4871,6 +4871,7 @@ defmodule HalC2.Test.Mc.Host do
         File.mkdir_p!(real)
         previous = System.get_env("HOME")
         keep_mise(previous)
+        keep_vite_plus(previous)
         System.put_env("HOME", real)
         ExUnit.Callbacks.on_exit(fn -> System.put_env("HOME", previous) end)
         Process.put({__MODULE__, :home}, real)
@@ -4897,6 +4898,26 @@ defmodule HalC2.Test.Mc.Host do
         System.get_env(name) == nil do
       System.put_env(name, Path.join(System.get_env(xdg) || Path.join(home, default), "mise"))
       ExUnit.Callbacks.on_exit(fn -> System.delete_env(name) end)
+    end
+  end
+
+  # `node` on CI (and on a machine with vite-plus) is vite-plus's shim, which finds its
+  # installed runtimes and the pinned version (`vp env use`) under its home, by default
+  # in `$HOME`. Under the scenario's `$HOME` it found neither, so every agent launched
+  # through `node` (the fake Cursor) resolved and fetched a Node.js over the network
+  # first, and a slow or failed fetch left the agent's `initialize` unanswered (#1944).
+  defp keep_vite_plus(nil), do: :ok
+
+  defp keep_vite_plus(home) do
+    candidates = [
+      Path.join(home, ".vite-plus"),
+      Path.join(System.get_env("XDG_DATA_HOME") || Path.join(home, ".local/share"), "vite-plus")
+    ]
+
+    with nil <- System.get_env("VP_HOME"),
+         vp_home when vp_home != nil <- Enum.find(candidates, &File.dir?/1) do
+      System.put_env("VP_HOME", vp_home)
+      ExUnit.Callbacks.on_exit(fn -> System.delete_env("VP_HOME") end)
     end
   end
 end
