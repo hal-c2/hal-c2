@@ -117,7 +117,7 @@ Feature: What a flow's nodes may do
       Given the flow "AWS costs" held for its aws.billing node reading with "Prod keys"
       When the user grants the node
       Then the flow "AWS costs" is no longer held
-      And the flow "AWS costs" runs
+      And the flow "AWS costs" can run
 
     Scenario Outline: A change that needs more holds the flow again
       Given the flow "AWS costs" whose aws.billing node was granted reading with "Prod keys"
@@ -129,12 +129,8 @@ Feature: What a flow's nodes may do
         | the user adds the connection "Staging keys" to the node        |
         | the user adds the operation "ce:GetAnomalies" to the node      |
 
-    # Waits on plugin-flows.feature's "A plugin's flows are listed beside the user's", which
-    # installs a plugin's flow; the update's rebase and refresh keep the grant hold today
-    # (test/hal_c2/flows/flow_grants_test.exs).
-    @backlog
     Scenario: An update of the plugin that shipped the flow that needs more holds it again
-      Given the flow "AWS costs" whose aws.billing node was granted reading with "Prod keys"
+      Given the plugin "costs" shipped the flow "AWS costs", whose aws.billing node was granted reading with "Prod keys"
       When the plugin that shipped the flow adds "Staging keys" in an update
       Then the flow "AWS costs" is held awaiting a grant
 

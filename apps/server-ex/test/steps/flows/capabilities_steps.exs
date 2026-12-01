@@ -5,13 +5,16 @@ defmodule HalC2.Steps.Flows.Capabilities do
   `HalC2.Test.FakeAws`, so nothing reaches AWS. The `"aws"` client watches the shape.
 
   The billing flows are a `test.requests` source (`HalC2.Test.FlowNodes`) feeding an
-  `aws.billing` node; a run is run by hand with the requests it asks.
+  `aws.billing` node; a run is run by hand with the requests it asks. A plugin's billing
+  flow is written by `HalC2.Steps.Flows.PluginFlows`.
   """
   use Cucumber.StepDefinition
 
   import ExUnit.Assertions
 
   alias HalC2.{Flows, StreamState, Streams}
+  alias HalC2.Flows.Shipped
+  alias HalC2.Steps.Flows.PluginFlows
   alias HalC2.Test.{FakeAws, Mc}
   alias HalC2.Test.Mc.World
 
@@ -286,12 +289,7 @@ defmodule HalC2.Steps.Flows.Capabilities do
     context
   end
 
-  step "the flow {string} is not held", %{args: [name]} = context do
-    assert held(context, name) == nil
-    context
-  end
-
-  step "the flow {string} runs", %{args: [name]} = context do
+  step "the flow {string} can run", %{args: [name]} = context do
     assert flow(context, name) == context.flow
     context = run_billing(context, [])
     assert billing_run_node(context)["status"] == "completed"
@@ -306,6 +304,33 @@ defmodule HalC2.Steps.Flows.Capabilities do
   step "the flow {string} whose aws.billing node was granted reading with {string} and {string}",
        %{args: [flow, first, second]} = context do
     context |> billing_flow(flow, [first, second], ["ce:GetCostAndUsage"]) |> grant_node()
+  end
+
+  step "the plugin {string} shipped the flow {string}, whose aws.billing node was granted reading with {string}",
+       %{args: [plugin, flow, name]} = context do
+    context = connection(context, name)
+
+    context =
+      context
+      |> PluginFlows.ship(plugin, "costs", shipped_billing(context, [name]))
+      |> PluginFlows.enable(plugin, [])
+
+    id = Shipped.id(plugin, "costs")
+    assert %{"code" => "awaitingGrant"} = Flows.get(id)["held"]
+
+    context
+    |> put_in([:flows, flow], id)
+    |> Map.merge(%{flow: id, plugin: plugin, shipped: [name]})
+    |> grant_node()
+  end
+
+  step "the plugin that shipped the flow adds {string} in an update", %{args: [name]} = context do
+    context = connection(context, name)
+    shipped = context.shipped ++ [name]
+
+    context
+    |> PluginFlows.update_plugin(context.plugin, shipped_billing(context, shipped))
+    |> Map.put(:shipped, shipped)
   end
 
   step "the user adds the connection {string} to the node", %{args: [name]} = context do
@@ -404,7 +429,7 @@ defmodule HalC2.Steps.Flows.Capabilities do
     context |> put_in([:flows, name], id) |> Map.put(:flow, id)
   end
 
-  defp flow(context, name), do: Map.fetch!(context.flows, name)
+  defp flow(context, name), do: (context[:flows] || %{})[name] || name
 
   defp held(context, name), do: Flows.get(flow(context, name))["held"]
 
@@ -447,6 +472,34 @@ defmodule HalC2.Steps.Flows.Capabilities do
       })
 
     {id, context}
+  end
+
+  # A plugin's flow file: requests fed to an aws.billing node reading with `connections`.
+  defp shipped_billing(context, connections) do
+    node = fn id, type, config, x ->
+      %{"id" => id, "type" => type, "config" => config, "position" => %{"x" => x, "y" => 0}}
+    end
+
+    %{
+      "nodes" => [
+        node.("source", "test.requests", %{}, 0),
+        node.(
+          "read",
+          "aws.billing",
+          %{
+            "connections" => Enum.map(connections, &id(context, &1)),
+            "ops" => ["ce:GetCostAndUsage"]
+          },
+          300
+        )
+      ],
+      "edges" => [
+        %{
+          "from" => %{"nodeId" => "source", "port" => "requests"},
+          "to" => %{"nodeId" => "read", "port" => "requests"}
+        }
+      ]
+    }
   end
 
   defp update_billing(context, key, fun) do

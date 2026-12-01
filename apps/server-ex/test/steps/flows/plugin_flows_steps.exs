@@ -117,7 +117,8 @@ defmodule HalC2.Steps.Flows.PluginFlows do
     })
   end
 
-  defp enable(context, id, accepted) do
+  # Public, with `ship/4` and `update_plugin/3`, for the capabilities steps' plugin flows.
+  def enable(context, id, accepted) do
     {_, context} =
       World.call!(context, "plugins.enable", %{"id" => id, "acceptPermissions" => accepted})
 
@@ -717,7 +718,7 @@ defmodule HalC2.Steps.Flows.PluginFlows do
     }
   end
 
-  defp ship(context, id, flow, graph) do
+  def ship(context, id, flow, graph) do
     context = ready(context)
     package = package(context, id)
     path = "flows/#{flow}.json"
@@ -737,7 +738,7 @@ defmodule HalC2.Steps.Flows.PluginFlows do
     context |> put_in([:flows, name], name) |> Map.put(:flow, name)
   end
 
-  defp update_plugin(context, id, graph) do
+  def update_plugin(context, id, graph) do
     package = package(context, id)
     [{flow, path}] = package.flows
     revision = Flows.get(Shipped.id(id, flow))["owner"]["revision"]
