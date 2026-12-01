@@ -18,8 +18,9 @@ defmodule HalC2.Flows.Overrides do
   is a rebase with the overrides forgotten.
 
   A rebase can leave what the new base no longer fits: a node the user changed that
-  the update dropped or gave another type. Those stay in the graph as they were, and
-  `conflicts/3`, asked of the rebased graph, names them; a flow with conflicts is held until the user resets or
+  the update dropped or gave another type, which stays in the graph as it was, or a
+  wire of the user's that makes a loop with the plugin's. `conflicts/3`, asked of the
+  rebased graph, names them; a flow with conflicts is held until the user resets or
   removes them. Held is a function of the graph and its base, so recomputing it after
   any edit is what lets the flow run again.
 
@@ -34,6 +35,7 @@ defmodule HalC2.Flows.Overrides do
           {:removed, node_id :: String.t()}
           | {:retyped, node_id :: String.t()}
           | {:port, edge_id :: String.t()}
+          | {:loop, edge_id :: String.t()}
 
   @fields ["label", "position"]
 
@@ -219,18 +221,20 @@ defmodule HalC2.Flows.Overrides do
   end
 
   @doc """
-  Joins two visible nodes with an edge of the user's. Whether the ports exist and
-  their types agree is the caller's to check against the node types.
+  Joins two visible nodes with an edge of the user's, unless a visible edge already
+  joins those ports. Whether the ports exist, their types agree and no loop comes of
+  it is the caller's to check against the node types (`HalC2.Flows.Graph`).
   """
   @spec connect(graph(), String.t(), map(), map()) :: {:ok, graph()} | {:error, :node | :exists}
   def connect(graph, id, _from, _to) when is_map_key(graph.edges, id), do: {:error, :exists}
 
   def connect(graph, id, %{"nodeId" => a} = from, %{"nodeId" => b} = to) do
-    if visible_node(graph, a) && visible_node(graph, b) do
-      edge = %{"id" => id, "from" => from, "to" => to, "origin" => "user", "hidden" => false}
-      {:ok, put_in(graph, [:edges, id], edge)}
-    else
-      {:error, :node}
+    edge = %{"id" => id, "from" => from, "to" => to, "origin" => "user", "hidden" => false}
+
+    cond do
+      !(visible_node(graph, a) && visible_node(graph, b)) -> {:error, :node}
+      Enum.any?(visible_edges(graph), &(ends(&1) == ends(edge))) -> {:error, :exists}
+      true -> {:ok, put_in(graph, [:edges, id], edge)}
     end
   end
 
@@ -249,6 +253,24 @@ defmodule HalC2.Flows.Overrides do
           _ ->
             edges
         end
+      end)
+
+    %{graph | edges: edges}
+  end
+
+  defp visible_edges(graph), do: for({_, %{"hidden" => false} = e} <- graph.edges, do: e)
+
+  defp ends(edge), do: {edge["from"], edge["to"]}
+
+  # No two edges join the same ports (`HalC2.Flows.Graph`): where a wire of the user's
+  # and a visible one of the plugin's would, the plugin's stands for both.
+  defp single_wires(graph) do
+    shipped =
+      for %{"origin" => "plugin"} = e <- visible_edges(graph), into: MapSet.new(), do: ends(e)
+
+    edges =
+      Map.reject(graph.edges, fn {_, e} ->
+        e["origin"] == "user" and MapSet.member?(shipped, ends(e))
       end)
 
     %{graph | edges: edges}
@@ -312,7 +334,8 @@ defmodule HalC2.Flows.Overrides do
 
     user_edges = for {id, %{"origin" => "user"} = edge} <- graph.edges, into: %{}, do: {id, edge}
 
-    %{nodes: nodes, edges: user_edges |> Map.merge(kept_edges) |> Map.merge(plugin_edges)}
+    edges = user_edges |> Map.merge(kept_edges) |> Map.merge(plugin_edges)
+    single_wires(%{nodes: nodes, edges: edges})
   end
 
   defp cared?(_graph, _id, %{"hidden" => true}), do: false
@@ -399,14 +422,15 @@ defmodule HalC2.Flows.Overrides do
            else: edges
       end)
 
-    %{nodes: nodes, edges: edges}
+    single_wires(%{nodes: nodes, edges: edges})
   end
 
   @doc """
   What in the graph its base no longer fits, in a stable order: a changed node the
-  base dropped (`:removed`) or gave another type (`:retyped`), and an edge whose ports
-  `port?` (given a node's type, `:in` or `:out` and a port id) says are gone (`:port`).
-  Hidden nodes and edges never conflict.
+  base dropped (`:removed`) or gave another type (`:retyped`), an edge whose ports
+  `port?` (given a node's type, `:in` or `:out` and a port id) says are gone (`:port`),
+  and an edge of the user's on a loop (`:loop`), whose nodes could never run. Hidden
+  nodes and edges never conflict.
   """
   @spec conflicts(graph(), graph(), (String.t(), :in | :out, String.t() -> boolean()) | nil) ::
           [conflict()]
@@ -417,15 +441,33 @@ defmodule HalC2.Flows.Overrides do
           do: {reason, id}
 
     edges =
-      if port? do
-        for {id, %{"hidden" => false} = edge} <- Enum.sort(graph.edges),
-            not port_fits?(graph, edge, port?),
-            do: {:port, id}
-      else
-        []
-      end
+      for {id, %{"hidden" => false} = edge} <- Enum.sort(graph.edges),
+          reason = edge_conflict(graph, edge, port?),
+          do: {reason, id}
 
     nodes ++ edges
+  end
+
+  defp edge_conflict(graph, edge, port?) do
+    cond do
+      port? && not port_fits?(graph, edge, port?) -> :port
+      edge["origin"] == "user" and on_loop?(graph, edge) -> :loop
+      true -> nil
+    end
+  end
+
+  defp on_loop?(graph, %{"from" => from, "to" => to}) do
+    next = Enum.group_by(visible_edges(graph), & &1["from"]["nodeId"], & &1["to"]["nodeId"])
+    reaches?(next, [to["nodeId"]], from["nodeId"], MapSet.new())
+  end
+
+  defp reaches?(_next, [], _goal, _seen), do: false
+  defp reaches?(_next, [goal | _], goal, _seen), do: true
+
+  defp reaches?(next, [id | rest], goal, seen) do
+    if MapSet.member?(seen, id),
+      do: reaches?(next, rest, goal, seen),
+      else: reaches?(next, Map.get(next, id, []) ++ rest, goal, MapSet.put(seen, id))
   end
 
   defp node_conflict(_node, nil), do: :removed
@@ -456,6 +498,13 @@ defmodule HalC2.Flows.Overrides do
 
     "The wire from #{name(graph, edge["from"]["nodeId"])} to #{name(graph, edge["to"]["nodeId"])} " <>
       "joins a port the plugin's update no longer has. Remove the wire."
+  end
+
+  def describe({:loop, id}, graph) do
+    edge = graph.edges[id]
+
+    "The wire from #{name(graph, edge["from"]["nodeId"])} to #{name(graph, edge["to"]["nodeId"])} " <>
+      "makes a loop with the plugin's wires. Remove the wire."
   end
 
   defp name(graph, id) do

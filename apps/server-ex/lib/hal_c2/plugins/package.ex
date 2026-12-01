@@ -544,7 +544,7 @@ defmodule HalC2.Plugins.Package do
   @doc """
   The base of a flow the package at `dir` ships at `path` (`HalC2.Flows.Overrides.base/1`).
   """
-  # The manifest's path is read only once `safe/2` holds it inside the package.
+  # `safe/2` keeps the read inside the package, links included.
   # sobelow_skip ["Traversal.FileModule"]
   def read_flow(dir, path) do
     with path when is_binary(path) <- safe(dir, path),

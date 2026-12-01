@@ -227,6 +227,12 @@ defmodule HalC2.Steps.Flows.Flows do
     context
   end
 
+  step "the flow {string} has two nodes and one edge", %{args: [name]} = context do
+    assert [_, _] = nodes(context, name)
+    assert [_] = edges(context, name)
+    context
+  end
+
   step "the flow {string} has two nodes and no edges", %{args: [name]} = context do
     assert [_, _] = nodes(context, name)
     assert edges(context, name) == []
@@ -261,11 +267,24 @@ defmodule HalC2.Steps.Flows.Flows do
     context
   end
 
-  step "the first template's variables come only from the second template", context do
+  step "the first template's variables come from both the trigger and the second template",
+       context do
     template = node_id(context, "template")
-    into = for e <- edges(context, context.flow), e["to"]["nodeId"] == template, do: e
-    assert [%{"from" => %{"nodeId" => from}, "to" => %{"port" => "variables"}}] = into
-    assert from == node_id(context, "second template")
+
+    from =
+      for %{"to" => %{"nodeId" => ^template, "port" => "variables"}} = e <-
+            edges(context, context.flow),
+          do: e["from"]
+
+    assert Enum.sort_by(from, & &1["nodeId"]) ==
+             Enum.sort_by(
+               [
+                 %{"nodeId" => node_id(context, "trigger"), "port" => "event"},
+                 %{"nodeId" => node_id(context, "second template"), "port" => "text"}
+               ],
+               & &1["nodeId"]
+             )
+
     context
   end
 
@@ -397,7 +416,30 @@ defmodule HalC2.Steps.Flows.Flows do
     |> connect!({"node that fails", "value"}, {"state writer", "value"})
   end
 
-  step ~r/^the (?<role>template|state writer) is (?<status>completed|skipped)$/,
+  step "the flow {string} where a schedule and a manual trigger both feed a template",
+       %{args: [name]} = context do
+    context
+    |> create(name)
+    |> add("schedule", "trigger.schedule")
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => "Hello"})
+    |> connect!({"schedule", "event"}, {"template", "variables"})
+    |> connect!({"trigger", "event"}, {"template", "variables"})
+  end
+
+  step "the flow {string} where a schedule feeds a template and a manual trigger feeds a state writer",
+       %{args: [name]} = context do
+    context
+    |> create(name)
+    |> add("schedule", "trigger.schedule")
+    |> add("template", "text.template", %{"template" => "Scheduled"})
+    |> add("trigger", "trigger.manual")
+    |> add("state writer", "state.write", %{"key" => "last"})
+    |> connect!({"schedule", "event"}, {"template", "variables"})
+    |> connect!({"trigger", "event"}, {"state writer", "value"})
+  end
+
+  step ~r/^the (?<role>template|state writer|schedule) is (?<status>completed|skipped)$/,
        %{args: [role, status]} = context do
     assert run_node(context, role)["status"] == status
     context
@@ -501,6 +543,25 @@ defmodule HalC2.Steps.Flows.Flows do
 
     assert [_, _] = runs
     assert Enum.all?(runs, &(&1["status"] == "completed"))
+    context
+  end
+
+  step "the agent node is waiting on its turn", context do
+    agent = node_id(context, "agent")
+    await_run(context, &(&1["nodes"][agent]["status"] == "waiting"))
+  end
+
+  step "the agent's thread has no turn going", context do
+    thread = run_node(context, "agent")["threadId"]
+    assert is_binary(thread)
+
+    World.await_stream(thread, fn state ->
+      runs = StreamState.list(state, "run")
+
+      runs != [] and
+        Enum.all?(runs, &(&1["status"] in ~w(completed failed cancelled interrupted)))
+    end)
+
     context
   end
 
@@ -748,6 +809,55 @@ defmodule HalC2.Steps.Flows.Flows do
     |> add("template", "text.template", %{"template" => template})
     |> add("publish", "topic.publish", %{"topic" => topic})
     |> connect!({"template", "text"}, {"publish", "value"})
+  end
+
+  step "the running plugin {string} owns the flow {string} with a manual trigger, a template {string} and a publish to {string}",
+       %{args: [plugin, name, template, topic]} = context do
+    context =
+      HalC2.Steps.Plugins.Packages.install(context, plugin,
+        mc: false,
+        manifest: %{
+          "permissions" => [],
+          "settings" => [],
+          "contributes" => %{
+            "pages" => [%{"id" => "main", "title" => "Main", "qml" => "ui/Main.qml"}]
+          }
+        }
+      )
+
+    {_, context} =
+      World.call!(context, "plugins.enable", %{"id" => plugin, "acceptPermissions" => []})
+
+    context =
+      context
+      |> create(name)
+      |> add("trigger", "trigger.manual")
+      |> add("template", "text.template", %{"template" => template})
+      |> add("publish", "topic.publish", %{"topic" => topic})
+      |> connect!({"template", "text"}, {"publish", "value"})
+
+    # Shipping a plugin's flows is phase 2's; the owner it writes is all this needs.
+    owner = %{"type" => "plugin", "pluginId" => plugin, "flowId" => name, "revision" => "1"}
+
+    Streams.transact(Flows.index(), :flow, fn state ->
+      flow = StreamState.get(state, "flow")[context.flow]
+      {[{"flow", flow["id"], Patch.diff(flow, %{flow | "owner" => owner})}], :ok}
+    end)
+
+    context
+  end
+
+  step "a client watching the topic {string} of the plugin {string}",
+       %{args: [topic, plugin]} = context do
+    shape = %{
+      "type" => "plugin",
+      "environment" => context.mc.environment,
+      "id" => plugin,
+      "topic" => topic
+    }
+
+    client = context.mc |> Mc.connect() |> Mc.sub(@follow, shape)
+    World.put_client(context, "watcher", client)
   end
 
   step "a client watching the topic {string} of the flow {string}",

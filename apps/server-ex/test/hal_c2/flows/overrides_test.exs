@@ -102,6 +102,50 @@ defmodule HalC2.Flows.OverridesTest do
     assert Overrides.describe(conflict, graph) =~ "Remove the wire"
   end
 
+  test "an update shipping a wire the user already drew leaves one wire, the plugin's" do
+    v1 = base!([node("a", "t"), node("b", "t")])
+    from = %{"nodeId" => "a", "port" => "out"}
+    to = %{"nodeId" => "b", "port" => "in"}
+    {:ok, graph} = v1 |> Overrides.materialise() |> Overrides.connect("e", from, to)
+    assert {:error, :exists} = Overrides.connect(graph, "again", from, to)
+
+    v2 = base!([node("a", "t"), node("b", "t")], [edge("a", "out", "b", "in")])
+    assert [%{"origin" => "plugin"}] = Map.values(Overrides.rebase(graph, v2).edges)
+  end
+
+  test "resetting a node whose removed wire the user drew again leaves one wire" do
+    base = base!([node("a", "t"), node("b", "t")], [edge("a", "out", "b", "in")])
+    [id] = Map.keys(base.edges)
+    graph = base |> Overrides.materialise() |> Overrides.disconnect([id])
+
+    {:ok, graph} =
+      Overrides.connect(graph, "e", %{"nodeId" => "a", "port" => "out"}, %{
+        "nodeId" => "b",
+        "port" => "in"
+      })
+
+    assert Map.keys(Overrides.reset_nodes(graph, base, ["a"]).edges) == [id]
+  end
+
+  test "a wire of the user's that an update turns into a loop holds the flow until removed" do
+    v1 = base!([node("a", "t", %{}, "First"), node("b", "t", %{}, "Then")])
+
+    {:ok, graph} =
+      v1
+      |> Overrides.materialise()
+      |> Overrides.connect("e", %{"nodeId" => "b", "port" => "out"}, %{
+        "nodeId" => "a",
+        "port" => "in"
+      })
+
+    v2 = base!(Map.values(v1.nodes), [edge("a", "out", "b", "in")])
+    rebased = Overrides.rebase(graph, v2)
+
+    assert [{:loop, "e"} = conflict] = Overrides.conflicts(rebased, v2)
+    assert Overrides.describe(conflict, rebased) =~ "from “Then” to “First” makes a loop"
+    assert rebased |> Overrides.disconnect(["e"]) |> Overrides.conflicts(v2) == []
+  end
+
   test "user nodes and edges survive an update untouched" do
     v1 = base!([node("a", "t")])
     graph = v1 |> Overrides.materialise() |> Overrides.add_node(%{"id" => "u", "type" => "t"})
