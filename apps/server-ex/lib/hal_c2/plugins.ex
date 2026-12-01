@@ -108,13 +108,6 @@ defmodule HalC2.Plugins do
   def rescan, do: GenServer.call(__MODULE__, :rescan, @compiles)
 
   @doc """
-  Deletes the flows of the plugins no longer on this MC (`HalC2.Flows.Shipped.prune/1`),
-  once the scan has read which are: one removed while the MC was down. Flows' boot calls
-  it before anything is armed.
-  """
-  def prune_flows, do: GenServer.call(__MODULE__, :prune_flows, @compiles)
-
-  @doc """
   Serves `plugins.<method>` (`HalC2.Rpc`) for a caller holding `scopes` (`:all` for the
   MC itself). A setting or call the plugin's manifest marks `exec` (it changes what the
   MC runs, or where a trust boundary lies) needs `terminal:operate` too; it is checked
@@ -1030,11 +1023,6 @@ defmodule HalC2.Plugins do
 
   @impl true
   def handle_call(:list, _from, state), do: {:reply, list(state), state}
-
-  def handle_call(:prune_flows, _from, state) do
-    HalC2.Flows.Shipped.prune(Map.keys(state.plugins))
-    {:reply, :ok, state}
-  end
 
   def handle_call(:rescan, _from, state) do
     state = state |> scan() |> reconcile() |> push()
@@ -2078,7 +2066,7 @@ defmodule HalC2.Plugins do
 
     # The flows that use them follow: a removed plugin's flows go, a plugin's flow is
     # made or rebased, and a flow is held or let go (`HalC2.Flows.Shipped`). Not before
-    # flows start, whose boot does it (`prune_flows/0`, then `HalC2.Flows.boot/0`).
+    # flows start, whose boot does it.
     if Process.whereis(HalC2.Flows.Lives) do
       HalC2.Flows.Shipped.prune(Map.keys(state.plugins))
       if offering() != offered_before, do: HalC2.Flows.Shipped.refresh()

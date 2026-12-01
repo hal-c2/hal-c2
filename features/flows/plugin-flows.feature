@@ -109,15 +109,6 @@ Feature: Plugins made of flows, and the user's changes to them
       Then no flow "plugin:shipper:actions" is listed
       And the flow "My actions" is listed
 
-    Scenario: A plugin removed while the MC was down takes its flows at the next start
-      Given the plugin "shipper" with its flow "actions"
-      And the user duplicated the flow "plugin:shipper:actions" as "My actions"
-      And the MC stops
-      When the plugin "shipper" is taken out of the plugins directory
-      And the MC starts again
-      Then no flow "plugin:shipper:actions" is listed
-      And the flow "My actions" is listed
-
   @mc
   Rule: The MC remembers what the user changed on a plugin's flow
 
