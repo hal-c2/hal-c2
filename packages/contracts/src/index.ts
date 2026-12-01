@@ -52,6 +52,7 @@ export * from "./resourceTelemetry.ts";
 export * from "./usage.ts";
 export * from "./scheduledTask.ts";
 export * from "./space.ts";
+export * from "./flow.ts";
 export * from "./mermaid.ts";
 export * from "./rpc.ts";
 export * from "./worktreeSetup.ts";
