@@ -1858,7 +1858,13 @@ defmodule HalC2.Codex.ThreadRuntime do
       if state.workers_only, do: %{"multi_agent" => false, "multi_agent_v2" => false}, else: %{}
 
     {features, toggles} = capabilities_off(features, Map.get(turn, :denied_tools, []))
-    config = Map.merge(mcp, toggles)
+
+    trust =
+      if HalC2.Projects.trusted?(turn.project_id),
+        do: %{},
+        else: %{"projects" => %{turn.cwd => %{"trust_level" => "untrusted"}}}
+
+    config = mcp |> Map.merge(toggles) |> Map.merge(trust)
     if features == %{}, do: config, else: Map.put(config, "features", features)
   end
 

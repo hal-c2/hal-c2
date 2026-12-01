@@ -30,4 +30,25 @@ defmodule HalC2.PiExtensionTest do
     assert flag.(nil) == ""
     assert File.read!(HalC2.Pi.extension_path()) =~ ~s(HAL_C2_MCP_PLUGIN_TOOLS === "1")
   end
+
+  test "an untrusted workspace disables discovered extensions and MCP but keeps HAL-C2's", %{
+    tmp_dir: dir
+  } do
+    Application.put_env(:hal_c2, :home, dir)
+
+    assert {:ok, argv, _env} = HalC2.Pi.launch("pi", trusted: false)
+    assert "--no-extensions" in argv
+    assert "--no-mcp" in argv
+    assert "--no-context-files" in argv
+    assert "--no-prompt-templates" in argv
+    assert "--no-skills" in argv
+
+    extension = Enum.find_index(argv, &(&1 == "--extension"))
+    disabled = Enum.find_index(argv, &(&1 == "--no-extensions"))
+    assert disabled < extension
+    assert Enum.at(argv, extension + 1) == HalC2.Pi.extension_path()
+
+    assert {:ok, trusted, _env} = HalC2.Pi.launch("pi")
+    refute "--no-mcp" in trusted
+  end
 end

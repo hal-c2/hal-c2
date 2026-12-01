@@ -943,7 +943,8 @@ defmodule HalC2.Test.Mc.World do
             "workspaceRoot" => root
           },
           fields
-        )
+        ),
+        trusted: Map.get(fields, "trusted", true)
       )
 
     await_row(id, & &1)

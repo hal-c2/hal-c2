@@ -5,6 +5,8 @@ defmodule HalC2.Projects do
 
   A project is its own stream holding one `project` entity in the shape of the
   contracts' `Project`; its sidebar row follows from it (`HalC2.Projection`).
+  New projects start untrusted, deferring repository-supplied commands until the
+  user trusts them. Records without the flag predate trust and stay trusted.
   Deleting sets `deletedAt`, which removes it from clients' sidebars.
 
   A project in a git checkout carries the contracts' `RepositoryIdentity`, keyed by
@@ -72,6 +74,7 @@ defmodule HalC2.Projects do
           "title" => m["title"] || Path.basename(root),
           "workspaceRoot" => root,
           "defaultModelSelection" => m["defaultModelSelection"],
+          "trusted" => Keyword.get(opts, :trusted, false),
           "scripts" => m["scripts"] || [],
           "createdAt" => at,
           "updatedAt" => at,
@@ -93,7 +96,7 @@ defmodule HalC2.Projects do
     fields =
       m
       |> Map.take(
-        ~w(title defaultModelSelection scripts autoPull projectIcon faviconPath defaultThreadEnvMode)
+        ~w(title defaultModelSelection trusted scripts autoPull projectIcon faviconPath defaultThreadEnvMode)
       )
       |> then(
         &if(m["workspaceRoot"],
@@ -220,6 +223,34 @@ defmodule HalC2.Projects do
   defp identify(identity), do: &Map.put(&1, "repositoryIdentity", identity)
 
   @doc """
+  Whether repository-supplied commands may run for a project. Records written before
+  workspace trust have no flag and stay trusted; only an explicit `false` defers them.
+  """
+  def trusted?(%{} = project) do
+    case is_binary(project["id"]) and stored_project(project["id"]) do
+      %{} = latest -> Map.get(latest, "trusted", true) != false
+      _ -> Map.get(project, "trusted", true) != false
+    end
+  catch
+    :exit, _ -> Map.get(project, "trusted", true) != false
+  end
+
+  def trusted?(id) when is_binary(id) do
+    case stored_project(id) do
+      %{} = project -> Map.get(project, "trusted", true) != false
+      _ -> true
+    end
+  catch
+    :exit, _ -> true
+  end
+
+  def trusted?(_), do: true
+
+  defp stored_project(id) do
+    HalC2.StreamState.get(HalC2.StreamState.load(HalC2.Store.path(), id), "project")[id]
+  end
+
+  @doc """
   The repository a checkout belongs to, as the contracts' `RepositoryIdentity`: its
   origin, normalized as `HalC2.AgentSessions.remote_key/1` does. Nil
   outside a repository or without an origin.
@@ -340,6 +371,7 @@ defmodule HalC2.Projects do
       "title" => project["title"],
       "workspaceRoot" => project["workspaceRoot"],
       "defaultModelSelection" => project["defaultModelSelection"],
+      "trusted" => Map.get(project, "trusted", true) != false,
       "scripts" => project["scripts"] || [],
       "createdAt" => project["createdAt"],
       "updatedAt" => project["updatedAt"],

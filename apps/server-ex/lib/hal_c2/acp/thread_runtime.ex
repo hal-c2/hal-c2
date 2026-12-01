@@ -1565,7 +1565,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     release_temp(state)
     state = %{state | conn: nil, session_id: nil, server: nil, temp_dir: nil}
 
-    with {:ok, command, env} <- HalC2.Acp.command(instance, mode),
+    with {:ok, command, env} <-
+           HalC2.Acp.command(instance, mode,
+             trusted: HalC2.Projects.trusted?(context[:project_id])
+           ),
          # The way back to HAL-C2's tools from the agent's terminal
          # (`HalC2.Mcp.AcpServers`): the MCP address, its credential and the
          # command to run one call with.
@@ -1573,6 +1576,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          env = env ++ HalC2.Mcp.AcpServers.build(%{}, mcp).env,
          {command, env, server} = serve_opencode(instance, command, env),
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
+         env = project_config_off(instance, context, env),
          env = subagents_off(instance, mcp, env),
          {:ok, conn} <-
            Connection.start_link(
@@ -1632,6 +1636,18 @@ defmodule HalC2.Acp.ThreadRuntime do
        |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))}
     else
       {:error, reason} -> {:error, reason, state}
+    end
+  end
+
+  # OpenCode's documented project-config switch is set after the project's variables,
+  # so an untrusted checkout cannot turn its own configuration back on.
+  defp project_config_off(instance, context, env) do
+    if HalC2.Acp.driver(instance) == "opencode" and
+         not HalC2.Projects.trusted?(context[:project_id]) do
+      Enum.reject(env, &(elem(&1, 0) == "OPENCODE_DISABLE_PROJECT_CONFIG")) ++
+        [{"OPENCODE_DISABLE_PROJECT_CONFIG", "1"}]
+    else
+      env
     end
   end
 

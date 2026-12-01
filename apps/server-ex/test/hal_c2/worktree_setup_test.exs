@@ -38,13 +38,16 @@ defmodule HalC2.WorktreeSetupTest do
     %{repo: repo}
   end
 
-  defp project(repo, scripts) do
+  defp project(repo, scripts, trusted \\ true) do
     {:ok, _} =
-      HalC2.Projects.mutate(%{
-        "type" => "project.create",
-        "projectId" => "p1",
-        "workspaceRoot" => repo
-      })
+      HalC2.Projects.mutate(
+        %{
+          "type" => "project.create",
+          "projectId" => "p1",
+          "workspaceRoot" => repo
+        },
+        trusted: trusted
+      )
 
     assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
 
@@ -199,6 +202,31 @@ defmodule HalC2.WorktreeSetupTest do
 
     path = snapshot["worktreePath"]
     assert File.read!(Path.join(path, "setup.txt")) == "#{repo} #{path}\n"
+  end
+
+  test "an untrusted project defers even a saved setup script", %{repo: repo} do
+    project(
+      repo,
+      [
+        %{
+          "id" => "setup",
+          "name" => "Setup",
+          "command" => "echo ran > setup.txt",
+          "icon" => "configure",
+          "runOnWorktreeCreate" => true,
+          "async" => false
+        }
+      ],
+      false
+    )
+
+    snapshot = launch("list the files") |> await_phase("done")
+
+    assert %{"status" => "skipped", "detail" => detail} =
+             Enum.find(snapshot["stages"], &(&1["id"] == "setup-script"))
+
+    assert detail =~ "project is not trusted"
+    refute File.exists?(Path.join(snapshot["worktreePath"], "setup.txt"))
   end
 
   # The repository's own hal-c2.json lists a PowerShell variant after the POSIX one.

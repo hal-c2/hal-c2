@@ -28,13 +28,18 @@ defmodule HalC2.RpcScopesTest do
     assert "plugins.call" in Rpc.scoped_methods()
   end
 
-  test "registering or moving a workspace root needs terminal:operate" do
+  test "registering, moving or trusting a workspace needs terminal:operate" do
     assert Rpc.required_scopes("projects.mutate", %{"type" => "project.create"}) ==
              ["orchestration:operate", "terminal:operate"]
 
     assert Rpc.required_scopes("projects.mutate", %{
              "type" => "project.update",
              "workspaceRoot" => "/somewhere"
+           }) == ["orchestration:operate", "terminal:operate"]
+
+    assert Rpc.required_scopes("projects.mutate", %{
+             "type" => "project.update",
+             "trusted" => true
            }) == ["orchestration:operate", "terminal:operate"]
 
     assert Rpc.required_scopes("projects.mutate", %{"type" => "project.update"}) ==

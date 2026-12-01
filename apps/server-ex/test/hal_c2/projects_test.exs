@@ -204,6 +204,35 @@ defmodule HalC2.ProjectsTest do
              Projects.mutate(%{"type" => "project.update", "projectId" => "p1", "scripts" => []})
   end
 
+  test "new projects are untrusted and trust can be reversed", %{tmp_dir: dir} do
+    assert {:ok, %{"trusted" => false}} =
+             Projects.mutate(%{
+               "type" => "project.create",
+               "projectId" => "p1",
+               "workspaceRoot" => dir
+             })
+
+    assert {:ok, %{"trusted" => true}} =
+             Projects.mutate(%{
+               "type" => "project.update",
+               "projectId" => "p1",
+               "trusted" => true
+             })
+
+    assert Projects.trusted?("p1")
+
+    assert {:ok, %{"trusted" => false}} =
+             Projects.mutate(%{
+               "type" => "project.update",
+               "projectId" => "p1",
+               "trusted" => false
+             })
+
+    refute Projects.trusted?("p1")
+    # Event-log records from before workspace trust have no flag.
+    assert Projects.trusted?(%{"id" => "legacy"})
+  end
+
   test "browse lists matching folders, hiding dot-folders unless asked", %{tmp_dir: dir} do
     for name <- ~w(alpha alps beta .hidden), do: File.mkdir_p!(Path.join(dir, name))
     File.write!(Path.join(dir, "alpine.txt"), "")

@@ -86,7 +86,7 @@ defmodule HalC2.Steps.Settings.ProjectEnvironment do
     context
   end
 
-  step ~r/^a (?<provider>Codex|Claude|OpenCode|Grok|Cursor|Pi|Muse Code) thread in "(?<project>[^"]+)" runs a turn$/,
+  step ~r/^an? (?<provider>Codex|Claude|OpenCode|Grok|Cursor|Pi|Muse Code) thread in "(?<project>[^"]+)" runs a turn$/,
        %{args: [provider, _project]} = context do
     context
     |> fakes(provider)
@@ -128,6 +128,13 @@ defmodule HalC2.Steps.Settings.ProjectEnvironment do
   step "{string} shows its environment is not loaded", %{args: [title]} = context do
     %{id: id} = World.project(context, title)
     assert HalC2.ProjectEnvironment.source(HalC2.Settings.for_project(id)) == "off"
+    context
+  end
+
+  step "the thread shows the project environment was deferred because the project is untrusted",
+       context do
+    assert notice(context) =~ "project is not trusted"
+    assert notice(context) =~ "mise and direnv were not run"
     context
   end
 

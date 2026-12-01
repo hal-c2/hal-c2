@@ -64,6 +64,7 @@ public:
     QString draftId;  // empty for a server thread
     QString root;  // empty while the MC does not know the project
     QString worktreePath;  // empty without a worktree
+    bool trusted = true;
     QJsonArray scripts;
 
     QString threadKey() const { return environmentId + QLatin1Char(':') + threadId; }
@@ -205,6 +206,7 @@ private:
   // changed file from the diff or the commit review. Says so when there is
   // no editor to open it in.
   void openFileInEditor(const QString& path);
+  void askToTrust();
   void runScript(const QString& scriptId);
   // A shell command from a reply, in the thread's terminal as a script runs;
   // the project's last run script stays as it was.

@@ -1943,6 +1943,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       model: turn.launch.model,
       effort: turn.launch.effort,
       settings: turn.launch.settings,
+      trusted: HalC2.Projects.trusted?(turn.project_id),
       permission_mode: permission_mode(turn),
       resume: fork_or(turn, :thread, turn.native_thread_id),
       resume_at: fork_or(turn, :turn, Map.get(turn, :head)),

@@ -11,6 +11,8 @@
 //! checkout's pull request in the browser, `workspace.previousWorktree`
 //! points a draft at the worktree `previousWorktree` ({label} or null)
 //! offers. `workspace.titleMenu` is the thread menu's, which sees it first.
+//! `workspace.runScript` runs an action only in a trusted project; otherwise it
+//! and `workspace.trustProject` ask before updating the project's trust.
 //!
 //! A draft's checkout (mode, start from origin, branch, worktree, the machine
 //! it runs on) lives here, keyed by draft id, and [`launch`] turns it into
@@ -35,6 +37,7 @@ use crate::bridge::Bridge;
 use crate::commands::Commands;
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::drafts;
+use crate::controllers::menus::Menus;
 use crate::controllers::navigation::{self, Route};
 use crate::controllers::saved_environments::SavedEnvironments;
 use crate::controllers::settings::Settings;
@@ -121,6 +124,8 @@ pub struct Place {
     pub root: String,
     /// Empty without a worktree.
     pub worktree_path: String,
+    /// None from an older MC means trusted.
+    pub trusted: Option<bool>,
     pub scripts: Vec<Json>,
 }
 
@@ -1012,6 +1017,7 @@ impl Controller for Workspace {
             "workspace.rename" => self.rename(engine, &here, &arg("title")),
             "workspace.openInEditor" => self.open_folder(engine, &arg("editorId")),
             "workspace.openFile" => self.open_file_in_editor(engine, &arg("path")),
+            "workspace.trustProject" => self.ask_to_trust(engine, &here),
             "workspace.runScript" => self.run_script(engine, &here, &arg("scriptId")),
             // A command from a reply: run, but not remembered as a script.
             "workspace.runCommand" => {
@@ -1115,6 +1121,12 @@ impl Workspace {
         }
         let project = self.project_row(engine, &place);
         place.root = text(&project, "workspaceRoot");
+        place.trusted = Some(
+            project
+                .get("trusted")
+                .and_then(Json::as_bool)
+                .unwrap_or(true),
+        );
         // Its own actions, else its environment's defaults (Settings →
         // Project, Actions).
         let settings = if place.environment_id == self.mc.environment() {
@@ -2032,6 +2044,7 @@ impl Workspace {
             "threadKey": here.thread_key(),
             "projectTitle": nullable(&text(&project, "title")),
             "projectRoot": nullable(&here.root),
+            "projectTrusted": here.trusted.unwrap_or(true),
             "threadTitle": if draft { "New thread".to_owned() } else { text(&row, "title") },
             "isDraft": draft,
             "envMode": mode,
@@ -2268,9 +2281,49 @@ impl Workspace {
         }
     }
 
+    fn ask_to_trust(&mut self, engine: &Engine, here: &Place) {
+        if here.trusted != Some(false) {
+            return;
+        }
+        let title = text(&self.project_row(engine, here), "title");
+        let environment = here.environment_id.clone();
+        let project_id = here.project_id.clone();
+        let mc = self.mc.clone();
+        controller::with::<Menus, _>(engine, |menus, engine| {
+            menus.confirm(
+                engine,
+                &format!("Trust {title}?"),
+                "Trusting lets repository-supplied setup scripts, project actions and environment commands run. Only continue if you trust this checkout.",
+                "Trust project",
+                false,
+                Some(Rc::new(move |_engine| {
+                    mc.call(
+                        &environment,
+                        "projects.mutate",
+                        json!({
+                            "type": "project.update",
+                            "projectId": project_id,
+                            "trusted": true,
+                        }),
+                        Box::new(|engine, result| {
+                            if let Err(error) = result {
+                                toast_error(engine, "Failed to trust project", &error);
+                            }
+                        }),
+                    );
+                })),
+                None,
+            );
+        });
+    }
+
     /// In the thread's terminal drawer; the one run last is offered first
     /// next time.
     fn run_script(&mut self, engine: &Engine, here: &Place, script_id: &str) {
+        if here.trusted == Some(false) {
+            self.ask_to_trust(engine, here);
+            return;
+        }
         let ran =
             controller::with::<Terminals, _>(engine, |t, engine| t.run_script(engine, script_id));
         if ran != Some(true) {

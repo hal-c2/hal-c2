@@ -1,0 +1,51 @@
+# Sources:
+#   docs/user/project-settings.md (Workspace trust)
+#   apps/server-ex/lib/hal_c2/claude/protocol.ex (setting sources, hooks and MCP config)
+#   apps/server-ex/lib/hal_c2/codex/thread_runtime.ex (per-working-directory trust_level)
+#   apps/server-ex/lib/hal_c2/acp.ex, packages/cursor-acp/src/agent.ts (Cursor setting sources)
+#   apps/server-ex/lib/hal_c2/pi.ex (discovered extensions, MCP and project files)
+#   https://developers.openai.com/codex/config-file/config-advanced (Codex project trust)
+#   https://opencode.ai/changelog/v1.1.29 (OPENCODE_DISABLE_PROJECT_CONFIG)
+@mc
+Feature: Provider workspace trust
+  HAL-C2 passes an untrusted project's state to providers that expose a per-session
+  project-configuration control. The MC's setup and environment gates apply to every provider.
+
+  Background:
+    Given a connected environment with the project "shop"
+    And "shop" is marked untrusted
+
+  Scenario: Claude defers repository settings, hooks and MCP configuration
+    When a Claude thread in "shop" runs a turn
+    Then Claude starts with repository configuration deferred
+
+  Scenario: Codex treats the thread's working directory as untrusted
+    Given the MC logs fake provider requests
+    When a Codex thread in "shop" runs a turn
+    Then Codex starts with the working directory marked untrusted
+
+  Scenario: OpenCode disables project configuration
+    When an OpenCode thread in "shop" runs a turn
+    Then OpenCode starts with repository configuration deferred
+
+  Scenario: Cursor omits its project setting source
+    When a Cursor thread in "shop" runs a turn
+    Then Cursor starts with repository configuration deferred
+
+  Scenario: Pi disables discovered extensions and MCP but keeps HAL-C2's extension
+    When a Pi thread in "shop" runs a turn
+    Then Pi starts with repository configuration deferred
+
+  # Not supported here: these adapters expose no verified per-session switch that defers
+  # all repository-local hooks and MCP configuration. The MC's own gates still apply.
+  @backlog @priority-low
+  Scenario Outline: Repository configuration deferral is not supported by <provider>
+    When a <provider> session starts in an untrusted project
+    Then its repository-local hooks and MCP configuration are deferred
+
+    Examples:
+      | provider             |
+      | Grok                 |
+      | Antigravity          |
+      | other ACP registry   |
+      | Muse Code            |

@@ -71,6 +71,15 @@ Feature: Loading a project's environment into agent sessions
     And the thread shows the project environment was not loaded and to run "direnv allow"
 
   @mc
+  Scenario: An untrusted project does not run mise or direnv for a provider session
+    Given "shop" is marked untrusted
+    And "shop" loads its environment from mise and direnv
+    And the checkout of "shop" has an .envrc direnv has not allowed
+    When a Codex thread in "shop" runs a turn
+    Then the session starts anyway and the turn completes
+    And the thread shows the project environment was deferred because the project is untrusted
+
+  @mc
   Scenario: The project's environment cannot replace a variable HAL-C2 sets for the session
     Given "shop" loads its environment from ".env"
     And the checkout of "shop" declares "HAL_C2_MCP_URL" and the provider instance's "CODEX_HOME" in ".env"

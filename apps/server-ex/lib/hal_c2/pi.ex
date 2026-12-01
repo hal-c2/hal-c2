@@ -108,7 +108,8 @@ defmodule HalC2.Pi do
   `:runtime_mode` (the access mode HAL-C2's extension enforces), `:mcp`
   (`HalC2.Mcp.for_agent/2`'s server), `:ephemeral` (no session file), `:bare` (no
   extensions and no tools, for a short-lived process that only copies a session),
-  and `:extra` (arguments after HAL-C2's own).
+  `:trusted` (false disables discovered extensions, MCP and project files while keeping
+  HAL-C2's explicit extension), and `:extra` (arguments after HAL-C2's own).
   """
   def launch(instance, opts \\ []) do
     with {:ok, args} <- resolve_launch_args(HalC2.Acp.setting(instance, "launchArgs")) do
@@ -128,6 +129,16 @@ defmodule HalC2.Pi do
           if(ephemeral, do: ["--no-session"], else: []) ++
           offline ++
           args ++
+          if(opts[:trusted] == false,
+            do: [
+              "--no-extensions",
+              "--no-mcp",
+              "--no-context-files",
+              "--no-prompt-templates",
+              "--no-skills"
+            ],
+            else: []
+          ) ++
           if(bare, do: ["--no-extensions", "--no-tools"], else: []) ++
           if(extension, do: ["--extension", extension_path()], else: []) ++
           Keyword.get(opts, :extra, [])
@@ -197,7 +208,11 @@ defmodule HalC2.Pi do
   "Pi default"), or `{:error, reason}`.
   """
   def discover(instance, cwd) do
-    with {:ok, argv, env} <- launch(instance, ephemeral: true),
+    with {:ok, argv, env} <-
+           launch(instance,
+             ephemeral: true,
+             trusted: HalC2.Projects.trusted?(HalC2.Projects.at(cwd))
+           ),
          {:ok, conn} <-
            Connection.start_link(cmd: argv, handler: self(), cd: cwd, env: env, dialect: :pi) do
       try do
@@ -269,7 +284,11 @@ defmodule HalC2.Pi do
   end
 
   defp workspace_commands(instance, cwd) do
-    with {:ok, argv, env} <- launch(instance, ephemeral: true),
+    with {:ok, argv, env} <-
+           launch(instance,
+             ephemeral: true,
+             trusted: HalC2.Projects.trusted?(HalC2.Projects.at(cwd))
+           ),
          {:ok, conn} <-
            Connection.start_link(cmd: argv, handler: self(), cd: cwd, env: env, dialect: :pi) do
       try do

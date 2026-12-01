@@ -32,12 +32,21 @@ defmodule HalC2.Claude.Protocol do
       "stdio"
     ]
 
+    settings =
+      if opts[:trusted] == false,
+        do: Map.put(opts[:settings] || %{}, "disableAllHooks", true),
+        else: opts[:settings]
+
     base ++
       flag("--model", opts[:model]) ++
       flag("--effort", opts[:effort]) ++
-      if(opts[:settings] in [nil, %{}],
+      if(opts[:trusted] == false,
+        do: ["--setting-sources", "user", "--strict-mcp-config"],
+        else: []
+      ) ++
+      if(settings in [nil, %{}],
         do: [],
-        else: ["--settings", JSON.encode!(opts[:settings])]
+        else: ["--settings", JSON.encode!(settings)]
       ) ++
       flag("--permission-mode", opts[:permission_mode]) ++
       flag("--resume", opts[:resume]) ++

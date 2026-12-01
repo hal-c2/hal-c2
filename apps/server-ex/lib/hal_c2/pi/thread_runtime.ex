@@ -1037,7 +1037,11 @@ defmodule HalC2.Pi.ThreadRuntime do
     mcp = HalC2.Mcp.for_agent(turn.thread_id, turn.instance)
 
     with {:ok, argv, env} <-
-           HalC2.Pi.launch(turn.instance, runtime_mode: turn.runtime_mode, mcp: mcp)
+           HalC2.Pi.launch(turn.instance,
+             runtime_mode: turn.runtime_mode,
+             mcp: mcp,
+             trusted: HalC2.Projects.trusted?(turn.project_id)
+           )
            |> launch_error(state),
          env = HalC2.ProjectEnvironment.for_turn(turn, env, argv),
          {:ok, conn} <- connect(argv, env, turn.cwd, state) do
