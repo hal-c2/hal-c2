@@ -358,7 +358,7 @@ FocusScope {
     function openAddMenu(at) {
         if (readOnly)
             return;
-        addMenu.world = toWorld(at.x, at.y);
+        addMenu.placeAt = toWorld(at.x, at.y);
         addMenu.x = Math.min(at.x, Math.max(0, width - addMenu.width));
         addMenu.y = Math.min(at.y, Math.max(0, height - addMenu.height));
         addMenu.open();
@@ -1024,9 +1024,9 @@ FocusScope {
     NodeAddMenu {
         id: addMenu
 
-        property var world: ({ x: 0, y: 0 })
+        property var placeAt: ({ x: 0, y: 0 })
 
         nodeTypes: editor.nodeTypes
-        onPicked: type => editor.addNode(type, world)
+        onPicked: type => editor.addNode(type, addMenu.placeAt)
     }
 }
