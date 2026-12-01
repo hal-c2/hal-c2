@@ -14,6 +14,7 @@ use super::browser::{
     wait_for_page, wait_for_tab, wait_for_title,
 };
 use super::{describe, fake, read, show_previews, toast_items, update};
+use crate::brick::Brick;
 use crate::harness::{Outcome, Q, Steps, show};
 use crate::world::World;
 use crate::{expect, fail};
@@ -241,6 +242,15 @@ const ACT: &str = "<button style=\"position:fixed;left:0;top:0;width:100vw;heigh
 /// Whether the page, or the same-origin page it left for, ran `act`.
 const ACTED: &str = "window.acted === true || (function () { try { return sessionStorage.getItem('acted') === '1'; } catch (e) { return false; } })()";
 
+/// Whether the tab shows a question the page put to the user.
+fn asking(world: &World, brick: Brick) -> bool {
+    brick
+        .find_visible(world, "browserQuestion")
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 /// The page runs `script` from the user's click. Chromium opens a window
 /// only from a user's gesture, and a script the view runs has none.
 pub(super) fn act(world: &mut World, script: &str) -> Outcome {
@@ -252,13 +262,21 @@ pub(super) fn act(world: &mut World, script: &str) -> Outcome {
              try {{ sessionStorage.setItem('acted', '1'); }} catch (e) {{}} {script} }}; true"
         ),
     )?;
+    let shown = panel(world)?;
+    let asked_before = asking(world, shown);
     // A page that has just replaced another takes no input until it has
     // drawn, so the user clicks again until it does; the page acts once.
-    for _ in 0..50 {
+    for attempt in 0..50 {
         let brick = panel(world)?;
         let Some(page) = view(world, brick) else {
             fail!("the tab has no page; {}", state(world, brick));
         };
+        // The page's answer can overtake the click that made it ask: a
+        // question it raised since means it acted, and another click would
+        // take the keyboard from the question's refusing choice.
+        if attempt > 0 && !asked_before && asking(world, brick) {
+            return Ok(());
+        }
         let height = read_text(world, page, "height")
             .parse::<f64>()
             .unwrap_or(0.0);
