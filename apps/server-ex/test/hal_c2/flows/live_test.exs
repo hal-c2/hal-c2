@@ -230,6 +230,24 @@ defmodule HalC2.Flows.LiveTest do
              run["nodes"][fail]
   end
 
+  # Regression (review of #1955): a node whose outputs could not be written to the run's
+  # file completed, so `flow.run.value` read nothing for it.
+  test "a node whose outputs cannot be kept fails, and the run with it" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Unkept")
+    manual = node(flow_id, "trigger.manual", 0)
+    # A file where the runs' directory goes: no run's outputs can be written.
+    dir = Path.join([HalC2.Paths.data_dir(), "flows", flow_id])
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "runs"), "")
+
+    {:ok, run, _} = Live.call(flow_id, Map.put(trigger(manual, "k1"), :by_hand, true))
+
+    assert %{"status" => "failed"} = run
+
+    assert %{"status" => "failed", "error" => "The flow's values could not be kept" <> _} =
+             run["nodes"][manual]
+  end
+
   # Regression (review): runs queued behind a long one stayed past the 20 kept.
   test "once runs end, the flow keeps its newest 20" do
     {flow_id, a, b} = two_sources()

@@ -171,25 +171,33 @@ defmodule HalC2.Flows.Run do
               into: %{},
               do: {port, %{"type" => type, "value" => outputs[port]}}
 
-        if typed != %{}, do: State.put_outputs(flow_id, run_id, id, typed)
+        # Outputs the run cannot keep fail the node: `flow.run.value` would read nothing.
+        case keep(flow_id, run_id, id, typed) do
+          :ok ->
+            done =
+              %{"status" => "completed", "endedAt" => Entities.now()}
+              |> put_preview(spec, outputs)
 
-        done =
-          %{"status" => "completed", "endedAt" => Entities.now()}
-          |> put_preview(spec, outputs)
+            set_node(flow_id, run_id, id, done, "running")
 
-        set_node(flow_id, run_id, id, done, "running")
+            %{
+              acc
+              | outputs: Map.put(acc.outputs, id, outputs),
+                status: Map.put(acc.status, id, "completed"),
+                answer: if(node["type"] == "tool.answer", do: inputs["value"], else: acc.answer)
+            }
 
-        %{
-          acc
-          | outputs: Map.put(acc.outputs, id, outputs),
-            status: Map.put(acc.status, id, "completed"),
-            answer: if(node["type"] == "tool.answer", do: inputs["value"], else: acc.answer)
-        }
+          {:error, message} ->
+            fail(flow_id, run_id, node, message, acc)
+        end
 
       {:error, message} ->
         fail(flow_id, run_id, node, message, acc)
     end
   end
+
+  defp keep(_flow_id, _run_id, _id, typed) when typed == %{}, do: :ok
+  defp keep(flow_id, run_id, id, typed), do: State.put_outputs(flow_id, run_id, id, typed)
 
   defp safely(fun) do
     case fun.() do
