@@ -51,9 +51,11 @@ defmodule HalC2.Flows.Shipped do
     hold = hold(flow, shipped)
 
     if hold != flow["held"] do
+      # Another write (a grant, a refresh) may have set the same hold since `flow` was read.
       Streams.transact(Flows.index(), :flow, fn state ->
         case StreamState.get(state, "flow")[flow["id"]] do
           nil -> {[], :ok}
+          %{"held" => ^hold} -> {[], :ok}
           now -> {[{"flow", flow["id"], Patch.diff(now, Map.put(now, "held", hold))}], :ok}
         end
       end)
@@ -100,7 +102,11 @@ defmodule HalC2.Flows.Shipped do
           Streams.transact(Flows.index(), :flow, fn state ->
             now = StreamState.get(state, "flow")[id] || flow
             next = %{now | "owner" => owner, "updatedAt" => Entities.now()}
-            {[{"flow", id, Patch.diff(now, next)}], :ok}
+
+            case Patch.diff(now, next) do
+              :unchanged -> {[], :ok}
+              patch -> {[{"flow", id, patch}], :ok}
+            end
           end)
         end
     end
