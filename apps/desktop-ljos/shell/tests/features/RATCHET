@@ -911,6 +911,38 @@ files/search.feature: The file picker opens the chosen file
 files/search.feature: The file picker says when nothing matches
 files/search.feature: The result count summarises matches and files
 files/search.feature: The search is cleared when the user switches project
+flows/editor.feature: A dragged wire only offers sockets of a matching type
+flows/editor.feature: A flow the MC holds says why
+flows/editor.feature: A node added on the canvas lands where the add menu was opened
+flows/editor.feature: A wire the MC refuses is not drawn and the reason is said
+flows/editor.feature: Another client's edit shows without a reload
+flows/editor.feature: Closing a flow stops following it
+flows/editor.feature: Collapsing a node keeps its wires
+flows/editor.feature: Deleting the selected nodes takes their wires with them
+flows/editor.feature: Each node shows its status in the latest run
+flows/editor.feature: Moving a node is sent once, when it is dropped
+flows/editor.feature: Opening a flow shows its nodes and wires
+flows/editor.feature: The Flows page lists the flows by name
+flows/editor.feature: The add menu finds a node type by name
+flows/editor.feature: The full value a node produced is fetched only when asked
+flows/editor.feature: The user adds a node from the add menu
+flows/editor.feature: The user cancels a running flow
+flows/editor.feature: The user changes a node's setting in the inspector
+flows/editor.feature: The user creates a flow and it opens
+flows/editor.feature: The user deletes a flow
+flows/editor.feature: The user expands a collapsed node again
+flows/editor.feature: The user opens the Flows page from the command palette
+flows/editor.feature: The user opens the Flows page with its keybinding
+flows/editor.feature: The user removes a wire
+flows/editor.feature: The user renames a flow
+flows/editor.feature: The user runs a flow now
+flows/editor.feature: The user selects nodes with a box
+flows/editor.feature: The user turns a flow <state> [off]
+flows/editor.feature: The user turns a flow <state> [on]
+flows/editor.feature: The user undoes and redoes an edit
+flows/editor.feature: The user wires an output to an input of the same type
+flows/editor.feature: Undoing a deletion brings the node and its wires back
+flows/editor.feature: Zoom moves in steps and frames the whole graph on request
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
 mc/orchestration/runs.feature: A failed turn keeps the output it had already produced
 mc/orchestration/runs.feature: A provider retry is recorded as a retry

@@ -7,7 +7,8 @@
 #   packages/contracts/src/keybindings.ts (flows.open)
 #   command palette: "Open flows" (flows.open)
 #   packages/qml/HalC2/Bricks/FlowsPage.qml, NodeEditor.qml, NodeAddMenu.qml, NodeInspector.qml, js/nodeGraph.js
-#   apps/desktop-ljos/shell/src/controllers/flows.rs
+#   apps/desktop-ljos/shell/src/controllers/flows/mod.rs
+#   Run by apps/desktop-ljos/shell/tests/features (steps/flows.rs).
 #   Blender's node editor, as the interaction reference only
 
 Feature: Editing flows as nodes
@@ -23,44 +24,44 @@ Feature: Editing flows as nodes
 
   Rule: The Flows page lists the environment's flows
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user opens the Flows page from the command palette
       When the user runs "Open flows" from the command palette
       Then the Flows page is shown
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user opens the Flows page with its keybinding
       When the user presses the "flows.open" keybinding
       Then the Flows page is shown
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The Flows page lists the flows by name
       Given the environment has flows "Triage" and "Daily digest"
       When the user opens the Flows page
       Then the Flows page lists "Daily digest, Triage"
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user creates a flow and it opens
       When the user opens the Flows page
       And the user creates a flow named "Release notes"
       Then the Flows page lists "Release notes"
       And the flow "Release notes" is open in the editor
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user renames a flow
       Given the environment has flows "Triage"
       When the user opens the Flows page
       And the user renames the flow "Triage" to "Issue triage"
       Then the Flows page lists "Issue triage"
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user deletes a flow
       Given the environment has flows "Triage" and "Daily digest"
       When the user opens the Flows page
       And the user deletes the flow "Triage"
       Then the Flows page lists "Daily digest"
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario Outline: The user turns a flow <state>
       Given the environment has flows "Triage"
       When the user opens the Flows page
@@ -72,7 +73,7 @@ Feature: Editing flows as nodes
         | off   |
         | on    |
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: A flow the MC holds says why
       Given the environment has a flow "Planner" held because "The planner plugin is turned off."
       When the user opens the Flows page
@@ -80,20 +81,20 @@ Feature: Editing flows as nodes
 
   Rule: The editor shows the open flow's graph
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: Opening a flow shows its nodes and wires
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       When the user opens the flow "Triage"
       Then the editor shows the nodes "Manual trigger, Template"
       And the editor shows 1 wire
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: Another client's edit shows without a reload
       Given the user has the flow "Triage" open
       When another client adds a "Post to Slack" node to "Triage"
       Then the editor shows the node "Post to Slack"
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: Closing a flow stops following it
       Given the user has the flow "Triage" open
       When the user closes the flow
@@ -101,20 +102,26 @@ Feature: Editing flows as nodes
 
   Rule: The user edits the graph
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user adds a node from the add menu
       Given the user has the flow "Triage" open
       When the user adds a "Template" node from the add menu
       Then the MC is asked to add a "text.template" node to "Triage"
       And the editor shows the node "Template"
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
+    Scenario: A node added on the canvas lands where the add menu was opened
+      Given the user has the flow "Triage" open
+      When the user opens the add menu on the canvas and adds a "Template" node
+      Then the MC is asked to add the node under where the add menu was opened
+
+    @desktop @mobile @backlog-mobile
     Scenario: The add menu finds a node type by name
       Given the user has the flow "Triage" open
       When the user searches the add menu for "slack"
       Then the add menu offers "Slack message, Post to Slack"
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user wires an output to an input of the same type
       Given the flow "Triage" has a "Manual trigger" node and a "Template" node
       And the user has the flow "Triage" open
@@ -122,7 +129,7 @@ Feature: Editing flows as nodes
       Then the MC is asked to connect "Manual trigger" to "Template"
       And the editor shows 1 wire
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: A wire the MC refuses is not drawn and the reason is said
       Given the flow "Triage" has a "Template" node and a "Post to Slack" node
       And the MC refuses wires in "Triage" because "That would make a loop."
@@ -131,20 +138,20 @@ Feature: Editing flows as nodes
       Then the editor shows 0 wires
       And the user is told "That would make a loop."
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: A dragged wire only offers sockets of a matching type
       Given the user has a flow open with a text output and a number input
       When the user drags a wire from the text output
       Then the number input is marked as not taking it
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user removes a wire
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the user has the flow "Triage" open
       When the user removes the wire from "Manual trigger" to "Template"
       Then the editor shows 0 wires
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: Moving a node is sent once, when it is dropped
       Given the flow "Triage" has a "Template" node
       And the user has the flow "Triage" open
@@ -152,7 +159,7 @@ Feature: Editing flows as nodes
       Then the MC is asked to move it once
       And the "Template" node stays where it was dropped
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: Deleting the selected nodes takes their wires with them
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the user has the flow "Triage" open
@@ -160,13 +167,13 @@ Feature: Editing flows as nodes
       Then the editor shows the nodes "Manual trigger"
       And the editor shows 0 wires
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user selects nodes with a box
       Given the user has a flow open with three nodes in a row
       When the user drags a box around the first two
       Then the first two nodes are selected
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: Collapsing a node keeps its wires
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the user has the flow "Triage" open
@@ -174,14 +181,14 @@ Feature: Editing flows as nodes
       Then the "Template" node shows only its title
       And the editor shows 1 wire
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user expands a collapsed node again
       Given the flow "Triage" has a collapsed "Template" node
       And the user has the flow "Triage" open
       When the user expands the "Template" node
       Then the "Template" node shows its sockets
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user changes a node's setting in the inspector
       Given the flow "Triage" has a "Template" node
       And the user has the flow "Triage" open
@@ -189,7 +196,7 @@ Feature: Editing flows as nodes
       And the user sets its "template" to "Hello {{name}}"
       Then the MC is asked to set the "Template" node's "template" to "Hello {{name}}"
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user undoes and redoes an edit
       Given the flow "Triage" has a "Template" node
       And the user has the flow "Triage" open
@@ -199,7 +206,7 @@ Feature: Editing flows as nodes
       When the user redoes
       Then the MC is asked to move the "Template" node where it was dropped
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: Undoing a deletion brings the node and its wires back
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the user has the flow "Triage" open
@@ -208,7 +215,7 @@ Feature: Editing flows as nodes
       Then the editor shows the nodes "Manual trigger, Template"
       And the editor shows 1 wire
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: Zoom moves in steps and frames the whole graph on request
       Given the user has a flow open with three nodes in a row
       When the user zooms in once
@@ -218,13 +225,13 @@ Feature: Editing flows as nodes
 
   Rule: The editor shows how a run went
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user runs a flow now
       Given the user has the flow "Triage" open
       When the user runs the flow now
       Then the MC is asked to run "Triage"
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: Each node shows its status in the latest run
       Given the flow "Triage" has a "Manual trigger" node wired to a "Template" node
       And the latest run of "Triage" completed "Manual trigger" and failed "Template" with "Missing name"
@@ -232,14 +239,14 @@ Feature: Editing flows as nodes
       Then the "Manual trigger" node is shown completed
       And the "Template" node is shown failed with "Missing name"
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The user cancels a running flow
       Given the flow "Triage" has a run in progress
       And the user has the flow "Triage" open
       When the user cancels the run
       Then the MC is asked to cancel that run
 
-    @desktop @mobile @backlog @backlog-mobile
+    @desktop @mobile @backlog-mobile
     Scenario: The full value a node produced is fetched only when asked
       Given the latest run of "Triage" gave the "Template" node the preview "Hello Ada"
       And the user has the flow "Triage" open

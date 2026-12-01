@@ -171,12 +171,14 @@ Rectangle {
                                 id: rowMenu
 
                                 ShellMenuItem {
+                                    objectName: "flowMenuRunNow"
                                     text: qsTr("Run now")
                                     iconName: "play"
                                     onTriggered: Shell.dispatch("flow.runNow", { flowId: row.modelData.id })
                                 }
 
                                 ShellMenuItem {
+                                    objectName: "flowMenuRename"
                                     text: qsTr("Rename")
                                     iconName: "pencil"
                                     onTriggered: page.askName(row.modelData.id, row.modelData.name, moreButton)
@@ -185,6 +187,7 @@ Rectangle {
                                 ShellMenuSeparator {}
 
                                 ShellMenuItem {
+                                    objectName: "flowMenuDelete"
                                     text: qsTr("Delete")
                                     iconName: "trash"
                                     destructive: true
@@ -228,10 +231,10 @@ Rectangle {
                 spacing: Theme.space.xs
 
                 ShellButton {
-                    visible: page.narrow
-                    iconName: "chevron-left"
+                    objectName: "flowClose"
+                    iconName: page.narrow ? "chevron-left" : "x"
                     subtle: true
-                    Accessible.name: qsTr("All flows")
+                    Accessible.name: page.narrow ? qsTr("All flows") : qsTr("Close flow")
                     onClicked: Shell.dispatch("flow.close", {})
                 }
 
