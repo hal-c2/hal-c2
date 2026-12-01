@@ -13,19 +13,24 @@ Feature: Flows in the terminal
 
   Rule: The flows list
 
-    Scenario: The leader key opens the flows with what each is doing
+    Scenario: The leader key opens the flows
       Given the MC has a flow "Triage" that is on
-      And the MC has a flow "Digest" that is off
-      And the MC holds the flow "Spend watch" because "The aws-budget plugin is off."
       When the user presses "Ctrl+X" and then "o"
       Then the flows list shows "Triage" as "On"
-      And the flows list shows "Digest" as "Off"
-      And the flows list shows "Spend watch" as "Held: The aws-budget plugin is off."
 
     Scenario: The command palette opens the flows
       Given the MC has a flow "Triage" that is on
       When the user opens the flows from the command palette
       Then the flows list shows "Triage" as "On"
+
+    Scenario: The list says whether each flow is on, off or held, and why
+      Given the MC has a flow "Triage" that is on
+      And the MC has a flow "Digest" that is off
+      And the MC holds the flow "Spend watch" because "The aws-budget plugin is off."
+      When the user opens the flows from the command palette
+      Then the flows list shows "Triage" as "On"
+      And the flows list shows "Digest" as "Off"
+      And the flows list shows "Spend watch" as "Held: The aws-budget plugin is off."
 
     Scenario: Creating a flow opens its empty outline
       When the user opens the flows from the command palette
@@ -40,7 +45,17 @@ Feature: Flows in the terminal
       And the user creates a flow named "Release notes"
       And the user opens "Triage" from the flows list
       And the MC finishes creating the flow
-      Then the outline is titled "Triage"
+      Then the MC has the flow "Release notes"
+      And the outline is titled "Triage"
+
+    Scenario: A refusal that lands after the user left the flows stays quiet
+      Given the MC has a flow "Triage" that is on
+      And the MC is slow to rename flows and then refuses because "The flow is busy."
+      When the user opens the flow "Triage"
+      And the user renames the flow to "Triage issues"
+      And the user closes the flows
+      And the MC finishes renaming the flow
+      Then the status does not mention "Could not rename the flow"
 
     Scenario: Renaming a flow
       Given the MC has a flow "Triage" that is on
@@ -65,24 +80,59 @@ Feature: Flows in the terminal
       Then the status says "The flow was deleted."
       And the flows list no longer shows "Triage"
 
-    Scenario: Turning a flow off and on again
+    Scenario: A delete question for a flow deleted elsewhere is withdrawn
+      Given the MC has a flow "Triage" that is on
+      When the user opens the flow "Triage"
+      And the user asks to delete the flow
+      And the flow "Triage" is deleted on another client
+      Then the page no longer asks a question
+      And the flows list no longer shows "Triage"
+
+    Scenario: Turning a flow off
       Given the MC has a flow "Triage" that is on
       When the user opens the flow "Triage"
       And the user turns the flow off
       Then the outline shows the flow as "Off"
-      When the user turns the flow on
+
+    Scenario: Turning a flow back on
+      Given the MC has a flow "Digest" that is off
+      When the user opens the flow "Digest"
+      And the user turns the flow on
       Then the outline shows the flow as "On"
 
-    Scenario: Running a flow now and cancelling the run
+    Scenario: Running a flow now
       Given the MC has a flow "Triage" that is on
       When the user opens the flow "Triage"
       And the user runs the flow now
       Then the MC is asked to run the flow
-      And the outline offers to cancel the run
-      When the user cancels the run
+      And the status says "Run requested."
+      And the outline offers to cancel the "running" run
+
+    Scenario: A run that waits behind another reads as queued
+      Given the MC has a flow "Triage" that is on
+      And a run of "Triage" is going
+      When the user opens the flow "Triage"
+      And the user runs the flow now
+      Then the status says "Run requested."
+      And the outline offers to cancel the "queued" run
+
+    Scenario: Cancelling a run
+      Given the MC has a flow "Triage" that is on
+      And a run of "Triage" is going
+      When the user opens the flow "Triage"
+      And the user cancels the run
       Then the MC is asked to cancel the run
       And the outline no longer offers to cancel a run
       And the outline shows the last run as "cancelled"
+
+    Scenario: A run that ends before the cancel arrives shows how it ended
+      Given the MC has a flow "Triage" that is on
+      And a run of "Triage" is going
+      And the run will complete before the MC cancels it
+      When the user opens the flow "Triage"
+      And the user cancels the run
+      Then the status says "Cancel requested."
+      And the outline shows the last run as "completed"
 
     Scenario: A run the MC refuses says why
       Given the MC holds the flow "Spend watch" because "The aws-budget plugin is off."
@@ -96,11 +146,15 @@ Feature: Flows in the terminal
       Given the MC has a flow "Triage" that is on
       And "Triage" runs "Slack message", then "Filter" labelled "Only bugs", then "Create issue"
 
-    Scenario: Nodes are listed in the order they run with their type and latest status
-      Given the last run of "Triage" completed "Slack message" and failed "Only bugs" with "No text field."
+    Scenario: Nodes are listed in the order they run with their type
       When the user opens the flow "Triage"
       Then the outline lists "1. Slack message", "2. Only bugs", "3. Create issue" in that order
-      And the outline shows "1. Slack message" as "completed"
+      And the outline shows "2. Only bugs" as "Filter"
+
+    Scenario: Each node shows how the last run left it
+      Given the last run of "Triage" completed "Slack message" and failed "Only bugs" with "No text field."
+      When the user opens the flow "Triage"
+      Then the outline shows "1. Slack message" as "completed"
       And the outline shows "2. Only bugs" as "Filter · failed"
       And the outline shows the last run as "failed"
       When the user opens the node "Only bugs"
@@ -137,12 +191,15 @@ Feature: Flows in the terminal
       And "Triage" runs "Slack message", then "Filter" labelled "Only bugs", then "Create issue"
       And the user opens the flow "Triage"
 
-    Scenario: Changing a node's label, and clearing it
+    Scenario: Changing a node's label
       When the user opens the node "Only bugs"
       And the user sets the node's "Label" to "Bugs only"
       Then the MC is asked to label the node "Bugs only"
       And the node's page is titled "2. Bugs only"
-      When the user sets the node's "Label" to ""
+
+    Scenario: Clearing a node's label names it by its type
+      When the user opens the node "Only bugs"
+      And the user sets the node's "Label" to ""
       Then the MC is asked to clear the node's label
       And the node's page is titled "2. Filter"
 
@@ -182,6 +239,11 @@ Feature: Flows in the terminal
       And the user sets the node's "Note" to "First line\nSecond line"
       Then the node's setting "note" holds two lines
 
+    Scenario: A long text keeps the spaces it starts with
+      When the user opens the node "Only bugs"
+      And the user sets the node's "Note" to "  indented"
+      Then the node's setting "note" is the text "  indented"
+
     Scenario: A setting that cannot be read is not sent
       When the user opens the node "Only bugs"
       And the user sets the node's "Limit" to "many"
@@ -200,6 +262,13 @@ Feature: Flows in the terminal
       Then the MC is asked to add a "ai.summarize" node to the right of the others
       And the node's page is titled "4. Summarize"
 
+    Scenario: A node is offered only once the flow's nodes are known
+      Given the MC is slow to send the nodes of "Triage"
+      When the user opens the flow "Triage" again
+      Then the outline does not offer to add a node
+      When the MC sends the nodes of the flow
+      Then the outline offers to add a node
+
     Scenario: Node types that arrive late fill the open catalog
       Given the MC is slow to list its node types
       When the user opens the flow "Triage" again
@@ -214,7 +283,8 @@ Feature: Flows in the terminal
       When the user adds a node, searching for "summarize" and choosing "Summarize"
       And the user opens the node "Only bugs"
       And the MC finishes adding the node
-      Then the node's page is titled "2. Only bugs"
+      Then the flow "Triage" has a "Summarize" node
+      And the node's page is titled "2. Only bugs"
 
     Scenario: Connecting two nodes offers only ports that fit
       Given "Triage" also has an unconnected "Summarize" node
@@ -250,11 +320,27 @@ Feature: Flows in the terminal
       Then the MC is asked to disconnect "Only bugs" from "Create issue"
       And the node's page says "Not connected."
 
+    Scenario: A pick list keeps the user's choice when another choice goes
+      Given "Triage" also has an unconnected "Summarize" node
+      And "Only bugs" also feeds "Summarize"
+      When the user opens the node "Only bugs"
+      And the user asks to disconnect the node
+      And the user moves to the connection from "Only bugs" to "Create issue"
+      And the connection from "Slack message" to "Only bugs" is removed on another client
+      And the user picks the selected choice
+      Then the MC is asked to disconnect "Only bugs" from "Create issue"
+
     Scenario: Removing a node asks first
       When the user opens the node "Only bugs"
       And the user asks to remove the node and accepts
       Then the MC is asked to remove the node "Only bugs"
       And the outline lists "1. Slack message", "2. Create issue" in that order
+
+    Scenario: A removal question for a node removed elsewhere is withdrawn
+      When the user opens the node "Only bugs"
+      And the user asks to remove the node
+      And the node "Only bugs" is removed on another client
+      Then the page no longer asks a question
 
   Rule: The picture
 
@@ -266,7 +352,10 @@ Feature: Flows in the terminal
     Scenario: The picture is the MC's drawing of the flow
       When the user opens the picture
       Then the picture draws "Slack message --> Only bugs"
-      When the flow gains a node "Summarize" on another client
+
+    Scenario: The picture follows changes made elsewhere
+      When the user opens the picture
+      And the flow gains a node "Summarize" on another client
       Then the picture draws "Summarize"
 
     Scenario: A picture the MC cannot draw says why and shows its source

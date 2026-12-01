@@ -49,6 +49,8 @@ type View =
   | { readonly kind: "picture"; readonly flowId: FlowId };
 
 interface Option {
+  /** What the option does, not where it sits: the selection follows it as the list changes. */
+  readonly key: string;
   readonly label: string;
   readonly value?: string;
   readonly keywords?: string;
@@ -279,7 +281,10 @@ export function flowsSection(
           done?.(result);
           host.refresh();
         },
-        (cause: unknown) => host.status(`${failure}: ${refusal(cause)}`, "error"),
+        (cause: unknown) => {
+          if (asked !== generation) return;
+          host.status(`${failure}: ${refusal(cause)}`, "error");
+        },
       ),
     );
   };
@@ -362,9 +367,14 @@ export function flowsSection(
       leaveFlow = follow(
         flowStreamId(flowId),
         (entities) => {
+          const open = view.kind === "node" ? view.nodeId : null;
+          const shown = (at: FlowGraph) => at.nodes.some((node) => node.id === open);
+          const had = shown(graph);
           content = entities;
           contentProblem = null;
           graph = readFlowGraph(content);
+          // A question or field open on a node's page was about the node that is gone.
+          if (had && !shown(graph)) host.dismiss();
           if (view.kind === "picture" && picture && picture.shape !== shapeOf()) {
             drawPicture(flowId);
           }
@@ -384,10 +394,28 @@ export function flowsSection(
     host.refresh();
   };
 
+  /** The options the picker's words leave. */
+  const matches = (open: Picker) => {
+    const words = (open.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    return open.options().filter((option) => {
+      const text = `${option.label} ${option.value ?? ""} ${option.keywords ?? ""}`.toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+  };
+
+  const pickId = (option: Option) => `pick:${option.key}`;
+
+  /** Select the first option (or the search, when there is none yet). */
+  const selectFirst = (open: Picker) => {
+    const first = matches(open)[0];
+    host.select(first ? pickId(first) : "pick:search");
+  };
+
   const pick = (next: Omit<Picker, "from">, from: string) => {
     picker = { ...next, from };
     host.refresh();
-    host.select(next.query === null ? "pick:0" : "pick:search");
+    if (next.query === null) selectFirst(picker);
+    else host.select("pick:search");
   };
 
   const closePicker = () => {
@@ -436,6 +464,7 @@ export function flowsSection(
                 a.label.localeCompare(b.label),
             )
             .map((type) => ({
+              key: `type:${type.type}`,
               label: type.label,
               value: `${type.category} · ${type.description}`,
               keywords: `${type.type} ${type.pluginId ?? ""}`,
@@ -483,17 +512,23 @@ export function flowsSection(
           options: () =>
             field.options
               .filter((option) => option.disabled !== true)
-              .map((option) => ({ label: option.label, run: () => set(option.value) })),
+              .map((option) => ({
+                key: `choice:${option.value}`,
+                label: option.label,
+                run: () => set(option.value),
+              })),
         },
         `config:${field.key}`,
       );
       return;
     }
     const shown = fieldText(field, value);
-    const label = field.type === "longText" ? `${field.label} (\\n starts a line)` : field.label;
-    host.ask({ label, value: shown }, (text) => {
+    const long = field.type === "longText";
+    const label = long ? `${field.label} (\\n starts a line)` : field.label;
+    // A long text keeps the spaces it starts or ends with; other fields are trimmed.
+    host.ask({ label, value: shown, trim: !long }, (text) => {
       // An untouched field is not sent: it may hold a default, or a secret not shown.
-      if (text === shown.trim()) return;
+      if (text === (long ? shown : shown.trim())) return;
       const parsed = parseFieldText(field, text);
       if ("problem" in parsed) host.status(parsed.problem, "warning");
       else set(parsed.value);
@@ -512,6 +547,7 @@ export function flowsSection(
             : "No other node has a port that fits this one's."),
         options: () =>
           connectionChoices(graph, types, node.id).map(({ from, to }) => ({
+            key: `edge:${from.node.id}:${from.port.id}>${to.node.id}:${to.port.id}`,
             label: `${numbered(from.node)} · ${from.port.label} → ${numbered(to.node)} · ${to.port.label}`,
             run: () =>
               call(
@@ -538,6 +574,7 @@ export function flowsSection(
           graph.edges
             .filter((edge) => edge.from.nodeId === node.id || edge.to.nodeId === node.id)
             .map((edge) => ({
+              key: `edge:${edge.id}`,
               label: edgeText(edge),
               run: () =>
                 call(
@@ -595,8 +632,9 @@ export function flowsSection(
       id: "run",
       label: "Run now",
       run: () =>
+        // The MC may queue the run behind another: the outline shows which.
         call("flow.runNow", { flowId: flow.id }, "Could not run the flow", () =>
-          host.status("Run started.", "success"),
+          host.status("Run requested.", "success"),
         ),
     });
     for (const run of activeRuns(graph)) {
@@ -611,7 +649,8 @@ export function flowsSection(
             "flow.run.cancel",
             { flowId: flow.id, runId: run.id },
             "Could not cancel the run",
-            () => host.status("Run cancelled.", "success"),
+            // A run that ended first stays as it ended: "Last run" shows which.
+            () => host.status("Cancel requested.", "success"),
           ),
       });
     }
@@ -664,20 +703,21 @@ export function flowsSection(
         run: () => openNode(flow.id, node.id),
       });
     }
-    items.push(
-      { kind: "row", id: "add", label: "Add node…", run: () => addNode(flow.id) },
-      {
-        kind: "row",
-        id: "picture",
-        label: "Picture",
-        run: () => {
-          view = { kind: "picture", flowId: flow.id };
-          picture = null;
-          drawPicture(flow.id);
-          host.refresh();
-        },
+    // A new node goes beside the others, so it waits until they are known.
+    if (content.ready && !contentProblem) {
+      items.push({ kind: "row", id: "add", label: "Add node…", run: () => addNode(flow.id) });
+    }
+    items.push({
+      kind: "row",
+      id: "picture",
+      label: "Picture",
+      run: () => {
+        view = { kind: "picture", flowId: flow.id };
+        picture = null;
+        drawPicture(flow.id);
+        host.refresh();
       },
-    );
+    });
     return items;
   };
 
@@ -771,11 +811,7 @@ export function flowsSection(
   };
 
   const pickerItems = (open: Picker): SectionItem[] => {
-    const words = (open.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-    const matches = open.options().filter((option) => {
-      const text = `${option.label} ${option.value ?? ""} ${option.keywords ?? ""}`.toLowerCase();
-      return words.every((word) => text.includes(word));
-    });
+    const shown = matches(open);
     const items: SectionItem[] = [];
     if (open.query !== null) {
       items.push({
@@ -788,15 +824,15 @@ export function flowsSection(
             if (!picker) return;
             picker = { ...picker, query };
             host.refresh();
-            host.select("pick:0");
+            selectFirst(picker);
           }),
       });
     }
-    if (matches.length === 0) items.push({ kind: "note", text: open.empty() });
-    matches.forEach((option, at) => {
+    if (shown.length === 0) items.push({ kind: "note", text: open.empty() });
+    for (const option of shown) {
       items.push({
         kind: "row",
-        id: `pick:${at}`,
+        id: pickId(option),
         label: option.label,
         ...(option.value === undefined ? {} : { value: option.value }),
         clip: true,
@@ -805,7 +841,7 @@ export function flowsSection(
           option.run();
         },
       });
-    });
+    }
     return items;
   };
 
@@ -846,6 +882,8 @@ export function flowsSection(
           if (view.kind === "list" || !index.ready) return;
           if (flowOf(view.flowId)) listed = true;
           else if (listed) {
+            // A question or field open on the page was about the flow that is gone.
+            host.dismiss();
             host.status("The flow was deleted.", "info");
             openList();
           }

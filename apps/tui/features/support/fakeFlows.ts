@@ -115,6 +115,8 @@ export interface FakeFlows {
   readonly changed: () => void;
   /** Refuse new connections, with this reason. */
   refuseEdges: string | null;
+  /** Keep a stream's first snapshot from its next followers until the returned call. */
+  readonly holdStream: (stream: string) => () => void;
 }
 
 /** The MC's refusal, as the client receives it. */
@@ -124,6 +126,7 @@ const refuse = (detail: Record<string, unknown>) =>
 export function fakeFlows(server: FakeSettingsMc): FakeFlows {
   const flows = new Map<string, FakeFlow>();
   const watchers = new Map<string, Set<(frame: EntityStreamFrame) => void>>();
+  const heldStreams = new Map<string, Array<() => void>>();
   let next = 0;
   let offset = 0;
 
@@ -158,9 +161,19 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
   server.streams = (stream, onFrame) => {
     const followers = watchers.get(stream) ?? new Set();
     watchers.set(stream, followers);
-    followers.add(onFrame);
-    onFrame(snapshot(stream));
-    return () => followers.delete(onFrame);
+    let stopped = false;
+    const start = () => {
+      if (stopped) return;
+      followers.add(onFrame);
+      onFrame(snapshot(stream));
+    };
+    const waiting = heldStreams.get(stream);
+    if (waiting) waiting.push(start);
+    else start();
+    return () => {
+      stopped = true;
+      followers.delete(onFrame);
+    };
   };
 
   const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}Z`;
@@ -286,6 +299,14 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
   const fake: FakeFlows = {
     flows,
     refuseEdges: null,
+    holdStream: (stream) => {
+      heldStreams.set(stream, []);
+      return () => {
+        const waiting = heldStreams.get(stream) ?? [];
+        heldStreams.delete(stream);
+        for (const start of waiting) start();
+      };
+    },
     changed,
     add,
     run,
@@ -337,7 +358,9 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     const hold = flow.flow.held;
     if (hold) throw refuse({ _tag: "FlowHeld", message: hold.reason, hold });
     const id = `run-${++next}`;
-    run(flow, { id, summary: "Run by hand", status: "running", nodes: {} });
+    // One run at a time (the flow's concurrency): a second waits its turn.
+    const busy = flow.runs.some((each) => ["queued", "running", "waiting"].includes(each.status));
+    run(flow, { id, summary: "Run by hand", status: busy ? "queued" : "running", nodes: {} });
     return { runId: id };
   });
   server.on("flow.run.cancel", ({ flowId, runId }) => {

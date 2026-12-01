@@ -11,6 +11,7 @@ import {
   fillField,
   mc,
   pageText,
+  selectRow,
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
@@ -614,4 +615,161 @@ step("the flow gains a node {string} on another client", async (ctx: FlowsWorld,
 
 step("the MC cannot draw diagrams because {string}", (ctx: FlowsWorld, reason: string) => {
   mc(ctx).on("mermaid.render", () => ({ status: "failed", kind: "flowchart", reason }));
+});
+
+step("the MC has the flow {string}", (ctx: FlowsWorld, name: string) => {
+  expect(flows(ctx).named(name).flow.name).toBe(name);
+});
+
+step(
+  "the flow {string} has a {string} node",
+  (ctx: FlowsWorld, name: string, typeLabel: string) => {
+    const type = NODE_TYPES.find((each) => each.label === typeLabel)!;
+    expect(
+      flows(ctx)
+        .named(name)
+        .nodes.map((node) => node.type),
+    ).toContain(type.type);
+  },
+);
+
+step(
+  "the MC is slow to rename flows and then refuses because {string}",
+  (ctx: FlowsWorld, reason: string) => {
+    hold(ctx, "flow.rename", () => {
+      throw new Error(reason);
+    });
+  },
+);
+
+step("the MC finishes renaming the flow", async (ctx: FlowsWorld) => {
+  await ctx.release!();
+});
+
+step("the user closes the flows", async (ctx: FlowsWorld) => {
+  ctx.host!.dispatch("section.close", {});
+  await settle(ctx);
+  expect(sectionState(ctx).open).toBe(false);
+});
+
+step("the status does not mention {string}", (ctx: FlowsWorld, text: string) => {
+  const status = ctx.host!.state.get("status") as { text?: string } | undefined;
+  expect(status?.text ?? "").not.toContain(text);
+});
+
+step("the user asks to delete the flow", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Delete flow…");
+  expect(sectionState(ctx).confirm).not.toBeNull();
+});
+
+step("the user asks to remove the node", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Remove node…");
+  expect(sectionState(ctx).confirm).not.toBeNull();
+});
+
+step("the page no longer asks a question", async (ctx: FlowsWorld) => {
+  await settle(ctx);
+  expect(sectionState(ctx).confirm).toBeNull();
+  expect(ctx.host!.state.get("mode")).toBe("section");
+});
+
+step("the node {string} is removed on another client", async (ctx: FlowsWorld, name: string) => {
+  const flow = only(ctx);
+  const id = idOf(ctx, name);
+  flow.nodes = flow.nodes.filter((node) => node.id !== id);
+  flow.edges = flow.edges.filter((edge) => edge.from.nodeId !== id && edge.to.nodeId !== id);
+  flows(ctx).changed();
+  await settle(ctx);
+});
+
+step("a run of {string} is going", (ctx: FlowsWorld, name: string) => {
+  flows(ctx).run(flows(ctx).named(name), {
+    id: "run-going",
+    summary: "A message in #bugs",
+    status: "running",
+    nodes: {},
+  });
+});
+
+step("the run will complete before the MC cancels it", (ctx: FlowsWorld) => {
+  // As the MC: a run that ended stays as it ended, and the cancel still succeeds.
+  mc(ctx).on("flow.run.cancel", ({ runId }) => {
+    flows(ctx).run(only(ctx), {
+      id: runId,
+      summary: "A message in #bugs",
+      status: "completed",
+      nodes: {},
+    });
+    return {};
+  });
+});
+
+step("the outline offers to cancel the {string} run", async (ctx: FlowsWorld, status: string) => {
+  await settle(ctx);
+  expect(lines(ctx).some((line) => line.startsWith(`Cancel run ${status} `))).toBe(true);
+});
+
+step("the MC is slow to send the nodes of {string}", (ctx: FlowsWorld, name: string) => {
+  const release = flows(ctx).holdStream(`flow:${flows(ctx).named(name).flow.id}`);
+  ctx.release = async () => {
+    release();
+    await settle(ctx);
+  };
+});
+
+step("the MC sends the nodes of the flow", async (ctx: FlowsWorld) => {
+  await ctx.release!();
+});
+
+step("the outline does not offer to add a node", async (ctx: FlowsWorld) => {
+  await settle(ctx);
+  expect(pageText(ctx)).toContain("Loading the nodes…");
+  expect(pageText(ctx)).not.toContain("Add node…");
+});
+
+step("the outline offers to add a node", async (ctx: FlowsWorld) => {
+  await settle(ctx);
+  expect(pageText(ctx)).toContain("Add node…");
+});
+
+step("{string} also feeds {string}", async (ctx: FlowsWorld, from: string, to: string) => {
+  flows(ctx).connect(only(ctx), idOf(ctx, from), idOf(ctx, to));
+  await settle(ctx);
+});
+
+step("the user asks to disconnect the node", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Disconnect…");
+});
+
+/** The page's line for the connection between two named nodes. */
+const connectionLine = (ctx: FlowsWorld, from: string, to: string) => {
+  const line = lines(ctx).find((each) =>
+    new RegExp(`\\d+\\. ${from} · .* → \\d+\\. ${to} · `).test(each),
+  );
+  expect(line, `no connection from ${from} to ${to}:\n${pageText(ctx)}`).toBeDefined();
+  return line!;
+};
+
+step(
+  "the user moves to the connection from {string} to {string}",
+  async (ctx: FlowsWorld, from: string, to: string) => {
+    await selectRow(ctx, connectionLine(ctx, from, to));
+  },
+);
+
+step(
+  "the connection from {string} to {string} is removed on another client",
+  async (ctx: FlowsWorld, from: string, to: string) => {
+    const flow = only(ctx);
+    flow.edges = flow.edges.filter(
+      (edge) => !(edge.from.nodeId === idOf(ctx, from) && edge.to.nodeId === idOf(ctx, to)),
+    );
+    flows(ctx).changed();
+    await settle(ctx);
+  },
+);
+
+step("the user picks the selected choice", async (ctx: FlowsWorld) => {
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
 });
