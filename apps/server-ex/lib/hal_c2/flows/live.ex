@@ -1,0 +1,342 @@
+defmodule HalC2.Flows.Live do
+  @moduledoc """
+  One per flow that is on, or that is running (a flow that is off still runs by hand):
+  it holds the flow's triggers and runs it one run at a time.
+
+  Its triggers are armed while the flow is on: a schedule trigger is a scheduled task
+  (`HalC2.ScheduledTasks.put_flow_task/1`), and Slack and tool triggers are entries in
+  the `HalC2.Flows.Triggers` registry that `HalC2.Flows.slack_event/1` and
+  `HalC2.Flows.tools/0` look up. They go with the process.
+
+  Each trigger carries a key; the first run a key starts is kept as a receipt in the
+  store's meta (`flow-receipt:<flowId>:<key>`), so a trigger delivered again (a Slack
+  retry, a schedule fired twice) answers the same run instead of starting another, as
+  `HalC2.Orchestration.dispatch_once` does for messages. A trigger that arrives while a
+  run is going waits; triggers that `coalesce` join one queued run.
+  """
+
+  use GenServer, restart: :temporary
+
+  alias HalC2.Flows
+  alias HalC2.Flows.{Nodes, Run}
+  alias HalC2.{Patch, ScheduledTasks, Store, StreamState, Streams}
+
+  @runs_kept 20
+
+  def start_link(flow_id), do: GenServer.start_link(__MODULE__, flow_id, name: via(flow_id))
+
+  defp via(flow_id), do: {:via, Registry, {HalC2.Flows.Registry, flow_id}}
+
+  defp whereis(flow_id) do
+    case Registry.lookup(HalC2.Flows.Registry, flow_id) do
+      [{pid, _}] -> pid
+      [] -> nil
+    end
+  end
+
+  @doc "The flow's Live, started if needed."
+  def ensure(flow_id) do
+    case DynamicSupervisor.start_child(HalC2.Flows.Lives, {__MODULE__, flow_id}) do
+      {:ok, pid} -> pid
+      {:error, {:already_started, pid}} -> pid
+    end
+  end
+
+  @doc "Cancels the flow's run and what waited, disarms its triggers, and stops it."
+  def stop(flow_id) do
+    case whereis(flow_id) do
+      nil -> :ok
+      pid -> GenServer.call(pid, :shutdown)
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc "Arms the flow's triggers again after its nodes changed."
+  def rearm(flow_id) do
+    case whereis(flow_id) do
+      nil -> :ok
+      pid -> GenServer.call(pid, :rearm)
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc """
+  Fires the flow from one of its sources: `%{node_id, payload, key, summary, coalesce}`.
+  Answers the run it started, or the one its key already started.
+  """
+  def fire(flow_id, trigger), do: live_call(flow_id, {:fire, trigger, false}, 5_000)
+
+  @doc "`fire/2`, answered once the run ends: `{:ok, run, tool_answer}`."
+  def call(flow_id, trigger), do: live_call(flow_id, {:fire, trigger, true}, :infinity)
+
+  # A Live of a flow that is off stops once it is idle; one asked as it stopped is
+  # started again.
+  defp live_call(flow_id, message, timeout, tries \\ 3) do
+    GenServer.call(ensure(flow_id), message, timeout)
+  catch
+    :exit, {reason, {GenServer, :call, _}} when reason in [:noproc, :normal] and tries > 1 ->
+      live_call(flow_id, message, timeout, tries - 1)
+  end
+
+  @doc "Cancels a run that is queued or going; one that ended stays as it ended."
+  def cancel(flow_id, run_id) do
+    case whereis(flow_id) do
+      nil -> {:ok, %{}}
+      pid -> GenServer.call(pid, {:cancel, run_id})
+    end
+  end
+
+  @doc """
+  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`): `{flowId, nodeId, config}`.
+  None before flows start (`HalC2.Flows.Supervisor`), as MCP and Slack ask regardless.
+  """
+  def armed(kind) do
+    if Process.whereis(HalC2.Flows.Triggers),
+      do: for({_pid, entry} <- Registry.lookup(HalC2.Flows.Triggers, kind), do: entry),
+      else: []
+  end
+
+  def receipt_prefix(flow_id), do: "flow-receipt:#{flow_id}:"
+  def task_id(flow_id, node_id), do: "flow:#{flow_id}:#{node_id}"
+
+  # --- server ------------------------------------------------------------------------
+
+  @impl true
+  def init(flow_id) do
+    state = %{flow_id: flow_id, running: nil, queue: [], tasks: MapSet.new()}
+    {:ok, arm(state)}
+  end
+
+  @impl true
+  def handle_call(:rearm, _from, state), do: {:reply, :ok, arm(state)}
+
+  def handle_call(:shutdown, _from, state) do
+    state = Enum.reduce(state.queue, state, &drop_queued(&2, &1))
+    state = state |> cancel_running() |> disarm()
+    {:stop, :normal, :ok, state}
+  end
+
+  def handle_call({:fire, trigger, wait?}, from, state) do
+    receipt = receipt_prefix(state.flow_id) <> trigger.key
+
+    case Store.meta(Store.path(), receipt) do
+      run_id when is_binary(run_id) ->
+        {:reply, {:ok, run_id}, state} |> idle()
+
+      nil ->
+        waiters = if wait?, do: [from], else: []
+
+        {run_id, state} =
+          case trigger.coalesce && Enum.find(state.queue, & &1.coalesce) do
+            %{run_id: run_id} ->
+              {run_id, update_queued(state, run_id, &%{&1 | waiters: &1.waiters ++ waiters})}
+
+            _ ->
+              queue(state, trigger, waiters)
+          end
+
+        Store.put_meta(receipt, run_id)
+        state = next(state)
+        if wait?, do: {:noreply, state}, else: {:reply, {:ok, run_id}, state}
+    end
+  end
+
+  def handle_call({:cancel, run_id}, _from, state) do
+    state =
+      cond do
+        match?(%{run_id: ^run_id}, state.running) -> state |> cancel_running() |> next()
+        queued = Enum.find(state.queue, &(&1.run_id == run_id)) -> drop_queued(state, queued)
+        true -> state
+      end
+
+    {:reply, {:ok, %{}}, state} |> idle()
+  end
+
+  @impl true
+  def handle_info({ref, {run, answer}}, %{running: %{ref: ref} = running} = state) do
+    Process.demonitor(ref, [:flush])
+    answer_waiters(running.waiters, {:ok, run, answer})
+    {:noreply, next(%{state | running: nil})} |> idle()
+  end
+
+  def handle_info({:DOWN, ref, :process, _, reason}, %{running: %{ref: ref} = running} = state) do
+    run = Run.crashed(state.flow_id, running.run_id, reason)
+    answer_waiters(running.waiters, {:ok, run, nil})
+    {:noreply, next(%{state | running: nil})} |> idle()
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # A Live of a flow that is off, started to run it by hand, stops once it has nothing
+  # left to run.
+  defp idle({:noreply, state} = reply) do
+    if state.running == nil and state.queue == [] and not enabled?(state.flow_id),
+      do: {:stop, :normal, state},
+      else: reply
+  end
+
+  defp idle({:reply, answer, state} = reply) do
+    if state.running == nil and state.queue == [] and not enabled?(state.flow_id),
+      do: {:stop, :normal, answer, state},
+      else: reply
+  end
+
+  defp enabled?(flow_id), do: match?(%{"enabled" => true}, Flows.get(flow_id))
+
+  # --- runs --------------------------------------------------------------------------
+
+  defp queue(state, trigger, waiters) do
+    run_id = HalC2.Environment.uuid4()
+    run = Run.queued(state.flow_id, run_id, trigger.node_id, trigger.key, trigger.summary)
+
+    gone =
+      Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
+        gone = pruned(stream)
+
+        {[
+           {"flowRun", run_id, Patch.diff(nil, run)}
+           | Enum.map(gone, &{"flowRun", &1, Patch.delete()})
+         ], gone}
+      end)
+
+    forget(state.flow_id, gone)
+
+    entry = %{
+      run_id: run_id,
+      node_id: trigger.node_id,
+      payload: trigger.payload,
+      coalesce: trigger.coalesce,
+      waiters: waiters
+    }
+
+    {run_id, %{state | queue: state.queue ++ [entry]}}
+  end
+
+  # The oldest runs that ended, past the newest `@runs_kept` with the one being added.
+  defp pruned(stream) do
+    stream
+    |> StreamState.list("flowRun")
+    |> Enum.sort_by(&StreamState.created(stream, "flowRun", &1["id"]), :desc)
+    |> Enum.drop(@runs_kept - 1)
+    |> Enum.filter(&(&1["status"] in ~w(completed failed cancelled)))
+    |> Enum.map(& &1["id"])
+  end
+
+  # A pruned run's file and receipts go with it.
+  defp forget(_flow_id, []), do: :ok
+
+  defp forget(flow_id, gone) do
+    ids = MapSet.new(gone)
+    Enum.each(gone, &Flows.State.drop_run(flow_id, &1))
+
+    for {key, run_id} <- Store.metas(Store.path(), receipt_prefix(flow_id)),
+        MapSet.member?(ids, run_id),
+        do: Store.delete_meta(key)
+
+    :ok
+  end
+
+  defp update_queued(state, run_id, fun),
+    do: %{state | queue: Enum.map(state.queue, &if(&1.run_id == run_id, do: fun.(&1), else: &1))}
+
+  defp next(%{running: nil, queue: [entry | rest]} = state) do
+    task =
+      Task.Supervisor.async_nolink(HalC2.Flows.Tasks, Run, :execute, [
+        state.flow_id,
+        entry.run_id,
+        entry.node_id,
+        entry.payload
+      ])
+
+    running = %{run_id: entry.run_id, ref: task.ref, pid: task.pid, waiters: entry.waiters}
+    %{state | running: running, queue: rest}
+  end
+
+  defp next(state), do: state
+
+  defp cancel_running(%{running: nil} = state), do: state
+
+  defp cancel_running(%{running: running} = state) do
+    Process.demonitor(running.ref, [:flush])
+    Task.Supervisor.terminate_child(HalC2.Flows.Tasks, running.pid)
+    run = Run.cancel(state.flow_id, running.run_id)
+
+    # An agent node the cancel cut off leaves a turn going on its thread; stop it too.
+    for {_, %{"status" => "cancelled", "threadId" => thread}} <- run["nodes"] || %{},
+        is_binary(thread),
+        do: Task.start(fn -> HalC2.Flows.Nodes.AgentRun.stop_turn(thread) end)
+
+    answer_waiters(running.waiters, {:ok, run, nil})
+    %{state | running: nil}
+  end
+
+  defp drop_queued(state, entry) do
+    run = Run.cancel(state.flow_id, entry.run_id)
+    answer_waiters(entry.waiters, {:ok, run, nil})
+    %{state | queue: Enum.reject(state.queue, &(&1.run_id == entry.run_id))}
+  end
+
+  defp answer_waiters(waiters, answer), do: Enum.each(waiters, &GenServer.reply(&1, answer))
+
+  # --- triggers ----------------------------------------------------------------------
+
+  # Registers the triggers of a flow that is on and not held, and saves its schedules;
+  # drops what is no longer armed.
+  defp arm(state) do
+    flow = Flows.get(state.flow_id)
+
+    nodes =
+      if match?(%{"enabled" => true, "held" => nil}, flow),
+        do: Map.values(Flows.graph(Streams.state(Flows.stream_id(state.flow_id))).nodes),
+        else: []
+
+    for kind <- [:schedule, :slack, :mcp], do: Registry.unregister(HalC2.Flows.Triggers, kind)
+
+    tasks =
+      for node <- Enum.sort_by(nodes, & &1["id"]), reduce: MapSet.new() do
+        tasks -> arm_node(state.flow_id, flow, node, tasks)
+      end
+
+    for id <- MapSet.difference(state.tasks, tasks), do: ScheduledTasks.delete(%{"id" => id})
+    %{state | tasks: tasks}
+  end
+
+  defp arm_node(flow_id, flow, %{"type" => "trigger.schedule"} = node, tasks) do
+    id = task_id(flow_id, node["id"])
+    config = node["config"] || %{}
+
+    ScheduledTasks.put_flow_task(%{
+      "id" => id,
+      "title" => flow["name"],
+      "flow" => %{"flowId" => flow_id, "nodeId" => node["id"]},
+      "schedule" => %{"type" => "interval", "everyMs" => Nodes.Schedule.every_ms(config)}
+    })
+
+    Registry.register(HalC2.Flows.Triggers, :schedule, {flow_id, node["id"], config})
+    MapSet.put(tasks, id)
+  end
+
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.slack"} = node, tasks) do
+    Registry.register(HalC2.Flows.Triggers, :slack, {flow_id, node["id"], node["config"] || %{}})
+    tasks
+  end
+
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.mcpTool"} = node, tasks) do
+    config = node["config"] || %{}
+
+    if Nodes.McpTool.name(config),
+      do: Registry.register(HalC2.Flows.Triggers, :mcp, {flow_id, node["id"], config})
+
+    tasks
+  end
+
+  defp arm_node(_flow_id, _flow, _node, tasks), do: tasks
+
+  defp disarm(state) do
+    for kind <- [:schedule, :slack, :mcp], do: Registry.unregister(HalC2.Flows.Triggers, kind)
+    for id <- state.tasks, do: ScheduledTasks.delete(%{"id" => id})
+    %{state | tasks: MapSet.new()}
+  end
+end

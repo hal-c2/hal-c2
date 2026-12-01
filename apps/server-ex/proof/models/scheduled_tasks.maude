@@ -179,13 +179,23 @@ mod SCHEDULED-TASKS is
   rl [delete] :
     { up cmds(s K) known(I) tsk(I, En, Nx, St, J) C } => { up cmds(K) known(I) armed stop(I, C) } .
 
-  --- What a page does to its task spends its own budget, `pages`, so a start that has none
-  --- explores what it did before.
+  --- What a page or a flow does to its task spends its own budget, `pages`, so a start
+  --- that has none explores what it did before.
   --- put_page_task/1: a new task starts enabled, a changed one stays paused or running.
   rl [put-page-task] :
     up pages(s K) now(N) known(I) tsk(I, En, Nx, St, J)
     => up pages(K) now(N) known(I) tsk(I, En, aim(En, En, Nx, N), St, J) armed .
   crl [put-page-task] :
+    { up pages(s K) now(N) known(I) incs(J) C }
+    => { up pages(K) now(N) known(I) incs(s J)
+         tsk(I, true, aim(true, false, unset, N), never, J) armed C }
+    if not has(I, C) .
+  --- put_flow_task/1: the task runs while it exists, so a new one or a changed one is
+  --- enabled, a paused one aimed afresh; turning the flow off deletes it (`delete`).
+  rl [put-flow-task] :
+    up pages(s K) now(N) known(I) tsk(I, En, Nx, St, J)
+    => up pages(K) now(N) known(I) tsk(I, true, aim(true, En, Nx, N), St, J) armed .
+  crl [put-flow-task] :
     { up pages(s K) now(N) known(I) incs(J) C }
     => { up pages(K) now(N) known(I) incs(s J)
          tsk(I, true, aim(true, false, unset, N), never, J) armed C }
