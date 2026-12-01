@@ -1,0 +1,493 @@
+// Steps for flows/tui.feature (@tui): the Flows page against a fake MC that
+// holds flows, sends their streams and answers `flow.*` (`fakeFlows.ts`).
+import { expect } from "bun:test";
+import type { FlowNodeId, FlowRunNode } from "@hal-c2/contracts";
+
+import { step } from "../../steps.ts";
+import { fakeFlows, type FakeFlow, type FakeFlows } from "../fakeFlows.ts";
+import {
+  chooseRow,
+  connected,
+  fillField,
+  mc,
+  pageText,
+  sectionState,
+  type SettingsWorld,
+} from "../settingsWorld.ts";
+import { pressKey, settle } from "../world.ts";
+import { runPaletteCommand } from "./controls.steps.ts";
+
+interface FlowsWorld extends SettingsWorld {
+  flows?: FakeFlows;
+  /** The id each node was given, by the name the scenario calls it. */
+  flowNodes?: Map<string, FlowNodeId>;
+}
+
+const flows = (ctx: FlowsWorld) => ctx.flows!;
+const only = (ctx: FlowsWorld): FakeFlow => [...flows(ctx).flows.values()][0]!;
+const idOf = (ctx: FlowsWorld, name: string): FlowNodeId => {
+  const id = ctx.flowNodes?.get(name);
+  expect(id, `the scenario has no node "${name}"`).toBeDefined();
+  return id!;
+};
+const nodeNamed = (ctx: FlowsWorld, name: string) =>
+  only(ctx).nodes.find((node) => node.id === idOf(ctx, name))!;
+
+function addNode(ctx: FlowsWorld, flow: FakeFlow, type: string, label?: string): FlowNodeId {
+  const id = flows(ctx).addNode(flow, type, label);
+  (ctx.flowNodes ??= new Map()).set(label ?? type, id);
+  return id;
+}
+
+/** The page's lines with runs of blanks joined, the way a row reads. */
+const lines = (ctx: FlowsWorld) =>
+  sectionState(ctx).lines.map((line) => line.replace(/\s+/g, " ").trim());
+
+async function expectLine(ctx: FlowsWorld, line: string): Promise<void> {
+  await settle(ctx);
+  expect(lines(ctx)).toContain(line);
+}
+
+/** The status the page gives the newest run, under its "Last run" heading. */
+async function lastRunLine(ctx: FlowsWorld): Promise<string> {
+  await settle(ctx);
+  const shown = lines(ctx);
+  return shown[shown.indexOf("Last run") + 1] ?? "";
+}
+
+const lastCall = (ctx: FlowsWorld, method: string) => {
+  const call = mc(ctx).callsTo(method).at(-1);
+  expect(call, `the MC was not asked ${method}`).toBeDefined();
+  return call!.payload as Record<string, any>;
+};
+
+const answer = async (ctx: FlowsWorld, row: string, key: "y" | "n") => {
+  await chooseRow(ctx, row);
+  expect(sectionState(ctx).confirm).not.toBeNull();
+  await pressKey(ctx, key);
+  await settle(ctx);
+};
+
+step("the terminal client is connected to an MC with flows", async (ctx: FlowsWorld) => {
+  ctx.flows = fakeFlows(mc(ctx));
+  await connected(ctx);
+});
+
+step("the MC has a flow {string} that is on", (ctx: FlowsWorld, name: string) => {
+  flows(ctx).add(name);
+});
+
+step("the MC has a flow {string} that is off", (ctx: FlowsWorld, name: string) => {
+  flows(ctx).add(name, { enabled: false });
+});
+
+step(
+  "the MC holds the flow {string} because {string}",
+  (ctx: FlowsWorld, name: string, reason: string) => {
+    flows(ctx).add(name, { held: { code: "pluginOff", reason } });
+  },
+);
+
+step(
+  "{string} runs {string}, then {string} labelled {string}, then {string}",
+  (ctx: FlowsWorld, name: string, first: string, second: string, label: string, third: string) => {
+    const flow = flows(ctx).named(name);
+    const a = addNode(ctx, flow, first);
+    const b = addNode(ctx, flow, second, label);
+    const c = addNode(ctx, flow, third);
+    flows(ctx).connect(flow, a, b);
+    flows(ctx).connect(flow, b, c);
+  },
+);
+
+step(
+  "{string} also has an unconnected {string} node",
+  async (ctx: FlowsWorld, name: string, type: string) => {
+    addNode(ctx, flows(ctx).named(name), type);
+    await settle(ctx);
+  },
+);
+
+step("the user opens the flows from the command palette", async (ctx: FlowsWorld) => {
+  await runPaletteCommand(ctx, "Flows");
+});
+
+step("the user opens the flow {string}", async (ctx: FlowsWorld, name: string) => {
+  await runPaletteCommand(ctx, "Flows");
+  await chooseRow(ctx, name);
+  expect(sectionState(ctx).title).toBe(name);
+});
+
+step("the flows list shows {string} as {string}", async (ctx: FlowsWorld, name, state) => {
+  expect(sectionState(ctx).title).toBe("Flows");
+  await expectLine(ctx, `${name} ${state}`);
+});
+
+step("the flows list no longer shows {string}", async (ctx: FlowsWorld, name: string) => {
+  await settle(ctx);
+  expect(sectionState(ctx).title).toBe("Flows");
+  expect(pageText(ctx)).not.toContain(name);
+});
+
+step("the flows are closed", async (ctx: FlowsWorld) => {
+  await settle(ctx);
+  expect(sectionState(ctx).open).toBe(false);
+});
+
+step("the user creates a flow named {string}", async (ctx: FlowsWorld, name: string) => {
+  await chooseRow(ctx, "New flow…");
+  await fillField(ctx, name);
+});
+
+step("the MC is asked to create the flow {string}", (ctx: FlowsWorld, name: string) => {
+  expect(lastCall(ctx, "flow.create")).toEqual({ name });
+});
+
+step("the outline of {string} says it has no nodes yet", async (ctx: FlowsWorld, name: string) => {
+  await settle(ctx);
+  expect(sectionState(ctx).title).toBe(name);
+  expect(pageText(ctx)).toContain("No nodes yet.");
+});
+
+step("the user renames the flow to {string}", async (ctx: FlowsWorld, name: string) => {
+  await chooseRow(ctx, "Name");
+  await fillField(ctx, name);
+});
+
+step("the MC is asked to rename the flow to {string}", (ctx: FlowsWorld, name: string) => {
+  expect(lastCall(ctx, "flow.rename")).toMatchObject({ name });
+});
+
+step("the outline is titled {string}", async (ctx: FlowsWorld, title: string) => {
+  await settle(ctx);
+  expect(sectionState(ctx).title).toBe(title);
+});
+
+step("the user asks to delete the flow and declines", async (ctx: FlowsWorld) => {
+  await answer(ctx, "Delete flow…", "n");
+});
+
+step("the user asks to delete the flow and accepts", async (ctx: FlowsWorld) => {
+  await answer(ctx, "Delete flow…", "y");
+});
+
+step("the MC is not asked to delete the flow", (ctx: FlowsWorld) => {
+  expect(mc(ctx).callsTo("flow.delete")).toEqual([]);
+});
+
+step("the MC is asked to delete the flow", (ctx: FlowsWorld) => {
+  expect(mc(ctx).callsTo("flow.delete")).toHaveLength(1);
+});
+
+step("the flow {string} is deleted on another client", async (ctx: FlowsWorld, name: string) => {
+  flows(ctx).flows.delete(flows(ctx).named(name).flow.id);
+  flows(ctx).changed();
+  await settle(ctx);
+});
+
+step("the user turns the flow off", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Enabled");
+});
+
+step("the user turns the flow on", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Enabled");
+});
+
+step("the outline shows the flow as {string}", async (ctx: FlowsWorld, state: string) => {
+  await expectLine(ctx, `Enabled ${state}`);
+});
+
+step("the user runs the flow now", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Run now");
+});
+
+step("the MC is asked to run the flow", (ctx: FlowsWorld) => {
+  expect(lastCall(ctx, "flow.runNow")).toEqual({ flowId: only(ctx).flow.id });
+});
+
+step("the outline offers to cancel the run", async (ctx: FlowsWorld) => {
+  await settle(ctx);
+  expect(pageText(ctx)).toContain("Cancel run");
+});
+
+step("the user cancels the run", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Cancel run");
+});
+
+step("the MC is asked to cancel the run", (ctx: FlowsWorld) => {
+  expect(lastCall(ctx, "flow.run.cancel")).toEqual({
+    flowId: only(ctx).flow.id,
+    runId: only(ctx).runs[0]!.id,
+  });
+});
+
+step("the outline no longer offers to cancel a run", async (ctx: FlowsWorld) => {
+  await settle(ctx);
+  expect(pageText(ctx)).not.toContain("Cancel run");
+});
+
+step("the outline shows the last run as {string}", async (ctx: FlowsWorld, status: string) => {
+  expect(await lastRunLine(ctx)).toStartWith(status);
+});
+
+step(
+  "the last run of {string} completed {string} and failed {string} with {string}",
+  (ctx: FlowsWorld, name: string, done: string, failed: string, error: string) => {
+    flows(ctx).run(flows(ctx).named(name), {
+      id: "run-last",
+      summary: "A message in #bugs",
+      status: "failed",
+      nodes: {
+        [idOf(ctx, done)]: { status: "completed" },
+        [idOf(ctx, failed)]: { status: "failed", error },
+      },
+    });
+  },
+);
+
+step(
+  "the outline lists {string}, {string}, {string} in that order",
+  async (ctx: FlowsWorld, ...names: string[]) => {
+    await expectOrder(ctx, names.slice(0, 3));
+  },
+);
+
+step(
+  "the outline lists {string}, {string} in that order",
+  async (ctx: FlowsWorld, ...names: string[]) => {
+    await expectOrder(ctx, names.slice(0, 2));
+  },
+);
+
+async function expectOrder(ctx: FlowsWorld, names: string[]): Promise<void> {
+  await settle(ctx);
+  const listed = lines(ctx).filter((line) => /^\d+\. /.test(line));
+  expect(listed).toHaveLength(names.length);
+  names.forEach((name, at) => expect(listed[at]).toStartWith(name));
+}
+
+step("the outline shows {string} as {string}", async (ctx: FlowsWorld, node, state) => {
+  await expectLine(ctx, `${node} ${state}`);
+});
+
+const setRunNodes = async (ctx: FlowsWorld, nodes: Record<string, FlowRunNode>) => {
+  flows(ctx).run(only(ctx), {
+    id: "run-live",
+    summary: "A message in #bugs",
+    status: "running",
+    nodes,
+  });
+  await settle(ctx);
+};
+
+step("a run of {string} starts at {string}", async (ctx: FlowsWorld, _name, node: string) => {
+  await setRunNodes(ctx, { [idOf(ctx, node)]: { status: "running" } });
+});
+
+step("the run moves on to {string}", async (ctx: FlowsWorld, node: string) => {
+  const [first] = Object.keys(only(ctx).runs[0]!.nodes);
+  await setRunNodes(ctx, {
+    [first!]: { status: "completed" },
+    [idOf(ctx, node)]: { status: "running" },
+  });
+});
+
+step("the user opens the node {string}", async (ctx: FlowsWorld, name: string) => {
+  await chooseRow(ctx, `. ${name}`);
+  expect(sectionState(ctx).title).toEndWith(`. ${name}`);
+});
+
+step("the node's page says {string}", async (ctx: FlowsWorld, text: string) => {
+  await settle(ctx);
+  expect(pageText(ctx)).toContain(text);
+});
+
+step("the node's page is titled {string}", async (ctx: FlowsWorld, node: string) => {
+  await settle(ctx);
+  expect(sectionState(ctx).title).toBe(`${only(ctx).flow.name} · ${node}`);
+});
+
+step(
+  "the user sets the node's {string} to {string}",
+  async (ctx: FlowsWorld, row: string, value: string) => {
+    await chooseRow(ctx, row);
+    await fillField(ctx, value);
+  },
+);
+
+step("the user toggles the node's {string}", async (ctx: FlowsWorld, row: string) => {
+  await chooseRow(ctx, row);
+});
+
+step(
+  "the user chooses {string} for the node's {string}",
+  async (ctx: FlowsWorld, option: string, row: string) => {
+    await chooseRow(ctx, row);
+    await chooseRow(ctx, option);
+  },
+);
+
+step("the MC is asked to label the node {string}", (ctx: FlowsWorld, label: string) => {
+  expect(lastCall(ctx, "flow.node.update")).toMatchObject({ label });
+});
+
+step("the MC is asked to clear the node's label", (ctx: FlowsWorld) => {
+  expect(lastCall(ctx, "flow.node.update")).toMatchObject({ label: null });
+});
+
+const setting = (ctx: FlowsWorld, key: string) => nodeNamed(ctx, "Only bugs").config[key];
+
+step(
+  "the node's setting {string} is the text {string}",
+  (ctx: FlowsWorld, key: string, value: string) => {
+    expect(setting(ctx, key)).toBe(value);
+  },
+);
+
+step(
+  "the node's setting {string} is the number {int}",
+  (ctx: FlowsWorld, key: string, value: number) => {
+    expect(setting(ctx, key)).toBe(value);
+  },
+);
+
+step("the node's setting {string} is on", (ctx: FlowsWorld, key: string) => {
+  expect(setting(ctx, key)).toBe(true);
+});
+
+step(
+  "the node's setting {string} is the list {string} and {string}",
+  (ctx: FlowsWorld, key: string, first: string, second: string) => {
+    expect(setting(ctx, key)).toEqual([first, second]);
+  },
+);
+
+step("the node's setting {string} holds two lines", (ctx: FlowsWorld, key: string) => {
+  expect(setting(ctx, key)).toBe("First line\nSecond line");
+});
+
+step("the MC is not asked to change the node", (ctx: FlowsWorld) => {
+  expect(mc(ctx).callsTo("flow.node.update")).toEqual([]);
+});
+
+step(
+  "the user adds a node, searching for {string} and choosing {string}",
+  async (ctx: FlowsWorld, query: string, type: string) => {
+    await chooseRow(ctx, "Add node…");
+    await chooseRow(ctx, "Search…");
+    await fillField(ctx, query);
+    await chooseRow(ctx, type);
+  },
+);
+
+step(
+  "the MC is asked to add a {string} node to the right of the others",
+  (ctx: FlowsWorld, type: string) => {
+    const asked = lastCall(ctx, "flow.node.add");
+    expect(asked.type).toBe(type);
+    const others = only(ctx).nodes.filter((node) => node.type !== type);
+    expect(asked.position.x).toBeGreaterThan(Math.max(...others.map((node) => node.position.x)));
+  },
+);
+
+step("the user asks to connect the node", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Connect…");
+});
+
+step("the choices include {string}", async (ctx: FlowsWorld, choice: string) => {
+  await expectLine(ctx, choice);
+});
+
+step("the choices include nothing into {string}", async (ctx: FlowsWorld, node: string) => {
+  await settle(ctx);
+  expect(pageText(ctx)).not.toContain(`→ ${node}`);
+});
+
+step("the choices leave out {string}", async (ctx: FlowsWorld, choice: string) => {
+  await settle(ctx);
+  expect(lines(ctx)).not.toContain(choice);
+});
+
+step("the user picks the connection {string}", async (ctx: FlowsWorld, choice: string) => {
+  await chooseRow(ctx, choice);
+});
+
+step("the user connects the node with {string}", async (ctx: FlowsWorld, choice: string) => {
+  await chooseRow(ctx, "Connect…");
+  await chooseRow(ctx, choice);
+});
+
+step("the MC refuses new connections as a loop", (ctx: FlowsWorld) => {
+  flows(ctx).refuseEdges = "cycle";
+});
+
+step(
+  "the MC is asked to connect {string} to {string}",
+  (ctx: FlowsWorld, from: string, to: string) => {
+    expect(lastCall(ctx, "flow.edge.connect")).toMatchObject({
+      from: { nodeId: idOf(ctx, from) },
+      to: { nodeId: idOf(ctx, to) },
+    });
+  },
+);
+
+step(
+  "the node's page lists the connection {string}",
+  async (ctx: FlowsWorld, connection: string) => {
+    await expectLine(ctx, connection);
+  },
+);
+
+step("the user disconnects {string}", async (ctx: FlowsWorld, connection: string) => {
+  const edges = only(ctx).edges.map((edge) => ({ ...edge }));
+  await chooseRow(ctx, "Disconnect…");
+  await chooseRow(ctx, connection);
+  expect(only(ctx).edges.length).toBe(edges.length - 1);
+});
+
+step(
+  "the MC is asked to disconnect {string} from {string}",
+  (ctx: FlowsWorld, from: string, to: string) => {
+    const [edgeId, ...more] = lastCall(ctx, "flow.edge.disconnect").edgeIds as string[];
+    expect(more).toEqual([]);
+    // The edge is gone from the MC; the one left is not between these two.
+    expect(only(ctx).edges.map((edge) => edge.id)).not.toContain(edgeId);
+    expect(
+      only(ctx).edges.some(
+        (edge) => edge.from.nodeId === idOf(ctx, from) && edge.to.nodeId === idOf(ctx, to),
+      ),
+    ).toBe(false);
+  },
+);
+
+step("the user asks to remove the node and accepts", async (ctx: FlowsWorld) => {
+  await answer(ctx, "Remove node…", "y");
+});
+
+step("the MC is asked to remove the node {string}", (ctx: FlowsWorld, name: string) => {
+  expect(lastCall(ctx, "flow.node.remove").nodeIds).toEqual([idOf(ctx, name)]);
+});
+
+step("the user opens the picture", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Picture");
+});
+
+step("the picture draws {string}", async (ctx: FlowsWorld, text: string) => {
+  await settle(ctx);
+  expect(sectionState(ctx).title).toEndWith("· picture");
+  expect(pageText(ctx)).toContain(text);
+});
+
+step("the picture says {string}", async (ctx: FlowsWorld, text: string) => {
+  await settle(ctx);
+  expect(pageText(ctx).replace(/\s+/g, " ")).toContain(text);
+});
+
+step("the flow gains a node {string} on another client", async (ctx: FlowsWorld, type: string) => {
+  addNode(ctx, only(ctx), type);
+  await settle(ctx);
+});
+
+step("the MC cannot draw diagrams because {string}", (ctx: FlowsWorld, reason: string) => {
+  mc(ctx).on("mermaid.render", () => ({ status: "failed", kind: "flowchart", reason }));
+});

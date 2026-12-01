@@ -1,0 +1,844 @@
+import {
+  activeRuns,
+  connectionChoices,
+  type FlowGraph,
+  placeNewNode,
+  readFlowGraph,
+  readFlows,
+} from "@hal-c2/client-runtime/state/flows";
+import {
+  EMPTY_STREAM_ENTITIES,
+  foldStreamEntities,
+  type StreamEntities,
+} from "@hal-c2/client-runtime/state/stream-entities";
+import {
+  type Flow,
+  type FlowEdge,
+  type FlowNode,
+  type FlowNodeAddResult,
+  type FlowNodeTypeSpec,
+  type FlowNodeTypesResult,
+  type FlowRunNode,
+  FLOWS_STREAM_ID,
+  type FlowId,
+  flowStreamId,
+  type FlowIdResult,
+  type FlowMermaidResult,
+  type FlowNodeId,
+  type PluginSettingField,
+} from "@hal-c2/contracts";
+
+import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
+import type {
+  SectionHost,
+  SectionItem,
+  SectionTone,
+  SettingsSection,
+} from "../settingsSections.ts";
+import { errorText } from "./shared.ts";
+
+// Flows: the terminal's outline of what the desktop draws as a canvas. A list of
+// flows; a flow with its nodes in the order they run; a node's fields and
+// connections; and a read-only picture of the graph the MC draws as text. The MC
+// owns every flow: this follows its streams and asks it (`flow.*`).
+
+type View =
+  | { readonly kind: "list" }
+  | { readonly kind: "flow"; readonly flowId: FlowId }
+  | { readonly kind: "node"; readonly flowId: FlowId; readonly nodeId: FlowNodeId }
+  | { readonly kind: "picture"; readonly flowId: FlowId };
+
+interface Option {
+  readonly label: string;
+  readonly value?: string;
+  readonly keywords?: string;
+  readonly run: () => void;
+}
+
+interface Picker {
+  readonly title: string;
+  readonly options: ReadonlyArray<Option>;
+  /** What the picker says when it has nothing to offer. */
+  readonly empty: string;
+  /** Whether the user can narrow it by words; the words typed so far. */
+  readonly query: string | null;
+  /** The row to return to when the picker closes. */
+  readonly from: string;
+}
+
+/** The order node types are offered in: what starts a flow first. */
+const CATEGORIES = ["trigger", "read", "transform", "ai", "human", "effect", "control"];
+
+const EDGE_REFUSALS: Record<string, string> = {
+  cycle: "that would make a loop",
+  type: "those ports carry different things",
+  port: "that port is not there",
+  node: "that node is not there",
+};
+
+/** The MC's refusal in words. */
+function refusal(cause: unknown): string {
+  const detail = (
+    cause as {
+      readonly detail?: { _tag?: string; reason?: string; hold?: { readonly reason: string } };
+    } | null
+  )?.detail;
+  if (detail?._tag === "FlowEdgeRefused") {
+    return EDGE_REFUSALS[detail.reason ?? ""] ?? errorText(cause);
+  }
+  if (detail?._tag === "FlowHeld" && detail.hold) return detail.hold.reason;
+  return errorText(cause);
+}
+
+const runTone = (status: string): SectionTone =>
+  status === "failed"
+    ? "error"
+    : status === "completed"
+      ? "success"
+      : status === "running"
+        ? "accent"
+        : status === "waiting"
+          ? "warning"
+          : "dim";
+
+/** A config value as its one-line field holds it. */
+export function fieldText(field: PluginSettingField, value: unknown): string {
+  if (value === undefined || value === null || field.type === "secret") return "";
+  if (field.type === "list") return Array.isArray(value) ? value.join(", ") : String(value);
+  if (field.type === "object") return JSON.stringify(value);
+  // The field is one line, so a long text's line breaks are written `\n`.
+  if (field.type === "longText") {
+    return String(value).replaceAll("\\", "\\\\").replaceAll("\n", "\\n");
+  }
+  return String(value);
+}
+
+/** What the typed line means for the field, or why it cannot be sent. */
+export function parseFieldText(
+  field: PluginSettingField,
+  text: string,
+): { readonly value: unknown } | { readonly problem: string } {
+  switch (field.type) {
+    case "number": {
+      if (text === "") return { value: null };
+      const number = Number(text);
+      return Number.isFinite(number)
+        ? { value: number }
+        : { problem: `${field.label} takes a number.` };
+    }
+    case "list":
+      return {
+        value: text
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean),
+      };
+    case "object":
+      if (text === "") return { value: null };
+      try {
+        return { value: JSON.parse(text) as unknown };
+      } catch {
+        return { problem: `${field.label} takes JSON.` };
+      }
+    case "longText":
+      return {
+        value: text.replace(/\\([\\n])/g, (_, escaped: string) => (escaped === "n" ? "\n" : "\\")),
+      };
+    default:
+      return { value: text };
+  }
+}
+
+function shownValue(field: PluginSettingField, value: unknown): string {
+  if (value === undefined || value === null || value === "") return "Not set";
+  if (field.type === "secret") return "Set";
+  if (field.type === "boolean") return value === true ? "On" : "Off";
+  if (field.type === "choice") {
+    return field.options.find((option) => option.value === value)?.label ?? String(value);
+  }
+  return fieldText(field, value) || "Not set";
+}
+
+const flowState = (flow: Flow): string =>
+  [
+    flow.held ? `Held: ${flow.held.reason}` : flow.enabled ? "On" : "Off",
+    flow.owner.type === "plugin" ? `plugin ${flow.owner.pluginId}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+export function flowsSection(
+  host: SectionHost,
+  options: { readonly diagrams: MermaidDiagrams },
+): SettingsSection {
+  const { client } = host;
+  let view: View = { kind: "list" };
+  let picker: Picker | null = null;
+  let index: StreamEntities = EMPTY_STREAM_ENTITIES;
+  let indexProblem: string | null = null;
+  let content: StreamEntities = EMPTY_STREAM_ENTITIES;
+  let contentProblem: string | null = null;
+  let graph: FlowGraph = readFlowGraph(content);
+  /** The flow whose stream is followed. */
+  let followed: FlowId | null = null;
+  /** Whether the index has listed the open flow, so that its going means it was deleted. */
+  let listed = false;
+  let types = new Map<string, FlowNodeTypeSpec>();
+  let typesProblem: string | null = null;
+  /** The MC's Mermaid source of the open flow, and the graph it was asked for. */
+  let picture: { source: string | null; problem: string | null; shape: string } | null = null;
+  let leaveIndex: (() => void) | null = null;
+  let leaveFlow: (() => void) | null = null;
+  let unlisten: (() => void) | null = null;
+  let generation = 0;
+
+  const follow = (
+    stream: string,
+    apply: (entities: StreamEntities) => void,
+    fail: (message: string) => void,
+  ) => {
+    let entities = EMPTY_STREAM_ENTITIES;
+    let live = true;
+    const stop = client.subscribeMcStream(
+      stream,
+      (frame) => {
+        if (!live) return;
+        entities = foldStreamEntities(entities, frame);
+        apply(entities);
+        host.refresh();
+      },
+      (message) => {
+        if (!live) return;
+        fail(message);
+        host.refresh();
+      },
+    );
+    return () => {
+      live = false;
+      stop();
+    };
+  };
+
+  const flows = () => readFlows(index);
+  const flowOf = (flowId: string) => flows().find((flow) => flow.id === flowId);
+
+  /** A node as the outline numbers it, so two of one type are told apart. */
+  const numbered = (node: FlowNode) =>
+    `${graph.nodes.findIndex((each) => each.id === node.id) + 1}. ${nameOf(node)}`;
+  const nameOf = (node: FlowNode) => node.label ?? types.get(node.type)?.label ?? node.type;
+
+  const edgeText = (edge: FlowEdge) => {
+    const end = (ref: FlowEdge["from"], side: "inputs" | "outputs") => {
+      const node = graph.nodes.find((candidate) => candidate.id === ref.nodeId)!;
+      const port = types.get(node.type)?.[side].find((candidate) => candidate.id === ref.port);
+      return `${numbered(node)} · ${port?.label ?? ref.port}`;
+    };
+    return `${end(edge.from, "outputs")} → ${end(edge.to, "inputs")}`;
+  };
+
+  const call = <T>(
+    method: string,
+    payload: Record<string, unknown>,
+    failure: string,
+    done?: (result: T) => void,
+  ) => {
+    const asked = generation;
+    void host.track(
+      client.mcCall<T>(method, payload).then(
+        (result) => {
+          if (asked !== generation) return;
+          done?.(result);
+          host.refresh();
+        },
+        (cause: unknown) => host.status(`${failure}: ${refusal(cause)}`, "error"),
+      ),
+    );
+  };
+
+  const loadTypes = () => {
+    const asked = generation;
+    void host.track(
+      client.mcCall<FlowNodeTypesResult>("flow.nodeTypes", {}).then(
+        (result) => {
+          if (asked !== generation) return;
+          types = new Map(result.nodeTypes.map((type) => [type.type, type]));
+          typesProblem = null;
+          host.refresh();
+        },
+        (cause: unknown) => {
+          if (asked !== generation) return;
+          typesProblem = errorText(cause);
+          host.refresh();
+        },
+      ),
+    );
+  };
+
+  /** What the picture shows of the graph: run progress alone does not redraw it. */
+  const shapeOf = () =>
+    JSON.stringify([
+      graph.nodes.map((node) => [node.id, node.type, node.label]),
+      graph.edges.map((edge) => [edge.from, edge.to]),
+    ]);
+
+  const drawPicture = (flowId: FlowId) => {
+    const asked = { source: picture?.source ?? null, problem: null, shape: shapeOf() };
+    picture = asked;
+    void host.track(
+      client.mcCall<FlowMermaidResult>("flow.mermaid", { flowId }).then(
+        (result) => {
+          if (picture !== asked) return;
+          picture = { ...asked, source: result.text };
+          // Asks the MC to draw it, so `settled` can wait for the drawing.
+          options.diagrams.get(result.text);
+          void host.track(options.diagrams.settled());
+          host.refresh();
+        },
+        (cause: unknown) => {
+          if (picture !== asked) return;
+          picture = { ...asked, problem: refusal(cause) };
+          host.refresh();
+        },
+      ),
+    );
+  };
+
+  const dropFlow = () => {
+    leaveFlow?.();
+    leaveFlow = null;
+    followed = null;
+    content = EMPTY_STREAM_ENTITIES;
+    contentProblem = null;
+    graph = readFlowGraph(content);
+    picture = null;
+    listed = false;
+  };
+
+  const openList = (select?: string) => {
+    dropFlow();
+    view = { kind: "list" };
+    picker = null;
+    host.refresh();
+    if (select) host.select(select);
+  };
+
+  const openFlow = (flowId: FlowId, select?: string) => {
+    view = { kind: "flow", flowId };
+    picker = null;
+    if (followed !== flowId) {
+      dropFlow();
+      followed = flowId;
+      listed = flowOf(flowId) !== undefined;
+      loadTypes();
+      leaveFlow = follow(
+        flowStreamId(flowId),
+        (entities) => {
+          content = entities;
+          contentProblem = null;
+          graph = readFlowGraph(content);
+          if (view.kind === "picture" && picture && picture.shape !== shapeOf()) {
+            drawPicture(flowId);
+          }
+        },
+        (message) => {
+          contentProblem = message;
+        },
+      );
+    }
+    host.refresh();
+    if (select) host.select(select);
+  };
+
+  const openNode = (flowId: FlowId, nodeId: FlowNodeId) => {
+    view = { kind: "node", flowId, nodeId };
+    picker = null;
+    host.refresh();
+  };
+
+  const pick = (next: Omit<Picker, "from">, from: string) => {
+    picker = { ...next, from };
+    host.refresh();
+    host.select(next.query === null ? "pick:0" : "pick:search");
+  };
+
+  const closePicker = () => {
+    const from = picker?.from;
+    picker = null;
+    host.refresh();
+    if (from) host.select(from);
+  };
+
+  const create = () =>
+    host.ask({ label: "Name", placeholder: "Triage new issues" }, (name) => {
+      if (name === "") return;
+      call<FlowIdResult>("flow.create", { name }, "Could not create the flow", (result) =>
+        openFlow(result.flowId),
+      );
+    });
+
+  const rename = (flow: Flow) =>
+    host.ask({ label: "Name", value: flow.name }, (name) => {
+      if (name === "" || name === flow.name) return;
+      call("flow.rename", { flowId: flow.id, name }, "Could not rename the flow");
+    });
+
+  const remove = (flow: Flow) =>
+    host.confirm(`Delete “${flow.name}” and its run history?`, () =>
+      call("flow.delete", { flowId: flow.id }, "Could not delete the flow", () => {
+        host.status(`Deleted “${flow.name}”.`, "success");
+        if (view.kind !== "list" && view.flowId === flow.id) openList();
+      }),
+    );
+
+  const addNode = (flowId: FlowId) => {
+    const offered = [...types.values()].toSorted(
+      (a, b) =>
+        CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category) ||
+        a.label.localeCompare(b.label),
+    );
+    pick(
+      {
+        title: "Add a node",
+        query: "",
+        empty: typesProblem ?? (types.size === 0 ? "Loading the node types…" : "No node matches."),
+        options: offered.map((type) => ({
+          label: type.label,
+          value: `${type.category} · ${type.description}`,
+          keywords: `${type.type} ${type.pluginId ?? ""}`,
+          run: () =>
+            call<FlowNodeAddResult>(
+              "flow.node.add",
+              { flowId, type: type.type, position: placeNewNode(graph.nodes) },
+              "Could not add the node",
+              (result) => {
+                if (followed === flowId) openNode(flowId, result.nodeId);
+              },
+            ),
+        })),
+      },
+      "add",
+    );
+  };
+
+  const update = (flowId: FlowId, nodeId: FlowNodeId, patch: Record<string, unknown>) =>
+    call("flow.node.update", { flowId, nodeId, ...patch }, "Could not change the node");
+
+  const editLabel = (flowId: FlowId, node: FlowNode) =>
+    host.ask(
+      { label: "Label", value: node.label ?? "", placeholder: types.get(node.type)?.label ?? "" },
+      (text) => {
+        if (text === (node.label ?? "")) return;
+        update(flowId, node.id, { label: text === "" ? null : text });
+      },
+    );
+
+  const editField = (flowId: FlowId, node: FlowNode, field: PluginSettingField) => {
+    const value = node.config[field.key] ?? ("default" in field ? field.default : undefined);
+    const set = (next: unknown) => update(flowId, node.id, { config: { [field.key]: next } });
+    if (field.type === "boolean") {
+      set(value !== true);
+      return;
+    }
+    if (field.type === "choice") {
+      pick(
+        {
+          title: field.label,
+          query: null,
+          empty: "Nothing to choose.",
+          options: field.options
+            .filter((option) => option.disabled !== true)
+            .map((option) => ({ label: option.label, run: () => set(option.value) })),
+        },
+        `config:${field.key}`,
+      );
+      return;
+    }
+    const shown = fieldText(field, value);
+    const label = field.type === "longText" ? `${field.label} (\\n starts a line)` : field.label;
+    host.ask({ label, value: shown }, (text) => {
+      // An untouched field is not sent: it may hold a default, or a secret not shown.
+      if (text === shown.trim()) return;
+      const parsed = parseFieldText(field, text);
+      if ("problem" in parsed) host.status(parsed.problem, "warning");
+      else set(parsed.value);
+    });
+  };
+
+  const connect = (flowId: FlowId, node: FlowNode) =>
+    pick(
+      {
+        title: `Connect ${numbered(node)}`,
+        query: null,
+        empty: "No other node has a port that fits this one's.",
+        options: connectionChoices(graph, types, node.id).map(({ from, to }) => ({
+          label: `${numbered(from.node)} · ${from.port.label} → ${numbered(to.node)} · ${to.port.label}`,
+          run: () =>
+            call(
+              "flow.edge.connect",
+              {
+                flowId,
+                from: { nodeId: from.node.id, port: from.port.id },
+                to: { nodeId: to.node.id, port: to.port.id },
+              },
+              "Could not connect",
+            ),
+        })),
+      },
+      "connect",
+    );
+
+  const disconnect = (flowId: FlowId, node: FlowNode) =>
+    pick(
+      {
+        title: `Disconnect ${numbered(node)}`,
+        query: null,
+        empty: "This node has no connections.",
+        options: graph.edges
+          .filter((edge) => edge.from.nodeId === node.id || edge.to.nodeId === node.id)
+          .map((edge) => ({
+            label: edgeText(edge),
+            run: () =>
+              call("flow.edge.disconnect", { flowId, edgeIds: [edge.id] }, "Could not disconnect"),
+          })),
+      },
+      "disconnect",
+    );
+
+  const removeNode = (flowId: FlowId, node: FlowNode) =>
+    host.confirm(`Remove ${numbered(node)} and its connections?`, () =>
+      call("flow.node.remove", { flowId, nodeIds: [node.id] }, "Could not remove the node", () => {
+        if (view.kind === "node" && view.nodeId === node.id) openFlow(flowId, "add");
+      }),
+    );
+
+  const listItems = (): SectionItem[] => {
+    const known = flows();
+    const items: SectionItem[] = [];
+    if (indexProblem) items.push({ kind: "note", text: indexProblem, tone: "error" });
+    else if (!index.ready) items.push({ kind: "note", text: "Loading flows…" });
+    else if (known.length === 0) {
+      items.push({
+        kind: "note",
+        text: "No flows yet. A flow runs steps when something happens: a timer, a message, or you.",
+      });
+    }
+    for (const flow of known) {
+      items.push({
+        kind: "row",
+        id: `flow:${flow.id}`,
+        label: flow.name,
+        value: flowState(flow),
+        tone: flow.held ? "warning" : flow.enabled ? "success" : "dim",
+        run: () => openFlow(flow.id),
+      });
+    }
+    items.push({ kind: "blank" }, { kind: "row", id: "new", label: "New flow…", run: create });
+    return items;
+  };
+
+  const flowItems = (flow: Flow): SectionItem[] => {
+    const items: SectionItem[] = [];
+    if (flow.owner.type === "plugin") {
+      items.push({ kind: "note", text: `Provided by the ${flow.owner.pluginId} plugin.` });
+    }
+    if (flow.held) {
+      items.push({ kind: "note", text: `Held: ${flow.held.reason}`, tone: "warning" });
+    }
+    items.push({
+      kind: "row",
+      id: "run",
+      label: "Run now",
+      run: () =>
+        call("flow.runNow", { flowId: flow.id }, "Could not run the flow", () =>
+          host.status("Run started.", "success"),
+        ),
+    });
+    for (const run of activeRuns(graph)) {
+      items.push({
+        kind: "row",
+        id: `cancel:${run.id}`,
+        label: "Cancel run",
+        value: `${run.status} · ${run.trigger.summary}`,
+        tone: runTone(run.status),
+        run: () =>
+          call(
+            "flow.run.cancel",
+            { flowId: flow.id, runId: run.id },
+            "Could not cancel the run",
+            () => host.status("Run cancelled.", "success"),
+          ),
+      });
+    }
+    items.push(
+      {
+        kind: "row",
+        id: "enabled",
+        label: "Enabled",
+        value: flow.enabled ? "On" : "Off",
+        run: () =>
+          call(
+            "flow.setEnabled",
+            { flowId: flow.id, enabled: !flow.enabled },
+            "Could not change the flow",
+          ),
+      },
+      { kind: "row", id: "rename", label: "Name", value: flow.name, run: () => rename(flow) },
+      { kind: "row", id: "delete", label: "Delete flow…", run: () => remove(flow) },
+      { kind: "blank" },
+      { kind: "heading", text: "Last run" },
+    );
+    const last = graph.runs[0];
+    if (!last) items.push({ kind: "note", text: "No runs yet." });
+    else {
+      items.push({
+        kind: "note",
+        text: `${last.status} · ${last.trigger.summary}`,
+        tone: runTone(last.status),
+      });
+      if (last.error) items.push({ kind: "note", text: last.error, tone: "error" });
+    }
+    items.push({ kind: "blank" }, { kind: "heading", text: "Nodes" });
+    if (contentProblem) items.push({ kind: "note", text: contentProblem, tone: "error" });
+    else if (!content.ready) items.push({ kind: "note", text: "Loading the nodes…" });
+    else if (graph.nodes.length === 0) {
+      items.push({ kind: "note", text: "No nodes yet. Start with a trigger." });
+    }
+    for (const node of graph.nodes) {
+      const status = last?.nodes[node.id]?.status;
+      const type = types.get(node.type);
+      const unknown = types.size > 0 && !type;
+      // A node without a label of its own is already named by its type.
+      const kind = node.label === null ? null : (type?.label ?? node.type);
+      items.push({
+        kind: "row",
+        id: `node:${node.id}`,
+        label: numbered(node),
+        value: [kind, unknown ? "unavailable" : null, status].filter(Boolean).join(" · "),
+        tone: unknown ? "warning" : status ? runTone(status) : "dim",
+        run: () => openNode(flow.id, node.id),
+      });
+    }
+    items.push(
+      { kind: "row", id: "add", label: "Add node…", run: () => addNode(flow.id) },
+      {
+        kind: "row",
+        id: "picture",
+        label: "Picture",
+        run: () => {
+          view = { kind: "picture", flowId: flow.id };
+          picture = null;
+          drawPicture(flow.id);
+          host.refresh();
+        },
+      },
+    );
+    return items;
+  };
+
+  const runNodeItems = (state: FlowRunNode): SectionItem[] => [
+    { kind: "heading", text: "Last run" },
+    { kind: "note", text: state.status, tone: runTone(state.status) },
+    ...(state.error ? [{ kind: "note", text: state.error, tone: "error" } as const] : []),
+    ...(state.preview ? [{ kind: "note", text: state.preview } as const] : []),
+    { kind: "blank" },
+  ];
+
+  const nodeItems = (flowId: FlowId, node: FlowNode): SectionItem[] => {
+    const type = types.get(node.type);
+    const items: SectionItem[] = [];
+    if (type) items.push({ kind: "note", text: type.description });
+    else {
+      items.push({
+        kind: "note",
+        text: typesProblem ?? `This MC offers no “${node.type}” node right now.`,
+        tone: "warning",
+      });
+    }
+    items.push({ kind: "blank" });
+    const state = graph.runs[0]?.nodes[node.id];
+    if (state) items.push(...runNodeItems(state));
+    items.push({
+      kind: "row",
+      id: "label",
+      label: "Label",
+      value: node.label ?? type?.label ?? node.type,
+      run: () => editLabel(flowId, node),
+    });
+    if (type && type.config.length > 0) {
+      items.push({ kind: "blank" }, { kind: "heading", text: "Settings" });
+      for (const field of type.config) {
+        const value = node.config[field.key] ?? ("default" in field ? field.default : undefined);
+        items.push({
+          kind: "row",
+          id: `config:${field.key}`,
+          label: field.label,
+          value: shownValue(field, value),
+          run: () => editField(flowId, node, field),
+        });
+        if (field.description) {
+          items.push({ kind: "note", text: field.description, indent: 2 });
+        }
+      }
+    }
+    items.push({ kind: "blank" }, { kind: "heading", text: "Connections" });
+    const edges = graph.edges.filter(
+      (edge) => edge.from.nodeId === node.id || edge.to.nodeId === node.id,
+    );
+    if (edges.length === 0) items.push({ kind: "note", text: "Not connected." });
+    for (const edge of edges) items.push({ kind: "note", text: edgeText(edge), tone: "text" });
+    items.push({ kind: "row", id: "connect", label: "Connect…", run: () => connect(flowId, node) });
+    if (edges.length > 0) {
+      items.push({
+        kind: "row",
+        id: "disconnect",
+        label: "Disconnect…",
+        run: () => disconnect(flowId, node),
+      });
+    }
+    items.push(
+      { kind: "blank" },
+      {
+        kind: "row",
+        id: "remove",
+        label: "Remove node…",
+        run: () => removeNode(flowId, node),
+      },
+    );
+    return items;
+  };
+
+  const pictureItems = (): SectionItem[] => {
+    if (picture?.problem) return [{ kind: "note", text: picture.problem, tone: "error" }];
+    const source = picture?.source;
+    const answer = source == null ? undefined : options.diagrams.get(source);
+    if (source == null || !answer) return [{ kind: "note", text: "Drawing the picture…" }];
+    // A line is a row, so ↑/↓ scroll a picture taller than the pane.
+    const lines = (text: string): SectionItem[] =>
+      text.split("\n").map((line, at) => ({
+        kind: "row",
+        id: `line:${at}`,
+        label: line,
+        clip: true,
+      }));
+    if (answer.status === "drawn") return lines(answer.text ?? "");
+    return [{ kind: "note", text: answer.reason, tone: "warning" }, ...lines(source)];
+  };
+
+  const pickerItems = (open: Picker): SectionItem[] => {
+    const words = (open.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = open.options.filter((option) => {
+      const text = `${option.label} ${option.value ?? ""} ${option.keywords ?? ""}`.toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+    const items: SectionItem[] = [];
+    if (open.query !== null) {
+      items.push({
+        kind: "row",
+        id: "pick:search",
+        label: "Search…",
+        value: open.query,
+        run: () =>
+          host.ask({ label: "Search", value: open.query ?? "" }, (query) => {
+            if (!picker) return;
+            picker = { ...picker, query };
+            host.refresh();
+            host.select("pick:0");
+          }),
+      });
+    }
+    if (matches.length === 0) items.push({ kind: "note", text: open.empty });
+    matches.forEach((option, at) => {
+      items.push({
+        kind: "row",
+        id: `pick:${at}`,
+        label: option.label,
+        ...(option.value === undefined ? {} : { value: option.value }),
+        clip: true,
+        run: () => {
+          closePicker();
+          option.run();
+        },
+      });
+    });
+    return items;
+  };
+
+  const leave = () => {
+    generation += 1;
+    leaveIndex?.();
+    leaveIndex = null;
+    unlisten?.();
+    unlisten = null;
+    dropFlow();
+    view = { kind: "list" };
+    picker = null;
+  };
+
+  return {
+    id: "flows",
+    commands: () => [
+      {
+        id: "section.flows",
+        title: "Flows",
+        keywords: "nodes automation graph pipeline trigger run outline",
+        action: "section.open",
+        payload: { id: "flows" },
+      },
+    ],
+    open: () => {
+      leave();
+      index = EMPTY_STREAM_ENTITIES;
+      indexProblem = null;
+      types = new Map();
+      typesProblem = null;
+      unlisten = options.diagrams.listen(() => host.refresh());
+      leaveIndex = follow(
+        FLOWS_STREAM_ID,
+        (entities) => {
+          index = entities;
+          indexProblem = null;
+          if (view.kind === "list" || !index.ready) return;
+          if (flowOf(view.flowId)) listed = true;
+          else if (listed) {
+            host.status("The flow was deleted.", "info");
+            openList();
+          }
+        },
+        (message) => {
+          indexProblem = message;
+        },
+      );
+    },
+    close: leave,
+    page: () => {
+      if (picker) return { title: picker.title, items: pickerItems(picker) };
+      if (view.kind === "list") return { title: "Flows", items: listItems() };
+      const flow = flowOf(view.flowId);
+      const title = flow?.name ?? "Flow";
+      if (view.kind === "picture") return { title: `${title} · picture`, items: pictureItems() };
+      if (view.kind === "node") {
+        const nodeId = view.nodeId;
+        const node = graph.nodes.find((candidate) => candidate.id === nodeId);
+        return node
+          ? { title: `${title} · ${numbered(node)}`, items: nodeItems(view.flowId, node) }
+          : { title, items: [{ kind: "note", text: "This node is not in the flow." }] };
+      }
+      return {
+        title,
+        items: flow
+          ? flowItems(flow)
+          : [{ kind: "note", text: indexProblem ?? "Loading the flow…" }],
+      };
+    },
+    back: () => {
+      if (picker) {
+        closePicker();
+        return true;
+      }
+      if (view.kind === "list") return false;
+      if (view.kind === "flow") openList(`flow:${view.flowId}`);
+      else openFlow(view.flowId, view.kind === "node" ? `node:${view.nodeId}` : "picture");
+      return true;
+    },
+  };
+}

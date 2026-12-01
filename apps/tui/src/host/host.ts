@@ -999,6 +999,7 @@ export function createHost(options: HostOptions): Host {
   });
   registerSettingsSections(sections, {
     appVersion: options.appVersion ?? null,
+    diagrams,
     serverUpdated: () => updateNotice.check(),
     // An action runs in the open thread's workspace, so only for a thread of its project.
     runProjectAction: (projectId, script) =>
@@ -1205,6 +1206,8 @@ export function createHost(options: HostOptions): Host {
       return script ? terminal.runAction(script) : false;
     }
     switch (action) {
+      case "flows.open":
+        return handle("section.open", { id: "flows" });
       case "timeline.pageUp":
         return handle("timeline.scroll", { by: -10 });
       case "timeline.pageDown":
