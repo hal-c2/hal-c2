@@ -306,9 +306,7 @@ defmodule HalC2.Flows.Nodes.Setting do
 
   @impl true
   def run(_inputs, config, ctx) do
-    owner = ctx[:owner] || (HalC2.Flows.get(ctx.flow_id) || %{})["owner"]
-
-    case {owner, text(config, "key")} do
+    case {ctx[:owner], text(config, "key")} do
       {_, nil} ->
         {:error, "Name the setting to read."}
 
