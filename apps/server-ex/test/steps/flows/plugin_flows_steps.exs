@@ -396,12 +396,9 @@ defmodule HalC2.Steps.Flows.PluginFlows do
     :sys.get_state(HalC2.Plugins)
     flows = ExUnit.Callbacks.start_supervised!(HalC2.Flows.Supervisor)
 
-    # A temporary child that ended is no longer listed.
-    with {:boot, boot, _, _} when is_pid(boot) <-
-           List.keyfind(Supervisor.which_children(flows), :boot, 0) do
-      ref = Process.monitor(boot)
-      assert_receive {:DOWN, ^ref, :process, ^boot, _}, 60_000
-    end
+    # The boot step answers a call only once it has started the flows.
+    {_, start, _, _} = List.keyfind(Supervisor.which_children(flows), {Flows.Boot, :start}, 0)
+    :sys.get_state(start)
 
     Map.update!(context, :flow_packages, &Map.delete(&1, id))
   end
