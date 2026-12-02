@@ -83,6 +83,9 @@ defmodule HalC2.ScheduledTasks do
   def upsert(input) do
     id = input["id"]
     parts = id && task_parts(id)
+    # Refused before any flow is made or changed: a save the task's node would
+    # refuse (no prompt, no project) leaves the task as it was.
+    refused = refused_send(input, parts)
 
     cond do
       input["requireExisting"] == true and parts == nil ->
@@ -91,10 +94,22 @@ defmodule HalC2.ScheduledTasks do
       Map.has_key?(input, "schedule") and invalid_schedule?(input["schedule"]) ->
         error("The schedule is not valid.", id)
 
+      refused ->
+        error(refused, id)
+
       true ->
         id = id || HalC2.Environment.uuid4()
         save_task(id, input, parts)
         {:ok, %{"task" => view_entry(id)}}
+    end
+  end
+
+  defp refused_send(input, parts) do
+    existing = (parts && parts.send["config"]) || %{}
+
+    case HalC2.Flows.Nodes.AgentSend.validate(saved_send_config(input, existing, nil)) do
+      :ok -> nil
+      {:error, message} -> message
     end
   end
 
@@ -586,9 +601,10 @@ defmodule HalC2.ScheduledTasks do
       |> Kernel.++(List.wrap(entry))
       |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
 
-    state = %{state | view: view}
-    tell(state)
-    {:reply, :ok, state}
+    # Every flow's change lands here; only one that changes the list is told.
+    changed = %{state | view: view}
+    if merged_view(changed) != merged_view(state), do: tell(changed)
+    {:reply, :ok, changed}
   end
 
   def handle_call(:page_tasks, _from, state), do: {:reply, page_tasks(state), state}

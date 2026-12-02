@@ -331,4 +331,22 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     assert {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
     assert [%{"id" => "t1"}, %{"id" => "t2"}] = Enum.sort_by(tasks, & &1["id"])
   end
+
+  test "a save without a prompt or project is refused with why, and changes nothing",
+       %{dir: dir} do
+    start_mc(dir)
+    task = %{"title" => "Nightly", "prompt" => "go", "projectId" => "p1"}
+
+    assert {:error, %{"message" => "A scheduled task needs a project" <> _}} =
+             ScheduledTasks.upsert(Map.delete(task, "projectId"))
+
+    assert Flows.list() == []
+
+    {:ok, %{"task" => %{"id" => id}}} = ScheduledTasks.upsert(task)
+
+    assert {:error, %{"message" => "A scheduled task needs a prompt" <> _}} =
+             ScheduledTasks.upsert(%{"id" => id, "prompt" => " "})
+
+    assert {:ok, %{"tasks" => [%{"id" => ^id, "prompt" => "go"}]}} = ScheduledTasks.list()
+  end
 end

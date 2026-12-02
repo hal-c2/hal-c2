@@ -40,10 +40,13 @@ defmodule HalC2.Flows.Live do
 
   defp via(flow_id), do: {:via, Registry, {HalC2.Flows.Registry, flow_id}}
 
+  # No registry yet (scheduled tasks boot before the flows) means no Live either.
   defp whereis(flow_id) do
-    case Registry.lookup(HalC2.Flows.Registry, flow_id) do
-      [{pid, _}] -> pid
-      [] -> nil
+    with reg when is_pid(reg) <- Process.whereis(HalC2.Flows.Registry),
+         [{pid, _}] <- Registry.lookup(HalC2.Flows.Registry, flow_id) do
+      pid
+    else
+      _ -> nil
     end
   end
 
