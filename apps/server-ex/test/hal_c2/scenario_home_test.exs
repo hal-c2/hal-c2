@@ -23,12 +23,15 @@ defmodule HalC2.Test.ScenarioHomeTest do
 
   # Bounded: a shim that fetched a Node.js would otherwise hold the test for minutes.
   defp exec_path(node, cwd) do
-    {out, 0} =
-      System.cmd("timeout", ["20", node, "-p", "process.execPath"],
-        cd: cwd,
-        stderr_to_stdout: true
-      )
+    task =
+      Task.async(fn ->
+        System.cmd(node, ["-p", "process.execPath"], cd: cwd, stderr_to_stdout: true)
+      end)
 
-    String.trim(out)
+    case Task.yield(task, 20_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {out, 0}} -> String.trim(out)
+      {:ok, {out, status}} -> flunk("node exited #{status}: #{out}")
+      nil -> flunk("node did not answer within 20 s")
+    end
   end
 end
