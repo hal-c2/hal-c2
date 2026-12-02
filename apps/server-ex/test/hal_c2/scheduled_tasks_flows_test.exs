@@ -349,4 +349,31 @@ defmodule HalC2.ScheduledTasksFlowsTest do
 
     assert {:ok, %{"tasks" => [%{"id" => ^id, "prompt" => "go"}]}} = ScheduledTasks.list()
   end
+
+  test "a flow that is no task changes without telling the scheduled tasks' watchers",
+       %{dir: dir} do
+    flows = start_mc(dir)
+    # The flows' boot tells the watchers from its own process; wait it out.
+    for {{HalC2.Flows.Boot, :start}, boot, _, _} <- Supervisor.which_children(flows),
+        do: :sys.get_state(boot)
+
+    flush_told()
+
+    {:ok, _} = Flows.create("Not a task", "f-other")
+    Flows.rename("f-other", "Still not a task")
+    refute_received {:hal_c2_scheduled_tasks, _, _}
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{"title" => "Nightly", "prompt" => "go", "projectId" => "p1"})
+
+    assert_received {:hal_c2_scheduled_tasks, _, [%{"title" => "Nightly"}]}
+  end
+
+  defp flush_told do
+    receive do
+      {:hal_c2_scheduled_tasks, _, _} -> flush_told()
+    after
+      0 -> :ok
+    end
+  end
 end
