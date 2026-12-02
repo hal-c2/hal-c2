@@ -260,7 +260,12 @@ defmodule HalC2.Aws do
     case Enum.find(state.connections, &(&1["id"] == id)) do
       %{"type" => "keys"} ->
         HalC2.Secrets.put(secret(id), JSON.encode!(stored))
-        state = update(state, id, &Map.drop(&1, ~w(accountId arn verifiedAt error)))
+
+        state =
+          state
+          |> update(id, &Map.drop(&1, ~w(accountId arn verifiedAt error)))
+          |> store()
+
         {:reply, {:ok, view(state)}, publish(state)}
 
       nil ->
@@ -275,7 +280,12 @@ defmodule HalC2.Aws do
     case Enum.find(state.connections, &(&1["id"] == id)) do
       %{"type" => "keys"} ->
         HalC2.Secrets.delete(secret(id))
-        state = update(state, id, &Map.drop(&1, ~w(accountId arn verifiedAt error)))
+
+        state =
+          state
+          |> update(id, &Map.drop(&1, ~w(accountId arn verifiedAt error)))
+          |> store()
+
         {:reply, {:ok, view(state)}, publish(state)}
 
       nil ->
