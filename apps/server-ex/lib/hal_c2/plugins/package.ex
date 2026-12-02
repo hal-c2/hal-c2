@@ -31,7 +31,9 @@ defmodule HalC2.Plugins.Package do
     "threads:steer" => "Send messages to agents while they work",
     "threads:notice" => "Show notices in threads, with a button to stop the agent",
     "textGeneration" => "Ask your text generation model to write for it",
-    "providers:configure" => "Add provider instances of its own and keep them set up"
+    "providers:configure" => "Add provider instances of its own and keep them set up",
+    "browserProfiles:writeCookies" =>
+      "Write cookies into a browser profile, and list the profiles to offer them"
   }
 
   @setting_types ~w(text longText secret boolean number choice list object)

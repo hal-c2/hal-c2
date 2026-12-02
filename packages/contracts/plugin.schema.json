@@ -99,7 +99,8 @@
               "threads:steer",
               "threads:notice",
               "textGeneration",
-              "providers:configure"
+              "providers:configure",
+              "browserProfiles:writeCookies"
             ]
           },
           "reason": {
@@ -529,7 +530,8 @@
                     "threads:steer",
                     "threads:notice",
                     "textGeneration",
-                    "providers:configure"
+                    "providers:configure",
+                    "browserProfiles:writeCookies"
                   ]
                 }
               }

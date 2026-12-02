@@ -56,6 +56,7 @@ export const PluginPermissionId = Schema.Literals([
   "threads:notice",
   "textGeneration",
   "providers:configure",
+  "browserProfiles:writeCookies",
 ]);
 export type PluginPermissionId = typeof PluginPermissionId.Type;
 
