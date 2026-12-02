@@ -20,6 +20,8 @@ defmodule HalC2.PullRequests.GitHub do
   @list_fields "number,title,url,author,headRefName,headRefOid,baseRefName,state,isDraft,mergeable,reviewDecision,additions,deletions,createdAt,updatedAt,mergedAt,reviewRequests,latestReviews,labels,statusCheckRollup"
   @list_page 50
   @list_least_page 10
+  # The most open pull requests one read of a repository takes in (`open_pull_requests/3`).
+  @open_most 2_000
   @list_states %{"open" => ["OPEN"], "closed" => ["CLOSED"], "merged" => ["MERGED"]}
   @search_states %{
     "open" => ["is:open"],
@@ -138,6 +140,19 @@ defmodule HalC2.PullRequests.GitHub do
       pullRequests(states: $states, first: $first, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
         pageInfo { hasNextPage endCursor }
         nodes { #{@list_node} }
+      }
+    }
+  }
+  """
+
+  # A repository's open pull requests, as little of each as matching a branch or a
+  # commit to one needs (`open_pull_requests/3`).
+  @list_open_query """
+  query PullRequestListOpen($owner: String!, $name: String!, $first: Int!, $after: String) {
+    repository(owner: $owner, name: $name) {
+      pullRequests(states: [OPEN], first: $first, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
+        pageInfo { hasNextPage endCursor }
+        nodes { number title url state isDraft headRefName headRefOid baseRefName updatedAt }
       }
     }
   }
@@ -1191,25 +1206,38 @@ defmodule HalC2.PullRequests.GitHub do
   end
 
   @doc """
-  The open pull requests whose head is commit `sha`, under any branch name, in whichever
-  repository `gh` reads the checkout at `cwd` against: `[%{"number", "url", "state"}]`.
-  A commit GitHub has not seen has none.
+  The open pull requests of `repository` on `host`, read from checkout `cwd` a page at
+  a time, each as `branch_pull_request/2` gives one: `{:ok, %{pulls: [pull request],
+  complete: boolean}}`, where `complete` is false when there were more than were read.
+  One read answers every branch and commit of the repository; every reader asks it
+  through `HalC2.PullRequests.Branches`.
   """
-  def head_pull_requests(cwd, sha) do
-    case gh_json(cwd, ["api", "repos/{owner}/{repo}/commits/#{sha}/pulls"]) do
-      {:ok, prs} when is_list(prs) ->
-        {:ok,
-         for(
-           %{"number" => number, "html_url" => url, "state" => "open", "head" => head} <- prs,
-           is_integer(number) and is_binary(url) and head["sha"] == sha,
-           do: %{"number" => number, "url" => url, "state" => "open"}
-         )}
+  def open_pull_requests(cwd, host, repository) do
+    {owner, name} = split(repository)
+    ctx = %{cwd: cwd, host: host, repository: repository}
+    variables = %{"owner" => owner, "name" => name}
+    path = ["repository", "pullRequests"]
 
-      {:ok, _} ->
-        decoded(:error)
+    with {:ok, nodes, more, _page} <-
+           list_pages(ctx, %{}, @list_open_query, variables, path, @open_most) do
+      pulls =
+        for %{"number" => number, "url" => url} = pr <- nodes,
+            is_integer(number) and is_binary(url) and state(pr) == "open",
+            do: %{
+              "number" => number,
+              "url" => url,
+              "state" => state(pr),
+              "title" => pr["title"],
+              "baseRef" => pr["baseRefName"],
+              "headRef" => pr["headRefName"],
+              "headSha" => trimmed(pr["headRefOid"]),
+              "isDraft" => pr["isDraft"] == true,
+              "updatedAt" => pr["updatedAt"],
+              "mergedAt" => nil,
+              "closedAt" => nil
+            }
 
-      {:error, {_, detail}} = error ->
-        if detail =~ ~r/no commit found/i, do: {:ok, []}, else: error
+      {:ok, %{pulls: pulls, complete: not more}}
     end
   end
 

@@ -551,7 +551,7 @@ Feature: Threads that work on or link pull requests
     Given "Tax work" works in a worktree of its own on the branch "feature/tax"
     And the commit it started from heads the open pull request 45 from the branch "feature/base"
     When the thread's pull requests are looked for
-    Then "Tax work" links no pull request and its commit is not asked about
+    Then "Tax work" links no pull request
 
   # Catching up with the parent (a fast-forward, a reset, a rebase with nothing to replay)
   # moves the worktree onto a commit someone else made.
@@ -560,7 +560,7 @@ Feature: Threads that work on or link pull requests
     Given "Tax work" works in a worktree of its own on the branch "feature/tax"
     And it fast-forwarded to a newer commit that heads the open pull request 45 from the branch "feature/base"
     When the thread's pull requests are looked for
-    Then "Tax work" links no pull request and its commit is not asked about
+    Then "Tax work" links no pull request
 
   @mc
   Scenario: The branch's pull request is discovered on its own

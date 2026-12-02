@@ -6,20 +6,24 @@ defmodule HalC2.PullRequests.Discovery do
   open one.
 
   A thread is looked at when it appears, changes branch, worktree or title, or is
-  unarchived, and with a fresh answer when it is unsettled or a run ends. Unsettled
-  threads are swept every minute; at start, settled threads that never found theirs
-  get a few sweeps to. Only GitHub checkouts are asked, through `gh`. A branch's
-  answer is the one every reader of it shares (`HalC2.PullRequests.Branches`); a
-  commit's is believed for a minute while it heads an open pull request and five
-  otherwise, and failures back off. `sweep/0` runs a sweep now and returns when it is
-  done.
+  unarchived, and with a fresh answer when it is unsettled or a run ends. Unsettled,
+  unarchived threads are swept every minute; at start, settled threads that never found
+  theirs get a few sweeps to. Only GitHub checkouts are asked, through `gh`.
+
+  Each repository is asked once for its open pull requests, which every thread,
+  worktree and reader in it shares (`HalC2.PullRequests.Branches`), and branches and
+  commits are matched to them here. A branch is asked about on its own (for a merged or
+  closed pull request) only when it shows no open one and its threads have not had that
+  answer since their branch, worktree or pull requests last changed: a thread seen
+  first, or one whose pull request left the open set. Answers are believed for a while
+  and failures back off; a rate limit pauses every call to its host
+  (`HalC2.GitHub`). `sweep/0` runs a sweep now and returns when it is done.
 
   A thread in its own worktree whose branch shows no open pull request may have pushed
   its commit under another name (`git push origin HEAD:fix/x`). The open pull requests
-  whose head is the worktree's commit are asked for the same way, and linked as ones the
-  thread created (`HalC2.PullRequests.Opened`), not as its branch pull request: a
-  worktree split into several pull requests keeps each, and one the user unlinked stays
-  unlinked.
+  whose head is the worktree's commit are linked as ones the thread created
+  (`HalC2.PullRequests.Opened`), not as its branch pull request: a worktree split into
+  several pull requests keeps each, and one the user unlinked stays unlinked.
   """
 
   use GenServer
@@ -28,14 +32,10 @@ defmodule HalC2.PullRequests.Discovery do
 
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests, as: Links
-  alias HalC2.PullRequests.{Branches, GitHub, Opened}
+  alias HalC2.PullRequests.{Branches, Opened}
 
   @interval 60_000
   @backfill_attempts 5
-  @open_ttl 60_000
-  @quiet_ttl 5 * 60_000
-  @failure_ttl 20_000
-  @failure_max_ttl 15 * 60_000
   @watched ~w(branch worktreePath title archivedAt settledOverride latestRunCompletedAt)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
@@ -56,7 +56,7 @@ defmodule HalC2.PullRequests.Discovery do
        seen: Map.new(threads(), &{&1["id"], Map.take(&1, @watched)}),
        pending: %{},
        backfill: %{},
-       lookups: %{}
+       asked: %{}
      }}
   end
 
@@ -143,7 +143,8 @@ defmodule HalC2.PullRequests.Discovery do
           ),
         else: state.backfill
 
-    state = %{state | backfill: Map.take(backfill, Enum.map(rows, & &1["id"]))}
+    ids = Enum.map(rows, & &1["id"])
+    state = %{state | backfill: Map.take(backfill, ids), asked: Map.take(state.asked, ids)}
 
     rows
     |> Enum.filter(fn row ->
@@ -162,15 +163,7 @@ defmodule HalC2.PullRequests.Discovery do
   end
 
   defp discover(groups, state) do
-    now = System.monotonic_time(:millisecond)
-
-    # A failure is kept past its wait so the next one waits longer, until a long quiet.
-    lookups =
-      Map.reject(state.lookups, fn {_, e} ->
-        e.expires + if(e.answer == :error, do: @failure_max_ttl, else: 0) <= now
-      end)
-
-    state = %{state | lookups: lookups}
+    since = Branches.now()
 
     {placed, state} =
       Enum.flat_map_reduce(groups, state, fn {[first | _] = group, fresh?}, state ->
@@ -180,41 +173,108 @@ defmodule HalC2.PullRequests.Discovery do
           worktree = first["worktreePath"]
           cwd = if worktree && File.dir?(worktree), do: worktree, else: root
 
-          {[%{group: group, project: project, remote: remote, cwd: cwd, fresh?: fresh?}], state}
+          p = %{group: group, project: project, remote: remote, cwd: cwd, fresh?: fresh?}
+          {[Map.put(p, :since, since)], state}
         else
           _ -> {[], Enum.reduce(group, state, &finish(&2, &1))}
         end
       end)
 
-    branches = branches(placed)
+    open = open_pulls(placed)
+    placed = Enum.map(placed, &source(&1, open, state))
+    asked = branches(for %{source: :ask} = p <- placed, do: p)
 
     placed =
       Enum.map(placed, fn p ->
-        {answer, fetched?} = branches[{p.cwd, hd(p.group)["branch"]}] || {nil, false}
+        {answer, fetched?} =
+          if p.source == :ask, do: asked[{p.cwd, branch(p)}], else: {p.answer, p.fetched?}
+
         p = Map.merge(p, %{detected: detected(p, answer), fetched?: fetched?})
-        Map.put(p, :head, head(p))
+        Map.put(p, :heads, heads(p, open))
       end)
 
-    heads =
-      for %{head: {:head, _} = head} = p <- placed,
-          wanted?(state.lookups[{p.cwd, head}], p.fresh?, now),
-          uniq: true,
-          do: {p.cwd, head}
-
-    state = fetch(state, heads, fn cwd, {:head, sha} -> GitHub.head_pull_requests(cwd, sha) end)
     summaries = previous_summaries(placed)
     state = Enum.reduce(placed, state, &plan(&1, &2, summaries))
-    Enum.each(placed, &link_heads(state, &1))
-    state
+    Enum.each(placed, &link_heads/1)
+    Enum.reduce(placed, state, &remember/2)
   end
 
-  # Each branch's answer, asked fresh when any thread on it wants it fresh, a few at a
+  defp branch(p), do: hd(p.group)["branch"]
+
+  defp repository(%{remote: remote}),
+    do: {String.downcase(remote.host), String.downcase(remote.repository)}
+
+  # The open pull requests of each repository a branch is looked for in, read once for
+  # all of them, fresh when any thread there wants it fresh:
+  # `%{{host, repository} => {answer, read?}}`.
+  defp open_pulls(placed) do
+    placed
+    |> Enum.filter(&(branch(&1) != nil))
+    |> Enum.group_by(&repository/1)
+    |> Task.async_stream(
+      fn {{host, repository} = key, [p | _] = ps} ->
+        fresh = Enum.any?(ps, & &1.fresh?)
+        root = p.project["workspaceRoot"]
+        {key, Branches.open_pull_requests(root, host, repository, fresh: fresh)}
+      end,
+      max_concurrency: 8,
+      timeout: :infinity
+    )
+    |> Map.new(fn {:ok, pair} -> pair end)
+  end
+
+  # Where a group's branch answer comes from: the repository's open pull requests
+  # (`:open`), a look-up of the branch alone (`:ask`), or nowhere (`:skip`, its threads
+  # had the answer and nothing changed since; `:none`, no branch).
+  defp source(p, open, state) do
+    case branch(p) && open[repository(p)] do
+      nil ->
+        Map.merge(p, %{source: :none, answer: nil, fetched?: false})
+
+      {{:ok, %{pulls: pulls, complete: complete?}}, read?} ->
+        case open_pull(pulls, branch(p)) do
+          %{} = pr ->
+            Map.merge(p, %{source: :open, answer: {:ok, pr}, fetched?: read?})
+
+          nil ->
+            # A fresh answer (a run ended) may be a pull request opened and merged
+            # between sweeps, which the open set never showed.
+            skip? = complete? and not p.fresh? and answered?(state, p.group)
+            source = if skip?, do: :skip, else: :ask
+            Map.merge(p, %{source: source, answer: {:ok, nil}, fetched?: false})
+        end
+
+      {error, read?} ->
+        Map.merge(p, %{source: :open, answer: error, fetched?: read?})
+    end
+  end
+
+  # The most recently updated open pull request whose head is `branch`.
+  defp open_pull(pulls, branch), do: Enum.find(pulls, &(&1["headRef"] == branch))
+
+  # What a thread's branch answer was decided from; the same again needs no new ask.
+  defp asked_key(row),
+    do: Map.take(row, ~w(branch worktreePath branchPullRequest linkedPullRequest))
+
+  defp answered?(state, group),
+    do: Enum.all?(group, &(state.asked[&1["id"]] == asked_key(&1)))
+
+  # A branch asked about alone is not asked again until its threads change; one found
+  # open is asked about again once its pull request leaves the open set.
+  defp remember(%{source: :ask, detected: detected} = p, state) when detected != :error,
+    do: %{state | asked: Enum.reduce(p.group, state.asked, &Map.put(&2, &1["id"], asked_key(&1)))}
+
+  defp remember(%{source: :open, detected: {:ok, _}} = p, state),
+    do: %{state | asked: Map.drop(state.asked, Enum.map(p.group, & &1["id"]))}
+
+  defp remember(_p, state), do: state
+
+  # Each branch asked about alone, fresh when any thread on it wants it fresh, a few at a
   # time: `%{{cwd, branch} => {answer, read?}}`. The branch's answer is held for every
   # reader (`HalC2.PullRequests.Branches`).
-  defp branches(placed) do
-    placed
-    |> Enum.filter(&(hd(&1.group)["branch"] != nil))
-    |> Enum.group_by(&{&1.cwd, hd(&1.group)["branch"]}, & &1.fresh?)
+  defp branches(asked) do
+    asked
+    |> Enum.group_by(&{&1.cwd, branch(&1)}, & &1.fresh?)
     |> Task.async_stream(
       fn {{cwd, branch} = key, fresh} ->
         {key, Branches.lookup(cwd, branch, fresh: Enum.any?(fresh))}
@@ -225,40 +285,18 @@ defmodule HalC2.PullRequests.Discovery do
     |> Map.new(fn {:ok, pair} -> pair end)
   end
 
-  # A fresh answer replaces a cached one, but a failing look-up keeps backing off.
-  defp wanted?(nil, _fresh?, _now), do: true
-  defp wanted?(%{answer: :error} = failed, _fresh?, now), do: failed.expires <= now
-  defp wanted?(_cached, fresh?, _now), do: fresh?
-
-  # Asks `gh` about each wanted commit, a few at a time, and remembers the answers.
-  defp fetch(state, wanted, lookup) do
-    wanted
-    |> Task.async_stream(
-      fn {cwd, key} -> {{cwd, key}, lookup.(cwd, key)} end,
-      max_concurrency: 8,
-      timeout: :infinity
-    )
-    |> Enum.reduce(state, fn {:ok, {key, answer}}, state ->
-      now = System.monotonic_time(:millisecond)
-
-      entry =
-        case answer do
-          {:ok, found} ->
-            ttl = if open?(found), do: @open_ttl, else: @quiet_ttl
-            %{answer: found, failures: 0, expires: now + ttl}
-
-          {:error, _} ->
-            failures = ((state.lookups[key] || %{})[:failures] || 0) + 1
-            ttl = min(@failure_ttl * Integer.pow(2, failures - 1), @failure_max_ttl)
-            %{answer: :error, failures: failures, expires: now + ttl}
-        end
-
-      %{state | lookups: Map.put(state.lookups, key, entry)}
-    end)
+  # The URLs of the repository's open pull requests whose head is the commit of the
+  # thread's own worktree (`head/1`).
+  defp heads(p, open) do
+    with {:head, sha} <- head(p),
+         {{:ok, %{pulls: pulls}}, _} <- open[repository(p)] do
+      for pr <- pulls, pr["headSha"] == sha, own?(p, pr["url"]), do: pr["url"]
+    else
+      _ -> []
+    end
   end
 
   defp open?(%{"state" => "open"}), do: true
-  defp open?([_ | _]), do: true
   defp open?(_found), do: false
 
   # `{:head, sha}` of the thread's own worktree when its branch shows no open pull
@@ -290,14 +328,10 @@ defmodule HalC2.PullRequests.Discovery do
   defp made?(_entry, _sha), do: false
 
   # Links the open pull requests headed by the worktree's commit to each thread in it.
-  defp link_heads(state, %{head: {:head, _} = head} = p) do
-    with %{answer: [_ | _] = prs} <- state.lookups[{p.cwd, head}],
-         [_ | _] = urls <- for(pr <- prs, own?(p, pr["url"]), do: pr["url"]) do
-      Enum.each(p.group, &Opened.link(&1["id"], urls, &1))
-    end
-  end
+  defp link_heads(%{heads: [_ | _] = urls} = p),
+    do: Enum.each(p.group, &Opened.link(&1["id"], urls, &1))
 
-  defp link_heads(_state, _p), do: :ok
+  defp link_heads(_p), do: :ok
 
   # Whether `url` is a pull request of the project's own repository.
   defp own?(p, url) do
@@ -358,6 +392,7 @@ defmodule HalC2.PullRequests.Discovery do
   defp previous_summaries(placed) do
     refs =
       for %{detected: {:ok, found}} = p <- placed,
+          p.source != :skip,
           row <- p.group,
           previous <- [kept_candidate(row, found), replaced_candidate(row, found)],
           previous != nil,
@@ -390,6 +425,7 @@ defmodule HalC2.PullRequests.Discovery do
   defp reference(nil), do: nil
   defp reference(found), do: Map.delete(found, "state")
 
+  defp plan(%{source: :skip} = p, state, _), do: Enum.reduce(p.group, state, &finish(&2, &1))
   defp plan(%{detected: :error} = p, state, _), do: Enum.reduce(p.group, state, &fail(&2, &1))
 
   defp plan(%{detected: :mismatch} = p, state, _),
@@ -419,11 +455,25 @@ defmodule HalC2.PullRequests.Discovery do
     end
   end
 
-  # A cached answer is asked for again before anything is written from it.
+  # A cached answer is asked for again before anything is written from it, once a pass:
+  # a read since the pass began confirms every group it covers.
   defp confirmed?(%{fetched?: true}), do: true
 
   defp confirmed?(%{group: [%{"branch" => branch} | _], detected: {:ok, found}} = p) do
-    case Branches.pull_request(p.cwd, branch, fresh: true) do
+    fresh =
+      if p.source == :open do
+        {host, repository} = repository(p)
+        root = p.project["workspaceRoot"]
+
+        case Branches.open_pull_requests(root, host, repository, fresh: p.since) do
+          {{:ok, %{pulls: pulls}}, _} -> {:ok, open_pull(pulls, branch)}
+          {error, _} -> error
+        end
+      else
+        Branches.pull_request(p.cwd, branch, fresh: p.since)
+      end
+
+    case fresh do
       {:ok, %{} = fresh} ->
         Map.take(fresh, ~w(number url state)) == Map.take(found, ~w(number url state))
 
@@ -485,7 +535,8 @@ defmodule HalC2.PullRequests.Discovery do
   @doc """
   The pull request of `branch` as discovery would record it, read from checkout `cwd` of
   `project` (a sidebar project row), whose remote is `remote` (`remote/1`), through
-  `HalC2.PullRequests.Branches` with `opts`:
+  `HalC2.PullRequests.Branches` with `opts`: the repository's open one, else the
+  branch's own look-up:
   `{:ok, %{"projectId", "repository", "number", "url", "state", "mergedAt",
   "closedAt"} | nil}`, `:mismatch` when it belongs to another repository, or `:error`.
   Only GitHub checkouts are asked; any other answers `{:ok, nil}`.
@@ -493,8 +544,21 @@ defmodule HalC2.PullRequests.Discovery do
   def branch_pull_request(project, remote, cwd, branch, opts \\ []) do
     case remote do
       %{kind: "github"} ->
-        {answer, _read?} = Branches.lookup(cwd, branch, opts)
         p = %{group: [%{"branch" => branch}], project: project, remote: remote, cwd: cwd}
+        {host, repository} = repository(p)
+        root = project["workspaceRoot"]
+
+        answer =
+          case Branches.open_pull_requests(root, host, repository, opts) do
+            {{:ok, %{pulls: pulls}}, _} when is_list(pulls) ->
+              case open_pull(pulls, branch) do
+                %{} = pr -> {:ok, pr}
+                nil -> Branches.pull_request(cwd, branch, opts)
+              end
+
+            {error, _} ->
+              error
+          end
 
         with {:ok, %{} = found} <- detected(p, answer),
              {:ok, pr} = answer,

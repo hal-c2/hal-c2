@@ -117,10 +117,7 @@ defmodule HalC2.PullRequestSyncTest do
 
   test "a thread's branch finds its pull request", %{dir: dir} do
     rules!(dir, [
-      %{
-        "args" => ["pr list", "--head feature-5"],
-        "stdout" => [%{"number" => 5, "url" => "#{@url}5", "state" => "OPEN"}]
-      }
+      %{"repository" => "acme/widgets", "pulls" => [open_pull(5, "feature-5")]}
     ])
 
     id = thread!("t-discover", %{"branch" => "feature-5"})
@@ -138,7 +135,46 @@ defmodule HalC2.PullRequestSyncTest do
     # The answer is believed for a while: another sweep does not ask again.
     await_row(id, & &1["branchPullRequest"])
     :ok = Discovery.sweep()
+    assert length(graphql_calls(dir, "PullRequestListOpen")) == 1
+    assert calls(dir, "pr list") == []
+  end
+
+  test "worktrees of one repository share one read of its open pull requests a sweep",
+       %{dir: dir} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    rules!(dir, [
+      %{"args" => ["pr list", "--head feature-9"], "stdout" => []},
+      %{
+        "repository" => "acme/widgets",
+        "pulls" => for(n <- 1..8, do: open_pull(n, "feature-#{n}"))
+      }
+    ])
+
+    ids =
+      for n <- 1..9,
+          do: thread!("t-#{n}", %{"branch" => "feature-#{n}", "worktreePath" => "/wt/#{n}"})
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+    :ok = Discovery.sweep()
+
+    for {id, n} <- Enum.zip(Enum.take(ids, 8), 1..8),
+        do: assert(await_row(id, & &1["branchPullRequest"])["branchPullRequest"]["number"] == n)
+
+    # One read for the repository; the branch with no open pull request is asked about
+    # once, and not again while nothing about its thread changes.
+    assert length(graphql_calls(dir, "PullRequestListOpen")) == 1
     assert length(calls(dir, "pr list")) == 1
+
+    :atomics.add(clock, 1, 61_000)
+    :ok = Discovery.sweep()
+    assert length(graphql_calls(dir, "PullRequestListOpen")) == 2
+    assert length(calls(dir, "pr list")) == 1
+    assert calls(dir, "/pulls") == []
   end
 
   test "a synced link brings its stack's other layers, but never one the user unlinked", %{
@@ -291,6 +327,18 @@ defmodule HalC2.PullRequestSyncTest do
         []
     end
   end
+
+  defp graphql_calls(dir, operation),
+    do: dir |> calls("graphql") |> Enum.filter(&String.contains?(&1["stdin"], operation))
+
+  defp open_pull(number, branch),
+    do: %{
+      "number" => number,
+      "url" => "#{@url}#{number}",
+      "state" => "OPEN",
+      "headRefName" => branch,
+      "headRefOid" => "sha-#{number}"
+    }
 
   # Every alias answers alike, so the order a batch asks in does not matter.
   defp summary_rule(state, merged_at) do
