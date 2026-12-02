@@ -22,16 +22,40 @@ defmodule HalC2.Test.ScenarioHomeTest do
   end
 
   # Bounded: a shim that fetched a Node.js would otherwise hold the test for minutes.
+  # On a timeout the `node` this spawned, by the pid it was spawned with, is killed too.
   defp exec_path(node, cwd) do
-    task =
-      Task.async(fn ->
-        System.cmd(node, ["-p", "process.execPath"], cd: cwd, stderr_to_stdout: true)
-      end)
+    port =
+      Port.open({:spawn_executable, node}, [
+        :binary,
+        :exit_status,
+        :stderr_to_stdout,
+        args: ["-p", "process.execPath"],
+        cd: cwd
+      ])
 
-    case Task.yield(task, 20_000) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {out, 0}} -> String.trim(out)
-      {:ok, {out, status}} -> flunk("node exited #{status}: #{out}")
-      nil -> flunk("node did not answer within 20 s")
+    {:os_pid, pid} = Port.info(port, :os_pid)
+    deadline = System.monotonic_time(:millisecond) + 20_000
+
+    case collect(port, deadline, "") do
+      {:ok, out} ->
+        String.trim(out)
+
+      {:exit, status, out} ->
+        flunk("node exited #{status}: #{out}")
+
+      :timeout ->
+        System.cmd("kill", ["-KILL", Integer.to_string(pid)])
+        flunk("node did not answer within 20 s")
+    end
+  end
+
+  defp collect(port, deadline, out) do
+    receive do
+      {^port, {:data, data}} -> collect(port, deadline, out <> data)
+      {^port, {:exit_status, 0}} -> {:ok, out}
+      {^port, {:exit_status, status}} -> {:exit, status, out}
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) -> :timeout
     end
   end
 end
