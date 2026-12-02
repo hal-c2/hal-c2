@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // @effect-diagnostics globalConsole:off - a plain stdio process; stderr is its log.
-// Cursor over ACP on stdio, for HAL-C2 MCs (`HalC2.Acp`). Usage: main.ts [--mode <runtime mode>]
+// Cursor over ACP on stdio, for HAL-C2 MCs (`HalC2.Acp`). Usage:
+// main.ts [--mode <runtime mode>] [--workspace-untrusted]
 //
 // HAL_C2_CURSOR_CREDENTIALS is where the Cursor sign-in is kept; CURSOR_API_KEY replaces it.
 import * as NodeReadline from "node:readline";
@@ -36,6 +37,7 @@ process.stdout.on("error", (cause) => {
 
 const acp = makeCursorAcp({
   mode,
+  trusted: !process.argv.includes("--workspace-untrusted"),
   platform: process.env.HAL_C2_CURSOR_PLATFORM || HostProcessPlatform.defaultValue(),
   ...(Number(process.env.HAL_C2_CURSOR_CATALOG_TIMEOUT_MS) > 0
     ? { catalogTimeoutMs: Number(process.env.HAL_C2_CURSOR_CATALOG_TIMEOUT_MS) }

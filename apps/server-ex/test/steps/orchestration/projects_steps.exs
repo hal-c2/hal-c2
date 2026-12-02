@@ -81,6 +81,51 @@ defmodule HalC2.Steps.Orchestration.Projects do
     context
   end
 
+  step "project {string} is untrusted", %{args: [id]} = context do
+    assert stored(id)["trusted"] == false
+    assert shell_row(context, id)["trusted"] == false
+    context
+  end
+
+  # A project with no record would read as trusted (`HalC2.Projects.trusted?(nil)`).
+  step "project {string} is trusted", %{args: [id]} = context do
+    assert %{} = project = stored(id)
+    assert HalC2.Projects.trusted?(project)
+    context
+  end
+
+  step "the user trusts {string}", %{args: [id]} = context do
+    mutate(context, %{"type" => "project.update", "projectId" => id, "trusted" => true})
+  end
+
+  step "the user marks {string} untrusted", %{args: [id]} = context do
+    mutate(context, %{"type" => "project.update", "projectId" => id, "trusted" => false})
+  end
+
+  step "{string} is marked untrusted", %{args: [title]} = context do
+    %{id: id} = World.project(context, title)
+    mutate(context, %{"type" => "project.update", "projectId" => id, "trusted" => false})
+  end
+
+  step "{string} is marked trusted", %{args: [title]} = context do
+    %{id: id} = World.project(context, title)
+    mutate(context, %{"type" => "project.update", "projectId" => id, "trusted" => true})
+  end
+
+  step "project {string} existed before workspace trust", %{args: [id]} = context do
+    context = World.create_project(context, id)
+
+    :ok =
+      HalC2.Streams.transact(id, :project, fn state ->
+        current = HalC2.StreamState.get(state, "project")[id]
+        next = Map.delete(current, "trusted")
+        {[{"project", id, HalC2.Patch.diff(current, next)}], :ok}
+      end)
+
+    HalC2.Streams.flush_shell(id)
+    context
+  end
+
   step "project {string} has that title, default model and script", %{args: [id]} = context do
     assert {:ok, project} = context.reply
     assert Map.take(project, Map.keys(context.expected)) == context.expected

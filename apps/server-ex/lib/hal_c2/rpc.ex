@@ -520,7 +520,7 @@ defmodule HalC2.Rpc do
     do: ["orchestration:operate", "terminal:operate"]
 
   def required_scopes("projects.mutate", %{"type" => "project.update"} = payload) do
-    if Map.has_key?(payload, "workspaceRoot"),
+    if Map.has_key?(payload, "workspaceRoot") or Map.has_key?(payload, "trusted"),
       do: ["orchestration:operate", "terminal:operate"],
       else: ["orchestration:operate"]
   end
