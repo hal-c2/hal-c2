@@ -121,6 +121,64 @@ defmodule HalC2.PluginsBundledTest do
     assert get_in(HalC2.Settings.settings(), ["plugins", "clock", "migrated"]) == true
   end
 
+  test "settings that cannot be read at start hold a default-on package until a scan can migrate",
+       %{tmp_dir: dir} do
+    root = Path.join(dir, "bundled")
+    package = Path.join([root, "clock"])
+    File.mkdir_p!(Path.join(package, "ui"))
+    File.write!(Path.join([package, "ui/Clock.qml"]), "import QtQuick\nItem {}\n")
+
+    File.write!(
+      Path.join(package, "plugin.json"),
+      JSON.encode!(%{
+        "id" => "clock",
+        "name" => "Clock",
+        "version" => "1.0.0",
+        "apiVersion" => 1,
+        "description" => "On by default, and takes the old clock over.",
+        "defaultEnabled" => true,
+        "migration" => %{"fromSettingsKeys" => ["clockEnabled"]},
+        "contributes" => %{
+          "pages" => [%{"id" => "clock", "title" => "Clock", "qml" => "ui/Clock.qml"}]
+        }
+      })
+    )
+
+    Application.put_env(:hal_c2, :bundled_packages_dir, root)
+
+    # The MC starts with a settings.json it cannot read, so the document it
+    # holds says nothing about what the file holds: whether the migration
+    # would record the plugin off (a user who turned the old feature off)
+    # is unknown, and the package's own default must not start it meanwhile.
+    settings_path = Path.join(HalC2.Paths.config_dir(), "settings.json")
+    File.mkdir_p!(Path.dirname(settings_path))
+    :ok = stop_supervised(HalC2.Settings)
+    File.write!(settings_path, "{not json")
+    server = start_supervised!(HalC2.Settings)
+    assert HalC2.Settings.unreadable?()
+
+    start_supervised!(Plugins)
+    _ = :sys.get_state(Plugins)
+    assert :sys.get_state(Plugins).plugins["clock"].migration_held
+    assert %{"status" => status} = entry("clock")
+    assert status != "running"
+
+    # The file reads again, with the old feature turned off. The settings
+    # file check takes it up, and the next scan saves the migration: the
+    # plugin stays off, as the user had it.
+    File.write!(settings_path, JSON.encode!(%{"clockEnabled" => false}))
+    send(server, :check)
+    _ = :sys.get_state(server)
+    refute HalC2.Settings.unreadable?()
+    Plugins.handle("rescan", %{})
+
+    assert %{"status" => "disabled", "enabled" => false} = entry("clock")
+    refute :sys.get_state(Plugins).plugins["clock"].migration_held
+    refute Map.has_key?(HalC2.Settings.settings(), "clockEnabled")
+    assert get_in(HalC2.Settings.settings(), ["plugins", "clock", "migrated"]) == true
+    assert get_in(HalC2.Settings.settings(), ["plugins", "clock", "enabled"]) == false
+  end
+
   test "a package in the plugins directory replaces the bundled one, and removing it brings it back" do
     start_supervised!(Plugins)
     assert %{"version" => "1.0.0", "source" => "bundled"} = entry("clock")

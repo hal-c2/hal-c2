@@ -1550,6 +1550,9 @@ defmodule HalC2.Plugins do
   # Until one saves, its package is held (`migration_held`): the choice it
   # would have recorded — off, for a user who turned the old feature off —
   # is not in the settings, so the package's own default must not start it.
+  # While the document the MC started with still cannot be read
+  # (`HalC2.Settings.unreadable?/0`) the settings say nothing about what the
+  # file holds, so that choice is unknown and its package is held then too.
   defp migrate(plugins) do
     Map.new(plugins, fn {id, plugin} ->
       {id, %{plugin | migration_held: migration_held?(id, plugin)}}
@@ -1565,12 +1568,12 @@ defmodule HalC2.Plugins do
         asked = Enum.map(permissions(plugin), & &1["id"])
         migrate_doc = &HalC2.Plugins.Migration.apply(&1, id, migration, asked)
 
-        not HalC2.Settings.unreadable?() and
-          match?({:migrated, _}, migrate_doc.(HalC2.Settings.settings())) and
-          not match?(
-            {:ok, _},
-            HalC2.Settings.update(fn settings -> elem(migrate_doc.(settings), 1) end)
-          )
+        HalC2.Settings.unreadable?() or
+          (match?({:migrated, _}, migrate_doc.(HalC2.Settings.settings())) and
+             not match?(
+               {:ok, _},
+               HalC2.Settings.update(fn settings -> elem(migrate_doc.(settings), 1) end)
+             ))
     end
   end
 
@@ -1900,8 +1903,9 @@ defmodule HalC2.Plugins do
       # as opposed to one in the user's plugins directory.
       bundled_package: false,
       # Its bundled migration ran against the settings but could not be saved,
-      # so the choice it would have recorded is not there yet; held back from
-      # starting on a default that choice was about to overrule.
+      # or the settings cannot be read yet, so the choice it would have
+      # recorded is not there yet; held back from starting on a default that
+      # choice was about to overrule.
       migration_held: false,
       # The package's directory, for a plugin package, and the copy of it this version
       # loaded from and serves files from.

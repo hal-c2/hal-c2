@@ -160,6 +160,13 @@ defmodule HalC2.PluginMigrationHeldPropTest do
   nothing to save, so nothing is held and the default runs it. Breaking or
   mending the file alone changes nothing until a scan (a rescan, or the
   host starting again) tries the save again.
+
+  A case may instead begin with settings the MC cannot read at all
+  (`HalC2.Settings` started over a broken file, so its document says
+  nothing about what the file holds): whether the migration would record
+  off is then unknown, so the package is held until the file reads again
+  (mended here with the seeded choice, and taken up by the settings file
+  check) and a scan saves the migration.
   """
 
   use ExUnit.Case, async: false
@@ -198,6 +205,7 @@ defmodule HalC2.PluginMigrationHeldPropTest do
   # bundled package is the default-on clock written in the scratch home.
   defp start do
     Process.delete({__MODULE__, :problems})
+    Process.delete({__MODULE__, :choice})
     home = HalC2.Prop.scratch_home("plugin-migration-held")
     root = Path.join(home, "bundled")
     write_package(root)
@@ -236,29 +244,47 @@ defmodule HalC2.PluginMigrationHeldPropTest do
   # --- model ------------------------------------------------------------------
 
   # choice: what the seeded `clockEnabled` says (`:absent` seeds none).
-  # broken: settings.json under the running MC cannot be saved. saved: a
-  # scan has saved the migration. held: the last scan's save of it was
-  # refused, so the package is kept stopped.
-  def initial_state, do: %{phase: :before, choice: nil, broken: false, saved: false, held: false}
+  # broken: settings.json under the running MC cannot be saved. unreadable:
+  # the MC started over a file it cannot read, so its document says nothing
+  # about it. saved: a scan has saved the migration. held: the last scan
+  # could not save it (or could not read the settings), so the package is
+  # kept stopped.
+  def initial_state,
+    do: %{
+      phase: :before,
+      choice: nil,
+      broken: false,
+      unreadable: false,
+      saved: false,
+      held: false
+    }
 
-  # The first command seeds the old feature's key, breaks the file or not,
-  # and starts the host again: the first scan that could migrate.
+  # The first command seeds the old feature's key, then starts the host
+  # again with the file sound, broken under the running MC, or unreadable
+  # from the start: the first scan that could migrate.
   def command(%{phase: :before}) do
-    {:call, __MODULE__, :begin, [oneof([true, false, :absent]), boolean()]}
+    {:call, __MODULE__, :begin,
+     [oneof([true, false, :absent]), elements([:ok, :broken, :unreadable])]}
   end
 
   def command(state) do
     frequency([
       {4, {:call, __MODULE__, :rescan, []}},
       {2, {:call, __MODULE__, :restart_plugins, []}},
-      {if(state.broken, do: 3, else: 1),
-       {:call, __MODULE__, if(state.broken, do: :mend_settings, else: :break_settings), []}}
+      {if(state.broken or state.unreadable, do: 3, else: 1),
+       {:call, __MODULE__,
+        if(state.broken or state.unreadable, do: :mend_settings, else: :break_settings), []}}
     ])
   end
 
   def precondition(state, {:call, _, :begin, _}), do: state.phase == :before
-  def precondition(state, {:call, _, :break_settings, []}), do: not state.broken
-  def precondition(state, {:call, _, :mend_settings, []}), do: state.broken
+
+  def precondition(state, {:call, _, :break_settings, []}),
+    do: not state.broken and not state.unreadable
+
+  def precondition(state, {:call, _, :mend_settings, []}),
+    do: state.broken or state.unreadable
+
   def precondition(state, _call), do: state.phase == :started
 
   def next_state(state, _result, call), do: act(state, call)
@@ -269,7 +295,9 @@ defmodule HalC2.PluginMigrationHeldPropTest do
     expected = %{
       running: running?(next),
       held: next.held,
-      old_key: next.choice != :absent and not next.saved,
+      # While the settings cannot be read the document the MC holds says
+      # nothing about the file, so the old key is not in it either.
+      old_key: not next.unreadable and next.choice != :absent and not next.saved,
       migrated: next.saved,
       recorded: if(next.saved, do: next.choice, else: nil)
     }
@@ -285,20 +313,29 @@ defmodule HalC2.PluginMigrationHeldPropTest do
     problems == []
   end
 
-  defp act(_s, {:call, _, :begin, [choice, broken]}) do
-    scan(%{phase: :started, choice: choice, broken: broken, saved: false, held: false})
+  defp act(_s, {:call, _, :begin, [choice, mode]}) do
+    scan(%{
+      phase: :started,
+      choice: choice,
+      broken: mode == :broken,
+      unreadable: mode == :unreadable,
+      saved: false,
+      held: false
+    })
   end
 
   defp act(s, {:call, _, :break_settings, []}), do: %{s | broken: true}
-  defp act(s, {:call, _, :mend_settings, []}), do: %{s | broken: false}
+  defp act(s, {:call, _, :mend_settings, []}), do: %{s | broken: false, unreadable: false}
   defp act(s, {:call, _, :rescan, []}), do: scan(s)
   defp act(s, {:call, _, :restart_plugins, []}), do: scan(s)
 
   # A scan tries the save: refused while the file is broken (held, nothing
-  # recorded), saved once it is not. No old key, or one already saved,
-  # leaves nothing to hold.
+  # recorded), saved once it is not. While the settings cannot be read the
+  # choice is unknown, so the package is held whatever the key would say.
+  # No old key, or one already saved, leaves nothing to hold.
   defp scan(s) do
     cond do
+      s.unreadable -> %{s | held: true}
       s.choice == :absent or s.saved -> %{s | held: false}
       s.broken -> %{s | held: true}
       true -> %{s | saved: true, held: false}
@@ -317,14 +354,27 @@ defmodule HalC2.PluginMigrationHeldPropTest do
 
   # --- system under test --------------------------------------------------------
 
-  def begin(choice, break_first) do
-    seed =
-      if choice == :absent,
-        do: %{"unrelated" => "x"},
-        else: %{"clockEnabled" => choice}
+  def begin(choice, mode) do
+    # Kept for `mend_settings/0`: a file mended from unreadable is written
+    # with the seeded choice, which the held document no longer holds.
+    Process.put({__MODULE__, :choice}, choice)
 
-    {:ok, _} = HalC2.Settings.update(fn settings -> Map.merge(settings, seed) end)
-    if break_first, do: File.write!(settings_file(), "{not json")
+    if mode == :unreadable do
+      # Settings starts again over a file it cannot read; the host's first
+      # scan then runs while `HalC2.Settings.unreadable?/0` holds.
+      File.mkdir_p!(Path.dirname(settings_file()))
+      File.write!(settings_file(), "{not json")
+      HalC2.Prop.restart_service(HalC2.Settings)
+    else
+      seed =
+        if choice == :absent,
+          do: %{"unrelated" => "x"},
+          else: %{"clockEnabled" => choice}
+
+      {:ok, _} = HalC2.Settings.update(fn settings -> Map.merge(settings, seed) end)
+      if mode == :broken, do: File.write!(settings_file(), "{not json")
+    end
+
     restart_host()
     {:ok, observe()}
   end
@@ -337,7 +387,23 @@ defmodule HalC2.PluginMigrationHeldPropTest do
   end
 
   def mend_settings do
-    File.write!(settings_file(), JSON.encode!(HalC2.Settings.settings()))
+    if HalC2.Settings.unreadable?() do
+      choice = Process.get({__MODULE__, :choice})
+
+      doc =
+        if choice == :absent,
+          do: %{"unrelated" => "x"},
+          else: %{"clockEnabled" => choice}
+
+      File.write!(settings_file(), JSON.encode!(doc))
+      # The file check takes the mended file up, waited for as in
+      # `HalC2.SettingsPropTest`: a read after it sees the new document.
+      send(HalC2.Settings, :check)
+      :sys.get_state(HalC2.Settings)
+    else
+      File.write!(settings_file(), JSON.encode!(HalC2.Settings.settings()))
+    end
+
     {:ok, observe()}
   end
 
