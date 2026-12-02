@@ -19,7 +19,6 @@ defmodule HalC2.Steps.Plugins.Observability do
   alias HalC2.Test.Mc.World
 
   @id "observability"
-  @package Path.expand("../../../../../plugins/observability", __DIR__)
 
   defmodule Collector do
     @moduledoc false
@@ -37,19 +36,17 @@ defmodule HalC2.Steps.Plugins.Observability do
 
   # --- background ---------------------------------------------------------------------
 
+  # The package ships bundled (`apps/server-ex/priv/bundled-plugins.txt`), so the
+  # MC has it from its checkout's `plugins/observability` with nothing installed
+  # by hand — which is also what lets its upgrade migration run.
   step "an MC with the observability plugin installed", context do
-    dir = Path.join([context.mc.home, "plugins", @id])
-    File.mkdir_p!(Path.dirname(dir))
-    File.cp_r!(@package, dir)
-
     # The sampler the monitor reads, and the local trace file the MC keeps.
     World.put_app_env(:trace, true)
     Mc.ensure(HalC2.Diagnostics)
 
+    context = context |> Fixtures.ensure() |> Fixtures.rescan() |> paired()
+    assert %{"source" => "bundled"} = Fixtures.entry(@id)
     context
-    |> Fixtures.ensure()
-    |> Fixtures.rescan()
-    |> paired()
   end
 
   step "a collector the traces endpoint points at", context do
@@ -302,7 +299,7 @@ defmodule HalC2.Steps.Plugins.Observability do
         "apiVersion" => 1,
         "description" => "A package whose migration names a setting it does not have.",
         "settings" => [%{"key" => "endpoint", "label" => "Endpoint", "type" => "text"}],
-        "migrates" => %{"settingsKey" => "oldFeature", "fields" => ["nope"]}
+        "migration" => %{"moveSettings" => %{"oldFeature" => "nope"}}
       })
     )
 
@@ -310,7 +307,7 @@ defmodule HalC2.Steps.Plugins.Observability do
   end
 
   step "the package is listed with that problem", context do
-    assert inspect(Fixtures.entry("bad-migration")) =~ "not one of its settings"
+    assert inspect(Fixtures.entry("bad-migration")) =~ "which is not one of its settings"
     context
   end
 

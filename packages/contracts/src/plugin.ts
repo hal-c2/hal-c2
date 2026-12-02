@@ -226,6 +226,26 @@ export const PluginContributions = Schema.Struct({
 });
 export type PluginContributions = typeof PluginContributions.Type;
 
+/**
+ * What a bundled plugin (`HalC2.Plugins.Bundled` packages) takes over from the
+ * core feature it replaces, applied once on the first MC start that has it.
+ * `fromSettingsKeys` are top-level settings keys whose being set means the user
+ * used the feature; `moveSettings` maps an old top-level key to one of the
+ * plugin's own settings keys; `grantPermissions` are granted then without a
+ * consent prompt, exactly what the core feature already exercised. Every old
+ * key named here leaves the settings document. An old key may name a setting
+ * nested in a map, written with dots (`observability.otlpTracesUrl`): the
+ * value at that path moves and leaves, with a map it empties. Only a bundled
+ * package's migration runs: a package installed by hand cannot take settings
+ * over.
+ */
+export const PluginMigration = Schema.Struct({
+  fromSettingsKeys: Schema.optionalKey(Schema.Array(NonEmpty)),
+  moveSettings: Schema.optionalKey(Schema.Record(Schema.String, NonEmpty)),
+  grantPermissions: Schema.optionalKey(Schema.Array(PluginPermissionId)),
+});
+export type PluginMigration = typeof PluginMigration.Type;
+
 export const PluginAuthor = Schema.Struct({
   name: NonEmpty,
   url: Schema.optionalKey(NonEmpty),
@@ -237,19 +257,6 @@ export const PluginScreenshot = Schema.Struct({
 });
 
 /** `plugin.json`, the root of a package. */
-/**
- * Taking over a core feature's settings: on a scan that finds this package installed,
- * the fields named here move from the settings document's `settingsKey` (where an older
- * core kept them) into this plugin's own settings, and the key is dropped. When one of
- * the fields held a value the plugin is turned on with the permissions it asks for, so
- * nobody loses the feature on upgrade and nobody gains one they had off.
- */
-export const PluginMigration = Schema.Struct({
-  settingsKey: NonEmpty,
-  fields: Schema.Array(NonEmpty),
-});
-export type PluginMigration = typeof PluginMigration.Type;
-
 export const PluginManifest = Schema.Struct({
   $schema: Schema.optionalKey(Schema.String),
   id: PluginId,
@@ -277,7 +284,15 @@ export const PluginManifest = Schema.Struct({
    * each such thread is marked `stays` when it starts.
    */
   threadsStay: Schema.optionalKey(Schema.Boolean),
-  migrates: Schema.optionalKey(PluginMigration),
+  /**
+   * The plugin is on until the user turns it off, as a core feature that was
+   * on by default stays on. Taken once, before the user has chosen: a saved
+   * choice wins. Permissions are not granted by this; one that asks for some
+   * waits for the user (or its migration's grant).
+   */
+  defaultEnabled: Schema.optionalKey(Schema.Boolean),
+  /** What the plugin takes over from the core feature it replaces. Bundled packages only. */
+  migration: Schema.optionalKey(PluginMigration),
 });
 export type PluginManifest = typeof PluginManifest.Type;
 
@@ -368,6 +383,12 @@ export const PluginEntry = Schema.Struct({
    * an MC older than the check, as one in a cluster can be mid-upgrade.
    */
   compileCheck: Schema.optionalKey(Schema.NullOr(PluginCompileCheck)),
+  /**
+   * The plugin ships with the MC (a bundled module or package, `source`
+   * `"bundled"` unless a file or package of the user's replaces it): it can be
+   * turned off, not removed. Absent from an MC older than bundled packages.
+   */
+  bundled: Schema.optionalKey(Schema.Boolean),
 });
 export type PluginEntry = typeof PluginEntry.Type;
 

@@ -2,7 +2,7 @@
 #   apps/server-ex/lib/hal_c2/plugins/kinds.ex (export_traces/2, trace_export_status/1)
 #   apps/server-ex/lib/hal_c2/plugins.ex (export_traces/1, trace_export_status/0)
 #   apps/server-ex/lib/hal_c2/plugins/host.ex (resource_snapshot/1, resource_history/3, retry_resources/1, trace_diagnostics/1)
-#   apps/server-ex/lib/hal_c2/plugins/package.ex (observability:export, diagnostics:read, migrates)
+#   apps/server-ex/lib/hal_c2/plugins/package.ex (observability:export, diagnostics:read, migration)
 #   apps/server-ex/lib/hal_c2/plugins/migration.ex
 #   packages/contracts/src/plugin.ts (PluginPermissionId, PluginMigration)
 #   plugins/observability (the plugin these hooks were added for)

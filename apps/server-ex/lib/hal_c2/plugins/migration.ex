@@ -1,76 +1,148 @@
 defmodule HalC2.Plugins.Migration do
   @moduledoc """
-  Moving a core feature's settings into the plugin that took it over, as plain
-  data: a package declares `"migrates": {"settingsKey", "fields"}` in its
-  manifest, and on a scan that finds the package installed the host moves what
-  an older core kept under that key of the settings document into the plugin's
-  own settings, then drops the key (`HalC2.Plugins` saves the document this
-  answers).
+  The upgrade migration a bundled plugin package declares in its manifest
+  (`migration` in `PluginManifest`, `packages/contracts/src/plugin.ts`): on the
+  first MC start that has the plugin, the old core feature's settings move into
+  the plugin's and nobody loses the feature.
 
-  Nobody loses a feature on upgrade, and nobody gains one they had off: the
-  plugin is turned on, with exactly the permissions it asks for (the ones the
-  core feature already exercised), only when one of the moved fields holds a
-  value — when the user had used the core feature. A key whose fields are all
-  empty is dropped with the plugin left as it was. A plugin that already has
-  settings of its own is never overwritten, and then the old key stays too:
-  what is under it is the user's to move. With the plugin absent nothing is
-  dropped, so installing it later still migrates.
+  This module is the whole rule over a settings document (string keys, as
+  `HalC2.Settings` holds it); `HalC2.Plugins` applies it for its bundled
+  packages and saves what it returns. Only a bundled package's migration is
+  ever applied: a package installed by hand cannot take settings over.
+
+  A migration names `from_settings_keys` (keys whose being in use
+  means the user used the feature), `move_settings` (an old key to
+  one of the plugin's own settings keys) and `grant_permissions` (exactly
+  what the core feature already exercised). When any old key is there, the
+  moved values land in `plugins.<id>.settings` without overwriting a value
+  the plugin already has, every named old key leaves the document, and
+  `plugins.<id>.migrated` records that it ran, so it runs once. When an old
+  key is in use, the plugin is also turned on (unless the user already
+  chose) and granted the declared permissions it actually asks for, without
+  a consent prompt; anything more it asks for still waits for the user.
+
+  An old key may name a setting nested in a map, written with dots
+  (`observability.otlpTracesUrl`): the value at that path is what moves, says
+  whether the feature was used, and leaves the document, with a map it
+  empties. A path through a value that is not a map is not there.
   """
 
   @doc """
-  `settings` (the whole document) with plugin `id`'s legacy values moved, or
-  `:noop` when there is nothing to move: no declaration, no legacy key, a legacy
-  value that is not a map, or a plugin that already has settings. `granted` is
-  the permission ids the plugin asks for, granted in full when it is turned on.
-  Only the named `fields` move, only with scalar values kept as they are.
+  Applies plugin `id`'s `migration` (the atom-keyed map
+  `HalC2.Plugins.Package` reads from its manifest, or nil) to `settings`,
+  where `asked` is every permission id the plugin's manifest asks for:
+  `{:migrated, settings}` when an old key was there, else `{:noop, settings}`
+  with the document unchanged.
   """
-  def move(settings, id, %{"settingsKey" => key, "fields" => fields}, granted)
-      when is_map(settings) and is_binary(id) and is_binary(key) and is_list(fields) and
-             is_list(granted) do
-    legacy = settings[key]
-    held = get_in(settings, ["plugins", id, "settings"])
+  def apply(settings, id, migration, asked)
 
-    cond do
-      not is_map(legacy) ->
-        :noop
+  def apply(settings, _id, migration, _asked)
+      when not is_map(settings) or not is_map(migration),
+      do: {:noop, settings}
 
-      is_map(held) and held != %{} ->
-        :noop
+  def apply(settings, id, migration, asked) when is_binary(id) do
+    config = get_in(settings, ["plugins", id]) || %{}
+    from = migration[:from_settings_keys] || []
+    move = migration[:move_settings] || %{}
+    old = Enum.uniq(from ++ Map.keys(move))
+    present = Enum.filter(old, &(fetch(settings, &1) != :absent))
 
-      true ->
-        moved =
-          fields
-          |> Enum.filter(&is_binary/1)
-          |> Enum.map(&{&1, legacy[&1]})
-          |> Enum.filter(fn {_field, value} ->
-            is_binary(value) or is_number(value) or is_boolean(value)
-          end)
-          |> Map.new()
+    if config["migrated"] == true or present == [] do
+      {:noop, settings}
+    else
+      # Only a `from_settings_keys` key says the feature was used; a key that
+      # is only moved (its colour, say) does not turn the plugin on.
+      used? = Enum.any?(from, &in_use?(value_of(settings, &1)))
+      moved = Map.new(move, fn {key, to} -> {to, value_of(settings, key)} end)
+      moved = Map.filter(moved, fn {_to, value} -> value != nil end)
+      kept = Map.merge(moved, config["settings"] || %{})
 
-        settings = Map.delete(settings, key)
+      config =
+        config
+        |> Map.put("migrated", true)
+        |> Map.put("settings", kept)
+        |> enable(used?)
+        |> grant(used?, migration[:grant_permissions] || [], asked || [])
 
-        if Enum.any?(moved, fn {_field, value} -> used?(value) end) do
-          plugins = settings["plugins"] || %{}
-          config = plugins[id] || %{}
+      settings =
+        settings
+        |> drop(old)
+        |> Map.put("plugins", Map.put(settings["plugins"] || %{}, id, config))
 
-          config =
-            Map.merge(config, %{
-              "enabled" => true,
-              "granted" => granted,
-              "settings" => moved
-            })
-
-          Map.put(settings, "plugins", Map.put(plugins, id, config))
-        else
-          settings
-        end
+      {:migrated, settings}
     end
   end
 
-  def move(_settings, _id, _migrates, _granted), do: :noop
+  def apply(settings, _id, _migration, _asked), do: {:noop, settings}
 
-  # A value the user set: text that is not blank, or a number, or `true`.
-  defp used?(value) when is_binary(value), do: String.trim(value) != ""
-  defp used?(value) when is_number(value), do: true
-  defp used?(value), do: value == true
+  # The value at `key`, a top-level key or a dotted path into nested maps:
+  # `{:ok, value}` (a present nil counts as absent, as it always did), else
+  # `:absent` — for a path whose way is not a map, too.
+  defp fetch(settings, key) when is_binary(key) do
+    key
+    |> String.split(".")
+    |> Enum.reduce_while({:ok, settings}, fn
+      segment, {:ok, %{} = map} ->
+        if Map.has_key?(map, segment), do: {:cont, {:ok, map[segment]}}, else: {:halt, :absent}
+
+      _segment, {:ok, _other} ->
+        {:halt, :absent}
+    end)
+    |> case do
+      {:ok, nil} -> :absent
+      found -> found
+    end
+  end
+
+  defp fetch(_settings, _key), do: :absent
+
+  defp value_of(settings, key) do
+    case fetch(settings, key) do
+      {:ok, value} -> value
+      :absent -> nil
+    end
+  end
+
+  # Every named old key leaves: deepest paths first, and a map a path empties
+  # (the `observability` its endpoints lived in) leaves with it.
+  defp drop(settings, keys) do
+    keys
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&String.split(&1, "."))
+    |> Enum.sort_by(&length/1, :desc)
+    |> Enum.reduce(settings, &drop_path/2)
+  end
+
+  defp drop_path([segment], %{} = map), do: Map.delete(map, segment)
+
+  defp drop_path([segment | rest], %{} = map) do
+    case map[segment] do
+      %{} = inner ->
+        case drop_path(rest, inner) do
+          next when next == %{} -> Map.delete(map, segment)
+          next -> Map.put(map, segment, next)
+        end
+
+      _ ->
+        map
+    end
+  end
+
+  defp drop_path(_path, map), do: map
+
+  # What the user already chose for the plugin wins over the migration.
+  defp enable(config, true), do: Map.put_new(config, "enabled", true)
+  defp enable(config, false), do: config
+
+  # Exactly the declared permissions the plugin asks for, no others.
+  defp grant(config, true, declared, asked) do
+    granted = Enum.uniq((config["granted"] || []) ++ Enum.filter(declared, &(&1 in asked)))
+    Map.put(config, "granted", granted)
+  end
+
+  defp grant(config, false, _declared, _asked), do: config
+
+  # A key that is present but holds nothing (off, empty) was never in use:
+  # the feature was not used, so its plugin stays off and gets nothing.
+  defp in_use?(value), do: value not in [nil, false, "", [], %{}]
 end

@@ -48,9 +48,19 @@
       "description": "Headers sent with every export, as name=value pairs joined by commas (values URL-decoded), such as a collector's API key. Sent only to the endpoints above."
     }
   ],
-  "migrates": {
-    "settingsKey": "observability",
-    "fields": ["otlpTracesUrl", "otlpMetricsUrl", "otlpLogsUrl"]
+  "defaultEnabled": true,
+  "migration": {
+    "fromSettingsKeys": [
+      "observability.otlpTracesUrl",
+      "observability.otlpMetricsUrl",
+      "observability.otlpLogsUrl"
+    ],
+    "moveSettings": {
+      "observability.otlpTracesUrl": "otlpTracesUrl",
+      "observability.otlpMetricsUrl": "otlpMetricsUrl",
+      "observability.otlpLogsUrl": "otlpLogsUrl"
+    },
+    "grantPermissions": ["observability:export", "diagnostics:read"]
   },
   "contributes": {
     "pages": [

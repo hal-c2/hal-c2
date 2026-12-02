@@ -1,17 +1,28 @@
 defmodule HalC2.Plugins.MigrationTest do
+  @moduledoc """
+  The dotted keys of `HalC2.Plugins.Migration` (a setting nested in a map, as
+  the core's observability endpoints were), which the top-level cases in
+  `prop/hal_c2/plugin_migration_prop_test.exs` do not name.
+  """
   use ExUnit.Case, async: true
 
   alias HalC2.Plugins.Migration
 
-  @migrates %{
-    "settingsKey" => "observability",
-    "fields" => ~w(otlpTracesUrl otlpMetricsUrl otlpLogsUrl)
+  @migration %{
+    from_settings_keys:
+      ~w(observability.otlpTracesUrl observability.otlpMetricsUrl observability.otlpLogsUrl),
+    move_settings: %{
+      "observability.otlpTracesUrl" => "otlpTracesUrl",
+      "observability.otlpMetricsUrl" => "otlpMetricsUrl",
+      "observability.otlpLogsUrl" => "otlpLogsUrl"
+    },
+    grant_permissions: ~w(observability:export diagnostics:read)
   }
   @asked ~w(observability:export diagnostics:read)
 
-  defp move(settings), do: Migration.move(settings, "observability", @migrates, @asked)
+  defp apply(settings), do: Migration.apply(settings, "observability", @migration, @asked)
 
-  test "a configured endpoint moves, turns the plugin on and drops the old key" do
+  test "a configured endpoint moves out of the nested map, which leaves with it" do
     settings = %{
       "observability" => %{
         "otlpTracesUrl" => "http://localhost:4318/v1/traces",
@@ -21,10 +32,11 @@ defmodule HalC2.Plugins.MigrationTest do
       "other" => "kept"
     }
 
-    assert %{"other" => "kept"} = next = move(settings)
+    assert {:migrated, %{"other" => "kept"} = next} = apply(settings)
     refute Map.has_key?(next, "observability")
 
     assert next["plugins"]["observability"] == %{
+             "migrated" => true,
              "enabled" => true,
              "granted" => @asked,
              "settings" => %{
@@ -35,61 +47,40 @@ defmodule HalC2.Plugins.MigrationTest do
            }
   end
 
-  test "endpoints nobody set are dropped with the plugin left off" do
-    settings = %{"observability" => %{"otlpTracesUrl" => "", "otlpMetricsUrl" => "  "}}
+  test "endpoints nobody set are dropped with the plugin left off and ungranted" do
+    settings = %{"observability" => %{"otlpTracesUrl" => "", "otlpMetricsUrl" => ""}}
 
-    assert next = move(settings)
+    assert {:migrated, next} = apply(settings)
     refute Map.has_key?(next, "observability")
-    assert get_in(next, ["plugins", "observability", "enabled"]) != true
+    config = next["plugins"]["observability"]
+    assert config["migrated"] == true
+    refute Map.has_key?(config, "enabled")
+    refute Map.has_key?(config, "granted")
   end
 
-  test "settings the plugin already has are never overwritten, and the old key stays" do
+  test "a value the plugin already has wins, and an unrelated nested key stays" do
     settings = %{
-      "observability" => %{"otlpTracesUrl" => "http://old.example/v1/traces"},
+      "observability" => %{
+        "otlpTracesUrl" => "http://old.example/v1/traces",
+        "unrelated" => "stays"
+      },
       "plugins" => %{
         "observability" => %{"settings" => %{"otlpTracesUrl" => "http://own.example/"}}
       }
     }
 
-    assert move(settings) == :noop
+    assert {:migrated, next} = apply(settings)
+    assert next["observability"] == %{"unrelated" => "stays"}
+    assert next["plugins"]["observability"]["settings"]["otlpTracesUrl"] == "http://own.example/"
   end
 
-  test "no legacy key, a legacy value that is not a map, and no declaration are no-ops" do
-    assert move(%{"other" => 1}) == :noop
-    assert move(%{"observability" => "http://old.example/"}) == :noop
-    assert Migration.move(%{"observability" => %{}}, "observability", %{}, @asked) == :noop
-  end
+  test "a path through a value that is not a map is not there, and nothing runs twice" do
+    assert {:noop, %{"observability" => "http://old.example/"}} =
+             apply(%{"observability" => "http://old.example/"})
 
-  test "fields the declaration does not name stay behind, and moving again is a no-op" do
-    settings = %{
-      "observability" => %{
-        "otlpTracesUrl" => "http://localhost:4318/v1/traces",
-        "somethingElse" => "gone with the key"
-      }
-    }
+    assert {:migrated, next} =
+             apply(%{"observability" => %{"otlpTracesUrl" => "http://x.example/"}})
 
-    assert next = move(settings)
-
-    assert next["plugins"]["observability"]["settings"] == %{
-             "otlpTracesUrl" => "http://localhost:4318/v1/traces"
-           }
-
-    assert move(next) == :noop
-  end
-
-  # Found by prop/hal_c2/plugins_migration_prop_test.exs: a field holding `false`
-  # was dropped by the comprehension that gathered the moved fields.
-  test "a moved field holding false still moves" do
-    settings = %{
-      "observability" => %{
-        "otlpTracesUrl" => "http://localhost:4318/v1/traces",
-        "otlpMetricsUrl" => false
-      }
-    }
-
-    assert move(settings)["plugins"]["observability"]["settings"] == %{
-             "otlpTracesUrl" => "http://localhost:4318/v1/traces",
-             "otlpMetricsUrl" => false
-           }
+    assert {:noop, ^next} = apply(next)
   end
 end

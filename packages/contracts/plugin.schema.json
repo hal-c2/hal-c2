@@ -548,22 +548,54 @@
     "threadsStay": {
       "type": "boolean"
     },
-    "migrates": {
+    "defaultEnabled": {
+      "type": "boolean"
+    },
+    "migration": {
       "type": "object",
       "properties": {
-        "settingsKey": {
-          "type": "string",
-          "minLength": 1
-        },
-        "fields": {
+        "fromSettingsKeys": {
           "type": "array",
           "items": {
             "type": "string",
             "minLength": 1
           }
+        },
+        "moveSettings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "grantPermissions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "projects:read",
+              "pullRequests:read",
+              "pullRequests:write",
+              "issues:read",
+              "issues:write",
+              "slack:read",
+              "slack:write",
+              "threads:read",
+              "threads:create",
+              "threads:organize",
+              "agentTools",
+              "turns:observe",
+              "runs:shape",
+              "threads:steer",
+              "threads:notice",
+              "textGeneration",
+              "providers:configure",
+              "observability:export",
+              "diagnostics:read"
+            ]
+          }
         }
       },
-      "required": ["settingsKey", "fields"],
       "additionalProperties": false
     }
   },

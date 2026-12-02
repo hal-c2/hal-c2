@@ -1,5 +1,5 @@
 # Sources:
-#   plugins/observability/plugin.json (settings, permissions, migrates, page, node type)
+#   plugins/observability/plugin.json (settings, permissions, migration, page, node type)
 #   plugins/observability/mc/observability.ex (export, page calls)
 #   plugins/observability/mc/exporter.ex (endpoints, headers, grouping)
 #   plugins/observability/ui/ResourceMonitorPage.qml
