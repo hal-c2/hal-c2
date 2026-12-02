@@ -18,6 +18,8 @@ export function pullRequestWakesSection(host: SectionHost): SettingsSection {
   let error: string | null = null;
   let generation = 0;
   let saves: Promise<void> = Promise.resolve();
+  let pendingSaves = 0;
+  let reloadWhenDrained = false;
 
   const machine = () =>
     machines.find((candidate) => candidate.id === machineId) ??
@@ -37,6 +39,12 @@ export function pullRequestWakesSection(host: SectionHost): SettingsSection {
         .then(
           (document) => {
             if (asked !== generation || document === null) return;
+            // A save queued after this read was taken may store another
+            // value: show the stored one only once the saves have settled.
+            if (pendingSaves > 0) {
+              reloadWhenDrained = true;
+              return;
+            }
             value = readPullRequestWakes(document.settings);
             error = null;
             host.refresh();
@@ -53,23 +61,37 @@ export function pullRequestWakesSection(host: SectionHost): SettingsSection {
   const write = (next: boolean) => {
     const target = machine();
     if (!target) return;
+    // A read already in flight predates this press: dropping its result
+    // keeps it from overwriting the value this save is about to store.
+    generation += 1;
     value = next;
     host.refresh();
+    pendingSaves += 1;
     // One save behind the other, in press order: a save that commits after a
     // newer one retries against its version and would store the older value
     // last, while the row keeps showing the newer one.
-    saves = saves.then(() =>
-      changeSettings(client, target, (settings) => ({
-        ...settings,
-        pullRequestWakesEnabled: next,
-      })).then(
-        () => host.status("Pull request wakes saved.", "success"),
-        (cause: unknown) => {
-          host.status(`Could not save pull request wakes: ${errorText(cause)}`, "error");
+    saves = saves
+      .then(() =>
+        changeSettings(client, target, (settings) => ({
+          ...settings,
+          pullRequestWakesEnabled: next,
+        })).then(
+          () => host.status("Pull request wakes saved.", "success"),
+          (cause: unknown) => {
+            host.status(`Could not save pull request wakes: ${errorText(cause)}`, "error");
+            // Reload what is stored, but only once every queued save has
+            // settled, so the reload cannot read ahead of a newer save.
+            reloadWhenDrained = true;
+          },
+        ),
+      )
+      .then(() => {
+        pendingSaves -= 1;
+        if (pendingSaves === 0 && reloadWhenDrained) {
+          reloadWhenDrained = false;
           load();
-        },
-      ),
-    );
+        }
+      });
     void host.track(saves);
   };
 

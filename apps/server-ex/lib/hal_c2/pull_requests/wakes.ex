@@ -56,7 +56,12 @@ defmodule HalC2.PullRequests.Wakes do
   @impl true
   def init(_opts) do
     :ok = HalC2.Shell.subscribe(self())
-    {:ok, %{settings: watch_settings()}, {:continue, :sweep}}
+    settings = watch_settings()
+    # What the wakes were last known to be, so a settings change sweeps only
+    # for an off-to-on turn (or from not knowing, when one may have been
+    # missed), never for an unrelated write while they are on.
+    enabled = if settings != nil, do: HalC2.Settings.pull_request_wakes?()
+    {:ok, %{settings: settings, wakes_enabled: enabled}, {:continue, :sweep}}
   end
 
   # Before the settings watch was restored, the state held nothing. Settings
@@ -65,10 +70,13 @@ defmodule HalC2.PullRequests.Wakes do
   @impl true
   def code_change(_old_vsn, nil, _extra) do
     send(self(), :watch_settings)
-    {:ok, %{settings: nil}}
+    {:ok, %{settings: nil, wakes_enabled: nil}}
   end
 
-  def code_change(_old_vsn, state, _extra), do: {:ok, state}
+  # A state from before `wakes_enabled` was kept does not know what the wakes
+  # were: nil, so the next settings change that finds them on sweeps once.
+  def code_change(_old_vsn, state, _extra),
+    do: {:ok, Map.put_new(state, :wakes_enabled, nil)}
 
   @impl true
   def handle_continue(:sweep, state) do
@@ -86,10 +94,12 @@ defmodule HalC2.PullRequests.Wakes do
   def handle_info({:hal_c2_settings, mc, settings}, state) when mc == node() do
     # Wakes turned (back) on: what changed while they were off was not marked
     # heard, and no row changes to say so, so sweep now and tell it in one
-    # message per thread. While off (or for any other settings change with
-    # wakes on) the due check finds nothing new.
-    if settings["pullRequestWakesEnabled"] != false, do: check_all()
-    {:noreply, state, :hibernate}
+    # message per thread. Only that turn sweeps (from not knowing counts,
+    # once): an unrelated settings write while the wakes are on has no news
+    # a row change would not bring, and must not walk every thread.
+    enabled = settings["pullRequestWakesEnabled"] != false
+    if enabled and state[:wakes_enabled] != true, do: check_all()
+    {:noreply, Map.put(state, :wakes_enabled, enabled), :hibernate}
   end
 
   def handle_info({:hal_c2_shell, {:rows, mc, rows}}, state) when mc == node() do
@@ -101,18 +111,29 @@ defmodule HalC2.PullRequests.Wakes do
   # started empty, so watch again, then sweep for an enable not heard of —
   # still only while the wakes are on, as `due?/1` and `decide/3` also hold.
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{settings: ref} = state) do
-    state = %{state | settings: watch_settings()}
-    if state.settings != nil and HalC2.Settings.pull_request_wakes?(), do: check_all()
-    {:noreply, state, :hibernate}
+    {:noreply, rewatch(state), :hibernate}
   end
 
   def handle_info(:watch_settings, %{settings: nil} = state) do
-    state = %{state | settings: watch_settings()}
-    if state.settings != nil and HalC2.Settings.pull_request_wakes?(), do: check_all()
-    {:noreply, state, :hibernate}
+    {:noreply, rewatch(state), :hibernate}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # Watching again after the watch was lost sweeps as before — an off-to-on
+  # turn may have gone unheard meanwhile — and what the wakes are now is
+  # known again (still unknown while Settings is between restarts).
+  defp rewatch(state) do
+    case watch_settings() do
+      nil ->
+        state |> Map.put(:settings, nil) |> Map.put(:wakes_enabled, nil)
+
+      ref ->
+        enabled = HalC2.Settings.pull_request_wakes?()
+        if enabled, do: check_all()
+        state |> Map.put(:settings, ref) |> Map.put(:wakes_enabled, enabled)
+    end
+  end
 
   # The settings process's monitor, having told it to tell of every change, or
   # nil (and a retry due) while it is between restarts. Watching by name may

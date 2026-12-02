@@ -108,6 +108,44 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     assert wake["text"] =~ "Checks are failing."
   end
 
+  test "turning the wakes back on sweeps on its own" do
+    # The setup's turning off is taken as last known before this turn.
+    drain_wakes()
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", true))
+    drain_wakes()
+
+    assert [wake] = wakes()
+    assert wake["text"] =~ "Checks are failing."
+  end
+
+  test "a settings change that leaves the wakes on does not sweep" do
+    # Suspended, so only the direct call below acts: the mailbox holds the
+    # setup's turning off and this test's turning on, unheard until resumed.
+    # The live document says the wakes are on, so a sweep here would wake.
+    wakes_pid = Process.whereis(Wakes)
+    :ok = :sys.suspend(wakes_pid)
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", true))
+
+    on = %{settings: nil, wakes_enabled: true}
+    unrelated = %{"pullRequestWakesEnabled" => true, "someOtherSetting" => "changed"}
+
+    assert {:noreply, %{wakes_enabled: true}, :hibernate} =
+             Wakes.handle_info({:hal_c2_settings, node(), unrelated}, on)
+
+    assert wakes() == []
+    assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
+
+    # The same change heard as an off-to-on turn does sweep.
+    off = %{settings: nil, wakes_enabled: false}
+
+    assert {:noreply, %{wakes_enabled: true}, :hibernate} =
+             Wakes.handle_info({:hal_c2_settings, node(), unrelated}, off)
+
+    assert [%{"text" => text}] = wakes()
+    assert text =~ "Checks are failing."
+    :ok = :sys.resume(wakes_pid)
+  end
+
   test "while wakes stay off, the restart sweep wakes nothing", %{supervisor: supervisor} do
     restart_settings(supervisor)
     drain_wakes()
