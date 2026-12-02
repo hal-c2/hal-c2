@@ -219,7 +219,7 @@ defmodule HalC2.Steps.Flows.Sandbox do
     context
   end
 
-  step "the user turns {string} off", %{args: [id]} = context do
+  step "the user turns the plugin {string} off", %{args: [id]} = context do
     {_, context} = World.call!(context, "plugins.disable", %{"id" => id})
     context
   end
@@ -230,7 +230,7 @@ defmodule HalC2.Steps.Flows.Sandbox do
     context
   end
 
-  step "the node {string} of {string} runs again once the user turns {string} on",
+  step "the node {string} of {string} runs again once the user turns the plugin {string} on",
        %{args: [_type, _id, id]} = context do
     context = enable(context, id)
     assert sum(context, 1, 1).result == {:ok, %{"sum" => 2}}

@@ -59,9 +59,9 @@ Feature: A plugin's pure nodes run in a sandbox
 
     Scenario: The sandbox starts and stops with its plugin
       Given the package "pure-probe" whose pure node "escape" tries to get out is enabled
-      When the user turns "pure-probe" off
+      When the user turns the plugin "pure-probe" off
       Then the node "sum" of "pure-probe" fails saying its sandbox is not running
-      And the node "sum" of "pure-probe" runs again once the user turns "pure-probe" on
+      And the node "sum" of "pure-probe" runs again once the user turns the plugin "pure-probe" on
 
   @mc
   Rule: The consent says where a plugin's code runs
