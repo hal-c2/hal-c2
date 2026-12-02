@@ -417,10 +417,12 @@ import {
   FlowAck,
   FlowCreateInput,
   FlowDeleteInput,
+  FlowDuplicateInput,
   FlowEdgeConnectInput,
   FlowEdgeConnectResult,
   FlowEdgeDisconnectInput,
   FlowEdgeRefused,
+  FlowGrantInput,
   FlowHeld,
   FlowIdResult,
   FlowMermaidInput,
@@ -429,12 +431,15 @@ import {
   FlowNodeAddResult,
   FlowNodeMoveInput,
   FlowNodeRemoveInput,
+  FlowNodeResetInput,
   FlowNodeTypesInput,
   FlowNodeTypesResult,
   FlowNodeTypeUnknown,
   FlowNodeUpdateInput,
   FlowNotFound,
   FlowRenameInput,
+  FlowResetInput,
+  FlowRevokeInput,
   FlowRunCancelInput,
   FlowRunNowInput,
   FlowRunNowResult,
@@ -684,6 +689,12 @@ export const WS_METHODS = {
   flowRunCancel: "flow.run.cancel",
   flowRunValue: "flow.run.value",
   flowMermaid: "flow.mermaid",
+  // A plugin's flows: the way back from the user's changes, and a copy of their own
+  flowNodeReset: "flow.node.reset",
+  flowReset: "flow.reset",
+  flowDuplicate: "flow.duplicate",
+  flowGrant: "flow.grant",
+  flowRevoke: "flow.revoke",
 
   // Mermaid diagrams, drawn by the MC for every client
   mermaidRender: "mermaid.render",
@@ -2443,6 +2454,36 @@ const WsFlowMermaidRpc = Rpc.make(WS_METHODS.flowMermaid, {
   error: FlowRpcError,
 });
 
+const WsFlowNodeResetRpc = Rpc.make(WS_METHODS.flowNodeReset, {
+  payload: FlowNodeResetInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
+const WsFlowResetRpc = Rpc.make(WS_METHODS.flowReset, {
+  payload: FlowResetInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
+const WsFlowDuplicateRpc = Rpc.make(WS_METHODS.flowDuplicate, {
+  payload: FlowDuplicateInput,
+  success: FlowIdResult,
+  error: FlowRpcError,
+});
+
+const WsFlowGrantRpc = Rpc.make(WS_METHODS.flowGrant, {
+  payload: FlowGrantInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
+const WsFlowRevokeRpc = Rpc.make(WS_METHODS.flowRevoke, {
+  payload: FlowRevokeInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
 const WsMermaidRenderRpc = Rpc.make(WS_METHODS.mermaidRender, {
   payload: MermaidRenderInput,
   success: MermaidRenderResult,
@@ -2603,6 +2644,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsFlowRunCancelRpc,
   WsFlowRunValueRpc,
   WsFlowMermaidRpc,
+  WsFlowNodeResetRpc,
+  WsFlowResetRpc,
+  WsFlowDuplicateRpc,
+  WsFlowGrantRpc,
+  WsFlowRevokeRpc,
   WsMermaidRenderRpc,
   WsServerReportClientActivityRpc,
   WsServerReportHostPowerStateRpc,

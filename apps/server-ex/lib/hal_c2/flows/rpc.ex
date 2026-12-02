@@ -33,10 +33,15 @@ defmodule HalC2.Flows.Rpc do
     do: with({:ok, edge} <- Flows.connect(input), do: {:ok, %{"edgeId" => edge["id"]}})
 
   defp call("edge.disconnect", input), do: ack(Flows.disconnect(input))
+  defp call("grant", input), do: ack(Flows.grant(input))
+  defp call("revoke", input), do: ack(Flows.revoke(input))
   defp call("runNow", input), do: Flows.run_now(input)
   defp call("run.cancel", input), do: ack(Flows.cancel_run(input))
   defp call("run.value", input), do: Flows.run_value(input)
   defp call("mermaid", %{"flowId" => id}), do: Flows.mermaid(id)
+  defp call("node.reset", input), do: Flows.Shipped.reset_nodes(input)
+  defp call("reset", input), do: Flows.Shipped.reset(input)
+  defp call("duplicate", input), do: Flows.Shipped.duplicate(input)
 
   defp call(method, _input),
     do: {:error, "flow.#{method} is not served by this MC, or its input is not its shape."}

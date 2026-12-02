@@ -460,6 +460,83 @@
           "minLength": 1,
           "pattern": "^(?!\\/)(?!.*(?:^|\\/)\\.\\.(?:\\/|$))[\\w./-]+$",
           "description": "A relative path inside the package."
+        },
+        "flows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9-]*$",
+                "description": "Lowercase letters, digits and dashes, starting with a letter. Unique among the plugin's flows."
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?!\\/)(?!.*(?:^|\\/)\\.\\.(?:\\/|$))[\\w./-]+$",
+                "description": "A relative path inside the package."
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "name", "path"],
+            "additionalProperties": false
+          }
+        },
+        "nodeTypes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*)*$",
+                "description": "camelCase words joined by dots, such as resolveTitle or github.sync."
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string"
+              },
+              "permissions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "projects:read",
+                    "pullRequests:read",
+                    "pullRequests:write",
+                    "issues:read",
+                    "issues:write",
+                    "slack:read",
+                    "slack:write",
+                    "threads:read",
+                    "threads:create",
+                    "threads:organize",
+                    "agentTools",
+                    "turns:observe",
+                    "runs:shape",
+                    "threads:steer",
+                    "threads:notice",
+                    "textGeneration",
+                    "providers:configure"
+                  ]
+                }
+              }
+            },
+            "required": ["type", "label"],
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false

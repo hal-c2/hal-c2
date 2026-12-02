@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod archived_threads;
 pub mod attachment_viewer;
+pub mod aws_settings;
 pub mod background_activity;
 pub mod client_activity;
 pub mod cluster;
@@ -88,6 +89,11 @@ pub fn registrations() -> Vec<Registration> {
         Registration::new::<attachment_viewer::AttachmentViewer>(
             "attachmentViewer",
             &["attachmentViewer"],
+            Scope::Window,
+        ),
+        Registration::new::<aws_settings::AwsSettings>(
+            "awsSettings",
+            &["awsSettings"],
             Scope::Window,
         ),
         Registration::new::<background_activity::BackgroundActivity>(

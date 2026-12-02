@@ -67,6 +67,7 @@ defmodule HalC2.Web.Socket do
     local_servers: HalC2.LocalServers,
     devices: HalC2.Devices,
     slack: HalC2.Slack,
+    aws: HalC2.Aws,
     project_clones: HalC2.ProjectClones,
     openshell: HalC2.OpenShell.Operations,
     scheduled_tasks: HalC2.ScheduledTasks,
@@ -79,7 +80,7 @@ defmodule HalC2.Web.Socket do
   @watched ~w(hal_c2_settings hal_c2_themes hal_c2_usage_limit_sources hal_c2_keybindings
               hal_c2_providers_changed hal_c2_usage_limits_command hal_c2_upgraded
               hal_c2_auth_access hal_c2_resource_telemetry hal_c2_preview hal_c2_local_servers
-              hal_c2_devices hal_c2_slack hal_c2_project_clones hal_c2_openshell
+              hal_c2_devices hal_c2_slack hal_c2_aws hal_c2_project_clones hal_c2_openshell
               hal_c2_scheduled_tasks
               hal_c2_background_policy hal_c2_pull_request_refreshes hal_c2_plugins
               hal_c2_plugin_topic hal_c2_worktree_setup hal_c2_provider_install
@@ -2109,6 +2110,7 @@ defmodule HalC2.Web.Socket do
 
   defp snapshot({:devices, mc}, {:ok, value}), do: {:hal_c2_devices, mc, value}
   defp snapshot({:slack, mc}, {:ok, value}), do: {:hal_c2_slack, mc, value}
+  defp snapshot({:aws, mc}, {:ok, value}), do: {:hal_c2_aws, mc, value}
   defp snapshot({:project_clones, mc}, {:ok, value}), do: {:hal_c2_project_clones, mc, value}
   defp snapshot({:openshell, mc}, {:ok, value}), do: {:hal_c2_openshell, mc, value}
   defp snapshot({:scheduled_tasks, mc}, {:ok, value}), do: {:hal_c2_scheduled_tasks, mc, value}
@@ -2209,6 +2211,9 @@ defmodule HalC2.Web.Socket do
 
   defp watched_frame({:hal_c2_slack, mc, status}, _state),
     do: {{:slack, mc}, "slack", %{"status" => status}}
+
+  defp watched_frame({:hal_c2_aws, mc, status}, _state),
+    do: {{:aws, mc}, "aws", %{"status" => status}}
 
   defp watched_frame({:hal_c2_project_clones, mc, clones}, _state),
     do: {{:project_clones, mc}, "projectClones", %{"clones" => clones}}

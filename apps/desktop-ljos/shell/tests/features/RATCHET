@@ -911,6 +911,10 @@ files/search.feature: The file picker opens the chosen file
 files/search.feature: The file picker says when nothing matches
 files/search.feature: The result count summarises matches and files
 files/search.feature: The search is cleared when the user switches project
+flows/capabilities.feature: A role is taken on with another connection, which stays while it is used
+flows/capabilities.feature: An SSO profile signs in with a device code
+flows/capabilities.feature: The user adds a connection with access keys and checks who it is
+flows/capabilities.feature: The user forgets a connection's access key
 flows/editor.feature: A dragged wire only offers sockets of a matching type
 flows/editor.feature: A flow the MC holds says why
 flows/editor.feature: A node added on the canvas lands where the add menu was opened

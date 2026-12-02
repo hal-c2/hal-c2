@@ -1,0 +1,95 @@
+{
+  "nodes": [
+    {
+      "id": "validate",
+      "type": "planner.action",
+      "label": "Validate progress",
+      "config": {
+        "scope": "item",
+        "kind": "action",
+        "apply": "propose",
+        "prompt": "Check how \"{{item.title}}\" in {{project}} is really going. It is {{item.status}} and {{item.progress}}% done, planned from {{item.start}} to {{item.due}}, owned by {{item.owner}}.\n\nNotes:\n{{item.notes}}\n\nIssue: {{item.issue}}\nPull requests:\n{{item.pullRequests}}\nSubtasks:\n{{item.subtasks}}\n\nLook at the code, the commits and the pull requests to see what is actually done. Propose the progress and status that match, and say what is missing. Today is {{today}}."
+      },
+      "position": {
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": "reschedule",
+      "type": "planner.action",
+      "label": "Reschedule",
+      "config": {
+        "scope": "plan",
+        "kind": "action",
+        "apply": "propose",
+        "prompt": "Today is {{today}}. The plan:\n{{plan}}\n\nSome tasks are late or start before what they wait for ends. Propose new start and due dates so every task starts after what it waits for, late work is moved to a date it can make, and milestones move only when they have to. Give a reason for each move."
+      },
+      "position": {
+        "x": 0,
+        "y": 160
+      }
+    },
+    {
+      "id": "feedback",
+      "type": "planner.action",
+      "label": "Give feedback",
+      "config": {
+        "scope": "plan",
+        "kind": "action",
+        "apply": "propose",
+        "prompt": "Today is {{today}}. The plan:\n{{plan}}\n\nThe tasks to look at:\n{{items}}\n\nGive feedback on them as a project lead would: missing owners or dates, tasks too big to estimate, dependencies that are missing or wrong, risks nobody tracks. Put feedback about one task on that task and feedback about the whole plan on the plan. Propose changes only where the fix is clear."
+      },
+      "position": {
+        "x": 0,
+        "y": 320
+      }
+    },
+    {
+      "id": "breakdown",
+      "type": "planner.action",
+      "label": "Break down",
+      "config": {
+        "scope": "item",
+        "kind": "action",
+        "apply": "propose",
+        "prompt": "Break \"{{item.title}}\" in {{project}} into subtasks of a day or two each, planned between {{item.start}} and {{item.due}}.\n\nNotes:\n{{item.notes}}\n\nSubtasks it already has:\n{{item.subtasks}}\n\nRead the code it touches first. Add each subtask under {{item.id}}, with dates, and make a subtask wait for another where it has to."
+      },
+      "position": {
+        "x": 0,
+        "y": 480
+      }
+    },
+    {
+      "id": "status",
+      "type": "planner.action",
+      "label": "Write status update",
+      "config": {
+        "scope": "plan",
+        "kind": "action",
+        "apply": "propose",
+        "prompt": "Today is {{today}}. The plan:\n{{plan}}\n\nWrite a short status update for the people following this plan: whether it is on track, at risk or off track, what moved since the last update, and what needs a decision. Report it as the summary with its health."
+      },
+      "position": {
+        "x": 0,
+        "y": 640
+      }
+    },
+    {
+      "id": "work",
+      "type": "planner.action",
+      "label": "Start work",
+      "config": {
+        "scope": "item",
+        "kind": "work",
+        "apply": "apply",
+        "prompt": "Work on \"{{item.title}}\" in {{project}}.\n\n{{item.notes}}\n\nIssue: {{item.issue}}\nSubtasks:\n{{item.subtasks}}\n\nWhen it is ready, open a pull request that closes the issue if there is one."
+      },
+      "position": {
+        "x": 0,
+        "y": 800
+      }
+    }
+  ],
+  "edges": []
+}

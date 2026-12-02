@@ -54,6 +54,52 @@ defmodule HalC2.MemoryTest do
       assert {~s(token: "[redacted]"), 0} = Guard.redact(~s(token: "[redacted]"))
     end
 
+    test "a quote that cannot end the value does not close it, so a later secret inside goes too" do
+      assert {~s(password="[redacted]"), 1} = Guard.redact(~s(password="abc token="xyz123"))
+      assert {~s(password="[redacted]"), 1} = Guard.redact(~s(password="abc token=" xyz123"))
+      assert {~s(password="[redacted]"), 1} = Guard.redact(~s(password="abc token="/xyz123"))
+      assert {~s(password='[redacted]'), 1} = Guard.redact("password='abc api_key: 'xyz123'")
+
+      assert {~s({"password":"[redacted]","token":"[redacted]"}), 2} =
+               Guard.redact(~s({"password":"hunter22","token":"abcdef12"}))
+    end
+
+    test "a value may sit on the line after its key, but not prose, a key or an open quote" do
+      assert {~s(password=\n"ordinary note), 0} = Guard.redact(~s(password=\n"ordinary note))
+
+      assert {"password:\n  [redacted]\nuser: bob", 1} =
+               Guard.redact("password:\n  hunter2000\nuser: bob")
+
+      assert {"token:\r\n  [redacted]", 1} = Guard.redact("token:\r\n  abcdef123456")
+
+      assert {"password:\n  rotate it every month", 0} =
+               Guard.redact("password:\n  rotate it every month")
+
+      assert {"password:\n  nested:\n    k: v", 0} =
+               Guard.redact("password:\n  nested:\n    k: v")
+
+      assert {~s(password:\n  "[redacted]"\nuser: bob), 1} =
+               Guard.redact(~s(password:\n  "hunter22"\nuser: bob))
+
+      assert {~s(password:\n  "[redacted]"\nuser: bob), 1} =
+               Guard.redact(~s(password:\n  "sensitive token=xyz"\nuser: bob))
+
+      assert {~s(password:\n  '[redacted]'), 1} =
+               Guard.redact("password:\n  'abc token=' xyz123'")
+    end
+
+    test "an escaped quote does not end a quoted value, and one never closed runs to the line's end" do
+      assert {~s(password="[redacted]" user=bob), 1} =
+               Guard.redact(~s(password="abc\\"def ghi" user=bob))
+
+      assert {"secret='[redacted]' next", 1} = Guard.redact("secret='it\\'s hidden' next")
+
+      assert {~s(password="[redacted]"\nuser=bob), 1} =
+               Guard.redact(~s(password="abc def ghi\nuser=bob))
+
+      assert {~s(password=""), 0} = Guard.redact(~s(password=""))
+    end
+
     test "leaves ordinary text alone, and redacting twice changes nothing" do
       text = "The API uses tokens that expire after 15 minutes; see docs/auth.md."
       assert {^text, 0} = Guard.redact(text)
@@ -252,6 +298,23 @@ defmodule HalC2.MemoryTest do
   end
 
   describe "proposals" do
+    test "two graphs never give the same id, so an id from one cannot name a thing in the other" do
+      {:ok, input, _} =
+        Graph.check("create", %{"entities" => [%{"name" => "x", "observations" => ["y"]}]})
+
+      by = %{@by | "tier" => "untrusted-external"}
+
+      {:ok, earlier, earlier_id} =
+        Graph.propose(Graph.new(), "user", "You", "create", input, by, "why", "now")
+
+      {:ok, later, later_id} =
+        Graph.propose(Graph.new(), "user", "You", "create", input, by, "why", "now")
+
+      assert earlier_id != later_id
+      assert {:error, _} = Graph.approve(later, earlier_id, "later")
+      assert {:ok, _, _} = Graph.approve(earlier, earlier_id, "later")
+    end
+
     test "approving applies the change as the user's, keeping who proposed it" do
       {:ok, input, _} =
         Graph.check("create", %{"entities" => [%{"name" => "x", "observations" => ["y"]}]})
@@ -515,6 +578,32 @@ defmodule HalC2.MemoryServerTest do
     {:ok, _} = Memory.call("startAfresh", %{}, %{})
     assert {:ok, %{"pending" => id}} = write("t1")
     assert id != earlier
+  end
+
+  # The process cannot set the clock back; "two graphs never give the same id" covers
+  # ids repeating whatever the clock does. This is the page's refusal end to end.
+  test "the page's approval of a proposal from memory set aside is refused, and what waits now stays",
+       %{memory_file: file} do
+    start_supervised!({Memory, %{}})
+    {:ok, %{"pending" => stale}} = write("t1")
+    :ok = stop_supervised(Memory)
+    File.write!(file, "not memory")
+    start_supervised!({Memory, %{}})
+    {:ok, _} = Memory.call("startAfresh", %{}, %{})
+    {:ok, %{"pending" => waiting}} = write("t1")
+
+    assert {:error, _} = Memory.call("approve", %{"id" => stale}, %{})
+    assert [%{"id" => ^waiting}] = Memory.summary(:sys.get_state(Memory))["pending"]
+  end
+
+  test "a file from before ids had a generation is read, and new ids get one", %{
+    memory_file: file
+  } do
+    File.write!(file, ~s({"scopes":{},"pending":[],"next":7}))
+    start_supervised!({Memory, %{}})
+    {:ok, %{"pending" => id}} = write("t1")
+
+    assert id =~ ~r/^p[A-Za-z0-9_-]{8}-7$/
   end
 
   test "starting afresh keeps every unreadable file set aside before", %{memory_file: file} do
