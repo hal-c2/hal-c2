@@ -124,7 +124,33 @@ defmodule HalC2.AgentMicroVMTest do
     end
   end
 
-  test "the owning MC's project row names the microVM tier and its setup failure", %{
+  test "the owning MC's project row names the microVM tier and its checked answer", %{
+    workspace: workspace
+  } do
+    project = %{"id" => "p1", "workspaceRoot" => workspace}
+    settings = %{"projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => "microvm"}}}
+
+    missing = "The agent microVM has no cloud-hypervisor at /nowhere/cloud-hypervisor."
+
+    assert AgentSandbox.state(project, settings, %{"microvm" => {:error, missing}}) ==
+             %{"on" => true, "tier" => "microvm", "reason" => missing}
+
+    assert AgentSandbox.state(project, settings, %{"microvm" => {:ok, MicroVM}}) == %{
+             "on" => true,
+             "tier" => "microvm",
+             "driver" => "microvm"
+           }
+
+    # Not checked yet: only that it is on, as the OS tier says while unknown. An
+    # answer for the OS tier is not this tier's.
+    assert AgentSandbox.state(project, settings, nil) == %{"on" => true, "tier" => "microvm"}
+
+    assert AgentSandbox.state(project, settings, %{
+             "os" => {:ok, HalC2.AgentSandbox.Bubblewrap}
+           }) == %{"on" => true, "tier" => "microvm"}
+  end
+
+  test "the project row does not run the microVM check itself", %{
     workspace: workspace,
     dir: dir
   } do
@@ -135,17 +161,23 @@ defmodule HalC2.AgentMicroVMTest do
     project = %{"id" => "p1", "workspaceRoot" => workspace}
     settings = %{"projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => "microvm"}}}
 
-    assert %{"on" => true, "tier" => "microvm", "reason" => reason} =
-             AgentSandbox.state(project, settings, nil)
-
+    # The check itself would refuse (there is no image), yet the row follows only
+    # the injected answer, so `state/3` cannot have run it. Before the fix the
+    # first assertion said the missing cloud-hypervisor instead.
+    assert {:error, reason} = MicroVM.check()
     assert reason =~ "cloud-hypervisor"
-    make_image(image)
 
-    assert AgentSandbox.state(project, settings, nil) == %{
-             "on" => true,
-             "tier" => "microvm",
-             "driver" => "microvm"
-           }
+    assert AgentSandbox.state(project, settings, %{"microvm" => {:ok, MicroVM}}) ==
+             %{"on" => true, "tier" => "microvm", "driver" => "microvm"}
+
+    assert AgentSandbox.state(project, settings, nil) == %{"on" => true, "tier" => "microvm"}
+
+    # And with a good image the row still follows the injected answer, not a check.
+    make_image(image)
+    assert MicroVM.check() == :ok
+
+    assert AgentSandbox.state(project, settings, %{"microvm" => {:error, "checked: no"}}) ==
+             %{"on" => true, "tier" => "microvm", "reason" => "checked: no"}
   end
 
   defp spec(workspace) do

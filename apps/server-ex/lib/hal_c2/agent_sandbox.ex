@@ -97,17 +97,25 @@ defmodule HalC2.AgentSandbox do
     with {:ok, driver} <- driver(tier), :ok <- driver.check(), do: {:ok, driver}
   end
 
+  @typedoc "Whether this machine can make one tier: its driver, or why it cannot."
+  @type machine_answer :: {:ok, module} | {:error, String.t()}
+
+  @typedoc "The already-checked `machine_answer` of each tier; a missing tier is unknown."
+  @type machines :: %{optional(String.t()) => machine_answer}
+
   @doc """
   What `project`'s row says of its containment (`agentSandbox`, put there by
   `HalC2.Shell`): `"on"`, its `"tier"`, and while on the `"driver"` this machine
-  makes it with or the `"reason"` it cannot. `machine` is the already-checked OS
-  answer, or nil until known; a microVM project gets its own inexpensive check.
+  makes it with or the `"reason"` it cannot. `machines` holds the already-checked
+  answer of each tier (checked off the Shell, beside the provider list); a tier
+  without an answer yet says only that it is on. This does no I/O: the real check
+  runs again at turn start (`spec/1`), which stays fail-closed.
   """
-  @spec state(map, map, nil | {:ok, module} | {:error, String.t()}) :: map
-  def state(project, settings, os_machine) do
+  @spec state(map, map, machines | nil) :: map
+  def state(project, settings, machines) do
     resolved = HalC2.Settings.resolve(settings, project["id"])
     tier = tier(resolved["agentSandbox"])
-    machine = if tier == "microvm", do: machine(tier), else: os_machine
+    machine = Map.get(machines || %{}, tier)
 
     if tier != "off" do
       state = %{"on" => true, "tier" => tier}

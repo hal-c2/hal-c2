@@ -166,7 +166,7 @@ defmodule HalC2.AgentSandboxTest do
 
     test "is off unless the project or the environment turns it on" do
       project = %{"id" => "p1", "workspaceRoot" => "/srv/shop"}
-      machine = {:ok, Bubblewrap}
+      machine = %{"os" => {:ok, Bubblewrap}}
 
       assert AgentSandbox.state(project, %{}, machine) == %{"on" => false, "tier" => "off"}
 
@@ -189,21 +189,24 @@ defmodule HalC2.AgentSandboxTest do
     test "names the driver this machine sandboxes with, or why it cannot" do
       project = %{"id" => "p1", "workspaceRoot" => "/srv/shop"}
 
-      assert AgentSandbox.state(project, @on, {:ok, Seatbelt}) ==
+      assert AgentSandbox.state(project, @on, %{"os" => {:ok, Seatbelt}}) ==
                %{"on" => true, "tier" => "os", "driver" => "seatbelt"}
 
-      assert AgentSandbox.state(project, @on, {:error, "needs socat"}) ==
+      assert AgentSandbox.state(project, @on, %{"os" => {:error, "needs socat"}}) ==
                %{"on" => true, "tier" => "os", "reason" => "needs socat"}
 
-      # Not checked yet: only that it is on.
+      # Not checked yet: only that it is on. Another tier's answer is not this one's.
       assert AgentSandbox.state(project, @on, nil) == %{"on" => true, "tier" => "os"}
+
+      assert AgentSandbox.state(project, @on, %{"microvm" => {:error, "needs /dev/kvm"}}) ==
+               %{"on" => true, "tier" => "os"}
     end
 
     test "says a project holding the home folder cannot be contained" do
       home = %{"id" => "p1", "workspaceRoot" => HalC2.Paths.user_home()}
 
       assert %{"on" => true, "reason" => reason} =
-               AgentSandbox.state(home, @on, {:ok, Bubblewrap})
+               AgentSandbox.state(home, @on, %{"os" => {:ok, Bubblewrap}})
 
       assert reason =~ "holds your home folder"
     end
