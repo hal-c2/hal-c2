@@ -155,17 +155,10 @@ defmodule HalC2.Flows.ShippedTest do
   end
 
   # Waits for flows' boot to end; a temporary child that ended is no longer listed.
+  # The boot step starts the flows as it starts, and answers a call only once it has.
   defp await_boot(flows) do
-    case List.keyfind(Supervisor.which_children(flows), :boot, 0) do
-      {:boot, boot, _, _} when is_pid(boot) ->
-        ref = Process.monitor(boot)
-
-        assert_receive {:DOWN, ^ref, :process, ^boot, reason} when reason in [:normal, :noproc],
-                       60_000
-
-      _ ->
-        :ok
-    end
+    {_, start, _, _} = List.keyfind(Supervisor.which_children(flows), {Flows.Boot, :start}, 0)
+    :sys.get_state(start)
   end
 
   defp rpc(method, input), do: Rpc.handle(method, Map.put_new(input, "flowId", @flow))

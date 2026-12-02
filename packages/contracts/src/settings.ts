@@ -1470,6 +1470,15 @@ export const ServerSettings = Schema.Struct({
   pullRequestMergeMethod: Schema.NullOr(PullRequestMergeMethod).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /**
+   * Whether a thread's agent is woken when a pull request it links has news
+   * (reviews, comments, checks, conflicts, the merge queue, a merge or a
+   * close), so agents never poll the host themselves. Server-authoritative:
+   * the MC does the waking. While off, links still sync for the UI and the
+   * news is not marked heard, so turning it back on delivers what changed
+   * in one message, as a settled thread brought back hears it.
+   */
+  pullRequestWakesEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 
   // Legacy single-instance-per-driver settings. Continues to be the source
   // of truth until `providerInstances` (below) lands per-driver migration
@@ -1775,6 +1784,7 @@ export const ServerSettingsPatch = Schema.Struct({
   threadTitleInstructions: Schema.optionalKey(TrimmedString),
   sourceControlWriterModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   pullRequestMergeMethod: Schema.optionalKey(Schema.NullOr(PullRequestMergeMethod)),
+  pullRequestWakesEnabled: Schema.optionalKey(Schema.Boolean),
   providers: Schema.optionalKey(
     Schema.Struct({
       codex: Schema.optionalKey(CodexSettingsPatch),

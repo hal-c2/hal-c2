@@ -69,7 +69,16 @@ defmodule HalC2.PullRequestsTest do
         "state" => "ERROR",
         "targetUrl" => "https://deploy"
       },
-      %{"__typename" => "CheckRun", "name" => "", "context" => nil}
+      %{"__typename" => "CheckRun", "name" => "", "context" => nil},
+      # A failing context blank once trimmed is not named either, and a named
+      # one is stored trimmed: `failedChecks` come from these names.
+      %{"__typename" => "StatusContext", "context" => "  ", "state" => "FAILURE"},
+      %{
+        "__typename" => "CheckRun",
+        "name" => " lint ",
+        "status" => "COMPLETED",
+        "conclusion" => "FAILURE"
+      }
     ]
 
     assert GitHub.checks(raw) == [
@@ -90,7 +99,8 @@ defmodule HalC2.PullRequestsTest do
                "status" => "failure",
                "description" => nil,
                "url" => "https://deploy"
-             }
+             },
+             %{"name" => "lint", "status" => "failure", "description" => nil, "url" => nil}
            ]
 
     # A run still going outranks a finished run of the same check, in either order.
