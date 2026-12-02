@@ -8,8 +8,11 @@
 // search shows only rows for the query typed now (or, while a newer one is out, the
 // last one's), none once a search is refused, the links only the shown page's,
 // a spinner only while the newest question is out, and no answer older than the
-// Space's dead links already shown replaces them. Once a refresh is asked and every
-// answer comes in, newest first, each list is the MC's answer as it is now.
+// Space's dead links already shown replaces them. A refresh while its question is out
+// asks nothing then and once more after the answer, so writes faster than the MC
+// answers never keep a list from showing; a refusal of a question since asked again
+// is nobody's news. Once a refresh is asked and every answer comes in, newest first,
+// each list is the MC's answer as it is now.
 
 #include "Prop.h"
 
@@ -48,11 +51,13 @@ struct Sut {
   QAbstractItemModelTester dead{links.deadLinks()};
   std::vector<Waiting> waiting;
   // The newest question of each kind still out (0 for none), and whether the last
-  // search or page question was refused.
+  // question of each was refused.
   int liveSearch = 0;
   int livePage = 0;
+  int liveDead = 0;
   bool searchRefused = false;
   bool pageRefused = false;
+  bool deadRefused = false;
   // How many writes the dead links shown had seen, -1 before any.
   int deadSeen = -1;
 };
@@ -94,6 +99,8 @@ void ask(const Model& model, Sut& sut, Kind kind, const Next& request) {
   } else if (kind == Kind::Page) {
     sut.livePage = request->token;
     sut.pageRefused = false;
+  } else {
+    sut.liveDead = request->token;
   }
   sut.waiting.push_back({kind, request->token, answerTo(model, kind, request->payload)});
 }
@@ -120,7 +127,7 @@ void check(const Model& model, Sut& sut) {
   RC_ASSERT(sut.links.shown() == !model.shown.isEmpty());
   RC_ASSERT(sut.links.pageId() == model.shown);
   RC_ASSERT(sut.links.loading() == (sut.livePage != 0));
-  RC_ASSERT(sut.links.failed() == sut.pageRefused);
+  RC_ASSERT(sut.links.failed() == (sut.pageRefused || sut.deadRefused));
   for (const QString& page : column(sut.links.outgoing(), QStringLiteral("targetTitle"))) RC_ASSERT(page == model.shown);
   for (const QString& page : column(sut.links.backlinks(), QStringLiteral("sourceTitle"))) RC_ASSERT(page == model.shown);
 
@@ -134,35 +141,68 @@ void check(const Model& model, Sut& sut) {
   }
 }
 
-void answer(Sut& sut, size_t index, bool refuse) {
+// The MC answers one question; an answer asks what a refresh wanted meanwhile, and a
+// refusal is said only for the question asked last, as the controller does.
+void answer(const Model& model, Sut& sut, size_t index, bool refuse) {
   const Sut::Waiting waiting = sut.waiting.at(index);
   sut.waiting.erase(sut.waiting.begin() + static_cast<std::ptrdiff_t>(index));
+  const auto settle = [&](int& live, bool* refused) {
+    const bool current = waiting.token == live;
+    if (current) {
+      live = 0;
+      if (refused) *refused = refuse;
+    }
+    return current;
+  };
   switch (waiting.kind) {
-    case Kind::Search:
-      if (waiting.token == sut.liveSearch) {
-        sut.liveSearch = 0;
-        sut.searchRefused = refuse;
+    case Kind::Search: {
+      const bool current = settle(sut.liveSearch, &sut.searchRefused);
+      if (refuse) {
+        RC_ASSERT(sut.search.failedRequest(waiting.token) == current);
+      } else {
+        const auto next = sut.search.receive(waiting.token, waiting.answer);
+        if (!current) RC_ASSERT(!next);
+        ask(model, sut, Kind::Search, next);
       }
-      refuse ? sut.search.failedRequest(waiting.token) : sut.search.receive(waiting.token, waiting.answer);
       break;
-    case Kind::Page:
-      if (waiting.token == sut.livePage) {
-        sut.livePage = 0;
-        sut.pageRefused = refuse;
+    }
+    case Kind::Page: {
+      const bool current = settle(sut.livePage, &sut.pageRefused);
+      if (refuse) {
+        RC_ASSERT(sut.links.failedPage(waiting.token) == current);
+      } else {
+        const auto next = sut.links.receivePage(waiting.token, waiting.answer);
+        if (!current) RC_ASSERT(!next);
+        ask(model, sut, Kind::Page, next);
       }
-      refuse ? sut.links.failedPage(waiting.token) : sut.links.receivePage(waiting.token, waiting.answer);
       break;
-    case Kind::Dead:
-      refuse ? sut.links.failedDead(waiting.token) : sut.links.receiveDead(waiting.token, waiting.answer);
+    }
+    case Kind::Dead: {
+      const bool current = settle(sut.liveDead, nullptr);
+      if (refuse) {
+        RC_ASSERT(sut.links.failedDead(waiting.token) == current);
+        if (current) sut.deadRefused = true;
+      } else {
+        if (current) sut.deadRefused = false;
+        const auto next = sut.links.receiveDead(waiting.token, waiting.answer);
+        if (!current) RC_ASSERT(!next);
+        ask(model, sut, Kind::Dead, next);
+      }
       break;
+    }
   }
 }
 
-// What the controller asks after the MC writes, or the user refreshes the links.
+// What the controller asks after the MC writes, or the user refreshes the links. A
+// question already out is not asked again yet.
 void refresh(const Model& model, Sut& sut) {
-  ask(model, sut, Kind::Dead, sut.links.refreshDead(kSpace));
-  ask(model, sut, Kind::Search, sut.search.refresh(kSpace));
-  ask(model, sut, Kind::Page, sut.links.refreshPage(kSpace));
+  const auto coalesced = [&](Kind kind, int live, const auto& request) {
+    if (live != 0) RC_ASSERT(!request);
+    ask(model, sut, kind, request);
+  };
+  coalesced(Kind::Dead, sut.liveDead, sut.links.refreshDead(kSpace));
+  coalesced(Kind::Search, sut.liveSearch, sut.search.refresh(kSpace));
+  coalesced(Kind::Page, sut.livePage, sut.links.refreshPage(kSpace));
 }
 
 struct Type : Command {
@@ -224,8 +264,8 @@ struct Leave : Command {
   }
   void run(const Model& before, Sut& sut) const override {
     const Model model = nextState(before);
-    sut.liveSearch = sut.livePage = 0;
-    sut.searchRefused = sut.pageRefused = false;
+    sut.liveSearch = sut.livePage = sut.liveDead = 0;
+    sut.searchRefused = sut.pageRefused = sut.deadRefused = false;
     sut.deadSeen = -1;
     sut.search.clear();
     sut.links.reset();
@@ -250,7 +290,7 @@ struct Answer : Command {
   bool refuse = *rc::gen::weightedElement<bool>({{1, true}, {4, false}});
 
   void run(const Model& model, Sut& sut) const override {
-    if (!sut.waiting.empty()) answer(sut, static_cast<size_t>(pick) % sut.waiting.size(), refuse);
+    if (!sut.waiting.empty()) answer(model, sut, static_cast<size_t>(pick) % sut.waiting.size(), refuse);
     check(model, sut);
   }
   void show(std::ostream& os) const override { os << "Answer(" << pick << (refuse ? " refused)" : ")"); }
@@ -260,11 +300,12 @@ struct Answer : Command {
 struct Settle : Command {
   void run(const Model& model, Sut& sut) const override {
     refresh(model, sut);
-    while (!sut.waiting.empty()) answer(sut, sut.waiting.size() - 1, false);
+    while (!sut.waiting.empty()) answer(model, sut, sut.waiting.size() - 1, false);
     check(model, sut);
     const QString seen = QString::number(model.writes);
     RC_ASSERT(!sut.search.loading());
     RC_ASSERT(!sut.links.loading());
+    RC_ASSERT(!sut.links.failed());
     RC_ASSERT(column(sut.links.deadLinks(), QStringLiteral("raw")) == QStringList{seen});
     const QString query = model.query.trimmed();
     RC_ASSERT(column(sut.search.results(), QStringLiteral("snippet")) == (query.isEmpty() ? QStringList{} : QStringList{seen}));

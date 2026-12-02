@@ -82,6 +82,67 @@ private slots:
     QVERIFY(search.failed());
     QCOMPARE(search.results()->rowCount(), 0);
   }
+
+  // Each refresh discarded the search still out and asked again, so writes faster
+  // than the MC answered kept the results from ever showing. Now a refresh waits for
+  // the answer and asks once more after it.
+  void aRefreshWhileAskingAsksOnceMoreAfterTheAnswer() {
+    const QString space = QStringLiteral("space-1");
+    SpaceSearch search;
+    const auto first = search.run(space, QStringLiteral("alpha"));
+    QVERIFY(first.has_value());
+    QVERIFY(!search.refresh(space).has_value());
+    QVERIFY(!search.refresh(space).has_value());
+    const auto again = search.receive(first->token, {{QStringLiteral("results"), QJsonArray{QJsonObject{{QStringLiteral("pageId"), QStringLiteral("page-1")}}}}});
+    QCOMPARE(search.results()->rowCount(), 1);
+    QVERIFY(again.has_value());
+    QVERIFY(search.loading());
+    QVERIFY(!search.receive(again->token, {}).has_value());
+
+    SpaceLinks links;
+    const auto dead = links.refreshDead(space);
+    QVERIFY(dead.has_value());
+    QVERIFY(!links.refreshDead(space).has_value());
+    QVERIFY(links.receiveDead(dead->token, {}).has_value());
+
+    const auto page = links.open(space, QStringLiteral("page-1"));
+    QVERIFY(page.has_value());
+    QVERIFY(!links.refreshPage(space).has_value());
+    QVERIFY(links.receivePage(page->token, {}).has_value());
+  }
+
+  // A refusal of a question since asked again was said as a toast, though nothing
+  // the user sees came from it.
+  void anOlderQuestionsRefusalIsNobodysNews() {
+    const QString space = QStringLiteral("space-1");
+    SpaceSearch search;
+    const auto alpha = search.run(space, QStringLiteral("alpha"));
+    const auto beta = search.run(space, QStringLiteral("beta"));
+    QVERIFY(!search.failedRequest(alpha->token));
+    QVERIFY(!search.failed());
+    QVERIFY(search.failedRequest(beta->token));
+
+    SpaceLinks links;
+    const auto first = links.open(space, QStringLiteral("page-1"));
+    const auto second = links.open(space, QStringLiteral("page-2"));
+    QVERIFY(!links.failedPage(first->token));
+    QVERIFY(links.failedPage(second->token));
+  }
+
+  // A refused dead-link question said nothing in the panel, so a stale count looked
+  // current.
+  void aDeadLinkRefusalShowsUntilTheyAreRead() {
+    const QString space = QStringLiteral("space-1");
+    SpaceLinks links;
+    const auto first = links.refreshDead(space);
+    QVERIFY(links.failedDead(first->token));
+    QVERIFY(links.failed());
+    const auto second = links.refreshDead(space);
+    QVERIFY(second.has_value());
+    QVERIFY(links.failed());
+    links.receiveDead(second->token, {{QStringLiteral("deadLinks"), QJsonArray{}}});
+    QVERIFY(!links.failed());
+  }
 };
 
 QTEST_GUILESS_MAIN(SpaceSearchLinksRegression)

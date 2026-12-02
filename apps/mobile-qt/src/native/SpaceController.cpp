@@ -586,6 +586,8 @@ SpaceSearch::SpaceSearch(QObject* parent)
 
 SpaceSearch::Next SpaceSearch::run(const QString& spaceId, const QString& query) {
   m_query = query;
+  m_spaceId = spaceId;
+  m_again = false;
   const QString trimmed = query.trimmed();
   if (trimmed.isEmpty() || spaceId.isEmpty()) {
     m_token++;
@@ -606,6 +608,11 @@ SpaceSearch::Next SpaceSearch::run(const QString& spaceId, const QString& query)
 
 SpaceSearch::Next SpaceSearch::refresh(const QString& spaceId) {
   if (m_query.trimmed().isEmpty() || spaceId.isEmpty()) return std::nullopt;
+  if (m_loading) {
+    m_spaceId = spaceId;
+    m_again = true;
+    return std::nullopt;
+  }
   return run(spaceId, m_query);
 }
 
@@ -614,13 +621,14 @@ void SpaceSearch::clear() {
   m_token++;
   m_query.clear();
   m_loading = false;
+  m_again = false;
   m_failed = false;
   m_results->setRows({});
   emit changed();
 }
 
-void SpaceSearch::receive(int token, const QJsonObject& result) {
-  if (token != m_token) return;
+SpaceSearch::Next SpaceSearch::receive(int token, const QJsonObject& result) {
+  if (token != m_token || !m_loading) return std::nullopt;
   m_loading = false;
   m_failed = false;
   QList<QVariantMap> rows;
@@ -638,15 +646,19 @@ void SpaceSearch::receive(int token, const QJsonObject& result) {
   }
   m_results->setRows(rows);
   emit changed();
+  if (std::exchange(m_again, false)) return run(m_spaceId, m_query);
+  return std::nullopt;
 }
 
-void SpaceSearch::failedRequest(int token) {
-  if (token != m_token) return;
+bool SpaceSearch::failedRequest(int token) {
+  if (token != m_token || !m_loading) return false;
   m_loading = false;
+  m_again = false;
   m_failed = true;
   // An earlier query's results never show under a failed one.
   m_results->setRows({});
   emit changed();
+  return true;
 }
 
 SpaceLinks::SpaceLinks(QObject* parent)
@@ -663,6 +675,8 @@ SpaceLinks::Next SpaceLinks::open(const QString& spaceId, const QString& pageId)
   }
   m_shown = true;
   m_pageId = pageId;
+  m_pageSpaceId = spaceId;
+  m_pageAgain = false;
   m_failed = false;
   if (spaceId.isEmpty() || pageId.isEmpty()) {
     m_pageToken++;
@@ -680,17 +694,30 @@ SpaceLinks::Next SpaceLinks::open(const QString& spaceId, const QString& pageId)
 
 SpaceLinks::Next SpaceLinks::refreshPage(const QString& spaceId) {
   if (!m_shown) return std::nullopt;
+  if (m_loading) {
+    m_pageSpaceId = spaceId;
+    m_pageAgain = true;
+    return std::nullopt;
+  }
   return open(spaceId, m_pageId);
 }
 
 SpaceLinks::Next SpaceLinks::refreshDead(const QString& spaceId) {
   if (spaceId.isEmpty()) {
     m_deadToken++;
+    m_deadLoading = m_deadAgain = m_deadFailed = false;
     m_deadLinks->setRows({});
     emit changed();
     return std::nullopt;
   }
+  if (m_deadLoading) {
+    m_deadSpaceId = spaceId;
+    m_deadAgain = true;
+    return std::nullopt;
+  }
   const int token = ++m_deadToken;
+  m_deadSpaceId = spaceId;
+  m_deadLoading = true;
   return Request{token, QJsonObject{{QStringLiteral("spaceId"), spaceId}}};
 }
 
@@ -699,6 +726,7 @@ void SpaceLinks::close() {
   m_pageToken++;
   m_shown = false;
   m_loading = false;
+  m_pageAgain = false;
   m_failed = false;
   m_pageId.clear();
   m_outgoing->setRows({});
@@ -711,6 +739,7 @@ void SpaceLinks::reset() {
   m_deadToken++;
   m_shown = false;
   m_loading = false;
+  m_pageAgain = m_deadLoading = m_deadAgain = m_deadFailed = false;
   m_failed = false;
   m_pageId.clear();
   m_outgoing->setRows({});
@@ -719,8 +748,8 @@ void SpaceLinks::reset() {
   emit changed();
 }
 
-void SpaceLinks::receivePage(int token, const QJsonObject& result) {
-  if (token != m_pageToken) return;
+SpaceLinks::Next SpaceLinks::receivePage(int token, const QJsonObject& result) {
+  if (token != m_pageToken || !m_loading) return std::nullopt;
   m_loading = false;
   m_failed = false;
   QList<QVariantMap> outgoing;
@@ -757,17 +786,23 @@ void SpaceLinks::receivePage(int token, const QJsonObject& result) {
   }
   m_backlinks->setRows(backlinks);
   emit changed();
+  if (m_pageAgain) return open(m_pageSpaceId, m_pageId);
+  return std::nullopt;
 }
 
-void SpaceLinks::failedPage(int token) {
-  if (token != m_pageToken) return;
+bool SpaceLinks::failedPage(int token) {
+  if (token != m_pageToken || !m_loading) return false;
   m_loading = false;
+  m_pageAgain = false;
   m_failed = true;
   emit changed();
+  return true;
 }
 
-void SpaceLinks::receiveDead(int token, const QJsonObject& result) {
-  if (token != m_deadToken) return;
+SpaceLinks::Next SpaceLinks::receiveDead(int token, const QJsonObject& result) {
+  if (token != m_deadToken || !m_deadLoading) return std::nullopt;
+  m_deadLoading = false;
+  m_deadFailed = false;
   QList<QVariantMap> rows;
   const QJsonArray deadArr = result.value(QLatin1String("deadLinks")).toArray();
   for (int i = 0; i < deadArr.size(); ++i) {
@@ -788,11 +823,17 @@ void SpaceLinks::receiveDead(int token, const QJsonObject& result) {
   }
   m_deadLinks->setRows(rows);
   emit changed();
+  if (std::exchange(m_deadAgain, false)) return refreshDead(m_deadSpaceId);
+  return std::nullopt;
 }
 
-void SpaceLinks::failedDead(int token) {
-  if (token != m_deadToken) return;
+bool SpaceLinks::failedDead(int token) {
+  if (token != m_deadToken || !m_deadLoading) return false;
+  m_deadLoading = false;
+  m_deadAgain = false;
+  m_deadFailed = true;
   emit changed();
+  return true;
 }
 
 SpacePages::SpacePages(QObject* parent)
@@ -1824,6 +1865,15 @@ void SpaceController::unfollow() {
 
 void SpaceController::call(const QString& method, QJsonObject payload, std::function<void(const QJsonObject&)> done,
                            std::function<QString(const QJsonObject&)> refused) {
+  callWith(method, std::move(payload), std::move(done),
+           [refused](const QJsonObject& detail) -> std::optional<QString> {
+             return refused ? refused(detail) : QString();
+           });
+}
+
+void SpaceController::callWith(const QString& method, QJsonObject payload,
+                               std::function<void(const QJsonObject&)> done,
+                               std::function<std::optional<QString>(const QJsonObject&)> refused) {
   // The Spaces and a project's files are no Space's. What is on a file's page is its
   // project Space's.
   if (method != QLatin1String("list") && method != QLatin1String("create") && method != QLatin1String("page.openFile") &&
@@ -1843,8 +1893,9 @@ void SpaceController::call(const QString& method, QJsonObject payload, std::func
   m_client->call(this, m_client->environment(), QStringLiteral("space.") + method, payload,
                  [this, done, refused](const QJsonValue& result, const std::optional<QString>& error) {
                    if (error) {
-                     const QString said = refused ? refused(result.toObject()) : QString();
-                     refuse(said.isEmpty() ? *error : said);
+                     const std::optional<QString> said = refused(result.toObject());
+                     if (!said) return;
+                     refuse(said->isEmpty() ? *error : *said);
                    } else if (done) {
                      done(result.toObject());
                    }
@@ -2163,12 +2214,11 @@ void SpaceController::runSearch(const QString& query) {
 void SpaceController::askSearch(const SpaceSearch::Next& request) {
   if (!request) return;
   const int token = request->token;
-  call(
+  callWith(
       QStringLiteral("search"), request->payload,
-      [this, token](const QJsonObject& result) { search()->receive(token, result); },
+      [this, token](const QJsonObject& result) { askSearch(search()->receive(token, result)); },
       [this, token](const QJsonObject&) {
-        search()->failedRequest(token);
-        return QString();
+        return search()->failedRequest(token) ? std::optional<QString>(QString()) : std::nullopt;
       });
 }
 
@@ -2220,24 +2270,22 @@ void SpaceController::refreshLinks() {
 void SpaceController::askPageLinks(const SpaceLinks::Next& request) {
   if (!request) return;
   const int token = request->token;
-  call(
+  callWith(
       QStringLiteral("page.links"), request->payload,
-      [this, token](const QJsonObject& result) { links()->receivePage(token, result); },
+      [this, token](const QJsonObject& result) { askPageLinks(links()->receivePage(token, result)); },
       [this, token](const QJsonObject&) {
-        links()->failedPage(token);
-        return QString();
+        return links()->failedPage(token) ? std::optional<QString>(QString()) : std::nullopt;
       });
 }
 
 void SpaceController::askDeadLinks(const SpaceLinks::Next& request) {
   if (!request) return;
   const int token = request->token;
-  call(
+  callWith(
       QStringLiteral("links.dead"), request->payload,
-      [this, token](const QJsonObject& result) { links()->receiveDead(token, result); },
+      [this, token](const QJsonObject& result) { askDeadLinks(links()->receiveDead(token, result)); },
       [this, token](const QJsonObject&) {
-        links()->failedDead(token);
-        return QString();
+        return links()->failedDead(token) ? std::optional<QString>(QString()) : std::nullopt;
       });
 }
 

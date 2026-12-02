@@ -202,10 +202,14 @@ public:
   SpaceRows* results() const { return m_results; }
 
   Next run(const QString& spaceId, const QString& query);
+  // Asks again for the query, or, while it is out, once more after its answer: a slow
+  // MC still answers instead of every refresh discarding the answer before it lands.
   Next refresh(const QString& spaceId);
   void clear();
-  void receive(int token, const QJsonObject& result);
-  void failedRequest(int token);
+  // Takes the answer; returns what a refresh asked for meanwhile.
+  Next receive(int token, const QJsonObject& result);
+  // Whether the refused question was the one asked last: an older one's is nobody's news.
+  bool failedRequest(int token);
 
 signals:
   void changed();
@@ -213,8 +217,10 @@ signals:
 private:
   SpaceRows* m_results;
   QString m_query;
+  QString m_spaceId;
   int m_token = 0;
   bool m_loading = false;
+  bool m_again = false;
   bool m_failed = false;
 };
 
@@ -252,21 +258,26 @@ public:
   bool shown() const { return m_shown; }
   QString pageId() const { return m_pageId; }
   bool loading() const { return m_loading; }
-  bool failed() const { return m_failed; }
+  // The page's links, or the Space's dead links, could not be read; a dead-link refusal
+  // stays until the dead links are read again.
+  bool failed() const { return m_failed || m_deadFailed; }
   int deadCount() const { return m_deadLinks->rowCount(); }
   SpaceRows* outgoing() const { return m_outgoing; }
   SpaceRows* backlinks() const { return m_backlinks; }
   SpaceRows* deadLinks() const { return m_deadLinks; }
 
   Next open(const QString& spaceId, const QString& pageId);
+  // Each refresh asks again, or, while its question is out, once more after the answer.
   Next refreshPage(const QString& spaceId);
   Next refreshDead(const QString& spaceId);
   void close();
   void reset();
-  void receivePage(int token, const QJsonObject& result);
-  void failedPage(int token);
-  void receiveDead(int token, const QJsonObject& result);
-  void failedDead(int token);
+  // Each receive returns what a refresh asked for meanwhile; each failed whether the
+  // refused question was the one asked last.
+  Next receivePage(int token, const QJsonObject& result);
+  bool failedPage(int token);
+  Next receiveDead(int token, const QJsonObject& result);
+  bool failedDead(int token);
 
 signals:
   void changed();
@@ -276,9 +287,15 @@ private:
   SpaceRows* m_backlinks;
   SpaceRows* m_deadLinks;
   QString m_pageId;
+  QString m_pageSpaceId;
+  QString m_deadSpaceId;
   bool m_shown = false;
   bool m_loading = false;
   bool m_failed = false;
+  bool m_pageAgain = false;
+  bool m_deadLoading = false;
+  bool m_deadAgain = false;
+  bool m_deadFailed = false;
   int m_pageToken = 0;
   int m_deadToken = 0;
 };
@@ -787,6 +804,10 @@ private:
   // returns for its detail.
   void call(const QString& method, QJsonObject payload, std::function<void(const QJsonObject& result)> done = {},
             std::function<QString(const QJsonObject& detail)> refused = {});
+  // call, where `refused` returns nullopt when the refusal is nobody's news (an answer
+  // to a question since asked again), and nothing is said.
+  void callWith(const QString& method, QJsonObject payload, std::function<void(const QJsonObject& result)> done,
+                std::function<std::optional<QString>(const QJsonObject& detail)> refused);
   void refuse(const QString& message);
   void exportPage(const QString& pageId, std::function<void(const QString& markdown)> done);
   void importMarkdown(const QString& markdown);
