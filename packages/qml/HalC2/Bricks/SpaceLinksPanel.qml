@@ -134,7 +134,11 @@ Rectangle {
                             implicitHeight: backContent.implicitHeight + 14
                             radius: Theme.radiusMd
                             color: panel.raised
-                            border.color: backArea.containsMouse ? panel.accent : panel.lineColor
+                            border.color: backArea.containsMouse || activeFocus ? panel.accent : panel.lineColor
+                            activeFocusOnTab: true
+                            Keys.onReturnPressed: backArea.clicked(null)
+                            Keys.onEnterPressed: backArea.clicked(null)
+                            Keys.onSpacePressed: backArea.clicked(null)
 
                             MouseArea {
                                 id: backArea
@@ -235,7 +239,11 @@ Rectangle {
                             implicitHeight: outContent.implicitHeight + 14
                             radius: Theme.radiusMd
                             color: panel.raised
-                            border.color: outRow.dead ? panel.danger : outArea.containsMouse ? panel.accent : panel.lineColor
+                            border.color: outRow.dead ? panel.danger : outArea.containsMouse || activeFocus ? panel.accent : panel.lineColor
+                            activeFocusOnTab: true
+                            Keys.onReturnPressed: outArea.clicked(null)
+                            Keys.onEnterPressed: outArea.clicked(null)
+                            Keys.onSpacePressed: outArea.clicked(null)
 
                             MouseArea {
                                 id: outArea
@@ -326,7 +334,11 @@ Rectangle {
                             implicitHeight: deadContent.implicitHeight + 14
                             radius: Theme.radiusMd
                             color: panel.raised
-                            border.color: deadArea.containsMouse ? panel.danger : panel.lineColor
+                            border.color: deadArea.containsMouse || activeFocus ? panel.danger : panel.lineColor
+                            activeFocusOnTab: true
+                            Keys.onReturnPressed: deadArea.clicked(null)
+                            Keys.onEnterPressed: deadArea.clicked(null)
+                            Keys.onSpacePressed: deadArea.clicked(null)
 
                             MouseArea {
                                 id: deadArea

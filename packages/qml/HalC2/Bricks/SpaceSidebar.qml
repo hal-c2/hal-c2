@@ -171,6 +171,25 @@ Rectangle {
             Keys.onEscapePressed: sidebar.naming = ""
         }
 
+        // The field follows the controller: a search it clears, or another Space, empties it.
+        Connections {
+            target: Spaces
+
+            function onSpaceIdChanged() {
+                searchDebounce.stop();
+                searchField.text = "";
+            }
+        }
+
+        Connections {
+            target: Spaces.search
+
+            function onChanged() {
+                if (!Spaces.search.active && !searchDebounce.running)
+                    searchField.text = "";
+            }
+        }
+
         Timer {
             id: searchDebounce
 
@@ -266,7 +285,11 @@ Rectangle {
                 width: ListView.view.width
                 implicitHeight: hitContent.implicitHeight + 12
                 radius: Theme.radiusSm
-                color: selected ? sidebar.selectedFill : hitMouse.containsMouse ? sidebar.hoverFill : "transparent"
+                color: selected ? sidebar.selectedFill : hitMouse.containsMouse || activeFocus ? sidebar.hoverFill : "transparent"
+                activeFocusOnTab: true
+                Keys.onReturnPressed: hitMouse.clicked(null)
+                Keys.onEnterPressed: hitMouse.clicked(null)
+                Keys.onSpacePressed: hitMouse.clicked(null)
 
                 MouseArea {
                     id: hitMouse
@@ -365,6 +388,8 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    Accessible.role: Accessible.Button
+                    Accessible.name: row.title
                     onClicked: mouse => {
                         if (mouse.button === Qt.RightButton) {
                             pageMenu.popup();
@@ -620,6 +645,8 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    Accessible.role: Accessible.Button
+                    Accessible.name: deckRow.title
                     onClicked: mouse => {
                         if (mouse.button === Qt.RightButton)
                             deckMenu.popup();

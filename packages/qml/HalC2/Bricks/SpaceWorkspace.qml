@@ -115,6 +115,14 @@ Rectangle {
         }
     }
 
+    // Links just asked for leave the images, which would hide them; a later refresh of
+    // the open links does not close images the user opened since.
+    readonly property bool linksShown: Spaces.links.shown
+    onLinksShownChanged: {
+        if (linksShown)
+            imagesShown = false;
+    }
+
     RowLayout {
         anchors.fill: parent
         spacing: 0
