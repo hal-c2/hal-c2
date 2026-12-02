@@ -14,6 +14,7 @@ defmodule HalC2.Steps.Plugins.Observability do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.{Flows, StreamState, Streams}
   alias HalC2.Steps.Plugins.Fixtures
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -175,6 +176,85 @@ defmodule HalC2.Steps.Plugins.Observability do
   step "the plugin keeps its own endpoint", context do
     assert Fixtures.entry(@id)["settings"]["otlpTracesUrl"] == "http://127.0.0.1:9/own"
     context
+  end
+
+  # --- the export traces node ----------------------------------------------------------------------
+
+  step "a flow feeding a trace payload to an export traces node addressed to that collector, with spaces around the address",
+       context do
+    export_flow(context, "  #{traces_url(context)} ")
+  end
+
+  step "a flow feeding a trace payload to an export traces node with no address", context do
+    export_flow(context, "")
+  end
+
+  step "the user runs that flow", context do
+    {%{"runId" => run}, context} =
+      World.call!(context, "flow.runNow", %{"flowId" => context.export_flow, "inputs" => %{}})
+
+    context = Map.put(context, :export_run, run)
+
+    World.await_stream(Flows.stream_id(context.export_flow), fn state ->
+      case StreamState.get(state, "flowRun")[run] do
+        %{"status" => status} -> status in ~w(completed failed cancelled)
+        _ -> false
+      end
+    end)
+
+    context
+  end
+
+  step "the collector receives the flow's payload", context do
+    assert %{"status" => "completed"} = export_run(context)
+    assert_receive {:collected, body, _headers}, 5_000
+    assert is_map(JSON.decode!(body))
+    context
+  end
+
+  step "the run fails, saying there is no collector to export to", context do
+    assert %{"status" => "failed", "error" => error} = export_run(context)
+    assert error =~ "No collector to export to"
+    context
+  end
+
+  # A manual trigger feeding an `observability.exportTraces` node addressed to `url`.
+  defp export_flow(context, url) do
+    Mc.ensure(Flows.Supervisor)
+
+    {%{"flowId" => flow}, context} =
+      World.call!(context, "flow.create", %{"name" => "Export traces"})
+
+    {%{"nodeId" => trigger}, context} =
+      World.call!(context, "flow.node.add", %{
+        "flowId" => flow,
+        "type" => "trigger.manual",
+        "position" => %{"x" => 0, "y" => 40},
+        "config" => %{}
+      })
+
+    {%{"nodeId" => exporter}, context} =
+      World.call!(context, "flow.node.add", %{
+        "flowId" => flow,
+        "type" => "observability.exportTraces",
+        "position" => %{"x" => 300, "y" => 40},
+        "config" => %{"url" => url}
+      })
+
+    {_, context} =
+      World.call!(context, "flow.edge.connect", %{
+        "flowId" => flow,
+        "from" => %{"nodeId" => trigger, "port" => "event"},
+        "to" => %{"nodeId" => exporter, "port" => "payload"}
+      })
+
+    Map.put(context, :export_flow, flow)
+  end
+
+  defp export_run(context) do
+    Streams.state(Flows.stream_id(context.export_flow))
+    |> StreamState.get("flowRun")
+    |> Map.fetch!(context.export_run)
   end
 
   # --- the resource monitor ------------------------------------------------------------------------

@@ -53,8 +53,8 @@ defmodule HalC2Plugins.Observability.ExportNode do
         {:error,
          "No collector to export to: give the node an address, or set the observability plugin's OTLP traces endpoint."}
 
-      ^url ->
-        {:ok, url}
+      endpoint ->
+        {:ok, endpoint}
     end
   end
 

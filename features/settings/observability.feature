@@ -2,6 +2,7 @@
 #   plugins/observability/plugin.json (settings, permissions, migration, page, node type)
 #   plugins/observability/mc/observability.ex (export, page calls)
 #   plugins/observability/mc/exporter.ex (endpoints, headers, grouping)
+#   plugins/observability/mc/export_node.ex (the observability.exportTraces node)
 #   plugins/observability/ui/ResourceMonitorPage.qml
 #   apps/server-ex/lib/hal_c2/traces.ex (accept/1 hands client spans to the exporters)
 #   apps/server-ex/lib/hal_c2/plugins.ex (export_traces/1, trace_export_status/0)
@@ -105,6 +106,23 @@ Feature: Observability plugin
       When the MC starts
       Then the MC warns that the switch's value is not recognised
       And client spans are still exported to the collector
+
+  Rule: A flow can export the traces it built
+
+    @mc
+    Scenario: The export traces node posts to the address it is given, spaces and all
+      Given a collector the traces endpoint points at
+      And the observability plugin is on
+      And a flow feeding a trace payload to an export traces node addressed to that collector, with spaces around the address
+      When the user runs that flow
+      Then the collector receives the flow's payload
+
+    @mc
+    Scenario: An export traces node with no collector anywhere fails its run saying so
+      Given the observability plugin is on with no endpoints
+      And a flow feeding a trace payload to an export traces node with no address
+      When the user runs that flow
+      Then the run fails, saying there is no collector to export to
 
   Rule: Nobody loses export on upgrade, and nobody gains it unasked
 
