@@ -21,6 +21,12 @@ defmodule HalC2.ScheduledTasksPropTest do
   timed out (the cap is shortened here) and recorded as failed, answering a
   caller waiting on it and leaving the task free to run again; everything
   survives a restart, and a restart that slept through due times fires them once.
+  An edit of a task's sending node in the flow editor that clears its prompt
+  or its project is refused, leaving the task as it was, and re-running the
+  move of saved tasks into flows changes nothing — in particular a paused
+  task stays paused. (A move interrupted between its record's conversion
+  and its flow turning on starts from a saved record this model has none
+  of; `test/hal_c2/scheduled_tasks_flows_test.exs` covers it.)
 
   The clock stays inside June 2026 so the wall clock has no daylight-saving change, in
   whatever zone the machine is in.
@@ -147,11 +153,15 @@ defmodule HalC2.ScheduledTasksPropTest do
         {8, {:call, __MODULE__, :advance, [delta(state)]}},
         {2, {:call, __MODULE__, :restart_after, [oneof([0, 5_000, 1_800_000, 7_200_000])]}},
         {2, {:call, __MODULE__, :set_auto, [boolean()]}},
-        {1, {:call, __MODULE__, :list, []}}
+        {1, {:call, __MODULE__, :list, []}},
+        {1, {:call, __MODULE__, :migrate, []}}
       ] ++
         if(known == [],
           do: [],
-          else: [{4, {:call, __MODULE__, :run_now, [oneof(known)]}}]
+          else: [
+            {4, {:call, __MODULE__, :run_now, [oneof(known)]}},
+            {2, {:call, __MODULE__, :bad_edit, [oneof(known)]}}
+          ]
         )
     )
   end
@@ -398,6 +408,12 @@ defmodule HalC2.ScheduledTasksPropTest do
       else: match?({:ok, _}, result)
   end
 
+  defp ok?(state, {:call, _, :bad_edit, [id]}, result) do
+    if state.tasks[id] == nil,
+      do: result == :gone,
+      else: match?({:refused, {:error, _}, {:error, _}}, result)
+  end
+
   defp ok?(_state, _call, result), do: result == :ok
 
   # --- system under test --------------------------------------------------------
@@ -485,6 +501,59 @@ defmodule HalC2.ScheduledTasksPropTest do
     flush()
     {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
     {:ok, view_of(tasks), []}
+  end
+
+  # The move of saved tasks into flows, run again: nothing here is a saved
+  # task, and nothing it converted is awaiting its flow, so nothing changes.
+  def migrate do
+    flush()
+    :ok = HalC2.Flows.migrate_scheduled_tasks()
+
+    {:ok, tasks} =
+      ScheduledTasks.list() |> then(fn {:ok, %{"tasks" => t}} -> {:ok, view_of(t)} end)
+
+    {:ok, tasks, []}
+  end
+
+  # The flow editor emptying a task's prompt, then its project: both refused.
+  def bad_edit(id) do
+    flush()
+
+    send =
+      case HalC2.Flows.get(id) do
+        nil ->
+          nil
+
+        _flow ->
+          id
+          |> HalC2.Flows.stream_id()
+          |> HalC2.Streams.state()
+          |> HalC2.Flows.graph()
+          |> Map.get(:nodes)
+          |> Map.values()
+          |> Enum.find(
+            &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+          )
+      end
+
+    result =
+      case send do
+        nil ->
+          :gone
+
+        send ->
+          edit = fn config ->
+            HalC2.Flows.update_node(%{
+              "flowId" => id,
+              "nodeId" => send["id"],
+              "config" => config
+            })
+          end
+
+          {:refused, edit.(%{"prompt" => ""}), edit.(%{"projectId" => nil})}
+      end
+
+    result |> wrap() |> finish()
   end
 
   # What HAL_C2_MC_NO_AUTO_ACTIONS sets when the MC starts.

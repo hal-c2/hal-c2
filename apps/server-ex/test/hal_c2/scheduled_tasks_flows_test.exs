@@ -40,6 +40,24 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     end
   end
 
+  defp send_node(id) do
+    Flows.graph(Streams.state(Flows.stream_id(id))).nodes
+    |> Map.values()
+    |> Enum.find(&(&1["type"] == "agent.send"))
+  end
+
+  # A migrated task's timer record, once its flow's arming has finished its move.
+  defp await_unmarked do
+    case Enum.find(ScheduledTasks.flow_tasks(), &Map.has_key?(&1, "flowEnablePending")) do
+      nil ->
+        :ok
+
+      _record ->
+        assert_receive {:hal_c2_scheduled_tasks, _, _}, @wait
+        await_unmarked()
+    end
+  end
+
   defp saved_task(overrides) do
     Map.merge(
       %{
@@ -202,5 +220,115 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     assert {:ok, %{"id" => "t1"}} = ScheduledTasks.delete(%{"id" => "t1"})
     assert Flows.get("t1") == nil
     assert {:ok, %{"tasks" => []}} = ScheduledTasks.list()
+  end
+
+  test "a move stopped between the record's conversion and the flow turning on is finished, not paused",
+       %{dir: dir} do
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, JSON.encode!([saved_task(%{})]))
+
+    start_mc(dir)
+
+    assert %{"enabled" => true, "runCount" => 4} =
+             await_task("old-1", &(&1["enabled"] and &1["runCount"] == 4))
+
+    :ok = await_unmarked()
+
+    # A task paused since its move stays paused when the move is re-run.
+    assert {:ok, _} = Flows.set_enabled("old-1", false)
+    assert :ok = Flows.migrate_scheduled_tasks()
+    assert Flows.get("old-1")["enabled"] == false
+
+    # The interrupted move, as the next start finds it: the record already
+    # converted and still enabled, marked as awaiting its flow, and the flow
+    # never turned on.
+    :ok = stop_supervised(ScheduledTasks)
+    records = path |> File.read!() |> JSON.decode!()
+
+    records =
+      Enum.map(records, fn
+        %{"flow" => %{"flowId" => "old-1"}} = record ->
+          Map.merge(record, %{
+            "enabled" => true,
+            "flowEnablePending" => true,
+            "nextRunAt" => "2027-01-01T03:00:00.000Z"
+          })
+
+        record ->
+          record
+      end)
+
+    File.write!(path, JSON.encode!(records))
+    start_supervised!(ScheduledTasks)
+    {:ok, _} = ScheduledTasks.subscribe(self())
+
+    # Booting again finishes the move instead of pruning the record off.
+    assert :ok = Flows.boot()
+
+    assert %{
+             "enabled" => true,
+             "prompt" => "check sentry",
+             "nextRunAt" => "2027-01-01T03:00:00.000Z",
+             "runCount" => 4
+           } = await_task("old-1", & &1["enabled"])
+
+    assert Flows.get("old-1")["enabled"] == true
+    :ok = await_unmarked()
+  end
+
+  test "a task's sending node cannot be edited empty of prompt or project, and an invalid flow leaves the view",
+       %{dir: dir} do
+    start_mc(dir)
+
+    save = fn id, prompt ->
+      ScheduledTasks.upsert(%{
+        "id" => id,
+        "title" => "Task #{id}",
+        "prompt" => prompt,
+        "enabled" => false,
+        "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+        "projectId" => "p1",
+        "threadId" => nil,
+        "workspaceStrategy" => %{"type" => "root"},
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt"},
+        "runtimeMode" => "auto",
+        "interactionMode" => "default"
+      })
+    end
+
+    assert {:ok, _} = save.("t1", "go")
+    assert {:ok, _} = save.("t2", "stay")
+    send = send_node("t1")
+
+    edit = fn config ->
+      Flows.update_node(%{"flowId" => "t1", "nodeId" => send["id"], "config" => config})
+    end
+
+    assert {:error, message} = edit.(%{"prompt" => ""})
+    assert message =~ "prompt"
+    assert {:error, _} = edit.(%{"prompt" => "  "})
+    assert {:error, message} = edit.(%{"projectId" => nil})
+    assert message =~ "project"
+    assert {:error, _} = edit.(%{"projectId" => ""})
+
+    assert {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
+    assert %{"prompt" => "go", "projectId" => "p1"} = Enum.find(tasks, &(&1["id"] == "t1"))
+
+    # A node written past the editor (saved before the refusal, or by
+    # nobody's editor) still cannot break the frame for every client: its
+    # flow is left out, and the other task lists.
+    Streams.transact(Flows.stream_id("t1"), :flow, fn state ->
+      node = Flows.graph(state).nodes[send["id"]]
+      next = Map.put(node, "config", Map.put(node["config"], "prompt", ""))
+      {[{"flowNode", send["id"], HalC2.Patch.diff(node, next)}], :ok}
+    end)
+
+    assert {:ok, %{"tasks" => [%{"id" => "t2"}]}} = ScheduledTasks.list()
+
+    # Writing a prompt back repairs it.
+    assert {:ok, _} = edit.(%{"prompt" => "go"})
+    assert {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
+    assert [%{"id" => "t1"}, %{"id" => "t2"}] = Enum.sort_by(tasks, & &1["id"])
   end
 end
