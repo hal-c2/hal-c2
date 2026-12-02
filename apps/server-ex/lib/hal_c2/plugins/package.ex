@@ -504,6 +504,7 @@ defmodule HalC2.Plugins.Package do
     migration = json["migration"]
     asked = MapSet.new(list(json["permissions"]), & &1["id"])
     declared = MapSet.new(list(json["settings"]), & &1["key"])
+    targets = if is_map(migration), do: Map.values(migration["moveSettings"] || %{}), else: []
 
     cond do
       not is_map(migration) ->
@@ -518,6 +519,9 @@ defmodule HalC2.Plugins.Package do
             if not MapSet.member?(declared, to), do: to
           end) ->
         "moves an old setting to #{inspect(key)}, which is not one of its settings."
+
+      targets != Enum.uniq(targets) ->
+        "moves two old settings to the same setting of its own."
 
       true ->
         nil

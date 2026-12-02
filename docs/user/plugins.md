@@ -94,6 +94,14 @@ them under the machine that has them, with what they do, who made them and
 screenshots. A folder you put there later shows up after **Look for plugins**
 beside the machine's name, or the MC's next in-place update.
 
+Some of these plugins ship with HAL-C2 itself. Their entry says **Bundled
+with HAL-C2**: they are on every MC, you can turn them off, and there is
+nothing to remove. A folder in the MC's `plugins` with the same name takes
+the bundled one's place until you remove it. A bundled plugin that took over
+something HAL-C2 itself used to do keeps working as it did: if you used the
+old thing, its plugin is on after the update with your settings moved into
+it, and only something new it asks for waits for you.
+
 Such a plugin is off until you turn it on. Turning it on shows what it asks to
 do, such as commenting on pull requests or starting threads, and why. It runs
 only if you accept, and an update that asks for more waits until you accept
