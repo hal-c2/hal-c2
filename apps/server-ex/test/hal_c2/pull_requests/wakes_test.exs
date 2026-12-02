@@ -174,6 +174,45 @@ defmodule HalC2.PullRequests.WakesTest do
              Wakes.hear([%{told | "snapshot" => edited_again}], false, true)
   end
 
+  test "the wake names the failed checks and where its reviews stand, from the snapshot" do
+    link = %{
+      "host" => "github.com",
+      "repository" => "acme/app",
+      "number" => 12,
+      "url" => "https://github.com/acme/app/pull/12",
+      "snapshot" => %{
+        "baseBranch" => "main",
+        "reviewDecision" => "changes-requested",
+        "failedChecks" => [
+          %{"name" => "ci/test", "url" => "https://github.com/acme/app/actions/runs/42"},
+          %{"name" => "ci/lint", "url" => nil}
+        ]
+      }
+    }
+
+    wake = Wakes.wake("t1", [{link, [:checks_failing]}])
+
+    assert wake["text"] =~
+             "Checks are failing. Failing checks: ci/test (https://github.com/acme/app/actions/runs/42), ci/lint."
+
+    assert wake["text"] =~ "Review: changes requested."
+  end
+
+  test "a snapshot that names no failed checks or review state wakes as before" do
+    link = %{
+      "host" => "github.com",
+      "repository" => "acme/app",
+      "number" => 12,
+      "url" => "https://github.com/acme/app/pull/12",
+      "snapshot" => %{"baseBranch" => "main"}
+    }
+
+    wake = Wakes.wake("t1", [{link, [:checks_failing]}])
+
+    assert wake["text"] =~ "Checks are failing. See which with `gh pr checks"
+    refute wake["text"] =~ "Review:"
+  end
+
   test "a removal for another reason reads sensibly and is not a failure" do
     link = %{
       "host" => "github.com",

@@ -129,7 +129,7 @@ defmodule HalC2.Flows.Nodes.McpTool do
   @doc "The tool's name, or nil when the node has none that MCP allows."
   def name(config) do
     with name when is_binary(name) <- text(config, "name"),
-         true <- Regex.match?(~r/^[A-Za-z0-9_-]{1,64}$/, name),
+         true <- Regex.match?(~r/\A[A-Za-z0-9_-]{1,64}\z/, name),
          do: name,
          else: (_ -> nil)
   end
