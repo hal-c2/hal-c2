@@ -41,7 +41,15 @@ Feature: Usage limit sources
     Given the user added a hub with its management key
     When a client reads the settings
     Then the settings do not hold the key
-    And the plugin's page shows the hub without its key
+
+  # Hubs are managed on the plugin's page; proved by
+  # plugins/cliproxyapi/test/tst_CliProxyApiPage.qml until this file's desktop
+  # runner drives plugin pages.
+  @desktop @backlog-desktop
+  Scenario: The plugin's page shows a hub without its key
+    Given the user added a hub with its management key
+    When the user opens the CLIProxyAPI page
+    Then the plugin's page shows the hub without its key
 
   @mc
   Scenario: With the CLIProxyAPI plugin off, its hubs leave limits
