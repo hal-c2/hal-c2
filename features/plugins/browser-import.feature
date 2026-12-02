@@ -56,18 +56,20 @@ Feature: The Browser import plugin
   @mc
   Scenario: Without the plugin, browser profiles are as they were
     Given the browser profile "Work" with cookies
-    And the Browser import plugin is not installed
+    And the Browser import plugin is off
     Then the profile "Work" is still there with its cookies
 
-  # Blocked on the bundled-plugin upgrade migration (feat/plugins-bundled): the plugin
-  # ships as a bundled package there, and its migration is what turns a plugin on for
-  # a user who had used the core feature.
-  @mc @backlog @blocked
-  Scenario: A user who imported before finds the plugin on after upgrading
-    Given a user who imported cookies while importing was core
+  # No core setting ever recorded an import (importing was an action, and the
+  # profiles key stays core and must not be dropped), so the bundled upgrade
+  # migration has nothing to tell a past import by: the plugin ships bundled
+  # and off, for past importers like everyone else. If a record of importing
+  # ever exists to migrate from, this is the scenario to add it to.
+  @mc
+  Scenario: Upgrading ships the plugin bundled and off, and profiles are untouched
+    Given the browser profile "Work" with cookies
     When the MC is upgraded to the version where importing is the plugin's
-    Then the Browser import plugin is on, granted only to write cookies into a profile
-    And a user who never imported finds it off
+    Then the Browser import plugin is listed as bundled and off
+    And the profile "Work" is still there with its cookies
 
   @desktop @backlog
   Scenario: Browser profile settings lead to the plugin while it is off

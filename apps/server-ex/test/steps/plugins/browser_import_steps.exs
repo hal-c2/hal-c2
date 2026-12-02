@@ -66,8 +66,16 @@ defmodule HalC2.Steps.Plugins.BrowserImport do
     context
   end
 
-  step "the Browser import plugin is not installed", context do
-    assert Fixtures.entry(@id) == nil
+  step "the MC is upgraded to the version where importing is the plugin's", context do
+    # The checkout's bundled packages are the repository's, browser-import
+    # among them; a start with them is the upgrade.
+    Fixtures.rescan(Fixtures.ensure(context))
+  end
+
+  step "the Browser import plugin is listed as bundled and off", context do
+    assert %{"source" => "bundled", "bundled" => true, "status" => "disabled"} =
+             Fixtures.entry(@id)
+
     context
   end
 
@@ -171,9 +179,13 @@ defmodule HalC2.Steps.Plugins.BrowserImport do
     context
   end
 
-  # Backlog and desktop scenarios have no MC steps; they are not run here.
-  step("a user who imported cookies while importing was core", context, do: context)
-  step("the Browser import plugin is off", context, do: context)
+  step "the Browser import plugin is off", context do
+    context = Fixtures.ensure(context)
+    assert Fixtures.entry(@id)["status"] != "running"
+    context
+  end
+
+  # The desktop scenarios are not run here.
   step("the Browser import plugin is on", context, do: context)
 
   # --- helpers ---------------------------------------------------------------------------

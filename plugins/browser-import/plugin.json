@@ -14,6 +14,7 @@
       "reason": "To list your browser profiles so you can choose where the cookies go, and to write the cookies it read from the browser you picked into that profile. It cannot read a profile's cookies back."
     }
   ],
+  "defaultEnabled": false,
   "execCalls": ["import"],
   "contributes": {
     "pages": [
