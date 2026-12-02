@@ -70,7 +70,9 @@ Feature: Loading a project's environment into agent sessions
     Then the session starts anyway and the turn completes
     And the thread shows the project environment was not loaded and to run "direnv allow"
 
-  @mc
+  # Each client draws the notice as any system notice in its timeline; no client runner
+  # drives a provider turn in an untrusted project yet.
+  @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An untrusted project does not run mise or direnv for a provider session
     Given "shop" is marked untrusted
     And "shop" loads its environment from mise and direnv
