@@ -189,6 +189,10 @@ export type PluginFlowContribution = typeof PluginFlowContribution.Type;
  * A node type the plugin's MC code provides (its module's `node_types/0`), listed so
  * the consent and the node palette can name it before any code runs. Flows use it as
  * `<pluginId>.<type>`; `permissions` are the plugin's own that the node uses.
+ *
+ * A `pure` node type is instead the `module` in the package's `pure/` directory, with
+ * the same `spec/0` and `run/3`, run in a sandbox with no network, home folder,
+ * environment or programs. It takes no permissions.
  */
 export const PluginNodeTypeContribution = Schema.Struct({
   type: NonEmpty.check(Schema.isPattern(/^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*$/)).annotate({
@@ -197,6 +201,12 @@ export const PluginNodeTypeContribution = Schema.Struct({
   label: NonEmpty,
   description: Schema.optionalKey(Schema.String),
   permissions: Schema.optionalKey(Schema.Array(PluginPermissionId)),
+  pure: Schema.optionalKey(Schema.Boolean),
+  module: Schema.optionalKey(
+    NonEmpty.check(Schema.isPattern(/^[A-Z][A-Za-z0-9_]*(\.[A-Z][A-Za-z0-9_]*)*$/)).annotate({
+      description: "The Elixir module in pure/ that runs a pure node type, such as AwsBudget.Plan.",
+    }),
+  ),
 });
 export type PluginNodeTypeContribution = typeof PluginNodeTypeContribution.Type;
 
@@ -363,6 +373,8 @@ export const PluginEntry = Schema.Struct({
   restarts: NonNegativeInt,
   /** Whether the plugin runs Elixir inside the MC, with the MC's own access. */
   runsCode: Schema.Boolean,
+  /** Whether the plugin has pure code, which runs in a sandbox rather than in the MC. */
+  sandboxed: Schema.optionalKey(Schema.Boolean),
   settingsSchema: Schema.Array(Schema.Unknown),
   settings: Schema.Record(Schema.String, Schema.Unknown),
   permissions: Schema.Array(

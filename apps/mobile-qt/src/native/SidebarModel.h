@@ -184,6 +184,7 @@ struct Project {
   QString workspaceRoot;
   QString createdAt;
   QString updatedAt;
+  bool trusted = true;
   std::optional<RepositoryIdentity> repositoryIdentity;
 
   QString key() const { return environmentId + QLatin1Char(':') + id; }

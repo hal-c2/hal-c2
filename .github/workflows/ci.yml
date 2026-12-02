@@ -250,6 +250,16 @@ jobs:
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh fuse3'
 
+      # A plugin's pure code runs under bubblewrap, in user namespaces that Ubuntu's
+      # AppArmor refuses by default; the sandbox tests skip without it (HalC2.Plugins.Sandbox).
+      - name: Install bubblewrap
+        timeout-minutes: 10
+        run: |
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       # Regex content search needs ripgrep, which the runner image lacks (HalC2.Workspace).
       # Its own step, so its download's retry budget isn't shared with apt's. The tarball is
       # cached: its release download has broken CI setup with a 403 before (#1769).
@@ -321,6 +331,16 @@ jobs:
       - name: Install fuse3
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh fuse3'
+
+      # A plugin's pure code runs under bubblewrap, in user namespaces that Ubuntu's
+      # AppArmor refuses by default; the sandbox tests skip without it (HalC2.Plugins.Sandbox).
+      - name: Install bubblewrap
+        timeout-minutes: 10
+        run: |
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Build the machine-files helper
         run: |
@@ -470,6 +490,17 @@ jobs:
         if: contains(matrix.dirs, 'files')
         run: |
           cargo build --locked --release --manifest-path ../../native/machine-files/Cargo.toml
+
+      # flows/sandbox.feature runs a plugin's pure code under bubblewrap, in user namespaces
+      # that Ubuntu's AppArmor refuses by default; it skips without them.
+      - name: Install bubblewrap
+        if: matrix.dirs == 'rest'
+        timeout-minutes: 10
+        run: |
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       # space/diagrams.feature draws with the real helper.
       - name: Build the Mermaid helper
