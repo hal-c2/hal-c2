@@ -41,8 +41,14 @@ defmodule HalC2.ShellAgentSandboxPropTest do
           Shell
         ])
 
-        # The shell's own check is no longer listened to: the case gives every answer.
-        :sys.replace_state(Shell, &%{&1 | providers_read: make_ref()})
+        # The shell's own check is no longer listened to (and an answer it already gave
+        # is forgotten: on a machine that lacks socat it answers before this runs): the
+        # case gives every answer.
+        :sys.replace_state(
+          Shell,
+          &(&1 |> Map.put(:providers_read, make_ref()) |> Map.delete(:sandbox))
+        )
+
         for id <- @projects, do: put_project(id)
 
         {history, state, result} = run_commands(__MODULE__, cmds)
