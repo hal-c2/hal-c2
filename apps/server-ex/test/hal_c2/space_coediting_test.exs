@@ -113,6 +113,73 @@ defmodule HalC2.SpaceCoeditingTest do
     refute Map.has_key?(resolved, "conflict") and resolved["conflict"]
   end
 
+  # Review of #1987: a second unmergeable edit replaced the first one's kept words.
+  test "a second unmergeable edit keeps the first conflict and is not kept itself", %{
+    space: s,
+    page: p
+  } do
+    block = block!(s, p, "Ship it on Friday.")
+    from = %{"baseRevision" => block["revision"], "baseText" => block["text"]}
+
+    assert {:ok, _} =
+             Space.edit_block(s, block["id"], Map.put(from, "text", "Ship it on Monday."))
+
+    assert {:error, :conflict, _} =
+             Space.edit_block(
+               s,
+               block["id"],
+               Map.put(from, "text", "Ship it on Tuesday."),
+               Space.agent("t1")
+             )
+
+    assert {:error, :conflict, message} =
+             Space.edit_block(
+               s,
+               block["id"],
+               Map.put(from, "text", "Ship it on Sunday."),
+               Space.agent("t2")
+             )
+
+    assert message =~ "neither written nor kept"
+    refute message =~ "Do not retry"
+    kept = read_block(s, p, block["id"])
+    assert kept["text"] == "Ship it on Monday."
+    assert kept["conflict"]["text"] == "Ship it on Tuesday."
+    assert kept["conflict"]["by"] == %{"type" => "agent", "threadId" => "t1"}
+  end
+
+  # Review of #1987: restoring a version whose words the block already has left its
+  # pending conflict in place.
+  test "restoring a version with the block's own words still settles its conflict", %{
+    space: s,
+    page: p
+  } do
+    block = block!(s, p, "Ship it on Friday.")
+    from = %{"baseRevision" => block["revision"], "baseText" => block["text"]}
+
+    assert {:ok, _} =
+             Space.edit_block(s, block["id"], Map.put(from, "text", "Ship it on Monday."))
+
+    {:ok, %{versions: [%{version: monday} | _]}} = Space.page_versions(s, p)
+
+    assert {:error, :conflict, _} =
+             Space.edit_block(
+               s,
+               block["id"],
+               Map.put(from, "text", "Ship it on Tuesday."),
+               Space.agent("t1")
+             )
+
+    before = read_block(s, p, block["id"])
+    assert before["conflict"]
+
+    assert {:ok, _} = Space.restore_page_version(s, p, monday)
+    after_restore = read_block(s, p, block["id"])
+    assert after_restore["text"] == "Ship it on Monday."
+    refute after_restore["conflict"]
+    assert after_restore["revision"] == before["revision"] + 1
+  end
+
   test "a stale edit without its base text is a conflict, not an overwrite", %{
     space: s,
     page: p

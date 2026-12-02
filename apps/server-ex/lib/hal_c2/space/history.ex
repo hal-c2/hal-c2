@@ -113,7 +113,11 @@ defmodule HalC2.Space.History do
 
             now ->
               next = now |> Map.drop(@content) |> Map.merge(Map.take(block, @content))
-              if next == now, do: [], else: [{"block", now["id"], Patch.diff(now, stamp.(next))}]
+
+              # Words that already match still settle a pending conflict.
+              if next == now and is_nil(now["conflict"]),
+                do: [],
+                else: [{"block", now["id"], Patch.diff(now, stamp.(next))}]
           end
         end)
 

@@ -378,6 +378,17 @@ defmodule HalC2.Space.Blocks do
   # versions stay where a reader sees them, and the writer is told once, in
   # words it must not retry over. The block's own words, author and revision
   # are as they were.
+  defp conflict(%{"conflict" => %{}} = block, changes, _author) do
+    # One conflict at a time: the one waiting stays as it was told it would, and
+    # this edit is refused without being kept, so it can come again once settled.
+    {[],
+     {:error, :conflict,
+      "This block changed since revision #{changes["baseRevision"]} (it is at " <>
+        "#{revision(block)}) and already holds a conflict waiting for a person to " <>
+        "settle, so your words were neither written nor kept. Re-read the page and " <>
+        "make this edit again after the conflict is settled."}}
+  end
+
   defp conflict(block, changes, author) do
     conflict = %{
       "text" => changes["text"],
