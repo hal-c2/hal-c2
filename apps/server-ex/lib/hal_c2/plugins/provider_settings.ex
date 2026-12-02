@@ -38,7 +38,8 @@ defmodule HalC2.Plugins.ProviderSettings do
     is_binary(field.key) and field.type in @types and
       (field.type != "choice" or options?(field.options)) and
       (field.default == nil or typed?(field, field.default)) and
-      (field.pattern == nil or match?({:ok, _}, Regex.compile(field.pattern))) and
+      (field.pattern == nil or
+         (is_binary(field.pattern) and match?({:ok, _}, Regex.compile(field.pattern)))) and
       field.clear_when_empty in [nil, "omit", "persist"]
   end
 

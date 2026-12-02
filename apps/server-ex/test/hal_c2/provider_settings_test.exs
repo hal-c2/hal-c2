@@ -85,6 +85,16 @@ defmodule HalC2.ProviderSettingsTest do
     assert {^doc, 1} = Settings.get()
   end
 
+  test "a pattern that is not a string makes the field invalid, without raising" do
+    field = %{key: "binaryPath", label: "Binary", type: "text"}
+
+    assert ProviderSettings.valid?(Map.put(field, :pattern, "^/"))
+    refute ProviderSettings.valid?(Map.put(field, :pattern, 42))
+    refute ProviderSettings.valid?(Map.put(field, :pattern, ["^/"]))
+    refute ProviderSettings.valid?(Map.put(field, :pattern, "("))
+    refute ProviderSettings.valid?(%{"key" => "binaryPath", "type" => "text", "pattern" => 42})
+  end
+
   test "a choice outside the manifest's options is refused" do
     fields = [
       %{
