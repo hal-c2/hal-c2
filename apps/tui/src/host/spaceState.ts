@@ -1277,8 +1277,8 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
             const status = item.dead
               ? ` [dead: ${item.reason === "trashed" ? "in trash" : "missing"}]`
               : "";
-            const key =
-              item.dead || !item.targetPageId ? `linkDead:${i}` : `link:${item.targetPageId}`;
+            // Keyed by position: one page can link to the same target twice.
+            const key = item.dead || !item.targetPageId ? `linkDead:${i}` : `link:${i}`;
             rows.push(
               entryRow(key, "link", `${title}${status}`, {}, item.dead ? palette.dim : undefined),
             );
@@ -2171,7 +2171,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       options.status("Open a Space to inspect links.", "info");
       return;
     }
-    const targetPage = deadOnly ? null : pageInView();
+    // A refresh inside the links view keeps the page it shows.
+    const targetPage = deadOnly
+      ? null
+      : view === "links"
+        ? (linksState?.pageId ?? null)
+        : pageInView();
     if (!deadOnly && targetPage === null) {
       options.status("Open or select a page to see its links.", "info");
       return;
@@ -2261,8 +2266,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       if (entry.kind === "linkDead") {
         options.status("That linked page is missing or in the trash.", "info");
       } else if (entry.kind === "link") {
+        const target = linksState?.outgoing[Number(entry.id)]?.targetPageId;
+        if (!target) return;
         closeLinks();
-        openPage(entry.id);
+        openPage(target);
       } else if (entry.kind === "backlink" || entry.kind === "deadLink") {
         const at = entry.id.indexOf("|");
         const sourceId = at >= 0 ? entry.id.slice(0, at) : entry.id;
@@ -3737,7 +3744,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   /** Editing keys: a page's history is only read, and restored from. */
   const onPages = (fn: () => void) =>
     inView(() => {
-      if (view !== "history" && view !== "version") fn();
+      if (view !== "history" && view !== "version" && view !== "search" && view !== "links") fn();
     });
 
   const actions: Record<string, (payload: unknown) => boolean> = {
@@ -3913,6 +3920,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         );
       } else if (view === "version") {
         entries.push({ title: "Restore this version", action: "space.restore" });
+      } else if (view === "search" || view === "links") {
+        // Results are only read: Enter opens a page, the rest ask again.
+        entries.push(
+          { title: "Open the selected page", action: "space.activate" },
+          { title: "Search Space", action: "space.search" },
+          ...(view === "links" ? [{ title: "Refresh links", action: "space.links" }] : []),
+          { title: "Dead links in Space", action: "space.deadLinks" },
+        );
       } else {
         entries.push(
           { title: "Add a block", action: "space.new" },
