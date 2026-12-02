@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QList>
 #include <QPair>
 #include <QSet>
@@ -26,6 +27,9 @@ struct Field {
   QList<QPair<QString, QString>> options;
   // An emptied field is kept as "" rather than removed.
   bool keepEmpty = false;
+  // The manifest declares a boolean: it edits as text (`true`/`false`)
+  // and saves as a JSON boolean, the only kind the MC takes for it.
+  bool boolean = false;
 };
 
 // An environment variable the driver's form asks for by name.
@@ -69,9 +73,15 @@ const Driver* find(const QString& id);
 // the driver's plugin manifest says its instances need, which the MC also
 // validates a save against. Hidden fields are saved, never shown.
 QList<Field> manifestFields(const QJsonObject& entry);
-// A driver's form fields: its manifest's, when `entry` carries them, and
-// the static table's otherwise.
+// A driver's form fields: its manifest's, when `entry` declares any at
+// all (a hidden-only declaration's form is empty), and the static
+// table's otherwise.
 QList<Field> formFields(const QString& driver, const QJsonObject& entry);
+
+// What a field's typed text saves as: a JSON boolean for a boolean field
+// (`true`/`false`, trimmed, any case), and the text itself otherwise —
+// including words a boolean cannot take, which the MC then refuses.
+QJsonValue fieldValue(const Field& field, const QString& text);
 
 // A label as an instance id suffix: lower case, runs of other characters as
 // one "_", at most 48 characters.

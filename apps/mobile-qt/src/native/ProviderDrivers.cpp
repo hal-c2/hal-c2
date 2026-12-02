@@ -196,7 +196,11 @@ QList<Field> manifestFields(const QJsonObject& entry) {
     field.description = value.value(QLatin1String("description")).toString();
     field.placeholder = value.value(QLatin1String("placeholder")).toString();
     field.control = control;
+    field.boolean = type == QLatin1String("boolean");
     for (const QJsonValue& option : value.value(QLatin1String("options")).toArray()) {
+      // A disabled option is not one this form offers: the MC refuses
+      // its value, so it is neither listed nor started on.
+      if (option.toObject().value(QLatin1String("disabled")).toBool()) continue;
       field.options.append({option.toObject().value(QLatin1String("value")).toString(),
                             option.toObject().value(QLatin1String("label")).toString()});
     }
@@ -212,9 +216,18 @@ QList<Field> manifestFields(const QJsonObject& entry) {
   return result;
 }
 
+QJsonValue fieldValue(const Field& field, const QString& text) {
+  if (!field.boolean) return text;
+  const QString trimmed = text.trimmed().toLower();
+  if (trimmed == QLatin1String("true")) return true;
+  if (trimmed == QLatin1String("false")) return false;
+  return text;
+}
+
 QList<Field> formFields(const QString& driver, const QJsonObject& entry) {
-  QList<Field> declared = manifestFields(entry);
-  if (!declared.isEmpty()) return declared;
+  // A declaration of only hidden fields is still a declaration: its form
+  // is empty, not the static table's.
+  if (!entry.value(QLatin1String("instanceSettings")).toArray().isEmpty()) return manifestFields(entry);
   const Driver* found = find(driver);
   return found ? found->fields : QList<Field>{};
 }

@@ -221,9 +221,14 @@ bool ProviderSettingsController::handleInstance(const QString& action, const QVa
       // carries the manifest fields the wizard shows.
       const std::optional<ProviderDrivers::Field> found = field(m_wizard->driver, provider(m_wizard->driver), key);
       if (!found) return true;
+      const QString value = input.value(QStringLiteral("value")).toString();
       QJsonObject config = ProviderInstances::withConfig(
-          QJsonObject{{QStringLiteral("config"), m_wizard->config.value(m_wizard->driver)}}, key, input.value(QStringLiteral("value")).toString())
+          QJsonObject{{QStringLiteral("config"), m_wizard->config.value(m_wizard->driver)}}, key,
+          ProviderDrivers::fieldValue(*found, value))
           .value(QLatin1String("config")).toObject();
+      // As when editing an instance: a `persist` field cleared keeps its
+      // key, set empty, instead of losing it.
+      if (found->keepEmpty && !found->boolean && value.trimmed().isEmpty()) config.insert(key, QString());
       m_wizard->config.insert(m_wizard->driver, config);
     } else if (action == QLatin1String("providerSettings.wizardStep") || action == QLatin1String("providerSettings.wizardSubmit")) {
       const QString driver = m_wizard->driver;
@@ -305,9 +310,10 @@ bool ProviderSettingsController::handleInstance(const QString& action, const QVa
     if (!found) return true;
     const QString key = found->key;
     const QString value = input.value(QStringLiteral("value")).toString();
-    const bool keepEmpty = found->keepEmpty;
-    editInstance(instanceId, [key, value, keepEmpty](QJsonObject instance) {
-      instance = ProviderInstances::withConfig(instance, key, value);
+    const QJsonValue typed = ProviderDrivers::fieldValue(*found, value);
+    const bool keepEmpty = found->keepEmpty && !found->boolean;
+    editInstance(instanceId, [key, typed, value, keepEmpty](QJsonObject instance) {
+      instance = ProviderInstances::withConfig(instance, key, typed);
       if (keepEmpty && value.trimmed().isEmpty()) {
         QJsonObject config = instance.value(QLatin1String("config")).toObject();
         config.insert(key, QString());

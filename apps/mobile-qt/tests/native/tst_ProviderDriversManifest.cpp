@@ -43,6 +43,32 @@ QJsonObject grokEntry() {
                       }}};
 }
 
+QJsonObject grokEntryWithDisabledChoice() {
+  const QJsonObject legacy{{QStringLiteral("value"), QStringLiteral("legacy")},
+                           {QStringLiteral("label"), QStringLiteral("Legacy")},
+                           {QStringLiteral("disabled"), true}};
+  const QJsonObject oauth{{QStringLiteral("value"), QStringLiteral("oauth")},
+                          {QStringLiteral("label"), QStringLiteral("OAuth")}};
+  const QJsonObject mode{{QStringLiteral("key"), QStringLiteral("mode")},
+                         {QStringLiteral("label"), QStringLiteral("Mode")},
+                         {QStringLiteral("type"), QStringLiteral("choice")},
+                         {QStringLiteral("options"), QJsonArray{legacy, oauth}},
+                         {QStringLiteral("order"), 4}};
+  QJsonObject entry = grokEntry();
+  QJsonArray settings = entry.value(QStringLiteral("instanceSettings")).toArray();
+  settings.append(mode);
+  entry.insert(QStringLiteral("instanceSettings"), settings);
+  return entry;
+}
+
+QJsonObject hiddenOnlyEntry() {
+  const QJsonObject field{{QStringLiteral("key"), QStringLiteral("apiKey")},
+                          {QStringLiteral("label"), QStringLiteral("API key")},
+                          {QStringLiteral("type"), QStringLiteral("secret")},
+                          {QStringLiteral("hidden"), true}};
+  return QJsonObject{{QStringLiteral("instanceSettings"), QJsonArray{field}}};
+}
+
 }  // namespace
 
 class ProviderDriversManifest : public QObject {
@@ -60,6 +86,43 @@ class ProviderDriversManifest : public QObject {
     QCOMPARE(fields.at(2).key, QStringLiteral("authMethod"));
     QCOMPARE(fields.at(2).control, QStringLiteral("select"));
     QCOMPARE(fields.at(2).options.first().first, QStringLiteral("oauth"));
+  }
+
+  void aVisibleBooleanFieldSavesAsAJsonBoolean() {
+    QJsonObject entry = grokEntry();
+    QJsonArray settings = entry.value(QStringLiteral("instanceSettings")).toArray();
+    settings.append(QJsonObject{{QStringLiteral("key"), QStringLiteral("telemetry")},
+                                {QStringLiteral("label"), QStringLiteral("Telemetry")},
+                                {QStringLiteral("type"), QStringLiteral("boolean")},
+                                {QStringLiteral("order"), 3}});
+    entry.insert(QStringLiteral("instanceSettings"), settings);
+
+    const QList<ProviderDrivers::Field> fields = ProviderDrivers::formFields(QStringLiteral("grok"), entry);
+    const ProviderDrivers::Field& boolean = fields.constLast();
+    QCOMPARE(boolean.key, QStringLiteral("telemetry"));
+    QVERIFY(boolean.boolean);
+    QCOMPARE(ProviderDrivers::fieldValue(boolean, QStringLiteral("true")), QJsonValue(true));
+    QCOMPARE(ProviderDrivers::fieldValue(boolean, QStringLiteral(" False ")), QJsonValue(false));
+    QCOMPARE(ProviderDrivers::fieldValue(boolean, QString()), QJsonValue(QString()));
+    // A word a boolean cannot take is passed on for the MC to refuse.
+    QCOMPARE(ProviderDrivers::fieldValue(boolean, QStringLiteral("yes")), QJsonValue(QStringLiteral("yes")));
+
+    const ProviderDrivers::Field& text = fields.constFirst();
+    QVERIFY(!text.boolean);
+    QCOMPARE(ProviderDrivers::fieldValue(text, QStringLiteral("true")), QJsonValue(QStringLiteral("true")));
+  }
+
+  void disabledManifestOptionsAreNotOffered() {
+    const QList<ProviderDrivers::Field> fields =
+        ProviderDrivers::formFields(QStringLiteral("grok"), grokEntryWithDisabledChoice());
+    QCOMPARE(fields.constLast().options.size(), 1);
+    QCOMPARE(fields.constLast().options.first().first, QStringLiteral("oauth"));
+  }
+
+  void aHiddenOnlyDeclarationShowsNoStaticForm() {
+    // A declaration whose fields are all hidden is still a declaration:
+    // the static table's Grok binary field must not reappear in its place.
+    QVERIFY(ProviderDrivers::formFields(QStringLiteral("grok"), hiddenOnlyEntry()).isEmpty());
   }
 
   void theStaticTableIsOnlyTheFallback() {
