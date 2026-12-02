@@ -106,7 +106,7 @@ defmodule HalC2.Plugins do
   # Enabling or rescanning can compile a package, which takes longer than a call does.
   # Every call to this server queues behind such a scan (the first one runs in
   # `handle_continue`), so they all take this deadline: it only stops a call the
-  # server never answers.
+  # server never answers. `running?/2` alone takes a caller's short one, by design.
   @compiles 60_000
 
   @doc """
@@ -237,7 +237,8 @@ defmodule HalC2.Plugins do
   Sends `{:hal_c2_plugins, mc, list}` to `pid` on every change, under `ref`
   (`HalC2.Watchers`); returns the list.
   """
-  def subscribe(pid, ref \\ nil), do: GenServer.call(__MODULE__, {:subscribe, pid, ref})
+  def subscribe(pid, ref \\ nil),
+    do: GenServer.call(__MODULE__, {:subscribe, pid, ref}, @compiles)
 
   @doc "Stops what `subscribe/2` started."
   def unsubscribe(pid, ref \\ nil), do: GenServer.cast(__MODULE__, {:unsubscribe, pid, ref})
@@ -250,7 +251,7 @@ defmodule HalC2.Plugins do
   plugin was to keep only while it ran.
   """
   def subscribe_topic(pid, id, topic, ref \\ nil),
-    do: GenServer.call(__MODULE__, {:subscribe_topic, pid, id, topic, ref})
+    do: GenServer.call(__MODULE__, {:subscribe_topic, pid, id, topic, ref}, @compiles)
 
   @doc "Stops what `subscribe_topic/4` started."
   def unsubscribe_topic(pid, id, topic, ref \\ nil),
@@ -957,7 +958,7 @@ defmodule HalC2.Plugins do
 
   # `running/1` with the supervisor of each plugin's run.
   defp runs(kind) do
-    GenServer.call(__MODULE__, {:running, kind})
+    GenServer.call(__MODULE__, {:running, kind}, @compiles)
   catch
     :exit, _ -> []
   end
@@ -1010,7 +1011,7 @@ defmodule HalC2.Plugins do
   a run keeps what its nodes hand on.
   """
   def setting(id, key) when is_binary(id) and is_binary(key),
-    do: GenServer.call(__MODULE__, {:setting, id, key})
+    do: GenServer.call(__MODULE__, {:setting, id, key}, @compiles)
 
   # --- server -------------------------------------------------------------------------
 
