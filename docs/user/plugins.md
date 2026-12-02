@@ -96,8 +96,8 @@ screenshots. A folder you put there later shows up after **Look for plugins**
 beside the machine's name, or the MC's next in-place update.
 
 Some of these plugins ship with HAL-C2 itself. Their entry says **Bundled
-with HAL-C2**: they are on every MC, you can turn them off, and there is
-nothing to remove. A folder in the MC's `plugins` with the same name takes
+with HAL-C2**: they come with every MC, you can turn them on or off, and
+there is nothing to remove. A folder in the MC's `plugins` with the same name takes
 the bundled one's place until you remove it. A bundled plugin that took over
 something HAL-C2 itself used to do keeps working as it did: if you used the
 old thing, its plugin is on after the update with your settings moved into
