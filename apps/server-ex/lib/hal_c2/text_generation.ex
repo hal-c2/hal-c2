@@ -552,6 +552,10 @@ defmodule HalC2.TextGeneration do
         [JSON.encode!(schema), "--model", model] ++
         if(is_binary(effort), do: ["--effort", effort], else: []) ++
         ["--settings", JSON.encode!(settings), "--tools", ""] ++
+        if(HalC2.Projects.trusted?(HalC2.Projects.at(cwd)),
+          do: [],
+          else: ["--setting-sources", "user"]
+        ) ++
         ["--disable-slash-commands", "--strict-mcp-config", "--permission-mode", "dontAsk"]
 
     # The instance's own env and config folder, as its sessions get them.
@@ -689,6 +693,13 @@ defmodule HalC2.TextGeneration do
         args =
           ["exec"] ++
             launch ++
+            if(HalC2.Projects.trusted?(HalC2.Projects.at(cwd)),
+              do: [],
+              else: [
+                "--config",
+                ~s(projects.#{JSON.encode!(cwd)}.trust_level="untrusted")
+              ]
+            ) ++
             isolation ++
             ~w(--ephemeral --skip-git-repo-check -s read-only) ++
             ["--model", model] ++

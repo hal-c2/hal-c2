@@ -34,6 +34,8 @@ const NativeControllerRegistrar<SpaceController> registrar(QStringLiteral("space
 
 const QString kRoute = QStringLiteral("space");
 constexpr int kHistoryRefreshMs = 1000;
+// Search, page links and dead links are read again at most this often while the Space changes.
+constexpr int kLinksRefreshMs = 1000;
 
 // The MC's limit on an image (HalC2.Attachments.max_image_bytes), and the types
 // it takes: said before the upload, which the MC would refuse.
@@ -101,6 +103,19 @@ QJsonObject spaceShape(const QString& environment, const QString& stream) {
 }
 
 bool trashed(const QJsonObject& page) { return !page.value(QLatin1String("trashedAt")).toString().isEmpty(); }
+
+// Whether neither `page` nor a page above it is in the trash.
+bool liveIn(const QHash<QString, QJsonObject>& pages, const QJsonObject& page) {
+  QSet<QString> seen;
+  for (QJsonObject at = page; !at.isEmpty();) {
+    if (trashed(at)) return false;
+    const QString parent = text(at, QLatin1String("parentPageId"));
+    if (parent.isEmpty() || seen.contains(parent)) break;
+    seen.insert(parent);
+    at = pages.value(parent);
+  }
+  return true;
+}
 
 QJsonValue nullable(const QString& value) { return value.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(value); }
 
@@ -565,6 +580,262 @@ void SpaceHistory::repaint() {
   m_blocks->setRows(rows);
 }
 
+SpaceSearch::SpaceSearch(QObject* parent)
+    : QObject(parent),
+      m_results(new SpaceRows({"id", "pageId", "title", "snippet", "matchedIn", "blockId"}, this)) {}
+
+SpaceSearch::Next SpaceSearch::run(const QString& spaceId, const QString& query) {
+  m_query = query;
+  m_spaceId = spaceId;
+  m_again = false;
+  const QString trimmed = query.trimmed();
+  if (trimmed.isEmpty() || spaceId.isEmpty()) {
+    m_token++;
+    m_loading = false;
+    m_failed = false;
+    m_results->setRows({});
+    emit changed();
+    return std::nullopt;
+  }
+  const int token = ++m_token;
+  m_loading = true;
+  m_failed = false;
+  emit changed();
+  return Request{token, QJsonObject{{QStringLiteral("spaceId"), spaceId},
+                                    {QStringLiteral("query"), trimmed},
+                                    {QStringLiteral("limit"), 30}}};
+}
+
+SpaceSearch::Next SpaceSearch::refresh(const QString& spaceId) {
+  if (m_query.trimmed().isEmpty() || spaceId.isEmpty()) return std::nullopt;
+  if (m_loading) {
+    m_spaceId = spaceId;
+    m_again = true;
+    return std::nullopt;
+  }
+  return run(spaceId, m_query);
+}
+
+void SpaceSearch::clear() {
+  if (m_query.isEmpty() && !m_loading && !m_failed && m_results->rowCount() == 0) return;
+  m_token++;
+  m_query.clear();
+  m_loading = false;
+  m_again = false;
+  m_failed = false;
+  m_results->setRows({});
+  emit changed();
+}
+
+SpaceSearch::Next SpaceSearch::receive(int token, const QJsonObject& result) {
+  if (token != m_token || !m_loading) return std::nullopt;
+  m_loading = false;
+  m_failed = false;
+  QList<QVariantMap> rows;
+  const QJsonArray items = result.value(QLatin1String("results")).toArray();
+  rows.reserve(items.size());
+  for (const QJsonValue& value : items) {
+    const QJsonObject item = value.toObject();
+    const QString pageId = item.value(QLatin1String("pageId")).toString();
+    rows.append({{QStringLiteral("id"), pageId},
+                 {QStringLiteral("pageId"), pageId},
+                 {QStringLiteral("title"), item.value(QLatin1String("title")).toString()},
+                 {QStringLiteral("snippet"), item.value(QLatin1String("snippet")).toString()},
+                 {QStringLiteral("matchedIn"), item.value(QLatin1String("matchedIn")).toString()},
+                 {QStringLiteral("blockId"), item.value(QLatin1String("blockId")).toString()}});
+  }
+  m_results->setRows(rows);
+  emit changed();
+  if (std::exchange(m_again, false)) return run(m_spaceId, m_query);
+  return std::nullopt;
+}
+
+bool SpaceSearch::failedRequest(int token) {
+  if (token != m_token || !m_loading) return false;
+  m_loading = false;
+  m_again = false;
+  m_failed = true;
+  // An earlier query's results never show under a failed one.
+  m_results->setRows({});
+  emit changed();
+  return true;
+}
+
+SpaceLinks::SpaceLinks(QObject* parent)
+    : QObject(parent),
+      m_outgoing(new SpaceRows({"id", "blockId", "kind", "raw", "label", "targetPageId", "targetTitle", "dead", "reason"}, this)),
+      m_backlinks(new SpaceRows({"id", "sourcePageId", "sourceTitle", "blockId", "kind", "label", "snippet"}, this)),
+      m_deadLinks(new SpaceRows({"id", "sourcePageId", "sourceTitle", "blockId", "kind", "raw", "label", "targetPageId", "targetTitle", "reason"}, this)) {}
+
+SpaceLinks::Next SpaceLinks::open(const QString& spaceId, const QString& pageId) {
+  // Another page's links never show under this one; a refresh of the same page keeps them.
+  if (pageId != m_pageId) {
+    m_outgoing->setRows({});
+    m_backlinks->setRows({});
+  }
+  m_shown = true;
+  m_pageId = pageId;
+  m_pageSpaceId = spaceId;
+  m_pageAgain = false;
+  m_failed = false;
+  if (spaceId.isEmpty() || pageId.isEmpty()) {
+    m_pageToken++;
+    m_loading = false;
+    m_outgoing->setRows({});
+    m_backlinks->setRows({});
+    emit changed();
+    return std::nullopt;
+  }
+  const int token = ++m_pageToken;
+  m_loading = true;
+  emit changed();
+  return Request{token, QJsonObject{{QStringLiteral("spaceId"), spaceId}, {QStringLiteral("pageId"), pageId}}};
+}
+
+SpaceLinks::Next SpaceLinks::refreshPage(const QString& spaceId) {
+  if (!m_shown) return std::nullopt;
+  if (m_loading) {
+    m_pageSpaceId = spaceId;
+    m_pageAgain = true;
+    return std::nullopt;
+  }
+  return open(spaceId, m_pageId);
+}
+
+SpaceLinks::Next SpaceLinks::refreshDead(const QString& spaceId) {
+  if (spaceId.isEmpty()) {
+    m_deadToken++;
+    m_deadLoading = m_deadAgain = m_deadFailed = false;
+    m_deadLinks->setRows({});
+    emit changed();
+    return std::nullopt;
+  }
+  if (m_deadLoading) {
+    m_deadSpaceId = spaceId;
+    m_deadAgain = true;
+    return std::nullopt;
+  }
+  const int token = ++m_deadToken;
+  m_deadSpaceId = spaceId;
+  m_deadLoading = true;
+  return Request{token, QJsonObject{{QStringLiteral("spaceId"), spaceId}}};
+}
+
+void SpaceLinks::close() {
+  if (!m_shown && m_pageId.isEmpty()) return;
+  m_pageToken++;
+  m_shown = false;
+  m_loading = false;
+  m_pageAgain = false;
+  m_failed = false;
+  m_pageId.clear();
+  m_outgoing->setRows({});
+  m_backlinks->setRows({});
+  emit changed();
+}
+
+void SpaceLinks::reset() {
+  m_pageToken++;
+  m_deadToken++;
+  m_shown = false;
+  m_loading = false;
+  m_pageAgain = m_deadLoading = m_deadAgain = m_deadFailed = false;
+  m_failed = false;
+  m_pageId.clear();
+  m_outgoing->setRows({});
+  m_backlinks->setRows({});
+  m_deadLinks->setRows({});
+  emit changed();
+}
+
+SpaceLinks::Next SpaceLinks::receivePage(int token, const QJsonObject& result) {
+  if (token != m_pageToken || !m_loading) return std::nullopt;
+  m_loading = false;
+  m_failed = false;
+  QList<QVariantMap> outgoing;
+  const QJsonArray outArr = result.value(QLatin1String("outgoing")).toArray();
+  for (int i = 0; i < outArr.size(); ++i) {
+    const QJsonObject item = outArr.at(i).toObject();
+    const QString blockId = item.value(QLatin1String("blockId")).toString();
+    const QString raw = item.value(QLatin1String("raw")).toString();
+    outgoing.append({{QStringLiteral("id"), QStringLiteral("%1:%2:%3").arg(blockId, raw).arg(i)},
+                     {QStringLiteral("blockId"), blockId},
+                     {QStringLiteral("kind"), item.value(QLatin1String("kind")).toString()},
+                     {QStringLiteral("raw"), raw},
+                     {QStringLiteral("label"), item.value(QLatin1String("label")).toString()},
+                     {QStringLiteral("targetPageId"), item.value(QLatin1String("targetPageId")).toString()},
+                     {QStringLiteral("targetTitle"), item.value(QLatin1String("targetTitle")).toString()},
+                     {QStringLiteral("dead"), item.value(QLatin1String("dead")).toBool()},
+                     {QStringLiteral("reason"), item.value(QLatin1String("reason")).toString()}});
+  }
+  m_outgoing->setRows(outgoing);
+
+  QList<QVariantMap> backlinks;
+  const QJsonArray backArr = result.value(QLatin1String("backlinks")).toArray();
+  for (int i = 0; i < backArr.size(); ++i) {
+    const QJsonObject item = backArr.at(i).toObject();
+    const QString sourcePageId = item.value(QLatin1String("sourcePageId")).toString();
+    const QString blockId = item.value(QLatin1String("blockId")).toString();
+    backlinks.append({{QStringLiteral("id"), QStringLiteral("%1:%2:%3").arg(sourcePageId, blockId).arg(i)},
+                      {QStringLiteral("sourcePageId"), sourcePageId},
+                      {QStringLiteral("sourceTitle"), item.value(QLatin1String("sourceTitle")).toString()},
+                      {QStringLiteral("blockId"), blockId},
+                      {QStringLiteral("kind"), item.value(QLatin1String("kind")).toString()},
+                      {QStringLiteral("label"), item.value(QLatin1String("label")).toString()},
+                      {QStringLiteral("snippet"), item.value(QLatin1String("snippet")).toString()}});
+  }
+  m_backlinks->setRows(backlinks);
+  emit changed();
+  if (m_pageAgain) return open(m_pageSpaceId, m_pageId);
+  return std::nullopt;
+}
+
+bool SpaceLinks::failedPage(int token) {
+  if (token != m_pageToken || !m_loading) return false;
+  m_loading = false;
+  m_pageAgain = false;
+  m_failed = true;
+  emit changed();
+  return true;
+}
+
+SpaceLinks::Next SpaceLinks::receiveDead(int token, const QJsonObject& result) {
+  if (token != m_deadToken || !m_deadLoading) return std::nullopt;
+  m_deadLoading = false;
+  m_deadFailed = false;
+  QList<QVariantMap> rows;
+  const QJsonArray deadArr = result.value(QLatin1String("deadLinks")).toArray();
+  for (int i = 0; i < deadArr.size(); ++i) {
+    const QJsonObject item = deadArr.at(i).toObject();
+    const QString sourcePageId = item.value(QLatin1String("sourcePageId")).toString();
+    const QString blockId = item.value(QLatin1String("blockId")).toString();
+    const QString raw = item.value(QLatin1String("raw")).toString();
+    rows.append({{QStringLiteral("id"), QStringLiteral("%1:%2:%3:%4").arg(sourcePageId, blockId, raw).arg(i)},
+                 {QStringLiteral("sourcePageId"), sourcePageId},
+                 {QStringLiteral("sourceTitle"), item.value(QLatin1String("sourceTitle")).toString()},
+                 {QStringLiteral("blockId"), blockId},
+                 {QStringLiteral("kind"), item.value(QLatin1String("kind")).toString()},
+                 {QStringLiteral("raw"), raw},
+                 {QStringLiteral("label"), item.value(QLatin1String("label")).toString()},
+                 {QStringLiteral("targetPageId"), item.value(QLatin1String("targetPageId")).toString()},
+                 {QStringLiteral("targetTitle"), item.value(QLatin1String("targetTitle")).toString()},
+                 {QStringLiteral("reason"), item.value(QLatin1String("reason")).toString()}});
+  }
+  m_deadLinks->setRows(rows);
+  emit changed();
+  if (std::exchange(m_deadAgain, false)) return refreshDead(m_deadSpaceId);
+  return std::nullopt;
+}
+
+bool SpaceLinks::failedDead(int token) {
+  if (token != m_deadToken || !m_deadLoading) return false;
+  m_deadLoading = false;
+  m_deadAgain = false;
+  m_deadFailed = true;
+  emit changed();
+  return true;
+}
+
 SpacePages::SpacePages(QObject* parent)
     : QObject(parent),
       m_spaces(new SpaceRows({"id", "name"}, this)),
@@ -581,7 +852,9 @@ SpacePages::SpacePages(QObject* parent)
       m_images(new SpaceRows({"id", "name", "prompt", "mimeType", "width", "height", "generatedBy", "url"}, this)),
       m_imageTrash(new SpaceRows({"id", "name", "prompt", "mimeType", "width", "height", "generatedBy", "url"}, this)),
       m_history(new SpaceHistory([this](const QString& id) { return titleOf(id); },
-                                 [this](const QString& id) { return imageFields(id); }, this)) {
+                                 [this](const QString& id) { return imageFields(id); }, this)),
+      m_search(new SpaceSearch(this)),
+      m_links(new SpaceLinks(this)) {
   m_addressRefresh = new QTimer(this);
   m_addressRefresh->setObjectName(QStringLiteral("spaceAddressRefresh"));
   m_addressRefresh->setSingleShot(true);
@@ -918,18 +1191,7 @@ void SpacePages::followPresenter() {
   m_slideId = m_slides->get(m_slideIndex).value(QStringLiteral("id")).toString();
 }
 
-bool SpacePages::live(const QJsonObject& page) const {
-  const QHash<QString, QJsonObject>& pages = shown().of(QStringLiteral("page"));
-  QSet<QString> seen;
-  for (QJsonObject at = page; !at.isEmpty();) {
-    if (trashed(at)) return false;
-    const QString parent = text(at, QLatin1String("parentPageId"));
-    if (parent.isEmpty() || seen.contains(parent)) break;
-    seen.insert(parent);
-    at = pages.value(parent);
-  }
-  return true;
-}
+bool SpacePages::live(const QJsonObject& page) const { return liveIn(shown().of(QStringLiteral("page")), page); }
 
 int SpacePages::pend(const QString& blockId, const QString& field, const QVariant& value) {
   const int token = ++m_tokens;
@@ -1281,7 +1543,12 @@ SpaceController::SpaceController(ShellBridge* bridge, McClient* client, ShellSto
   m_historyRefresh->setSingleShot(true);
   m_historyRefresh->setInterval(kHistoryRefreshMs);
   connect(m_historyRefresh, &QTimer::timeout, this, [this] { askHistory(history()->refresh()); });
+  m_linksRefresh = new QTimer(this);
+  m_linksRefresh->setSingleShot(true);
+  m_linksRefresh->setInterval(kLinksRefreshMs);
+  connect(m_linksRefresh, &QTimer::timeout, this, &SpaceController::refreshLinks);
   connect(this, &SpacePages::changed, this, &SpaceController::followHistory);
+  connect(this, &SpacePages::changed, this, &SpaceController::followLinks);
   connect(this, &SpacePages::changed, this, &SpaceController::followViewers);
   connect(this, &SpacePages::imagesNeeded, this, &SpaceController::signImages);
 }
@@ -1393,6 +1660,11 @@ void SpaceController::setOpen(bool open) {
     unfollow();
     history()->close();
     m_historyRefresh->stop();
+    search()->clear();
+    links()->reset();
+    m_linksRefresh->stop();
+    m_linksSpaceId.clear();
+    m_linksOffset = -1;
     m_pageShown = false;
     if (!std::exchange(m_picking, QString()).isEmpty()) publish();
   }
@@ -1593,6 +1865,15 @@ void SpaceController::unfollow() {
 
 void SpaceController::call(const QString& method, QJsonObject payload, std::function<void(const QJsonObject&)> done,
                            std::function<QString(const QJsonObject&)> refused) {
+  callWith(method, std::move(payload), std::move(done),
+           [refused](const QJsonObject& detail) -> std::optional<QString> {
+             return refused ? refused(detail) : QString();
+           });
+}
+
+void SpaceController::callWith(const QString& method, QJsonObject payload,
+                               std::function<void(const QJsonObject&)> done,
+                               std::function<std::optional<QString>(const QJsonObject&)> refused) {
   // The Spaces and a project's files are no Space's. What is on a file's page is its
   // project Space's.
   if (method != QLatin1String("list") && method != QLatin1String("create") && method != QLatin1String("page.openFile") &&
@@ -1612,8 +1893,9 @@ void SpaceController::call(const QString& method, QJsonObject payload, std::func
   m_client->call(this, m_client->environment(), QStringLiteral("space.") + method, payload,
                  [this, done, refused](const QJsonValue& result, const std::optional<QString>& error) {
                    if (error) {
-                     const QString said = refused ? refused(result.toObject()) : QString();
-                     refuse(said.isEmpty() ? *error : said);
+                     const std::optional<QString> said = refused(result.toObject());
+                     if (!said) return;
+                     refuse(said->isEmpty() ? *error : *said);
                    } else if (done) {
                      done(result.toObject());
                    }
@@ -1894,6 +2176,7 @@ void SpaceController::syncShownFile() {
 }
 
 void SpaceController::openHistory(const QString& page) {
+  links()->close();
   m_historyRefresh->stop();
   m_historyOffset = shown().offset();
   askHistory(history()->open(page));
@@ -1922,6 +2205,129 @@ void SpaceController::askHistory(const SpaceHistory::Next& request) {
         askHistory(history()->failed(token));
         return QString();
       });
+}
+
+void SpaceController::runSearch(const QString& query) {
+  askSearch(search()->run(shownSpaceId(), query));
+}
+
+void SpaceController::askSearch(const SpaceSearch::Next& request) {
+  if (!request) return;
+  const int token = request->token;
+  callWith(
+      QStringLiteral("search"), request->payload,
+      [this, token](const QJsonObject& result) { askSearch(search()->receive(token, result)); },
+      [this, token](const QJsonObject&) {
+        return search()->failedRequest(token) ? std::optional<QString>(QString()) : std::nullopt;
+      });
+}
+
+void SpaceController::openLinks(const QString& page) {
+  m_historyRefresh->stop();
+  history()->close();
+  const QString space = shownSpaceId();
+  m_linksSpaceId = space;
+  m_linksOffset = shown().offset();
+  askPageLinks(links()->open(space, page));
+  askDeadLinks(links()->refreshDead(space));
+}
+
+// Keeps the dead-link count, an active search and the open links page current: at once
+// when another Space is shown or the page changes, and at most once a second while the
+// Space changes, so typing does not re-read the Space on every keystroke.
+void SpaceController::followLinks() {
+  const QString space = shownSpaceId();
+  const qint64 offset = shown().offset();
+  if (space != m_linksSpaceId) {
+    m_linksSpaceId = space;
+    m_linksOffset = offset;
+    m_linksRefresh->stop();
+    search()->clear();
+    links()->reset();
+    if (!space.isEmpty() && shown().hasCopy()) askDeadLinks(links()->refreshDead(space));
+    return;
+  }
+  if (offset != m_linksOffset && !space.isEmpty() && shown().hasCopy()) {
+    m_linksOffset = offset;
+    if (!m_linksRefresh->isActive()) m_linksRefresh->start();
+  }
+  if (!links()->shown()) return;
+  if (!deckId().isEmpty()) {
+    links()->close();
+  } else if (links()->pageId() != pageId()) {
+    askPageLinks(links()->open(space, pageId()));
+  }
+}
+
+void SpaceController::refreshLinks() {
+  const QString space = shownSpaceId();
+  if (space.isEmpty()) return;
+  askDeadLinks(links()->refreshDead(space));
+  if (search()->active()) askSearch(search()->refresh(space));
+  if (links()->shown()) askPageLinks(links()->refreshPage(space));
+}
+
+void SpaceController::askPageLinks(const SpaceLinks::Next& request) {
+  if (!request) return;
+  const int token = request->token;
+  callWith(
+      QStringLiteral("page.links"), request->payload,
+      [this, token](const QJsonObject& result) { askPageLinks(links()->receivePage(token, result)); },
+      [this, token](const QJsonObject&) {
+        return links()->failedPage(token) ? std::optional<QString>(QString()) : std::nullopt;
+      });
+}
+
+void SpaceController::askDeadLinks(const SpaceLinks::Next& request) {
+  if (!request) return;
+  const int token = request->token;
+  callWith(
+      QStringLiteral("links.dead"), request->payload,
+      [this, token](const QJsonObject& result) { askDeadLinks(links()->receiveDead(token, result)); },
+      [this, token](const QJsonObject&) {
+        return links()->failedDead(token) ? std::optional<QString>(QString()) : std::nullopt;
+      });
+}
+
+SpaceLinks::Target SpaceLinks::resolve(const QHash<QString, QJsonObject>& pages, const QString& targetPageId,
+                                       const QString& targetTitle) {
+  if (!targetPageId.isEmpty()) {
+    const auto it = pages.constFind(targetPageId);
+    if (it != pages.constEnd()) {
+      return liveIn(pages, it.value()) ? Target{targetPageId, false} : Target{{}, true};
+    }
+  }
+  if (targetTitle.isEmpty()) return {};
+  const QString folded = targetTitle.trimmed().toLower();
+  Target target;
+  std::pair<QString, QString> oldest;
+  for (auto it = pages.constBegin(); it != pages.constEnd(); ++it) {
+    const QString title = text(it.value(), QLatin1String("title")).trimmed();
+    if ((title.isEmpty() ? QStringLiteral("untitled") : title.toLower()) != folded) continue;
+    if (!liveIn(pages, it.value())) {
+      target.trashed = true;
+      continue;
+    }
+    const std::pair<QString, QString> made{text(it.value(), QLatin1String("createdAt")), it.key()};
+    if (target.pageId.isEmpty() || made < oldest) {
+      oldest = made;
+      target.pageId = it.key();
+    }
+  }
+  if (!target.pageId.isEmpty()) target.trashed = false;
+  return target;
+}
+
+void SpaceController::openLink(const QString& targetPageId, const QString& targetTitle) {
+  const SpaceLinks::Target target = SpaceLinks::resolve(shown().of(QStringLiteral("page")), targetPageId, targetTitle);
+  if (!target.pageId.isEmpty()) {
+    selectPage(target.pageId);
+  } else if (target.trashed) {
+    toast(QStringLiteral("info"), tr("Linked page is in the trash"), targetTitle);
+  } else {
+    toast(QStringLiteral("info"), tr("Linked page not found"),
+          targetTitle.isEmpty() ? targetPageId : targetTitle);
+  }
 }
 
 void SpaceController::presentDeck(const QString& id) {
@@ -2256,6 +2662,19 @@ bool SpaceController::handle(const QString& action, const QVariant& payload) {
   } else if (action == QLatin1String("space.history.close")) {
     m_historyRefresh->stop();
     history()->close();
+  } else if (action == QLatin1String("space.search")) {
+    runSearch(field(QLatin1String("query")));
+  } else if (action == QLatin1String("space.search.clear")) {
+    search()->clear();
+  } else if (action == QLatin1String("space.links.open")) {
+    openLinks(input.contains(QLatin1String("pageId")) ? field(QLatin1String("pageId")) : pageId);
+  } else if (action == QLatin1String("space.links.close")) {
+    links()->close();
+  } else if (action == QLatin1String("space.links.refresh")) {
+    m_linksRefresh->stop();
+    refreshLinks();
+  } else if (action == QLatin1String("space.openLink")) {
+    openLink(field(QLatin1String("targetPageId")), field(QLatin1String("targetTitle")));
   } else if (action == QLatin1String("space.agent.ask")) {
     askAgent(pageId, {{QStringLiteral("request"), field(QLatin1String("request"))}}, {});
   } else if (action == QLatin1String("space.agent.stop")) {

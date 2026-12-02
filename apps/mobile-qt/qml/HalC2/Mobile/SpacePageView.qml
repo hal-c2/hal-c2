@@ -131,6 +131,13 @@ ColumnLayout {
         }
 
         MobileIconButton {
+            objectName: "spaceLinks"
+            iconName: "link"
+            label: qsTr("Links")
+            onClicked: view.screen.showLinks(Spaces.pageId, "backlinks")
+        }
+
+        MobileIconButton {
             objectName: "spacePageActions"
             iconName: "ellipsis"
             label: qsTr("Page actions")

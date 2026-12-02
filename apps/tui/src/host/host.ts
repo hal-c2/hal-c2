@@ -1203,7 +1203,12 @@ export function createHost(options: HostOptions): Host {
         .getState()
         .shell?.projects.find((project) => project.id === workspace?.projectId)
         ?.scripts?.find((entry) => entry.id === action.slice(PROJECT_ACTION_RUN_PREFIX.length));
-      return script ? terminal.runAction(script) : false;
+      return script
+        ? handle("project.action.run", {
+            projectId: workspace?.projectId,
+            actionId: script.id,
+          })
+        : false;
     }
     switch (action) {
       case "flows.open":

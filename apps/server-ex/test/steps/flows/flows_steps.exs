@@ -94,13 +94,18 @@ defmodule HalC2.Steps.Flows.Flows do
 
   step "each node type names its inputs, outputs and settings with their types", context do
     for spec <- context.node_types do
-      assert is_binary(spec["label"]) and is_binary(spec["category"])
+      assert is_binary(spec["label"])
+      assert is_binary(spec["category"])
 
-      for port <- spec["inputs"] ++ spec["outputs"],
-          do: assert(%{"id" => _, "label" => _, "type" => type} = port) && is_binary(type)
+      for port <- spec["inputs"] ++ spec["outputs"] do
+        assert %{"id" => _, "label" => _, "type" => type} = port
+        assert is_binary(type), "#{spec["type"]} port #{inspect(port)}"
+      end
 
-      for setting <- spec["config"],
-          do: assert(%{"key" => _, "label" => _, "type" => type} = setting) && is_binary(type)
+      for setting <- spec["config"] do
+        assert %{"key" => _, "label" => _, "type" => type} = setting
+        assert is_binary(type), "#{spec["type"]} setting #{inspect(setting)}"
+      end
     end
 
     context
@@ -231,6 +236,12 @@ defmodule HalC2.Steps.Flows.Flows do
   step "the flow {string} has two nodes and one edge", %{args: [name]} = context do
     assert [_, _] = nodes(context, name)
     assert [_] = edges(context, name)
+    context
+  end
+
+  step "the connect answers the edge that was already there", context do
+    assert [%{"id" => kept}] = edges(context, context.flow)
+    assert {:ok, %{"edgeId" => ^kept}} = context.reply
     context
   end
 

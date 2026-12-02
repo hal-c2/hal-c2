@@ -389,6 +389,31 @@ defmodule HalC2.ProjectEnvironmentTest do
       assert notice() == nil
     end
 
+    test "an untrusted project does not start mise or direnv", %{dir: dir} do
+      start_supervised!(HalC2.Shell)
+      root = checkout(dir, %{"mise.toml" => "", ".envrc" => ""})
+
+      {:ok, _} =
+        HalC2.Projects.mutate(%{
+          "type" => "project.create",
+          "projectId" => "p1",
+          "workspaceRoot" => root
+        })
+
+      HalC2.Streams.flush_shell("p1")
+      fake(dir, "mise", ~s({"FROM_MISE":"1"}))
+      fake(dir, "direnv", ~s({"FROM_DIRENV":"1"}))
+      choose("p1", %{"projectEnvironment" => "auto"})
+
+      turn = %{cwd: root, project_id: "p1", ids: ids()}
+      launch = [{"A", "1"}]
+      assert added(turn, launch) == launch
+
+      assert %{"message" => message} = notice()
+      assert message =~ "project is not trusted"
+      assert message =~ "mise and direnv were not run"
+    end
+
     test "a failure starts the session with its usual environment and a notice on the run",
          %{dir: dir} do
       root = checkout(dir, %{})

@@ -6,8 +6,8 @@ defmodule HalC2.WorktreeSetup do
   A thread launched with the `worktree` strategy gets a `preparing` run; a worker then
   fetches the base branch when asked, adds the worktree on a temporary
   `hal-c2/<hex>` branch (`temporary_branch/2`, renamed in the background from the
-  first message), fills
-  its submodules, runs the project's setup script in a terminal, and releases the run
+  first message), fills its submodules, runs the project's setup script in a terminal
+  when the project is trusted (otherwise skips it with why), and releases the run
   (`HalC2.Orchestration.release_prepared/2`). Its progress is a `WorktreeSetupSnapshot`
   that subscribers get on every change. Until the agent starts the setup can be
   cancelled, which removes the worktree and cancels the run. One that failed before the
@@ -40,7 +40,8 @@ defmodule HalC2.WorktreeSetup do
   # Colours, cursor movement and titles, then whatever control characters are left.
   @terminal_control ~r/\e\[[0-9;?]*[ -\/]*[@-~]|\e\][^\a\e]*(?:\a|\e\\)|\e[()][A-Za-z0-9]|\e[=>]/
   @stray_control ~r/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
-  @untrusted "the checkout's setup script was not run; import or save the setup action under Settings → Project → Actions first"
+  @import_required "the checkout's setup script was not run; import or save the setup action under Settings → Project → Actions first"
+  @untrusted "the project is not trusted, so its setup script was not run; trust it under Settings → Project to allow repository commands"
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -748,22 +749,21 @@ defmodule HalC2.WorktreeSetup do
 
   @doc """
   The script to run in a new worktree at `path`: `{:run, script}` for the first of the
-  project's saved actions marked to run on worktree creation. With no saved setup action,
-  a marked script in the worktree's `hal-c2.json` returns `{:skip, reason}` until the user
-  imports or saves it; no marked file script returns `:none`. Like the clients' import,
-  the first marked script wins; the file has no per-platform field, so a Windows variant
-  has to come after the POSIX one.
+  project's saved actions marked to run on worktree creation. An untrusted project
+  returns `{:skip, reason}` before either its saved or checked-in script can run. Once
+  trusted, a checked-in script still waits to be imported or saved; no marked script
+  returns `:none`. Like the clients' import, the first marked script wins; the file has
+  no per-platform field, so a Windows variant has to come after the POSIX one.
   """
   def setup_script(project, _root, path) do
-    case Enum.find(saved_scripts(project), &setup?/1) do
-      %{} = script ->
-        {:run, script}
+    saved = Enum.find(saved_scripts(project), &setup?/1)
+    declared = if saved, do: nil, else: Enum.find(HalC2.ProjectFile.scripts(path), &setup?/1)
 
-      nil ->
-        case Enum.find(HalC2.ProjectFile.scripts(path), &setup?/1) do
-          nil -> :none
-          %{} -> {:skip, @untrusted}
-        end
+    cond do
+      saved == nil and declared == nil -> :none
+      not HalC2.Projects.trusted?(project) -> {:skip, @untrusted}
+      saved -> {:run, saved}
+      true -> {:skip, @import_required}
     end
   end
 

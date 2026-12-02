@@ -175,6 +175,18 @@ defmodule HalC2.Steps.Files.ProjectFile do
     context
   end
 
+  step "the new worktree skips the setup script because the project is untrusted", context do
+    {snapshot, context} = setup_done(context)
+
+    assert %{"status" => "skipped", "detail" => detail} =
+             Enum.find(snapshot["stages"], &(&1["id"] == "setup-script"))
+
+    assert detail =~ "project is not trusted"
+    assert World.setup_stage(snapshot, "agent") == "done"
+    refute File.exists?(Path.join(snapshot["worktreePath"], "ran.txt"))
+    context
+  end
+
   step "{string} runs in the new worktree", %{args: [name]} = context do
     {snapshot, context} = setup_done(context)
     assert World.setup_stage(snapshot, "setup-script") == "done"
