@@ -11,7 +11,8 @@ Feature: People and agents write the same block at the same time
   must not overwrite each other. An edit names the revision and words it was
   made from: words only one side changed both survive, and words both sides
   changed are kept on the block as a conflict for the person to settle, never
-  written over what the page says. An agent's edit also says where it came
+  written over what the page says. Only a person settles it: an agent's later
+  edit that lands writes its words and leaves the conflict waiting. An agent's edit also says where it came
   from and summarises itself beside the block it wrote.
 
   @mc
@@ -52,6 +53,22 @@ Feature: People and agents write the same block at the same time
       And the user settles the conflict on "The quick red fox jumps" keeping its words
       Then the blocks of "Roadmap" read "The quick red fox jumps"
       And the block "The quick red fox jumps" carries no conflict
+
+    Scenario: An agent's edit that lands leaves a waiting conflict for the person
+      Given the user and the agent in "Work" have both read the block "The quick brown fox jumps"
+      When the user changes what they read to "The quick red fox jumps"
+      And the agent in "Work" changes what it read to "The quick grey fox jumps", summarised as "Recoloured the fox"
+      And the agent in "Work" changes what it read to "The quick brown fox leaps", summarised as "Tightened the verb"
+      Then the blocks of "Roadmap" read "The quick red fox leaps"
+      And the block "The quick red fox leaps" still carries the conflict proposing "The quick grey fox jumps"
+
+    Scenario: The person's own edit of the block settles a waiting conflict
+      Given the user and the agent in "Work" have both read the block "The quick brown fox jumps"
+      When the user changes what they read to "The quick red fox jumps"
+      And the agent in "Work" changes what it read to "The quick grey fox jumps", summarised as "Recoloured the fox"
+      And the user changes the block "The quick red fox jumps" to "The quick grey fox jumps"
+      Then the blocks of "Roadmap" read "The quick grey fox jumps"
+      And the block "The quick grey fox jumps" carries no conflict
 
     Scenario: An edit from an old revision without its words does not overwrite
       Given the user and the agent in "Work" have both read the block "The quick brown fox jumps"

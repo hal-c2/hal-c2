@@ -75,8 +75,9 @@ You and an agent can write in the same block at the same time. Each edit says wh
 was made from, so changes to different words are merged and both survive. If you both changed
 the same words, the second edit is not written over yours: it stays under the block as a
 conflict showing both versions, the agent is told not to retry it, and you settle it there by
-keeping the block's words or taking the other edit. An agent's edit also carries a short
-summary of itself, shown under the block it wrote.
+keeping the block's words or taking the other edit, or by editing the block yourself. An agent's
+later edits to the block don't settle it: the conflict waits for you. An agent's edit also
+carries a short summary of itself, shown under the block it wrote.
 
 ## Project files
 

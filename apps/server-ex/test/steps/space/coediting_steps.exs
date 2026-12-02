@@ -82,6 +82,13 @@ defmodule HalC2.Steps.Space.Coediting do
     context
   end
 
+  # After later edits land, the conflict keeps the words it was made against.
+  step "the block {string} still carries the conflict proposing {string}",
+       %{args: [text, proposed]} = context do
+    assert %{"conflict" => %{"text" => ^proposed}} = block(context, text)
+    context
+  end
+
   step "the block {string} carries no conflict", %{args: [text]} = context do
     refute block(context, text)["conflict"]
     context

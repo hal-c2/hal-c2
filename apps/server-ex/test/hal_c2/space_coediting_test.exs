@@ -148,6 +148,75 @@ defmodule HalC2.SpaceCoeditingTest do
     assert kept["conflict"]["by"] == %{"type" => "agent", "threadId" => "t1"}
   end
 
+  # Only a person settles a conflict: an agent's edit that lands, merged or on the
+  # current revision, writes its words but leaves the first writer's words waiting.
+  test "an agent's edit that lands keeps a waiting conflict; a person's settles it", %{
+    space: s,
+    page: p
+  } do
+    block = block!(s, p, "Ship it on Friday. Then rest.")
+    from = %{"baseRevision" => block["revision"], "baseText" => block["text"]}
+
+    assert {:ok, _} =
+             Space.edit_block(
+               s,
+               block["id"],
+               Map.put(from, "text", "Ship it on Monday. Then rest.")
+             )
+
+    assert {:error, :conflict, _} =
+             Space.edit_block(
+               s,
+               block["id"],
+               Map.put(from, "text", "Ship it on Tuesday. Then rest."),
+               Space.agent("t1")
+             )
+
+    # A stale agent edit to other words merges and lands.
+    assert {:ok, merged} =
+             Space.edit_block(
+               s,
+               block["id"],
+               Map.put(from, "text", "Ship it on Friday. Then sleep."),
+               Space.agent("t2")
+             )
+
+    assert merged["text"] == "Ship it on Monday. Then sleep."
+    assert merged["conflict"]["text"] == "Ship it on Tuesday. Then rest."
+    assert merged["conflict"]["by"] == %{"type" => "agent", "threadId" => "t1"}
+
+    # An agent's edit on the current revision lands too, and still leaves it.
+    current = read_block(s, p, block["id"])
+
+    assert {:ok, _} =
+             Space.edit_block(
+               s,
+               block["id"],
+               %{
+                 "text" => "Ship it on Monday. Then nap.",
+                 "baseRevision" => current["revision"],
+                 "baseText" => current["text"]
+               },
+               Space.agent("t2")
+             )
+
+    kept = read_block(s, p, block["id"])
+    assert kept["text"] == "Ship it on Monday. Then nap."
+    assert kept["conflict"]["text"] == "Ship it on Tuesday. Then rest."
+    assert kept["conflict"]["by"] == %{"type" => "agent", "threadId" => "t1"}
+
+    # A person's edit that lands settles it: they saw the block.
+    assert {:ok, settled} =
+             Space.edit_block(s, block["id"], %{
+               "text" => "Ship it on Tuesday. Then nap.",
+               "baseRevision" => kept["revision"],
+               "baseText" => kept["text"]
+             })
+
+    refute settled["conflict"]
+    refute read_block(s, p, block["id"])["conflict"]
+  end
+
   # Review of #1987: restoring a version whose words the block already has left its
   # pending conflict in place.
   test "restoring a version with the block's own words still settles its conflict", %{

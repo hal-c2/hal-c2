@@ -41,7 +41,8 @@ defmodule HalC2.Space.Blocks do
   A text edit made from an older revision merges onto the words now there
   (`HalC2.Space.Merge`, see `edit/4`): words only one side changed both
   survive, and words both sides changed stay on the block as its `conflict`,
-  with the refused edit's origin and summary, for a person to settle. The
+  with the refused edit's origin and summary, for a person to settle: only a
+  person's text edit, a settling or a restore clears it. The
   last edit's own origin and summary are the block's `editOrigin` and
   `editSummary`.
   """
@@ -287,7 +288,9 @@ defmodule HalC2.Space.Blocks do
   words both survive. Words both sides changed cannot merge: the edit is
   refused as a `:conflict`, the block keeps the words it has, and the refused
   words stay on it as its `conflict` for a person to settle
-  (`resolve_conflict/4`). An edit with no base revision writes as older
+  (`resolve_conflict/4`, or a person's own text edit that lands). An agent's
+  text edit that lands writes its words and leaves a waiting conflict as it
+  was. An edit with no base revision writes as older
   clients always have, last write wins. Every edit that changes the block
   takes its `revision` one on and records its origin and summary.
   """
@@ -305,8 +308,10 @@ defmodule HalC2.Space.Blocks do
     end
   end
 
-  # The fields an edit writes, its origin and summary among them; a text edit
-  # that lands settles any conflict the block was carrying.
+  # The fields an edit writes, its origin and summary among them. A person's
+  # text edit that lands settles any conflict the block was carrying: they saw
+  # the block. Anyone else's, an agent's above all, leaves it waiting, since its
+  # writer was told a person would see those words.
   defp fields(block, changes, author) do
     with {:ok, text} <- text_change(block, changes["text"]),
          {:ok, tick} <- tick_change(block, changes["checked"]),
@@ -330,9 +335,11 @@ defmodule HalC2.Space.Blocks do
     |> put_meta("editOrigin", origin_of(changes, author, text?))
     |> put_meta("editSummary", summary_of(changes), text?)
     |> then(fn fields ->
-      if text?, do: Map.put(fields, "conflict", :unset), else: fields
+      if text? and person?(author), do: Map.put(fields, "conflict", :unset), else: fields
     end)
   end
+
+  defp person?(author), do: is_map(author) and author["type"] == "user"
 
   defp put_meta(fields, _key, nil), do: fields
   defp put_meta(fields, key, value), do: Map.put(fields, key, value)

@@ -52,8 +52,9 @@ defmodule HalC2.SpacePropTest do
     the words there (`HalC2.Space.Merge`), and one that cannot merge writes nothing of
     the block's but its writer's words as the block's one conflict, or is refused without
     being kept while a conflict is waiting; words the block's kind cannot take are refused
-    before any merge; a text edit that lands and a restore that writes the block settle
-    its conflict, and only a block with a conflict can be settled.
+    before any merge; a person's text edit that lands and a restore that writes the block
+    settle its conflict, an agent's text edit that lands leaves it waiting as it was, and
+    only a block with a conflict can be settled.
   """
 
   use ExUnit.Case, async: false
@@ -218,10 +219,14 @@ defmodule HalC2.SpacePropTest do
             {2, {:call, __MODULE__, :edit_table, [elements(blocks), elements(~w(x y))]}},
             {2,
              {:call, __MODULE__, :replace_chart, [elements(blocks), elements(pages), title()]}},
-            {6,
+            # While a conflict waits, edits to its block are what may settle it or not.
+            {if(conflicted?(s), do: 10, else: 6),
              {:call, __MODULE__, :coedit,
               [
-                worded(s, blocks),
+                if(conflicted?(s),
+                  do: frequency([{3, conflicted(s, blocks)}, {1, worded(s, blocks)}]),
+                  else: worded(s, blocks)
+                ),
                 elements([:current, :stale, :ahead]),
                 oneof([nil, :current, "x y"]),
                 elements(["x y", "x z", "w y", "w z"]),
@@ -743,7 +748,8 @@ defmodule HalC2.SpacePropTest do
   end
 
   # A text edit made from `base` (the block's revision, the one before it, or one it has
-  # not reached) and `base_text` (none, the words there, or "x y") by `writer`.
+  # not reached) and `base_text` (none, the words there, or "x y") by `writer`. Only a
+  # person's edit that lands settles a waiting conflict; an agent's leaves it.
   defp step(s, :coedit, [name, base, base_text, text, writer]) do
     block = s.blocks[name]
     base_text = if base_text == :current, do: block.text, else: base_text
@@ -759,7 +765,8 @@ defmodule HalC2.SpacePropTest do
       true ->
         case words(block, base, base_text, text) do
           {:ok, words} ->
-            next = %{block | text: words, conflict: nil, origin: writer}
+            conflict = if writer == "user", do: nil, else: block.conflict
+            next = %{block | text: words, conflict: conflict, origin: writer}
 
             if next == block,
               do: {:ok, s, 0},
