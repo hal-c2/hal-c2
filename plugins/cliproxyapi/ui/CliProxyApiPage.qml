@@ -824,7 +824,7 @@ Item {
                 font.pixelSize: Theme.type.body.size
             }
 
-            TextField {
+            ShellTextField {
                 id: hubUrl
 
                 objectName: "cliproxyapiHubUrl"
@@ -841,7 +841,7 @@ Item {
                 font.pixelSize: Theme.type.body.size
             }
 
-            TextField {
+            ShellTextField {
                 id: hubKey
 
                 objectName: "cliproxyapiHubKey"
@@ -858,7 +858,7 @@ Item {
                 font.pixelSize: Theme.type.body.size
             }
 
-            TextField {
+            ShellTextField {
                 id: hubLabel
 
                 objectName: "cliproxyapiHubLabel"
