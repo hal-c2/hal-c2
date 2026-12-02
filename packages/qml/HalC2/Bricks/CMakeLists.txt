@@ -175,6 +175,7 @@ set(hal_c2_bricks_qml_files
     ScheduledTasksSettings.qml
     SourceControlSettings.qml
     IntegrationsSettings.qml
+    McpConnectorsSettings.qml
     SettingsScopeSentence.qml
     StorageSettings.qml
     SandboxSettings.qml

@@ -98,7 +98,7 @@ something, never on a timer. `settings`
 `settingsSection` (`settingsSections.ts`, null-like when `open` is false) is a
 settings page the terminal can act on, in the conversation's place: scheduled
 tasks, storage, background activity, diagnostics, the resource monitor, source
-control tools, updates, usage, usage limits, usage hubs and plugins (`sections/*.ts`, each
+control tools, updates, usage, usage limits, usage hubs, flows and plugins (`sections/*.ts`, each
 opened by its palette entry, `section.open {id}`). A page is rows: `rows` is the
 window that fits, each painted and marked selected; `input` is the one-line
 field a row asks its value in, `confirm` the yes / no question before something
@@ -106,6 +106,12 @@ that cannot be undone. Modes `section`, `sectionInput` and `sectionConfirm`;
 actions `section.previous/next/activate {id?}/back/close`,
 `section.input.submit {text}/cancel` and `section.confirm.yes/no`. A section
 only describes its page (`page()`); it never touches the selection or the keys.
+
+The `flows` section (`sections/flows.ts`, also `^X o`, alias `flows.open`) is
+the terminal's stand-in for the node canvas: the list, one flow's outline, a
+node's settings and connections, and the MC's Mermaid picture of the graph. It
+follows the `flows` stream and the open flow's `flow:<id>`
+(`client-runtime/state/flows`) and offers only connections whose port types fit.
 
 The `projects` section (`sections/projects.ts`) is where a project is changed:
 where its new threads start and its actions (add, edit, delete, import from

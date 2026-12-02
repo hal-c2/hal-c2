@@ -4,6 +4,8 @@ import type { ProjectScript } from "@hal-c2/contracts";
 
 import { connectionsSection } from "./connections.ts";
 import { diagnosticsSection } from "./diagnostics.ts";
+import { flowsSection } from "./flows.ts";
+import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection } from "./projectSearch.ts";
 import { pluginsSection, type PluginsPageHost } from "./plugins.ts";
 import { projectsSection } from "./projects.ts";
@@ -34,6 +36,8 @@ export function registerSettingsSections(
     /** The workspace a content search covers, and opening one of its files at a line. */
     readonly searchWorkspace: () => { readonly cwd: string; readonly label: string } | null;
     readonly openFile: (cwd: string, path: string, line: number) => boolean;
+    /** The diagrams the MC drew, shared with replies and pages. */
+    readonly diagrams: MermaidDiagrams;
   },
 ): void {
   sections.register("projects", (host) =>
@@ -48,6 +52,7 @@ export function registerSettingsSections(
       openFile: options.openFile,
     }),
   );
+  sections.register("flows", (host) => flowsSection(host, { diagrams: options.diagrams }));
   sections.register("connections", connectionsSection);
   sections.register("scheduledTasks", scheduledTasksSection);
   sections.register("storage", storageSection);
