@@ -101,8 +101,11 @@ defmodule HalC2.ScheduledTasks do
 
       true ->
         id = id || HalC2.Environment.uuid4()
-        save_task(id, input, parts)
-        {:ok, %{"task" => view_entry(id)}}
+
+        case save_task(id, input, parts) do
+          :ok -> {:ok, %{"task" => view_entry(id)}}
+          {:error, _} = failed -> failed
+        end
     end
   end
 
@@ -121,13 +124,24 @@ defmodule HalC2.ScheduledTasks do
         GenServer.call(__MODULE__, {:delete, id})
 
       parts ->
-        # The timer record first: ending it answers whoever waits on its run.
-        if parts.timer, do: GenServer.call(__MODULE__, {:delete, parts.timer["id"]})
+        case parts.flow["owner"] do
+          # What `Flows.delete/1` would refuse is refused before the timer
+          # is touched, so a refused delete keeps the task armed as it was.
+          %{"type" => "plugin", "pluginId" => plugin} ->
+            error(
+              "The plugin #{plugin} ships this flow, so it goes with the plugin. Turn it off instead.",
+              id
+            )
 
-        case Flows.delete(id) do
-          {:ok, _} -> {:ok, %{"id" => id}}
-          {:error, %{"message" => message}} -> error(message, id)
-          other -> other
+          _owner ->
+            # The timer record first: ending it answers whoever waits on its run.
+            if parts.timer, do: GenServer.call(__MODULE__, {:delete, parts.timer["id"]})
+
+            case Flows.delete(id) do
+              {:ok, _} -> {:ok, %{"id" => id}}
+              {:error, %{"message" => message}} -> error(message, id)
+              other -> other
+            end
         end
     end
   end
@@ -161,7 +175,7 @@ defmodule HalC2.ScheduledTasks do
         parts
         |> ensure_timer()
         |> then(&GenServer.call(__MODULE__, {:run_now, &1}, run_timeout_ms() + 5_000))
-        |> task_answer(id)
+        |> task_answer(parts, id)
     end
   end
 
@@ -175,16 +189,19 @@ defmodule HalC2.ScheduledTasks do
         parts
         |> ensure_timer()
         |> then(&GenServer.call(__MODULE__, {:start, &1}))
-        |> task_answer(id)
+        |> task_answer(parts, id)
     end
   end
 
-  # A timer run's answer names its record, or holds a timer record where the
-  # caller reads a task; both become the task's.
-  defp task_answer({:ok, _record}, id), do: {:ok, %{"task" => view_entry(id)}}
+  # A run's reply is built from the timer record the run's own receipt
+  # carries, not a later read of it: a start answers `running` even when
+  # the run has already finished by the time the reply is built, and a run
+  # waited on answers with that run's result, not a later one's.
+  defp task_answer({:ok, %{"task" => record}}, parts, _id),
+    do: {:ok, %{"task" => task_view(%{parts | timer: record})}}
 
-  defp task_answer({:error, %{} = e}, id), do: {:error, Map.put(e, "taskId", id)}
-  defp task_answer(other, _id), do: other
+  defp task_answer({:error, %{} = e}, _parts, id), do: {:error, Map.put(e, "taskId", id)}
+  defp task_answer(other, _parts, _id), do: other
 
   @doc "The tasks that keep a page up to date."
   def page_tasks, do: GenServer.call(__MODULE__, :page_tasks)
@@ -449,9 +466,12 @@ defmodule HalC2.ScheduledTasks do
     if enabled != Flows.get(id)["enabled"], do: Flows.set_enabled(id, enabled)
 
     # A paused task still has its record (its history, and what a run by hand
-    # goes through), made now when its flow was never armed.
-    ensure_timer(task_parts(id))
-    :ok
+    # goes through), made now when its flow was never armed. A flow deleted
+    # while its save was in flight is simply not there any more.
+    case task_parts(id) do
+      nil -> error("Schedule task not found.", id)
+      latest -> ensure_timer(latest) && :ok
+    end
   end
 
   # The flow of a task being saved for the first time, completed when a flow
@@ -619,16 +639,21 @@ defmodule HalC2.ScheduledTasks do
   end
 
   def handle_call({:put_view, id, entry}, _from, state) do
-    view =
-      state.view
-      |> Enum.reject(&(&1["id"] == id))
-      |> Kernel.++(List.wrap(entry))
-      |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
+    if entry == nil and not Enum.any?(state.view, &(&1["id"] == id)) do
+      # A flow that is no task, and was none: nothing to merge or tell.
+      {:reply, :ok, state}
+    else
+      view =
+        state.view
+        |> Enum.reject(&(&1["id"] == id))
+        |> Kernel.++(List.wrap(entry))
+        |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
 
-    # Every flow's change lands here; only one that changes the list is told.
-    changed = %{state | view: view}
-    if merged_view(changed) != merged_view(state), do: tell(changed)
-    {:reply, :ok, changed}
+      # Every flow's change lands here; only one that changes the list is told.
+      changed = %{state | view: view}
+      if merged_view(changed) != merged_view(state), do: tell(changed)
+      {:reply, :ok, changed}
+    end
   end
 
   def handle_call(:page_tasks, _from, state), do: {:reply, page_tasks(state), state}
@@ -637,13 +662,15 @@ defmodule HalC2.ScheduledTasks do
     do: {:reply, state |> sorted() |> Enum.filter(& &1["flow"]), state}
 
   def handle_call({:put_flow_task, input}, _from, state) do
-    if invalid_schedule?(input["schedule"]) do
+    existing = state.tasks[input["id"]]
+
+    if invalid_schedule?(input["schedule"]) and not legacy_rearm?(input, existing) do
       {:reply, error("The schedule is not valid.", input["id"]), state}
     else
       task =
         input
         |> Map.merge(%{"enabled" => true, "creationSource" => "flow"})
-        |> build(state.tasks[input["id"]], now())
+        |> build(existing, now())
         |> Map.put("flow", input["flow"])
         # Armed, so a migrated task's flow is on: its move is finished.
         |> Map.delete("flowEnablePending")
@@ -1334,6 +1361,19 @@ defmodule HalC2.ScheduledTasks do
       days when length(days) in [0, 7] -> :daily
       days -> days
     end
+  end
+
+  # Rearming a record an older MC saved under the minute floor, at the very
+  # interval it was saved with, is not a new sub-minute schedule: it is
+  # allowed, and `next_run/2` still aims it no sooner than a minute out. A
+  # new record, or a changed interval, keeps the floor.
+  defp legacy_rearm?(input, existing) do
+    match?(
+      %{"type" => "interval", "everyMs" => ms} when is_integer(ms) and ms > 0,
+      input["schedule"]
+    ) and
+      existing != nil and
+      same_schedule?(existing["schedule"], input["schedule"])
   end
 
   defp invalid_schedule?(%{"type" => "interval", "everyMs" => ms}),
