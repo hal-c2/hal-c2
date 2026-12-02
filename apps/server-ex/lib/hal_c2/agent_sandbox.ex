@@ -273,14 +273,61 @@ defmodule HalC2.AgentSandbox do
   def hosts(provider, extra) do
     mc = ["127.0.0.1:#{HalC2.Web.port()}", "localhost:#{HalC2.Web.port()}"]
 
-    (Map.get(@provider_hosts, provider, []) ++ @forges ++ mc ++ Enum.map(extra, &normalize/1))
-    |> Enum.reject(&(&1 == ""))
+    extra = for entry <- extra, {:ok, pattern} <- [host_pattern(entry)], do: pattern
+
+    (Map.get(@provider_hosts, provider, []) ++ @forges ++ mc ++ extra)
     |> Enum.uniq()
     |> Enum.sort()
   end
 
-  defp normalize(host),
-    do: host |> String.trim() |> String.downcase() |> String.replace(~r{^https?://}, "")
+  @doc """
+  An allowed-hosts entry as the proxy matches it, from what a user may type or paste:
+  `{:ok, pattern}`, a bare `host` or `*.domain` with any `:port` kept and a URL's scheme,
+  user, path, query and fragment dropped; `:blank`; or `{:error, reason}` when it names
+  no host.
+  """
+  @spec host_pattern(term) :: {:ok, String.t()} | :blank | {:error, String.t()}
+  def host_pattern(entry) when is_binary(entry) do
+    authority =
+      entry
+      |> String.trim()
+      |> String.downcase()
+      |> String.replace(~r{\A[a-z][a-z0-9+.-]*://}, "")
+      |> String.split(["/", "?", "#"], parts: 2)
+      |> hd()
+      |> String.split("@")
+      |> List.last()
+
+    {host, port} =
+      case Regex.run(~r/\A(.*):(\d{1,5})\z/, authority) do
+        [_, host, port] -> {host, String.to_integer(port)}
+        nil -> {authority, nil}
+      end
+
+    host = String.trim_trailing(host, ".")
+
+    cond do
+      String.trim(entry) == "" ->
+        :blank
+
+      (port != nil and port not in 1..65_535) or
+          not (host =~ ~r/\A(\*\.)?[a-z0-9_-]+(\.[a-z0-9_-]+)*\z/) ->
+        {:error,
+         "#{inspect(String.trim(entry))} is not a host the agent sandbox can allow: " <>
+           "write a name such as example.com, *.example.com or example.com:8443."}
+
+      port ->
+        {:ok, "#{host}:#{port}"}
+
+      true ->
+        {:ok, host}
+    end
+  end
+
+  def host_pattern(entry),
+    do:
+      {:error,
+       "#{inspect(entry)} is not a host the agent sandbox can allow: write a name such as example.com."}
 
   @doc "A variable from `env` (a launch's own), else from the MC's environment."
   @spec lookup([{String.t(), String.t()}]) :: (String.t() -> String.t() | nil)

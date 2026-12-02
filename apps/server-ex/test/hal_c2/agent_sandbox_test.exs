@@ -43,13 +43,50 @@ defmodule HalC2.AgentSandboxTest do
   end
 
   test "a provider's hosts are its API's, the forges', the MC's and the project's" do
-    hosts = AgentSandbox.hosts("codex", [" HTTPS://Example.com ", "*.example.org", "host:8443"])
+    hosts =
+      AgentSandbox.hosts("codex", [
+        " HTTPS://Example.com/ ",
+        "*.example.org",
+        "host:8443",
+        "not a host",
+        ""
+      ])
 
     assert "api.openai.com" in hosts
     assert "github.com" in hosts
     assert "127.0.0.1:#{HalC2.Web.port()}" in hosts
     assert ["*.example.org", "example.com", "host:8443"] -- hosts == []
     refute "api.anthropic.com" in hosts
+    refute Enum.any?(hosts, &(&1 =~ ~r{[ /]} or &1 == ""))
+  end
+
+  describe "an allowed host" do
+    test "is the bare host of a pasted URL, its port and wildcard kept" do
+      assert AgentSandbox.host_pattern("https://example.com/") == {:ok, "example.com"}
+      assert AgentSandbox.host_pattern(" HTTP://Example.COM ") == {:ok, "example.com"}
+
+      assert AgentSandbox.host_pattern("https://user:pw@api.example.com:8443/v1?q=1#top") ==
+               {:ok, "api.example.com:8443"}
+
+      assert AgentSandbox.host_pattern("*.example.org/") == {:ok, "*.example.org"}
+      assert AgentSandbox.host_pattern("intranet:8080") == {:ok, "intranet:8080"}
+      assert AgentSandbox.host_pattern("example.com.") == {:ok, "example.com"}
+      assert AgentSandbox.host_pattern("  ") == :blank
+    end
+
+    test "is refused with a reason when it names no host" do
+      for entry <- [
+            "exa mple.com",
+            "https:///path",
+            "example.com:99999",
+            "a.*.com",
+            "[::1]:443",
+            42
+          ] do
+        assert {:error, reason} = AgentSandbox.host_pattern(entry)
+        assert reason =~ "is not a host"
+      end
+    end
   end
 
   describe "the state a project's row carries" do
