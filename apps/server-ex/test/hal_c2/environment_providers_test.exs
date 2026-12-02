@@ -38,6 +38,13 @@ defmodule HalC2.EnvironmentProvidersTest do
     assert %{"displayName" => "Work Codex", "accentColor" => "#ff8800"} = codex()
   end
 
+  test "without the plugin host, Grok is not offered from the built-in fallback" do
+    drivers = Enum.map(HalC2.Environment.providers(), & &1["driver"])
+
+    assert "codex" in drivers
+    refute "grok" in drivers
+  end
+
   test "a blank name is left out" do
     {:ok, _} =
       HalC2.Settings.update(fn settings ->
