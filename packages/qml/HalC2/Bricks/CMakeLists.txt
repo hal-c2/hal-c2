@@ -166,7 +166,7 @@ set(hal_c2_bricks_qml_files
     SpaceDeck.qml SpacePresenter.qml
     FlowsPage.qml NodeEditor.qml NodeAddMenu.qml NodeInspector.qml js/nodeGraph.js
     FlowOutline.qml js/flowOutline.js
-    SpaceChart.qml SpaceHistoryPanel.qml SpacePageUpdate.qml SpaceUpdateDialog.qml SpaceVersionView.qml
+    SpaceChart.qml SpaceHistoryPanel.qml SpaceLinksPanel.qml SpacePageUpdate.qml SpaceUpdateDialog.qml SpaceVersionView.qml
     ProvidersSettings.qml
     ProviderAuthTerminal.qml
     ProviderCustomModels.qml

@@ -209,6 +209,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       { keys: "t", description: "Spaces: write a page from a thread", chords: ["t"] },
       { keys: "h", description: "Spaces: a page's history", chords: ["h"] },
       {
+        keys: "/ · b · K",
+        description: "Spaces: search it · a page's links · its dead links",
+        chords: ["/", "b", "shift+k"],
+      },
+      {
         keys: "f",
         description: "Spaces: a page's own file",
         chords: ["f"],
@@ -458,6 +463,9 @@ export const KEYMAP_LAYERS = {
     "shift+d": "space.deleteForGood",
     r: "space.restore",
     h: "space.history",
+    "/": "space.search",
+    b: "space.links",
+    "shift+k": "space.deadLinks",
     "space, x": "space.tick",
     c: "space.comment",
     "shift+a": "space.askAgent",

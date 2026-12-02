@@ -547,6 +547,7 @@ Project projectFromRow(const QString& environmentId, const QJsonObject& row) {
   project.workspaceRoot = row.value(QLatin1String("workspaceRoot")).toString();
   project.createdAt = row.value(QLatin1String("createdAt")).toString();
   project.updatedAt = row.value(QLatin1String("updatedAt")).toString();
+  project.trusted = row.value(QLatin1String("trusted")).toBool(true);
   const QJsonValue identity = row.value(QLatin1String("repositoryIdentity"));
   if (identity.isObject()) {
     const QJsonObject fields = identity.toObject();

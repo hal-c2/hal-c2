@@ -169,16 +169,11 @@ defmodule HalC2.PluginFlowsPropTest do
     await_boot()
   end
 
-  # Waits for flows' boot to end; a temporary child that ended is no longer listed.
+  # Waits for flows' boot to end: the boot step answers a call only once it has started them.
   defp await_boot do
-    case List.keyfind(Supervisor.which_children(Flows.Supervisor), :boot, 0) do
-      {:boot, boot, _, _} when is_pid(boot) ->
-        ref = Process.monitor(boot)
-        assert_receive {:DOWN, ^ref, :process, ^boot, _}, 60_000
-
-      _ ->
-        :ok
-    end
+    children = Supervisor.which_children(Flows.Supervisor)
+    {_, start, _, _} = List.keyfind(children, {Flows.Boot, :start}, 0)
+    :sys.get_state(start)
   end
 
   defp dir(id), do: Path.join([HalC2.Paths.data_dir(), "plugins", id])

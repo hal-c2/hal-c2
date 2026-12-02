@@ -149,6 +149,7 @@ SpaceImages 1.0 SpaceImages.qml
 SpaceFilePicker 1.0 SpaceFilePicker.qml
 SpaceComments 1.0 SpaceComments.qml
 SpaceHistoryPanel 1.0 SpaceHistoryPanel.qml
+SpaceLinksPanel 1.0 SpaceLinksPanel.qml
 SpaceVersionView 1.0 SpaceVersionView.qml
 UsageChart 1.0 UsageChart.qml
 ProvidersSettings 1.0 ProvidersSettings.qml
