@@ -2,6 +2,7 @@
 
 #include <QDesktopServices>
 #include <QJsonValue>
+#include <QPointer>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QRegularExpression>
@@ -13,6 +14,7 @@
 #include "NativeShell.h"
 #include "NavigationController.h"
 #include "McClient.h"
+#include "MenuController.h"
 #include "ProjectScripts.h"
 #include "EnvironmentCatalog.h"
 #include "SavedEnvironmentsController.h"
@@ -276,6 +278,10 @@ std::optional<WorkspaceController::Place> WorkspaceController::resolve() const {
   }
   const QJsonObject project = m_store->projectRow(place.environmentId, place.projectId);
   place.root = text(project, "workspaceRoot");
+  // A project the shell does not list fails closed, as the MC's lookup does; a record
+  // without the flag predates trust and is trusted.
+  const bool unknown = !place.projectId.isEmpty() && project.isEmpty();
+  place.trusted = !unknown && project.value(QLatin1String("trusted")).toBool(true);
   // Its own actions, else its environment's defaults (Settings → Project, Actions).
   QJsonObject settings;
   if (place.environmentId == m_client->environment()) {
@@ -295,7 +301,7 @@ void WorkspaceController::refresh() {
     if (!a) return true;
     return a->environmentId == b->environmentId && a->threadId == b->threadId && a->projectId == b->projectId &&
            a->draftId == b->draftId && a->root == b->root && a->worktreePath == b->worktreePath &&
-           a->scripts == b->scripts;
+           a->trusted == b->trusted && a->scripts == b->scripts;
   };
   const bool changed = !same(place, m_place);
   const bool otherThread = !place || !m_place || place->threadKey() != m_place->threadKey();
@@ -905,6 +911,7 @@ QVariantMap WorkspaceController::build() const {
       {QStringLiteral("threadKey"), place.threadKey()},
       {QStringLiteral("projectTitle"), nullable(text(project, "title"))},
       {QStringLiteral("projectRoot"), nullable(place.root)},
+      {QStringLiteral("projectTrusted"), place.trusted},
       {QStringLiteral("threadTitle"), draft ? QStringLiteral("New thread") : text(row, "title")},
       {QStringLiteral("isDraft"), draft},
       {QStringLiteral("envMode"), mode},
@@ -1022,6 +1029,8 @@ bool WorkspaceController::handle(const QString& action, const QVariant& payload)
     openInEditor(args.value(QStringLiteral("editorId")).toString());
   } else if (action == QLatin1String("workspace.openFile")) {
     openFileInEditor(args.value(QStringLiteral("path")).toString());
+  } else if (action == QLatin1String("workspace.trustProject")) {
+    askToTrust();
   } else if (action == QLatin1String("workspace.runScript")) {
     runScript(args.value(QStringLiteral("scriptId")).toString());
   } else if (action == QLatin1String("workspace.runCommand")) {
@@ -1192,8 +1201,41 @@ void WorkspaceController::openFileInEditor(const QString& path) {
   }
 }
 
+void WorkspaceController::askToTrust() {
+  if (!m_place || m_place->trusted) return;
+  auto* menus = NativeShell::of(this)->controller<MenuController>();
+  if (!menus) return;
+  const QJsonObject project = m_store->projectRow(m_place->environmentId, m_place->projectId);
+  if (project.isEmpty()) {
+    NativeShell::of(this)->controller<ToastController>()->error(QStringLiteral("This project is not loaded yet."));
+    return;
+  }
+  const QString title = text(project, "title");
+  const QString environment = m_place->environmentId;
+  const QString projectId = m_place->projectId;
+  const QPointer<WorkspaceController> self(this);
+  menus->confirm(tr("Trust %1?").arg(title),
+                 tr("Trusting lets repository-supplied setup scripts, project actions and environment commands run. Only continue if you trust this checkout."),
+                 tr("Trust project"), false, [self, environment, projectId] {
+                   if (!self) return;
+                   self->m_client->call(self, environment, QStringLiteral("projects.mutate"),
+                                        QJsonObject{{QStringLiteral("type"), QStringLiteral("project.update")},
+                                                    {QStringLiteral("projectId"), projectId},
+                                                    {QStringLiteral("trusted"), true}},
+                                        [self](const QJsonValue&, const std::optional<QString>& error) {
+                                          if (self && error) {
+                                            NativeShell::of(self)->controller<ToastController>()->error(QStringLiteral("Failed to trust project"), *error);
+                                          }
+                                        });
+                 });
+}
+
 // In the thread's terminal drawer; the one run last is offered first next time.
 void WorkspaceController::runScript(const QString& scriptId) {
+  if (!m_place->trusted) {
+    askToTrust();
+    return;
+  }
   auto* terminals = NativeShell::of(this)->controller<TerminalController>();
   if (!terminals || !terminals->runScript(scriptId)) return;
   const QString projectKey = m_place->environmentId + QLatin1Char(':') + m_place->projectId;

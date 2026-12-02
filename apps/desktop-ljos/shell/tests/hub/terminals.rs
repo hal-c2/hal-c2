@@ -466,6 +466,76 @@ fn a_project_action_runs_in_the_active_terminal() {
 }
 
 #[test]
+fn an_untrusted_project_action_offers_trust_without_opening_a_terminal() {
+    let hub = clustered(Launch::default());
+    let scripts = json!({"trusted": false, "scripts": [{"id": "test", "name": "Test", "command": "npm test",
+        "icon": "test", "runOnWorktreeCreate": false}]});
+    shell(&hub, vec![project(scripts), thread("t1", "main", None)]);
+    hub.dispatch("thread.open", json!({"key": "env-1:t1"}));
+    assert_eq!(hub.published("workspace")["projectTrusted"], false);
+
+    hub.dispatch("workspace.runScript", json!({"scriptId": "test"}));
+    assert!(!is_open(&hub));
+    assert!(hub.mc.pending("terminal.open").is_none());
+    let question = hub.published("confirmation");
+    assert_eq!(question["confirmLabel"], "Trust project");
+    assert!(
+        question["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("repository-supplied"))
+    );
+
+    hub.dispatch(
+        "confirmation.answer",
+        json!({"requestId": question["requestId"], "accepted": true}),
+    );
+    assert_eq!(
+        last(&hub, "env-1", "projects.mutate"),
+        json!({"type": "project.update", "projectId": "p1", "trusted": true})
+    );
+    assert!(hub.mc.pending("terminal.open").is_none());
+}
+
+#[test]
+fn a_thread_of_an_unknown_project_runs_no_environment_action() {
+    let hub = clustered(Launch::default());
+    hub.mc.set_ready(&hub.engine, true);
+    let mut orphan = thread("t9", "main", None);
+    orphan[3]["projectId"] = json!("p9");
+    shell(&hub, vec![project(json!({})), orphan]);
+    hub.dispatch("thread.open", json!({"key": "env-1:t9"}));
+    hub.advance(0);
+    // The environment's own actions reach every project, listed or not.
+    let settings = json!({"defaultProjectScripts": [{"id": "test", "name": "Test",
+        "command": "npm test", "icon": "test", "runOnWorktreeCreate": false}]});
+    hub.mc.frame(
+        &hub.engine,
+        "config",
+        "env-1",
+        json!({"t": "config", "config": {"settings": settings}}),
+    );
+    while let Some(index) = hub.mc.pending_on("env-1", "hal-c2.readSettings") {
+        hub.mc.reply(
+            &hub.engine,
+            index,
+            Ok(json!({"settings": settings, "version": 1})),
+        );
+    }
+    let shown = hub.published("workspace");
+    assert_eq!(shown["scripts"][0]["id"], "test");
+    assert_eq!(shown["projectTrusted"], false);
+
+    hub.dispatch("workspace.runScript", json!({"scriptId": "test"}));
+    assert!(!is_open(&hub));
+    assert!(hub.mc.pending("terminal.open").is_none());
+    assert!(hub.published("confirmation")["requestId"].is_null());
+    assert!(toasts(&hub).contains(&(
+        "This project is not loaded yet.".into(),
+        "An error occurred.".into()
+    )));
+}
+
+#[test]
 fn a_followed_link_opens_in_the_browser_or_the_editor() {
     let launch = Launch {
         config_dir: Some(scratch("terminal-links")),

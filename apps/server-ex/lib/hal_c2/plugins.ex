@@ -250,6 +250,12 @@ defmodule HalC2.Plugins do
   def publish(id, topic, value),
     do: GenServer.cast(__MODULE__, {:publish, id, to_string(topic), json(value)})
 
+  @doc """
+  Forgets what the flow `flow_id` published (`HalC2.Flows.delete/1`). A flow's topics
+  outlive plugin changes, unlike a plugin's, so they go only when the flow does.
+  """
+  def forget_flow(flow_id), do: GenServer.cast(__MODULE__, {:forget_flow, flow_id})
+
   @doc "The permissions plugin `id` was granted."
   def granted(id), do: config(id)["granted"] || []
 
@@ -1330,6 +1336,11 @@ defmodule HalC2.Plugins do
     {:noreply, state}
   end
 
+  def handle_cast({:forget_flow, flow_id}, state) do
+    forget_topics("flow:" <> flow_id)
+    {:noreply, state}
+  end
+
   def handle_cast({:denied, id, permission}, state) do
     case state.plugins[id] do
       %{denied: denied} = plugin ->
@@ -1397,6 +1408,18 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # A running plugin's sandbox booted (`HalC2.Plugins.Sandbox`): its pure node types'
+  # specs, until it boots again or the plugin stops.
+  def handle_info({:sandbox_specs, id, specs}, state) do
+    case state.plugins[id] do
+      %{sup: sup, pure: pure} when sup != nil and pure != nil ->
+        {:noreply, state |> put_in([:plugins, id, :pure_specs], specs) |> sync()}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info(:release_instances, state),
     do: {:noreply, release_instances(%{state | release_retry: nil})}
 
@@ -1423,7 +1446,9 @@ defmodule HalC2.Plugins do
          plugin
          |> Map.put_new(:gave_up, nil)
          |> Map.put_new(:compile_check, nil)
-         |> Map.put_new(:bundled_package, false)}
+         |> Map.put_new(:bundled_package, false)
+         |> Map.put_new(:pure, nil)
+         |> Map.put_new(:pure_specs, %{})}
       end)
 
     refs =
@@ -1639,6 +1664,7 @@ defmodule HalC2.Plugins do
             sources: sources,
             package: dir,
             files: copy,
+            pure: Package.pure(copy),
             bundled: MapSet.member?(bundled, id),
             bundled_package: bundled_package,
             problem: api_problem(manifest.api_version)
@@ -1884,6 +1910,10 @@ defmodule HalC2.Plugins do
       files: nil,
       # The package's `mc/` sources while they wait to be compiled.
       sources: [],
+      # The copy's `pure/` directory, which its sandbox runs (`HalC2.Plugins.Sandbox`),
+      # and the specs of the node types there, as the sandbox last said when it booted.
+      pure: nil,
+      pure_specs: %{},
       # The permissions host calls were refused for, since it was last enabled.
       denied: [],
       # What the last `plugins.compile` of this version found, as the listing shows it.
@@ -2155,10 +2185,12 @@ defmodule HalC2.Plugins do
 
     # What a plugin that does not run published, gone: one stopped, removed, or removed
     # while the host was down (the heir keeps the values; this run never held the id).
+    # A flow's (`flow:<flowId>`) stays until the flow goes (`forget_flow/1`).
     running = for {id, %{sup: sup}} <- state.plugins, sup != nil, into: MapSet.new(), do: id
 
     for {{:last, id, _}, _} <- :ets.match_object(@watchers, {{:last, :_, :_}, :_}),
         id not in running,
+        not String.starts_with?(id, "flow:"),
         do: forget_topics(id)
 
     state
@@ -2189,6 +2221,23 @@ defmodule HalC2.Plugins do
     children =
       if "extension" in plugin.kinds and module != nil and HalC2.Plugins.Feed.hooks?(module),
         do: children ++ [{HalC2.Plugins.Feed, {id, module, fields(plugin)}}],
+        else: children
+
+    # Its pure code's sandbox, booted now so its node types' specs come in.
+    children =
+      if plugin.pure,
+        do:
+          children ++
+            [
+              {HalC2.Plugins.Sandbox,
+               {id, plugin.pure,
+                [
+                  boot: true,
+                  notify: self(),
+                  max_restarts: @max_restarts,
+                  max_seconds: @max_seconds
+                ]}}
+            ],
         else: children
 
     # A provider's thread processes (`sessions/1`).
@@ -2272,7 +2321,7 @@ defmodule HalC2.Plugins do
 
         for {ref, _} <- refs, do: Process.demonitor(ref, [:flush])
         DynamicSupervisor.terminate_child(state.supervisor, sup)
-        put_in(state.plugins[id], %{plugin | sup: nil})
+        put_in(state.plugins[id], %{plugin | sup: nil, pure_specs: %{}})
 
       _ ->
         state
@@ -2468,6 +2517,7 @@ defmodule HalC2.Plugins do
       "screenshots" => package["screenshots"] || [],
       "contributes" => package["contributes"] || %{},
       "runsCode" => (plugin.module != nil or plugin.sources != []) and not plugin.bundled,
+      "sandboxed" => plugin.pure != nil,
       "denied" => plugin.denied,
       "revision" => revision(plugin),
       "enabled" => enabled,

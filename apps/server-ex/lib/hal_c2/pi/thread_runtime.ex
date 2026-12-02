@@ -60,7 +60,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities}
 
-  @state_version 13
+  @state_version 14
   # Extension failures queued between turns: only the newest are kept, so an
   # extension failing on a timer while idle cannot grow state without bound.
   @queued_extension_errors 20
@@ -202,6 +202,8 @@ defmodule HalC2.Pi.ThreadRuntime do
        conn: nil,
        instance: nil,
        mode: nil,
+       # Whether Pi was launched for a trusted project (`HalC2.Pi.launch/2`).
+       trusted: nil,
        # Pi's session file, the thread's native conversation.
        session: nil,
        model: nil,
@@ -847,6 +849,8 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp migrate(%{v: 11} = state), do: state |> Map.merge(%{v: 12, wake: nil}) |> migrate()
   # A wake's deliveries were refs, which name nothing once the runtime is gone.
   defp migrate(%{v: 12} = state), do: state |> Map.merge(%{v: 13, wake: nil}) |> migrate()
+  # A Pi launched before workspace trust was launched trusted.
+  defp migrate(%{v: 13} = state), do: state |> Map.merge(%{v: 14, trusted: true}) |> migrate()
 
   # Steers out at the upgrade are labelled with no steer: one Pi rejects is not resent.
   defp migrate(%{v: 10} = state) do
@@ -1015,12 +1019,17 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp cut(conn, entry), do: Connection.call(conn, "fork", %{"entryId" => entry}, @call_ms)
 
   # HAL-C2's extension reads the access mode when Pi starts, so a new mode is a new Pi.
-  defp open(%{conn: conn, instance: instance, mode: mode} = state, turn)
-       when conn != nil and instance == turn.instance and mode == turn.runtime_mode do
-    switch(state, turn.native_thread_id)
+  # So is a change of the project's trust, which sets what Pi discovers and loads.
+  defp open(state, turn) do
+    trusted = HalC2.Projects.trusted?(turn.project_id)
+
+    if state.conn != nil and state.instance == turn.instance and
+         state.mode == turn.runtime_mode and state.trusted == trusted,
+       do: switch(state, turn.native_thread_id),
+       else: launch(state, turn, trusted)
   end
 
-  defp open(state, turn) do
+  defp launch(state, turn, trusted) do
     if state.conn, do: Connection.stop(state.conn)
 
     state = %{
@@ -1037,11 +1046,21 @@ defmodule HalC2.Pi.ThreadRuntime do
     mcp = HalC2.Mcp.for_agent(turn.thread_id, turn.instance)
 
     with {:ok, argv, env} <-
-           HalC2.Pi.launch(turn.instance, runtime_mode: turn.runtime_mode, mcp: mcp)
+           HalC2.Pi.launch(turn.instance,
+             runtime_mode: turn.runtime_mode,
+             mcp: mcp,
+             trusted: trusted
+           )
            |> launch_error(state),
          env = HalC2.ProjectEnvironment.for_turn(turn, env, argv),
          {:ok, conn} <- connect(argv, env, turn.cwd, state) do
-      state = %{state | conn: conn, instance: turn.instance, mode: turn.runtime_mode}
+      state = %{
+        state
+        | conn: conn,
+          instance: turn.instance,
+          mode: turn.runtime_mode,
+          trusted: trusted
+      }
 
       # The session's skills are given a few seconds: a Pi that cannot list them
       # in time does not hold up the thread, and the lookup is retried the first

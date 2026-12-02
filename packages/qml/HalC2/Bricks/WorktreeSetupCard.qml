@@ -58,6 +58,13 @@ Rectangle {
                 elide: Text.ElideRight
             }
             ShellButton {
+                objectName: "worktreeSetupTrust"
+                visible: Shell.state.workspace?.projectTrusted === false
+                subtle: true
+                text: qsTr("Trust project")
+                onClicked: Shell.dispatch("workspace.trustProject", {})
+            }
+            ShellButton {
                 objectName: "worktreeSetupCancel"
                 visible: card.setup?.canCancel === true
                 subtle: true
