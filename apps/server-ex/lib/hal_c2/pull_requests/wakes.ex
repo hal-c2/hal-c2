@@ -15,7 +15,13 @@ defmodule HalC2.PullRequests.Wakes do
   `HalC2.PullRequests.Sync` that differs from it in a way worth acting on is news
   (`changes/2`). A link's first snapshot is its baseline. A settled or archived thread
   hears nothing, and what it heard stays as it was, so bringing it back tells it what
-  changed meanwhile in one message. Unlinking drops the link and what it heard.
+  changed meanwhile in one message. The user can turn the wakes off for the whole MC
+  (`HalC2.Settings.pull_request_wakes?/0`, the `pullRequestWakesEnabled` setting):
+  while off, a check hears as a settled thread's does — a new link's baseline only,
+  the news itself not marked heard — so turning them back on delivers what changed
+  in one message (this process watches settings and sweeps then). Syncing is not
+  gated: links stay fresh for the UI, and a delegated child's handover still runs.
+  Unlinking drops the link and what it heard.
   A link's `notify` (`subscribed/1`) names the kinds of news that wake its thread;
   news of another kind is heard without telling, so subscribing again later does
   not bring it back.
@@ -50,8 +56,27 @@ defmodule HalC2.PullRequests.Wakes do
   @impl true
   def init(_opts) do
     :ok = HalC2.Shell.subscribe(self())
-    {:ok, nil, {:continue, :sweep}}
+    settings = watch_settings()
+    # What the wakes were last known to be, so a settings change sweeps only
+    # for an off-to-on turn (or from not knowing, when one may have been
+    # missed), never for an unrelated write while they are on.
+    enabled = if settings != nil, do: HalC2.Settings.pull_request_wakes?()
+    {:ok, %{settings: settings, wakes_enabled: enabled}, {:continue, :sweep}}
   end
+
+  # Before the settings watch was restored, the state held nothing. Settings
+  # may be suspended for the same upgrade, so the call waits for the next
+  # message (`HalC2.ProviderUsageLimits.code_change/3`).
+  @impl true
+  def code_change(_old_vsn, nil, _extra) do
+    send(self(), :watch_settings)
+    {:ok, %{settings: nil, wakes_enabled: nil}}
+  end
+
+  # A state from before `wakes_enabled` was kept does not know what the wakes
+  # were: nil, so the next settings change that finds them on sweeps once.
+  def code_change(_old_vsn, state, _extra),
+    do: {:ok, Map.put_new(state, :wakes_enabled, nil)}
 
   @impl true
   def handle_continue(:sweep, state) do
@@ -66,12 +91,66 @@ defmodule HalC2.PullRequests.Wakes do
   end
 
   @impl true
+  def handle_info({:hal_c2_settings, mc, settings}, state) when mc == node() do
+    # Wakes turned (back) on: what changed while they were off was not marked
+    # heard, and no row changes to say so, so sweep now and tell it in one
+    # message per thread. Only that turn sweeps (from not knowing counts,
+    # once): an unrelated settings write while the wakes are on has no news
+    # a row change would not bring, and must not walk every thread.
+    enabled = settings["pullRequestWakesEnabled"] != false
+    if enabled and state[:wakes_enabled] != true, do: check_all()
+    {:noreply, Map.put(state, :wakes_enabled, enabled), :hibernate}
+  end
+
   def handle_info({:hal_c2_shell, {:rows, mc, rows}}, state) when mc == node() do
     for {id, {"thread", row}} <- rows, due?(row), do: safe_check(id)
     {:noreply, state, :hibernate}
   end
 
+  # Settings restarted (`one_for_one`, so this process survived): its watchers
+  # started empty, so watch again, then sweep for an enable not heard of —
+  # still only while the wakes are on, as `due?/1` and `decide/3` also hold.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{settings: ref} = state) do
+    {:noreply, rewatch(state), :hibernate}
+  end
+
+  def handle_info(:watch_settings, %{settings: nil} = state) do
+    {:noreply, rewatch(state), :hibernate}
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
+
+  # Watching again after the watch was lost sweeps as before — an off-to-on
+  # turn may have gone unheard meanwhile — and what the wakes are now is
+  # known again (still unknown while Settings is between restarts).
+  defp rewatch(state) do
+    case watch_settings() do
+      nil ->
+        state |> Map.put(:settings, nil) |> Map.put(:wakes_enabled, nil)
+
+      ref ->
+        enabled = HalC2.Settings.pull_request_wakes?()
+        if enabled, do: check_all()
+        state |> Map.put(:settings, ref) |> Map.put(:wakes_enabled, enabled)
+    end
+  end
+
+  # The settings process's monitor, having told it to tell of every change, or
+  # nil (and a retry due) while it is between restarts. Watching by name may
+  # land on the replacement when the monitored one has just gone; its `:DOWN`
+  # then watches the replacement again, which a watcher holds once either way.
+  defp watch_settings do
+    case Process.whereis(HalC2.Settings) do
+      nil ->
+        Process.send_after(self(), :watch_settings, 100)
+        nil
+
+      pid ->
+        ref = Process.monitor(pid)
+        HalC2.Settings.watch(self())
+        ref
+    end
+  end
 
   defp check_all do
     for {{_mc, id}, {"thread", row}} <-
@@ -96,6 +175,9 @@ defmodule HalC2.PullRequests.Wakes do
     away? = row["archivedAt"] != nil or row["settledAt"] != nil
     waiting? = away? or row["activityRunStatus"] != nil
     handing_over? = away? and row["activityRunStatus"] == nil and delegated?(row)
+    # While the user has wakes off, news is never due (a new link's baseline
+    # and a handover still are): it waits, unheard, for them to come back on.
+    enabled? = HalC2.Settings.pull_request_wakes?()
 
     row["deletedAt"] == nil and
       Enum.any?(Links.visible(row["pullRequests"] || []), fn link ->
@@ -109,7 +191,7 @@ defmodule HalC2.PullRequests.Wakes do
           _ when handing_over? ->
             true
 
-          _ when waiting? ->
+          _ when waiting? or not enabled? ->
             false
 
           {heard, snapshot} ->
@@ -146,7 +228,12 @@ defmodule HalC2.PullRequests.Wakes do
     links = Links.of(thread)
     runs = StreamState.list(state, "run")
     idle? = not Enum.any?(runs, &(&1["status"] in @busy))
-    away? = away?(thread) or (delegated?(thread) and Delegation.quiet?(state))
+    # Wakes off hears as a settled thread's check does: baselines only, the
+    # news itself left unheard for when they come back on.
+    away? =
+      away?(thread) or not HalC2.Settings.pull_request_wakes?() or
+        (delegated?(thread) and Delegation.quiet?(state))
+
     {quiet, told, news} = hear(links, away?, idle?, runs)
 
     cond do
@@ -575,19 +662,32 @@ defmodule HalC2.PullRequests.Wakes do
 
     lines =
       Enum.map(changes, fn
-        :checks_failing -> "- Checks are failing. See which with `gh pr checks #{url}`."
-        :checks_passing -> "- Checks pass again."
-        :conflicting -> "- It conflicts with its base branch."
-        :merged -> "- It was merged."
-        :closed -> "- It was closed without merging."
-        {:left_merge_queue, reason} -> "- " <> left_merge_queue(link, repository, number, reason)
-        {:activity, activity} -> "- " <> said(activity)
+        :checks_failing ->
+          "- Checks are failing. #{failing_checks(link)}See which with `gh pr checks #{url}`."
+
+        :checks_passing ->
+          "- Checks pass again."
+
+        :conflicting ->
+          "- It conflicts with its base branch."
+
+        :merged ->
+          "- It was merged."
+
+        :closed ->
+          "- It was closed without merging."
+
+        {:left_merge_queue, reason} ->
+          "- " <> left_merge_queue(link, repository, number, reason)
+
+        {:activity, activity} ->
+          "- " <> said(activity)
       end)
 
     """
     Pull request #{name(link)} #{url} needs your attention:
     #{Enum.join(lines, "\n")}
-    Read its reviews and comments with `#{api} repos/#{repository}/pulls/#{number}/reviews`, \
+    #{review_state(link)}Read its reviews and comments with `#{api} repos/#{repository}/pulls/#{number}/reviews`, \
     `#{api} repos/#{repository}/pulls/#{number}/comments` and \
     `#{api} repos/#{repository}/issues/#{number}/comments`, and its checks with \
     `gh pr checks #{url}`.\
@@ -606,7 +706,7 @@ defmodule HalC2.PullRequests.Wakes do
     lines =
       Enum.map(changes, fn
         :checks_failing ->
-          "- Checks are failing. Each failing status's `target_url` links its job's log."
+          "- Checks are failing. #{failing_checks(link)}Each failing status's `target_url` links its job's log."
 
         :checks_passing ->
           "- Checks pass again."
@@ -630,7 +730,7 @@ defmodule HalC2.PullRequests.Wakes do
     """
     Pull request #{name(link)} #{link["url"]} needs your attention:
     #{Enum.join(lines, "\n")}
-    Its page #{link["url"]} shows them. Over its API, with the token `fj` signs in \
+    #{review_state(link)}Its page #{link["url"]} shows them. Over its API, with the token `fj` signs in \
     to #{host} with as `Authorization: token <token>`, read its reviews at \
     `#{api}/#{pull}/reviews` (a review's inline comments at \
     `#{api}/#{pull}/reviews/<id>/comments`), its comments at \
@@ -657,6 +757,36 @@ defmodule HalC2.PullRequests.Wakes do
   end
 
   defp left_merge_queue(_link, _repository, _number, _reason), do: "It left the merge queue."
+
+  # The checks that failed, named with their links when the snapshot carries
+  # them (the sync's summary read names them), so the wake itself says what
+  # broke instead of sending the agent to ask the host. Ends with a space for
+  # the sentence that follows it; empty when the snapshot does not name them.
+  defp failing_checks(link) do
+    case get_in(link, ["snapshot", "failedChecks"]) do
+      checks when is_list(checks) and checks != [] ->
+        named =
+          Enum.map_join(checks, ", ", fn check ->
+            if check["url"], do: "#{check["name"]} (#{check["url"]})", else: check["name"]
+          end)
+
+        "Failing checks: #{named}. "
+
+      _ ->
+        ""
+    end
+  end
+
+  # Where its reviews stand overall, as the snapshot's summary read reported
+  # it; its own line, or nothing when the snapshot does not say.
+  defp review_state(link) do
+    case get_in(link, ["snapshot", "reviewDecision"]) do
+      "approved" -> "Review: approved.\n"
+      "changes-requested" -> "Review: changes requested.\n"
+      "review-required" -> "Review: review required.\n"
+      _ -> ""
+    end
+  end
 
   defp said(%{"kind" => "review"} = activity) do
     state = activity["state"] && String.replace(activity["state"], "_", " ")

@@ -7,8 +7,9 @@ defmodule HalC2.Flows.Shipped do
   makes each one the flow `plugin:<pluginId>:<flowId>` (turned off, owned by the
   plugin), rebases it onto the base when the revision moved, and works out every
   flow's hold: its plugin is off (`pluginOff`), a node's type is not offered
-  (`nodeTypeMissing`), or a change of the user's no longer fits the plugin's update
-  (`overrideConflict`). `HalC2.Plugins` calls it when what the running plugins offer
+  (`nodeTypeMissing`), a change of the user's no longer fits the plugin's update
+  (`overrideConflict`), or a node needs more than the user granted it (`awaitingGrant`,
+  `HalC2.Flows.grant_hold/1`). `HalC2.Plugins` calls it when what the running plugins offer
   changes, and `HalC2.Flows.boot/0` as flows start; `prune/1`, called from both, deletes
   the flows of a plugin that is gone.
 
@@ -136,7 +137,8 @@ defmodule HalC2.Flows.Shipped do
     do: %{"code" => "pluginOff", "reason" => "The plugin #{plugin} that ships it is off."}
 
   defp hold(flow, shipped) do
-    graph = full_graph(Streams.state(Flows.stream_id(flow["id"])))
+    state = Streams.state(Flows.stream_id(flow["id"]))
+    graph = full_graph(state)
 
     missing =
       graph.nodes
@@ -160,7 +162,7 @@ defmodule HalC2.Flows.Shipped do
         %{"code" => "overrideConflict", "reason" => Overrides.describe(hd(conflicts), graph)}
 
       true ->
-        nil
+        Flows.grant_hold(state)
     end
   end
 

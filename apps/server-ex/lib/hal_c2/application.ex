@@ -118,6 +118,8 @@ defmodule HalC2.Application do
       HalC2.Plugins,
       # The Slack connection plugins borrow, made again from the stored tokens.
       HalC2.Slack,
+      # The AWS connections the aws.billing flow node signs in with.
+      HalC2.Aws,
       # Flows the user built, their triggers and runs; ends runs a stop cut off.
       HalC2.Flows.Supervisor,
       HalC2.Upgrade,

@@ -250,6 +250,12 @@ defmodule HalC2.Plugins do
   def publish(id, topic, value),
     do: GenServer.cast(__MODULE__, {:publish, id, to_string(topic), json(value)})
 
+  @doc """
+  Forgets what the flow `flow_id` published (`HalC2.Flows.delete/1`). A flow's topics
+  outlive plugin changes, unlike a plugin's, so they go only when the flow does.
+  """
+  def forget_flow(flow_id), do: GenServer.cast(__MODULE__, {:forget_flow, flow_id})
+
   @doc "The permissions plugin `id` was granted."
   def granted(id), do: config(id)["granted"] || []
 
@@ -1330,6 +1336,11 @@ defmodule HalC2.Plugins do
     {:noreply, state}
   end
 
+  def handle_cast({:forget_flow, flow_id}, state) do
+    forget_topics("flow:" <> flow_id)
+    {:noreply, state}
+  end
+
   def handle_cast({:denied, id, permission}, state) do
     case state.plugins[id] do
       %{denied: denied} = plugin ->
@@ -2109,10 +2120,12 @@ defmodule HalC2.Plugins do
 
     # What a plugin that does not run published, gone: one stopped, removed, or removed
     # while the host was down (the heir keeps the values; this run never held the id).
+    # A flow's (`flow:<flowId>`) stays until the flow goes (`forget_flow/1`).
     running = for {id, %{sup: sup}} <- state.plugins, sup != nil, into: MapSet.new(), do: id
 
     for {{:last, id, _}, _} <- :ets.match_object(@watchers, {{:last, :_, :_}, :_}),
         id not in running,
+        not String.starts_with?(id, "flow:"),
         do: forget_topics(id)
 
     state

@@ -47,6 +47,10 @@
       "types": "./src/state/streamEntities.ts",
       "default": "./src/state/streamEntities.ts"
     },
+    "./state/flows": {
+      "types": "./src/state/flows.ts",
+      "default": "./src/state/flows.ts"
+    },
     "./state/threads": {
       "types": "./src/state/threads.ts",
       "default": "./src/state/threads.ts"

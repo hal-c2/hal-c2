@@ -16,11 +16,11 @@ defmodule HalC2.Flows.Rpc do
   defp call("create", %{"name" => name}),
     do: with({:ok, flow} <- Flows.create(name), do: {:ok, %{"flowId" => flow["id"]}})
 
-  defp call("rename", %{"flowId" => id, "name" => name}), do: ack(Flows.rename(id, name))
-  defp call("delete", %{"flowId" => id}), do: ack(Flows.delete(id))
+  defp call("rename", %{"flowId" => id, "name" => name}), do: flow_id(Flows.rename(id, name), id)
+  defp call("delete", %{"flowId" => id}), do: flow_id(Flows.delete(id), id)
 
   defp call("setEnabled", %{"flowId" => id, "enabled" => enabled}),
-    do: ack(Flows.set_enabled(id, enabled))
+    do: flow_id(Flows.set_enabled(id, enabled), id)
 
   defp call("node.add", input),
     do: with({:ok, node} <- Flows.add_node(input), do: {:ok, %{"nodeId" => node["id"]}})
@@ -33,6 +33,8 @@ defmodule HalC2.Flows.Rpc do
     do: with({:ok, edge} <- Flows.connect(input), do: {:ok, %{"edgeId" => edge["id"]}})
 
   defp call("edge.disconnect", input), do: ack(Flows.disconnect(input))
+  defp call("grant", input), do: ack(Flows.grant(input))
+  defp call("revoke", input), do: ack(Flows.revoke(input))
   defp call("runNow", input), do: Flows.run_now(input)
   defp call("run.cancel", input), do: ack(Flows.cancel_run(input))
   defp call("run.value", input), do: Flows.run_value(input)
@@ -44,6 +46,11 @@ defmodule HalC2.Flows.Rpc do
   defp call(method, _input),
     do: {:error, "flow.#{method} is not served by this MC, or its input is not its shape."}
 
+  # `FlowIdResult`: the flow the call changed.
+  defp flow_id({:ok, _}, id), do: {:ok, %{"flowId" => id}}
+  defp flow_id(other, _id), do: other
+
+  # `FlowAck`.
   defp ack({:ok, _}), do: {:ok, %{}}
   defp ack(other), do: other
 

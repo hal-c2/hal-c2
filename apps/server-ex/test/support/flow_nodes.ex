@@ -3,10 +3,11 @@ defmodule HalC2.Test.FlowNodes do
   Node types flow scenarios add to the MC's catalog (`:flow_node_types`):
   `test.fail` always fails, and `test.hold` waits until it is let go while the app
   env's `:flow_test_hold` names a process, which it tells `{:flow_held, run_id, pid}`
-  as it starts waiting; `send(pid, :let_go)` lets it finish.
+  as it starts waiting; `send(pid, :let_go)` lets it finish. `test.requests` starts a
+  run and hands on the `requests` it was run with, a list no core node gives.
   """
 
-  def modules, do: [__MODULE__.Fail, __MODULE__.Hold]
+  def modules, do: [__MODULE__.Fail, __MODULE__.Hold, __MODULE__.Requests]
 
   defmodule Fail do
     @moduledoc false
@@ -65,5 +66,27 @@ defmodule HalC2.Test.FlowNodes do
 
       {:ok, %{"value" => inputs["value"]}}
     end
+  end
+
+  defmodule Requests do
+    @moduledoc false
+    @behaviour HalC2.Flows.NodeType
+    import HalC2.Flows.NodeType
+
+    @impl true
+    def spec do
+      spec(%{
+        "type" => "test.requests",
+        "label" => "Requests",
+        "description" => "Starts a run with the requests it was given, for a scenario.",
+        "category" => "trigger",
+        "role" => "source",
+        "outputs" => [output("requests", "Requests", "list")]
+      })
+    end
+
+    @impl true
+    def run(_inputs, _config, ctx),
+      do: {:ok, %{"requests" => (ctx.trigger || %{})["requests"] || []}}
   end
 end

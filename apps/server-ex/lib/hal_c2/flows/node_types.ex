@@ -21,7 +21,8 @@ defmodule HalC2.Flows.NodeTypes do
     Nodes.TopicPublish,
     Nodes.StateRead,
     Nodes.StateWrite,
-    Nodes.Setting
+    Nodes.Setting,
+    Nodes.AwsBilling
   ]
 
   @doc "Every node type's module, the core's first."

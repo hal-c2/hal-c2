@@ -20,6 +20,10 @@ defmodule HalC2.SpaceTest do
 
   @moduletag :tmp_dir
   setup %{tmp_dir: dir} do
+    # Images go to the home's attachments: this test's own, not what another left set.
+    home = Application.get_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, dir)
+    on_exit(fn -> Application.put_env(:hal_c2, :home, home) end)
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
     {:ok, space} = Space.create("Research")

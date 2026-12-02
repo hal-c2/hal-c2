@@ -1834,25 +1834,27 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
-  # Codex's own config for the thread: HAL-C2's MCP server when allowed, and its
-  # subagent tools off when the user keeps agents to HAL-C2's workers (`nativeSubagents`).
+  # Codex's own config for the thread: HAL-C2's MCP server when allowed, the
+  # user's own connectors (`HalC2.Mcp.Connectors`) beside it, and its subagent
+  # tools off when the user keeps agents to HAL-C2's workers (`nativeSubagents`).
   defp config(state, turn) do
-    mcp =
+    hal_c2 =
       case mcp(state, turn) do
         nil ->
           %{}
 
         mcp ->
           %{
-            "mcp_servers" => %{
-              "hal-c2" => %{
-                "url" => mcp.url,
-                "tool_timeout_sec" => div(HalC2.Mcp.tool_timeout_ms(), 1000),
-                "http_headers" => %{"Authorization" => mcp.authorization}
-              }
+            "hal-c2" => %{
+              "url" => mcp.url,
+              "tool_timeout_sec" => div(HalC2.Mcp.tool_timeout_ms(), 1000),
+              "http_headers" => %{"Authorization" => mcp.authorization}
             }
           }
       end
+
+    servers = Map.merge(HalC2.Mcp.Connectors.codex(mcp_connectors(state, turn)), hal_c2)
+    mcp = if servers == %{}, do: %{}, else: %{"mcp_servers" => servers}
 
     features =
       if state.workers_only, do: %{"multi_agent" => false, "multi_agent_v2" => false}, else: %{}
@@ -1891,6 +1893,11 @@ defmodule HalC2.Codex.ThreadRuntime do
   # A sandboxed review's agent gets the report broker, never HAL-C2's MCP server.
   defp mcp(_state, %{sandbox: true} = turn), do: HalC2.OpenShell.Review.mcp(turn)
   defp mcp(state, turn), do: HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
+
+  # Nor the user's own connectors (`HalC2.Mcp.Connectors`): a sandboxed review's
+  # agent reaches nothing but its broker.
+  defp mcp_connectors(_state, %{sandbox: true}), do: []
+  defp mcp_connectors(state, _turn), do: HalC2.Mcp.Connectors.for_thread(state.thread_id)
 
   defp start_native_turn(state, turn) do
     {approval, reviewer, sandbox} =

@@ -96,6 +96,66 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
            }
   end
 
+  test "the summary names the checks that failed, from the same read", %{dir: dir} do
+    host = "ghes-checks-#{System.unique_integer([:positive])}.test"
+
+    serve(dir, [
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "viewer" => "monalisa",
+        "summaries" => %{
+          "acme/app#12" =>
+            pr_node(%{
+              "commits" => %{
+                "nodes" => [
+                  %{
+                    "commit" => %{
+                      "statusCheckRollup" => %{
+                        "state" => "FAILURE",
+                        "contexts" => %{
+                          "nodes" => [
+                            %{
+                              "__typename" => "CheckRun",
+                              "name" => "ci/test",
+                              "status" => "COMPLETED",
+                              "conclusion" => "FAILURE",
+                              "startedAt" => "2030-01-01T00:00:00Z",
+                              "completedAt" => "2030-01-01T00:01:00Z",
+                              "detailsUrl" => "https://ghes.test/acme/app/actions/runs/42",
+                              "checkSuite" => %{"workflowRun" => nil}
+                            },
+                            %{
+                              "__typename" => "CheckRun",
+                              "name" => "ci/lint",
+                              "status" => "COMPLETED",
+                              "conclusion" => "SUCCESS",
+                              "startedAt" => "2030-01-01T00:00:00Z",
+                              "completedAt" => "2030-01-01T00:01:00Z",
+                              "detailsUrl" => "https://ghes.test/acme/app/actions/runs/43",
+                              "checkSuite" => %{"workflowRun" => nil}
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            })
+        }
+      }
+    ])
+
+    ctx = %{cwd: dir, host: host}
+    assert %{{"acme/app", 12} => summary} = GitHub.summaries(ctx, [{"acme/app", 12}])
+    assert summary["checksState"] == "failing"
+
+    assert summary["failedChecks"] == [
+             %{"name" => "ci/test", "url" => "https://ghes.test/acme/app/actions/runs/42"}
+           ]
+  end
+
   test "a host with no merge queue in its schema is read again without the queue fields",
        %{dir: dir} do
     host = "ghes-old-#{System.unique_integer([:positive])}.test"

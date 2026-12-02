@@ -518,7 +518,9 @@ jobs:
             globs=$(printf '%s/**/*.feature\n' $DIRS | paste -sd,)
           fi
           echo "$globs"
-          HAL_C2_FEATURES="$globs" mix test test/hal_c2/scenarios_test.exs
+          # scenario_home_test.exs runs here as well: this is the job whose `node` is
+          # vite-plus's shim, which a scenario's $HOME must not cut off from its home (#1944).
+          HAL_C2_FEATURES="$globs" mix test test/hal_c2/scenarios_test.exs test/hal_c2/scenario_home_test.exs
 
   tui:
     name: TUI
