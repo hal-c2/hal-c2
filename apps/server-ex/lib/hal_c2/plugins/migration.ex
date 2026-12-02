@@ -19,7 +19,12 @@ defmodule HalC2.Plugins.Migration do
   `plugins.<id>.migrated` records that it ran, so it runs once. When an old
   key is in use, the plugin is also turned on (unless the user already
   chose) and granted the declared permissions it actually asks for, without
-  a consent prompt; anything more it asks for still waits for the user.
+  a consent prompt; anything more it asks for still waits for the user. A
+  `from_settings_keys` key set to `false` says the user turned a default-on
+  feature off, so the plugin is recorded off (again, unless already chosen):
+  its own `defaultEnabled` must not turn it back on. A present but empty key
+  (`""`, `[]`, `%{}`) only says the feature was never configured, and a key
+  that is only moved says nothing either way, so neither records a choice.
 
   An old key may name a setting nested in a map, written with dots
   (`observability.otlpTracesUrl`): the value at that path is what moves, says
@@ -53,6 +58,9 @@ defmodule HalC2.Plugins.Migration do
       # Only a `from_settings_keys` key says the feature was used; a key that
       # is only moved (its colour, say) does not turn the plugin on.
       used? = Enum.any?(from, &in_use?(value_of(settings, &1)))
+      # Only `false` says the user turned the feature off; an empty value
+      # (`""`, `[]`, `%{}`) says it was never configured, which is no choice.
+      off? = not used? and Enum.any?(from, &(value_of(settings, &1) == false))
       moved = Map.new(move, fn {key, to} -> {to, value_of(settings, key)} end)
       moved = Map.filter(moved, fn {_to, value} -> value != nil end)
       kept = Map.merge(moved, config["settings"] || %{})
@@ -61,7 +69,7 @@ defmodule HalC2.Plugins.Migration do
         config
         |> Map.put("migrated", true)
         |> Map.put("settings", kept)
-        |> enable(used?)
+        |> enable(used?, off?)
         |> grant(used?, migration[:grant_permissions] || [], asked || [])
 
       settings =
@@ -130,9 +138,12 @@ defmodule HalC2.Plugins.Migration do
 
   defp drop_path(_path, map), do: map
 
-  # What the user already chose for the plugin wins over the migration.
-  defp enable(config, true), do: Map.put_new(config, "enabled", true)
-  defp enable(config, false), do: config
+  # What the user already chose for the plugin wins over the migration. A
+  # feature that was turned off is recorded off, so the plugin's own default
+  # does not turn it back on; no choice either way records nothing.
+  defp enable(config, true, _off?), do: Map.put_new(config, "enabled", true)
+  defp enable(config, false, true), do: Map.put_new(config, "enabled", false)
+  defp enable(config, false, false), do: config
 
   # Exactly the declared permissions the plugin asks for, no others.
   defp grant(config, true, declared, asked) do

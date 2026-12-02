@@ -17,7 +17,10 @@ defmodule HalC2.Plugins do
   with a warning. A package's code is compiled only once the user let it run: one
   that is off or waits for consent is compiled when it is started.
 
-  A plugin is off until the user enables it. What is enabled, and each plugin's
+  A plugin is off until the user enables it, except a bundled one (below) and a
+  bundled package whose manifest says it is on by default (`defaultEnabled`,
+  honoured only for ids that ship with the MC, so a package the user adds
+  cannot turn itself on). What is enabled, and each plugin's
   settings, live in the MC's settings document under `plugins.<id>`
   (`%{"enabled", "settings"}`), so they survive restarts and reach every client
   with the settings push; secret fields sit in `<home>/secrets` with a marker in
@@ -30,8 +33,11 @@ defmodule HalC2.Plugins do
   ones are kept in the `HalC2.Plugins.Providers` table, which `provider/1` reads for
   every turn, and each has a sessions supervisor its thread processes run under
   (`sessions/1`), so a crash in one provider leaves the others' threads alone.
-  Codex, Claude and the ACP agents are bundled (`HalC2.Plugins.Bundled`): on unless
-  the user turns them off, and replaced by a plugin file with the same id.
+  Codex, Claude and the ACP agents are bundled modules, and the packages
+  `HalC2.Plugins.Bundled.packages/0` lists are bundled packages
+  (`HalC2.Plugins.Bundled`): the modules are on unless the user turns them
+  off, a package only when its manifest says so, and either is replaced by a
+  plugin file or package with the same id.
 
   A plugin's manifest may ask for `permissions` (`[%{id, label}]`); enabling it
   grants them, recorded under `plugins.<id>.granted` and shown in the listing. A
@@ -1501,7 +1507,8 @@ defmodule HalC2.Plugins do
          plugin
          |> Map.put_new(:gave_up, nil)
          |> Map.put_new(:compile_check, nil)
-         |> Map.put_new(:bundled_package, false)}
+         |> Map.put_new(:bundled_package, false)
+         |> Map.put_new(:migration_held, false)}
       end)
 
     refs =
@@ -1603,7 +1610,7 @@ defmodule HalC2.Plugins do
       end)
 
     Enum.each(plugins, fn {id, plugin} -> revoke_dropped(id, plugin) end)
-    migrate(plugins)
+    plugins = migrate(plugins)
     drop_copies(plugins)
     %{state | plugins: plugins}
   end
@@ -1613,25 +1620,34 @@ defmodule HalC2.Plugins do
   # own, it is turned on when the user used the feature, and it is granted
   # exactly what the feature exercised. A document the MC cannot read refuses
   # the save, as every save is refused then; the next scan tries again.
+  # Until one saves, its package is held (`migration_held`): the choice it
+  # would have recorded — off, for a user who turned the old feature off —
+  # is not in the settings, so the package's own default must not start it.
   defp migrate(plugins) do
-    for {id, %{bundled_package: true} = plugin} <- plugins,
-        migration = plugin.manifest[:migration],
-        migration != nil do
-      asked = Enum.map(permissions(plugin), & &1["id"])
-
-      if not HalC2.Settings.unreadable?() and
-           match?(
-             {:migrated, _},
-             HalC2.Plugins.Migration.apply(HalC2.Settings.settings(), id, migration, asked)
-           ) do
-        HalC2.Settings.update(fn settings ->
-          elem(HalC2.Plugins.Migration.apply(settings, id, migration, asked), 1)
-        end)
-      end
-    end
-
-    :ok
+    Map.new(plugins, fn {id, plugin} ->
+      {id, %{plugin | migration_held: migration_held?(id, plugin)}}
+    end)
   end
+
+  defp migration_held?(id, %{bundled_package: true} = plugin) do
+    case plugin.manifest[:migration] do
+      nil ->
+        false
+
+      migration ->
+        asked = Enum.map(permissions(plugin), & &1["id"])
+        migrate_doc = &HalC2.Plugins.Migration.apply(&1, id, migration, asked)
+
+        not HalC2.Settings.unreadable?() and
+          match?({:migrated, _}, migrate_doc.(HalC2.Settings.settings())) and
+          not match?(
+            {:ok, _},
+            HalC2.Settings.update(fn settings -> elem(migrate_doc.(settings), 1) end)
+          )
+    end
+  end
+
+  defp migration_held?(_id, _plugin), do: false
 
   # A version that stops asking for a permission gives it up, so a later one that
   # asks again waits for the user like any new permission.
@@ -1956,6 +1972,10 @@ defmodule HalC2.Plugins do
       # A package that ships with the MC (`HalC2.Plugins.Bundled.package_dirs/0`),
       # as opposed to one in the user's plugins directory.
       bundled_package: false,
+      # Its bundled migration ran against the settings but could not be saved,
+      # so the choice it would have recorded is not there yet; held back from
+      # starting on a default that choice was about to overrule.
+      migration_held: false,
       # The package's directory, for a plugin package, and the copy of it this version
       # loaded from and serves files from.
       package: nil,
@@ -1973,7 +1993,7 @@ defmodule HalC2.Plugins do
 
   defp runnable?(plugin) do
     (plugin.module != nil or plugin.package != nil) and plugin.problem == nil and
-      enabled?(plugin) and consented?(plugin)
+      not plugin.migration_held and enabled?(plugin) and consented?(plugin)
   end
 
   # A package runs only with every permission it asks for granted, so an update
@@ -1997,15 +2017,22 @@ defmodule HalC2.Plugins do
     do: {:error, %{"_tag" => "PluginNotRunning", "message" => "#{name(plugin)} is not running."}}
 
   # Bundled plugins are on until the user turns them off; others the other way
-  # round, unless their manifest says they are on by default (`defaultEnabled`).
-  # What the user chose, once saved, wins over either default.
+  # round. A manifest's `defaultEnabled` counts only for a package that ships
+  # with the MC, keyed on its id, so a package replacing a bundled one keeps
+  # the default and no other package can turn itself on. What the user chose,
+  # once saved, wins over either default.
   defp enabled?(plugin) do
     case config(plugin.id)["enabled"] do
       true -> true
       false -> false
-      _ -> plugin.bundled or plugin.manifest[:default_enabled] == true
+      _ -> plugin.bundled or default_enabled?(plugin)
     end
   end
+
+  defp default_enabled?(plugin),
+    do:
+      plugin.manifest[:default_enabled] == true and
+        plugin.id in HalC2.Plugins.Bundled.packages()
 
   # Starts what is enabled and stopped (unless it failed), stops what is not enabled.
   defp reconcile(state) do

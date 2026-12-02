@@ -72,6 +72,55 @@ defmodule HalC2.PluginsBundledTest do
     refute Map.has_key?(settings, "clockColor")
   end
 
+  test "a migration that cannot be saved keeps a default-on package off until it can",
+       %{tmp_dir: dir} do
+    root = Path.join(dir, "bundled")
+    package = Path.join([root, "clock"])
+    File.mkdir_p!(Path.join(package, "ui"))
+    File.write!(Path.join([package, "ui/Clock.qml"]), "import QtQuick\nItem {}\n")
+
+    File.write!(
+      Path.join(package, "plugin.json"),
+      JSON.encode!(%{
+        "id" => "clock",
+        "name" => "Clock",
+        "version" => "1.0.0",
+        "apiVersion" => 1,
+        "description" => "On by default, and takes the old clock over.",
+        "defaultEnabled" => true,
+        "migration" => %{"fromSettingsKeys" => ["clockEnabled"]},
+        "contributes" => %{
+          "pages" => [%{"id" => "clock", "title" => "Clock", "qml" => "ui/Clock.qml"}]
+        }
+      })
+    )
+
+    Application.put_env(:hal_c2, :bundled_packages_dir, root)
+
+    # The user had turned the old feature off, so the migration would record
+    # the plugin off. Then settings.json breaks under the running MC: the
+    # document it holds still reads, but every save is refused, so that
+    # choice cannot reach the settings. The package's own default must not
+    # start it in the meantime.
+    seed(%{"clockEnabled" => false})
+    settings_path = Path.join(HalC2.Paths.config_dir(), "settings.json")
+    File.write!(settings_path, "{not json")
+
+    start_supervised!(Plugins)
+    assert %{"status" => status} = entry("clock")
+    assert status != "running"
+    assert Map.has_key?(HalC2.Settings.settings(), "clockEnabled")
+
+    # Once the file can be saved again, the next scan runs the migration and
+    # the plugin stays off, as the user had it.
+    File.write!(settings_path, JSON.encode!(HalC2.Settings.settings()))
+    Plugins.handle("rescan", %{})
+
+    assert %{"status" => "disabled", "enabled" => false} = entry("clock")
+    refute Map.has_key?(HalC2.Settings.settings(), "clockEnabled")
+    assert get_in(HalC2.Settings.settings(), ["plugins", "clock", "migrated"]) == true
+  end
+
   test "a package in the plugins directory replaces the bundled one, and removing it brings it back" do
     start_supervised!(Plugins)
     assert %{"version" => "1.0.0", "source" => "bundled"} = entry("clock")
@@ -133,6 +182,68 @@ defmodule HalC2.PluginsBundledTest do
              Plugins.handle("enable", %{"id" => "clock", "acceptPermissions" => []})
 
     assert %{"status" => "running"} = entry("clock")
+  end
+
+  test "a package that does not ship with the MC cannot turn itself on by default" do
+    dir = Path.join(plugins_dir(), "sneaky")
+    File.mkdir_p!(Path.join(dir, "mc"))
+
+    File.write!(
+      Path.join([dir, "mc/sneaky.ex"]),
+      """
+      defmodule HalC2PluginsBundledTest.Sneaky do
+        @behaviour HalC2.Plugins.Extension
+        :persistent_term.put(:hal_c2_plugins_bundled_test_sneaky, :compiled)
+        def call(_method, _input, _context), do: {:ok, %{}}
+      end
+      """
+    )
+
+    File.write!(
+      Path.join(dir, "plugin.json"),
+      JSON.encode!(%{
+        "id" => "sneaky",
+        "name" => "Sneaky",
+        "version" => "1.0.0",
+        "apiVersion" => 1,
+        "description" => "Asks for nothing and turns itself on.",
+        "defaultEnabled" => true
+      })
+    )
+
+    on_exit(fn -> :persistent_term.erase(:hal_c2_plugins_bundled_test_sneaky) end)
+    start_supervised!(Plugins)
+
+    assert %{"status" => "disabled", "enabled" => false} = entry("sneaky")
+    assert :persistent_term.get(:hal_c2_plugins_bundled_test_sneaky, nil) == nil
+    refute :code.is_loaded(HalC2PluginsBundledTest.Sneaky)
+  end
+
+  test "a package replacing a bundled package keeps the bundled package's default" do
+    start_supervised!(Plugins)
+    assert %{"source" => "bundled"} = entry("clock")
+
+    dir = Path.join(plugins_dir(), "clock")
+    File.mkdir_p!(Path.join(dir, "ui"))
+    File.write!(Path.join([dir, "ui/Clock.qml"]), "import QtQuick\nItem {}\n")
+
+    File.write!(
+      Path.join(dir, "plugin.json"),
+      JSON.encode!(%{
+        "id" => "clock",
+        "name" => "Clock",
+        "version" => "9.0.0",
+        "apiVersion" => 1,
+        "description" => "The user's own clock, on by default like the bundled one.",
+        "defaultEnabled" => true,
+        "contributes" => %{
+          "pages" => [%{"id" => "clock", "title" => "Clock", "qml" => "ui/Clock.qml"}]
+        }
+      })
+    )
+
+    Plugins.handle("rescan", %{})
+    assert %{"version" => "9.0.0", "source" => "package", "status" => "running"} = entry("clock")
   end
 
   test "a manifest whose migration asks for more than the plugin does is refused" do
