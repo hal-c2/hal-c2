@@ -77,6 +77,27 @@ private slots:
     QCOMPARE(update.value(QStringLiteral("trusted")).toBool(), true);
     QCOMPARE(shell.calls(QStringLiteral("terminal.open")), 0);
   }
+
+  // A project the shell does not list fails closed, as the MC's lookup does.
+  void aThreadOfAnUnknownProjectIsNotTrusted() {
+    Shell shell;
+    shell.mc.threads.insert(QStringLiteral("t9"), QJsonObject{{QStringLiteral("id"), QStringLiteral("t9")},
+                                                              {QStringLiteral("projectId"), QStringLiteral("p9")},
+                                                              {QStringLiteral("title"), QStringLiteral("Orphan")},
+                                                              {QStringLiteral("createdAt"), kAt},
+                                                              {QStringLiteral("updatedAt"), kAt}});
+    QTRY_VERIFY(shell.native.isActive() && shell.native.store()->threadOnline(QStringLiteral("env-a:t9")));
+    shell.native.controller<NavigationController>()->open(NavigationController::Route::thread(QStringLiteral("env-a:t9")));
+    QTRY_COMPARE(shell.bridge.state()->value(QStringLiteral("workspace")).toMap().value(QStringLiteral("threadKey")).toString(), QStringLiteral("env-a:t9"));
+    QCOMPARE(shell.bridge.state()->value(QStringLiteral("workspace")).toMap().value(QStringLiteral("projectTrusted")).toBool(), false);
+
+    shell.bridge.dispatch(QStringLiteral("workspace.runScript"), QVariantMap{{QStringLiteral("scriptId"), QStringLiteral("test")}});
+    QTRY_VERIFY(!shell.bridge.state()->value(QStringLiteral("toasts")).toMap().value(QStringLiteral("items")).toList().isEmpty());
+    const QVariantMap toast = shell.bridge.state()->value(QStringLiteral("toasts")).toMap().value(QStringLiteral("items")).toList().first().toMap();
+    QCOMPARE(toast.value(QStringLiteral("title")).toString(), QStringLiteral("This project is not loaded yet."));
+    QVERIFY(shell.bridge.state()->value(QStringLiteral("confirmation")).toMap().isEmpty());
+    QCOMPARE(shell.calls(QStringLiteral("terminal.open")), 0);
+  }
 };
 
 QTEST_MAIN(WorkspaceTrustRegression)

@@ -278,7 +278,10 @@ std::optional<WorkspaceController::Place> WorkspaceController::resolve() const {
   }
   const QJsonObject project = m_store->projectRow(place.environmentId, place.projectId);
   place.root = text(project, "workspaceRoot");
-  place.trusted = project.value(QLatin1String("trusted")).toBool(true);
+  // A project the shell does not list fails closed, as the MC's lookup does; a record
+  // without the flag predates trust and is trusted.
+  const bool unknown = !place.projectId.isEmpty() && project.isEmpty();
+  place.trusted = !unknown && project.value(QLatin1String("trusted")).toBool(true);
   // Its own actions, else its environment's defaults (Settings → Project, Actions).
   QJsonObject settings;
   if (place.environmentId == m_client->environment()) {
@@ -1203,6 +1206,10 @@ void WorkspaceController::askToTrust() {
   auto* menus = NativeShell::of(this)->controller<MenuController>();
   if (!menus) return;
   const QJsonObject project = m_store->projectRow(m_place->environmentId, m_place->projectId);
+  if (project.isEmpty()) {
+    NativeShell::of(this)->controller<ToastController>()->error(QStringLiteral("This project is not loaded yet."));
+    return;
+  }
   const QString title = text(project, "title");
   const QString environment = m_place->environmentId;
   const QString projectId = m_place->projectId;

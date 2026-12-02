@@ -1121,11 +1121,15 @@ impl Workspace {
         }
         let project = self.project_row(engine, &place);
         place.root = text(&project, "workspaceRoot");
+        // A project the shell does not list fails closed, as the MC's lookup
+        // does; a record without the flag predates trust and is trusted.
+        let unknown = !place.project_id.is_empty() && project.is_empty();
         place.trusted = Some(
-            project
-                .get("trusted")
-                .and_then(Json::as_bool)
-                .unwrap_or(true),
+            !unknown
+                && project
+                    .get("trusted")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(true),
         );
         // Its own actions, else its environment's defaults (Settings →
         // Project, Actions).
@@ -2285,7 +2289,14 @@ impl Workspace {
         if here.trusted != Some(false) {
             return;
         }
-        let title = text(&self.project_row(engine, here), "title");
+        let project = self.project_row(engine, here);
+        if project.is_empty() {
+            controller::with::<Toasts, _>(engine, |t, engine| {
+                t.error(engine, "This project is not loaded yet.", "")
+            });
+            return;
+        }
+        let title = text(&project, "title");
         let environment = here.environment_id.clone();
         let project_id = here.project_id.clone();
         let mc = self.mc.clone();
