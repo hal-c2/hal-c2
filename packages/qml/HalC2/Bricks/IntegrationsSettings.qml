@@ -11,7 +11,11 @@ import HalC2.Shell
 // Slack connection (SlackSettingsController's `slackSettings`), which its
 // plugins post and listen through, and its AWS connections (`awsSettings`),
 // which flow nodes read billing data with. A client without `awsSettings`
-// leaves the AWS section out.
+// leaves the AWS section out. Last, where importing cookies into a browser
+// profile lives now: profiles are HAL-C2's own, but importing is the Browser
+// import plugin's, so the row leads to its page while it runs and to turning
+// it on while it does not — never a hidden feature, and nothing to scan for
+// until the user chooses it.
 SettingsPage {
     id: page
 
@@ -22,6 +26,17 @@ SettingsPage {
     readonly property bool awsIdle: (aws?.pending ?? "") === ""
     readonly property bool awsEditable: awsIdle && (aws?.editable ?? false)
     readonly property bool idle: (settings?.pending ?? "") === ""
+    // The Browser import plugin's page while it runs somewhere, and the
+    // plugin itself where it is installed but off.
+    readonly property var importPage: (Shell.state.mcPlugins?.pages ?? []).find(each => each.pluginId === "browser-import") ?? null
+    readonly property var importPlugin: {
+        for (const environment of Shell.state.mcPlugins?.environments ?? []) {
+            const plugin = (environment.plugins ?? []).find(each => each.id === "browser-import");
+            if (plugin)
+                return plugin;
+        }
+        return null;
+    }
     readonly property color muted: Theme.palette.color("inkTertiary", "#a1a1aa")
     readonly property color warning: Theme.palette.color("warningForeground", "#fbbf24")
     readonly property color danger: Theme.palette.color("errorForeground", "#ef4444")
@@ -855,6 +870,45 @@ SettingsPage {
                 enabled: page.awsEditable && awsName.text.trim().length > 0
                 text: page.aws?.pending === "save" ? qsTr("Adding…") : qsTr("Add")
                 onClicked: awsSection.addConnection()
+            }
+        }
+    }
+
+    SettingsHeading {
+        text: qsTr("Browser profiles")
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Theme.space.md
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Theme.space.xxs
+
+            Label {
+                text: qsTr("Import cookies")
+                color: page.foreground
+                font.pixelSize: Theme.type.body.size
+                font.weight: Font.Medium
+            }
+
+            Caption {
+                text: qsTr("Bring cookies from a browser installed on the machine into a browser profile, so previews are signed in to the same sites. Importing is the Browser import plugin's; your profiles stay as they are without it.")
+            }
+        }
+
+        ShellButton {
+            objectName: "browserImportOpen"
+            text: page.importPage ? qsTr("Import cookies…") : qsTr("Import cookies… (turn on the Browser import plugin)")
+            Accessible.name: qsTr("Import cookies")
+            onClicked: {
+                if (page.importPage)
+                    Shell.dispatch("tabs.select", { key: page.importPage.key });
+                else if (page.importPlugin)
+                    Shell.dispatch("settings.navigate", { to: "/settings/plugin/" + page.importPlugin.environment + "/browser-import" });
+                else
+                    Shell.dispatch("settings.navigate", { to: "/settings/plugins" });
             }
         }
     }
