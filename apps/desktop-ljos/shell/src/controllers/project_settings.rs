@@ -747,7 +747,11 @@ impl ProjectSettings {
         let value = if reading.mixed {
             ""
         } else {
-            reading.value.as_ref().and_then(Json::as_str).unwrap_or("off")
+            reading
+                .value
+                .as_ref()
+                .and_then(Json::as_str)
+                .unwrap_or("off")
         };
         let label = if reading.mixed {
             "Mixed"
