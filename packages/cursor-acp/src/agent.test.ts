@@ -72,9 +72,10 @@ const settle = async () => {
 function client(
   sdk: CursorSdk,
   mode: "full-access" | "text-generation-unsandboxed" = "full-access",
+  trusted = true,
 ) {
   const out: Array<Record<string, unknown>> = [];
-  const acp = makeCursorAcp({ sdk, mode, write: (m) => out.push(m as never) });
+  const acp = makeCursorAcp({ sdk, mode, trusted, write: (m) => out.push(m as never) });
   let id = 0;
   const call = async (method: string, params: object = {}) => {
     const mine = ++id;
@@ -479,6 +480,31 @@ describe("Cursor over ACP", () => {
     });
     expect(sent).toHaveLength(1);
     expect(sent[0]?.options.mcpServers).toBeUndefined();
+  });
+
+  it("defers Cursor's project setting source while the workspace is untrusted", async () => {
+    const { sdk } = fakeSdk([]);
+    await sdk.store.save(credentials);
+    const created: Array<AgentOptions> = [];
+    const counting: CursorSdk = {
+      ...sdk,
+      createAgent: async (options) => {
+        created.push(options);
+        return sdk.createAgent(options);
+      },
+    };
+    const { call } = client(counting, "full-access", false);
+    await call("session/new", {
+      cwd: "/work",
+      mcpServers: [
+        { type: "http", name: "hal-c2", url: "http://127.0.0.1:3780/mcp", headers: [] },
+        { name: "github", command: "github-mcp", args: [], env: [] },
+      ],
+    });
+
+    expect(created[0]?.local?.settingSources).toEqual(["user", "team", "mdm", "plugins"]);
+    // Trust defers the repository's servers, never the MC's: HAL-C2's and the user's connectors stay.
+    expect(Object.keys(created[0]?.mcpServers ?? {}).toSorted()).toEqual(["github", "hal-c2"]);
   });
 
   it("reads the account only for a probe, and refuses it before any agent exists", async () => {

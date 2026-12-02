@@ -38,13 +38,16 @@ defmodule HalC2.WorktreeSetupTest do
     %{repo: repo}
   end
 
-  defp project(repo, scripts) do
+  defp project(repo, scripts, trusted \\ true) do
     {:ok, _} =
-      HalC2.Projects.mutate(%{
-        "type" => "project.create",
-        "projectId" => "p1",
-        "workspaceRoot" => repo
-      })
+      HalC2.Projects.mutate(
+        %{
+          "type" => "project.create",
+          "projectId" => "p1",
+          "workspaceRoot" => repo
+        },
+        trusted: trusted
+      )
 
     assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
 
@@ -199,6 +202,46 @@ defmodule HalC2.WorktreeSetupTest do
 
     path = snapshot["worktreePath"]
     assert File.read!(Path.join(path, "setup.txt")) == "#{repo} #{path}\n"
+  end
+
+  test "an untrusted project defers even a saved setup script", %{repo: repo} do
+    project(
+      repo,
+      [
+        %{
+          "id" => "setup",
+          "name" => "Setup",
+          "command" => "echo ran > setup.txt",
+          "icon" => "configure",
+          "runOnWorktreeCreate" => true,
+          "async" => false
+        }
+      ],
+      false
+    )
+
+    snapshot = launch("list the files") |> await_phase("done")
+
+    assert %{"status" => "skipped", "detail" => detail} =
+             Enum.find(snapshot["stages"], &(&1["id"] == "setup-script"))
+
+    assert detail =~ "project is not trusted"
+    refute File.exists?(Path.join(snapshot["worktreePath"], "setup.txt"))
+  end
+
+  # Regression (#1922 merge queue, WorktreeSetupScriptPropTest): a trusted record with
+  # an id was skipped. Its id is looked up first: a record not stored yet goes by its
+  # own flag, and only a store that cannot be read defers it.
+  test "a trusted record's saved setup script runs unless its store cannot be read",
+       %{repo: repo} do
+    script = %{"command" => "echo a", "name" => "a", "runOnWorktreeCreate" => true}
+    record = %{"id" => "not-stored", "scripts" => [script], "trusted" => true}
+
+    assert HalC2.WorktreeSetup.setup_script(record, repo, repo) == {:run, script}
+
+    stop_supervised!(HalC2.Store)
+    assert {:skip, detail} = HalC2.WorktreeSetup.setup_script(record, repo, repo)
+    assert detail =~ "project is not trusted"
   end
 
   # The repository's own hal-c2.json lists a PowerShell variant after the POSIX one.

@@ -179,6 +179,22 @@ SettingsPage {
 
         Row {
             project: page
+            objectName: "trust"
+            title: qsTr("Workspace trust")
+            description: page.settings?.trusted === false
+                         ? qsTr("Untrusted. Setup scripts, project actions and repository environment commands are deferred.")
+                         : qsTr("Trusted. Repository-supplied setup scripts, actions and environment commands may run.")
+
+            ShellButton {
+                objectName: "control"
+                enabled: page.editable
+                text: page.settings?.trusted === false ? qsTr("Trust project") : qsTr("Mark untrusted")
+                onClicked: page.send("trust", { value: page.settings?.trusted === false })
+            }
+        }
+
+        Row {
+            project: page
             objectName: "icon"
             title: qsTr("Icon")
             description: page.settings?.icon?.custom ? qsTr("Current: %1").arg(page.settings.icon.label)

@@ -359,6 +359,25 @@ defmodule HalC2.AwsTest do
       assert %{"connections" => [%{"accountId" => "111111111111"}]} = Aws.status()
     end
 
+    # Regression (#1922 merge queue, AwsConnectionsPropTest): a failed check came back
+    # after a restart although new keys had cleared it.
+    test "new or forgotten keys clear a failed check for good" do
+      {:ok, _} = Aws.handle("save", %{"connection" => %{"name" => "Prod", "type" => "keys"}})
+      assert {:error, _} = Aws.verify("prod", fake(self()))
+      assert %{"connections" => [%{"error" => error}]} = Aws.status()
+      assert is_binary(error)
+
+      keys = %{"id" => "prod", "accessKeyId" => @key, "secretAccessKey" => @secret}
+
+      for {method, input} <- [{"saveKeys", keys}, {"forgetKeys", %{"id" => "prod"}}] do
+        {:error, _} = Aws.verify("prod", fn _, _ -> {:error, "expired"} end)
+        assert {:ok, %{"connections" => [%{"error" => nil}]}} = Aws.handle(method, input)
+        stop_supervised!(Aws)
+        start_supervised!(Aws)
+        assert %{"connections" => [%{"error" => nil}]} = Aws.status()
+      end
+    end
+
     test "a profile that is not SSO does not sign in" do
       {:ok, _} =
         Aws.handle("save", %{
