@@ -145,6 +145,28 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     assert %{"runCount" => 4, "nextRunAt" => "2027-01-01T03:00:00.000Z"} = await_task("old-1")
   end
 
+  test "an enabled task never shows as paused while it becomes a flow", %{dir: dir} do
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, JSON.encode!([saved_task(%{})]))
+
+    start_mc(dir)
+
+    # Every list the watchers are told, until the move has armed the flow.
+    shown =
+      Stream.repeatedly(fn ->
+        assert_receive {:hal_c2_scheduled_tasks, _, tasks}, @wait
+        {Enum.find(tasks, &(&1["id"] == "old-1")), ScheduledTasks.flow_tasks()}
+      end)
+      |> Enum.reduce_while([], fn {task, records}, seen ->
+        seen = [task | seen]
+        armed? = records != [] and not Enum.any?(records, & &1["flowEnablePending"])
+        if armed? and task["enabled"] == true, do: {:halt, seen}, else: {:cont, seen}
+      end)
+
+    assert [] = for(%{"enabled" => enabled} = task <- shown, enabled != true, do: task)
+  end
+
   test "saving a task makes its flow, and the view reads it back", %{dir: dir} do
     start_mc(dir)
     Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)

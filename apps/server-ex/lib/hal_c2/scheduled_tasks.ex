@@ -61,6 +61,8 @@ defmodule HalC2.ScheduledTasks do
   @run_timeout_ms 60 * 60_000
   @cleanup_timeout_ms 5 * 60_000
   @pages_timeout_ms 2_000
+  # What a run changes on a task; a flow's timer record holds them.
+  @run_fields ~w(nextRunAt lastRunAt lastRunStatus lastRunError runCount)
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -354,7 +356,7 @@ defmodule HalC2.ScheduledTasks do
       "id" => flow["id"],
       "title" => flow["name"],
       "prompt" => config["prompt"] || "",
-      "enabled" => flow["enabled"],
+      "enabled" => flow["enabled"] == true or turning_on?(timer),
       "schedule" => HalC2.Flows.Nodes.Schedule.schedule(schedule["config"] || %{}),
       "projectId" => config["projectId"],
       "threadId" => HalC2.Flows.NodeType.text(config, "threadId"),
@@ -1405,19 +1407,30 @@ defmodule HalC2.ScheduledTasks do
     timers = Map.new(sorted(state), &{&1["flow"] && &1["flow"]["flowId"], &1})
 
     Enum.map(state.view, fn entry ->
-      case timers[entry["id"]] do
-        nil ->
-          entry
+      record = state.tasks[entry["id"]]
 
-        timer ->
+      cond do
+        # A task becoming its flow (`HalC2.Flows.migrate_scheduled_tasks/0`)
+        # shows as it was saved, not as the flow half built.
+        record && !record["flow"] && !record["page"] ->
+          Map.merge(entry, Map.take(record, ["enabled" | @run_fields]))
+
+        timer = timers[entry["id"]] ->
           entry
-          |> Map.merge(
-            Map.take(timer, ~w(nextRunAt lastRunAt lastRunStatus lastRunError runCount))
-          )
+          |> Map.merge(Map.take(timer, @run_fields))
           |> Map.put("updatedAt", latest(entry["updatedAt"], timer["updatedAt"]))
+          |> Map.update!("enabled", &(&1 or turning_on?(timer)))
+
+        true ->
+          entry
       end
     end)
   end
+
+  # A converted record still marked is a move about to turn its flow on (and
+  # one an MC stop cut in two is finished at the next start), so it shows on.
+  defp turning_on?(%{"flowEnablePending" => true, "enabled" => true}), do: true
+  defp turning_on?(_timer), do: false
 
   defp tell(state),
     do:

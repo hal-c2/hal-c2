@@ -67,8 +67,16 @@ defmodule HalC2.Flows do
   """
   def set_enabled(id, enabled) when is_boolean(enabled) do
     with {:ok, flow} <- update_flow(id, &Map.put(&1, "enabled", enabled)) do
-      if enabled, do: Live.ensure(id), else: Live.stop(id)
-      HalC2.ScheduledTasks.refresh_flow(id)
+      # The task list hears the switch before arming tells it the next run,
+      # so a flow turned on never shows as off with its next run.
+      if enabled do
+        HalC2.ScheduledTasks.refresh_flow(id)
+        Live.ensure(id)
+      else
+        Live.stop(id)
+        HalC2.ScheduledTasks.refresh_flow(id)
+      end
+
       {:ok, flow}
     end
   end
