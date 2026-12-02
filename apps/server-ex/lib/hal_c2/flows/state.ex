@@ -16,9 +16,17 @@ defmodule HalC2.Flows.State do
   @doc "The values the flow keeps, by key."
   def read(flow_id), do: read_json(path([flow_id, "state.json"]))
 
-  @doc "Keeps `value` under `key`; `:error` when `flow_id` is not a plain file name."
+  @doc """
+  Keeps `value` under `key`. `{:error, message}` when `flow_id` is not a plain file
+  name, or when the values kept already cannot be read, which it leaves as they are.
+  """
   def write(flow_id, key, value) when is_binary(key) do
-    write_json(path([flow_id, "state.json"]), Map.put(read(flow_id), key, value))
+    path = path([flow_id, "state.json"])
+
+    case read_kept(path) do
+      {:ok, kept} -> write_json(path, Map.put(kept, key, value))
+      {:error, _} = error -> error
+    end
   end
 
   @doc "Keeps one node's outputs, by port, each with its port type."
@@ -30,7 +38,21 @@ defmodule HalC2.Flows.State do
   defp cap({port, %{"value" => value} = typed}) do
     if byte_size(JSON.encode!(value)) <= @value_bytes,
       do: {port, typed},
-      else: {port, %{typed | "value" => cut(HalC2.Flows.NodeType.to_text(value), @value_bytes)}}
+      else: {port, %{typed | "value" => fit(HalC2.Flows.NodeType.to_text(value), @value_bytes)}}
+  end
+
+  # The longest start of `text` whose JSON is at most `bytes` bytes, escapes and quotes
+  # counted: found by halving, as an escape can take up to six bytes for one.
+  defp fit(text, bytes), do: fit(text, bytes, 0, min(byte_size(text), bytes))
+
+  defp fit(text, _bytes, lo, hi) when lo >= hi, do: cut(text, lo)
+
+  defp fit(text, bytes, lo, hi) do
+    mid = div(lo + hi + 1, 2)
+
+    if byte_size(JSON.encode!(cut(text, mid))) <= bytes,
+      do: fit(text, bytes, mid, hi),
+      else: fit(text, bytes, lo, mid - 1)
   end
 
   @doc "One node output of a kept run: `%{\"type\", \"value\"}`, or nil."
@@ -61,8 +83,11 @@ defmodule HalC2.Flows.State do
     |> Enum.join()
   end
 
-  defp run_path(flow_id, run_id) when is_binary(run_id),
-    do: path([flow_id, "runs", run_id <> ".json"])
+  # The run's id is checked as it is, before it gains its extension: `.` would
+  # otherwise name the file `..json`.
+  defp run_path(flow_id, run_id) when is_binary(run_id) do
+    if name?(run_id), do: path([flow_id, "runs", run_id <> ".json"])
+  end
 
   defp run_path(_flow_id, _run_id), do: nil
 
@@ -90,14 +115,39 @@ defmodule HalC2.Flows.State do
     end
   end
 
+  # What `path` keeps: none when it has no file yet, an error when its file cannot be
+  # read or is not a JSON object.
   # The path is one `path/1` built from checked ids, or nil.
   # sobelow_skip ["Traversal.FileModule"]
-  defp write_json(path, map) do
-    if is_binary(path) do
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, JSON.encode!(map))
+  defp read_kept(path) when is_binary(path) do
+    with {:ok, text} <- File.read(path),
+         {:ok, %{} = map} <- JSON.decode(text) do
+      {:ok, map}
     else
-      :error
+      {:error, :enoent} -> {:ok, %{}}
+      _ -> {:error, "The flow's kept values could not be read."}
     end
   end
+
+  defp read_kept(_path), do: {:error, "The flow's id is not a plain file name."}
+
+  # Writes a whole file or none of it: into a file beside it first, then over it, so a
+  # stop mid-write never leaves half a file a later read takes for none.
+  # The paths are one `path/1` built from checked ids, or nil, and a file beside it.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp write_json(path, map) when is_binary(path) do
+    part = path <> ".part"
+
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(part, JSON.encode!(map)),
+         :ok <- File.rename(part, path) do
+      :ok
+    else
+      {:error, reason} ->
+        File.rm(part)
+        {:error, "The flow's values could not be kept: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp write_json(_path, _map), do: {:error, "The flow's id is not a plain file name."}
 end
