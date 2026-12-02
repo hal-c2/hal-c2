@@ -59,7 +59,7 @@ export function resolveProjectAutoPull(
   );
 }
 
-type LegacyProviderSettings = ServerSettings["providers"][keyof ServerSettings["providers"]];
+type LegacyProviderSettings = { readonly enabled?: unknown };
 
 const getLegacyProviderSettings = (
   settings: ServerSettings,

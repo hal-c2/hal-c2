@@ -530,6 +530,37 @@ fn deleting_a_registry_instance_cleans_up_its_managed_binary() {
 // ---- Instances -------------------------------------------------------------
 
 #[test]
+fn manifest_fields_build_the_form_and_save() {
+    // Grok's entry carries the fields its plugin manifest declares, in an
+    // order and wording the static table does not have, plus a hidden one.
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "apiKey", "label": "xAI API key", "type": "secret", "placeholder": "Optional", "clearWhenEmpty": "omit", "order": 1},
+        {"key": "binaryPath", "label": "Grok binary", "type": "text", "description": "From the manifest.", "placeholder": "grok", "clearWhenEmpty": "omit", "order": 0},
+        {"key": "enabled", "label": "enabled", "type": "boolean", "hidden": true},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![grok], true);
+
+    let fields = card(&hub, "grok")["fields"].clone();
+    assert_eq!(fields.as_array().map(Vec::len), Some(2), "hidden fields are not shown: {fields}");
+    assert_eq!(fields[0]["key"], "binaryPath", "manifest order wins: {fields}");
+    assert_eq!(fields[0]["label"], "Grok binary");
+    assert_eq!(fields[0]["description"], "From the manifest.");
+    assert_eq!(fields[1]["key"], "apiKey");
+    assert_eq!(fields[1]["control"], "password", "a secret edits as a password");
+
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "binaryPath", "value": "/opt/grok"}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"]["binaryPath"],
+        "/opt/grok"
+    );
+    accept_write(&hub, 2);
+}
+
+#[test]
 fn renaming_and_an_accent_edit_the_instance() {
     let (hub, _dir) = codex_and_claude();
     hub.dispatch(

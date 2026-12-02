@@ -1,8 +1,9 @@
 //! The provider drivers a user can add an instance of, with the settings
-//! each one's form shows, desktop-qt's `ProviderDrivers`: the driver options
-//! and the `providerSettingsForm` annotations of packages/contracts
-//! settings.ts, whose order and wording these follow. Keep them in step when
-//! a driver's settings change there.
+//! each one's form shows, desktop-qt's `ProviderDrivers`. A driver's fields
+//! come from its plugin manifest, which the MC sends on each provider entry
+//! as `instanceSettings` (see `manifest_fields` in the provider settings
+//! controller); this table is only the fallback for an MC (or a driver)
+//! that declares none, in the wording the manifests use.
 
 use std::collections::BTreeSet;
 

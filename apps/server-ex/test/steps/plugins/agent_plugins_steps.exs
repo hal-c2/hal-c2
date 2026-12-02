@@ -1515,7 +1515,8 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
 
   step "a provider plugin {string} built on the ACP contract", %{args: [agent]} = context do
     context = context |> Fixtures.ensure() |> FakeAcp.install(agent, %{}, enabled: true)
-    assert {:ok, ^agent, HalC2.Plugins.Bundled.Acp} = HalC2.Plugins.provider(agent)
+    # Grok is served by its own plugin, which delegates to the ACP runtime.
+    assert {:ok, ^agent, HalC2.Plugins.Bundled.Grok} = HalC2.Plugins.provider(agent)
     context
   end
 
@@ -1606,8 +1607,13 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
 
   step "the user is asked for a binary path and an API key", context do
     assert context.plugin_entry["provider"]["instanceSettings"] == [
-             %{"key" => "binaryPath", "label" => "Binary path", "secret" => false},
-             %{"key" => "apiKey", "label" => "API key", "secret" => true}
+             %{
+               "key" => "binaryPath",
+               "label" => "Binary path",
+               "type" => "text",
+               "secret" => false
+             },
+             %{"key" => "apiKey", "label" => "API key", "type" => "text", "secret" => true}
            ]
 
     context

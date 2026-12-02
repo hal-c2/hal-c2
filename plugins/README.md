@@ -14,6 +14,7 @@ folder to install it, or start your own from one of them.
 | [office](office/)                     | Your threads as people in a pixel-art office: who works, waits, talks to whom and asks you something.                                        | threads, turns                                                |
 | [memory](memory/)                     | Memory every agent shares, whatever its provider; outside content waits for your approval.                                                   | agent tools, turns, projects, threads                         |
 | [cliproxyapi](cliproxyapi/)           | Runs CLIProxyAPI and routes Claude and Codex through it: several subscriptions taking turns, or your own API keys.                           | provider instances                                            |
+| [grok](grok/)                         | The Grok provider: runs the local Grok CLI as an ACP agent, off until enabled.                                                               | provider adapter                                              |
 
 ## Writing one
 

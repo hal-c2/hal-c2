@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonObject>
 #include <QList>
 #include <QPair>
 #include <QSet>
@@ -7,10 +8,10 @@
 #include <QStringList>
 
 // The provider drivers a user can add an instance of, with the settings each
-// one's form shows: the driver options and the
-// `providerSettingsForm` annotations of packages/contracts settings.ts, whose
-// order and wording these follow. Keep them in step when a driver's settings
-// change there.
+// one's form shows. A driver's fields come from its plugin manifest, which
+// the MC sends on each provider entry as `instanceSettings`
+// (`manifestFields`); the table below is only the fallback for an MC (or a
+// driver) that declares none, in the wording the manifests use.
 namespace ProviderDrivers {
 
 // One setting of a driver's `config` blob.
@@ -63,6 +64,14 @@ struct Driver {
 
 const QList<Driver>& all();
 const Driver* find(const QString& id);
+
+// The fields a provider entry's `instanceSettings` declare, in order: what
+// the driver's plugin manifest says its instances need, which the MC also
+// validates a save against. Hidden fields are saved, never shown.
+QList<Field> manifestFields(const QJsonObject& entry);
+// A driver's form fields: its manifest's, when `entry` carries them, and
+// the static table's otherwise.
+QList<Field> formFields(const QString& driver, const QJsonObject& entry);
 
 // A label as an instance id suffix: lower case, runs of other characters as
 // one "_", at most 48 characters.

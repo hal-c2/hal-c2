@@ -1,6 +1,10 @@
 #include "ProviderDrivers.h"
 
+#include <QJsonArray>
+#include <QJsonValue>
 #include <QRegularExpression>
+
+#include <algorithm>
 
 namespace ProviderDrivers {
 
@@ -165,6 +169,54 @@ QString deriveId(const QString& driver, const QString& label, const QSet<QString
     const QString candidate = base.left(64 - suffix.size()) + suffix;
     if (!taken.contains(candidate)) return candidate;
   }
+}
+
+QList<Field> manifestFields(const QJsonObject& entry) {
+  struct Declared {
+    qint64 order;
+    qsizetype index;
+    Field field;
+  };
+  QList<Declared> declared;
+  const QJsonArray settings = entry.value(QLatin1String("instanceSettings")).toArray();
+  for (qsizetype index = 0; index < settings.size(); ++index) {
+    const QJsonObject value = settings.at(index).toObject();
+    const QString key = value.value(QLatin1String("key")).toString();
+    if (key.isEmpty() || value.value(QLatin1String("hidden")).toBool()) continue;
+    const QString type = value.value(QLatin1String("type")).toString();
+    QString control = QStringLiteral("text");
+    if (type == QLatin1String("secret") || value.value(QLatin1String("secret")).toBool()) {
+      control = QStringLiteral("password");
+    } else if (type == QLatin1String("choice")) {
+      control = QStringLiteral("select");
+    }
+    Field field;
+    field.key = key;
+    field.label = value.value(QLatin1String("label")).toString(key);
+    field.description = value.value(QLatin1String("description")).toString();
+    field.placeholder = value.value(QLatin1String("placeholder")).toString();
+    field.control = control;
+    for (const QJsonValue& option : value.value(QLatin1String("options")).toArray()) {
+      field.options.append({option.toObject().value(QLatin1String("value")).toString(),
+                            option.toObject().value(QLatin1String("label")).toString()});
+    }
+    field.keepEmpty = value.value(QLatin1String("clearWhenEmpty")).toString() == QLatin1String("persist");
+    const qint64 order = value.contains(QLatin1String("order")) ? value.value(QLatin1String("order")).toInteger() : 10000 + index;
+    declared.append({order, index, field});
+  }
+  std::stable_sort(declared.begin(), declared.end(), [](const Declared& a, const Declared& b) {
+    return a.order != b.order ? a.order < b.order : a.index < b.index;
+  });
+  QList<Field> result;
+  for (Declared& item : declared) result.append(std::move(item.field));
+  return result;
+}
+
+QList<Field> formFields(const QString& driver, const QJsonObject& entry) {
+  QList<Field> declared = manifestFields(entry);
+  if (!declared.isEmpty()) return declared;
+  const Driver* found = find(driver);
+  return found ? found->fields : QList<Field>{};
 }
 
 QString validateId(const QString& id, const QSet<QString>& taken) {

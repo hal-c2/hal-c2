@@ -14,6 +14,8 @@
 #   https://github.com/pingdotgg/t3code/pull/10607
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   https://github.com/pingdotgg/t3code/pull/13523 (one-click updates through `grok update`)
+#   docs/user/grok.md
+#   plugins/grok/plugin.json, plugins/grok/mc/grok.ex (the grok plugin package and its manifest fields)
 #   apps/server-ex/lib/hal_c2/acp.ex (grok agent, permission-mode args, supportsTextGeneration)
 #   apps/server-ex/lib/hal_c2/acp/thread_runtime.ex (permission requests, session/cancel, background tasks and subagents)
 #   apps/server-ex/lib/hal_c2/usage/transcripts.ex (Grok transcripts)
