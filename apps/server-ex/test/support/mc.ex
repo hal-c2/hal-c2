@@ -4871,6 +4871,7 @@ defmodule HalC2.Test.Mc.Host do
         File.mkdir_p!(real)
         previous = System.get_env("HOME")
         keep_mise(previous)
+        keep_vite_plus(previous, real)
         System.put_env("HOME", real)
         ExUnit.Callbacks.on_exit(fn -> System.put_env("HOME", previous) end)
         Process.put({__MODULE__, :home}, real)
@@ -4898,5 +4899,75 @@ defmodule HalC2.Test.Mc.Host do
       System.put_env(name, Path.join(System.get_env(xdg) || Path.join(home, default), "mise"))
       ExUnit.Callbacks.on_exit(fn -> System.delete_env(name) end)
     end
+  end
+
+  # `node` on CI (and on a machine with vite-plus) is vite-plus's shim, which finds its
+  # installed runtimes and the pinned version (`vp env use`) under its home, by default
+  # in `$HOME`. Under the scenario's `$HOME` it found neither, so every agent launched
+  # through `node` (the fake Cursor) resolved and fetched a Node.js over the network
+  # first, and a slow or failed fetch left the agent's `initialize` unanswered (#1944).
+  #
+  # This follows vite-plus's own lookup: `VP_HOME`, then `~/.vite-plus` when it holds a
+  # `current` link (CI's install), then a split install whose bin, data and cache dirs
+  # `VP_BIN_DIR`/`VP_DATA_DIR`/`VP_CACHE_DIR` pin. A split install's config and state
+  # (where the session pin lives) have no vite-plus variable, only `XDG_*_HOME` and
+  # `$HOME`, so their files are copied into the scenario's `$HOME` instead.
+  defp keep_vite_plus(nil, _scenario_home), do: :ok
+
+  defp keep_vite_plus(home, scenario_home) do
+    single_root = Path.join(home, ".vite-plus")
+
+    cond do
+      System.get_env("VP_HOME") ->
+        :ok
+
+      match?({:ok, _}, File.lstat(Path.join(single_root, "current"))) ->
+        put_test_env("VP_HOME", single_root)
+
+      true ->
+        keep_split_vite_plus(home, scenario_home)
+    end
+  end
+
+  defp keep_split_vite_plus(home, scenario_home) do
+    dir = fn xdg, default ->
+      Path.join(System.get_env(xdg) || Path.join(home, default), "vite-plus")
+    end
+
+    group = ~w(VP_BIN_DIR VP_DATA_DIR VP_CACHE_DIR)
+    data = dir.("XDG_DATA_HOME", ".local/share")
+    pinned? = Enum.all?(group, &absolute?(System.get_env(&1)))
+
+    if pinned? or File.dir?(data) do
+      unless pinned? do
+        dirs = [Path.join(data, "bin"), data, dir.("XDG_CACHE_HOME", ".cache")]
+        Enum.zip(group, dirs) |> Enum.each(fn {name, path} -> put_test_env(name, path) end)
+      end
+
+      for {xdg, default} <- [{"XDG_CONFIG_HOME", ".config"}, {"XDG_STATE_HOME", ".local/state"}],
+          System.get_env(xdg) == nil,
+          from = Path.join([home, default, "vite-plus"]),
+          {:ok, names} <- [File.ls(from)],
+          name <- names,
+          File.regular?(Path.join(from, name)) do
+        to = Path.join([scenario_home, default, "vite-plus"])
+        File.mkdir_p!(to)
+        File.cp!(Path.join(from, name), Path.join(to, name))
+      end
+    end
+
+    :ok
+  end
+
+  defp absolute?(nil), do: false
+  defp absolute?(path), do: Path.type(path) == :absolute
+
+  defp put_test_env(name, value) do
+    previous = System.get_env(name)
+    System.put_env(name, value)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if previous, do: System.put_env(name, previous), else: System.delete_env(name)
+    end)
   end
 end
