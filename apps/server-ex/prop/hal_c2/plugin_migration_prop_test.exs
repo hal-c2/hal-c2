@@ -167,6 +167,12 @@ defmodule HalC2.PluginMigrationHeldPropTest do
   off is then unknown, so the package is held until the file reads again
   (mended here with the seeded choice, and taken up by the settings file
   check) and a scan saves the migration.
+
+  The package's `mc/` module marks its own compilation, which runs its
+  code: a package that has never run in the case has never been compiled,
+  and one that runs has (at the scan, or as it starts after its migration
+  was saved). Compilation is cumulative — the code server keeps a module
+  it has loaded — so the model only asks whether it has ever compiled.
   """
 
   use ExUnit.Case, async: false
@@ -206,6 +212,7 @@ defmodule HalC2.PluginMigrationHeldPropTest do
   defp start do
     Process.delete({__MODULE__, :problems})
     Process.delete({__MODULE__, :choice})
+    forget_compiled()
     home = HalC2.Prop.scratch_home("plugin-migration-held")
     root = Path.join(home, "bundled")
     write_package(root)
@@ -217,12 +224,37 @@ defmodule HalC2.PluginMigrationHeldPropTest do
     sync()
   end
 
-  defp stop, do: HalC2.Prop.stop_services()
+  defp stop do
+    HalC2.Prop.stop_services()
+    forget_compiled()
+  end
+
+  # The compiled module and its mark outlive the host that compiled it, so
+  # a case (and the run's first scan, in `begin/2`) starts by forgetting both.
+  defp forget_compiled do
+    :persistent_term.erase(:hal_c2_plugin_migration_held_prop_clock)
+    :code.purge(HalC2PluginMigrationHeldPropTest.Clock)
+    :code.delete(HalC2PluginMigrationHeldPropTest.Clock)
+    :code.purge(HalC2PluginMigrationHeldPropTest.Clock)
+    :ok
+  end
 
   defp write_package(root) do
     package = Path.join(root, "clock")
     File.mkdir_p!(Path.join(package, "ui"))
+    File.mkdir_p!(Path.join(package, "mc"))
     File.write!(Path.join([package, "ui/Clock.qml"]), "import QtQuick\nItem {}\n")
+
+    File.write!(
+      Path.join([package, "mc/clock.ex"]),
+      """
+      defmodule HalC2PluginMigrationHeldPropTest.Clock do
+        @behaviour HalC2.Plugins.Extension
+        :persistent_term.put(:hal_c2_plugin_migration_held_prop_clock, :compiled)
+        def call(_method, _input, _context), do: {:ok, %{}}
+      end
+      """
+    )
 
     File.write!(
       Path.join(package, "plugin.json"),
@@ -248,7 +280,8 @@ defmodule HalC2.PluginMigrationHeldPropTest do
   # the MC started over a file it cannot read, so its document says nothing
   # about it. saved: a scan has saved the migration. held: the last scan
   # could not save it (or could not read the settings), so the package is
-  # kept stopped.
+  # kept stopped. compiled: its `mc/` module has been compiled at some
+  # point in the case (it compiles exactly when it is let run).
   def initial_state,
     do: %{
       phase: :before,
@@ -256,7 +289,8 @@ defmodule HalC2.PluginMigrationHeldPropTest do
       broken: false,
       unreadable: false,
       saved: false,
-      held: false
+      held: false,
+      compiled: false
     }
 
   # The first command seeds the old feature's key, then starts the host
@@ -299,7 +333,8 @@ defmodule HalC2.PluginMigrationHeldPropTest do
       # nothing about the file, so the old key is not in it either.
       old_key: not next.unreadable and next.choice != :absent and not next.saved,
       migrated: next.saved,
-      recorded: if(next.saved, do: next.choice, else: nil)
+      recorded: if(next.saved, do: next.choice, else: nil),
+      compiled: next.compiled
     }
 
     problems = if reply == :ok or match?({:ok, _}, reply), do: [], else: [{:reply, reply}]
@@ -320,7 +355,8 @@ defmodule HalC2.PluginMigrationHeldPropTest do
       broken: mode == :broken,
       unreadable: mode == :unreadable,
       saved: false,
-      held: false
+      held: false,
+      compiled: false
     })
   end
 
@@ -334,12 +370,15 @@ defmodule HalC2.PluginMigrationHeldPropTest do
   # choice is unknown, so the package is held whatever the key would say.
   # No old key, or one already saved, leaves nothing to hold.
   defp scan(s) do
-    cond do
-      s.unreadable -> %{s | held: true}
-      s.choice == :absent or s.saved -> %{s | held: false}
-      s.broken -> %{s | held: true}
-      true -> %{s | saved: true, held: false}
-    end
+    scanned =
+      cond do
+        s.unreadable -> %{s | held: true}
+        s.choice == :absent or s.saved -> %{s | held: false}
+        s.broken -> %{s | held: true}
+        true -> %{s | saved: true, held: false}
+      end
+
+    %{scanned | compiled: scanned.compiled or running?(scanned)}
   end
 
   # Held never runs; a saved migration runs exactly what it recorded; with
@@ -375,6 +414,9 @@ defmodule HalC2.PluginMigrationHeldPropTest do
       if mode == :broken, do: File.write!(settings_file(), "{not json")
     end
 
+    # The scan `start/0` ran had no old key, so the default compiled and
+    # ran the package; that compilation is not this case's.
+    forget_compiled()
     restart_host()
     {:ok, observe()}
   end
@@ -453,7 +495,8 @@ defmodule HalC2.PluginMigrationHeldPropTest do
       held: :sys.get_state(Plugins).plugins["clock"].migration_held,
       old_key: Map.has_key?(settings, "clockEnabled"),
       migrated: get_in(settings, ["plugins", "clock", "migrated"]) == true,
-      recorded: get_in(settings, ["plugins", "clock", "enabled"])
+      recorded: get_in(settings, ["plugins", "clock", "enabled"]),
+      compiled: :persistent_term.get(:hal_c2_plugin_migration_held_prop_clock, nil) == :compiled
     }
   end
 

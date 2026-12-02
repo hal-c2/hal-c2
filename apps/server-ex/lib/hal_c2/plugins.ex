@@ -1579,6 +1579,30 @@ defmodule HalC2.Plugins do
 
   defp migration_held?(_id, _plugin), do: false
 
+  # A bundled package whose migration this scan has yet to save (or cannot
+  # yet read the settings for): the choice it records — off, for a user who
+  # turned the old feature off — is not in the settings yet, so the package
+  # only looks runnable on its own default. Compiling runs its code, so it
+  # waits like a package that is off: `migrate/1` settles the choice later
+  # in the scan, and `start/2` compiles it then if it stays runnable.
+  defp migration_pending?(%{bundled_package: true, manifest: manifest, id: id} = plugin) do
+    case manifest[:migration] do
+      nil ->
+        false
+
+      migration ->
+        asked = Enum.map(permissions(plugin), & &1["id"])
+
+        HalC2.Settings.unreadable?() or
+          match?(
+            {:migrated, _},
+            HalC2.Plugins.Migration.apply(HalC2.Settings.settings(), id, migration, asked)
+          )
+    end
+  end
+
+  defp migration_pending?(_plugin), do: false
+
   # A version that stops asking for a permission gives it up, so a later one that
   # asks again waits for the user like any new permission.
   defp revoke_dropped(_id, %{problem: {_, _}}), do: :ok
@@ -1668,7 +1692,9 @@ defmodule HalC2.Plugins do
             problem: api_problem(manifest.api_version)
         }
 
-        if runnable?(plugin), do: compile_package(plugin, previous), else: [plugin]
+        if runnable?(plugin) and not migration_pending?(plugin),
+          do: compile_package(plugin, previous),
+          else: [plugin]
 
       {:error, message, hash} ->
         File.rm_rf(Path.dirname(copy))
