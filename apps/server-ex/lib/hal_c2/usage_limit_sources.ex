@@ -73,7 +73,7 @@ defmodule HalC2.UsageLimitSources do
     :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
     :ets.insert(__MODULE__, {:sources, []})
     :ets.insert(__MODULE__, {:owners, %{}})
-    {:ok, nil, {:continue, :refresh}}
+    {:ok, %{running: nil}, {:continue, :refresh}}
   end
 
   @impl true
@@ -129,9 +129,22 @@ defmodule HalC2.UsageLimitSources do
     {:noreply, state}
   end
 
-  def handle_info({:hal_c2_plugins, _mc, _list}, state) do
-    read_all()
-    {:noreply, state}
+  # The list is pushed on every settings change; only a change in which
+  # usage-limit-source plugins run is worth reading sources again for.
+  def handle_info({:hal_c2_plugins, _mc, list}, state) do
+    running =
+      MapSet.new(
+        for %{"id" => id, "status" => "running", "kinds" => kinds} <- list,
+            "usageLimitSource" in kinds,
+            do: id
+      )
+
+    if running == state.running do
+      {:noreply, state}
+    else
+      read_all()
+      {:noreply, %{state | running: running}}
+    end
   end
 
   def handle_info(_other, state), do: {:noreply, state}

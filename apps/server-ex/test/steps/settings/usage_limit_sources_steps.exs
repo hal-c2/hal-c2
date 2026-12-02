@@ -88,6 +88,21 @@ defmodule HalC2.Steps.HubSetup do
              |> Map.fetch!("plugins")
              |> Enum.find(&(&1["id"] == @id))
 
+    # These scenarios are about hubs, not routing: the user deletes the
+    # plugin's provider instances (which stays deleted), so provider checks
+    # measure the MC's own Codex and Claude alone.
+    {view, context} = call!(context, "status")
+    ids = Enum.map(view["status"]["instances"], & &1["instanceId"])
+
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    settings =
+      Map.put(settings, "providerInstances", Map.drop(settings["providerInstances"] || %{}, ids))
+
+    {_, context} =
+      World.call!(context, "hal-c2.writeSettings", %{"settings" => settings, "version" => version})
+
     Map.put(context, :cliproxyapi_plugin, true)
   end
 
