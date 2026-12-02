@@ -4512,7 +4512,15 @@
           "type": "string",
           "description": "For a footnote: its label, as in [^label], with no spaces or brackets."
         },
-        "afterBlockId": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+        "afterBlockId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "summary": {
+          "type": "string",
+          "description": "A short summary of this edit, shown beside the block."
+        },
+        "origin": {
+          "type": "string",
+          "description": "Where this edit came from, as you name it; agent when left out."
+        }
       },
       "required": ["spaceId", "pageId", "kind"],
       "additionalProperties": true
@@ -4520,7 +4528,7 @@
   },
   {
     "name": "hal_c2_page_block_update",
-    "description": "Change a block's text, tick or untick a checklist item, set a heading's level, a code block's language, a list item's depth, a numbered item's start, a callout's alert, a footnote's label or an image's url, written as this thread. What is given changes together. A table's text is its Markdown: give the whole table to change it.",
+    "description": "Change a block's text, tick or untick a checklist item, set a heading's level, a code block's language, a list item's depth, a numbered item's start, a callout's alert, a footnote's label or an image's url, written as this thread. What is given changes together. A table's text is its Markdown: give the whole table to change it. For a text change, give baseRevision and baseText from hal_c2_page_read (the revision and words you started from) and a short summary: words someone changed meanwhile then merge with yours instead of being overwritten, and words you both changed come back as a conflict kept on the block for a person to settle — do not retry such an edit, re-read the page instead.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4561,6 +4569,23 @@
         "url": {
           "type": "string",
           "description": "For an image by its address (not one of this Space): the new address."
+        },
+        "baseRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "For a text change: the block's revision in hal_c2_page_read, the one your words were made from."
+        },
+        "baseText": {
+          "type": "string",
+          "description": "For a text change: the block's text in hal_c2_page_read, the words your change was made from."
+        },
+        "summary": {
+          "type": "string",
+          "description": "A short summary of this edit, shown beside the block."
+        },
+        "origin": {
+          "type": "string",
+          "description": "Where this edit came from, as you name it; agent when left out."
         }
       },
       "required": ["spaceId", "blockId"],

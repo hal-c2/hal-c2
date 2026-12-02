@@ -536,6 +536,9 @@ defmodule HalC2.Space.PageAgent do
     This is about the page "#{page["title"]}" (pageId #{page["id"]}) in the Space \
     "#{space}" (spaceId #{page["spaceId"]}). Read it with hal_c2_page_read and change it \
     with hal_c2_page_block_insert, hal_c2_page_block_update and hal_c2_page_block_delete. \
+    When you update a block's text, pass the baseRevision and baseText hal_c2_page_read \
+    gave you and a short summary, so words written meanwhile merge with yours; a \
+    conflict comes back kept on the block for a person, and is not yours to retry. \
     Your edits appear on the page as you make them, and its history names this thread. \
     If those tools are not available to you, say so plainly instead of answering with \
     the text you would have written.
