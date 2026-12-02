@@ -131,10 +131,10 @@ Item {
             Shell.dispatch("space.block.update", { blockId: block.blockId, text: typed });
     }
 
-    // `source` with its fenced code and inline code spans blanked, everything
-    // else where it was, as the MC's HalC2.Space.Links reads it: a span ends at
-    // the next run of backticks as long as the one that opened it, or at the
-    // start of a longer one, and may run over lines.
+    // `source` with its fenced code, inline code spans and escaped brackets
+    // blanked, everything else where it was, as the MC's HalC2.Space.Links reads
+    // it: a span opens and closes on whole runs of backticks of one length, may
+    // run over lines, and a `[` after an odd run of backslashes is text.
     function withoutCode(source) {
         let fence = "";
         const lines = source.split("\n").map(line => {
@@ -148,7 +148,9 @@ Item {
             }
             return " ".repeat(line.length);
         });
-        return lines.join("\n").replace(/(`+)(?:(?!\1)[\s\S])+?\1/g, code => " ".repeat(code.length));
+        return lines.join("\n")
+            .replace(/(^|[^`])(`+)(?!`)[\s\S]*?[^`]\2(?!`)/g, (code, before) => before + " ".repeat(code.length - before.length))
+            .replace(/\\+\[/g, run => run.length % 2 === 0 ? "\\".repeat(run.length - 2) + "  " : run);
     }
 
     // Draws [[Title]] and [[Title|label]] outside code as links that open the

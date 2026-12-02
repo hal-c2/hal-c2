@@ -2,10 +2,10 @@ defmodule HalC2.Space.Links do
   @moduledoc """
   The links between a Space's pages (`space.page.links`, `space.links.dead`): a subpage
   block, and in a block's text a wikilink `[[Title]]` or `[[Title|label]]` or a Markdown
-  page link `[label](#pageId)`, never inside code. A wikilink finds the page of that title,
-  ignoring case, a live one before one in the trash and the oldest of those that share it.
-  A link is dead when its page is missing or in the trash, itself or under a trashed page.
-  Only live pages' links count.
+  page link `[label](#pageId)`, never inside code or behind a backslash. A wikilink finds
+  the page of that title, ignoring case, a live one before one in the trash and the oldest
+  of those that share it. A link is dead when its page is missing or in the trash, itself
+  or under a trashed page. Only live pages' links count.
 
   They are read from the Space's state when asked, not stored: its pages are in memory,
   and reading them is right through every rename, trash, restore and delete without a
@@ -106,7 +106,7 @@ defmodule HalC2.Space.Links do
 
   @doc """
   The wikilinks and Markdown page links in `text`, in the order they appear, leaving out
-  those in a code fence or an inline code span.
+  those in a code fence or an inline code span and those whose bracket is escaped (`\\[`).
   """
   def extract_inline(text) do
     text = strip_code(text)
@@ -193,7 +193,9 @@ defmodule HalC2.Space.Links do
   defp fold(title), do: String.downcase(title)
   defp part(text, {at, length}), do: binary_part(text, at, length)
 
-  # Blanks fenced code and inline code spans, keeping every other byte where it was.
+  # Blanks fenced code, inline code spans and escaped brackets, keeping every other byte
+  # where it was. A span opens and closes on whole runs of backticks of one length, so a
+  # longer run inside it is code too; a bracket after an odd run of backslashes is text.
   defp strip_code(text) do
     {lines, _fence} =
       text
@@ -208,7 +210,16 @@ defmodule HalC2.Space.Links do
 
     lines
     |> Enum.join("\n")
-    |> then(&Regex.replace(~r/(`+)(?:(?!\1).)+?\1/us, &1, fn code -> blank(code) end))
+    |> then(
+      &Regex.replace(~r/(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)/us, &1, fn code, _ -> blank(code) end)
+    )
+    |> then(fn text -> Regex.replace(~r/\\+\[/, text, &unescape/1) end)
+  end
+
+  defp unescape(run) do
+    if rem(byte_size(run), 2) == 0,
+      do: binary_part(run, 0, byte_size(run) - 2) <> "  ",
+      else: run
   end
 
   defp closes?(line, fence) do

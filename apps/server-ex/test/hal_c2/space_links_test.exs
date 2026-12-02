@@ -63,6 +63,23 @@ defmodule HalC2.SpaceLinksTest do
 
       assert [%{title: "RealPage"}, %{page: "p-3"}] = Links.extract_inline(text)
     end
+
+    test "a code span opens and closes on whole runs of backticks" do
+      # Neither a run's tail nor its head is a span's edge: these are no code.
+      assert [%{title: "A"}] = Links.extract_inline("``[[A]]`")
+      assert [%{title: "B"}] = Links.extract_inline("`[[B]]``")
+      # A span runs over a longer run of backticks inside it.
+      assert [] = Links.extract_inline("`a``[[C]]`")
+      assert [] = Links.extract_inline("``a`[[D]]``")
+    end
+
+    test "an escaped bracket opens no link" do
+      assert [] = Links.extract_inline("\\[Label](#p-1) and \\[[Wiki]]")
+      assert [] = Links.extract_inline("\\\\\\[Label](#p-1)")
+      # An escaped backslash escapes nothing after it.
+      assert [%{page: "p-1"}, %{title: "Wiki"}] =
+               Links.extract_inline("\\\\[Label](#p-1) and \\\\[[Wiki]]")
+    end
   end
 
   describe "search" do
