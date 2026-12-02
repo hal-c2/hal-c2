@@ -178,7 +178,7 @@ defmodule HalC2.PullRequests.Forgejo do
         for status <- statuses,
             (status["status"] || status["state"]) in ~w(failure error),
             name = trimmed(status["context"]),
-            do: %{"name" => name, "url" => status["target_url"]}
+            do: %{"name" => name, "url" => trimmed(status["target_url"])}
 
       failed = Enum.take(failing, 10)
 

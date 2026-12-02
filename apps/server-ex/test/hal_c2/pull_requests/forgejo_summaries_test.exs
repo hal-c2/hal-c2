@@ -225,7 +225,8 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
   end
 
   # A snapshot's failed checks hold trimmed nonempty names (the contract's
-  # `failedChecks`): a blank context fails the state but is not named.
+  # `failedChecks`): a blank context fails the state but is not named, and a
+  # blank link is no link.
   test "a failing status with a blank context fails the checks but is not named",
        %{tmp_dir: tmp} do
     statuses = fn rows ->
@@ -246,7 +247,8 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
               "context" => " ci / test ",
               "status" => "failure",
               "target_url" => "https://forgejo.test/run/1"
-            }
+            },
+            %{"context" => "lint", "status" => "failure", "target_url" => " "}
           ])
         )
       )
@@ -255,7 +257,8 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
     assert summary["checksState"] == "failing"
 
     assert summary["failedChecks"] == [
-             %{"name" => "ci / test", "url" => "https://forgejo.test/run/1"}
+             %{"name" => "ci / test", "url" => "https://forgejo.test/run/1"},
+             %{"name" => "lint", "url" => nil}
            ]
 
     {base, _log} =
