@@ -294,6 +294,9 @@ defmodule HalC2.Space.Blocks do
   def edit(state, id, changes, author) do
     with {:ok, block} <- fetch(state, id),
          {:ok, _} <- Pages.fetch_live(state, block["pageId"]),
+         # Words the block cannot take are refused before any merge: kept as a
+         # conflict, no settling could ever write them.
+         {:ok, _} <- text_change(block, changes["text"]),
          {:ok, changes} <- merged(block, changes) do
       change(state, id, author, &fields(&1, changes, author))
     else

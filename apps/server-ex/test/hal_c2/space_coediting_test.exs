@@ -180,6 +180,27 @@ defmodule HalC2.SpaceCoeditingTest do
     assert after_restore["revision"] == before["revision"] + 1
   end
 
+  # Found by the Space property: a stale edit of a block that takes no words (a chart,
+  # a divider, a page's generated part) was kept as a conflict nothing could settle.
+  test "a stale edit of words a block cannot take is refused, not kept as a conflict", %{
+    space: s,
+    page: p
+  } do
+    {:ok, divider} = Space.insert_block(s, p, %{"kind" => "divider"})
+
+    assert {:error, :invalid, _} =
+             Space.edit_block(
+               s,
+               divider["id"],
+               %{"text" => "x z", "baseRevision" => divider["revision"] - 1},
+               Space.agent("thread-1")
+             )
+
+    kept = read_block(s, p, divider["id"])
+    refute kept["conflict"]
+    assert kept["revision"] == divider["revision"]
+  end
+
   test "a stale edit without its base text is a conflict, not an overwrite", %{
     space: s,
     page: p
