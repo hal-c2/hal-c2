@@ -87,8 +87,10 @@ defmodule HalC2.Steps.Orchestration.Projects do
     context
   end
 
+  # A project with no record would read as trusted (`HalC2.Projects.trusted?(nil)`).
   step "project {string} is trusted", %{args: [id]} = context do
-    assert HalC2.Projects.trusted?(stored(id))
+    assert %{} = project = stored(id)
+    assert HalC2.Projects.trusted?(project)
     context
   end
 
@@ -103,6 +105,11 @@ defmodule HalC2.Steps.Orchestration.Projects do
   step "{string} is marked untrusted", %{args: [title]} = context do
     %{id: id} = World.project(context, title)
     mutate(context, %{"type" => "project.update", "projectId" => id, "trusted" => false})
+  end
+
+  step "{string} is marked trusted", %{args: [title]} = context do
+    %{id: id} = World.project(context, title)
+    mutate(context, %{"type" => "project.update", "projectId" => id, "trusted" => true})
   end
 
   step "project {string} existed before workspace trust", %{args: [id]} = context do

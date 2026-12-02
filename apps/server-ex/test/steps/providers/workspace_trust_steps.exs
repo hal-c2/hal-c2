@@ -81,9 +81,47 @@ defmodule HalC2.Steps.Providers.WorkspaceTrust do
              argv = start["argv"]
 
              "--no-extensions" in argv and "--no-mcp" in argv and
-               "--no-context-files" in argv and "--extension" in argv
+               "--no-context-files" in argv and "--no-approve" in argv and
+               "--extension" in argv
            end)
 
     context
   end
+
+  # The session the second turn ran in was launched anew, under the trust it names.
+  step ~r/^(?<provider>Claude|Codex|OpenCode|Pi) starts again with repository configuration (?<state>deferred|loaded)$/,
+       %{args: [provider, state]} = context do
+    launches = launches(context, provider)
+    assert length(launches) >= 2, "#{provider} was not launched again: #{inspect(launches)}"
+    assert deferred?(provider, List.last(launches)) == (state == "deferred")
+    context
+  end
+
+  # Each launch of the provider's session, oldest first: a process for Claude, OpenCode
+  # and Pi, and an opened native thread for Codex, which resumes one with new config.
+  defp launches(context, "Claude"),
+    do: for(%{"argv" => argv} <- World.provider_log(context, "claude"), do: argv)
+
+  defp launches(context, "Codex") do
+    for %{"in" => %{"method" => method, "params" => params}} <-
+          World.provider_log(context, "codex"),
+        method in ["thread/start", "thread/resume"],
+        do: params
+  end
+
+  defp launches(context, "OpenCode"),
+    do: for(%{"argv" => _} = start <- World.provider_log(context, "acp"), do: start)
+
+  defp launches(context, "Pi"), do: HalC2.Test.FakeAcp.starts(context)
+
+  defp deferred?("Claude", argv),
+    do: ["--setting-sources", "user"] in Enum.chunk_every(argv, 2, 1, :discard)
+
+  defp deferred?("Codex", params),
+    do: get_in(params, ["config", "projects", params["cwd"], "trust_level"]) == "untrusted"
+
+  defp deferred?("OpenCode", start),
+    do: get_in(start, ["env", "OPENCODE_DISABLE_PROJECT_CONFIG"]) == "1"
+
+  defp deferred?("Pi", start), do: "--no-approve" in start["argv"]
 end

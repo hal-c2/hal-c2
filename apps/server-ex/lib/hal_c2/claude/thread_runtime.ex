@@ -436,7 +436,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:claudeAgent:#{turn.ids.run}")
     # The CLI also takes its MCP server at launch: a credential renewed since (the old
     # one lapsed, or the project's agent access changed) needs a new process to reach it.
-    # So does another instance of Claude, which runs with its own variables and home.
+    # So does another instance of Claude, which runs with its own variables and home,
+    # and a change of the project's trust, which sets the setting sources it loads.
     launch =
       turn.model
       |> Provider.launch(Map.get(turn, :options, %{}), Entities.instance(ids))
@@ -447,6 +448,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       |> then(&Map.put(&1, :workers_only, workers_only?(turn, &1.mcp)))
       |> then(&Map.put(&1, :disallowed_tools, disallowed_tools(&1.workers_only, turn)))
       |> Map.put(:instance, Entities.instance(ids))
+      |> Map.put(:trusted, HalC2.Projects.trusted?(turn.project_id))
 
     # Where the turn resumes the conversation, until Claude writes (`kept_head/3`).
     turn =
@@ -1268,6 +1270,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     |> then(&Map.put_new(&1, :workers_only, kept_to_workers?(&1.disallowed_tools)))
     |> Map.put_new(:context_window, 200_000)
     |> Map.put_new(:instance, :unknown)
+    # A session started before workspace trust was started trusted.
+    |> Map.put_new(:trusted, true)
   end
 
   defp upgrade_launch(launch, _state), do: launch
@@ -1963,14 +1967,19 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp start_session(state, turn) do
     connectors = mcp_connectors(state, turn)
-    launch = Map.put(turn.launch, :mcp_connectors, HalC2.Mcp.Connectors.fingerprint(connectors))
+    trusted = HalC2.Projects.trusted?(turn.project_id)
+
+    launch =
+      turn.launch
+      |> Map.put(:mcp_connectors, HalC2.Mcp.Connectors.fingerprint(connectors))
+      |> Map.put(:trusted, trusted)
 
     opts = [
       handler: self(),
       model: turn.launch.model,
       effort: turn.launch.effort,
       settings: turn.launch.settings,
-      trusted: HalC2.Projects.trusted?(turn.project_id),
+      trusted: trusted,
       permission_mode: permission_mode(turn),
       resume: fork_or(turn, :thread, turn.native_thread_id),
       resume_at: fork_or(turn, :turn, Map.get(turn, :head)),

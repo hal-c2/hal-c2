@@ -3,7 +3,9 @@
 #   apps/server-ex/lib/hal_c2/claude/protocol.ex (setting sources, hooks and MCP config)
 #   apps/server-ex/lib/hal_c2/codex/thread_runtime.ex (per-working-directory trust_level)
 #   apps/server-ex/lib/hal_c2/acp.ex, packages/cursor-acp/src/agent.ts (Cursor setting sources)
-#   apps/server-ex/lib/hal_c2/pi.ex (discovered extensions, MCP and project files)
+#   apps/server-ex/lib/hal_c2/pi.ex (discovered extensions, MCP and project files; `--no-approve`
+#     per `pi --help` 1.7.0: "Ignore project-local files for this run")
+#   apps/server-ex/lib/hal_c2/{acp,claude,codex,pi}/thread_runtime.ex (a live session's trust)
 #   apps/server-ex/lib/hal_c2/claude/session.ex (HAL-C2's servers sent with mcp_set_servers,
 #     which `--strict-mcp-config` keeps: checked against Claude Code 2.1.333)
 #   features/mc/orchestration/mcp-connectors.feature (the user's connectors)
@@ -56,6 +58,35 @@ Feature: Provider workspace trust
   Scenario: Pi disables discovered extensions and MCP but keeps HAL-C2's extension
     When a Pi thread in "shop" runs a turn
     Then Pi starts with repository configuration deferred
+
+  # A live session keeps what it launched with, so the next turn after a change of
+  # trust starts its provider again under the project's trust, either way.
+  Scenario Outline: Revoking trust takes effect on a live <provider> session
+    Given "shop" is marked trusted
+    And a <provider> thread in "shop" runs a turn
+    When "shop" is marked untrusted
+    And the thread in "shop" runs another turn
+    Then <provider> starts again with repository configuration deferred
+
+    Examples:
+      | provider |
+      | Claude   |
+      | Codex    |
+      | OpenCode |
+      | Pi       |
+
+  Scenario Outline: Trusting a project takes effect on a live <provider> session
+    Given a <provider> thread in "shop" runs a turn
+    When "shop" is marked trusted
+    And the thread in "shop" runs another turn
+    Then <provider> starts again with repository configuration loaded
+
+    Examples:
+      | provider |
+      | Claude   |
+      | Codex    |
+      | OpenCode |
+      | Pi       |
 
   # Not supported here: these adapters expose no verified per-session switch that defers
   # all repository-local hooks and MCP configuration. The MC's own gates still apply.

@@ -93,6 +93,19 @@ defmodule HalC2.Steps.Settings.ProjectEnvironment do
     |> World.run_turns(@thread, @instances[provider], ["hello"])
   end
 
+  # The next turn of the thread the step above started, run to its end.
+  step "the thread in {string} runs another turn", context do
+    count = length(World.runs(context, @thread))
+    context = World.post_message(context, @thread, "again")
+
+    World.await_value(context, @thread, fn state ->
+      length(StreamState.list(state, "run")) > count
+    end)
+
+    World.await_idle(context, @thread)
+    context
+  end
+
   defp fakes(context, "Pi"), do: HalC2.Test.FakeAcp.install_pi(context, %{}, enabled: true)
 
   defp fakes(context, "Muse Code"),
