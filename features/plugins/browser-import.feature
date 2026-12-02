@@ -71,16 +71,26 @@ Feature: The Browser import plugin
     Then the Browser import plugin is listed as bundled and off
     And the profile "Work" is still there with its cookies
 
-  @desktop @backlog
+  # No desktop runner picks these up yet; plugins/browser-import/test/tst_IntegrationsBrowserImport.qml proves them.
+  @desktop @backlog-desktop
   Scenario: Browser profile settings lead to the plugin while it is off
     Given the Browser import plugin is off
     When the user opens the browser profiles in Integrations settings
     Then "Import cookies… (turn on the Browser import plugin)" is offered
     And choosing it takes the user to the plugin in Plugins settings
 
-  @desktop @backlog
+  # No desktop runner picks these up yet; plugins/browser-import/test/tst_IntegrationsBrowserImport.qml proves them.
+  @desktop @backlog-desktop
   Scenario: With the plugin on, importing starts from the browser profiles
     Given the Browser import plugin is on
     When the user opens the browser profiles in Integrations settings
     And chooses to import cookies
     Then the plugin's import page opens, for the environment the user is connected to
+
+  # No desktop runner picks these up yet; plugins/browser-import/test/tst_IntegrationsBrowserImport.qml proves them.
+  @desktop @backlog-desktop
+  Scenario: With no plugin anywhere, importing leads to Plugins settings
+    Given no environment runs the Browser import plugin
+    When the user opens the browser profiles in Integrations settings
+    And chooses to import cookies
+    Then the user is taken to Plugins settings
