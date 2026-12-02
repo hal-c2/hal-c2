@@ -38,12 +38,13 @@ defmodule HalC2Plugins.Memory.Guard do
   # quoted one whole, whatever it holds (escaped quotes too), keeping its quotes. A
   # quote closes the value only where the value can end and with no other key's
   # assignment inside; one that does not takes the rest of the line with it, so in
-  # `password="a token="b"` nothing of the token stays. A closed quoted value may sit
-  # on the line after its key (YAML), and an unquoted one when it is that whole line
-  # and not a key of its own, so prose under a `password:` label stays.
+  # `password="a token="b"` nothing of the token stays. A quoted value may sit on the
+  # line after its key (YAML) when that line closes it, through its last quote if the
+  # first cannot end it; an unquoted one when it is that whole line and not a key of
+  # its own, so prose under a `password:` label and an unclosed note stay.
   @keys "password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret"
   @key "\\b(?:#{@keys})[\"']?[^\\S\\r\\n]*[:=]"
-  @assigned ~r/(?i)(\bbearer[^\S\r\n]+|#{@key}[^\S\r\n]*)((?:\r?\n\s*)?"(?:(?!#{@key})(?:[^"\\\r\n]|\\[^\r\n]))+"(?=[\s,;})\]&.\/>]|\z)|(?:\r?\n\s*)?'(?:(?!#{@key})(?:[^'\\\r\n]|\\[^\r\n]))+'(?=[\s,;})\]&.\/>]|\z)|"[^"\r\n][^\r\n]*|'[^'\r\n][^\r\n]*|[^\s"',;]{6,}|\r?\n[^\S\r\n]*[^\s"',;]{5,}[^\s"',;:](?=[^\S\r\n]*(?:\r?\n|\z)))/
+  @assigned ~r/(?i)(\bbearer[^\S\r\n]+|#{@key}[^\S\r\n]*)((?:\r?\n\s*)?"(?:(?!#{@key})(?:[^"\\\r\n]|\\[^\r\n]))+"(?=[\s,;})\]&.\/>]|\z)|(?:\r?\n\s*)?'(?:(?!#{@key})(?:[^'\\\r\n]|\\[^\r\n]))+'(?=[\s,;})\]&.\/>]|\z)|"[^"\r\n][^\r\n]*|'[^'\r\n][^\r\n]*|\r?\n\s*"[^"\r\n][^\r\n]*"|\r?\n\s*'[^'\r\n][^\r\n]*'|[^\s"',;]{6,}|\r?\n[^\S\r\n]*[^\s"',;]{5,}[^\s"',;:](?=[^\S\r\n]*(?:\r?\n|\z)))/
   @already [@redacted, ~s("#{@redacted}"), "'#{@redacted}'"]
 
   @doc """

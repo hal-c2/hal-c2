@@ -80,6 +80,12 @@ defmodule HalC2.MemoryTest do
 
       assert {~s(password:\n  "[redacted]"\nuser: bob), 1} =
                Guard.redact(~s(password:\n  "hunter22"\nuser: bob))
+
+      assert {~s(password:\n  "[redacted]"\nuser: bob), 1} =
+               Guard.redact(~s(password:\n  "sensitive token=xyz"\nuser: bob))
+
+      assert {~s(password:\n  '[redacted]'), 1} =
+               Guard.redact("password:\n  'abc token=' xyz123'")
     end
 
     test "an escaped quote does not end a quoted value, and one never closed runs to the line's end" do
