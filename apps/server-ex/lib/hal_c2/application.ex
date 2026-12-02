@@ -116,6 +116,8 @@ defmodule HalC2.Application do
       HalC2.OpenShell.Review,
       # The OpenShell installs and checks Settings runs, one at a time.
       HalC2.OpenShell.Operations,
+      # Each plugin's sandbox for its pure node code, by plugin id (`HalC2.Plugins.Sandbox`).
+      {Registry, keys: :unique, name: HalC2.Plugins.Sandbox.Registry},
       HalC2.Plugins,
       # The Slack connection plugins borrow, made again from the stored tokens.
       HalC2.Slack,
