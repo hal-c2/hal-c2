@@ -1495,6 +1495,12 @@ const FakeMc::Extension spaceCalls([](FakeMc& mc) {
     mc.send(viewersFrame(mc, id, shape.value(QLatin1String("pageId")).toString()));
   });
   mc.onRpc(QStringLiteral("space."), [&mc](const FakeMc::Rpc& rpc) {
+    // The phone counts a Space's dead links behind whatever the user is doing. This
+    // fake keeps no links, and that read is not the request a step asks about.
+    if (rpc.method == QLatin1String("space.links.dead")) {
+      mc.reply(rpc, QJsonObject{{QStringLiteral("deadLinks"), QJsonArray{}}});
+      return;
+    }
     const auto respond = [&mc, rpc] {
       const Answer answer = call(mc, rpc.method.mid(6), rpc.payload);
       fake(mc).lastMethod = rpc.method;

@@ -171,10 +171,189 @@ Rectangle {
             Keys.onEscapePressed: sidebar.naming = ""
         }
 
+        // The field follows the controller: a search it clears, or another Space, empties it.
+        Connections {
+            target: Spaces
+
+            function onSpaceIdChanged() {
+                searchDebounce.stop();
+                searchField.text = "";
+            }
+        }
+
+        Connections {
+            target: Spaces.search
+
+            function onChanged() {
+                if (!Spaces.search.active && !searchDebounce.running)
+                    searchField.text = "";
+            }
+        }
+
+        Timer {
+            id: searchDebounce
+
+            interval: 120
+            onTriggered: {
+                const q = searchField.text.trim();
+                if (q.length === 0)
+                    Shell.dispatch("space.search.clear", {});
+                else
+                    Shell.dispatch("space.search", { query: q });
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: Spaces.spaceId !== ""
+            spacing: 4
+
+            ShellTextField {
+                id: searchField
+
+                objectName: "spaceSearchField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Search Space…")
+                onTextEdited: searchDebounce.restart()
+                onAccepted: {
+                    searchDebounce.stop();
+                    const q = text.trim();
+                    if (q.length === 0)
+                        Shell.dispatch("space.search.clear", {});
+                    else
+                        Shell.dispatch("space.search", { query: q });
+                }
+                Keys.onEscapePressed: {
+                    text = "";
+                    searchDebounce.stop();
+                    Shell.dispatch("space.search.clear", {});
+                }
+            }
+
+            ShellButton {
+                objectName: "spaceSearchClear"
+                visible: searchField.text.length > 0 || Spaces.search.active
+                subtle: true
+                iconName: "x"
+                implicitWidth: 26
+                implicitHeight: 26
+                Accessible.name: qsTr("Clear search")
+                onClicked: {
+                    searchField.text = "";
+                    searchDebounce.stop();
+                    Shell.dispatch("space.search.clear", {});
+                }
+            }
+        }
+
+        Text {
+            objectName: "spaceSearchStatus"
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            // A refresh while results show keeps them, without a "Searching…" flash.
+            visible: Spaces.search.active && (Spaces.search.failed || Spaces.search.results.count === 0)
+            text: Spaces.search.failed ? qsTr("Search failed.") : Spaces.search.loading ? qsTr("Searching…") : qsTr("No matching pages.")
+            color: sidebar.muted
+            font.pixelSize: Theme.type.caption.size
+            wrapMode: Text.Wrap
+        }
+
+        ListView {
+            id: searchResults
+
+            objectName: "spaceSearchResults"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.preferredHeight: contentHeight
+            Layout.maximumHeight: contentHeight
+            visible: Spaces.search.active && Spaces.search.results.count > 0
+            clip: true
+            spacing: 4
+            model: Spaces.search.results
+            boundsBehavior: Flickable.StopAtBounds
+
+            delegate: Rectangle {
+                id: hitRow
+
+                required property string pageId
+                required property string title
+                required property string snippet
+                required property string matchedIn
+                readonly property bool selected: pageId === Spaces.pageId && Spaces.deckId === ""
+
+                objectName: "spaceSearchHit:" + title
+                width: ListView.view.width
+                implicitHeight: hitContent.implicitHeight + 12
+                radius: Theme.radiusSm
+                color: selected ? sidebar.selectedFill : hitMouse.containsMouse || activeFocus ? sidebar.hoverFill : "transparent"
+                activeFocusOnTab: true
+                Keys.onReturnPressed: hitMouse.clicked(null)
+                Keys.onEnterPressed: hitMouse.clicked(null)
+                Keys.onSpacePressed: hitMouse.clicked(null)
+
+                MouseArea {
+                    id: hitMouse
+
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Open %1").arg(hitRow.title)
+                    Accessible.onPressAction: clicked(null)
+                    onClicked: {
+                        Shell.dispatch("space.selectPage", { pageId: hitRow.pageId });
+                        sidebar.pageChosen();
+                    }
+                }
+
+                ColumnLayout {
+                    id: hitContent
+
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 6
+                    spacing: 2
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: hitRow.title
+                            elide: Text.ElideRight
+                            color: sidebar.foreground
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: Font.Medium
+                        }
+
+                        Text {
+                            text: hitRow.matchedIn === "title" ? qsTr("title") : hitRow.matchedIn === "both" ? qsTr("title+body") : qsTr("body")
+                            color: sidebar.muted
+                            font.pixelSize: Theme.type.caption.size
+                        }
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        visible: hitRow.snippet !== ""
+                        text: hitRow.snippet
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        color: sidebar.muted
+                        font.pixelSize: Theme.type.caption.size
+                    }
+                }
+            }
+        }
+
         ListView {
             id: tree
 
             objectName: "spacePageTree"
+            visible: !Spaces.search.active
             Layout.fillWidth: true
             // As tall as its pages, less when the sidebar is short: the
             // project sections follow the last page, not the sidebar's foot.
@@ -209,6 +388,8 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    Accessible.role: Accessible.Button
+                    Accessible.name: row.title
                     onClicked: mouse => {
                         if (mouse.button === Qt.RightButton) {
                             pageMenu.popup();
@@ -464,6 +645,8 @@ Rectangle {
                     anchors.fill: parent
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    Accessible.role: Accessible.Button
+                    Accessible.name: deckRow.title
                     onClicked: mouse => {
                         if (mouse.button === Qt.RightButton)
                             deckMenu.popup();
@@ -536,6 +719,17 @@ Rectangle {
         }
 
         // Images and Trash start where the rows' text does, not centred.
+        ShellButton {
+            objectName: "spaceDeadLinksButton"
+            Layout.alignment: Qt.AlignLeft
+            visible: Spaces.links.deadCount > 0 && Spaces.spaceId !== ""
+            subtle: true
+            iconName: "link"
+            tint: Theme.palette.color("error", "#ef4444")
+            text: qsTr("Dead links (%1)").arg(Spaces.links.deadCount)
+            onClicked: Shell.dispatch("space.links.open", { pageId: Spaces.pageId })
+        }
+
         ShellButton {
             objectName: "spaceImages"
             Layout.alignment: Qt.AlignLeft
