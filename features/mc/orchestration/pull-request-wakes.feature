@@ -25,6 +25,8 @@
 #   https://github.com/hal-c2/hal-c2/pull/1479 (removed from the queue for failed checks, its thread never told)
 #   apps/server-ex/lib/hal_c2/orchestration/delegation.ex (results are notifications that wake the agent; a finished task hands its links to its caller)
 #   apps/server-ex/lib/hal_c2/mcp/tools/pull_requests.ex (list_thread_pull_requests, unlink_pull_request)
+#   packages/contracts/src/settings.ts (pullRequestWakesEnabled)
+#   apps/server-ex/lib/hal_c2/settings.ex (pull_request_wakes?)
 #   packages/contracts/src/orchestration.ts (ThreadPullRequestLink heard, ThreadPullRequestSnapshot activity)
 #   packages/contracts/src/orchestrationV2.ts (OrchestrationV2Notification pull_request source)
 Feature: A thread hears when a pull request it owns needs attention
@@ -277,6 +279,32 @@ Feature: A thread hears when a pull request it owns needs attention
       | put away |
       | settled  |
       | archived |
+
+  # The user can turn the wakes off for the whole MC. Links still sync for
+  # the UI; only the waking stops, and the news is not marked heard.
+  @mc
+  Scenario: With pull request wakes off, news wakes nothing but the link still syncs
+    Given the user has turned pull request wakes off
+    When its checks start failing and the MC reads "acme/app#12" again
+    Then the agent of "t1" is not woken
+    And thread "t1" shows "acme/app#12" with failing checks
+
+  @mc
+  Scenario: Turning pull request wakes back on tells what changed in one message
+    Given the user has turned pull request wakes off
+    When the owner comments and the MC reads "acme/app#12" again
+    And its checks start failing and the MC reads "acme/app#12" again
+    Then the agent of "t1" is not woken
+    When the user turns pull request wakes on
+    Then the agent of "t1" is woken once about "acme/app#12"
+    And the message says "New comment from owner-1."
+    And the message says "Checks are failing."
+
+  @mc
+  Scenario: A wake names the checks that failed, with their links
+    When its checks start failing and the MC reads "acme/app#12" again
+    Then the agent of "t1" is woken once about "acme/app#12"
+    And the message says "Failing checks: ci/test (https://github.com/acme/app/actions/runs/42)."
 
   @mc
   Scenario Outline: A thread brought back hears what it missed in one message

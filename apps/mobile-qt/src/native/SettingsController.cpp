@@ -117,6 +117,7 @@ const QList<Row>& rows() {
       {"autoResumeLimitedThreads", false, false},
       {"snoozeLimitedThreads", false, false},
       {"sidebarAutoSettleOnMerge", false, true},
+      {"pullRequestWakesEnabled", false, true},
       {"sidebarAutoSettleAfterDays", false, 3},
       {"sidebarShowSettledPluginThreads", false, false},
       {"sidebarWorkingShelfEnabled", true, true},
