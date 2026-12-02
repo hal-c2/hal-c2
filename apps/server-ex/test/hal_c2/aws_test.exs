@@ -321,6 +321,34 @@ defmodule HalC2.AwsTest do
       assert %{"connections" => [%{"id" => "base", "region" => "eu-west-1"}]} = Aws.status()
     end
 
+    # Found by HalC2.AwsConnectionsPropTest: new or forgotten keys cleared the failed check
+    # only until the MC restarted.
+    test "new or forgotten keys clear a failed check for good" do
+      Application.put_env(:hal_c2, :aws_cli, fake(self()))
+      {:ok, _} = Aws.handle("save", %{"connection" => %{"name" => "Keys", "type" => "keys"}})
+
+      for change <- [
+            fn ->
+              Aws.handle("saveKeys", %{
+                "id" => "keys",
+                "accessKeyId" => @key,
+                "secretAccessKey" => @secret
+              })
+            end,
+            fn -> Aws.handle("forgetKeys", %{"id" => "keys"}) end
+          ] do
+        {:ok, _} = Aws.handle("forgetKeys", %{"id" => "keys"})
+        assert {:error, _} = Aws.handle("verify", %{"id" => "keys"})
+        assert %{"connections" => [%{"error" => error}]} = Aws.status()
+        assert error
+
+        assert {:ok, %{"connections" => [%{"error" => nil}]}} = change.()
+        stop_supervised!(Aws)
+        start_supervised!(Aws)
+        assert %{"connections" => [%{"error" => nil}]} = Aws.status()
+      end
+    end
+
     test "an SSO profile signs in with a device code, shown with the status", %{dir: dir} do
       File.write!(Path.join(dir, "aws-config"), HalC2.Test.FakeAws.sso_profile("prod"))
       Application.put_env(:hal_c2, :aws_sso_login, HalC2.Test.FakeAws.sso_login(self()))
