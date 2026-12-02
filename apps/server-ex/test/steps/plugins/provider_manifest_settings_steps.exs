@@ -207,7 +207,13 @@ defmodule HalC2.Steps.Plugins.ProviderManifestSettings do
       Enum.reject(HalC2.Plugins.Bundled.modules(), &(inspect(&1) =~ String.capitalize(id)))
 
     Application.put_env(:hal_c2, :bundled_plugins, bundled)
-    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
+    Application.put_env(:hal_c2, :bundled_packages, HalC2.Plugins.Bundled.packages() -- [id])
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Application.delete_env(:hal_c2, :bundled_plugins)
+      Application.delete_env(:hal_c2, :bundled_packages)
+    end)
+
     context = context |> Turns.providers() |> Fixtures.ensure()
     assert Fixtures.entry(id) == nil
     context

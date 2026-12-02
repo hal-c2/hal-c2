@@ -1,14 +1,18 @@
 defmodule HalC2.Plugins.Bundled do
   @moduledoc """
-  The provider adapters that ship with the MC: Codex, Claude, Grok (whose
-  package in the repo's `plugins/grok` replaces this module under the same id
-  once bundled packages load) and the ACP agents (the built-in ones that have
-  no package of their own yet, and those added from the ACP registry). They
-  are plugins like any other (`HalC2.Plugins`), except that they are on until
-  the user turns them off, and a plugin file with the same id replaces one
-  (how a bundled provider is updated without a new MC version).
+  What ships with the MC: the provider adapters Codex, Claude, Grok and the ACP
+  agents (the built-in ones that have no package of their own yet, and those
+  added from the ACP registry) as modules, and the plugin packages under the
+  repository's `plugins/` that `priv/bundled-plugins.txt` lists — Grok's
+  package among them, replacing its module here under the same id. They are
+  plugins like any other (`HalC2.Plugins`), except that the modules are on
+  until the user turns them off, a package is on by default only when its
+  manifest says so (`defaultEnabled`), neither can be removed, and a plugin
+  file or package with the same id replaces one (how a bundled plugin is
+  updated without a new MC version; removing the replacement brings the
+  bundled one back).
 
-  Each declares the settings its instances need in its manifest's
+  Each provider declares the settings its instances need in its manifest's
   `provider.instance_settings` (`HalC2.Plugins.ProviderSettings`), which is
   what clients build the Providers form from and what the MC checks a saved
   instance against. The ACP adapter serves several drivers until each has a
@@ -16,9 +20,23 @@ defmodule HalC2.Plugins.Bundled do
   `provider.instance_settings_by_driver`; moving a driver to a package means
   deleting its entry there and declaring the same fields in its package.
 
-  The list is the `:bundled_plugins` application setting, so an MC can start
-  with none.
+  The module list is the `:bundled_plugins` application setting and the package
+  list the `:bundled_packages` one, so an MC can start with none of either.
   """
+
+  @list Path.expand("../../../priv/bundled-plugins.txt", __DIR__)
+  @external_resource @list
+  @packages (if File.exists?(@list) do
+               @list
+               |> File.read!()
+               |> String.split(["\n", "\r"], trim: true)
+               |> Enum.map(&String.trim/1)
+               |> Enum.reject(&(&1 == "" or String.starts_with?(&1, "#")))
+             else
+               []
+             end)
+  # A checkout's bundled packages, when the release's priv/ has none staged.
+  @checkout Path.expand("../../../../../plugins", __DIR__)
 
   @doc "The bundled plugin modules."
   def modules,
@@ -29,6 +47,34 @@ defmodule HalC2.Plugins.Bundled do
         __MODULE__.Grok,
         __MODULE__.Acp
       ])
+
+  @doc "The ids of the bundled plugin packages, from `priv/bundled-plugins.txt`."
+  def packages, do: Application.get_env(:hal_c2, :bundled_packages, @packages)
+
+  @doc """
+  The directory of each bundled package that is there: the root the
+  `:bundled_packages_dir` application setting names (tests), then the release's
+  `priv/bundled-plugins/<id>` (staged from the repository's `plugins/<id>`),
+  then a checkout's `plugins/<id>`. One that is nowhere is left out, so a
+  release built without its packages says nothing about them.
+  """
+  def package_dirs do
+    for id <- packages(), dir = package_dir(id), do: dir
+  end
+
+  defp package_dir(id) do
+    candidates =
+      case Application.get_env(:hal_c2, :bundled_packages_dir) do
+        root when is_binary(root) -> [Path.join(root, id)]
+        _ -> []
+      end ++
+        [
+          Application.app_dir(:hal_c2, Path.join(["priv", "bundled-plugins", id])),
+          Path.join(@checkout, id)
+        ]
+
+    Enum.find(candidates, &File.exists?(Path.join(&1, "plugin.json")))
+  end
 
   @doc false
   def manifest(id, name, driver, capabilities, opts \\ []) do
@@ -231,11 +277,11 @@ end
 defmodule HalC2.Plugins.Bundled.Grok do
   @moduledoc """
   Grok (`grok agent stdio`, over ACP) as a bundled provider plugin. Its
-  package is `plugins/grok` in the repository: the same adapter, manifest and
-  fields, which replaces this module under the id `grok` once bundled
-  packages load. The ACP engine that runs it (`HalC2.Acp`) stays in core;
-  this plugin is what offers Grok, so with it off or absent no Grok provider
-  is listed and nothing else changes.
+  package is `plugins/grok` in the repository (in `priv/bundled-plugins.txt`):
+  the same adapter, manifest and fields, which replaces this module under
+  the id `grok` wherever the package is staged. The ACP engine that runs it
+  (`HalC2.Acp`) stays in core; this plugin is what offers Grok, so with it
+  off or absent no Grok provider is listed and nothing else changes.
   """
   @behaviour HalC2.Plugins.ProviderAdapter
   alias HalC2.Acp.ThreadRuntime

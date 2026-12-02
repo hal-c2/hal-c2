@@ -251,6 +251,23 @@ export const PluginProviderContribution = Schema.Struct({
 });
 export type PluginProviderContribution = typeof PluginProviderContribution.Type;
 
+/**
+ * What a bundled plugin (`HalC2.Plugins.Bundled` packages) takes over from the
+ * core feature it replaces, applied once on the first MC start that has it.
+ * `fromSettingsKeys` are top-level settings keys whose being set means the user
+ * used the feature; `moveSettings` maps an old top-level key to one of the
+ * plugin's own settings keys; `grantPermissions` are granted then without a
+ * consent prompt, exactly what the core feature already exercised. Every old
+ * key named here leaves the settings document. Only a bundled package's
+ * migration runs: a package installed by hand cannot take settings over.
+ */
+export const PluginMigration = Schema.Struct({
+  fromSettingsKeys: Schema.optionalKey(Schema.Array(NonEmpty)),
+  moveSettings: Schema.optionalKey(Schema.Record(Schema.String, NonEmpty)),
+  grantPermissions: Schema.optionalKey(Schema.Array(PluginPermissionId)),
+});
+export type PluginMigration = typeof PluginMigration.Type;
+
 export const PluginAuthor = Schema.Struct({
   name: NonEmpty,
   url: Schema.optionalKey(NonEmpty),
@@ -291,6 +308,15 @@ export const PluginManifest = Schema.Struct({
    * each such thread is marked `stays` when it starts.
    */
   threadsStay: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The plugin is on until the user turns it off, as a core feature that was
+   * on by default stays on. Taken once, before the user has chosen: a saved
+   * choice wins. Permissions are not granted by this; one that asks for some
+   * waits for the user (or its migration's grant).
+   */
+  defaultEnabled: Schema.optionalKey(Schema.Boolean),
+  /** What the plugin takes over from the core feature it replaces. Bundled packages only. */
+  migration: Schema.optionalKey(PluginMigration),
 });
 export type PluginManifest = typeof PluginManifest.Type;
 
@@ -387,6 +413,12 @@ export const PluginEntry = Schema.Struct({
    * an MC older than the check, as one in a cluster can be mid-upgrade.
    */
   compileCheck: Schema.optionalKey(Schema.NullOr(PluginCompileCheck)),
+  /**
+   * The plugin ships with the MC (a bundled module or package, `source`
+   * `"bundled"` unless a file or package of the user's replaces it): it can be
+   * turned off, not removed. Absent from an MC older than bundled packages.
+   */
+  bundled: Schema.optionalKey(Schema.Boolean),
 });
 export type PluginEntry = typeof PluginEntry.Type;
 

@@ -8,6 +8,7 @@
   "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/grok",
   "license": "MIT",
   "icon": "assets/icon.svg",
+  "defaultEnabled": true,
   "provider": {
     "driver": "grok",
     "name": "Grok",

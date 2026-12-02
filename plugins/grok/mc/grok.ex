@@ -11,8 +11,8 @@ defmodule HalC2Plugins.Grok do
   Grok thread refuses a new turn naming the missing provider, and nothing
   else changes.
 
-  Until bundled packages load with the MC, `HalC2.Plugins.Bundled.Grok`
-  stands in with the same id, manifest and delegations; this package then
+  `HalC2.Plugins.Bundled.Grok` stands in with the same id, manifest and
+  delegations where this package is not staged; where it is, this package
   replaces it, as a file plugin replaces a bundled one.
   """
   @behaviour HalC2.Plugins.ProviderAdapter
