@@ -1,10 +1,14 @@
 defmodule HalC2.ScheduledTasksPropTest do
   @moduledoc """
-  `HalC2.ScheduledTasks` against a model of its tasks and the clock. Time is the
+  `HalC2.ScheduledTasks` against a model of its tasks and the clock. A task is
+  a flow now, so the case runs the timer beside the flows, and the model's
+  task is what the view over those flows (`list/1`) shows. Time is the
   model's: the service's clock reads a value the commands move, and a tick is sent by
   hand, so a run is due when the model says and never when a timer happens to fire.
   Runs go to a fake that reports each firing to the test, so "fires exactly once"
-  is counted, not slept on.
+  is counted, not slept on. The fake is handed the fired record (the task's
+  timer record) and reads its prompt from the view, as the flow would read
+  its sending node's.
 
   The promises modelled: the next run of an interval is its period after now and of a
   fixed time is the next wall-clock slot on a permitted weekday; a due task fires once
@@ -53,7 +57,7 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   defp setup do
-    HalC2.Prop.scratch_home("scheduled-tasks")
+    home = HalC2.Prop.scratch_home("scheduled-tasks")
     Application.delete_env(:hal_c2, :auto_actions)
     :persistent_term.put(@clock, DateTime.to_unix(@start, :millisecond))
 
@@ -71,7 +75,9 @@ defmodule HalC2.ScheduledTasksPropTest do
 
     test = self()
 
-    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn task, key ->
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn record, key ->
+      {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
+      task = Enum.find(tasks, &(&1["id"] == record["flow"]["flowId"]))
       send(test, {:fired, task["id"], key})
 
       case task["prompt"] do
@@ -92,7 +98,13 @@ defmodule HalC2.ScheduledTasksPropTest do
       end
     end)
 
-    HalC2.Prop.start_services([ScheduledTasks])
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams,
+      ScheduledTasks,
+      HalC2.Flows.Supervisor
+    ])
+
     {:ok, _} = ScheduledTasks.subscribe(self())
   end
 
@@ -342,10 +354,14 @@ defmodule HalC2.ScheduledTasksPropTest do
     end)
   end
 
-  # What a client sees of a task, from the model and from the service.
+  # What a client sees of a task, from the model and from the service, with
+  # the prompt and on/off state its flow holds read straight from the flow:
+  # the view and the flow behind it must agree.
   defp view(state) do
     for {id, task} <- Enum.sort(state.tasks),
-        do: {id, task.enabled, task.next && iso(task.next), task.status, task.count}
+        do:
+          {id, task.enabled, task.next && iso(task.next), task.status, task.count, task.prompt,
+           task.prompt, task.enabled}
   end
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
@@ -391,10 +407,34 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   defp view_of(tasks) do
-    for task <- Enum.sort_by(tasks, & &1["id"]),
-        do:
-          {task["id"], task["enabled"], task["nextRunAt"], task["lastRunStatus"],
-           task["runCount"]}
+    for task <- Enum.sort_by(tasks, & &1["id"]) do
+      {prompt, enabled} = flow_behind(task["id"])
+
+      {task["id"], task["enabled"], task["nextRunAt"], task["lastRunStatus"], task["runCount"],
+       task["prompt"], prompt, enabled}
+    end
+  end
+
+  # The prompt and on/off state of the flow behind a listed task.
+  defp flow_behind(id) do
+    case HalC2.Flows.get(id) do
+      nil ->
+        {nil, nil}
+
+      flow ->
+        send =
+          flow["id"]
+          |> HalC2.Flows.stream_id()
+          |> HalC2.Streams.state()
+          |> HalC2.Flows.graph()
+          |> Map.get(:nodes)
+          |> Map.values()
+          |> Enum.find(
+            &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+          )
+
+        {send && (send["config"] || %{})["prompt"], flow["enabled"]}
+    end
   end
 
   defp finish({result, tasks}), do: {result, tasks, fired()}

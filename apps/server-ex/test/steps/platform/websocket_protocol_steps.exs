@@ -825,6 +825,7 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
 
   step "the client follows the MC's scheduled tasks", context do
     Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
     shape = %{"type" => "scheduledTasks", "mc" => Atom.to_string(node())}
     client = World.client(context) |> Mc.sub(1, shape)
     {%{"tasks" => []}, client} = Mc.await(client, &(&1["t"] == "scheduledTasks"))
@@ -946,6 +947,7 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
   # (settings are read from a table and never wait).
   step "it calls an RPC that takes a long time", context do
     tasks = Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
     :ok = :sys.suspend(tasks)
     ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
 
@@ -1013,6 +1015,7 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     Application.put_env(:hal_c2, :rpc_timeout, 100)
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :rpc_timeout) end)
     tasks = Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
     :ok = :sys.suspend(tasks)
     ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
 
@@ -1038,6 +1041,8 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     {_snapshot, context} = Mc.Terminal.attach!(context, "default")
 
     tasks = Mc.ensure(HalC2.ScheduledTasks)
+
+    Mc.ensure(HalC2.Flows.Supervisor)
     :ok = :sys.suspend(tasks)
     ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
 

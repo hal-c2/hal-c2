@@ -1,0 +1,206 @@
+defmodule HalC2.ScheduledTasksFlowsTest do
+  use ExUnit.Case, async: false
+
+  alias HalC2.{Flows, ScheduledTasks, Streams}
+
+  @moduletag :tmp_dir
+  @wait 10_000
+
+  setup %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :home, dir)
+    on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_fire) end)
+    {:ok, dir: dir}
+  end
+
+  defp start_mc(dir) do
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(Streams)
+    start_supervised!(ScheduledTasks)
+    {:ok, _} = ScheduledTasks.subscribe(self())
+    start_supervised!(Flows.Supervisor)
+  end
+
+  # The tasks the watchers were last told, once one `id` is among them: starting
+  # the flows migrates and refreshes in its boot, which tells them.
+  defp await_task(id, settled \\ fn _task -> true end) do
+    {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
+
+    case Enum.find(tasks, &(&1["id"] == id)) do
+      %{} = task ->
+        if settled.(task) do
+          task
+        else
+          assert_receive {:hal_c2_scheduled_tasks, _, _}, @wait
+          await_task(id, settled)
+        end
+
+      nil ->
+        assert_receive {:hal_c2_scheduled_tasks, _, _}, @wait
+        await_task(id, settled)
+    end
+  end
+
+  defp saved_task(overrides) do
+    Map.merge(
+      %{
+        "id" => "old-1",
+        "title" => "Nightly",
+        "prompt" => "check sentry",
+        "enabled" => true,
+        "schedule" => %{"type" => "fixed_time", "timeOfDay" => "03:00", "weekdays" => [1, 2]},
+        "projectId" => "p1",
+        "threadId" => "th-1",
+        "workspaceStrategy" => %{"type" => "root"},
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default",
+        "createdBy" => "user",
+        "creationSource" => "web",
+        "createdAt" => "2026-01-01T00:00:00.000Z",
+        "updatedAt" => "2026-01-02T00:00:00.000Z",
+        "nextRunAt" => "2027-01-01T03:00:00.000Z",
+        "lastRunAt" => "2026-01-02T03:00:00.000Z",
+        "lastRunStatus" => "succeeded",
+        "lastRunError" => nil,
+        "runCount" => 4
+      },
+      overrides
+    )
+  end
+
+  test "tasks saved before they were flows become flows, keeping their next run and history",
+       %{dir: dir} do
+    paused =
+      saved_task(%{
+        "id" => "old-2",
+        "title" => "Paused",
+        "enabled" => false,
+        "schedule" => %{"type" => "interval", "everyMs" => 3_600_000},
+        "threadId" => nil,
+        "nextRunAt" => nil,
+        "runCount" => 7
+      })
+
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, JSON.encode!([saved_task(%{}), paused]))
+
+    start_mc(dir)
+
+    task = await_task("old-1", &(&1["nextRunAt"] == "2027-01-01T03:00:00.000Z"))
+
+    assert %{
+             "title" => "Nightly",
+             "prompt" => "check sentry",
+             "enabled" => true,
+             "schedule" => %{
+               "type" => "fixed_time",
+               "timeOfDay" => "03:00",
+               "weekdays" => [1, 2]
+             },
+             "projectId" => "p1",
+             "threadId" => "th-1",
+             "modelSelection" => %{"instanceId" => "codex", "model" => "gpt"},
+             "createdAt" => "2026-01-01T00:00:00.000Z",
+             "nextRunAt" => "2027-01-01T03:00:00.000Z",
+             "lastRunStatus" => "succeeded",
+             "runCount" => 4
+           } = task
+
+    assert %{"enabled" => false, "nextRunAt" => nil, "runCount" => 7} =
+             await_task("old-2", &(&1["runCount"] == 7))
+
+    # The flow is the task: same id, a schedule feeding its prompt sender.
+    assert %{"name" => "Nightly", "enabled" => true} = Flows.get("old-1")
+    graph = Flows.graph(Streams.state(Flows.stream_id("old-1")))
+
+    assert [%{"type" => "trigger.schedule"}, %{"type" => "agent.send"}] =
+             graph.nodes
+             |> Map.values()
+             |> Enum.sort_by(& &1["position"]["x"])
+
+    assert map_size(graph.edges) == 1
+    assert ScheduledTasks.prompt_tasks() == []
+
+    # And it does not move again on a second boot.
+    assert :ok = Flows.migrate_scheduled_tasks()
+    assert %{"runCount" => 4, "nextRunAt" => "2027-01-01T03:00:00.000Z"} = await_task("old-1")
+  end
+
+  test "saving a task makes its flow, and the view reads it back", %{dir: dir} do
+    start_mc(dir)
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
+
+    {:ok, %{"task" => task}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Hourly",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+        "projectId" => "p1",
+        "threadId" => "th-9",
+        "workspaceStrategy" => %{"type" => "root"},
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt"},
+        "runtimeMode" => "auto",
+        "interactionMode" => "default"
+      })
+
+    assert %{
+             "id" => "t1",
+             "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+             "lastRunStatus" => "never",
+             "nextRunAt" => next
+           } = task
+
+    assert is_binary(next)
+    assert %{"name" => "Hourly", "enabled" => true} = Flows.get("t1")
+
+    # A run is recorded on the task through its timer record.
+    assert {:ok, %{"task" => %{"lastRunStatus" => "succeeded", "runCount" => 1}}} =
+             ScheduledTasks.run_now(%{"id" => "t1"})
+
+    # Editing without touching the schedule keeps the pending run.
+    {:ok, %{"task" => edited}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Hourly",
+        "prompt" => "go again",
+        "enabled" => true,
+        "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+        "projectId" => "p1",
+        "threadId" => "th-9"
+      })
+
+    assert %{"prompt" => "go again", "nextRunAt" => ^next, "runCount" => 1} = edited
+
+    # Pausing keeps the history, and the flow being off is the pause.
+    assert {:ok, %{"task" => %{"enabled" => false, "nextRunAt" => nil, "runCount" => 1}}} =
+             ScheduledTasks.set_enabled(%{"id" => "t1", "enabled" => false})
+
+    assert Flows.get("t1")["enabled"] == false
+
+    # A change of schedule is the trigger node's, read back in the task's shape.
+    {:ok, %{"task" => moved}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Hourly",
+        "prompt" => "go again",
+        "enabled" => true,
+        "schedule" => %{"type" => "fixed_time", "timeOfDay" => "09:30", "weekdays" => [1]},
+        "projectId" => "p1",
+        "threadId" => "th-9"
+      })
+
+    assert %{
+             "schedule" => %{"type" => "fixed_time", "timeOfDay" => "09:30", "weekdays" => [1]},
+             "nextRunAt" => moved_next
+           } = moved
+
+    assert is_binary(moved_next) and moved_next != next
+
+    assert {:ok, %{"id" => "t1"}} = ScheduledTasks.delete(%{"id" => "t1"})
+    assert Flows.get("t1") == nil
+    assert {:ok, %{"tasks" => []}} = ScheduledTasks.list()
+  end
+end
