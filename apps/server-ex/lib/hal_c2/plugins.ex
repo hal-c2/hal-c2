@@ -556,15 +556,24 @@ defmodule HalC2.Plugins do
   Every running usage-limit-source plugin's sources as `{plugin_id, snapshot}`:
   the `UsageLimitSourceSnapshot`s the plugins shaped, each with `kind` set to
   its plugin's id and `checkedAt` and `accounts` filled in when left out. A
-  plugin that fails to report contributes nothing this round.
+  plugin that fails to report, or reports what is not JSON, contributes
+  nothing this round. Source ids are the plugins' own; on a clash between
+  plugins the first reported wins.
   """
   def usage_limit_sources do
-    Enum.flat_map(running("usageLimitSource"), fn {id, module, settings} ->
-      case safely(fn -> module.usage_limit_sources(settings) end) do
-        {:ok, snapshots} when is_list(snapshots) ->
-          for %{} = snapshot <- snapshots,
-              snapshot = json(snapshot),
-              is_binary(snapshot["id"]) do
+    running("usageLimitSource")
+    |> Enum.flat_map(fn {id, module, settings} ->
+      reported =
+        safely(fn ->
+          case module.usage_limit_sources(settings) do
+            {:ok, snapshots} when is_list(snapshots) -> {:ok, Enum.map(snapshots, &json/1)}
+            other -> other
+          end
+        end)
+
+      case reported do
+        {:ok, snapshots} ->
+          for %{} = snapshot <- snapshots, is_binary(snapshot["id"]) do
             snapshot =
               snapshot
               |> Map.put("kind", id)
@@ -578,6 +587,7 @@ defmodule HalC2.Plugins do
           []
       end
     end)
+    |> Enum.uniq_by(fn {_id, snapshot} -> snapshot["id"] end)
   end
 
   @doc """
