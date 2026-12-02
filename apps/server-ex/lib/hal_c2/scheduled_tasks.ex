@@ -61,6 +61,10 @@ defmodule HalC2.ScheduledTasks do
   @run_timeout_ms 60 * 60_000
   @cleanup_timeout_ms 5 * 60_000
   @pages_timeout_ms 2_000
+  # How many snapshots `refresh_all/0` retakes when a view change lands
+  # during each one before it gives up; the changes that staled them
+  # already updated the view themselves (`{:put_view, _, _}`).
+  @max_refresh_attempts 10
   # What a run changes on a task; a flow's timer record holds them.
   @run_fields ~w(nextRunAt lastRunAt lastRunStatus lastRunError runCount)
 
@@ -249,11 +253,28 @@ defmodule HalC2.ScheduledTasks do
     :exit, _ -> :ok
   end
 
-  @doc "Tells the watchers every task there is, as the MC starts."
-  def refresh_all do
-    if Process.whereis(__MODULE__),
-      do: GenServer.call(__MODULE__, {:refresh_view, view_tasks(true)}),
-      else: :ok
+  @doc """
+  Tells the watchers every task there is, as the MC starts. The snapshot
+  is taken here, in the caller, and carries the view's generation from
+  before it: a task saved while the snapshot was being taken bumps the
+  generation (`refresh_flow/1`), the snapshot is answered `:stale`
+  instead of overwriting the newer view, and a fresh one is taken.
+  """
+  def refresh_all, do: refresh_all(@max_refresh_attempts)
+
+  defp refresh_all(0), do: :ok
+
+  defp refresh_all(attempts) do
+    if Process.whereis(__MODULE__) do
+      generation = GenServer.call(__MODULE__, :view_generation)
+
+      case GenServer.call(__MODULE__, {:refresh_view, generation, view_tasks(true)}) do
+        :ok -> :ok
+        :stale -> refresh_all(attempts - 1)
+      end
+    else
+      :ok
+    end
   catch
     :exit, _ -> :ok
   end
@@ -571,7 +592,10 @@ defmodule HalC2.ScheduledTasks do
       silent: MapSet.new(),
       # The scheduled tasks as their flows shape them, told by whoever changes
       # a flow; empty until flows start and say (`refresh_all/0` in the boot).
-      view: []
+      # The generation counts the changes to it, so a whole-view snapshot
+      # taken before one of them is known stale when it is submitted.
+      view: [],
+      view_generation: 0
     }
 
     {:ok, state, {:continue, :pages}}
@@ -632,10 +656,27 @@ defmodule HalC2.ScheduledTasks do
     {:reply, :ok, state}
   end
 
-  def handle_call({:refresh_view, tasks}, _from, state) do
-    state = %{state | view: tasks}
-    tell(state)
-    {:reply, :ok, state}
+  def handle_call(:view_generation, _from, state),
+    do: {:reply, state.view_generation, state}
+
+  # A snapshot whose generation a `{:put_view, _, _}` has since bumped is
+  # older than the view it would replace: applying it would drop the task
+  # that change saved until the next change, so it is answered `:stale`
+  # and retaken (`refresh_all/0`). One that matches is told only when it
+  # changes what watchers hold, as a single task's change is.
+  def handle_call({:refresh_view, generation, tasks}, _from, state) do
+    cond do
+      generation != state.view_generation ->
+        {:reply, :stale, state}
+
+      tasks == state.view ->
+        {:reply, :ok, state}
+
+      true ->
+        changed = %{state | view: tasks, view_generation: generation + 1}
+        if merged_view(changed) != merged_view(state), do: tell(changed)
+        {:reply, :ok, changed}
+    end
   end
 
   def handle_call({:put_view, id, entry}, _from, state) do
@@ -649,8 +690,14 @@ defmodule HalC2.ScheduledTasks do
         |> Kernel.++(List.wrap(entry))
         |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
 
-      # Every flow's change lands here; only one that changes the list is told.
-      changed = %{state | view: view}
+      # Every flow's change lands here; only one that changes the list is
+      # told, and only one that changes the view stales a snapshot of it
+      # being taken in a caller (`refresh_all/0`).
+      changed =
+        if view == state.view,
+          do: state,
+          else: %{state | view: view, view_generation: state.view_generation + 1}
+
       if merged_view(changed) != merged_view(state), do: tell(changed)
       {:reply, :ok, changed}
     end
@@ -883,6 +930,7 @@ defmodule HalC2.ScheduledTasks do
       |> Map.put_new(:unsettled, MapSet.new())
       |> Map.put_new(:silent, MapSet.new())
       |> Map.put_new(:view, [])
+      |> Map.put_new(:view_generation, 0)
 
     {:ok, %{state | runs: runs}}
   end

@@ -26,7 +26,11 @@ defmodule HalC2.ScheduledTasksPropTest do
   move of saved tasks into flows changes nothing — in particular a paused
   task stays paused. (A move interrupted between its record's conversion
   and its flow turning on starts from a saved record this model has none
-  of; `test/hal_c2/scheduled_tasks_flows_test.exs` covers it.)
+  of; `test/hal_c2/scheduled_tasks_flows_test.exs` covers it.) A
+  whole-view snapshot of the watchers' list (`refresh_all/0`'s) taken
+  before a task's change and submitted after it is stale: it drops
+  nothing and tells nobody, and a fresh snapshot that changes nothing
+  tells nobody either.
 
   The clock stays inside June 2026 so the wall clock has no daylight-saving change, in
   whatever zone the machine is in.
@@ -154,13 +158,15 @@ defmodule HalC2.ScheduledTasksPropTest do
         {2, {:call, __MODULE__, :restart_after, [oneof([0, 5_000, 1_800_000, 7_200_000])]}},
         {2, {:call, __MODULE__, :set_auto, [boolean()]}},
         {1, {:call, __MODULE__, :list, []}},
-        {1, {:call, __MODULE__, :migrate, []}}
+        {1, {:call, __MODULE__, :migrate, []}},
+        {2, {:call, __MODULE__, :unchanged_refresh, []}}
       ] ++
         if(known == [],
           do: [],
           else: [
             {4, {:call, __MODULE__, :run_now, [oneof(known)]}},
-            {2, {:call, __MODULE__, :bad_edit, [oneof(known)]}}
+            {2, {:call, __MODULE__, :bad_edit, [oneof(known)]}},
+            {2, {:call, __MODULE__, :stale_refresh, [oneof(known)]}}
           ]
         )
     )
@@ -414,6 +420,31 @@ defmodule HalC2.ScheduledTasksPropTest do
       else: match?({:refused, {:error, _}, {:error, _}}, result)
   end
 
+  # The stale snapshot was refused and told nobody, and what a watcher is
+  # answered with still holds every task, the renamed one under its new
+  # title rather than the snapshot's.
+  defp ok?(state, {:call, _, :stale_refresh, [id]}, result) do
+    case result do
+      {:stale_refresh, :stale, snapshot_title, watcher, false} ->
+        Enum.sort(for {task_id, _} <- watcher, do: task_id) ==
+          Enum.sort(Map.keys(state.tasks)) and
+          Map.new(watcher)[id] not in [nil, snapshot_title]
+
+      _ ->
+        false
+    end
+  end
+
+  defp ok?(state, {:call, _, :unchanged_refresh, []}, result) do
+    case result do
+      {:unchanged_refresh, :ok, false, watcher_ids} ->
+        Enum.sort(watcher_ids) == Enum.sort(Map.keys(state.tasks))
+
+      _ ->
+        false
+    end
+  end
+
   defp ok?(_state, _call, result), do: result == :ok
 
   # --- system under test --------------------------------------------------------
@@ -554,6 +585,58 @@ defmodule HalC2.ScheduledTasksPropTest do
       end
 
     result |> wrap() |> finish()
+  end
+
+  # A whole-view snapshot taken before a task's change (its flow's
+  # rename, which the model's fields do not carry) and submitted after
+  # it, as the startup refresh's worker can submit one after a save.
+  # The settling `refresh_all/0` first brings the watchers' view up to
+  # the flows a restart left it without, in this process rather than
+  # the spawned worker's time.
+  def stale_refresh(id) do
+    flush()
+    :ok = ScheduledTasks.refresh_all()
+    flush()
+    generation = GenServer.call(ScheduledTasks, :view_generation)
+    snapshot = :sys.get_state(ScheduledTasks).view
+    snapshot_title = snapshot |> Enum.find(&(&1["id"] == id)) |> then(&(&1 && &1["title"]))
+    {:ok, _} = HalC2.Flows.rename(id, "Renamed #{generation}")
+    flush()
+    reply = GenServer.call(ScheduledTasks, {:refresh_view, generation, snapshot})
+    told = told?()
+    {:ok, merged} = ScheduledTasks.subscribe(self())
+    watcher = for task <- merged, do: {task["id"], task["title"]}
+
+    {:stale_refresh, reply, snapshot_title, watcher, told} |> wrap() |> finish()
+  end
+
+  # A fresh whole-view snapshot that changes nothing, submitted by hand
+  # and through `refresh_all/0` itself.
+  def unchanged_refresh do
+    flush()
+    :ok = ScheduledTasks.refresh_all()
+    flush()
+    generation = GenServer.call(ScheduledTasks, :view_generation)
+    snapshot = :sys.get_state(ScheduledTasks).view
+    reply = GenServer.call(ScheduledTasks, {:refresh_view, generation, snapshot})
+    told = told?()
+    :ok = ScheduledTasks.refresh_all()
+    {:ok, merged} = ScheduledTasks.subscribe(self())
+
+    {:unchanged_refresh, reply, told or told?(), Enum.map(merged, & &1["id"])}
+    |> wrap()
+    |> finish()
+  end
+
+  # A telling is sent before the call that caused it is answered, from
+  # the same process, so it is already in this mailbox when the call
+  # returns: an empty mailbox here is a receipt, not a wait.
+  defp told? do
+    receive do
+      {:hal_c2_scheduled_tasks, _, _} -> true
+    after
+      0 -> false
+    end
   end
 
   # What HAL_C2_MC_NO_AUTO_ACTIONS sets when the MC starts.

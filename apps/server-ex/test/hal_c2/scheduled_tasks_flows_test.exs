@@ -410,11 +410,13 @@ defmodule HalC2.ScheduledTasksFlowsTest do
   test "a flow that is no task changes without telling the scheduled tasks' watchers",
        %{dir: dir} do
     flows = start_mc(dir)
-    # Both startup producers tell the watchers: the flows' boot from its own
-    # process, and the refresh the timer spawns as it starts. Wait the boot
-    # out, run the timer's continue to its end, then let a real task's own
-    # telling (and a flush after it) absorb any startup telling still in
-    # flight, so what is refuted below can only be the rename's.
+    # Wait the flows' boot out, run the timer's continue to its end, then
+    # let a real task's own telling land and flush what startup told. A
+    # startup refresh still in flight after that cannot be mistaken for
+    # the rename's doing: the save bumped the view's generation, so a
+    # snapshot taken before it is answered stale, and a retaken one that
+    # changes nothing tells nobody. What is refuted below can only be
+    # the rename's.
     for {{HalC2.Flows.Boot, :start}, boot, _, _} <- Supervisor.which_children(flows),
         do: :sys.get_state(boot)
 
@@ -434,6 +436,37 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     # A real task's change still tells them.
     Flows.rename(task_id, "Nightly renamed")
     assert_received {:hal_c2_scheduled_tasks, _, [%{"title" => "Nightly renamed"}]}
+  end
+
+  test "a whole-view snapshot taken before a save neither drops the saved task nor tells the watchers",
+       %{dir: dir} do
+    start_mc(dir)
+
+    # The startup refresh's snapshot, as its worker took it: the view and
+    # its generation before the task below is saved.
+    generation = GenServer.call(ScheduledTasks, :view_generation)
+    snapshot = :sys.get_state(ScheduledTasks).view
+
+    {:ok, %{"task" => %{"id" => task_id}}} =
+      ScheduledTasks.upsert(%{"title" => "Nightly", "prompt" => "go", "projectId" => "p1"})
+
+    assert_received {:hal_c2_scheduled_tasks, _, [%{"id" => ^task_id}]}
+    _ = :sys.get_state(ScheduledTasks)
+    flush_told()
+
+    # Submitted after the save, as the worker's would be: stale, silent,
+    # and the saved task stays in what a watcher is answered with.
+    assert :stale = GenServer.call(ScheduledTasks, {:refresh_view, generation, snapshot})
+    refute_received {:hal_c2_scheduled_tasks, _, _}
+    assert {:ok, [%{"id" => ^task_id, "title" => "Nightly"}]} = ScheduledTasks.subscribe(self())
+
+    # A fresh snapshot that changes nothing is applied silently too, by
+    # hand and through the startup path itself.
+    generation = GenServer.call(ScheduledTasks, :view_generation)
+    snapshot = :sys.get_state(ScheduledTasks).view
+    assert :ok = GenServer.call(ScheduledTasks, {:refresh_view, generation, snapshot})
+    assert :ok = ScheduledTasks.refresh_all()
+    refute_received {:hal_c2_scheduled_tasks, _, _}
   end
 
   test "editing a task-backed schedule's minutes changes its cadence, and a bad time of day is refused",

@@ -66,12 +66,15 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks handle_call :prompt_tasks" => @plain,
       "HalC2.ScheduledTasks handle_call {:migrated, _, _, _}" =>
         "the same renaming of one record as migrated/3",
-      "HalC2.ScheduledTasks handle_call {:refresh_view, _}" => @plain,
+      "HalC2.ScheduledTasks handle_call :view_generation" => @plain,
+      "HalC2.ScheduledTasks handle_call {:refresh_view, _, _}" => @plain,
       "HalC2.ScheduledTasks handle_call {:put_view, _, _}" => @plain,
       "HalC2.ScheduledTasks handle_call :page_tasks" => @plain,
       "HalC2.ScheduledTasks handle_call :flow_tasks" => @plain,
       "HalC2.ScheduledTasks state :view" =>
         "the tasks as their flows shape them, told to watchers with each record's next run and history merged in; no task or run is decided from it but the thread a stopped run's prompt is cleaned up in",
+      "HalC2.ScheduledTasks state :view_generation" =>
+        "counts the view's changes so a whole-view snapshot taken before one is refused as stale instead of overwriting it; no task or run is decided from it",
       "HalC2.ScheduledTasks.next_run/2" => "aims a run; the model counts ticks",
       "HalC2.ScheduledTasks handle_info _" => "ignores what it does not know, as stale does",
       "HalC2.ScheduledTasks state :unsettled" =>
