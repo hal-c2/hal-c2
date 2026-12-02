@@ -545,6 +545,14 @@ Feature: Threads that work on or link pull requests
     Then "Tax work" lists pull request 45
     And "Tax work" shows no pull request as its branch's
 
+  # A detached HEAD has no branch to look up, but its commit can still head a pull request.
+  @mc
+  Scenario: A detached worktree's commit pushed as an open pull request is linked
+    Given "Tax work" works detached in a worktree of its own and shows pull request 40 as its branch's
+    And its own commit was pushed as the open pull request 45 from the branch "fix/tax-rounding"
+    When the thread's pull requests are looked for
+    Then "Tax work" lists pull request 45
+
   # A stacked worktree starts at its parent's head, which is the parent's pull request.
   @mc
   Scenario: A worktree with no commit of its own does not take the pull request it started from

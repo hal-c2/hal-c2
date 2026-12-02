@@ -194,9 +194,11 @@ defmodule HalC2.PullRequests.Discovery do
       end)
 
     summaries = previous_summaries(placed)
+    # Remembered first, so a plan that cannot confirm its answer can forget it again.
+    state = Enum.reduce(placed, state, &remember/2)
     state = Enum.reduce(placed, state, &plan(&1, &2, summaries))
     Enum.each(placed, &link_heads/1)
-    Enum.reduce(placed, state, &remember/2)
+    state
   end
 
   defp branch(p), do: hd(p.group)["branch"]
@@ -204,12 +206,14 @@ defmodule HalC2.PullRequests.Discovery do
   defp repository(%{remote: remote}),
     do: {String.downcase(remote.host), String.downcase(remote.repository)}
 
-  # The open pull requests of each repository a branch is looked for in, read once for
-  # all of them, fresh when any thread there wants it fresh:
+  # The open pull requests of each repository a branch or a worktree's commit is looked
+  # for in, read once for all of them, fresh when any thread there wants it fresh:
   # `%{{host, repository} => {answer, read?}}`.
   defp open_pulls(placed) do
     placed
-    |> Enum.filter(&(branch(&1) != nil))
+    |> Enum.filter(
+      &(branch(&1) != nil or (match?(%{kind: "github"}, &1.remote) and own_worktree?(&1)))
+    )
     |> Enum.group_by(&repository/1)
     |> Task.async_stream(
       fn {{host, repository} = key, [p | _] = ps} ->
@@ -308,7 +312,7 @@ defmodule HalC2.PullRequests.Discovery do
   defp head(%{group: [%{"worktreePath" => worktree} | _], detected: {:ok, found}} = p)
        when is_binary(worktree) do
     with false <- open?(found),
-         true <- p.cwd == worktree and worktree != p.project["workspaceRoot"],
+         true <- own_worktree?(p),
          %{kind: "github"} <- p.remote,
          {:ok, log} <- HalC2.Git.ok(worktree, ["reflog", "show", "--format=%H %gs", "HEAD", "--"]),
          [<<sha::binary-size(40), _::binary>> | _] = moves <- String.split(log, "\n", trim: true),
@@ -318,6 +322,12 @@ defmodule HalC2.PullRequests.Discovery do
   end
 
   defp head(_p), do: nil
+
+  # Whether the group's threads work in a worktree of their own that is there.
+  defp own_worktree?(p) do
+    worktree = hd(p.group)["worktreePath"]
+    is_binary(worktree) and p.cwd == worktree and worktree != p.project["workspaceRoot"]
+  end
 
   # A reflog entry that created commit `sha`: a commit, a cherry-pick or revert, a
   # rebase replaying it, or a merge that made a merge commit.
@@ -449,6 +459,8 @@ defmodule HalC2.PullRequests.Discovery do
     state = Enum.reduce(current, state, fn {row, _, _}, state -> finish(state, row) end)
 
     if changed != [] and reference != nil and not confirmed?(p) do
+      # Not written, so not answered: the next sweep asks again.
+      state = %{state | asked: Map.drop(state.asked, Enum.map(p.group, & &1["id"]))}
       Enum.reduce(changed, state, fn {row, _, _}, state -> fail(state, row) end)
     else
       Enum.reduce(changed, state, &write(&2, p, &1))
@@ -536,7 +548,9 @@ defmodule HalC2.PullRequests.Discovery do
   The pull request of `branch` as discovery would record it, read from checkout `cwd` of
   `project` (a sidebar project row), whose remote is `remote` (`remote/1`), through
   `HalC2.PullRequests.Branches` with `opts`: the repository's open one, else the
-  branch's own look-up:
+  branch's own look-up. With `fresh:` it is the branch's own look-up alone, which gives
+  its newest pull request, open or not, in one call rather than the repository's whole
+  open list:
   `{:ok, %{"projectId", "repository", "number", "url", "state", "mergedAt",
   "closedAt"} | nil}`, `:mismatch` when it belongs to another repository, or `:error`.
   Only GitHub checkouts are asked; any other answers `{:ok, nil}`.
@@ -549,15 +563,19 @@ defmodule HalC2.PullRequests.Discovery do
         root = project["workspaceRoot"]
 
         answer =
-          case Branches.open_pull_requests(root, host, repository, opts) do
-            {{:ok, %{pulls: pulls}}, _} when is_list(pulls) ->
-              case open_pull(pulls, branch) do
-                %{} = pr -> {:ok, pr}
-                nil -> Branches.pull_request(cwd, branch, opts)
-              end
+          if opts[:fresh] in [nil, false] do
+            case Branches.open_pull_requests(root, host, repository, opts) do
+              {{:ok, %{pulls: pulls}}, _} when is_list(pulls) ->
+                case open_pull(pulls, branch) do
+                  %{} = pr -> {:ok, pr}
+                  nil -> Branches.pull_request(cwd, branch, opts)
+                end
 
-            {error, _} ->
-              error
+              {error, _} ->
+                error
+            end
+          else
+            Branches.pull_request(cwd, branch, opts)
           end
 
         with {:ok, %{} = found} <- detected(p, answer),

@@ -336,6 +336,10 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     assert %{"repository" => ^repository, "number" => ^number} =
              World.thread(context, thread)["branchPullRequest"]
 
+    # A branch set to fail was asked, so the others were found past its failure.
+    if failing = context[:failing_branch],
+      do: assert(World.cli_calls(context, "--head #{failing}") != [])
+
     context
   end
 
@@ -663,12 +667,17 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     |> Map.put(:thread, "t1")
   end
 
+  # The branch shows no open pull request, so it is asked about alone, and that fails.
   step "the look-up for {string} fails", %{args: [branch]} = context do
-    World.cli_rules(context, %{
+    context
+    |> Map.update(:open_pulls, %{}, &Map.delete(&1, branch))
+    |> serve_open()
+    |> World.cli_rules(%{
       "args" => ["pr list", "--head #{branch}"],
       "stderr" => "error connecting to api.github.com\n",
       "exit" => 1
     })
+    |> Map.put(:failing_branch, branch)
   end
 
   step "the MC looks for branch pull requests", context do

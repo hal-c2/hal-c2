@@ -859,6 +859,39 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
     |> Map.put(:branch, branch)
   end
 
+  step "{string} works detached in a worktree of its own and shows pull request {int} as its branch's",
+       %{args: [title, number]} = context do
+    context = World.worktree_thread(context, title, @repository, %{"branch" => nil})
+    project = World.project(context, @repository)
+
+    # What an earlier discovery wrote, before the worktree's HEAD came off its branch.
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.pull-request.sync",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, title),
+        "projectId" => project.id,
+        "expected" => %{
+          "workspaceRoot" => project.root,
+          "branch" => nil,
+          "worktreePath" => context.worktree.path,
+          "linkedPullRequest" => nil,
+          "branchPullRequest" => nil
+        },
+        "branchPullRequest" => %{
+          "projectId" => project.id,
+          "repository" => @repository,
+          "number" => number,
+          "url" => "https://github.com/acme/shop/pull/#{number}"
+        }
+      })
+
+    # Discovery reads the sidebar row, which a stream puts after a debounce.
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, title))
+    :ok = GenServer.call(HalC2.Shell, :sync)
+    Map.put(context, :branch, nil)
+  end
+
   step "its own commit was pushed as the open pull request {int} from the branch {string}",
        %{args: [number, head_branch]} = context do
     World.commit!(context.worktree.path, %{"tax.txt" => "10%\n"}, "Charge tax")
@@ -881,7 +914,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
   step "the thread's pull requests are looked for", context do
     context = discovery(context)
     :ok = HalC2.PullRequests.Discovery.sweep()
-    assert World.cli_calls(context, "--head #{context.branch}") != []
+    if context.branch, do: assert(World.cli_calls(context, "--head #{context.branch}") != [])
     context
   end
 

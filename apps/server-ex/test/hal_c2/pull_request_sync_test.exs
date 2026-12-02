@@ -177,6 +177,71 @@ defmodule HalC2.PullRequestSyncTest do
     assert calls(dir, "/pulls") == []
   end
 
+  test "a held answer that cannot be confirmed is asked about again the next sweep",
+       %{dir: dir, root: root} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    merged = %{
+      "number" => 5,
+      "url" => "#{@url}5",
+      "state" => "MERGED",
+      "mergedAt" => "2026-09-01T00:00:00Z"
+    }
+
+    answering = [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature-5"], "stdout" => [merged]}
+    ]
+
+    rules!(dir, answering)
+    id = thread!("t-unconfirmed", %{"branch" => "feature-5"})
+    start_supervised!(HalC2.PullRequests.Branches)
+
+    # Another reader (a branch status) asked first, so discovery's answer is held, and
+    # the read that would confirm it fails.
+    assert {:ok, %{"number" => 5}} = HalC2.PullRequests.Branches.pull_request(root, "feature-5")
+    :atomics.add(clock, 1, 1)
+
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature-5"], "stderr" => "error\n", "exit" => 1}
+    ])
+
+    start_supervised!({Discovery, interval: nil})
+    :ok = Discovery.sweep()
+    assert thread(id)["branchPullRequest"] == nil
+
+    # GitHub answers again once the failure's wait has passed.
+    rules!(dir, answering)
+    :atomics.add(clock, 1, 61_000)
+    :ok = Discovery.sweep()
+    assert %{"number" => 5} = thread(id)["branchPullRequest"]
+  end
+
+  test "a fresh branch look-up asks the branch alone, not the repository's open list",
+       %{dir: dir, root: root} do
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => [open_pull(5, "feature-5")]},
+      %{
+        "args" => ["pr list", "--head feature-5"],
+        "stdout" => [%{"number" => 5, "url" => "#{@url}5", "state" => "OPEN"}]
+      }
+    ])
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    {"project", project} = HalC2.Shell.row(node(), "p1")
+    remote = Discovery.remote(root)
+
+    assert {:ok, %{"number" => 5, "state" => "open"}} =
+             Discovery.branch_pull_request(project, remote, root, "feature-5", fresh: true)
+
+    assert graphql_calls(dir, "PullRequestListOpen") == []
+    assert length(calls(dir, "pr list")) == 1
+  end
+
   test "a synced link brings its stack's other layers, but never one the user unlinked", %{
     dir: dir
   } do
