@@ -29,8 +29,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "^X …",
         description:
-          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · q resume queue",
-        chords: ["ctrl+x", "n", "k", "f", "l", "a", "e", "s", "b", "p", "q"],
+          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue",
+        chords: ["ctrl+x", "n", "k", "f", "l", "a", "e", "s", "b", "p", "o", "q"],
       },
     ],
   },
@@ -279,6 +279,7 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   { key: "s", title: "Settings", action: "settings.open" },
   { key: "b", title: "Browse files", action: "files.open" },
   { key: "p", title: "Spaces", action: "space.open" },
+  { key: "o", title: "Flows", action: "flows.open" },
   { key: "q", title: "Resume the queue", action: "composer.queue.resume" },
 ];
 
