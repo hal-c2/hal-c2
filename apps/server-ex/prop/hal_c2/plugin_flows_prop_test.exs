@@ -39,6 +39,7 @@ defmodule HalC2.PluginFlowsPropTest do
   defp start do
     HalC2.Prop.put_env(:settings_check_ms, nil)
     HalC2.Prop.put_env(:bundled_plugins, [])
+    HalC2.Prop.put_env(:bundled_packages, [])
     home = HalC2.Prop.scratch_home("plugin-flows")
 
     HalC2.Prop.start_services([

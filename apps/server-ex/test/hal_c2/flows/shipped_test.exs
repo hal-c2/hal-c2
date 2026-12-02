@@ -15,18 +15,22 @@ defmodule HalC2.Flows.ShippedTest do
   @flow "plugin:shipper:actions"
 
   setup %{tmp_dir: dir} do
-    bundled = Application.fetch_env(:hal_c2, :bundled_plugins)
+    bundled =
+      Map.new([:bundled_plugins, :bundled_packages], &{&1, Application.fetch_env(:hal_c2, &1)})
 
     on_exit(fn ->
-      case bundled do
-        {:ok, value} -> Application.put_env(:hal_c2, :bundled_plugins, value)
-        :error -> Application.delete_env(:hal_c2, :bundled_plugins)
+      for {key, value} <- bundled do
+        case value do
+          {:ok, value} -> Application.put_env(:hal_c2, key, value)
+          :error -> Application.delete_env(:hal_c2, key)
+        end
       end
     end)
 
     Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
     Application.put_env(:hal_c2, :settings_check_ms, nil)
     Application.put_env(:hal_c2, :bundled_plugins, [])
+    Application.put_env(:hal_c2, :bundled_packages, [])
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
     start_supervised!(HalC2.Settings)

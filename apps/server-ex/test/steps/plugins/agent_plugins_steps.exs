@@ -903,7 +903,13 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
 
   step "an MC with no provider plugins installed", context do
     Application.put_env(:hal_c2, :bundled_plugins, [])
-    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
+    Application.put_env(:hal_c2, :bundled_packages, [])
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Application.delete_env(:hal_c2, :bundled_plugins)
+      Application.delete_env(:hal_c2, :bundled_packages)
+    end)
+
     context = Fixtures.ensure(context)
 
     assert Enum.filter(
@@ -1515,8 +1521,8 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
 
   step "a provider plugin {string} built on the ACP contract", %{args: [agent]} = context do
     context = context |> Fixtures.ensure() |> FakeAcp.install(agent, %{}, enabled: true)
-    # Grok is served by its own plugin, which delegates to the ACP runtime.
-    assert {:ok, ^agent, HalC2.Plugins.Bundled.Grok} = HalC2.Plugins.provider(agent)
+    # Grok is served by its own bundled package, which delegates to the ACP runtime.
+    assert {:ok, ^agent, HalC2Plugins.Grok} = HalC2.Plugins.provider(agent)
     context
   end
 
