@@ -539,6 +539,7 @@ Feature: Adding projects
     Scenario: Starting a clone adds the project at once and clones in the background
       When a client starts cloning "https://example.com/acme/shop.git" into "/home/sam/shop"
       Then the project "shop" is listed for "laptop" immediately
+      And project "shop" is untrusted
       And the clone is reported as running at the "connecting" stage
 
     @mc

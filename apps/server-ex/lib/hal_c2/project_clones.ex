@@ -196,13 +196,16 @@ defmodule HalC2.ProjectClones do
       # Running before the project exists, so no thread.create slips in between.
       :ets.insert(__MODULE__, {clone.project_id, "running"})
 
-      case HalC2.Projects.mutate(%{
-             "type" => "project.create",
-             "projectId" => clone.project_id,
-             "title" => title,
-             "workspaceRoot" => clone.dest,
-             "createWorkspaceRootIfMissing" => true
-           }) do
+      case HalC2.Projects.mutate(
+             %{
+               "type" => "project.create",
+               "projectId" => clone.project_id,
+               "title" => title,
+               "workspaceRoot" => clone.dest,
+               "createWorkspaceRootIfMissing" => true
+             },
+             trusted: false
+           ) do
         {:ok, _} ->
           reply = %{
             "projectId" => clone.project_id,

@@ -7,9 +7,10 @@ import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts
 const URL_IN_OUTPUT = /https?:\/\/[^\s"'<>)\]]+/g;
 
 /**
- * The open thread's project from the terminal: rename it, remove it, run its
- * scripts in the thread's terminal, and the preview links it serves (the
- * server's open previews and the URLs its terminal has printed).
+ * The open thread's project from the terminal: rename it, remove it, change its
+ * workspace trust, run its scripts in the thread's terminal after that trust
+ * check, and show the preview links it serves (the server's open previews and
+ * the URLs its terminal has printed).
  */
 export function createWorkspaceFeature(kit: FeatureKit): Feature {
   const { client, store } = kit;
@@ -103,8 +104,44 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
     });
   };
 
-  // --- scripts ---------------------------------------------------------------
+  // --- workspace trust -------------------------------------------------------
 
+  const changeTrust = () => {
+    const current = project();
+    if (!current) return;
+    const trusting = current.trusted === false;
+    kit.menu({
+      title: trusting ? `trust ${current.title}?` : `mark ${current.title} untrusted?`,
+      options: [
+        { label: "Cancel", description: "Change nothing.", value: "cancel" },
+        {
+          label: trusting ? "Trust project" : "Mark untrusted",
+          description: trusting
+            ? "Repository-supplied setup scripts, actions and environment commands may run."
+            : "Defer repository-supplied setup scripts and environment commands; actions ask before trusting again.",
+          value: "change",
+        },
+      ],
+      onChoose: (choice) => {
+        if (choice !== "change") return;
+        void kit.track(
+          client.updateProject(current.id, { trusted: trusting }).then(
+            () => {
+              kit.status(
+                trusting ? `Trusted ${current.title}.` : `${current.title} is untrusted.`,
+                "success",
+              );
+              kit.commandsChanged();
+            },
+            (error: unknown) =>
+              kit.status(`Could not save project trust: ${errorText(error)}`, "error"),
+          ),
+        );
+      },
+    });
+  };
+
+  // --- scripts ---------------------------------------------------------------
   const run = (script: ProjectScript) => {
     const workspace = kit.workspace();
     const current = project();
@@ -115,6 +152,10 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
     lastRun.set(current.id, script.id);
     // One runner for the palette, the projects page and a script's shortcut (terminalState.ts).
     kit.dispatch("project.action.run", { projectId: current.id, actionId: script.id });
+    if (current.trusted === false) {
+      kit.commandsChanged();
+      return;
+    }
     if (script.autoOpenPreview === true && script.previewUrl) {
       awaitingUrls = [...awaitingUrls, { threadId: workspace.threadId, url: script.previewUrl }];
     }
@@ -352,6 +393,15 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
             ]
           : []),
         {
+          id: "project.trust",
+          title:
+            current.trusted === false
+              ? `Trust project ${current.title}…`
+              : `Mark ${current.title} untrusted…`,
+          keywords: "workspace repository security scripts environment",
+          action: "project.trust",
+        },
+        {
           id: "project.rename",
           title: `Rename project ${current.title}…`,
           keywords: "title",
@@ -369,6 +419,9 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
       switch (action) {
         case "project.rename":
           rename();
+          return true;
+        case "project.trust":
+          changeTrust();
           return true;
         case "project.remove": {
           const id = payloadField(payload, "projectId");

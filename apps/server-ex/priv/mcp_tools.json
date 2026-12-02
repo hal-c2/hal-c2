@@ -4641,5 +4641,64 @@
       },
       "additionalProperties": true
     }
+  },
+  {
+    "name": "hal_c2_page_search",
+    "description": "Search a Space's live pages by title and block text. Every word must appear, and a one-letter word against symbols (C++, C#) is matched with them; title matches come first. Each hit has a snippet and the first matching block.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "type": "string",
+          "description": "The Space's id, from hal_c2_page_list."
+        },
+        "query": {
+          "type": "string",
+          "description": "Search terms to match against page titles and block content."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Maximum number of matching pages to return (default 20)."
+        }
+      },
+      "required": ["spaceId", "query"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_page_links",
+    "description": "List outgoing links (live and dead) and incoming backlinks for a Space page, covering subpage links, [[wikilinks]], and [label](#pageId) links.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "type": "string",
+          "description": "The Space's id, from hal_c2_page_list."
+        },
+        "pageId": {
+          "type": "string",
+          "description": "The page's id."
+        }
+      },
+      "required": ["spaceId", "pageId"],
+      "additionalProperties": true
+    }
+  },
+  {
+    "name": "hal_c2_space_dead_links",
+    "description": "List every link on a Space's live pages whose page is missing or in the trash.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "type": "string",
+          "description": "The Space's id, from hal_c2_page_list."
+        }
+      },
+      "required": ["spaceId"],
+      "additionalProperties": true
+    }
   }
 ]

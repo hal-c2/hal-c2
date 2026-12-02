@@ -983,6 +983,93 @@ export const SpacePageVersionContent = Schema.Struct({
 });
 export type SpacePageVersionContent = typeof SpacePageVersionContent.Type;
 
+// Search, backlinks and dead links, read from the Space when asked
+
+/** Where a Space search match landed on a page. */
+export const SpaceSearchMatchLocation = Schema.Literals(["title", "body", "both"]);
+export type SpaceSearchMatchLocation = typeof SpaceSearchMatchLocation.Type;
+
+export const SpaceSearchInput = Schema.Struct({
+  spaceId: SpaceId,
+  query: Schema.String,
+  limit: Schema.optional(PositiveInt),
+});
+export type SpaceSearchInput = typeof SpaceSearchInput.Type;
+
+export const SpaceSearchHit = Schema.Struct({
+  pageId: SpacePageId,
+  title: Schema.String,
+  snippet: Schema.String,
+  matchedIn: SpaceSearchMatchLocation,
+  blockId: Schema.NullOr(SpaceBlockId),
+});
+export type SpaceSearchHit = typeof SpaceSearchHit.Type;
+
+export const SpaceSearchResult = Schema.Struct({
+  results: Schema.Array(SpaceSearchHit),
+});
+export type SpaceSearchResult = typeof SpaceSearchResult.Type;
+
+/** How one Space page links to another. */
+export const SpaceLinkKind = Schema.Literals(["subpage_link", "wikilink", "page_link"]);
+export type SpaceLinkKind = typeof SpaceLinkKind.Type;
+
+/** Why a link does not resolve to a live page. */
+export const SpaceDeadLinkReason = Schema.Literals(["missing", "trashed"]);
+export type SpaceDeadLinkReason = typeof SpaceDeadLinkReason.Type;
+
+export const SpaceOutgoingLink = Schema.Struct({
+  blockId: SpaceBlockId,
+  kind: SpaceLinkKind,
+  raw: Schema.String,
+  label: Schema.String,
+  targetPageId: Schema.NullOr(SpacePageId),
+  targetTitle: Schema.NullOr(Schema.String),
+  dead: Schema.Boolean,
+  reason: Schema.NullOr(SpaceDeadLinkReason),
+});
+export type SpaceOutgoingLink = typeof SpaceOutgoingLink.Type;
+
+export const SpaceBacklink = Schema.Struct({
+  sourcePageId: SpacePageId,
+  sourceTitle: Schema.String,
+  blockId: SpaceBlockId,
+  kind: SpaceLinkKind,
+  label: Schema.String,
+  snippet: Schema.String,
+});
+export type SpaceBacklink = typeof SpaceBacklink.Type;
+
+export const SpacePageLinksResult = Schema.Struct({
+  pageId: SpacePageId,
+  outgoing: Schema.Array(SpaceOutgoingLink),
+  backlinks: Schema.Array(SpaceBacklink),
+});
+export type SpacePageLinksResult = typeof SpacePageLinksResult.Type;
+
+export const SpaceDeadLink = Schema.Struct({
+  sourcePageId: SpacePageId,
+  sourceTitle: Schema.String,
+  blockId: SpaceBlockId,
+  kind: SpaceLinkKind,
+  raw: Schema.String,
+  label: Schema.String,
+  targetPageId: Schema.NullOr(SpacePageId),
+  targetTitle: Schema.NullOr(Schema.String),
+  reason: SpaceDeadLinkReason,
+});
+export type SpaceDeadLink = typeof SpaceDeadLink.Type;
+
+export const SpaceDeadLinksInput = Schema.Struct({
+  spaceId: SpaceId,
+});
+export type SpaceDeadLinksInput = typeof SpaceDeadLinksInput.Type;
+
+export const SpaceDeadLinksResult = Schema.Struct({
+  deadLinks: Schema.Array(SpaceDeadLink),
+});
+export type SpaceDeadLinksResult = typeof SpaceDeadLinksResult.Type;
+
 // Decks
 
 /** A new deck with one blank slide. */

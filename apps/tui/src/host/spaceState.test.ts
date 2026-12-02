@@ -1355,3 +1355,173 @@ describe("projects in the Space's pages", () => {
     expect(t.view().title).toBe("space · Research");
   });
 });
+
+describe("Space search and links", () => {
+  test("searches pages via space.search and opens the selected hit", async () => {
+    const t = inResearch([page("p1", "Roadmap"), page("p2", "Architecture")]);
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("architecture");
+    expect(t.view().view).toBe("search");
+    expect(t.view().title).toBe("search · Research · architecture");
+    expect(t.calls.at(-1)).toEqual(
+      expect.objectContaining({
+        method: "space.search",
+        payload: expect.objectContaining({ spaceId: "s1", query: "architecture" }),
+      }),
+    );
+    t.reply("space.search", {
+      results: [
+        {
+          pageId: "p2",
+          title: "Architecture",
+          snippet: "System architecture overview",
+          matchedIn: "title",
+          blockId: null,
+        },
+      ],
+    });
+    await t.controller.settled();
+    expect(t.texts("searchHit")).toEqual(["Architecture — System architecture overview"]);
+    t.select("searchHit:p2");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().view).toBe("page");
+    expect(t.view().title).toBe("page · Architecture");
+  });
+
+  test("shows outgoing links, backlinks, and dead links and navigates on Enter", async () => {
+    const t = inResearch([page("p1", "Roadmap"), page("p2", "Architecture")]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    t.controller.dispatch("space.links", {});
+    expect(t.view().view).toBe("links");
+    expect(t.view().title).toBe("links · Roadmap");
+    t.reply("space.page.links", {
+      outgoing: [
+        {
+          blockId: "b1",
+          kind: "wikilink",
+          raw: "[[Architecture]]",
+          label: "Architecture",
+          targetPageId: "p2",
+          targetTitle: "Architecture",
+          dead: false,
+          reason: null,
+        },
+      ],
+      backlinks: [
+        {
+          sourcePageId: "p2",
+          sourceTitle: "Architecture",
+          blockId: "b2",
+          kind: "wikilink",
+          label: "Roadmap",
+          snippet: "See [[Roadmap]]",
+        },
+      ],
+    });
+    t.reply("space.links.dead", {
+      deadLinks: [
+        {
+          sourcePageId: "p1",
+          sourceTitle: "Roadmap",
+          blockId: "b3",
+          kind: "wikilink",
+          raw: "[[Missing]]",
+          label: "Missing",
+          targetPageId: null,
+          targetTitle: "Missing",
+          reason: "missing",
+        },
+      ],
+    });
+    await t.controller.settled();
+    expect(t.texts("link")).toEqual(["Architecture"]);
+    expect(t.texts("backlink")).toEqual(["Architecture — See [[Roadmap]]"]);
+    expect(t.texts("deadLink")).toEqual(["Roadmap → Missing (missing)"]);
+    t.select("link:0");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().view).toBe("page");
+    expect(t.view().title).toBe("page · Architecture");
+  });
+
+  const outgoing = (blockId: string, targetPageId: string, targetTitle: string) => ({
+    blockId,
+    kind: "wikilink",
+    raw: `[[${targetTitle}]]`,
+    label: targetTitle,
+    targetPageId,
+    targetTitle,
+    dead: false,
+    reason: null,
+  });
+
+  /** Roadmap's links view, answered with `links` going out. */
+  const roadmapLinks = async (links: ReadonlyArray<ReturnType<typeof outgoing>>) => {
+    const t = inResearch([page("p1", "Roadmap"), page("p2", "Architecture")]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    t.controller.dispatch("space.links", {});
+    t.reply("space.page.links", { outgoing: links, backlinks: [] });
+    t.reply("space.links.dead", { deadLinks: [] });
+    await t.controller.settled();
+    return t;
+  };
+
+  test("two links to one page are two rows, each selectable", async () => {
+    const t = await roadmapLinks([
+      outgoing("b1", "p2", "Architecture"),
+      outgoing("b2", "p2", "Architecture"),
+    ]);
+    const keys = t
+      .view()
+      .rows.filter((row) => row.kind === "link" && row.first)
+      .map((row) => row.key);
+    expect(keys).toEqual(["link:0", "link:1"]);
+    t.select("link:1");
+    const marked = t
+      .view()
+      .rows.filter((row) => row.kind === "link" && row.text.startsWith("▸"))
+      .map((row) => row.key);
+    expect(marked).toEqual(["link:1"]);
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().title).toBe("page · Architecture");
+  });
+
+  test("refreshing the links view asks again about the page it shows", async () => {
+    const t = await roadmapLinks([outgoing("b1", "p2", "Architecture")]);
+    t.controller.dispatch("space.links", {});
+    expect(t.view().view).toBe("links");
+    expect(t.view().title).toBe("links · Roadmap");
+    expect(t.calls.filter((call) => call.method === "space.page.links").at(-1)!.payload).toEqual(
+      expect.objectContaining({ pageId: "p1" }),
+    );
+    expect(t.statuses).not.toContain("Open or select a page to see its links.");
+  });
+
+  test("editing keys do nothing in the search and links views", async () => {
+    const t = await roadmapLinks([outgoing("b1", "p2", "Architecture")]);
+    const before = t.calls.length;
+    const asked = t.asks.length;
+    for (const action of ["space.delete", "space.new", "space.edit", "space.move", "space.tick"]) {
+      expect(t.controller.dispatch(action, {})).toBe(true);
+    }
+    expect(t.calls.length).toBe(before);
+    expect(t.asks.length).toBe(asked);
+    expect(t.view().view).toBe("links");
+    const actions = t.controller.commands().map((command) => command.action);
+    expect(actions).toContain("space.links");
+    expect(actions).toContain("space.search");
+    expect(actions).not.toContain("space.new");
+    expect(actions).not.toContain("space.delete");
+
+    t.controller.dispatch("space.search", {});
+    t.asks.at(-1)!.onSubmit("road");
+    expect(t.view().view).toBe("search");
+    const searching = t.calls.length;
+    for (const action of ["space.delete", "space.new", "space.edit"]) {
+      t.controller.dispatch(action, {});
+    }
+    expect(t.calls.length).toBe(searching);
+    expect(t.controller.commands().map((command) => command.action)).not.toContain("space.edit");
+  });
+});
