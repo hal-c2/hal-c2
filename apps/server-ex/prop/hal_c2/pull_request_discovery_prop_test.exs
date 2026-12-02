@@ -2,15 +2,17 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   @moduledoc """
   A state machine over `HalC2.PullRequests.Discovery` and the GitHub reads it makes
   through `HalC2.PullRequests.Branches`: three threads, each in a worktree of its own in
-  one GitHub repository, on branches whose pull requests open and merge, threads
-  switching branch, and the minute sweep. The model checks what the sweep promises
+  one GitHub repository, on branches whose pull requests open and merge, forks opening
+  pull requests from branches of the same names, threads switching branch, and the
+  minute sweep. The model checks what the sweep promises
   (`features/mc/orchestration/pull-request-links.feature`):
 
   - a sweep reads the repository's open pull requests once, however many threads and
     worktrees it has;
   - a branch is asked about on its own only when it shows no open pull request, and
     not at all once nothing has changed for two sweeps;
-  - a thread on a branch with an open pull request records it.
+  - a thread on a branch with an open pull request records it;
+  - a fork's pull request is never a thread's, though its branch has the same name.
   """
 
   use ExUnit.Case, async: false
@@ -108,9 +110,11 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     {world, _} = :persistent_term.get({__MODULE__, :world})
     :ets.insert(world, {{:asked, System.unique_integer([:monotonic])}, branch})
 
-    case :ets.lookup(world, {:pr, branch}) do
-      [{_, {number, state}}] -> {:ok, pull(number, branch, state)}
-      [] -> {:ok, nil}
+    # `gh pr list --head` matches a fork's branch too; the repository's own comes first.
+    case {:ets.lookup(world, {:pr, branch}), :ets.lookup(world, {:fork, branch})} do
+      {[{_, {number, state}}], _} -> {:ok, pull(number, branch, state)}
+      {[], [{_, number}]} -> {:ok, fork_pull(number, branch)}
+      {[], []} -> {:ok, nil}
     end
   end
 
@@ -122,20 +126,26 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       for {{:pr, branch}, {number, "open"}} <- :ets.tab2list(world),
           do: pull(number, branch, "open")
 
-    {:ok, %{pulls: pulls, complete: true}}
+    forks = for {{:fork, branch}, number} <- :ets.tab2list(world), do: fork_pull(number, branch)
+    {:ok, %{pulls: forks ++ pulls, complete: true}}
   end
 
   defp pull(number, branch, state),
     do: %{"number" => number, "url" => "#{@url}#{number}", "state" => state, "headRef" => branch}
 
+  defp fork_pull(number, branch),
+    do: number |> pull(branch, "open") |> Map.put("crossRepository", true)
+
   # --- model ----------------------------------------------------------------------
 
   # world: branch => {number, "open" | "merged"}; on: thread => branch; moved: threads
   # that switched branch; changed: whether a thread switched since the last sweep;
-  # quiet: sweeps since anything changed.
+  # quiet: sweeps since anything changed; forks: branch => a fork's open pull request
+  # from a branch of that name.
   def initial_state,
     do: %{
       world: %{},
+      forks: %{},
       next: 1,
       on: Map.new(Enum.zip(@threads, @branches)),
       moved: MapSet.new(),
@@ -146,6 +156,7 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   def command(state) do
     open = for {b, {_, "open"}} <- state.world, do: b
     free = Enum.reject(@branches, &Map.has_key?(state.world, &1))
+    forkless = Enum.reject(@branches, &Map.has_key?(state.forks, &1))
 
     frequency(
       [
@@ -153,12 +164,19 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         {1, {:call, __MODULE__, :switch, [oneof(@threads), oneof(@branches)]}}
       ] ++
         if(free != [], do: [{2, {:call, __MODULE__, :open, [oneof(free), state.next]}}], else: []) ++
-        if(open != [], do: [{2, {:call, __MODULE__, :merge, [oneof(open)]}}], else: [])
+        if(open != [], do: [{2, {:call, __MODULE__, :merge, [oneof(open)]}}], else: []) ++
+        if(forkless != [],
+          do: [{1, {:call, __MODULE__, :fork, [oneof(forkless), state.next]}}],
+          else: []
+        )
     )
   end
 
   def precondition(state, {:call, _, :open, [branch, number]}),
     do: not Map.has_key?(state.world, branch) and number == state.next
+
+  def precondition(state, {:call, _, :fork, [branch, number]}),
+    do: not Map.has_key?(state.forks, branch) and number == state.next
 
   def precondition(state, {:call, _, :merge, [branch]}),
     do: match?({_, "open"}, state.world[branch])
@@ -172,6 +190,9 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
         next: number + 1,
         quiet: 0
     }
+
+  def next_state(state, _result, {:call, _, :fork, [branch, number]}),
+    do: %{state | forks: Map.put(state.forks, branch, number), next: number + 1, quiet: 0}
 
   def next_state(state, _result, {:call, _, :merge, [branch]}),
     do: %{state | world: Map.update!(state.world, branch, &put_elem(&1, 1, "merged")), quiet: 0}
@@ -205,7 +226,10 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
           result.records[t] == open[state.on[t]]
       end)
 
-    reads? and alone? and quiet? and recorded?
+    forks = MapSet.new(Map.values(state.forks))
+    not_forks? = Enum.all?(result.records, fn {_, n} -> not MapSet.member?(forks, n) end)
+
+    reads? and alone? and quiet? and recorded? and not_forks?
   end
 
   def postcondition(_state, _call, _result), do: true
@@ -215,6 +239,11 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   def open(branch, number) do
     {world, _} = :persistent_term.get({__MODULE__, :world})
     :ets.insert(world, {{:pr, branch}, {number, "open"}})
+  end
+
+  def fork(branch, number) do
+    {world, _} = :persistent_term.get({__MODULE__, :world})
+    :ets.insert(world, {{:fork, branch}, number})
   end
 
   def merge(branch) do

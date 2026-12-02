@@ -229,11 +229,20 @@ defmodule HalC2.PullRequests.Discovery do
 
   # Where a group's branch answer comes from: the repository's open pull requests
   # (`:open`), a look-up of the branch alone (`:ask`), or nowhere (`:skip`, its threads
-  # had the answer and nothing changed since; `:none`, no branch).
+  # had the answer and nothing changed since; `:none`, no branch). A branchless group
+  # whose repository could not be read keeps the failure, so a branch pull request it
+  # still shows is not cleared, and it is swept again, before its commit could be
+  # matched (`heads/2`).
   defp source(p, open, state) do
     case branch(p) && open[repository(p)] do
       nil ->
-        Map.merge(p, %{source: :none, answer: nil, fetched?: false})
+        answer =
+          case branch(p) == nil and p.remote != nil and open[repository(p)] do
+            {{:error, _} = error, _} -> error
+            _ -> nil
+          end
+
+        Map.merge(p, %{source: :none, answer: answer, fetched?: false})
 
       {{:ok, %{pulls: pulls, complete: complete?}}, read?} ->
         case open_pull(pulls, branch(p)) do
@@ -253,8 +262,10 @@ defmodule HalC2.PullRequests.Discovery do
     end
   end
 
-  # The most recently updated open pull request whose head is `branch`.
-  defp open_pull(pulls, branch), do: Enum.find(pulls, &(&1["headRef"] == branch))
+  # The most recently updated open pull request whose head is `branch` of the repository
+  # itself; a fork's branch of the same name is someone else's.
+  defp open_pull(pulls, branch),
+    do: Enum.find(pulls, &(&1["headRef"] == branch and &1["crossRepository"] != true))
 
   # What a thread's branch answer was decided from; the same again needs no new ask.
   defp asked_key(row),
@@ -355,15 +366,19 @@ defmodule HalC2.PullRequests.Discovery do
   end
 
   # `{:ok, pull request or nil}` when the branch's answer belongs to the project's own
-  # repository, `:mismatch` when it does not, `:error` when there is none. A default
-  # branch counts only while its pull request is open: merged ones there are reverse
-  # merges.
+  # repository, `:mismatch` when it does not, `:error` when there is none. A fork's
+  # branch of the same name is not the branch. A default branch counts only while its
+  # pull request is open: merged ones there are reverse merges.
+  defp detected(%{group: [%{"branch" => nil} | _]}, {:error, _}), do: :error
   defp detected(%{group: [%{"branch" => nil} | _]}, _answer), do: {:ok, nil}
 
   defp detected(%{group: [%{"branch" => branch} | _]} = p, answer) do
     case answer do
       {:ok, %{} = pr} ->
         cond do
+          pr["crossRepository"] == true ->
+            {:ok, nil}
+
           not own?(p, pr["url"]) ->
             :mismatch
 

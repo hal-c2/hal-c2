@@ -242,6 +242,37 @@ defmodule HalC2.PullRequestSyncTest do
     assert length(calls(dir, "pr list")) == 1
   end
 
+  test "a branch's own look-up finds the repository's pull request past a fork's of the same name",
+       %{root: root} do
+    fork = %{
+      "number" => 9,
+      "url" => "#{@url}9",
+      "state" => "OPEN",
+      "headRefName" => "feature-5",
+      "isCrossRepository" => true
+    }
+
+    own = %{"number" => 5, "url" => "#{@url}5", "state" => "MERGED", "headRefName" => "feature-5"}
+
+    rules!(Path.dirname(root), [
+      %{"args" => ["pr list", "--head feature-5"], "stdout" => [fork, own]}
+    ])
+
+    {"project", project} = HalC2.Shell.row(node(), "p1")
+    remote = Discovery.remote(root)
+
+    assert {:ok, %{"number" => 5, "state" => "merged"}} =
+             Discovery.branch_pull_request(project, remote, root, "feature-5", fresh: true)
+
+    # A fork's alone is not the branch's.
+    rules!(Path.dirname(root), [
+      %{"args" => ["pr list", "--head feature-5"], "stdout" => [fork]}
+    ])
+
+    assert {:ok, nil} =
+             Discovery.branch_pull_request(project, remote, root, "feature-5", fresh: true)
+  end
+
   test "a synced link brings its stack's other layers, but never one the user unlinked", %{
     dir: dir
   } do

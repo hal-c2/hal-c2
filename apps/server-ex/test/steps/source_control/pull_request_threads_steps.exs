@@ -20,6 +20,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
 
   @repository "acme/shop"
   @url "https://github.com/acme/shop/pull/42"
+  @open_list_failure "HTTP 502: Bad Gateway\n"
 
   # --- resolving and preparing ---------------------------------------------------------
 
@@ -938,6 +939,47 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
 
   step "someone opens a pull request for {string} on GitHub", %{args: [branch]} = context do
     branch_answer(context, branch, 42, "OPEN")
+  end
+
+  step "{string} opens a pull request from their fork's branch {string}",
+       %{args: [owner, branch]} = context do
+    pull = %{
+      "number" => 46,
+      "url" => "https://github.com/acme/shop/pull/46",
+      "state" => "OPEN",
+      "headRefName" => branch,
+      "isCrossRepository" => true,
+      "headRepositoryOwner" => %{"login" => owner}
+    }
+
+    World.cli_rules(context, [
+      %{"args" => ["pr list", "--head #{branch}"], "stdout" => [pull]},
+      %{"repository" => "acme/shop", "stdin" => ["PullRequestListOpen"], "pulls" => [pull]}
+    ])
+  end
+
+  step "GitHub fails to list the repository's open pull requests", context do
+    World.cli_rules(context, %{
+      "args" => ["graphql"],
+      "stdin" => ["PullRequestListOpen"],
+      "stderr" => @open_list_failure,
+      "exit" => 1
+    })
+  end
+
+  # The failure's wait has passed: the rule is gone and nothing is held.
+  step "GitHub lists the repository's open pull requests again", context do
+    rules = context.cli.rules |> File.read!() |> JSON.decode!()
+    kept = Enum.reject(rules, &(&1["stderr"] == @open_list_failure))
+    File.write!(context.cli.rules, JSON.encode!(kept))
+    :ok = HalC2.PullRequests.Branches.forget()
+    context
+  end
+
+  step "{string} still shows pull request {int} as its branch's",
+       %{args: [title, number]} = context do
+    assert %{"number" => ^number} = World.thread(context, title)["branchPullRequest"]
+    context
   end
 
   # The MC sweeps unsettled threads every minute (`Discovery`'s timer); the sweep is

@@ -20,6 +20,9 @@ defmodule HalC2.PullRequests.GitHub do
   @list_fields "number,title,url,author,headRefName,headRefOid,baseRefName,state,isDraft,mergeable,reviewDecision,additions,deletions,createdAt,updatedAt,mergedAt,reviewRequests,latestReviews,labels,statusCheckRollup"
   @list_page 50
   @list_least_page 10
+  # The most pull requests one `--head` look-up of a branch reads, so the repository's
+  # own is found past forks' branches of the same name (`branch_pull_request/2`).
+  @head_most 10
   # The most open pull requests one read of a repository takes in (`open_pull_requests/3`).
   @open_most 2_000
   @list_states %{"open" => ["OPEN"], "closed" => ["CLOSED"], "merged" => ["MERGED"]}
@@ -152,7 +155,7 @@ defmodule HalC2.PullRequests.GitHub do
     repository(owner: $owner, name: $name) {
       pullRequests(states: [OPEN], first: $first, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
         pageInfo { hasNextPage endCursor }
-        nodes { number title url state isDraft headRefName headRefOid baseRefName updatedAt }
+        nodes { number title url state isDraft headRefName headRefOid baseRefName updatedAt isCrossRepository }
       }
     }
   }
@@ -1170,38 +1173,40 @@ defmodule HalC2.PullRequests.GitHub do
   @doc """
   The newest pull request whose head is `branch`, in whichever repository `gh` reads
   the checkout at `cwd` against: `%{"number", "url", "state", "title", "baseRef",
-  "headRef", "headSha", "isDraft", "updatedAt", "mergedAt", "closedAt"}`, or nil. Every reader of
-  this answer asks it through `HalC2.PullRequests.Branches`.
+  "headRef", "headSha", "isDraft", "updatedAt", "mergedAt", "closedAt",
+  "crossRepository"}`, or nil. `--head` matches a fork's branch of the same name too, so
+  one from the repository itself is preferred and `crossRepository` says when it is a
+  fork's. Every reader of this answer asks it through `HalC2.PullRequests.Branches`.
   """
   def branch_pull_request(cwd, branch) do
     args =
-      ~w(pr list --state all --limit 1 --json number,title,url,baseRefName,headRefName,headRefOid,state,isDraft,updatedAt,mergedAt,closedAt --head) ++
+      ~w(pr list --state all --limit #{@head_most} --json number,title,url,baseRefName,headRefName,headRefOid,state,isDraft,updatedAt,mergedAt,closedAt,isCrossRepository --head) ++
         [branch]
 
     # A status read waits on it, so a hung `gh` gives up sooner than the 30 s default.
-    case gh_json(cwd, args, timeout: 10_000) do
-      {:ok, [%{"number" => number, "url" => url} = pr | _]}
-      when is_integer(number) and is_binary(url) ->
-        {:ok,
-         %{
-           "number" => number,
-           "url" => url,
-           "state" => state(pr),
-           "title" => pr["title"],
-           "baseRef" => pr["baseRefName"],
-           "headRef" => pr["headRefName"],
-           "headSha" => trimmed(pr["headRefOid"]),
-           "isDraft" => pr["isDraft"] == true,
-           "updatedAt" => pr["updatedAt"],
-           "mergedAt" => trimmed(pr["mergedAt"]),
-           "closedAt" => trimmed(pr["closedAt"])
-         }}
-
-      {:ok, _} ->
-        {:ok, nil}
-
-      error ->
-        error
+    with {:ok, prs} when is_list(prs) <- gh_json(cwd, args, timeout: 10_000),
+         valid = Enum.filter(prs, &(is_integer(&1["number"]) and is_binary(&1["url"]))),
+         %{"number" => number, "url" => url} = pr <-
+           Enum.find(valid, &(&1["isCrossRepository"] != true)) || List.first(valid) do
+      {:ok,
+       %{
+         "number" => number,
+         "url" => url,
+         "state" => state(pr),
+         "title" => pr["title"],
+         "baseRef" => pr["baseRefName"],
+         "headRef" => pr["headRefName"],
+         "headSha" => trimmed(pr["headRefOid"]),
+         "isDraft" => pr["isDraft"] == true,
+         "updatedAt" => pr["updatedAt"],
+         "mergedAt" => trimmed(pr["mergedAt"]),
+         "closedAt" => trimmed(pr["closedAt"]),
+         "crossRepository" => pr["isCrossRepository"] == true
+       }}
+    else
+      {:ok, _} -> {:ok, nil}
+      nil -> {:ok, nil}
+      error -> error
     end
   end
 
@@ -1234,7 +1239,8 @@ defmodule HalC2.PullRequests.GitHub do
               "isDraft" => pr["isDraft"] == true,
               "updatedAt" => pr["updatedAt"],
               "mergedAt" => nil,
-              "closedAt" => nil
+              "closedAt" => nil,
+              "crossRepository" => pr["isCrossRepository"] == true
             }
 
       {:ok, %{pulls: pulls, complete: not more}}
