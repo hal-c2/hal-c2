@@ -59,16 +59,26 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
         {:error, "A hub needs its management key."}
 
       true ->
+        existing = list(dir)
+
+        # An address already known keeps its hub's id (a migrated hub's id
+        # is the one it had in core settings, not one made from its URL):
+        # re-adding it updates that hub instead of adding a second one.
+        id =
+          case Enum.find(existing, &(&1["url"] == url)) do
+            %{"id" => id} -> id
+            nil -> id_for_url(url)
+          end
+
         hub = %{
-          "id" => id_for_url(url),
+          "id" => id,
           "label" => if(label == "", do: nil, else: label),
           "url" => url,
           "enabled" => true
         }
 
         hubs =
-          dir
-          |> list()
+          existing
           |> Enum.reject(&(&1["id"] == hub["id"]))
           |> Kernel.++([hub])
 
@@ -138,6 +148,10 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
       end
 
     if File.exists?(Path.join(dir, "hubs.json")) or not is_map(legacy) do
+      # Already adopted (perhaps by a run that stopped before cleaning up).
+      if is_map(settings["legacyHubs"]),
+        do: HalC2.Settings.update(&drop_legacy_hubs(&1))
+
       :ok
     else
       hubs =
@@ -154,7 +168,11 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
         end
 
       save(dir, hubs)
-      if from_core?, do: HalC2.Settings.update(&Map.delete(&1, "usageLimitSources"))
+
+      if from_core?,
+        do: HalC2.Settings.update(&Map.delete(&1, "usageLimitSources")),
+        else: HalC2.Settings.update(&drop_legacy_hubs(&1))
+
       Enum.each(Map.keys(legacy), &File.rm(legacy_key_path(&1)))
       :ok
     end
@@ -164,6 +182,22 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
     _ -> :ok
   catch
     :exit, _ -> :ok
+  end
+
+  # The adopted hubs' landing place has served its purpose; it must not stay
+  # in the plugin's settings, pushed to clients.
+  defp drop_legacy_hubs(settings) do
+    case get_in(settings, ["plugins", "cliproxyapi", "settings"]) do
+      %{} = plugin_settings ->
+        put_in(
+          settings,
+          ["plugins", "cliproxyapi", "settings"],
+          Map.delete(plugin_settings, "legacyHubs")
+        )
+
+      _ ->
+        settings
+    end
   end
 
   # A key the core sealed in its secret store; a document still carrying one
@@ -213,10 +247,13 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
     do: Path.join([dir, "hub-keys", Base.url_encode64(to_string(id), padding: false) <> ".key"])
 
   # Written only after the file is the user's alone (as the plugin's other
-  # ledgers and keys are).
+  # ledgers and keys are), and moved into place whole: a crash mid-write
+  # leaves the old ledger standing, never an empty one.
   defp private(path, contents) do
-    File.write!(path, "")
-    File.chmod!(path, 0o600)
-    File.write!(path, contents)
+    tmp = path <> ".tmp"
+    File.write!(tmp, "")
+    File.chmod!(tmp, 0o600)
+    File.write!(tmp, contents)
+    File.rename!(tmp, path)
   end
 end

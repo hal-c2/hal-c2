@@ -237,6 +237,16 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert %{mode: mode} = File.stat!(path)
     assert Bitwise.band(mode, 0o777) == 0o600
     refute File.read!(Path.join(dir, "hubs.json")) =~ @key
+
+    # The ledger is replaced whole (a temp file renamed into place), 0600,
+    # with nothing half-written left behind; a stray temp a crash orphaned
+    # never stands in for it.
+    assert %{mode: ledger_mode} = File.stat!(Path.join(dir, "hubs.json"))
+    assert Bitwise.band(ledger_mode, 0o777) == 0o600
+    assert Path.wildcard(Path.join(dir, "**/*.tmp")) == []
+    File.write!(Path.join(dir, "hubs.json.tmp"), "")
+    assert [%{"id" => id}] = Hubs.list(dir)
+    assert id == hub["id"]
     assert Hubs.key(dir, hub["id"]) == @key
 
     # A new key replaces it; removal forgets it.
@@ -329,6 +339,13 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
       "other-kind" => %{"kind" => "something-else", "url" => url}
     }
 
+    # As the bundled migration left it: in the plugin's own settings.
+    HalC2.Settings.update(fn settings ->
+      Map.put(settings, "plugins", %{
+        "cliproxyapi" => %{"settings" => %{"legacyHubs" => legacy}}
+      })
+    end)
+
     assert Hubs.migrate_legacy(dir, %{"legacyHubs" => legacy}) == :ok
 
     assert [%{"id" => "hub-old", "label" => "Old hub", "url" => ^url, "enabled" => false}] =
@@ -337,6 +354,14 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert Hubs.key(dir, "hub-old") == @key
     refute Map.has_key?(HalC2.Settings.settings(), "usageLimitSources")
     refute File.exists?(sealed)
+
+    # Adopted, the landing place does not stay in settings pushed to clients.
+    refute get_in(HalC2.Settings.settings(), [
+             "plugins",
+             "cliproxyapi",
+             "settings",
+             "legacyHubs"
+           ])
 
     # A second run with a ledger of its own adopts nothing.
     HalC2.Settings.update(
@@ -361,6 +386,34 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert [%{"id" => "hub-hand", "url" => ^url}] = Hubs.list(by_hand)
     assert Hubs.key(by_hand, "hub-hand") == "plain-key"
     refute Map.has_key?(HalC2.Settings.settings(), "usageLimitSources")
+  end
+
+  test "re-adding a migrated hub's address updates it under its own id", %{
+    url: url,
+    dir: dir,
+    home: home
+  } do
+    Application.put_env(:hal_c2, :home, home)
+    start_supervised!(HalC2.Settings)
+
+    legacy = %{
+      "hub-old" => %{"kind" => "cliproxy", "label" => "Old hub", "url" => url}
+    }
+
+    assert Hubs.migrate_legacy(dir, %{"legacyHubs" => legacy}) == :ok
+    assert [%{"id" => "hub-old"}] = Hubs.list(dir)
+
+    # The id made from the URL would be another one; the address is what
+    # makes it the same hub, so it stays one hub with the new key.
+    assert {:ok, hub} = Hubs.add(dir, %{"url" => url, "key" => "next-key"})
+    assert hub["id"] == "hub-old"
+    assert [%{"id" => "hub-old", "url" => ^url}] = Hubs.list(dir)
+    assert Hubs.key(dir, "hub-old") == "next-key"
+
+    # A new address still gets an id made from it.
+    assert {:ok, other} = Hubs.add(dir, %{"url" => "http://hub.invalid", "key" => @key})
+    assert other["id"] == "cliproxy-hub.invalid"
+    assert length(Hubs.list(dir)) == 2
   end
 
   defp key_path(dir, id),

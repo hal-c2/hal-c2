@@ -72,7 +72,7 @@
       "key": "legacyHubs",
       "label": "Hubs from before they moved here",
       "type": "object",
-      "description": "Set once by the upgrade that moved usage limit hubs from core settings into this plugin. The plugin adopts them into its own ledger the first time it runs; this is only their landing place and holds no keys."
+      "description": "Set once by the upgrade that moved usage limit hubs from core settings into this plugin. The plugin adopts them into its own ledger the first time it runs and then removes this; it is only their landing place and holds no keys, which the MC seals in its secret store for the adoption to read."
     }
   ],
   "migration": {
