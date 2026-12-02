@@ -82,6 +82,9 @@ pub(super) struct FormField {
     control: String,
     options: Vec<(String, String)>,
     keep_empty: bool,
+    // The manifest declares a boolean: it edits as text (`true`/`false`)
+    // and saves as a JSON boolean, the only kind the MC takes for it.
+    boolean: bool,
 }
 
 impl From<&Field> for FormField {
@@ -98,6 +101,7 @@ impl From<&Field> for FormField {
                 .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
                 .collect(),
             keep_empty: field.keep_empty,
+            boolean: false,
         }
     }
 }
@@ -139,8 +143,12 @@ pub(super) fn manifest_fields(entry: &Json) -> Vec<FormField> {
                     description: str_at(field, "description").to_owned(),
                     placeholder: str_at(field, "placeholder").to_owned(),
                     control: control.to_owned(),
+                    // A disabled option is not one this form offers: the
+                    // MC refuses its value, so it is neither listed nor
+                    // picked as the value a select starts on.
                     options: array_at(field, "options")
                         .iter()
+                        .filter(|option| !super::bool_at(option, "disabled"))
                         .map(|option| {
                             (
                                 str_at(option, "value").to_owned(),
@@ -149,6 +157,7 @@ pub(super) fn manifest_fields(entry: &Json) -> Vec<FormField> {
                         })
                         .collect(),
                     keep_empty: str_at(field, "clearWhenEmpty") == "persist",
+                    boolean: str_at(field, "type") == "boolean",
                 },
             )
         })
@@ -157,13 +166,27 @@ pub(super) fn manifest_fields(entry: &Json) -> Vec<FormField> {
     declared.into_iter().map(|(_, _, field)| field).collect()
 }
 
+/// What a field's typed text saves as: a JSON boolean for a boolean field
+/// (`true`/`false`, trimmed, any case), and the text itself otherwise —
+/// including words a boolean cannot take, which the MC then refuses.
+fn field_value(field: &FormField, text: &str) -> Json {
+    if field.boolean {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "true" => return Json::Bool(true),
+            "false" => return Json::Bool(false),
+            _ => {}
+        }
+    }
+    Json::String(text.to_owned())
+}
+
 /// A driver's form fields: its manifest's, when the MC sent them on a
 /// provider entry, and the static table only as the fallback for an MC (or a
-/// driver) that declares none.
+/// driver) that declares none at all. A declaration of only hidden fields
+/// is still a declaration: its form is empty, not the static table's.
 fn form_fields(driver: &str, entry: &Json) -> Vec<FormField> {
-    let declared = manifest_fields(entry);
-    if !declared.is_empty() {
-        return declared;
+    if !array_at(entry, "instanceSettings").is_empty() {
+        return manifest_fields(entry);
     }
     drivers::find(driver)
         .map(|d| d.fields.iter().map(FormField::from).collect())
@@ -410,15 +433,15 @@ impl ProviderSettings {
                 let Some(found) = field(&driver, &entry, &input_string(payload, "key")) else {
                     return true;
                 };
-                let key = found.key;
-                let keep_empty = found.keep_empty;
                 let value = input_string(payload, "value");
+                let typed = field_value(&found, &value);
+                let key = found.key;
+                let keep_empty = found.keep_empty && !found.boolean;
                 self.edit_instance(
                     engine,
                     &instance_id,
                     move |instance| {
-                        let mut instance =
-                            instances::with_config(instance, &key, &Json::String(value.clone()));
+                        let mut instance = instances::with_config(instance, &key, &typed);
                         if keep_empty && value.trim().is_empty() {
                             let mut config = object_at(&instance, "config");
                             config.insert(key.clone(), Json::String(String::new()));
@@ -652,12 +675,18 @@ impl ProviderSettings {
                     .get(&wizard.driver)
                     .cloned()
                     .unwrap_or_default();
+                let value = input_string(payload, "value");
                 let config = instances::with_config(
                     json!({"config": current}),
                     &found.key,
-                    &Json::String(input_string(payload, "value")),
+                    &field_value(&found, &value),
                 );
-                let config = object_at(&config, "config");
+                let mut config = object_at(&config, "config");
+                // As when editing an instance: a `persist` field cleared
+                // keeps its key, set empty, instead of losing it.
+                if found.keep_empty && !found.boolean && value.trim().is_empty() {
+                    config.insert(found.key.clone(), Json::String(String::new()));
+                }
                 wizard.config.insert(wizard.driver.clone(), config);
             }
             "providerSettings.wizardStep" | "providerSettings.wizardSubmit" => {

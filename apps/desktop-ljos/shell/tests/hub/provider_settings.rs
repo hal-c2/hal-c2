@@ -355,6 +355,35 @@ fn the_wizard_adds_an_instance_named_after_its_label() {
 }
 
 #[test]
+fn the_wizard_keeps_a_cleared_persist_field_as_an_empty_value() {
+    let mut codex = provider("codex", "codex");
+    codex["instanceSettings"] = json!([
+        {"key": "homePath", "label": "Home", "type": "text", "clearWhenEmpty": "persist"},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![codex], true);
+
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    hub.dispatch("providerSettings.wizardLabel", json!({"label": "Work"}));
+    hub.dispatch("providerSettings.wizardStep", json!({"step": 2}));
+    hub.dispatch(
+        "providerSettings.wizardField",
+        json!({"key": "homePath", "value": "/work"}),
+    );
+    hub.dispatch(
+        "providerSettings.wizardField",
+        json!({"key": "homePath", "value": ""}),
+    );
+    hub.dispatch("providerSettings.wizardSubmit", json!({}));
+
+    assert_eq!(
+        written(&hub)["providerInstances"]["codex_work"]["config"],
+        json!({"homePath": ""}),
+        "a cleared persist field keeps its key, as when editing an instance"
+    );
+    accept_write(&hub, 2);
+}
+
+#[test]
 fn a_taken_instance_id_keeps_the_wizard_on_identity() {
     let (hub, _dir) = codex_and_claude();
     hub.dispatch("providerSettings.wizardOpen", json!({}));
@@ -566,6 +595,60 @@ fn manifest_fields_build_the_form_and_save() {
     assert_eq!(
         written(&hub)["providerInstances"]["grok"]["config"]["binaryPath"],
         "/opt/grok"
+    );
+    accept_write(&hub, 2);
+}
+
+#[test]
+fn disabled_manifest_options_are_not_offered_or_started_on() {
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "authMethod", "label": "Sign-in method", "type": "choice", "options": [
+            {"value": "legacy", "label": "Legacy", "disabled": true},
+            {"value": "oauth", "label": "OAuth"},
+        ]},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![grok], true);
+
+    let fields = card(&hub, "grok")["fields"].clone();
+    assert_eq!(
+        fields[0]["options"],
+        json!([{"value": "oauth", "label": "OAuth"}]),
+        "the disabled option is not offered: {fields}"
+    );
+    assert_eq!(fields[0]["value"], "oauth", "nor started on: {fields}");
+}
+
+#[test]
+fn a_hidden_only_declaration_shows_no_static_form() {
+    // Cursor's bundled declaration hides every field; the static table's
+    // Cursor API key field must not reappear in its place.
+    let mut cursor = provider("cursor", "cursor");
+    cursor["instanceSettings"] = json!([
+        {"key": "apiKey", "label": "API key", "type": "secret", "hidden": true},
+        {"key": "enabled", "label": "enabled", "type": "boolean", "hidden": true},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![cursor], true);
+
+    assert_eq!(card(&hub, "cursor")["fields"], json!([]));
+}
+
+#[test]
+fn a_visible_boolean_manifest_field_saves_as_a_json_boolean() {
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "telemetry", "label": "Telemetry", "type": "boolean"},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![grok], true);
+
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "telemetry", "value": " False "}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"]["telemetry"],
+        json!(false),
+        "a boolean field saves as a JSON boolean, the only kind the MC takes"
     );
     accept_write(&hub, 2);
 }
