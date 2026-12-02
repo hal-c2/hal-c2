@@ -13,7 +13,9 @@ defmodule HalC2Plugins.BrowserImport.Sources do
   `directory` is what an import names back. It is only ever matched against
   what discovery found — a name discovery never listed reads no file — and
   for the Firefox family it is the profile's path under the home, since two
-  installs can hold a folder of the same name.
+  installs can hold a folder of the same name. A profile `profiles.ini`
+  points outside the home (`IsRelative=0`) keeps its absolute path instead,
+  and is used as is wherever `directory` is turned back into a path.
   """
 
   alias HalC2Plugins.BrowserImport.Sqlite
@@ -146,8 +148,16 @@ defmodule HalC2Plugins.BrowserImport.Sources do
           else: Path.join([root, profile["directory"], "Network/Cookies"])
 
       :firefox ->
-        Path.join([home, profile["directory"], "cookies.sqlite"])
+        Path.join(profile_path(home, profile["directory"]), "cookies.sqlite")
     end
+  end
+
+  # A Firefox-family profile's folder: `directory` is under the home, except
+  # one `profiles.ini` points outside it, whose absolute path is used as is.
+  # `Path.join([home, absolute, ...])` would re-root the absolute path under
+  # the home instead.
+  defp profile_path(home, directory) do
+    if Path.type(directory) == :absolute, do: directory, else: Path.join(home, directory)
   end
 
   # --- Chromium ----------------------------------------------------------------
@@ -220,7 +230,7 @@ defmodule HalC2Plugins.BrowserImport.Sources do
       (roots[os] || [])
       |> Enum.flat_map(&firefox_profiles(home, &1))
       |> Enum.uniq_by(fn profile ->
-        case File.stat(Path.join(home, profile["directory"])) do
+        case File.stat(profile_path(home, profile["directory"])) do
           {:ok, stat} -> {stat.major_device, stat.minor_device, stat.inode}
           _ -> profile["directory"]
         end
@@ -238,7 +248,12 @@ defmodule HalC2Plugins.BrowserImport.Sources do
             full = if(entry["IsRelative"] == "0", do: path, else: Path.join(dir, path)),
             File.exists?(Path.join(full, "cookies.sqlite")) do
           profile(
-            Path.relative_to(full, home),
+            # Under the home the path home-relative, outside it the absolute
+            # path as is; `profile_path/2` reads both back the same way.
+            if(String.starts_with?(full, home <> "/"),
+              do: Path.relative_to(full, home),
+              else: full
+            ),
             name,
             count(Path.join(full, "cookies.sqlite"), "moz_cookies")
           )

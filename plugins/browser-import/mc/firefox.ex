@@ -51,8 +51,13 @@ defmodule HalC2Plugins.BrowserImport.Firefox do
   defp same_site(cookie, 2), do: Map.put(cookie, "sameSite", "strict")
   defp same_site(cookie, _other), do: cookie
 
+  # An out-of-range expiry is a corrupt row's, not a reason to lose the
+  # whole store: like a missing one, it means no expiry (a session cookie).
   defp expires(cookie, seconds) when is_integer(seconds) and seconds > 0 do
-    Map.put(cookie, "expiresAt", seconds |> DateTime.from_unix!() |> DateTime.to_iso8601())
+    case DateTime.from_unix(seconds) do
+      {:ok, expiry} -> Map.put(cookie, "expiresAt", DateTime.to_iso8601(expiry))
+      {:error, _reason} -> cookie
+    end
   end
 
   defp expires(cookie, _other), do: cookie

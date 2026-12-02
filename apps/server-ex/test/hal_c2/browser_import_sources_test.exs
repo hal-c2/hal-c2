@@ -95,6 +95,41 @@ defmodule HalC2.BrowserImportSourcesTest do
     assert [%{"name" => "default"}] = zen["profiles"]
   end
 
+  test "a firefox profile outside the home is discovered and imported from",
+       %{tmp_dir: tmp} do
+    home = Path.join(tmp, "home")
+    outside = Path.join(tmp, "elsewhere/p.default")
+    File.mkdir_p!(outside)
+    expiry = System.os_time(:second) + 86_400
+
+    make_store(Path.join(outside, "cookies.sqlite"), [
+      {"session", "value", ".example.com", "/", expiry, 1, 1, 1, ""}
+    ])
+
+    root = Path.join(home, ".mozilla/firefox")
+    File.mkdir_p!(root)
+
+    File.write!(Path.join(root, "profiles.ini"), """
+    [Profile0]
+    Name=default
+    IsRelative=0
+    Path=#{outside}
+    """)
+
+    firefox = find(Sources.sources(home, :linux), "firefox")
+
+    assert [%{"directory" => directory, "name" => "default", "cookieCount" => 1}] =
+             firefox["profiles"]
+
+    assert directory == outside
+
+    assert {:ok, %{family: :firefox, store: store}} =
+             Sources.resolve(home, :linux, "firefox", directory)
+
+    assert store == Path.join(outside, "cookies.sqlite")
+    assert {:ok, [%{"name" => "session"}]} = Firefox.read(store)
+  end
+
   test "reading a firefox store maps its cookies and leaves containers out",
        %{tmp_dir: home} do
     store = Path.join(home, "cookies.sqlite")
@@ -122,6 +157,22 @@ defmodule HalC2.BrowserImportSourcesTest do
     assert %{"name" => "plain", "hostOnly" => true, "path" => "/p"} = plain
     refute Map.has_key?(plain, "sameSite")
     refute Map.has_key?(plain, "expiresAt")
+  end
+
+  test "a cookie with an out-of-range expiry reads as a session cookie",
+       %{tmp_dir: home} do
+    store = Path.join(home, "cookies.sqlite")
+    expiry = System.os_time(:second) + 86_400
+
+    make_store(store, [
+      {"session", "value", ".example.com", "/", expiry, 1, 1, 1, ""},
+      {"corrupt", "value", ".example.com", "/", 999_999_999_999_999, 1, 1, 1, ""}
+    ])
+
+    assert {:ok, [session, corrupt]} = Firefox.read(store)
+    assert session["expiresAt"] =~ "T"
+    assert %{"name" => "corrupt"} = corrupt
+    refute Map.has_key?(corrupt, "expiresAt")
   end
 
   test "a store that is not a cookie database cannot be read", %{tmp_dir: home} do
