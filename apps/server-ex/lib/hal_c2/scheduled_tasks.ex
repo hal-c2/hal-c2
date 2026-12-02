@@ -540,9 +540,17 @@ defmodule HalC2.ScheduledTasks do
           state
 
         task ->
+          # An enabled task's conversion leaves `flowEnablePending` on its
+          # timer record until the flow is armed (`{:put_flow_task, _}`):
+          # the move turns the flow on after this, and an MC that stops
+          # between the two is finished by the next start's reconcile
+          # (`HalC2.Flows.migrate_scheduled_tasks/0`) instead of the record
+          # being turned off under a flow that was never turned on.
+          pending = if task["enabled"] == true, do: %{"flowEnablePending" => true}, else: %{}
+
           records =
             if state.tasks[timer_id] do
-              state.tasks
+              Map.update!(state.tasks, timer_id, &Map.merge(&1, pending))
             else
               timer =
                 task
@@ -554,6 +562,7 @@ defmodule HalC2.ScheduledTasks do
                   "threadId" => nil,
                   "creationSource" => "flow"
                 })
+                |> Map.merge(pending)
 
               Map.put(state.tasks, timer_id, aim(timer))
             end
@@ -596,6 +605,8 @@ defmodule HalC2.ScheduledTasks do
         |> Map.merge(%{"enabled" => true, "creationSource" => "flow"})
         |> build(state.tasks[input["id"]], now())
         |> Map.put("flow", input["flow"])
+        # Armed, so a migrated task's flow is on: its move is finished.
+        |> Map.delete("flowEnablePending")
 
       state = state |> put(task) |> changed()
       {:reply, {:ok, %{"task" => state.tasks[task["id"]]}}, state}

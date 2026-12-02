@@ -900,6 +900,47 @@ defmodule HalC2.Flows do
             Logger.error("scheduled task #{task["id"]} did not become a flow: #{inspect(reason)}")
         end
       end
+
+      finish_interrupted_moves()
+    end
+
+    :ok
+  end
+
+  # A move converts a task's record before it turns its flow on, leaving
+  # `flowEnablePending` on the record until the flow is armed
+  # (`HalC2.ScheduledTasks`). A record still carrying it, still enabled,
+  # whose flow is off and unheld is a move an MC stop cut in two: turn the
+  # flow on, as the move was about to, so the task keeps the state it was
+  # saved with. Nothing else reads the mark — a task paused since has no
+  # mark (arming cleared it) or a record that is off, and stays paused. One
+  # that cannot be turned on is logged and left, marked, for the next start.
+  defp finish_interrupted_moves do
+    for task <- HalC2.ScheduledTasks.flow_tasks(),
+        task["flowEnablePending"] == true,
+        task["enabled"] == true,
+        %{"flowId" => flow_id} = task["flow"],
+        flow = get(flow_id),
+        flow != nil,
+        flow["enabled"] == false,
+        flow["held"] == nil do
+      try do
+        set_enabled(flow_id, true)
+      rescue
+        error ->
+          require Logger
+
+          Logger.error(
+            "scheduled task #{flow_id} was not turned back on after its move: #{Exception.message(error)}"
+          )
+      catch
+        :exit, reason ->
+          require Logger
+
+          Logger.error(
+            "scheduled task #{flow_id} was not turned back on after its move: #{inspect(reason)}"
+          )
+      end
     end
 
     :ok
