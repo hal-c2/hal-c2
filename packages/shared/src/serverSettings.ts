@@ -67,6 +67,15 @@ const getLegacyProviderSettings = (
 ): LegacyProviderSettings | undefined =>
   (settings.providers as Record<string, LegacyProviderSettings | undefined>)[provider];
 
+// The built-in drivers that are on until turned off, as their settings
+// always defaulted (`CodexSettings`/`ClaudeSettings` carried
+// `enabled: true` before `providers` became a plain record; Cursor, Grok,
+// OpenCode, Pi, Muse and Antigravity default off, like a plugin manifest's
+// `defaultEnabled: false`). A driver-kind selection with no instance entry
+// reads its legacy `providers` entry, and without one — or without an
+// `enabled` flag in it — falls back to this.
+const DRIVERS_ENABLED_BY_DEFAULT: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
+
 export function isModelSelectionProviderEnabled(
   settings: ServerSettings,
   selection: ModelSelection,
@@ -75,11 +84,13 @@ export function isModelSelectionProviderEnabled(
   if (instanceConfig !== undefined) {
     return resolveProviderInstanceEnabled(instanceConfig);
   }
-
-  return (
-    isProviderDriverKind(selection.instanceId) &&
-    getLegacyProviderSettings(settings, selection.instanceId)?.enabled === true
-  );
+  if (!isProviderDriverKind(selection.instanceId)) {
+    return false;
+  }
+  const legacyEnabled = getLegacyProviderSettings(settings, selection.instanceId)?.enabled;
+  return typeof legacyEnabled === "boolean"
+    ? legacyEnabled
+    : DRIVERS_ENABLED_BY_DEFAULT.has(selection.instanceId);
 }
 
 export function resolveSourceControlWriterModelSelection(
