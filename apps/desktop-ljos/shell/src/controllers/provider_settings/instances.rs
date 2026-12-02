@@ -85,6 +85,9 @@ pub(super) struct FormField {
     // The manifest declares a boolean: it edits as text (`true`/`false`)
     // and saves as a JSON boolean, the only kind the MC takes for it.
     boolean: bool,
+    // The manifest declares a number: it edits as text and saves as a
+    // JSON number, the only kind the MC takes for it.
+    number: bool,
 }
 
 impl From<&Field> for FormField {
@@ -102,6 +105,7 @@ impl From<&Field> for FormField {
                 .collect(),
             keep_empty: field.keep_empty,
             boolean: false,
+            number: false,
         }
     }
 }
@@ -158,6 +162,7 @@ pub(super) fn manifest_fields(entry: &Json) -> Vec<FormField> {
                         .collect(),
                     keep_empty: str_at(field, "clearWhenEmpty") == "persist",
                     boolean: str_at(field, "type") == "boolean",
+                    number: str_at(field, "type") == "number",
                 },
             )
         })
@@ -167,8 +172,9 @@ pub(super) fn manifest_fields(entry: &Json) -> Vec<FormField> {
 }
 
 /// What a field's typed text saves as: a JSON boolean for a boolean field
-/// (`true`/`false`, trimmed, any case), and the text itself otherwise —
-/// including words a boolean cannot take, which the MC then refuses.
+/// (`true`/`false`, trimmed, any case), a JSON number for a number field
+/// (trimmed, finite), and the text itself otherwise — including words a
+/// boolean or number cannot take, which the MC then refuses.
 fn field_value(field: &FormField, text: &str) -> Json {
     if field.boolean {
         match text.trim().to_ascii_lowercase().as_str() {
@@ -176,6 +182,12 @@ fn field_value(field: &FormField, text: &str) -> Json {
             "false" => return Json::Bool(false),
             _ => {}
         }
+    }
+    if field.number
+        && let Ok(value) = text.trim().parse::<Json>()
+        && value.is_number()
+    {
+        return value;
     }
     Json::String(text.to_owned())
 }
@@ -436,7 +448,7 @@ impl ProviderSettings {
                 let value = input_string(payload, "value");
                 let typed = field_value(&found, &value);
                 let key = found.key;
-                let keep_empty = found.keep_empty && !found.boolean;
+                let keep_empty = found.keep_empty && !found.boolean && !found.number;
                 self.edit_instance(
                     engine,
                     &instance_id,
@@ -684,7 +696,7 @@ impl ProviderSettings {
                 let mut config = object_at(&config, "config");
                 // As when editing an instance: a `persist` field cleared
                 // keeps its key, set empty, instead of losing it.
-                if found.keep_empty && !found.boolean && value.trim().is_empty() {
+                if found.keep_empty && !found.boolean && !found.number && value.trim().is_empty() {
                     config.insert(found.key.clone(), Json::String(String::new()));
                 }
                 wizard.config.insert(wizard.driver.clone(), config);

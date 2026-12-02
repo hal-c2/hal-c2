@@ -36,6 +36,7 @@ defmodule HalC2.Plugins.ProviderSettings do
     field = normalize(field)
 
     is_binary(field.key) and field.type in @types and
+      (field.options == nil or list_of_options?(field.options)) and
       (field.type != "choice" or options?(field.options)) and
       (field.default == nil or typed?(field, field.default)) and
       (field.pattern == nil or
@@ -136,13 +137,22 @@ defmodule HalC2.Plugins.ProviderSettings do
   end
 
   defp options?(options) when is_list(options) and options != [] do
+    list_of_options?(options)
+  end
+
+  defp options?(_options), do: false
+
+  # `options` is enumerated by `typed?/2` and `wire/1`, so wherever a
+  # manifest sets it, it must be a list of options HAL-C2 can read —
+  # on any field, not only a choice.
+  defp list_of_options?(options) when is_list(options) do
     Enum.all?(options, fn option ->
       option = option(option)
       is_binary(option["value"]) and is_binary(option["label"])
     end)
   end
 
-  defp options?(_options), do: false
+  defp list_of_options?(_options), do: false
 
   defp option(option) when is_map(option) do
     %{
@@ -182,5 +192,12 @@ defmodule HalC2.Plugins.ProviderSettings do
 
   defp normalize(_field), do: normalize(%{})
 
-  defp get(field, key), do: field[key] || field[Atom.to_string(key)]
+  # By presence, not truthiness: an atom-keyed `false` (a boolean field's
+  # `default: false`, `hidden: false`) is a value, not an absent key.
+  defp get(field, key) do
+    case Map.fetch(field, key) do
+      {:ok, value} -> value
+      :error -> field[Atom.to_string(key)]
+    end
+  end
 end

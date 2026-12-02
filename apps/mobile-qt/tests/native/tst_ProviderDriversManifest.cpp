@@ -112,6 +112,30 @@ class ProviderDriversManifest : public QObject {
     QCOMPARE(ProviderDrivers::fieldValue(text, QStringLiteral("true")), QJsonValue(QStringLiteral("true")));
   }
 
+  void aVisibleNumberFieldSavesAsAJsonNumber() {
+    QJsonObject entry = grokEntry();
+    QJsonArray settings = entry.value(QStringLiteral("instanceSettings")).toArray();
+    settings.append(QJsonObject{{QStringLiteral("key"), QStringLiteral("retries")},
+                                {QStringLiteral("label"), QStringLiteral("Retries")},
+                                {QStringLiteral("type"), QStringLiteral("number")},
+                                {QStringLiteral("order"), 3}});
+    entry.insert(QStringLiteral("instanceSettings"), settings);
+
+    const QList<ProviderDrivers::Field> fields = ProviderDrivers::formFields(QStringLiteral("grok"), entry);
+    const ProviderDrivers::Field& number = fields.constLast();
+    QCOMPARE(number.key, QStringLiteral("retries"));
+    QVERIFY(number.number);
+    QCOMPARE(ProviderDrivers::fieldValue(number, QStringLiteral(" 3 ")), QJsonValue(3));
+    QCOMPARE(ProviderDrivers::fieldValue(number, QStringLiteral("2.5")), QJsonValue(2.5));
+    // A word a number cannot take is passed on for the MC to refuse.
+    QCOMPARE(ProviderDrivers::fieldValue(number, QStringLiteral("many")), QJsonValue(QStringLiteral("many")));
+    QCOMPARE(ProviderDrivers::fieldValue(number, QString()), QJsonValue(QString()));
+
+    const ProviderDrivers::Field& text = fields.constFirst();
+    QVERIFY(!text.number);
+    QCOMPARE(ProviderDrivers::fieldValue(text, QStringLiteral("3")), QJsonValue(QStringLiteral("3")));
+  }
+
   void disabledManifestOptionsAreNotOffered() {
     const QList<ProviderDrivers::Field> fields =
         ProviderDrivers::formFields(QStringLiteral("grok"), grokEntryWithDisabledChoice());

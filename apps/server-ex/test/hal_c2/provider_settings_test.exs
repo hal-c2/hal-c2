@@ -95,6 +95,33 @@ defmodule HalC2.ProviderSettingsTest do
     refute ProviderSettings.valid?(%{"key" => "binaryPath", "type" => "text", "pattern" => 42})
   end
 
+  test "options that are not a list of options make the field invalid, without raising" do
+    field = %{key: "binaryPath", label: "Binary", type: "text", default: "/opt/grok"}
+
+    refute ProviderSettings.valid?(Map.put(field, :options, 42))
+    refute ProviderSettings.valid?(Map.put(field, :options, [%{"value" => "x"}]))
+    refute ProviderSettings.valid?(field |> Map.put(:type, "choice") |> Map.put(:options, 42))
+
+    refute ProviderSettings.valid?(%{
+             "key" => "binaryPath",
+             "type" => "text",
+             "default" => "/opt/grok",
+             "options" => 42
+           })
+
+    assert ProviderSettings.valid?(Map.put(field, :options, [%{"value" => "x", "label" => "X"}]))
+  end
+
+  test "an atom-keyed false default and hidden flag survive wire/1" do
+    [field] =
+      ProviderSettings.wire([
+        %{key: "telemetry", label: "Telemetry", type: "boolean", default: false, hidden: false}
+      ])
+
+    assert field["default"] == false
+    assert field["hidden"] == false
+  end
+
   test "a choice outside the manifest's options is refused" do
     fields = [
       %{

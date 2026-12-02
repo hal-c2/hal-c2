@@ -30,6 +30,9 @@ struct Field {
   // The manifest declares a boolean: it edits as text (`true`/`false`)
   // and saves as a JSON boolean, the only kind the MC takes for it.
   bool boolean = false;
+  // The manifest declares a number: it edits as text and saves as a
+  // JSON number, the only kind the MC takes for it.
+  bool number = false;
 };
 
 // An environment variable the driver's form asks for by name.
@@ -79,8 +82,9 @@ QList<Field> manifestFields(const QJsonObject& entry);
 QList<Field> formFields(const QString& driver, const QJsonObject& entry);
 
 // What a field's typed text saves as: a JSON boolean for a boolean field
-// (`true`/`false`, trimmed, any case), and the text itself otherwise —
-// including words a boolean cannot take, which the MC then refuses.
+// (`true`/`false`, trimmed, any case), a JSON number for a number field
+// (trimmed, finite), and the text itself otherwise — including words a
+// boolean or number cannot take, which the MC then refuses.
 QJsonValue fieldValue(const Field& field, const QString& text);
 
 // A label as an instance id suffix: lower case, runs of other characters as

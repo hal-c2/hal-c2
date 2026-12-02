@@ -228,7 +228,7 @@ bool ProviderSettingsController::handleInstance(const QString& action, const QVa
           .value(QLatin1String("config")).toObject();
       // As when editing an instance: a `persist` field cleared keeps its
       // key, set empty, instead of losing it.
-      if (found->keepEmpty && !found->boolean && value.trimmed().isEmpty()) config.insert(key, QString());
+      if (found->keepEmpty && !found->boolean && !found->number && value.trimmed().isEmpty()) config.insert(key, QString());
       m_wizard->config.insert(m_wizard->driver, config);
     } else if (action == QLatin1String("providerSettings.wizardStep") || action == QLatin1String("providerSettings.wizardSubmit")) {
       const QString driver = m_wizard->driver;
@@ -311,7 +311,7 @@ bool ProviderSettingsController::handleInstance(const QString& action, const QVa
     const QString key = found->key;
     const QString value = input.value(QStringLiteral("value")).toString();
     const QJsonValue typed = ProviderDrivers::fieldValue(*found, value);
-    const bool keepEmpty = found->keepEmpty && !found->boolean;
+    const bool keepEmpty = found->keepEmpty && !found->boolean && !found->number;
     editInstance(instanceId, [key, typed, value, keepEmpty](QJsonObject instance) {
       instance = ProviderInstances::withConfig(instance, key, typed);
       if (keepEmpty && value.trimmed().isEmpty()) {

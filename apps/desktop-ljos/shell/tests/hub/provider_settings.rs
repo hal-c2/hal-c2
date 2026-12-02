@@ -654,6 +654,48 @@ fn a_visible_boolean_manifest_field_saves_as_a_json_boolean() {
 }
 
 #[test]
+fn a_visible_number_manifest_field_saves_as_a_json_number() {
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "retries", "label": "Retries", "type": "number"},
+        {"key": "binaryPath", "label": "Grok binary", "type": "text"},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![grok], true);
+
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "retries", "value": " 3 "}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"]["retries"],
+        json!(3),
+        "a number field saves as a JSON number, the only kind the MC takes"
+    );
+    accept_write(&hub, 2);
+
+    // Words a number cannot take are passed on for the MC to refuse, and
+    // a text field's "3" stays text.
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "retries", "value": "many"}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"]["retries"],
+        json!("many")
+    );
+    accept_write(&hub, 3);
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "binaryPath", "value": "3"}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"]["binaryPath"],
+        json!("3")
+    );
+    accept_write(&hub, 4);
+}
+
+#[test]
 fn renaming_and_an_accent_edit_the_instance() {
     let (hub, _dir) = codex_and_claude();
     hub.dispatch(

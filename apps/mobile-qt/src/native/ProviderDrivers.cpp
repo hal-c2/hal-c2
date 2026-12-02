@@ -197,6 +197,7 @@ QList<Field> manifestFields(const QJsonObject& entry) {
     field.placeholder = value.value(QLatin1String("placeholder")).toString();
     field.control = control;
     field.boolean = type == QLatin1String("boolean");
+    field.number = type == QLatin1String("number");
     for (const QJsonValue& option : value.value(QLatin1String("options")).toArray()) {
       // A disabled option is not one this form offers: the MC refuses
       // its value, so it is neither listed nor started on.
@@ -217,10 +218,18 @@ QList<Field> manifestFields(const QJsonObject& entry) {
 }
 
 QJsonValue fieldValue(const Field& field, const QString& text) {
-  if (!field.boolean) return text;
-  const QString trimmed = text.trimmed().toLower();
-  if (trimmed == QLatin1String("true")) return true;
-  if (trimmed == QLatin1String("false")) return false;
+  if (field.boolean) {
+    const QString trimmed = text.trimmed().toLower();
+    if (trimmed == QLatin1String("true")) return true;
+    if (trimmed == QLatin1String("false")) return false;
+    return text;
+  }
+  if (field.number) {
+    bool ok = false;
+    const double value = text.trimmed().toDouble(&ok);
+    if (ok && qIsFinite(value)) return value;
+    return text;
+  }
   return text;
 }
 
