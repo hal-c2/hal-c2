@@ -575,8 +575,7 @@ defmodule HalC2.Rpc do
 
     %{
       "providerInstances" => instances,
-      "providers" => providers,
-      "usageLimitSources" => settings["usageLimitSources"]
+      "providers" => providers
     }
   end
 

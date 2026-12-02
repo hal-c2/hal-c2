@@ -18,10 +18,10 @@ defmodule HalC2.Settings do
   service reads settings, and a server slow to answer (a machine deep in swap) would
   otherwise time them all out at once and exhaust the MC's restart budget.
 
-  Hub management keys and sensitive provider variables never stay in the document:
-  `HalC2.UsageLimitSources.seal_keys/2` and `HalC2.ProviderSecrets.seal/2` move them to
-  the secret store on every write, so nothing a client reads carries one. So do an
-  MCP connector's sensitive env and header values (`HalC2.Mcp.Connectors.seal/2`).
+  Sensitive provider variables never stay in the document:
+  `HalC2.ProviderSecrets.seal/2` moves them to the secret store on every write, so
+  nothing a client reads carries one. So do an MCP connector's sensitive env and
+  header values (`HalC2.Mcp.Connectors.seal/2`).
 
   The settings that belong to the person rather than the machine
   (`HalC2.Settings.Shared`) follow them across their cluster. Each carries a stamp in
@@ -504,8 +504,6 @@ defmodule HalC2.Settings do
     # later save starts from the file, and the record would hand the id back.
     sealed = HalC2.Plugins.Host.seal_records(settings, settings, false)
     {settings, records_changed} = {sealed, sealed != settings}
-    # A key written in plain text (by hand, or before keys were sealed) moves out now.
-    {settings, changed} = HalC2.UsageLimitSources.seal_keys(settings, %{})
     {settings, secrets_changed} = HalC2.ProviderSecrets.seal(settings, settings)
     {settings, password_changed} = HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, settings)
@@ -522,7 +520,7 @@ defmodule HalC2.Settings do
     # offline edit would outrank a member's newer one (`start_shared/1`).
     document_at = file_ms(path)
 
-    if records_changed or changed or secrets_changed or password_changed or connectors_changed,
+    if records_changed or secrets_changed or password_changed or connectors_changed,
       do: write!(path, settings)
 
     schedule_check()
@@ -937,7 +935,6 @@ defmodule HalC2.Settings do
     # starts from the file (`disk/1`), and a stale record would hand the id back.
     sealed = HalC2.Plugins.Host.seal_records(settings, state.settings, false)
     {settings, records_changed} = {sealed, sealed != settings}
-    {settings, keys_changed} = HalC2.UsageLimitSources.seal_keys(settings, state.settings)
     {settings, secrets_changed} = HalC2.ProviderSecrets.seal(settings, state.settings)
 
     {settings, password_changed} =
@@ -955,7 +952,7 @@ defmodule HalC2.Settings do
     # and what the old document redacts must still read back.
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
-    if write? or records_changed or keys_changed or secrets_changed or password_changed or
+    if write? or records_changed or secrets_changed or password_changed or
          connectors_changed do
       try do
         write!(state.path, settings)
@@ -974,9 +971,6 @@ defmodule HalC2.Settings do
 
     # Published before anything below reacts, so what it reads is the new settings.
     publish(settings, state.version + 1, false)
-
-    if keys_changed or settings["usageLimitSources"] != state.settings["usageLimitSources"],
-      do: HalC2.UsageLimitSources.refresh_async()
 
     # OpenCode read from another server (or from none) is a different inventory.
     server =

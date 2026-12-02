@@ -16,8 +16,9 @@ defmodule HalC2Plugins.CliProxyApi do
 
   Everything it keeps is in the plugin's data folder: the management secret and the
   client key agents use (`0600`), the config it starts the proxy with, the port it
-  picked, the accounts (`auths/`), the downloaded release, the usage and its ledger of
-  instances.
+  picked, the accounts (`auths/`), the downloaded release, the usage, its ledger of
+  instances, and its hubs (`hubs.json` and their keys), whose pooled accounts it
+  reports to Limits as a usage limit source (`UsageLimits`).
 
   Each MC on a machine runs a proxy of its own, so the port is the MC's: without one
   in the settings, the plugin picks a free one on 127.0.0.1 once and keeps it in
@@ -29,9 +30,10 @@ defmodule HalC2Plugins.CliProxyApi do
 
   use GenServer
   @behaviour HalC2.Plugins.Extension
+  @behaviour HalC2.Plugins.UsageLimitSource
 
   alias HalC2.Plugins.Host
-  alias HalC2Plugins.CliProxyApi.{Api, Instances, Proxy, Release, Usage}
+  alias HalC2Plugins.CliProxyApi.{Api, Hubs, Instances, Proxy, Release, Usage, UsageLimits}
 
   @id "cliproxyapi"
   @drain_ms 15_000
@@ -100,10 +102,21 @@ defmodule HalC2Plugins.CliProxyApi do
   def call(method, input, _context),
     do: GenServer.call(__MODULE__, {:call, method, input || %{}}, 30_000)
 
+  # The hubs' pooled accounts, read from the plugin's own ledger each time:
+  # the aggregator calls this in its process, not through this server.
+  @impl HalC2.Plugins.UsageLimitSource
+  def usage_limit_sources(_settings), do: {:ok, UsageLimits.sources(Host.data_dir(@id))}
+
+  @impl HalC2.Plugins.UsageLimitSource
+  def consume_reset_credit(source_id, account_id, credit_id, _settings),
+    do: UsageLimits.consume_source(Host.data_dir(@id), source_id, account_id, credit_id)
+
   @impl GenServer
   def init(nil) do
     Process.flag(:trap_exit, true)
     dir = Host.data_dir(@id)
+    # Hubs configured in core settings before they moved here, adopted once.
+    Hubs.migrate_legacy(dir)
 
     state = %{
       settings: Agent.get(@settings, & &1),
@@ -111,6 +124,7 @@ defmodule HalC2Plugins.CliProxyApi do
       management: secret(dir, "management.key", ""),
       client: secret(dir, "client.key", "hal-c2-"),
       ledger: read_json(dir, "providers.json", %{}),
+      hubs: Hubs.list(dir),
       # The port when the settings name none (`auto_port/1`), and whether it was picked
       # again since the proxy last answered: a second taken port is not chased.
       auto_port: auto_port(dir),
@@ -355,6 +369,36 @@ defmodule HalC2Plugins.CliProxyApi do
         index -> List.delete_at(groups, index)
       end
     end)
+  end
+
+  defp handle("addHub", input, state) do
+    case Hubs.add(state.dir, input) do
+      {:ok, _hub} ->
+        state = hubs_changed(state)
+        {:ok, view(state), state}
+
+      {:error, message} ->
+        {:error, message, state}
+    end
+  end
+
+  defp handle("removeHub", %{"id" => id}, state) when is_binary(id) do
+    Hubs.remove(state.dir, id)
+    state = hubs_changed(state)
+    {:ok, view(state), state}
+  end
+
+  defp handle("toggleHub", %{"id" => id, "enabled" => enabled}, state) when is_binary(id) do
+    Hubs.set_enabled(state.dir, id, enabled == true)
+    state = hubs_changed(state)
+    {:ok, view(state), state}
+  end
+
+  # The ledger is the state; Limits reads it again now rather than at the
+  # next health check.
+  defp hubs_changed(state) do
+    Host.usage_limit_sources_changed(@id)
+    %{state | hubs: Hubs.list(state.dir)}
   end
 
   defp handle("clearLogs", _input, state) do
@@ -933,7 +977,8 @@ defmodule HalC2Plugins.CliProxyApi do
       "accounts" => %{"accounts" => state.accounts, "signIn" => state.sign_in},
       "usage" => %{"rows" => usage_rows(state), "days" => @usage_days, "note" => state.usage_note},
       "logs" => %{"lines" => state.logs},
-      "keys" => %{"keys" => state.keys}
+      "keys" => %{"keys" => state.keys},
+      "hubs" => %{"hubs" => hub_rows(state)}
     }
 
     Enum.reduce(views, state, fn {topic, value}, state ->
@@ -954,8 +999,22 @@ defmodule HalC2Plugins.CliProxyApi do
       "usage" => usage_rows(state),
       "usageNote" => state.usage_note,
       "logs" => state.logs,
-      "keys" => state.keys
+      "keys" => state.keys,
+      "hubs" => hub_rows(state)
     }
+  end
+
+  # What the page lists: the display label is the one Limits shows, and no
+  # key ever crosses to a client.
+  defp hub_rows(state) do
+    for hub <- state.hubs do
+      %{
+        "id" => hub["id"],
+        "label" => UsageLimits.label(hub),
+        "url" => hub["url"],
+        "enabled" => hub["enabled"] != false
+      }
+    end
   end
 
   defp usage_rows(state) do

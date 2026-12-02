@@ -1,30 +1,28 @@
 defmodule HalC2.UsageLimitSources do
   @moduledoc """
-  Quota from places this MC cannot run turns on: today CLIProxyAPI hubs pooling
-  several subscription accounts (`settings.usageLimitSources`, read with
-  `HalC2.UsageLimitSources.Cliproxy`).
+  Quota from places this MC cannot run turns on, reported by plugins of the
+  `HalC2.Plugins.UsageLimitSource` kind (a CLIProxyAPI hub's pooled accounts,
+  say). Core knows nothing about any one plugin's sources: it pools every
+  running plugin's snapshots and routes a reset credit redemption to the
+  plugin that reported the account.
 
-  Every enabled source is read at boot, when the sources in settings change, on an
-  untargeted `server.refreshProviders`, and every `providerHealthRefreshInterval`
-  while a client watches this MC's config. Clients get the snapshots
-  (`UsageLimitSourceSnapshot[]`) after the config snapshot and whenever they change,
-  as `{:hal_c2_usage_limit_sources, mc, sources}` through `HalC2.Settings` watchers. A
-  source that cannot be read keeps its row with `error` set. Nothing is persisted.
+  Every plugin's sources are read at boot, when the plugin list changes (a
+  plugin turns on or off), when a plugin says its sources changed
+  (`HalC2.Plugins.Host.usage_limit_sources_changed/1`), on an untargeted
+  `server.refreshProviders`, and every `providerHealthRefreshInterval` while
+  a client watches this MC's config. Clients get the snapshots
+  (`UsageLimitSourceSnapshot[]`) after the config snapshot and whenever they
+  change, as `{:hal_c2_usage_limit_sources, mc, sources}` through
+  `HalC2.Settings` watchers. A source that cannot be read keeps its row with
+  `error` set (the plugin shapes it). Nothing is persisted.
 
-  Reads and redemptions run one at a time in this process, so a slow read started
-  before a settings change never publishes after the change's own read. The published
-  set lives in ETS, so `current/0` never waits on a hub.
-
-  A hub's management key is a bearer secret. `seal_keys/2` keeps it out of the settings
-  document, in `<home>/secrets`: settings carry a marker instead, and a client that
-  sends the marker back means "keep the key".
+  Reads and redemptions run one at a time in this process, so a slow read
+  started before a change never publishes after the change's own read. The
+  published set, and which plugin owns each source, live in ETS, so
+  `current/0` never waits on a plugin.
   """
 
   use GenServer
-
-  alias HalC2.UsageLimitSources.Cliproxy
-
-  @marker "••••••"
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -38,84 +36,34 @@ defmodule HalC2.UsageLimitSources do
     ArgumentError -> []
   end
 
-  @doc "Reads every source now."
+  @doc "Reads every plugin's sources now."
   def refresh do
     GenServer.call(__MODULE__, :refresh, 120_000)
   catch
     :exit, {:noproc, _} -> :ok
   end
 
-  @doc "Reads every source soon, such as after a settings change."
-  def refresh_async, do: GenServer.cast(__MODULE__, :refresh)
+  @doc "Reads every plugin's sources soon, such as after a plugin changed them."
+  def refresh_async do
+    if Process.whereis(__MODULE__), do: GenServer.cast(__MODULE__, :refresh)
+    :ok
+  end
 
-  @doc "`provider.consumeResetCredit` for a hub account."
+  @doc "`provider.consumeResetCredit` for an account a plugin reported."
   def consume_reset_credit(%{"sourceId" => _, "accountId" => _, "creditId" => _} = input),
     do: GenServer.call(__MODULE__, {:consume, input}, 120_000)
 
   def consume_reset_credit(_), do: source_error("The reset credit request is incomplete.")
 
-  @doc """
-  Moves plain management keys in `next` into the secret store and forgets those of
-  sources `current` had and `next` drops. Returns the settings to store and whether a
-  key changed, which the stored document alone cannot show.
-  """
-  def seal_keys(next, current) do
-    sources = next["usageLimitSources"]
-    previous = (current["usageLimitSources"] || %{}) |> Map.keys()
-
-    {sealed, changed} =
-      if is_map(sources) do
-        Enum.map_reduce(sources, false, fn
-          {id, %{"managementKey" => @marker} = source}, changed ->
-            {{id, source}, changed}
-
-          {id, %{"managementKey" => key} = source}, _ when is_binary(key) and key != "" ->
-            write_key(id, key)
-            {{id, Map.put(source, "managementKey", @marker)}, true}
-
-          {id, source}, changed ->
-            {{id, source}, remove_key(id) or changed}
-        end)
-      else
-        {[], false}
-      end
-
-    dropped = Enum.reject(previous, &Map.has_key?(sources || %{}, &1))
-    changed = Enum.reduce(dropped, changed, &(remove_key(&1) or &2))
-
-    settings =
-      if is_map(sources), do: Map.put(next, "usageLimitSources", Map.new(sealed)), else: next
-
-    {settings, changed}
-  end
-
-  @doc "A source's management key, or \"\"."
-  def key(id) do
-    case File.read(key_path(id)) do
-      {:ok, key} -> key
-      _ -> ""
+  # The plugin that owns each published source, for redemption routing.
+  defp owners do
+    case :ets.lookup(__MODULE__, :owners) do
+      [{_, owners}] -> owners
+      [] -> %{}
     end
+  rescue
+    ArgumentError -> %{}
   end
-
-  defp write_key(id, key) do
-    path = key_path(id)
-    File.mkdir_p!(Path.dirname(path))
-    File.chmod!(Path.dirname(path), 0o700)
-    tmp = path <> ".tmp"
-    File.write!(tmp, key)
-    File.chmod!(tmp, 0o600)
-    File.rename!(tmp, path)
-  end
-
-  defp remove_key(id), do: File.rm(key_path(id)) == :ok
-
-  defp key_path(id),
-    do:
-      Path.join([
-        HalC2.Paths.data_dir(),
-        "secrets",
-        "usage-limit-source-#{Base.url_encode64(id, padding: false)}.bin"
-      ])
 
   # --- server --------------------------------------------------------------------
 
@@ -124,11 +72,14 @@ defmodule HalC2.UsageLimitSources do
     Process.flag(:trap_exit, true)
     :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
     :ets.insert(__MODULE__, {:sources, []})
+    :ets.insert(__MODULE__, {:owners, %{}})
     {:ok, nil, {:continue, :refresh}}
   end
 
   @impl true
   def handle_continue(:refresh, state) do
+    # A plugin turning on or off changes whose sources these are.
+    if Process.whereis(HalC2.Plugins), do: HalC2.Plugins.subscribe(self())
     read_all()
     schedule()
     {:noreply, state}
@@ -142,22 +93,21 @@ defmodule HalC2.UsageLimitSources do
 
   def handle_call({:consume, input}, _from, state) do
     %{"sourceId" => id, "accountId" => account, "creditId" => credit} = input
-    config = get_in(HalC2.Settings.settings(), ["usageLimitSources", id])
-    key = key(id)
 
     reply =
-      if not is_map(config) or config["enabled"] == false or key == "" do
-        source_error("The usage limit source is missing or disabled.")
-      else
-        case Cliproxy.consume(config, key, account, credit) do
-          {:ok, result} ->
-            snapshot = read_source(id, config)
-            publish(Enum.map(current(), &if(&1["id"] == id, do: snapshot, else: &1)))
-            {:ok, result}
+      case owners() do
+        %{^id => plugin} ->
+          case HalC2.Plugins.consume_usage_limit_reset_credit(plugin, id, account, credit) do
+            {:ok, result} ->
+              read_all()
+              {:ok, result}
 
-          {:error, detail} ->
-            source_error(detail)
-        end
+            {:error, detail} ->
+              source_error(detail)
+          end
+
+        _ ->
+          source_error("The usage limit source is missing or disabled.")
       end
 
     {:reply, reply, state}
@@ -179,6 +129,11 @@ defmodule HalC2.UsageLimitSources do
     {:noreply, state}
   end
 
+  def handle_info({:hal_c2_plugins, _mc, _list}, state) do
+    read_all()
+    {:noreply, state}
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
 
   defp schedule do
@@ -186,7 +141,7 @@ defmodule HalC2.UsageLimitSources do
     Process.send_after(self(), :tick, ms)
   end
 
-  # Settings edits arrive in bursts; one read after them covers them all.
+  # Changes arrive in bursts; one read after them covers them all.
   defp drain_refreshes do
     receive do
       {:"$gen_cast", :refresh} -> drain_refreshes()
@@ -196,69 +151,18 @@ defmodule HalC2.UsageLimitSources do
   end
 
   defp read_all do
-    (HalC2.Settings.settings()["usageLimitSources"] || %{})
-    |> Enum.filter(fn {_, config} ->
-      is_map(config) and config["kind"] == "cliproxy" and config["enabled"] != false
-    end)
-    |> Task.async_stream(fn {id, config} -> read_source(id, config) end,
-      max_concurrency: 4,
-      timeout: 120_000,
-      on_timeout: :kill_task,
-      zip_input_on_exit: true
+    reported = HalC2.Plugins.usage_limit_sources()
+
+    publish(
+      Enum.map(reported, &elem(&1, 1)),
+      Map.new(reported, fn {plugin, snapshot} -> {snapshot["id"], plugin} end)
     )
-    |> Enum.map(fn
-      {:ok, snapshot} -> snapshot
-      {:exit, {{id, config}, _}} -> failed(id, config, "The hub management request failed.")
-    end)
-    |> publish()
   end
 
-  defp read_source(id, config) do
-    case key(id) do
-      "" ->
-        failed(id, config, "No management key configured.")
-
-      key ->
-        case Cliproxy.read_accounts(config, key) do
-          {:ok, accounts} -> Map.put(base(id, config), "accounts", accounts)
-          {:error, detail} -> failed(id, config, detail)
-        end
-    end
-  end
-
-  defp failed(id, config, error),
-    do: base(id, config) |> Map.merge(%{"accounts" => [], "error" => error})
-
-  defp base(id, config),
-    do: %{
-      "id" => id,
-      "kind" => config["kind"],
-      "label" => label(id, config),
-      "checkedAt" => HalC2.Orchestration.Entities.now()
-    }
-
-  # The configured label, else the hub's host (with a port it names), else the id.
-  defp label(id, config) do
-    with nil <- non_empty(config["label"]),
-         %URI{host: host, port: port, scheme: scheme} when host not in [nil, ""] <-
-           URI.parse(config["url"] || "") do
-      if port && port != URI.default_port(scheme || ""),
-        do: "#{host}:#{port}",
-        else: host
-    else
-      label when is_binary(label) -> label
-      _ -> id
-    end
-  end
-
-  defp non_empty(value) when is_binary(value),
-    do: if(String.trim(value) == "", do: nil, else: value)
-
-  defp non_empty(_), do: nil
-
-  defp publish(sources) do
-    if sources != current() do
+  defp publish(sources, owners) do
+    if sources != current() or owners != owners() do
       :ets.insert(__MODULE__, {:sources, sources})
+      :ets.insert(__MODULE__, {:owners, owners})
       HalC2.Settings.notify_usage_limit_sources(sources)
     end
   end

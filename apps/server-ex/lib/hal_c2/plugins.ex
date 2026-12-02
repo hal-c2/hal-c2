@@ -79,6 +79,7 @@ defmodule HalC2.Plugins do
     HalC2.Plugins.GitHost => "gitHost",
     HalC2.Plugins.NotificationChannel => "notificationChannel",
     HalC2.Plugins.TextGeneration => "textGeneration",
+    HalC2.Plugins.UsageLimitSource => "usageLimitSource",
     HalC2.Plugins.Extension => "extension"
   }
 
@@ -546,6 +547,60 @@ defmodule HalC2.Plugins do
 
       nil ->
         {:error, "The git host plugin #{id} is not running."}
+    end
+  end
+
+  # --- usage limit sources ------------------------------------------------------
+
+  @doc """
+  Every running usage-limit-source plugin's sources as `{plugin_id, snapshot}`:
+  the `UsageLimitSourceSnapshot`s the plugins shaped, each with `kind` set to
+  its plugin's id and `checkedAt` and `accounts` filled in when left out. A
+  plugin that fails to report contributes nothing this round.
+  """
+  def usage_limit_sources do
+    Enum.flat_map(running("usageLimitSource"), fn {id, module, settings} ->
+      case safely(fn -> module.usage_limit_sources(settings) end) do
+        {:ok, snapshots} when is_list(snapshots) ->
+          for %{} = snapshot <- snapshots,
+              snapshot = json(snapshot),
+              is_binary(snapshot["id"]) do
+            snapshot =
+              snapshot
+              |> Map.put("kind", id)
+              |> Map.put_new_lazy("checkedAt", &HalC2.Orchestration.Entities.now/0)
+              |> Map.put_new("accounts", [])
+
+            {id, snapshot}
+          end
+
+        _ ->
+          []
+      end
+    end)
+  end
+
+  @doc """
+  Redeems a reset credit through the usage-limit-source plugin `id` that
+  reported the account (`HalC2.UsageLimitSources`).
+  """
+  def consume_usage_limit_reset_credit(id, source_id, account_id, credit_id) do
+    case List.keyfind(running("usageLimitSource"), id, 0) do
+      {^id, module, settings} ->
+        if function_exported?(module, :consume_reset_credit, 4) do
+          case safely(fn ->
+                 module.consume_reset_credit(source_id, account_id, credit_id, settings)
+               end) do
+            {:ok, %{} = result} -> {:ok, json(result)}
+            {:error, message} -> {:error, text(message)}
+            _ -> {:error, "The plugin #{id} answered the reset credit request unexpectedly."}
+          end
+        else
+          {:error, "This usage limit source does not redeem reset credits."}
+        end
+
+      nil ->
+        {:error, "The usage limit source is missing or disabled."}
     end
   end
 
