@@ -522,7 +522,7 @@ Item {
         // The controller may have closed what the step was showing.
         if (wanted === "version" && !readingVersion)
             view = Spaces.history.shown ? "history" : "page";
-        else if (wanted === "history" && !Spaces.history.shown)
+        else if ((wanted === "history" && !Spaces.history.shown) || (wanted === "links" && !Spaces.links.shown))
             view = "page";
         else
             view = wanted;
@@ -542,7 +542,7 @@ Item {
         if (pageId !== "" && (pageExpected || pageId === awaitedPageId)) {
             pageExpected = false;
             openArrived();
-        } else if (["page", "comments", "history", "version"].includes(view) && pageId !== openedPageId) {
+        } else if (["page", "comments", "history", "version", "links"].includes(view) && pageId !== openedPageId) {
             // The page went (another client deleted it): not some other page in its place.
             view = "pages";
         }
@@ -569,10 +569,12 @@ Item {
         if (settled && !pageExpected && !deckExpected && awaitedPageId === "" && view !== "spaces" && spaceId !== openedSpaceId)
             view = "spaces";
     }
-    // Every way out of the history closes it, so nothing keeps asking the MC for it.
+    // Every way out of the history or the links closes them, so nothing keeps asking the MC for them.
     onViewChanged: {
         if (view !== "history" && view !== "version" && Spaces.history.shown)
             Shell.dispatch("space.history.close", {});
+        if (view !== "links" && Spaces.links.shown)
+            Shell.dispatch("space.links.close", {});
     }
     // A restore landed, or the controller stopped reading: back to the versions.
     onReadingVersionChanged: {

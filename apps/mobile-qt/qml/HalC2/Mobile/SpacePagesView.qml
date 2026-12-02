@@ -54,6 +54,25 @@ ColumnLayout {
         }
     }
 
+    // The field follows the controller: a search it clears, or another Space, empties it.
+    Connections {
+        target: Spaces
+
+        function onSpaceIdChanged() {
+            searchDebounce.stop();
+            searchField.text = "";
+        }
+    }
+
+    Connections {
+        target: Spaces.search
+
+        function onChanged() {
+            if (!Spaces.search.active && !searchDebounce.running)
+                searchField.text = "";
+        }
+    }
+
     Timer {
         id: searchDebounce
 
@@ -108,6 +127,7 @@ ColumnLayout {
         objectName: "spaceDeadLinksRow"
         visible: !Spaces.search.active && Spaces.links.deadCount > 0
         Layout.fillWidth: true
+        Accessible.name: qsTr("Dead links (%1)").arg(Spaces.links.deadCount)
         onClicked: view.screen.showLinks(Spaces.pageId, "dead")
 
         contentItem: Label {
@@ -152,6 +172,7 @@ ColumnLayout {
 
             objectName: "spaceSearchHit:" + pageId
             width: ListView.view.width
+            Accessible.name: hit.snippet !== "" ? qsTr("%1, %2").arg(hit.title).arg(hit.snippet) : hit.title
             implicitHeight: Math.max(56, hitCol.implicitHeight + 16)
             leftPadding: 16
             rightPadding: 16

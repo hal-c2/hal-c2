@@ -104,6 +104,7 @@ ColumnLayout {
 
             objectName: "spaceOutgoingLink:" + index
             width: ListView.view.width
+            Accessible.name: qsTr("%1, %2").arg(outTitle.text).arg(outDetail.text)
             implicitHeight: Math.max(56, outCol.implicitHeight + 16)
             leftPadding: 16
             rightPadding: 16
@@ -125,6 +126,8 @@ ColumnLayout {
                 spacing: 2
 
                 Label {
+                    id: outTitle
+
                     Layout.fillWidth: true
                     text: outRow.targetTitle !== "" ? outRow.targetTitle : (outRow.label !== "" ? outRow.label : outRow.raw)
                     elide: Text.ElideRight
@@ -133,6 +136,8 @@ ColumnLayout {
                 }
 
                 Label {
+                    id: outDetail
+
                     Layout.fillWidth: true
                     text: outRow.dead
                         ? (outRow.reason === "trashed" ? qsTr("In trash") : qsTr("Missing page"))
@@ -164,6 +169,7 @@ ColumnLayout {
 
             objectName: "spaceBacklink:" + index
             width: ListView.view.width
+            Accessible.name: backRow.snippet !== "" ? qsTr("%1, %2").arg(backRow.sourceTitle).arg(backRow.snippet) : backRow.sourceTitle
             implicitHeight: Math.max(56, backCol.implicitHeight + 16)
             leftPadding: 16
             rightPadding: 16
@@ -222,6 +228,7 @@ ColumnLayout {
 
             objectName: "spaceDeadLink:" + index
             width: ListView.view.width
+            Accessible.name: qsTr("%1, %2").arg(deadRow.sourceTitle).arg(deadDetail.text)
             implicitHeight: Math.max(56, deadCol.implicitHeight + 16)
             leftPadding: 16
             rightPadding: 16
@@ -245,6 +252,8 @@ ColumnLayout {
                 }
 
                 Label {
+                    id: deadDetail
+
                     Layout.fillWidth: true
                     text: qsTr("%1 \u00b7 %2").arg(deadRow.targetTitle !== "" ? deadRow.targetTitle : (deadRow.label !== "" ? deadRow.label : deadRow.raw)).arg(deadRow.reason === "trashed" ? qsTr("In trash") : qsTr("Missing"))
                     elide: Text.ElideRight
