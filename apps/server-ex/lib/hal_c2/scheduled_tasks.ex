@@ -226,7 +226,7 @@ defmodule HalC2.ScheduledTasks do
   """
   def refresh_flow(flow_id) do
     if Process.whereis(__MODULE__),
-      do: GenServer.call(__MODULE__, {:put_view, flow_id, view_entry(flow_id)}),
+      do: GenServer.call(__MODULE__, {:put_view, flow_id, watch_entry(flow_id)}),
       else: :ok
   catch
     :exit, _ -> :ok
@@ -235,7 +235,7 @@ defmodule HalC2.ScheduledTasks do
   @doc "Tells the watchers every task there is, as the MC starts."
   def refresh_all do
     if Process.whereis(__MODULE__),
-      do: GenServer.call(__MODULE__, {:refresh_view, view_tasks()}),
+      do: GenServer.call(__MODULE__, {:refresh_view, view_tasks(true)}),
       else: :ok
   catch
     :exit, _ -> :ok
@@ -263,18 +263,25 @@ defmodule HalC2.ScheduledTasks do
   # task's. Everything the task's shape needs is the flow's, its nodes', or its
   # timer record's.
 
-  defp view_tasks do
-    timers = timers_by_flow()
+  defp view_tasks(watch \\ false) do
+    timers = timers_by_node()
 
     Flows.list()
     |> Enum.flat_map(fn flow ->
-      case task_parts(flow, timers[flow["id"]]) do
+      case task_parts(flow, timers) do
         nil -> []
-        parts -> [task_view(parts)]
+        parts -> [task_entry(parts, watch)]
       end
     end)
     |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
   end
+
+  # A task as watchers hold it: the wire shape plus the schedule node its
+  # timer is picked by in `merged_view/1`, which strips the key again.
+  defp task_entry(parts, true),
+    do: parts |> task_view() |> Map.put("_scheduleNodeId", parts.schedule["id"])
+
+  defp task_entry(parts, false), do: task_view(parts)
 
   defp view_entry(id) do
     case task_parts(id) do
@@ -283,18 +290,25 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
+  defp watch_entry(id) do
+    case task_parts(id) do
+      nil -> nil
+      parts -> task_entry(parts, true)
+    end
+  end
+
   # The parts of the scheduled task the flow `id` is, or nil when it is none
   # (or when there are no streams to read a flow from, in a timer-only test).
   defp task_parts(id) when is_binary(id) do
     case Process.whereis(HalC2.Streams.Registry) && Flows.get(id) do
       nil -> nil
-      flow -> task_parts(flow, timers_by_flow()[id])
+      flow -> task_parts(flow, timers_by_node())
     end
   end
 
   defp task_parts(_id), do: nil
 
-  defp task_parts(flow, timer) do
+  defp task_parts(flow, timers) do
     nodes =
       Flows.graph(HalC2.Streams.state(Flows.stream_id(flow["id"]))).nodes
       |> Map.values()
@@ -308,9 +322,14 @@ defmodule HalC2.ScheduledTasks do
         &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
       )
 
-    if schedule && send && valid_task?(flow, schedule, send),
-      do: %{flow: flow, schedule: schedule, send: send, timer: timer},
-      else: nil
+    if schedule && send && valid_task?(flow, schedule, send) do
+      %{
+        flow: flow,
+        schedule: schedule,
+        send: send,
+        timer: timers[{flow["id"], schedule["id"]}]
+      }
+    end
   end
 
   # Whether what the view would make of this flow is a task the contract
@@ -339,9 +358,12 @@ defmodule HalC2.ScheduledTasks do
 
   defp filled?(value), do: is_binary(value) and String.trim(value) != ""
 
-  defp timers_by_flow do
+  # Each schedule node has its own timer record, so the index is by the
+  # node the record belongs to as well as its flow: a flow with two
+  # schedules shows the task's own schedule's timer, not the other's.
+  defp timers_by_node do
     if Process.whereis(__MODULE__) do
-      Map.new(flow_tasks(), &{&1["flow"]["flowId"], &1})
+      Map.new(flow_tasks(), &{{&1["flow"]["flowId"], &1["flow"]["nodeId"]}, &1})
     else
       %{}
     end
@@ -463,7 +485,7 @@ defmodule HalC2.ScheduledTasks do
       "to" => %{"nodeId" => send["id"], "port" => "event"}
     })
 
-    %{flow: flow, schedule: schedule, send: send, timer: timers_by_flow()[id]}
+    %{flow: flow, schedule: schedule, send: send, timer: timers_by_node()[{id, schedule["id"]}]}
   end
 
   defp add_task_node(flow_id, type, x, config) do
@@ -1404,10 +1426,16 @@ defmodule HalC2.ScheduledTasks do
   # The tasks the watchers are told: each view entry with its timer record's next
   # run and history merged in, which move faster than flows are edited.
   defp merged_view(state) do
-    timers = Map.new(sorted(state), &{&1["flow"] && &1["flow"]["flowId"], &1})
+    timers =
+      Map.new(
+        Enum.filter(sorted(state), & &1["flow"]),
+        &{{&1["flow"]["flowId"], &1["flow"]["nodeId"]}, &1}
+      )
 
     Enum.map(state.view, fn entry ->
       record = state.tasks[entry["id"]]
+      timer = timers[{entry["id"], entry["_scheduleNodeId"]}]
+      entry = Map.delete(entry, "_scheduleNodeId")
 
       cond do
         # A task becoming its flow (`HalC2.Flows.migrate_scheduled_tasks/0`)
@@ -1415,7 +1443,7 @@ defmodule HalC2.ScheduledTasks do
         record && !record["flow"] && !record["page"] ->
           Map.merge(entry, Map.take(record, ["enabled" | @run_fields]))
 
-        timer = timers[entry["id"]] ->
+        timer ->
           entry
           |> Map.merge(Map.take(timer, @run_fields))
           |> Map.put("updatedAt", latest(entry["updatedAt"], timer["updatedAt"]))
