@@ -923,25 +923,7 @@ defmodule HalC2.ScheduledTasks do
       spawn(fn ->
         # The run process is dead before anyone decides its prompt's run is
         # undriven: while it lived, it alone would have begun that turn.
-        ref = Process.monitor(pid)
-
-        receive do
-          {:DOWN, ^ref, :process, ^pid, _} -> :ok
-        end
-
-        cleanup =
-          Task.async(fn ->
-            try do
-              clean_up_prompt(thread_id, message_id)
-              :ok
-            catch
-              kind, reason when kind in [:exit, :throw, :error] ->
-                {:error, Exception.format(kind, reason, __STACKTRACE__)}
-            end
-          end)
-
-        outcome =
-          Task.yield(cleanup, @cleanup_timeout_ms) || Task.shutdown(cleanup, :brutal_kill)
+        outcome = bounded_cleanup(pid, fn -> clean_up_prompt(thread_id, message_id) end)
 
         case outcome do
           {:ok, :ok} ->
@@ -961,6 +943,11 @@ defmodule HalC2.ScheduledTasks do
             Logger.warning(
               "scheduled run cleanup gave up after #{@cleanup_timeout_ms} ms for thread #{thread_id} message #{message_id}"
             )
+
+          :still_running ->
+            Logger.warning(
+              "scheduled run cleanup gave up waiting for its run to stop for thread #{thread_id} message #{message_id}"
+            )
         end
       end)
     else
@@ -979,24 +966,9 @@ defmodule HalC2.ScheduledTasks do
     with %{"flowId" => flow_id} <- run[:flow],
          fire_key when is_binary(fire_key) <- run[:fire_key] do
       spawn(fn ->
-        ref = Process.monitor(pid)
+        outcome = bounded_cleanup(pid, fn -> cancel_scheduled_run(flow_id, fire_key, run) end)
 
-        receive do
-          {:DOWN, ^ref, :process, ^pid, _} -> :ok
-        end
-
-        cleanup =
-          Task.async(fn ->
-            try do
-              cancel_scheduled_run(flow_id, fire_key, run)
-              :ok
-            catch
-              kind, reason when kind in [:exit, :throw, :error] ->
-                {:error, Exception.format(kind, reason, __STACKTRACE__)}
-            end
-          end)
-
-        case Task.yield(cleanup, @cleanup_timeout_ms) || Task.shutdown(cleanup, :brutal_kill) do
+        case outcome do
           {:ok, :ok} ->
             :ok
 
@@ -1012,10 +984,51 @@ defmodule HalC2.ScheduledTasks do
             Logger.warning(
               "scheduled flow run cleanup gave up after #{@cleanup_timeout_ms} ms for flow #{flow_id}"
             )
+
+          :still_running ->
+            Logger.warning(
+              "scheduled flow run cleanup gave up waiting for its run to stop for flow #{flow_id}"
+            )
         end
       end)
     else
       _ -> :ok
+    end
+  end
+
+  # A cleanup's outcome, as `Task.yield/2` answers it: `fun` runs bounded
+  # in a task of its own, and only once `pid` — the run its caller just
+  # killed — is dead. A killed run that is somehow still going after the
+  # same bound answers `:still_running` and the cleanup does not run: the
+  # waits here end, one way or the other.
+  defp bounded_cleanup(pid, fun) do
+    case await_dead(pid) do
+      :timeout ->
+        :still_running
+
+      :ok ->
+        cleanup =
+          Task.async(fn ->
+            try do
+              fun.()
+              :ok
+            catch
+              kind, reason when kind in [:exit, :throw, :error] ->
+                {:error, Exception.format(kind, reason, __STACKTRACE__)}
+            end
+          end)
+
+        Task.yield(cleanup, @cleanup_timeout_ms) || Task.shutdown(cleanup, :brutal_kill)
+    end
+  end
+
+  defp await_dead(pid) do
+    ref = Process.monitor(pid)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} -> :ok
+    after
+      @cleanup_timeout_ms -> :timeout
     end
   end
 
