@@ -542,12 +542,22 @@ fn manifest_fields_build_the_form_and_save() {
     let (hub, _dir) = opened(json!({}), vec![grok], true);
 
     let fields = card(&hub, "grok")["fields"].clone();
-    assert_eq!(fields.as_array().map(Vec::len), Some(2), "hidden fields are not shown: {fields}");
-    assert_eq!(fields[0]["key"], "binaryPath", "manifest order wins: {fields}");
+    assert_eq!(
+        fields.as_array().map(Vec::len),
+        Some(2),
+        "hidden fields are not shown: {fields}"
+    );
+    assert_eq!(
+        fields[0]["key"], "binaryPath",
+        "manifest order wins: {fields}"
+    );
     assert_eq!(fields[0]["label"], "Grok binary");
     assert_eq!(fields[0]["description"], "From the manifest.");
     assert_eq!(fields[1]["key"], "apiKey");
-    assert_eq!(fields[1]["control"], "password", "a secret edits as a password");
+    assert_eq!(
+        fields[1]["control"], "password",
+        "a secret edits as a password"
+    );
 
     hub.dispatch(
         "providerSettings.field",
