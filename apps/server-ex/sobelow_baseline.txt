@@ -64,6 +64,8 @@ Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/provider
 Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/provider_secrets.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/secrets.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/settings.ex | tmp
+Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/usage_limit_sources.ex | Elixir.Path
+Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/usage_limit_sources.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/acp/antigravity.ex | dir
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/portable_sessions.ex | file
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/portable_sessions.ex | path
@@ -172,6 +174,7 @@ Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/upgrad
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/upgrade/source.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/upgrade/source.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/upgrade/source.ex | dir
+Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/usage_limit_sources.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity.ex | dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity/client_files.ex | Elixir.Path
@@ -469,6 +472,7 @@ Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/source.ex | stamp
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/source.ex | target
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/source.ex | target
+Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/usage_limit_sources.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/acp/antigravity.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/acp/antigravity.ex | account_path
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/acp/antigravity/client_files.ex | path
