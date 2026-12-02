@@ -5,7 +5,10 @@ machine, or connects to one already running, and routes Claude and Codex through
 it: "Claude via CLIProxyAPI" and "Codex via CLIProxyAPI" appear in Settings →
 Providers, and their agents use the accounts signed in to the proxy, taking turns,
 or the API keys given to it. Its page signs accounts in, shows what each account
-and model used, the proxy's log and the upstream API keys. How to use it is in
+and model used, the proxy's log and the upstream API keys. CLIProxyAPI hubs the
+user adds on the page are usage limit sources: their pooled accounts' limits
+appear in Limits next to the machine's own providers, and a hub account's reset
+credit is redeemed through the hub. How to use it is in
 [docs/user/plugins.md](../../docs/user/plugins.md#cliproxyapi); what it does,
 scenario by scenario, is in
 [features/plugins/cliproxyapi.feature](../../features/plugins/cliproxyapi.feature).
@@ -29,6 +32,11 @@ API: copy the folder into an MC's `plugins` folder to install it.
     page, never installed.
   - `instances.ex` is what the two provider instances hold and when they are put.
   - `usage.ex` sums the proxy's usage per day, account and model, 30 days at most.
+  - `hubs.ex` is the ledger of usage limit hubs and their keys, and adopts the
+    hubs once configured in core settings on the first run.
+  - `usage_limits.ex` reads a hub's pooled accounts for Limits (usage through
+    the hub's own `api-call`, mapped by the host like the provider's own) and
+    redeems a Codex account's reset credit through the hub.
   - `api.ex` is the management API's HTTP client.
 - `ui/CliProxyApiPage.qml`: the **CLIProxyAPI** page. The desktop shows it; the phone
   does not yet (its scenarios are `@backlog-mobile`).
@@ -42,8 +50,9 @@ All of it is in the plugin's data folder, never `~/.cli-proxy-api`:
 `allow-remote: false`, the auth dir below), `port` (the port it picked when the
 settings name none), `auths/` (the accounts),
 `upstream-keys.json` (the proxy's upstream keys, for its next start), `claude/` (the
-Claude home its instance runs with), the downloaded release, `usage.json`, and
-`providers.json`, the ledger of the instances it added. The keys, config and
+Claude home its instance runs with), the downloaded release, `usage.json`,
+`providers.json`, the ledger of the instances it added, `hubs.json`, its usage
+limit hubs, and `hub-keys/` (one management key per hub). The keys, config and
 ledgers are written `0600`.
 
 ## The port
@@ -85,5 +94,6 @@ the proxy.
 ## Topics
 
 `status`, `accounts` (with the sign-in under way), `usage` (the last 7 days),
-`keys` (masked) and `logs` (the last 100 lines). Each is published only when it
-changed; the page asks `status` once and then follows them.
+`keys` (masked), `hubs` (without their keys) and `logs` (the last 100 lines).
+Each is published only when it changed; the page asks `status` once and then
+follows them.

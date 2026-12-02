@@ -215,7 +215,11 @@ defmodule HalC2.CliProxyApiPropTest do
   defp hub_step(dir, {:remove, url}, model) do
     id = Hubs.id_for_url(url)
     :ok = Hubs.remove(dir, id)
-    Enum.reject(model, fn {^id, _, _} -> true; _ -> false end)
+
+    Enum.reject(model, fn
+      {^id, _, _} -> true
+      _ -> false
+    end)
   end
 
   defp hub_step(dir, {:toggle, url, enabled}, model) do

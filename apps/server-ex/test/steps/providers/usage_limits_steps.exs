@@ -649,7 +649,12 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   step "the user uses that reset credit", context do
     drain_hub()
     %{account: account, credit: credit} = context.hub_credit
-    consume(context, %{"sourceId" => context.hub.id, "accountId" => account["id"], "creditId" => credit})
+
+    consume(context, %{
+      "sourceId" => context.hub.id,
+      "accountId" => account["id"],
+      "creditId" => credit
+    })
   end
 
   step "the hub redeems it and the account's limits are read again", context do
@@ -700,7 +705,11 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     drain_hub()
 
     context =
-      consume(context, %{"sourceId" => context.hub.id, "accountId" => "codex-off", "creditId" => "c1"})
+      consume(context, %{
+        "sourceId" => context.hub.id,
+        "accountId" => "codex-off",
+        "creditId" => "c1"
+      })
 
     assert {:error, "The Codex hub account is missing or disabled.", _} = context.reply
     refute_received {:hub, "/v0/management/api-call", _}
@@ -776,7 +785,12 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context = put_hub(context, :answer, code)
     drain_hub()
     %{account: account, credit: credit} = context.hub_credit
-    consume(context, %{"sourceId" => context.hub.id, "accountId" => account["id"], "creditId" => credit})
+
+    consume(context, %{
+      "sourceId" => context.hub.id,
+      "accountId" => account["id"],
+      "creditId" => credit
+    })
   end
 
   step ~r/^the user is told (?<outcome>the reset was applied|there was nothing to reset right now|the account has no reset credit left|the credit was already redeemed)$/,
@@ -807,7 +821,12 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context = put_hub(context, :cooldown_fails, true)
     drain_hub()
     %{account: account, credit: credit} = context.hub_credit
-    consume(context, %{"sourceId" => context.hub.id, "accountId" => account["id"], "creditId" => credit})
+
+    consume(context, %{
+      "sourceId" => context.hub.id,
+      "accountId" => account["id"],
+      "creditId" => credit
+    })
   end
 
   step "the reset is reported as applied", context do

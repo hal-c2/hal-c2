@@ -867,15 +867,6 @@ fn disconnect_own_environment(world: &mut World, environment: &str) -> Outcome<b
     Ok(true)
 }
 
-fn hub_list_ready(world: &World) -> bool {
-    panel(world)["hubs"].is_array()
-}
-
-/// The saved settings, as the MC holds them, shown for a failure.
-fn saved_settings(world: &mut World) -> String {
-    show(&Value::Object(fake_config(&mut world.mc).settings.clone()))
-}
-
 pub fn register(steps: &mut Steps) {
     steps.extension(extend);
 
@@ -932,111 +923,6 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
 
-    // Usage-limit hubs (settings/usage-limit-sources.feature).
-    steps.step(
-        "the user adds a hub with a URL and management key but no label",
-        |world, _, _| {
-            open_panel(world)?;
-            world.wait_for_with(hub_list_ready, |w| {
-                format!("the hubs to be listed; the panel is {}", show(&panel(w)))
-            })?;
-            act(
-                world,
-                "addHub",
-                json!({"url": "https://hub.example.ts.net:8318", "key": "hub-key", "label": ""}),
-            )
-        },
-    );
-    steps.step(
-        "the hub is listed under the hub's host name",
-        |world, _, _| {
-            let id = "cliproxy-hub.example.ts.net-8318";
-            world.wait_for_with(
-                |w| {
-                    panel(w)["hubs"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|hub| hub["id"] == json!(id))
-                        .is_some_and(|hub| hub["label"] == json!("hub.example.ts.net:8318"))
-                },
-                |w| {
-                    format!(
-                        "the hub listed by its host; the panel is {}",
-                        show(&panel(w))
-                    )
-                },
-            )?;
-            // The key went to the MC's secret store, not the document.
-            let config = fake_config(&mut world.mc);
-            let sealed = config.secrets.get(&format!("hub/{id}")).map(String::as_str)
-                == Some("hub-key")
-                && config.settings["usageLimitSources"][id]["managementKey"] == json!("••••••");
-            expect!(
-                sealed,
-                "the key sealed on the MC; the settings are {}",
-                saved_settings(world)
-            );
-            Ok(())
-        },
-    );
-    steps.step(
-        "the user fills in a URL but no management key",
-        |world, _, _| {
-            open_panel(world)?;
-            act(
-                world,
-                "addHub",
-                json!({"url": "https://hub.example", "key": ""}),
-            )
-        },
-    );
-    steps.step("the user cannot add the hub", |world, _, _| {
-        world.sync()?;
-        expect!(fake_config(&mut world.mc).writes.is_empty(), "no hub saved");
-        Ok(())
-    });
-    steps.step(
-        &format!("the user removes {Q} and confirms"),
-        |world, c, _| {
-            open_panel(world)?;
-            let find = |w: &World| {
-                panel(w)["hubs"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|hub| hub["label"] == json!(c[0]))
-                    .map(|hub| text(&hub["id"]))
-                    .next_back()
-                    .unwrap_or_default()
-            };
-            world.wait_for_with(
-                |w| !find(w).is_empty(),
-                |w| format!("{} to be listed; the panel is {}", c[0], show(&panel(w))),
-            )?;
-            let id = find(world);
-            act(world, "removeHub", json!({"id": id}))
-        },
-    );
-    steps.step("its key is deleted from the MC", |world, _, _| {
-        world.wait_for("the hub's key to be deleted", |w| {
-            w.mc.peek::<super::settings::FakeConfig>()
-                .is_none_or(|config| !config.secrets.contains_key("hub/team-hub"))
-        })?;
-        expect!(
-            fake_config(&mut world.mc).settings["usageLimitSources"]
-                .get("team-hub")
-                .is_none(),
-            "the hub gone from the settings"
-        );
-        Ok(())
-    });
-    // Nothing is sent to the hub: the MC only saved its settings once.
-    steps.step("the hub itself is untouched", |world, _, _| {
-        let writes = fake_config(&mut world.mc).writes.len();
-        expect!(writes == 1, "one settings write; there were {writes}");
-        Ok(())
-    });
     steps.step(&format!("{Q} reconnects"), |world, c, _| {
         world.mc.set_online(&c[0], true);
         Ok(())

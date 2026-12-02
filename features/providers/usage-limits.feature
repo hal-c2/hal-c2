@@ -30,7 +30,8 @@
 #   https://github.com/pingdotgg/t3code/pull/28097
 #   https://github.com/hal-c2/hal-c2/pull/1712 (a usage percentage that is not a number is not read as unused)
 #   https://github.com/pingdotgg/t3code/pull/25579
-#   docs/user/usage.md (Track subscription limits, Connect a CLIProxyAPI hub, Subscription usage widget)
+#   docs/user/usage.md (Track subscription limits, Subscription usage widget)
+#   docs/user/plugins.md (CLIProxyAPI usage limit hubs)
 #   apps/server-ex/lib/hal_c2/provider_usage_limits.ex, apps/server-ex/lib/hal_c2/provider_usage_limits/codex.ex,
 #   apps/server-ex/lib/hal_c2/provider_usage_limits/claude.ex (probes, probeFailed, unsupported, provider.consumeResetCredit)
 #   apps/server-ex/lib/hal_c2/usage_limit_sources.ex (pooling plugins' sources),

@@ -42,7 +42,11 @@ defmodule HalC2.Steps.Plugins.UsageLimitSources do
   step "the plugin's Codex account appears in limits", context do
     assert [%{"kind" => "acme-limits", "accounts" => [account]}] = context.sources
 
-    assert %{"id" => "acme-limits-account", "driver" => "codex", "email" => "acme-limits@example.com"} =
+    assert %{
+             "id" => "acme-limits-account",
+             "driver" => "codex",
+             "email" => "acme-limits@example.com"
+           } =
              account
 
     assert [_ | _] = account["usageLimits"]["windows"]
@@ -75,8 +79,8 @@ defmodule HalC2.Steps.Plugins.UsageLimitSources do
   step "the plugin redeems it", context do
     assert {:ok, %{"outcome" => "reset"}} = context.reply
 
-    assert_received {:credit_redeemed, "acme-limits", "acme-limits-source",
-                     "acme-limits-account", "credit-1"}
+    assert_received {:credit_redeemed, "acme-limits", "acme-limits-source", "acme-limits-account",
+                     "credit-1"}
 
     context
   end

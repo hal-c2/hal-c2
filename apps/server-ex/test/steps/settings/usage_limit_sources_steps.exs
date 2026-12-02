@@ -448,7 +448,13 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
   # unanswered, so the hub drops every attempt until the user tries again.
   step "the redeem request is sent again after a dropped connection", context do
     Agent.update(context.hub.state, &%{&1 | drop: true})
-    input = %{"sourceId" => context.hub.id, "accountId" => "codex-a", "creditId" => context.credit}
+
+    input = %{
+      "sourceId" => context.hub.id,
+      "accountId" => "codex-a",
+      "creditId" => context.credit
+    }
+
     {first, context} = World.call(context, "provider.consumeResetCredit", input)
     assert {:error, _, _} = first
     Agent.update(context.hub.state, &%{&1 | drop: false})

@@ -139,7 +139,9 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     port: port,
     dir: dir
   } do
-    assert {:ok, hub} = Hubs.add(dir, %{"url" => " #{url} ", "key" => " #{@key} ", "label" => "  "})
+    assert {:ok, hub} =
+             Hubs.add(dir, %{"url" => " #{url} ", "key" => " #{@key} ", "label" => "  "})
+
     assert hub["url"] == url
     assert hub["id"] == "cliproxy-127.0.0.1-#{port}"
 
@@ -246,7 +248,9 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
   end
 
   test "hub ids match what the clients that once added hubs made" do
-    assert Hubs.id_for_url("https://hub.example.ts.net:8318") == "cliproxy-hub.example.ts.net-8318"
+    assert Hubs.id_for_url("https://hub.example.ts.net:8318") ==
+             "cliproxy-hub.example.ts.net-8318"
+
     assert Hubs.id_for_url("https://hub.example") == "cliproxy-hub.example"
     assert Hubs.id_for_url("localhost:8317") == "cliproxy-localhost-8317"
     assert Hubs.id_for_url("https://tools.example/cliproxy") == "cliproxy-tools.example"
@@ -274,7 +278,8 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     # A cooldown the hub would not clear is a warning on a redemption that happened.
     :persistent_term.put({Hub, :cooldown_fails}, true)
 
-    assert {:ok, %{"outcome" => "reset", "warning" => "Credit redeemed, but the hub cooldown" <> _}} =
+    assert {:ok,
+            %{"outcome" => "reset", "warning" => "Credit redeemed, but the hub cooldown" <> _}} =
              UsageLimits.consume_source(dir, hub["id"], "codex-a", "c1")
 
     assert {:error, "The Codex hub account is missing or disabled."} =
@@ -335,7 +340,10 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     refute File.exists?(sealed)
 
     # A second run with a ledger of its own adopts nothing.
-    HalC2.Settings.update(&Map.put(&1, "usageLimitSources", %{"hub-new" => %{"kind" => "cliproxy", "url" => url}}))
+    HalC2.Settings.update(
+      &Map.put(&1, "usageLimitSources", %{"hub-new" => %{"kind" => "cliproxy", "url" => url}})
+    )
+
     assert Hubs.migrate_legacy(dir) == :ok
     assert [%{"id" => "hub-old"}] = Hubs.list(dir)
   end

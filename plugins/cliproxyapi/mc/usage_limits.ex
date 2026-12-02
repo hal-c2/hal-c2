@@ -274,7 +274,8 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
           checked_at
         )
 
-      limits = limits
+      limits =
+        limits
         # A credits outage must not hide windows that were read.
         |> put_present("resetCredits", credits(config, key, account))
 

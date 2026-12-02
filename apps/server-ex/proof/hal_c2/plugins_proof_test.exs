@@ -79,6 +79,10 @@ defmodule HalC2.PluginsProofTest do
         "reads a plugin tool's error reply into a code and message; starts and stops nothing",
       "HalC2.Plugins.generate/3" => "runs a plugin's text generation in the caller's process",
       "HalC2.Plugins.pull_requests/2" => "asks a plugin's git host in the caller's process",
+      "HalC2.Plugins.usage_limit_sources/0" =>
+        "asks each running usage-limit-source plugin in the caller's process; changes nothing the model keeps",
+      "HalC2.Plugins.consume_usage_limit_reset_credit/4" =>
+        "redeems a reset credit through one plugin in the caller's process; changes nothing the model keeps",
       "HalC2.Plugins.observing?/0" => @hooks,
       "HalC2.Plugins.observe/1" => @hooks,
       "HalC2.Plugins.shape_run/1" => @hooks,

@@ -85,17 +85,12 @@ or endpoint configurations do not report subscription limits.
 API-key accounts may not report subscription limits. This also applies to Claude connections
 using a proxy through `ANTHROPIC_AUTH_TOKEN`.
 
-## Connect a CLIProxyAPI hub
+## Pooled accounts from a hub
 
-To see pooled accounts, open **Settings → Providers → Usage providers → Add hub**. Choose the
-environment that will connect to the hub and enter its URL and management key.
-
-The accounts appear under **Usage → Limits**. Codex accounts show banked reset credits; select an
-account and choose **Use reset** to redeem one. No hub plugin is required.
-
-This connection supplies usage information; configure
-the provider separately to send agent requests through the hub. Remove the hub from the same
-settings section when you no longer need it.
+A plugin can report subscription limits for accounts this machine does not run
+agents on. The [CLIProxyAPI plugin](plugins.md#cliproxyapi) does this for
+CLIProxyAPI hubs: add a hub on its page and its accounts pool into Limits like
+any other account, reset credits included.
 
 ## Subscription usage widget
 

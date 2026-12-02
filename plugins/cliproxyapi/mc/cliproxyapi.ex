@@ -815,6 +815,7 @@ defmodule HalC2Plugins.CliProxyApi do
   # plugin's client key: the next drain checks its access keys afresh.
   defp refused(state, :down, message),
     do: %{state | answering: false, unreachable: message, allowed: false}
+
   defp refused(state, _kind, message), do: %{state | error: message}
 
   defp usable(%{blocked: blocked} = state) when blocked != nil,
@@ -906,10 +907,17 @@ defmodule HalC2Plugins.CliProxyApi do
         ledger =
           Enum.reduce(state.ledger, %{}, fn {name, entry}, ledger ->
             cond do
-              entry["state"] == "dismissed" -> Map.put(ledger, name, entry)
-              Map.has_key?(failed, name) -> Map.put(ledger, name, entry)
-              name not in present and name not in released -> Map.put(ledger, name, %{"state" => "dismissed"})
-              true -> ledger
+              entry["state"] == "dismissed" ->
+                Map.put(ledger, name, entry)
+
+              Map.has_key?(failed, name) ->
+                Map.put(ledger, name, entry)
+
+              name not in present and name not in released ->
+                Map.put(ledger, name, %{"state" => "dismissed"})
+
+              true ->
+                ledger
             end
           end)
 
@@ -1064,13 +1072,26 @@ defmodule HalC2Plugins.CliProxyApi do
   # validated, and the plugin does not know where the instance stands.
   defp instance_status(state, name) do
     cond do
-      state.ledger[name]["state"] == "dismissed" -> {"dismissed", nil}
-      state.unlisted -> {"unknown", state.unlisted}
-      state.invalid != nil and Map.has_key?(state.taken, name) -> {"remove_failed", state.taken[name]}
-      state.invalid -> {"withheld", state.invalid}
-      Map.has_key?(state.taken, name) -> {"taken", state.taken[name]}
-      state.ledger[name]["state"] == "created" -> {"added", nil}
-      true -> {"unknown", nil}
+      state.ledger[name]["state"] == "dismissed" ->
+        {"dismissed", nil}
+
+      state.unlisted ->
+        {"unknown", state.unlisted}
+
+      state.invalid != nil and Map.has_key?(state.taken, name) ->
+        {"remove_failed", state.taken[name]}
+
+      state.invalid ->
+        {"withheld", state.invalid}
+
+      Map.has_key?(state.taken, name) ->
+        {"taken", state.taken[name]}
+
+      state.ledger[name]["state"] == "created" ->
+        {"added", nil}
+
+      true ->
+        {"unknown", nil}
     end
   end
 
