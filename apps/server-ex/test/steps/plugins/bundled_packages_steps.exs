@@ -24,7 +24,34 @@ defmodule HalC2.Steps.Plugins.BundledPackages do
 
   step "the MC ships the bundled package {string} which is on by default and asks for nothing",
        %{args: [id]} = context do
-    ship(context, id, %{"defaultEnabled" => true})
+    ship(context, id, %{
+      "defaultEnabled" => true,
+      "settings" => [
+        %{"key" => "color", "label" => "Colour", "type" => "text", "default" => "blue"}
+      ]
+    })
+  end
+
+  step "the plugins directory contains the package {string} which is on by default and asks for nothing",
+       %{args: [id]} = context do
+    context = Fixtures.ensure(context)
+
+    write(
+      Path.join([context.mc.home, "plugins", id]),
+      manifest(id, %{"defaultEnabled" => true})
+    )
+
+    Fixtures.rescan(context)
+  end
+
+  step "the user sets the clock's colour to {string}", %{args: [color]} = context do
+    {_, context} =
+      World.call!(context, "plugins.saveSettings", %{
+        "id" => context.plugin,
+        "settings" => %{"color" => color}
+      })
+
+    context
   end
 
   step "the MC ships the bundled package {string} which is not on by default",
@@ -213,6 +240,9 @@ defmodule HalC2.Steps.Plugins.BundledPackages do
 
   defp migration(key, permissions) do
     %{
+      # The core feature was on by default, so its plugin is too: a user who
+      # turned the feature off must not get it back through the default.
+      "defaultEnabled" => true,
       "permissions" => Enum.map(permissions, &permission/1),
       "settings" => [
         %{"key" => "color", "label" => "Colour", "type" => "text", "default" => "blue"}

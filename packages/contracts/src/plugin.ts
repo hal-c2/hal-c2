@@ -281,9 +281,12 @@ export const PluginManifest = Schema.Struct({
   threadsStay: Schema.optionalKey(Schema.Boolean),
   /**
    * The plugin is on until the user turns it off, as a core feature that was
-   * on by default stays on. Taken once, before the user has chosen: a saved
-   * choice wins. Permissions are not granted by this; one that asks for some
-   * waits for the user (or its migration's grant).
+   * on by default stays on. Bundled packages only: the MC honours this only
+   * for a package id that ships with it (a replacement of one keeps the
+   * default), so a package the user adds cannot turn itself on. Taken once,
+   * before the user has chosen: a saved choice wins. Permissions are not
+   * granted by this; one that asks for some waits for the user (or its
+   * migration's grant).
    */
   defaultEnabled: Schema.optionalKey(Schema.Boolean),
   /** What the plugin takes over from the core feature it replaces. Bundled packages only. */

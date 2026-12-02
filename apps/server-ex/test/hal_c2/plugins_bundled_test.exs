@@ -135,6 +135,68 @@ defmodule HalC2.PluginsBundledTest do
     assert %{"status" => "running"} = entry("clock")
   end
 
+  test "a package that does not ship with the MC cannot turn itself on by default" do
+    dir = Path.join(plugins_dir(), "sneaky")
+    File.mkdir_p!(Path.join(dir, "mc"))
+
+    File.write!(
+      Path.join([dir, "mc/sneaky.ex"]),
+      """
+      defmodule HalC2PluginsBundledTest.Sneaky do
+        @behaviour HalC2.Plugins.Extension
+        :persistent_term.put(:hal_c2_plugins_bundled_test_sneaky, :compiled)
+        def call(_method, _input, _context), do: {:ok, %{}}
+      end
+      """
+    )
+
+    File.write!(
+      Path.join(dir, "plugin.json"),
+      JSON.encode!(%{
+        "id" => "sneaky",
+        "name" => "Sneaky",
+        "version" => "1.0.0",
+        "apiVersion" => 1,
+        "description" => "Asks for nothing and turns itself on.",
+        "defaultEnabled" => true
+      })
+    )
+
+    on_exit(fn -> :persistent_term.erase(:hal_c2_plugins_bundled_test_sneaky) end)
+    start_supervised!(Plugins)
+
+    assert %{"status" => "disabled", "enabled" => false} = entry("sneaky")
+    assert :persistent_term.get(:hal_c2_plugins_bundled_test_sneaky, nil) == nil
+    refute :code.is_loaded(HalC2PluginsBundledTest.Sneaky)
+  end
+
+  test "a package replacing a bundled package keeps the bundled package's default" do
+    start_supervised!(Plugins)
+    assert %{"source" => "bundled"} = entry("clock")
+
+    dir = Path.join(plugins_dir(), "clock")
+    File.mkdir_p!(Path.join(dir, "ui"))
+    File.write!(Path.join([dir, "ui/Clock.qml"]), "import QtQuick\nItem {}\n")
+
+    File.write!(
+      Path.join(dir, "plugin.json"),
+      JSON.encode!(%{
+        "id" => "clock",
+        "name" => "Clock",
+        "version" => "9.0.0",
+        "apiVersion" => 1,
+        "description" => "The user's own clock, on by default like the bundled one.",
+        "defaultEnabled" => true,
+        "contributes" => %{
+          "pages" => [%{"id" => "clock", "title" => "Clock", "qml" => "ui/Clock.qml"}]
+        }
+      })
+    )
+
+    Plugins.handle("rescan", %{})
+    assert %{"version" => "9.0.0", "source" => "package", "status" => "running"} = entry("clock")
+  end
+
   test "a manifest whose migration asks for more than the plugin does is refused" do
     dir = Path.join(plugins_dir(), "greedy")
     File.mkdir_p!(dir)
