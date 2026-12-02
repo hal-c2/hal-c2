@@ -75,6 +75,18 @@ Feature: Searching a Space and following its links
       When the user inspects links on "Architecture"
       Then "Architecture" has no backlinks
 
+    Scenario: An escaped bracket opens no link
+      Given the page "Architecture"
+      And the page "Style Guide" reads "Write \[[Architecture]] to show the syntax."
+      When the user inspects links on "Architecture"
+      Then "Architecture" has no backlinks
+
+    Scenario: Code closes only on a run of backticks as long as the one that opened it
+      Given the page "Architecture"
+      And the page "Style Guide" reads "Two ``[[Architecture]]` do not close one."
+      When the user inspects links on "Architecture"
+      Then "Architecture" has backlinks from "Style Guide"
+
   @desktop
   Rule: The desktop draws wikilinks as the MC reads them
 
