@@ -17,7 +17,7 @@
 #   apps/desktop-qt/src/native/ProjectController.cpp (addProjectBaseDirectory: where Add project browses from)
 #   apps/web/src/components/settings/SettingInheritance.tsx (reset buttons)
 #   apps/web/src/components/ChatView.tsx, ChatView.logic.ts, apps/web/src/rightPanelStore.ts (when proactive panels open and what holds them back)
-#   packages/contracts/src/settings.ts (sidebarProjectGroupingMode, autoResumeLimitedThreads, snoozeLimitedThreads, sidebarAutoSettleOnMerge, sidebarAutoSettleAfterDays, sidebarShowSettledPluginThreads, timestampFormat, responseStreamingMode, diffIgnoreWhitespace, diffFilesCollapsed, diffLayout, proactivePanelsEnabled, sendShortcut, followUpBehavior, continueThreadsAfterServerUpdate, newWorktreesStartFromOrigin, addProjectBaseDirectory, confirmThreadUnpin, confirmThreadArchive, confirmThreadDelete, confirmQuit, textGenerationModelSelection)
+#   packages/contracts/src/settings.ts (sidebarProjectGroupingMode, autoResumeLimitedThreads, snoozeLimitedThreads, sidebarAutoSettleOnMerge, sidebarAutoSettleAfterDays, sidebarShowSettledPluginThreads, pullRequestWakesEnabled, timestampFormat, responseStreamingMode, diffIgnoreWhitespace, diffFilesCollapsed, diffLayout, proactivePanelsEnabled, sendShortcut, followUpBehavior, continueThreadsAfterServerUpdate, newWorktreesStartFromOrigin, addProjectBaseDirectory, confirmThreadUnpin, confirmThreadArchive, confirmThreadDelete, confirmQuit, textGenerationModelSelection)
 #   apps/server-ex/lib/hal_c2/settings.ex
 #   apps/server-ex/lib/hal_c2/orchestration/settlement.ex (sidebarAutoSettleOnMerge, sidebarAutoSettleAfterDays)
 #   apps/server-ex/lib/hal_c2/orchestration/recovery.ex (continueThreadsAfterServerUpdate)
@@ -92,6 +92,17 @@ Feature: General settings
       And every pull request linked to a thread has merged
       When the MC sweeps threads
       Then the thread is not settled for the merge
+
+    # The switch is in the shared General rows (desktop and phone) and the
+    # TUI has its own page for it; no client runner proves the toggle yet.
+    # What it gates is in mc/orchestration/pull-request-wakes.feature.
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    Scenario: Pull request wakes can be turned off and on again
+      Given "Pull request wakes" is on
+      When the user turns "Pull request wakes" off
+      Then the MC keeps pull request wakes off for the environment
+      When the user turns "Pull request wakes" on
+      Then the MC keeps pull request wakes on for the environment
 
     @mc
     Scenario: A thread idle longer than the chosen days settles

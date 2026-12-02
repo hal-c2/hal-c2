@@ -2,8 +2,8 @@ defmodule HalC2.PullRequestWakesPropTest do
   @moduledoc """
   A state machine over one thread and the two pull requests it may link: links and
   unlinks, host snapshots synced onto them, the thread settled, unsettled, archived and
-  unarchived, a run of its own working, the thread marked as a delegated task's child,
-  and the MC restarting, with
+  unarchived, the user's pull-request-wakes setting turned off and on, a run of its own
+  working, the thread marked as a delegated task's child, and the MC restarting, with
   `HalC2.PullRequests.Wakes.check/1` asked between any of them. The model keeps what
   the thread was told of each link and checks what the thread is promised:
 
@@ -16,6 +16,9 @@ defmodule HalC2.PullRequestWakesPropTest do
   - a check that finds news on an idle thread that is present wakes it, unless every
     link is done and the thread settles on its own instead;
   - what a settled or archived thread missed is told once it is back;
+  - while the wakes are turned off (`pullRequestWakesEnabled`), no thread is woken and
+    the news is not marked heard — a new link's baseline aside, as for a settled
+    thread — so turning them back on tells what changed meanwhile, once;
   - a review or comment by the signed-in account, the agent's own, is news only when
     no run of the thread was going as it was posted, and never hides one by someone
     else;
@@ -66,6 +69,7 @@ defmodule HalC2.PullRequestWakesPropTest do
         home = HalC2.Prop.scratch_home("pull-request-wakes")
 
         HalC2.Prop.start_services([
+          HalC2.Settings,
           {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
           HalC2.Streams,
           HalC2.Shell,
@@ -100,6 +104,8 @@ defmodule HalC2.PullRequestWakesPropTest do
       links: [],
       settled: false,
       archived: false,
+      # The user's pull-request-wakes setting, on until turned off.
+      wakes: true,
       delegated: false,
       busy: false,
       runs: 0,
@@ -118,6 +124,7 @@ defmodule HalC2.PullRequestWakesPropTest do
         {1, {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, if(state.settled, do: :unsettle, else: :settle), []}},
         {1, {:call, __MODULE__, if(state.archived, do: :unarchive, else: :archive), []}},
+        {1, {:call, __MODULE__, if(state.wakes, do: :wakes_off, else: :wakes_on), []}},
         {3, run_call(state)}
       ] ++
         if(state.delegated, do: [], else: [{1, {:call, __MODULE__, :delegate, []}}]) ++
@@ -229,6 +236,8 @@ defmodule HalC2.PullRequestWakesPropTest do
   def precondition(state, {:call, _, :settle, []}),
     do: not state.settled and not state.busy and not state.archived
 
+  def precondition(state, {:call, _, :wakes_off, []}), do: state.wakes
+  def precondition(state, {:call, _, :wakes_on, []}), do: not state.wakes
   def precondition(state, {:call, _, :unsettle, []}), do: state.settled and not state.archived
   def precondition(state, {:call, _, :archive, []}), do: not state.archived
   def precondition(state, {:call, _, :unarchive, []}), do: state.archived
@@ -282,6 +291,8 @@ defmodule HalC2.PullRequestWakesPropTest do
     }
   end
 
+  def next_state(state, _result, {:call, _, :wakes_off, []}), do: %{state | wakes: false}
+  def next_state(state, _result, {:call, _, :wakes_on, []}), do: %{state | wakes: true}
   def next_state(state, _result, {:call, _, :settle, []}), do: %{state | settled: true}
   def next_state(state, _result, {:call, _, :unsettle, []}), do: %{state | settled: false}
   def next_state(state, _result, {:call, _, :archive, []}), do: %{state | archived: true}
@@ -377,7 +388,8 @@ defmodule HalC2.PullRequestWakesPropTest do
           advance(%{failed: false, review: 0, comment: 0, rem: 0, stamped: false}, snapshot, [])
     }
 
-  defp hear(state, link) when state.settled or state.archived, do: link
+  # Wakes off hears as a settled thread does: nothing beyond the baseline above.
+  defp hear(state, link) when state.settled or state.archived or not state.wakes, do: link
   defp hear(state, link) when state.delegated and not state.busy, do: link
 
   defp hear(state, %{told: told, snapshot: snapshot} = link) do
@@ -492,7 +504,8 @@ defmodule HalC2.PullRequestWakesPropTest do
       handed_over?(state) ->
         result == :quiet and wakes == [] and shown == []
 
-      state.settled or state.archived or state.busy or state.delegated or expected == [] ->
+      state.settled or state.archived or not state.wakes or state.busy or state.delegated or
+          expected == [] ->
         result == :quiet and wakes == []
 
       result == :quiet ->
@@ -649,6 +662,16 @@ defmodule HalC2.PullRequestWakesPropTest do
     for {kind, n} <- Enum.sort_by([{"review", review}, {"comment", comment}], &elem(&1, 1)),
         n > 0,
         do: %{"at" => at(n), "author" => author, "kind" => kind}
+  end
+
+  # The user's switch, written to the settings document as a client writes it.
+  def wakes_off, do: observe(fn -> put_wakes(false) end)
+  def wakes_on, do: observe(fn -> put_wakes(true) end)
+
+  defp put_wakes(on) do
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "pullRequestWakesEnabled", on), version)
+    :ok
   end
 
   def settle, do: observe(fn -> dispatch(%{"type" => "thread.settle"}) end)

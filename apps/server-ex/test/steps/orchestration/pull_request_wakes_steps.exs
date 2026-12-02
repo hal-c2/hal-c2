@@ -160,6 +160,21 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     end)
   end
 
+  # The user's switch for the wakes: the MC's settings document, as a client
+  # writes it. Turning them on checks every thread, as the wakes' own
+  # settings watch does.
+  step "the user has turned pull request wakes off", context do
+    Mc.ensure(HalC2.Settings)
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", false))
+    context
+  end
+
+  step "the user turns pull request wakes on", context do
+    Mc.ensure(HalC2.Settings)
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", true))
+    check(context)
+  end
+
   step "the host cannot be reached", context do
     World.cli_rules(context, %{
       "args" => ["api graphql"],
@@ -267,6 +282,12 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   step "thread {string} still shows {string} as open", %{args: [thread, pr]} = context do
     link = Enum.find(links(context, thread), &(name(&1) == pr))
     assert link["snapshot"]["state"] == "open"
+    context
+  end
+
+  step "thread {string} shows {string} with failing checks", %{args: [thread, pr]} = context do
+    link = Enum.find(links(context, thread), &(name(&1) == pr))
+    assert link["snapshot"]["checksState"] == "failing"
     context
   end
 
@@ -392,11 +413,32 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     })
   end
 
-  defp checks(pr, state),
-    do:
-      put_in(pr, ["commits", "nodes"], [
-        %{"commit" => %{"statusCheckRollup" => %{"state" => state}}}
-      ])
+  # A failing rollup names its failed check, as GitHub's contexts do.
+  defp checks(pr, state) do
+    rollup = %{"state" => state}
+
+    rollup =
+      if state == "FAILURE" do
+        Map.put(rollup, "contexts", %{
+          "nodes" => [
+            %{
+              "__typename" => "CheckRun",
+              "name" => "ci/test",
+              "status" => "COMPLETED",
+              "conclusion" => "FAILURE",
+              "startedAt" => pr["updatedAt"],
+              "completedAt" => pr["updatedAt"],
+              "detailsUrl" => "https://github.com/acme/app/actions/runs/42",
+              "checkSuite" => %{"workflowRun" => nil}
+            }
+          ]
+        })
+      else
+        rollup
+      end
+
+    put_in(pr, ["commits", "nodes"], [%{"commit" => %{"statusCheckRollup" => rollup}}])
+  end
 
   defp comment(pr, at, login, type, association) do
     node = %{

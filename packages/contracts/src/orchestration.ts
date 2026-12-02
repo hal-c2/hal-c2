@@ -294,6 +294,12 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   changedFiles: Schema.optional(NonNegativeInt),
   reviewDecision: Schema.optional(Schema.NullOr(PullRequestReviewDecision)),
   checksState: Schema.optional(Schema.NullOr(PullRequestChecksState)),
+  // The checks that failed, newest run of each, so a wake can name them with
+  // their links instead of sending the agent to ask the host. Absent when
+  // none failed or the host's cheap read does not name them.
+  failedChecks: Schema.optional(
+    Schema.Array(Schema.Struct({ name: TrimmedNonEmptyString, url: Schema.NullOr(Schema.String) })),
+  ),
   mergeability: Schema.optional(PullRequestMergeability),
   // The newest published review or comment from a trusted author; null when there is none.
   activity: Schema.optional(Schema.NullOr(ThreadPullRequestActivity)),
