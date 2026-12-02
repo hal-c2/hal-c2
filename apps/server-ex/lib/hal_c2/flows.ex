@@ -663,6 +663,31 @@ defmodule HalC2.Flows do
     :ok
   end
 
+  @doc """
+  Starts the flows whose alert triggers are on with the alert `HalC2.Push` decided
+  (`%{"type" => "alert", "due", "activity", "sentAt"}`). Each run's receipt is keyed
+  by the alerts it carries, so an evaluation the MC hands over twice starts one run.
+  An alert with nothing due (an activity card on its own) starts no flow.
+  """
+  def alert_event(%{"due" => [_ | _] = due} = event) do
+    key = "alert:" <> Enum.map_join(due, ",", & &1["id"])
+    first = hd(due)
+
+    for {flow_id, node_id, _config} <- Live.armed(:alert) do
+      Live.fire(flow_id, %{
+        node_id: node_id,
+        payload: event,
+        key: key,
+        summary: "#{first["title"] || "An agent"} (#{first["kind"]})",
+        coalesce: false
+      })
+    end
+
+    :ok
+  end
+
+  def alert_event(_event), do: :ok
+
   @doc "The tools the flows that are on offer agents (`HalC2.Mcp`)."
   def tools do
     for {_flow_id, _node_id, config} <- Live.armed(:mcp),

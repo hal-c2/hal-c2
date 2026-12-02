@@ -21,6 +21,35 @@ defmodule HalC2.Plugins.Host do
   """
   def publish(id, topic, value), do: Plugins.publish(id, topic, value)
 
+  @doc """
+  The phones registered for push on this MC (`HalC2.Push.registrations/0`), by the
+  client session that registered each: `%{session => registration}`, a registration
+  being what the phone sent (`endpoint`, `keys`, `distributor`, `liveActivity`,
+  `mutedThreads`, `quietHours`). Needs `push:deliver`: a registration's keys are
+  what its messages are encrypted with, so only a channel the user granted delivery
+  to reads them. The MC keeps the registrations themselves — a phone registers with
+  the MC it is paired with, whichever channel then carries its alerts.
+  """
+  def push_subscriptions(id) do
+    with :ok <- permit(id, "push:deliver") do
+      if Process.whereis(HalC2.Push),
+        do: {:ok, HalC2.Push.registrations()},
+        else: {:ok, %{}}
+    end
+  end
+
+  @doc """
+  Drops the push registration of client session `session`, as when its endpoint
+  answers that it is gone. Needs `push:deliver`. A session with no registration is
+  left as it is.
+  """
+  def drop_push_subscription(id, session) when is_binary(session) do
+    with :ok <- permit(id, "push:deliver") do
+      if Process.whereis(HalC2.Push), do: HalC2.Push.unregister(session), else: {:ok, %{}}
+      :ok
+    end
+  end
+
   @doc "A directory that is the plugin's own, kept across restarts and updates."
   def data_dir(id) do
     dir = Path.join([HalC2.Paths.data_dir(), "plugin-data", id])

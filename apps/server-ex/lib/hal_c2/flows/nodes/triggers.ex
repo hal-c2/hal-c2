@@ -157,6 +157,34 @@ defmodule HalC2.Flows.Nodes.McpTool do
   def run(_inputs, _config, ctx), do: {:ok, %{"arguments" => ctx.trigger || %{}}}
 end
 
+defmodule HalC2.Flows.Nodes.Alert do
+  @moduledoc """
+  Starts a run when the MC decides a thread needs the user (`HalC2.Push`): an agent
+  finished, failed, or is waiting on an approval or a question. Its event is the
+  alert (`%{"type" => "alert", "due", "activity", "sentAt"}`), the same one the
+  running notification channels are handed (`HalC2.Plugins.alert/1`), so a channel
+  plugin can carry an alert through a flow of its own — and so can the user.
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "trigger.alert",
+      "label" => "Agent alert",
+      "description" =>
+        "Starts the flow when an agent finishes, fails or needs the user, with the alert the MC decided on.",
+      "category" => "trigger",
+      "role" => "source",
+      "outputs" => [output("event", "Alert", "event")]
+    })
+  end
+
+  @impl true
+  def run(_inputs, _config, ctx), do: {:ok, %{"event" => ctx.trigger || %{}}}
+end
+
 defmodule HalC2.Flows.Nodes.ToolAnswer do
   @moduledoc "What a tool trigger's caller gets back: the value it takes."
   @behaviour HalC2.Flows.NodeType

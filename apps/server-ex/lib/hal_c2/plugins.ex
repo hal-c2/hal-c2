@@ -745,6 +745,19 @@ defmodule HalC2.Plugins do
   end
 
   @doc """
+  Hands the alert the MC decided on (`HalC2.Push`: `%{"type" => "alert", "due",
+  "activity", "sentAt"}`) to every running notification channel. The MC decides
+  that a thread needs the user; carrying that outside the MC — to a phone, a chat,
+  a mailbox — is a channel's job, so with no channel on, an alert goes nowhere
+  outside the clients that are connected. A channel that delivers to the phones
+  reads their registrations through `HalC2.Plugins.Host.push_subscriptions/1`.
+  """
+  def alert(event) do
+    notify(running("notificationChannel"), event)
+    :ok
+  end
+
+  @doc """
   Whether a running extension hears turns (`observe/1`), so what drives a turn builds
   an event only for someone. Reads the hook registry, never this server.
   """

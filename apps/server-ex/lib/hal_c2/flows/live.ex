@@ -89,7 +89,7 @@ defmodule HalC2.Flows.Live do
   end
 
   @doc """
-  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`): `{flowId, nodeId, config}`.
+  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`, `:alert`): `{flowId, nodeId, config}`.
   None before flows start (`HalC2.Flows.Supervisor`), as MCP and Slack ask regardless.
   """
   def armed(kind) do
@@ -292,7 +292,8 @@ defmodule HalC2.Flows.Live do
         do: Map.values(Flows.graph(Streams.state(Flows.stream_id(state.flow_id))).nodes),
         else: []
 
-    for kind <- [:schedule, :slack, :mcp], do: Registry.unregister(HalC2.Flows.Triggers, kind)
+    for kind <- [:schedule, :slack, :mcp, :alert],
+        do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     tasks =
       for node <- Enum.sort_by(nodes, & &1["id"]), reduce: MapSet.new() do
@@ -323,6 +324,11 @@ defmodule HalC2.Flows.Live do
     tasks
   end
 
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.alert"} = node, tasks) do
+    Registry.register(HalC2.Flows.Triggers, :alert, {flow_id, node["id"], node["config"] || %{}})
+    tasks
+  end
+
   defp arm_node(flow_id, _flow, %{"type" => "trigger.mcpTool"} = node, tasks) do
     config = node["config"] || %{}
 
@@ -335,7 +341,9 @@ defmodule HalC2.Flows.Live do
   defp arm_node(_flow_id, _flow, _node, tasks), do: tasks
 
   defp disarm(state) do
-    for kind <- [:schedule, :slack, :mcp], do: Registry.unregister(HalC2.Flows.Triggers, kind)
+    for kind <- [:schedule, :slack, :mcp, :alert],
+        do: Registry.unregister(HalC2.Flows.Triggers, kind)
+
     for id <- state.tasks, do: ScheduledTasks.delete(%{"id" => id})
     %{state | tasks: MapSet.new()}
   end
