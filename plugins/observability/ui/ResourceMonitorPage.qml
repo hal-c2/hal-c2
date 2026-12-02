@@ -138,14 +138,14 @@ Item {
                 font.weight: Font.DemiBold
             }
 
-            ComboBox {
+            ShellComboBox {
                 visible: page.plugin.environments.length > 1
                 model: page.plugin.environments.map(environment => page.environmentLabel(environment))
                 currentIndex: page.plugin.environments.indexOf(page.environment)
                 onActivated: index => page.environment = page.plugin.environments[index]
             }
 
-            Button {
+            ShellButton {
                 objectName: "resourceSampleNow"
                 text: qsTr("Sample now")
                 onClicked: page.refresh()
@@ -198,9 +198,9 @@ Item {
                         RowLayout {
                             Layout.fillWidth: true
 
-                            Button {
+                            ShellButton {
                                 text: (group.folded ? "▸ " : "▾ ") + group.modelData.title
-                                flat: true
+                                subtle: true
                                 onClicked: {
                                     const next = Object.assign({}, page.collapsed);
                                     next[group.modelData.id] = !group.folded;
@@ -277,11 +277,11 @@ Item {
                         Repeater {
                             model: ["5m", "15m", "30m", "1h"]
 
-                            Button {
+                            ShellButton {
                                 required property string modelData
 
                                 text: modelData
-                                highlighted: page.window === modelData
+                                primary: page.window === modelData
                                 onClicked: {
                                     page.window = modelData;
                                     page.refresh();
