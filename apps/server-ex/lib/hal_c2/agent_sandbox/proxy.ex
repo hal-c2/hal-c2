@@ -102,6 +102,8 @@ defmodule HalC2.AgentSandbox.Proxy do
   listener of `hosts`, so the next MC listens there again for it.
   """
   @spec used_by(String.t(), [String.t()]) :: :ok | {:error, File.posix()}
+  # `durable_dir` is a durable program's own folder; the file name is fixed.
+  # sobelow_skip ["Traversal.FileModule"]
   def used_by(durable_dir, hosts), do: File.write(Path.join(durable_dir, @egress), folder(hosts))
 
   # The name of the listener folder of `hosts`.
@@ -118,6 +120,8 @@ defmodule HalC2.AgentSandbox.Proxy do
   end
 
   @impl true
+  # Only folders under `base_dir/0`, and their fixed `hosts` file.
+  # sobelow_skip ["Traversal.FileModule"]
   def init(_opts) do
     Process.flag(:trap_exit, true)
 
@@ -156,6 +160,8 @@ defmodule HalC2.AgentSandbox.Proxy do
   end
 
   # The listener folders the durable programs on this machine go out through.
+  # Only the fixed `egress` file of folders under the durable programs' root.
+  # sobelow_skip ["Traversal.FileModule"]
   defp in_use do
     HalC2.Subprocess.Durable.root()
     |> Path.join("*/" <> @egress)
@@ -201,6 +207,8 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   def handle_info(_message, state), do: {:noreply, state}
 
+  # The folder is `base_dir/0` joined with a hash of the allowlist.
+  # sobelow_skip ["Traversal.FileModule"]
   defp open(state, hosts) do
     key = folder(hosts)
 
@@ -242,6 +250,8 @@ defmodule HalC2.AgentSandbox.Proxy do
   defp bind_socket(path) when byte_size(path) > @max_socket_path,
     do: {:error, "The agent sandbox's proxy socket path is too long: #{path}"}
 
+  # `path` is the fixed socket name in a listener folder `open/2` named.
+  # sobelow_skip ["Traversal.FileModule"]
   defp bind_socket(path) do
     _ = File.rm(path)
 
@@ -251,6 +261,8 @@ defmodule HalC2.AgentSandbox.Proxy do
     end
   end
 
+  # `file` is the fixed port file in a listener folder `open/2` named.
+  # sobelow_skip ["Traversal.FileModule"]
   defp bind_port(file) do
     previous =
       case File.read(file) do
@@ -273,6 +285,8 @@ defmodule HalC2.AgentSandbox.Proxy do
     ArgumentError -> bind_port_fresh(file)
   end
 
+  # `file` is the fixed port file in a listener folder `open/2` named.
+  # sobelow_skip ["Traversal.FileModule"]
   defp bind_port_fresh(file) do
     _ = File.rm(file)
     bind_port(file)
