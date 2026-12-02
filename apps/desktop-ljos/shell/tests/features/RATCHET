@@ -911,6 +911,10 @@ files/search.feature: The file picker opens the chosen file
 files/search.feature: The file picker says when nothing matches
 files/search.feature: The result count summarises matches and files
 files/search.feature: The search is cleared when the user switches project
+flows/capabilities.feature: A role is taken on with another connection, which stays while it is used
+flows/capabilities.feature: An SSO profile signs in with a device code
+flows/capabilities.feature: The user adds a connection with access keys and checks who it is
+flows/capabilities.feature: The user forgets a connection's access key
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
 mc/orchestration/runs.feature: A failed turn keeps the output it had already produced
 mc/orchestration/runs.feature: A provider retry is recorded as a retry

@@ -41,6 +41,8 @@ defmodule HalC2.Web.Protocol do
       open device sessions (`DeviceServiceState`), then the whole state on every change
     * `{"type": "slack", "mc": n}`: that MC's Slack connection (`SlackStatus`), then
       again on every change
+    * `{"type": "aws", "mc": n}`: that MC's AWS connections (`AwsStatus`), then
+      again on every change
     * `{"type": "projectClones", "mc": n}`: that MC's project clones in
       progress (`ProjectCloneSnapshot[]`), then the whole list on every change
     * `{"type": "openShell", "mc": n}`: the OpenShell operation that MC's Settings
@@ -153,6 +155,7 @@ defmodule HalC2.Web.Protocol do
       {"t": "localServers", "id", "list"} (DiscoveredLocalServerList)
       {"t": "devices", "id", "state"} (DeviceServiceState)
       {"t": "slack", "id", "status"} (SlackStatus)
+      {"t": "aws", "id", "status"} (AwsStatus)
       {"t": "pullRequestRefreshes", "id", "revision"} (non-negative integer)
       {"t": "plugins", "id", "plugins"} (PluginEntry[])
       {"t": "plugin", "id", "topic", "value"} (what the plugin published)
@@ -210,7 +213,7 @@ defmodule HalC2.Web.Protocol do
 
   # The shapes a client may name by environment. The rest are about the MC a client
   # talks to (shell, authAccess) or administer one MC's host (serverUpdate,
-  # desktopUpdateControl, resourceTelemetry, localServers, devices, slack, preview,
+  # desktopUpdateControl, resourceTelemetry, localServers, devices, slack, aws, preview,
   # previewAutomation, scheduledTasks, backgroundPolicy, providerInstall),
   # and are asked of that MC by name. projectClones is routed because a client
   # starts a clone on any environment with a routed rpc and follows it there, and
@@ -355,6 +358,10 @@ defmodule HalC2.Web.Protocol do
 
   defp decode_shape(%{"type" => "slack", "mc" => mc}, mcs) do
     with {:ok, mc} <- known_mc(mc, mcs), do: {:ok, {:slack, mc}}
+  end
+
+  defp decode_shape(%{"type" => "aws", "mc" => mc}, mcs) do
+    with {:ok, mc} <- known_mc(mc, mcs), do: {:ok, {:aws, mc}}
   end
 
   defp decode_shape(%{"type" => "projectClones", "mc" => mc}, mcs) do
