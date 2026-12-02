@@ -8,7 +8,15 @@ defmodule HalC2.ScheduledTasksFlowsTest do
 
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
-    on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_fire) end)
+    # The fixtures' saved runs are aimed at 2027-01-01 03:00 UTC; a wall clock
+    # past that would let a tick advance them before a test reads them.
+    Application.put_env(:hal_c2, :scheduled_tasks_clock, fn -> ~U[2026-06-01 00:00:00.000Z] end)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :scheduled_tasks_fire)
+      Application.delete_env(:hal_c2, :scheduled_tasks_clock)
+    end)
+
     {:ok, dir: dir}
   end
 
@@ -44,6 +52,24 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     Flows.graph(Streams.state(Flows.stream_id(id))).nodes
     |> Map.values()
     |> Enum.find(&(&1["type"] == "agent.send"))
+  end
+
+  defp schedule_node(id) do
+    Flows.graph(Streams.state(Flows.stream_id(id))).nodes
+    |> Map.values()
+    |> Enum.sort_by(&{&1["position"]["y"], &1["position"]["x"], &1["id"]})
+    |> Enum.find(&(&1["type"] == "trigger.schedule"))
+  end
+
+  defp await_flow_tasks(flow_id, count) do
+    records = Enum.filter(ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == flow_id))
+
+    if length(records) >= count do
+      records
+    else
+      assert_receive {:hal_c2_scheduled_tasks, _, _}, @wait
+      await_flow_tasks(flow_id, count)
+    end
   end
 
   # A migrated task's timer record, once its flow's arming has finished its move.
@@ -128,6 +154,11 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     assert %{"enabled" => false, "nextRunAt" => nil, "runCount" => 7} =
              await_task("old-2", &(&1["runCount"] == 7))
 
+    # The converted record alone does not prove arming finished (the view
+    # already reads enabled from its pending marker); wait for the marker
+    # to clear before reading the flow's own state.
+    :ok = await_unmarked()
+
     # The flow is the task: same id, a schedule feeding its prompt sender.
     assert %{"name" => "Nightly", "enabled" => true} = Flows.get("old-1")
     graph = Flows.graph(Streams.state(Flows.stream_id("old-1")))
@@ -164,7 +195,11 @@ defmodule HalC2.ScheduledTasksFlowsTest do
         if armed? and task["enabled"] == true, do: {:halt, seen}, else: {:cont, seen}
       end)
 
-    assert [] = for(%{"enabled" => enabled} = task <- shown, enabled != true, do: task)
+    # Empty frames are allowed only before the task first appears; from
+    # then on, every frame until arming completes holds it, enabled.
+    frames = shown |> Enum.reverse() |> Enum.drop_while(&is_nil/1)
+    assert [%{"enabled" => true} | _] = frames
+    assert Enum.all?(frames, &match?(%{"enabled" => true}, &1))
   end
 
   test "saving a task makes its flow, and the view reads it back", %{dir: dir} do
@@ -375,20 +410,202 @@ defmodule HalC2.ScheduledTasksFlowsTest do
   test "a flow that is no task changes without telling the scheduled tasks' watchers",
        %{dir: dir} do
     flows = start_mc(dir)
-    # The flows' boot tells the watchers from its own process; wait it out.
+    # Both startup producers tell the watchers: the flows' boot from its own
+    # process, and the refresh the timer spawns as it starts. Wait the boot
+    # out, run the timer's continue to its end, then let a real task's own
+    # telling (and a flush after it) absorb any startup telling still in
+    # flight, so what is refuted below can only be the rename's.
     for {{HalC2.Flows.Boot, :start}, boot, _, _} <- Supervisor.which_children(flows),
         do: :sys.get_state(boot)
 
+    _ = :sys.get_state(ScheduledTasks)
+
+    {:ok, %{"task" => %{"id" => task_id}}} =
+      ScheduledTasks.upsert(%{"title" => "Nightly", "prompt" => "go", "projectId" => "p1"})
+
+    assert_received {:hal_c2_scheduled_tasks, _, [%{"title" => "Nightly"}]}
+    _ = :sys.get_state(ScheduledTasks)
     flush_told()
 
     {:ok, _} = Flows.create("Not a task", "f-other")
     Flows.rename("f-other", "Still not a task")
     refute_received {:hal_c2_scheduled_tasks, _, _}
 
-    {:ok, _} =
-      ScheduledTasks.upsert(%{"title" => "Nightly", "prompt" => "go", "projectId" => "p1"})
+    # A real task's change still tells them.
+    Flows.rename(task_id, "Nightly renamed")
+    assert_received {:hal_c2_scheduled_tasks, _, [%{"title" => "Nightly renamed"}]}
+  end
 
-    assert_received {:hal_c2_scheduled_tasks, _, [%{"title" => "Nightly"}]}
+  test "editing a task-backed schedule's minutes changes its cadence, and a bad time of day is refused",
+       %{dir: dir} do
+    start_mc(dir)
+
+    {:ok, %{"task" => %{"id" => "t1"}}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Quarterly",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "interval", "everyMs" => 900_000},
+        "projectId" => "p1"
+      })
+
+    schedule = schedule_node("t1")
+    # The pair a task save writes: editing only the minutes must not leave
+    # the stale millisecond count (900_000) in charge.
+    assert %{"everyMs" => 900_000, "everyMinutes" => 15.0} = schedule["config"]
+
+    edit = fn config ->
+      Flows.update_node(%{"flowId" => "t1", "nodeId" => schedule["id"], "config" => config})
+    end
+
+    assert {:ok, _} = edit.(%{"everyMinutes" => 30})
+
+    assert %{"schedule" => %{"type" => "interval", "everyMs" => 1_800_000}} =
+             await_task(
+               "t1",
+               &(&1["schedule"] == %{"type" => "interval", "everyMs" => 1_800_000})
+             )
+
+    # A millisecond-only edit still wins, and refreshes the minutes beside it.
+    assert {:ok, _} = edit.(%{"everyMs" => 120_000})
+
+    assert %{"schedule" => %{"type" => "interval", "everyMs" => 120_000}} =
+             await_task("t1", &(&1["schedule"] == %{"type" => "interval", "everyMs" => 120_000}))
+
+    assert schedule_node("t1")["config"]["everyMinutes"] == 2.0
+
+    assert {:error, message} = edit.(%{"timeOfDay" => "25:00"})
+    assert message =~ "HH:MM"
+
+    assert {:error, _} =
+             Flows.add_node(%{
+               "flowId" => "t1",
+               "type" => "trigger.schedule",
+               "position" => %{"x" => 0, "y" => 200},
+               "config" => %{"timeOfDay" => "25:00"}
+             })
+
+    assert {:ok, _} = edit.(%{"timeOfDay" => "09:30", "weekdays" => [1]})
+  end
+
+  test "a migrated task saved under the minute floor rearms after pause and resume",
+       %{dir: dir} do
+    legacy =
+      saved_task(%{
+        "id" => "old-legacy",
+        "schedule" => %{"type" => "interval", "everyMs" => 10_000},
+        "nextRunAt" => "2026-06-01T00:01:00.000Z"
+      })
+
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, JSON.encode!([legacy]))
+
+    start_mc(dir)
+
+    assert %{"enabled" => true, "schedule" => %{"everyMs" => 10_000}} =
+             await_task("old-legacy", & &1["enabled"])
+
+    # Arming the migrated flow is what clears the marker; pausing before it
+    # lands would pause a flow whose timer was never the Live process's.
+    :ok = await_unmarked()
+
+    assert {:ok, _} = ScheduledTasks.set_enabled(%{"id" => "old-legacy", "enabled" => false})
+
+    assert %{"enabled" => false, "nextRunAt" => nil} =
+             await_task("old-legacy", &(&1["enabled"] == false and &1["nextRunAt"] == nil))
+
+    assert {:ok, _} = ScheduledTasks.set_enabled(%{"id" => "old-legacy", "enabled" => true})
+
+    # Rearmed at its saved interval, aimed no sooner than the minute floor
+    # from the controlled clock (2026-06-01T00:00:00Z).
+    assert %{"enabled" => true, "nextRunAt" => "2026-06-01T00:01:00.000Z"} =
+             await_task("old-legacy", &(&1["nextRunAt"] == "2026-06-01T00:01:00.000Z"))
+
+    assert Flows.get("old-legacy")["enabled"] == true
+
+    [timer] = await_flow_tasks("old-legacy", 1)
+
+    flow_task = fn id, schedule ->
+      ScheduledTasks.put_flow_task(%{
+        "id" => id,
+        "title" => "Legacy",
+        "flow" => timer["flow"],
+        "schedule" => schedule
+      })
+    end
+
+    # The floor still refuses a new record and a changed interval.
+    assert {:error, _} =
+             flow_task.("flow:new:node", %{"type" => "interval", "everyMs" => 10_000})
+
+    assert {:error, _} = flow_task.(timer["id"], %{"type" => "interval", "everyMs" => 20_000})
+  end
+
+  test "a task whose flow has two schedules shows its own schedule's timer", %{dir: dir} do
+    clock = {__MODULE__, :two_schedules_clock}
+    :persistent_term.put(clock, ~U[2026-06-01 00:00:00.000Z])
+    Application.put_env(:hal_c2, :scheduled_tasks_clock, fn -> :persistent_term.get(clock) end)
+    on_exit(fn -> :persistent_term.erase(clock) end)
+
+    start_mc(dir)
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Two schedules",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+        "projectId" => "p1"
+      })
+
+    first = schedule_node("t1")
+    [first_timer] = await_flow_tasks("t1", 1)
+    assert first_timer["flow"]["nodeId"] == first["id"]
+    assert first_timer["nextRunAt"] == "2026-06-01T00:01:30.000Z"
+
+    # A later-created second schedule, below the task's in reading order.
+    :persistent_term.put(clock, ~U[2026-06-01 00:01:00.000Z])
+
+    {:ok, second} =
+      Flows.add_node(%{
+        "flowId" => "t1",
+        "type" => "trigger.schedule",
+        "position" => %{"x" => 0, "y" => 100},
+        "config" => %{"everyMinutes" => 120}
+      })
+
+    timers = await_flow_tasks("t1", 2)
+    second_timer = Enum.find(timers, &(&1["flow"]["nodeId"] == second["id"]))
+    assert second_timer["nextRunAt"] == "2026-06-01T02:01:00.000Z"
+
+    # Only the second schedule runs; the task must not take its history.
+    assert {:ok, %{"task" => %{"runCount" => 1}}} =
+             ScheduledTasks.run_now(%{"id" => second_timer["id"]})
+
+    shown = %{
+      "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+      "nextRunAt" => "2026-06-01T00:01:30.000Z",
+      "runCount" => 0,
+      "lastRunStatus" => "never"
+    }
+
+    # The list, the single-task view, and the watchers' merged view agree.
+    assert {:ok, %{"tasks" => [task]}} = ScheduledTasks.list()
+    assert Map.take(task, Map.keys(shown)) == shown
+
+    assert {:ok, %{"task" => single}} =
+             ScheduledTasks.set_enabled(%{"id" => "t1", "enabled" => true})
+
+    assert Map.take(single, Map.keys(shown)) == shown
+
+    {:ok, merged} = ScheduledTasks.subscribe(self())
+    assert [entry] = merged
+    assert Map.take(entry, Map.keys(shown)) == shown
+    refute Map.has_key?(entry, "_scheduleNodeId")
   end
 
   defp flush_told do

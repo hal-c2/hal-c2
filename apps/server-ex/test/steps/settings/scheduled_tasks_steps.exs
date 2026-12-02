@@ -344,7 +344,10 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   # starts it and the prompt it sends are the task's own.
   step "its flow carries its prompt and schedule", context do
     context = start(context)
-    saved = task(context)
+    # The expected values are the record written before the restart
+    # (`context.task`), not a fresh read of the migrated flow: comparing
+    # the flow with its own view would pass whatever migration changed.
+    saved = context.task
     flow = HalC2.Flows.get(saved["id"])
     assert flow["name"] == saved["title"]
 

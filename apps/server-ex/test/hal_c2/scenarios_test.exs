@@ -321,7 +321,9 @@ defmodule HalC2.ScenariosTest do
       &(pushed?.(&1) and
           match?([%{"enabled" => true, "nextRunAt" => n}] when is_binary(n), &1["tasks"]))
 
-    {[_, %{"tasks" => [enabled]}], client} = await_all(client, [reply?(3), armed?])
+    {[%{"t" => "rpc.result", "result" => %{"task" => %{"id" => ^id}}}, %{"tasks" => [enabled]}],
+     client} = await_all(client, [reply?(3), armed?])
+
     assert %{"enabled" => true, "nextRunAt" => next} = enabled
     assert is_binary(next)
 
