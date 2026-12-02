@@ -1432,7 +1432,11 @@ defmodule HalC2.Plugins do
 
     plugins =
       Map.new(state.plugins, fn {id, plugin} ->
-        {id, plugin |> Map.put_new(:gave_up, nil) |> Map.put_new(:compile_check, nil)}
+        {id,
+         plugin
+         |> Map.put_new(:gave_up, nil)
+         |> Map.put_new(:compile_check, nil)
+         |> Map.put_new(:bundled_package, false)}
       end)
 
     refs =
@@ -1491,7 +1495,18 @@ defmodule HalC2.Plugins do
     packages =
       Enum.flat_map(Package.dirs(state.dir), &load_package(&1, previous[&1] || [], ids))
 
-    loaded = files ++ packages
+    # The bundled packages (`HalC2.Plugins.Bundled.package_dirs/0`) ship with the
+    # MC; a file or package of the user's with the same id replaces one, and
+    # removing the replacement brings the bundled one back.
+    replaced = MapSet.new(files ++ packages, & &1.id)
+
+    bundled_packages =
+      for dir <- HalC2.Plugins.Bundled.package_dirs(),
+          not MapSet.member?(replaced, Path.basename(dir)),
+          plugin <- load_package(dir, previous[dir] || [], ids, true),
+          do: plugin
+
+    loaded = files ++ packages ++ bundled_packages
     loaded = Enum.map(loaded, &%{&1 | bundled: MapSet.member?(ids, &1.id)})
     loaded = loaded ++ Enum.reject(bundled, fn b -> Enum.any?(loaded, &(&1.id == b.id)) end)
 
@@ -1514,8 +1529,34 @@ defmodule HalC2.Plugins do
       end)
 
     Enum.each(plugins, fn {id, plugin} -> revoke_dropped(id, plugin) end)
+    migrate(plugins)
     drop_copies(plugins)
     %{state | plugins: plugins}
+  end
+
+  # A bundled package's upgrade migration (`HalC2.Plugins.Migration`), once, on
+  # the first scan that has it: the old core feature's settings move into its
+  # own, it is turned on when the user used the feature, and it is granted
+  # exactly what the feature exercised. A document the MC cannot read refuses
+  # the save, as every save is refused then; the next scan tries again.
+  defp migrate(plugins) do
+    for {id, %{bundled_package: true} = plugin} <- plugins,
+        migration = plugin.manifest[:migration],
+        migration != nil do
+      asked = Enum.map(permissions(plugin), & &1["id"])
+
+      if not HalC2.Settings.unreadable?() and
+           match?(
+             {:migrated, _},
+             HalC2.Plugins.Migration.apply(HalC2.Settings.settings(), id, migration, asked)
+           ) do
+        HalC2.Settings.update(fn settings ->
+          elem(HalC2.Plugins.Migration.apply(settings, id, migration, asked), 1)
+        end)
+      end
+    end
+
+    :ok
   end
 
   # A version that stops asking for a permission gives it up, so a later one that
@@ -1562,34 +1603,38 @@ defmodule HalC2.Plugins do
   # one plugin module; a package without sources is UI parts only. Compiling runs
   # the package's code, so a package compiles only once the user let it run: one
   # that is off or waits for consent compiles when it starts (`start/2`).
-  defp load_package(dir, previous, bundled) do
+  defp load_package(dir, previous, bundled, bundled_package \\ false) do
     id = Path.basename(dir)
 
     case {Package.read(dir), previous} do
       {{:ok, _, _, hash}, [%{hash: hash} | _]} ->
-        Enum.map(previous, &%{&1 | reload_error: nil})
+        Enum.map(previous, &%{&1 | reload_error: nil, bundled_package: bundled_package})
 
       {{:error, _, hash}, [%{hash: hash} | _]} ->
-        previous
+        Enum.map(previous, &%{&1 | bundled_package: bundled_package})
 
       {{:ok, _, _, _}, _} ->
         case stage(id, dir) do
           {:ok, copy} ->
-            load_copy(id, dir, copy, previous, bundled)
+            load_copy(id, dir, copy, previous, bundled, bundled_package)
 
           # The package changed under the copy (an install replacing it), or the cache
           # could not take it: the version that ran stays, and a rescan loads it again.
           # The failure keeps no hash, so a rescan of the same package retries the copy.
           {:error, message} ->
-            failed(previous, message, fn -> %{blank(id, dir, nil) | package: dir} end)
+            failed(previous, message, fn ->
+              %{blank(id, dir, nil) | package: dir, bundled_package: bundled_package}
+            end)
         end
 
       {{:error, message, hash}, _} ->
-        failed(previous, message, fn -> %{blank(id, dir, hash) | package: dir} end)
+        failed(previous, message, fn ->
+          %{blank(id, dir, hash) | package: dir, bundled_package: bundled_package}
+        end)
     end
   end
 
-  defp load_copy(id, dir, copy, previous, bundled) do
+  defp load_copy(id, dir, copy, previous, bundled, bundled_package) do
     case Package.read(copy) do
       {:ok, manifest, sources, hash} ->
         plugin = %{
@@ -1599,6 +1644,7 @@ defmodule HalC2.Plugins do
             package: dir,
             files: copy,
             bundled: MapSet.member?(bundled, id),
+            bundled_package: bundled_package,
             problem: api_problem(manifest.api_version)
         }
 
@@ -1606,7 +1652,10 @@ defmodule HalC2.Plugins do
 
       {:error, message, hash} ->
         File.rm_rf(Path.dirname(copy))
-        failed(previous, message, fn -> %{blank(id, dir, hash) | package: dir} end)
+
+        failed(previous, message, fn ->
+          %{blank(id, dir, hash) | package: dir, bundled_package: bundled_package}
+        end)
     end
   end
 
@@ -1830,6 +1879,9 @@ defmodule HalC2.Plugins do
       restarts: 0,
       last_error: nil,
       bundled: false,
+      # A package that ships with the MC (`HalC2.Plugins.Bundled.package_dirs/0`),
+      # as opposed to one in the user's plugins directory.
+      bundled_package: false,
       # The package's directory, for a plugin package, and the copy of it this version
       # loaded from and serves files from.
       package: nil,
@@ -1870,9 +1922,16 @@ defmodule HalC2.Plugins do
   defp not_running(plugin),
     do: {:error, %{"_tag" => "PluginNotRunning", "message" => "#{name(plugin)} is not running."}}
 
-  # Bundled plugins are on until the user turns them off; others the other way round.
-  defp enabled?(%{bundled: true, id: id}), do: config(id)["enabled"] != false
-  defp enabled?(plugin), do: config(plugin.id)["enabled"] == true
+  # Bundled plugins are on until the user turns them off; others the other way
+  # round, unless their manifest says they are on by default (`defaultEnabled`).
+  # What the user chose, once saved, wins over either default.
+  defp enabled?(plugin) do
+    case config(plugin.id)["enabled"] do
+      true -> true
+      false -> false
+      _ -> plugin.bundled or plugin.manifest[:default_enabled] == true
+    end
+  end
 
   # Starts what is enabled and stopped (unless it failed), stops what is not enabled.
   defp reconcile(state) do
@@ -2399,10 +2458,12 @@ defmodule HalC2.Plugins do
       "file" => plugin.file && Path.basename(plugin.file),
       "source" =>
         cond do
+          plugin.bundled_package -> "bundled"
           plugin.package -> "package"
           plugin.file -> "file"
           true -> "bundled"
         end,
+      "bundled" => plugin.bundled_package or plugin.bundled,
       "description" => plugin.manifest[:description],
       "author" => package["author"],
       "homepage" => package["homepage"],
