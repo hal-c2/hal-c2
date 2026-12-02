@@ -17,7 +17,10 @@ defmodule HalC2.Plugins do
   with a warning. A package's code is compiled only once the user let it run: one
   that is off or waits for consent is compiled when it is started.
 
-  A plugin is off until the user enables it. What is enabled, and each plugin's
+  A plugin is off until the user enables it, except a bundled one (below) and a
+  bundled package whose manifest says it is on by default (`defaultEnabled`,
+  honoured only for ids that ship with the MC, so a package the user adds
+  cannot turn itself on). What is enabled, and each plugin's
   settings, live in the MC's settings document under `plugins.<id>`
   (`%{"enabled", "settings"}`), so they survive restarts and reach every client
   with the settings push; secret fields sit in `<home>/secrets` with a marker in
@@ -30,8 +33,11 @@ defmodule HalC2.Plugins do
   ones are kept in the `HalC2.Plugins.Providers` table, which `provider/1` reads for
   every turn, and each has a sessions supervisor its thread processes run under
   (`sessions/1`), so a crash in one provider leaves the others' threads alone.
-  Codex, Claude and the ACP agents are bundled (`HalC2.Plugins.Bundled`): on unless
-  the user turns them off, and replaced by a plugin file with the same id.
+  Codex, Claude and the ACP agents are bundled modules, and the packages
+  `HalC2.Plugins.Bundled.packages/0` lists are bundled packages
+  (`HalC2.Plugins.Bundled`): the modules are on unless the user turns them
+  off, a package only when its manifest says so, and either is replaced by a
+  plugin file or package with the same id.
 
   A plugin's manifest may ask for `permissions` (`[%{id, label}]`); enabling it
   grants them, recorded under `plugins.<id>.granted` and shown in the listing. A
@@ -2016,15 +2022,22 @@ defmodule HalC2.Plugins do
     do: {:error, %{"_tag" => "PluginNotRunning", "message" => "#{name(plugin)} is not running."}}
 
   # Bundled plugins are on until the user turns them off; others the other way
-  # round, unless their manifest says they are on by default (`defaultEnabled`).
-  # What the user chose, once saved, wins over either default.
+  # round. A manifest's `defaultEnabled` counts only for a package that ships
+  # with the MC, keyed on its id, so a package replacing a bundled one keeps
+  # the default and no other package can turn itself on. What the user chose,
+  # once saved, wins over either default.
   defp enabled?(plugin) do
     case config(plugin.id)["enabled"] do
       true -> true
       false -> false
-      _ -> plugin.bundled or plugin.manifest[:default_enabled] == true
+      _ -> plugin.bundled or default_enabled?(plugin)
     end
   end
+
+  defp default_enabled?(plugin),
+    do:
+      plugin.manifest[:default_enabled] == true and
+        plugin.id in HalC2.Plugins.Bundled.packages()
 
   # Starts what is enabled and stopped (unless it failed), stops what is not enabled.
   defp reconcile(state) do

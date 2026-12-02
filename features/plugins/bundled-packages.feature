@@ -10,7 +10,8 @@ Feature: Bundled plugin packages
   Some plugin packages ship with every MC, the way the bundled provider
   modules do. They are listed as bundled, they can be turned off but not
   removed, and a package or plugin file of the user's with the same id
-  replaces one. A bundled package says whether it is on by default, and
+  replaces one. A bundled package says whether it is on by default (a
+  package the user adds cannot turn itself on that way), and
   when a core feature becomes a bundled plugin, it says which old
   settings meant the user used that feature: on the first start that
   has it, it is turned on with exactly the permissions the feature
@@ -50,11 +51,19 @@ Feature: Bundled plugin packages
   Scenario: Turning a bundled package off and back on keeps its settings
     Given the MC ships the bundled package "clock" which is on by default and asks for nothing
     And the MC has started
-    When the user disables "clock"
+    When the user sets the clock's colour to "red"
+    And the user disables "clock"
     Then "clock" stays disabled
     And "clock" stays disabled when the MC restarts
     When the user turns "clock" on accepting what it asks for
     Then "clock" is running
+    And the colour is a setting of "clock"
+
+  @mc
+  Scenario: A package that does not ship with the MC cannot turn itself on
+    Given the plugins directory contains the package "clock" which is on by default and asks for nothing
+    When the MC starts
+    Then "clock" stays disabled
 
   @mc
   Scenario: A package in the plugins directory replaces a bundled package

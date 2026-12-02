@@ -103,7 +103,9 @@ something HAL-C2 itself used to do keeps working as it did: if you used the
 old thing, its plugin is on after the update with your settings moved into
 it, and only something new it asks for waits for you.
 
-Such a plugin is off until you turn it on. Turning it on shows what it asks to
+A plugin you add yourself is off until you turn it on; it cannot turn itself
+on. (A bundled plugin that replaces something that was on by default is on
+until you turn it off.) Turning it on shows what it asks to
 do, such as commenting on pull requests or starting threads, and why. It runs
 only if you accept, and an update that asks for more waits until you accept
 again. Plugins that run code on the MC say so: they can do anything the MC can.
