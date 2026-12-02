@@ -575,7 +575,10 @@ defmodule HalC2.Rpc do
 
     %{
       "providerInstances" => instances,
-      "providers" => providers
+      "providers" => providers,
+      # A leftover hub from before they moved to the cliproxyapi plugin: its
+      # URL is where the plugin's adoption would send the sealed key.
+      "usageLimitSources" => settings["usageLimitSources"]
     }
   end
 

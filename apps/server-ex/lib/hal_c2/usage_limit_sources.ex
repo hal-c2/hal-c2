@@ -24,6 +24,8 @@ defmodule HalC2.UsageLimitSources do
 
   use GenServer
 
+  @marker "••••••"
+
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc "The published snapshots."
@@ -54,6 +56,71 @@ defmodule HalC2.UsageLimitSources do
     do: GenServer.call(__MODULE__, {:consume, input}, 120_000)
 
   def consume_reset_credit(_), do: source_error("The reset credit request is incomplete.")
+
+  @doc """
+  Moves a plain management key left in the legacy core `usageLimitSources`
+  (written by hand, or by a build before keys were sealed) into the secret
+  store the cliproxyapi plugin's adoption reads, leaving the marker in the
+  document instead, so no settings read or push carries the key to a client.
+  The same sealing covers the plugin's `legacyHubs` landing place, so the
+  bundled migration that moves the core key there can never write a plain
+  key into that non-secret setting either. Sealed keys are never removed
+  here: dropping the legacy key is the migration's move into the plugin,
+  and adoption still needs the file. This goes away with the legacy key.
+  """
+  def seal_keys(next, _current) do
+    {next, changed} = seal_at(next, ["usageLimitSources"])
+
+    {next, legacy_changed} =
+      seal_at(next, ["plugins", "cliproxyapi", "settings", "legacyHubs"])
+
+    {next, changed or legacy_changed}
+  end
+
+  defp seal_at(settings, path) do
+    case fetch_path(settings, path) do
+      %{} = sources ->
+        {sealed, changed} =
+          Enum.map_reduce(sources, false, fn
+            {id, %{"managementKey" => key} = source}, _
+            when is_binary(key) and key != "" and key != @marker ->
+              write_key(id, key)
+              {{id, Map.put(source, "managementKey", @marker)}, true}
+
+            entry, changed ->
+              {entry, changed}
+          end)
+
+        if changed,
+          do: {put_in(settings, path, Map.new(sealed)), true},
+          else: {settings, false}
+
+      _ ->
+        {settings, false}
+    end
+  end
+
+  defp fetch_path(value, []), do: value
+  defp fetch_path(%{} = map, [key | rest]), do: fetch_path(map[key], rest)
+  defp fetch_path(_other, _path), do: nil
+
+  defp write_key(id, key) do
+    path = key_path(id)
+    File.mkdir_p!(Path.dirname(path))
+    File.chmod!(Path.dirname(path), 0o700)
+    tmp = path <> ".tmp"
+    File.write!(tmp, key)
+    File.chmod!(tmp, 0o600)
+    File.rename!(tmp, path)
+  end
+
+  defp key_path(id),
+    do:
+      Path.join([
+        HalC2.Paths.data_dir(),
+        "secrets",
+        "usage-limit-source-#{Base.url_encode64(id, padding: false)}.bin"
+      ])
 
   # The plugin that owns each published source, for redemption routing.
   defp owners do
@@ -103,6 +170,9 @@ defmodule HalC2.UsageLimitSources do
               {:ok, result}
 
             {:error, detail} ->
+              # A redemption that failed on the way back (an answer that is
+              # not JSON) may still have been applied upstream.
+              read_all()
               source_error(detail)
           end
 

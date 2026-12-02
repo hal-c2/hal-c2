@@ -31,6 +31,90 @@ defmodule HalC2.SettingsTest do
     assert {^doc, 0} = Settings.get()
   end
 
+  test "a leftover legacy hub key in plain text is sealed, never what a client reads", %{
+    path: path
+  } do
+    plain = "plain-" <> "legacy-key"
+
+    sealed_path =
+      Path.join([
+        HalC2.Paths.data_dir(),
+        "secrets",
+        "usage-limit-source-#{Base.url_encode64("hub-old", padding: false)}.bin"
+      ])
+
+    legacy = %{
+      "usageLimitSources" => %{
+        "hub-old" => %{
+          "kind" => "cliproxy",
+          "url" => "https://hub.example",
+          "managementKey" => plain
+        }
+      }
+    }
+
+    # The save path.
+    assert {:ok, 1} = Settings.put(legacy, 0)
+    {settings, 1} = Settings.get()
+    assert settings["usageLimitSources"]["hub-old"]["managementKey"] == "••••••"
+    refute File.read!(path) =~ plain
+    assert File.read!(sealed_path) == plain
+
+    # The bundled migration's landing place is sealed the same way, so
+    # moving the core key there can never put a plain key in that setting.
+    plain2 = "plain-" <> "legacy-hubs-key"
+
+    moved = %{
+      "plugins" => %{
+        "cliproxyapi" => %{
+          "settings" => %{
+            "legacyHubs" => %{
+              "hub-new" => %{
+                "kind" => "cliproxy",
+                "url" => "https://hub.example",
+                "managementKey" => plain2
+              }
+            }
+          }
+        }
+      }
+    }
+
+    # As the bundled migration writes it: through the host's own update.
+    {:ok, _} = Settings.update(fn _ -> moved end)
+    {settings, _version} = Settings.get()
+
+    assert get_in(settings, [
+             "plugins",
+             "cliproxyapi",
+             "settings",
+             "legacyHubs",
+             "hub-new",
+             "managementKey"
+           ]) == "••••••"
+
+    refute File.read!(path) =~ plain2
+
+    sealed2 =
+      Path.join([
+        HalC2.Paths.data_dir(),
+        "secrets",
+        "usage-limit-source-#{Base.url_encode64("hub-new", padding: false)}.bin"
+      ])
+
+    assert File.read!(sealed2) == plain2
+
+    # The startup path: a key written by hand while the MC was down.
+    :ok = stop_supervised(Settings)
+    File.write!(path, JSON.encode!(legacy))
+    File.rm!(sealed_path)
+    start_supervised!(Settings)
+    {settings, 0} = Settings.get()
+    assert settings["usageLimitSources"]["hub-old"]["managementKey"] == "••••••"
+    refute File.read!(path) =~ plain
+    assert File.read!(sealed_path) == plain
+  end
+
   test "a write queued by the release before writers were named is the plugin host's from its process, else a client's" do
     doc = %{"enableAssistantStreaming" => false}
     assert {:ok, 1} = GenServer.call(Settings, {:put, doc, 0})

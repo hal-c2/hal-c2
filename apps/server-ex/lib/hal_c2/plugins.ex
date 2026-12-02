@@ -584,7 +584,7 @@ defmodule HalC2.Plugins do
         end)
 
       case reported do
-        {:ok, snapshots} ->
+        {:ok, snapshots} when is_list(snapshots) ->
           for %{} = snapshot <- snapshots, is_binary(snapshot["id"]) do
             snapshot =
               snapshot
@@ -611,9 +611,21 @@ defmodule HalC2.Plugins do
       {^id, module, settings} ->
         if function_exported?(module, :consume_reset_credit, 4) do
           case safely(fn ->
-                 module.consume_reset_credit(source_id, account_id, credit_id, settings)
+                 case module.consume_reset_credit(source_id, account_id, credit_id, settings) do
+                   {:ok, %{} = result} ->
+                     try do
+                       {:ok, json(result)}
+                     rescue
+                       _ ->
+                         {:error,
+                          "The plugin #{id} answered the reset credit request with a result that is not JSON; the credit may already be applied."}
+                     end
+
+                   other ->
+                     other
+                 end
                end) do
-            {:ok, %{} = result} -> {:ok, json(result)}
+            {:ok, %{} = result} -> {:ok, result}
             {:error, message} -> {:error, text(message)}
             _ -> {:error, "The plugin #{id} answered the reset credit request unexpectedly."}
           end
