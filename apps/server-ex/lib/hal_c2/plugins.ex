@@ -104,6 +104,9 @@ defmodule HalC2.Plugins do
   def api_version, do: @api_version
 
   # Enabling or rescanning can compile a package, which takes longer than a call does.
+  # Every call to this server queues behind such a scan (the first one runs in
+  # `handle_continue`), so they all take this deadline: it only stops a call the
+  # server never answers.
   @compiles 60_000
 
   @doc """
@@ -122,7 +125,7 @@ defmodule HalC2.Plugins do
   def handle(method, input, scopes \\ :all)
 
   def handle("list", _input, _scopes),
-    do: {:ok, %{"plugins" => GenServer.call(__MODULE__, :list)}}
+    do: {:ok, %{"plugins" => GenServer.call(__MODULE__, :list, @compiles)}}
 
   def handle("rescan", _input, _scopes), do: {:ok, %{"plugins" => rescan()}}
 
@@ -139,17 +142,18 @@ defmodule HalC2.Plugins do
   end
 
   def handle("disable", %{"id" => id}, _scopes),
-    do: GenServer.call(__MODULE__, {:set_enabled, id, false, []})
+    do: GenServer.call(__MODULE__, {:set_enabled, id, false, []}, @compiles)
 
-  def handle("restart", %{"id" => id}, _scopes), do: GenServer.call(__MODULE__, {:restart, id})
+  def handle("restart", %{"id" => id}, _scopes),
+    do: GenServer.call(__MODULE__, {:restart, id}, @compiles)
 
   def handle("saveSettings", %{"id" => id, "settings" => %{} = settings}, scopes),
-    do: GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)})
+    do: GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)}, @compiles)
 
   # Plugin code runs in the caller, so a slow plugin holds up only its own request.
   def handle("call", %{"id" => id, "method" => method} = input, scopes) do
     with {:ok, module, context} <-
-           GenServer.call(__MODULE__, {:context, id, method, shell?(scopes)}) do
+           GenServer.call(__MODULE__, {:context, id, method, shell?(scopes)}, @compiles) do
       case safely(fn ->
              with(
                {:ok, value} <- module.call(method, input["input"], context),
@@ -170,7 +174,7 @@ defmodule HalC2.Plugins do
   end
 
   def handle("file", %{"id" => id, "path" => path}, _scopes) do
-    with {:ok, dir, revision} <- GenServer.call(__MODULE__, {:file, id, path}) do
+    with {:ok, dir, revision} <- GenServer.call(__MODULE__, {:file, id, path}, @compiles) do
       case Package.file(dir, path, revision) do
         {:ok, file} -> {:ok, file}
         {:error, message} -> {:error, %{"_tag" => "PluginFileNotFound", "message" => message}}
@@ -181,7 +185,7 @@ defmodule HalC2.Plugins do
   # Compiles a package's code without enabling it (`HalC2.Plugins.CompileCheck`), in the
   # caller, so the host answers others meanwhile; the listing keeps the last result.
   def handle("compile", %{"id" => id}, _scopes) do
-    with {:ok, dir, hash} <- GenServer.call(__MODULE__, {:compile_target, id}),
+    with {:ok, dir, hash} <- GenServer.call(__MODULE__, {:compile_target, id}, @compiles),
          {:ok, result} <- CompileCheck.run(dir, Path.wildcard(Path.join(dir, "mc/*.ex"))) do
       check = %{
         "ok" => result.ok,
@@ -203,7 +207,7 @@ defmodule HalC2.Plugins do
         "checkedAt" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
       }
 
-      GenServer.call(__MODULE__, {:checked, id, hash, check})
+      GenServer.call(__MODULE__, {:checked, id, hash, check}, @compiles)
     end
   end
 

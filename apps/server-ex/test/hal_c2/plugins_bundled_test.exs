@@ -267,6 +267,22 @@ defmodule HalC2.PluginsBundledTest do
     assert error =~ "which the plugin does not ask for"
   end
 
+  test "listing waits behind a scan that outlasts a call's default deadline" do
+    start_supervised!(Plugins)
+    assert %{"source" => "bundled"} = entry("clock")
+
+    # Hold the server as a scan compiling packages under load holds it, past
+    # the 5s a caller waits by default: the listing is answered when the
+    # server comes back, not refused with a timeout exit.
+    :ok = :sys.suspend(Plugins)
+    listing = Task.async(fn -> Plugins.handle("list", %{}) end)
+    Process.sleep(5_500)
+    :ok = :sys.resume(Plugins)
+
+    assert {:ok, %{"plugins" => plugins}} = Task.await(listing, 70_000)
+    assert Enum.find(plugins, &(&1["id"] == "clock"))
+  end
+
   defp seed(old) do
     {:ok, _} = HalC2.Settings.update(fn settings -> Map.merge(settings, old) end)
   end

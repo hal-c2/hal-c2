@@ -292,7 +292,9 @@ defmodule HalC2.Steps.Plugins.BundledPackages do
   # and see nothing granted yet. Wait for that scan as `Fixtures.ensure/1`
   # does; steps that list first (`Fixtures.entry/1`, a call) need no wait.
   defp scanned do
-    if Process.whereis(HalC2.Plugins), do: :sys.get_state(HalC2.Plugins)
+    # The drain waits for a scan that can compile packages, which under load
+    # outlasts the default deadline: it only stops a scan that never finishes.
+    if Process.whereis(HalC2.Plugins), do: :sys.get_state(HalC2.Plugins, 60_000)
     :ok
   end
 
