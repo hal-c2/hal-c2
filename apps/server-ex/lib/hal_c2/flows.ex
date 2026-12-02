@@ -754,7 +754,8 @@ defmodule HalC2.Flows do
              payload: %{"firedAt" => Entities.now()},
              key: "schedule:" <> fire_key,
              summary: "On schedule",
-             coalesce: true
+             coalesce: true,
+             by_hand: String.ends_with?(fire_key, ":manual")
            }) do
       {:ok, flow_id}
     else
