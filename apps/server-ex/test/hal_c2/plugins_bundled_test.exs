@@ -37,6 +37,16 @@ defmodule HalC2.PluginsBundledTest do
     refute File.dir?(Path.join(plugins_dir(), "clock"))
   end
 
+  test "a listed bundled package that is not there is left out" do
+    Application.put_env(:hal_c2, :bundled_packages, ["missing", "clock"])
+    assert [dir] = HalC2.Plugins.Bundled.package_dirs()
+    assert Path.basename(dir) == "clock"
+
+    start_supervised!(Plugins)
+    assert %{"source" => "bundled"} = entry("clock")
+    refute entry("missing")
+  end
+
   test "the migration turns a user of the core feature on, with its grant and settings" do
     seed(%{"clockEnabled" => true, "clockColor" => "red"})
     start_supervised!(Plugins)
@@ -73,6 +83,18 @@ defmodule HalC2.PluginsBundledTest do
     File.rm_rf!(Path.join(plugins_dir(), "clock"))
     Plugins.handle("rescan", %{})
     assert %{"version" => "1.0.0", "source" => "bundled"} = entry("clock")
+  end
+
+  test "removing an identical copy of a bundled package brings the bundled one back" do
+    start_supervised!(Plugins)
+    File.mkdir_p!(plugins_dir())
+    File.cp_r!(Path.join(@fixtures, "clock"), Path.join(plugins_dir(), "clock"))
+    Plugins.handle("rescan", %{})
+    assert %{"source" => "package"} = entry("clock")
+
+    File.rm_rf!(Path.join(plugins_dir(), "clock"))
+    Plugins.handle("rescan", %{})
+    assert %{"source" => "bundled", "bundled" => true} = entry("clock")
   end
 
   test "a bundled package that is on by default runs, and a choice to turn it off is kept",
