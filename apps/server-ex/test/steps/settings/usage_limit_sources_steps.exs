@@ -12,7 +12,6 @@ defmodule HalC2.Steps.HubSetup do
   alias HalC2.Test.Mc.World
 
   @id "cliproxyapi"
-  @package Path.expand("../../../../../plugins/cliproxyapi", __DIR__)
   @binary Path.expand("../../support/fake_cli_proxy_api.sh", __DIR__)
 
   @doc "The plugin's data folder in this MC."
@@ -61,13 +60,9 @@ defmodule HalC2.Steps.HubSetup do
         else: Application.delete_env(:hal_c2, :cliproxyapi)
     end)
 
-    dir = Path.join([context.mc.home, "plugins", @id])
-
-    unless File.dir?(dir) do
-      File.mkdir_p!(Path.dirname(dir))
-      File.cp_r!(@package, dir)
-    end
-
+    # The package ships bundled with the MC (priv/bundled-plugins.txt); from
+    # a checkout it is found in place, so there is nothing to copy in. Its
+    # upgrade migration runs on this scan.
     {:ok, _} = HalC2.Plugins.handle("rescan", %{})
 
     {_, context} =

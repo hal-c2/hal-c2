@@ -7,10 +7,13 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
   runs or connects to is one only when the user adds it.
 
   Hubs once lived in core settings (`settings.usageLimitSources`, kind
-  `cliproxy`), their keys sealed by the MC in `<data>/secrets`. The first run
-  with no `hubs.json` adopts them (`migrate_legacy/1`): label, address,
-  enabled and key move here, the settings key is dropped and the sealed key
-  files are removed. Ids are kept, so a hub's rows in Limits do not move.
+  `cliproxy`), their keys sealed by the MC in `<data>/secrets`. The bundled
+  package's upgrade migration moves them into this plugin's `legacyHubs`
+  setting and drops the core key; the first run with no `hubs.json` adopts
+  them from there, or straight from core settings for a copy installed by
+  hand (`migrate_legacy/2`): label, address, enabled and key move here and
+  the sealed key files are removed. Ids are kept, so a hub's rows in Limits
+  do not move.
   """
 
   @doc "Every hub, in the order they were added: `%{\"id\", \"label\", \"url\", \"enabled\"}`."
@@ -120,11 +123,19 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
 
   @doc """
   Adopts hubs configured in core settings before they moved here, once: only
-  when this plugin has no ledger of its own yet. The settings key is dropped
-  and the MC's sealed key files are removed after the keys are copied.
+  when this plugin has no ledger of its own yet. The bundled package's
+  upgrade migration (`migration` in `plugin.json`) has them as this plugin's
+  `legacyHubs` setting and dropped the core key already; a copy installed by
+  hand gets no migration, so the core settings key it is still under is
+  adopted the same way and then dropped. The MC's sealed key files are
+  removed after the keys are copied.
   """
-  def migrate_legacy(dir) do
-    legacy = HalC2.Settings.settings()["usageLimitSources"]
+  def migrate_legacy(dir, settings \\ %{}) do
+    {legacy, from_core?} =
+      case settings["legacyHubs"] do
+        %{} = legacy -> {legacy, false}
+        _ -> {HalC2.Settings.settings()["usageLimitSources"], true}
+      end
 
     if File.exists?(Path.join(dir, "hubs.json")) or not is_map(legacy) do
       :ok
@@ -143,7 +154,7 @@ defmodule HalC2Plugins.CliProxyApi.Hubs do
         end
 
       save(dir, hubs)
-      HalC2.Settings.update(&Map.delete(&1, "usageLimitSources"))
+      if from_core?, do: HalC2.Settings.update(&Map.delete(&1, "usageLimitSources"))
       Enum.each(Map.keys(legacy), &File.rm(legacy_key_path(&1)))
       :ok
     end

@@ -317,20 +317,19 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     File.mkdir_p!(Path.dirname(sealed))
     File.write!(sealed, @key)
 
-    HalC2.Settings.update(fn settings ->
-      Map.put(settings, "usageLimitSources", %{
-        "hub-old" => %{
-          "kind" => "cliproxy",
-          "label" => "Old hub",
-          "url" => url,
-          "managementKey" => "••" <> "••••",
-          "enabled" => false
-        },
-        "other-kind" => %{"kind" => "something-else", "url" => url}
-      })
-    end)
+    # The bundled upgrade migration landed them in the plugin's settings.
+    legacy = %{
+      "hub-old" => %{
+        "kind" => "cliproxy",
+        "label" => "Old hub",
+        "url" => url,
+        "managementKey" => "••" <> "••••",
+        "enabled" => false
+      },
+      "other-kind" => %{"kind" => "something-else", "url" => url}
+    }
 
-    assert Hubs.migrate_legacy(dir) == :ok
+    assert Hubs.migrate_legacy(dir, %{"legacyHubs" => legacy}) == :ok
 
     assert [%{"id" => "hub-old", "label" => "Old hub", "url" => ^url, "enabled" => false}] =
              Hubs.list(dir)
@@ -346,6 +345,22 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
 
     assert Hubs.migrate_legacy(dir) == :ok
     assert [%{"id" => "hub-old"}] = Hubs.list(dir)
+
+    # A copy installed by hand gets no bundled migration: the core key is
+    # adopted straight from settings, a plain key as written, and dropped.
+    by_hand = Path.join(home, "by-hand")
+    File.mkdir_p!(by_hand)
+
+    HalC2.Settings.update(fn settings ->
+      Map.put(settings, "usageLimitSources", %{
+        "hub-hand" => %{"kind" => "cliproxy", "url" => url, "managementKey" => "plain-key"}
+      })
+    end)
+
+    assert Hubs.migrate_legacy(by_hand) == :ok
+    assert [%{"id" => "hub-hand", "url" => ^url}] = Hubs.list(by_hand)
+    assert Hubs.key(by_hand, "hub-hand") == "plain-key"
+    refute Map.has_key?(HalC2.Settings.settings(), "usageLimitSources")
   end
 
   defp key_path(dir, id),

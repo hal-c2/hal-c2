@@ -103,20 +103,28 @@ defmodule HalC2Plugins.CliProxyApi do
     do: GenServer.call(__MODULE__, {:call, method, input || %{}}, 30_000)
 
   # The hubs' pooled accounts, read from the plugin's own ledger each time:
-  # the aggregator calls this in its process, not through this server.
+  # the aggregator calls this in its process, not through this server, and
+  # may ask before this server first ran, so legacy hubs are adopted here too.
   @impl HalC2.Plugins.UsageLimitSource
-  def usage_limit_sources(_settings), do: {:ok, UsageLimits.sources(Host.data_dir(@id))}
+  def usage_limit_sources(settings) do
+    dir = Host.data_dir(@id)
+    Hubs.migrate_legacy(dir, settings)
+    {:ok, UsageLimits.sources(dir)}
+  end
 
   @impl HalC2.Plugins.UsageLimitSource
-  def consume_reset_credit(source_id, account_id, credit_id, _settings),
-    do: UsageLimits.consume_source(Host.data_dir(@id), source_id, account_id, credit_id)
+  def consume_reset_credit(source_id, account_id, credit_id, settings) do
+    dir = Host.data_dir(@id)
+    Hubs.migrate_legacy(dir, settings)
+    UsageLimits.consume_source(dir, source_id, account_id, credit_id)
+  end
 
   @impl GenServer
   def init(nil) do
     Process.flag(:trap_exit, true)
     dir = Host.data_dir(@id)
     # Hubs configured in core settings before they moved here, adopted once.
-    Hubs.migrate_legacy(dir)
+    Hubs.migrate_legacy(dir, Agent.get(@settings, & &1))
 
     state = %{
       settings: Agent.get(@settings, & &1),

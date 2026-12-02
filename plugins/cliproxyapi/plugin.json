@@ -67,8 +67,18 @@
       "type": "secret",
       "default": "",
       "description": "With Connect: the proxy's management key (remote-management.secret-key). Run makes its own."
+    },
+    {
+      "key": "legacyHubs",
+      "label": "Hubs from before they moved here",
+      "type": "object",
+      "description": "Set once by the upgrade that moved usage limit hubs from core settings into this plugin. The plugin adopts them into its own ledger the first time it runs; this is only their landing place and holds no keys."
     }
   ],
+  "migration": {
+    "fromSettingsKeys": ["usageLimitSources"],
+    "moveSettings": { "usageLimitSources": "legacyHubs" }
+  },
   "contributes": {
     "pages": [{ "id": "cliproxyapi", "title": "CLIProxyAPI", "qml": "ui/CliProxyApiPage.qml" }]
   }
