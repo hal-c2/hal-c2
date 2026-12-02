@@ -113,6 +113,7 @@ Feature: Flows the user builds from nodes
       Given the flow "Triage" with a manual trigger connected to a template
       When the user connects the trigger's event to the template's variables
       Then the flow "Triage" has two nodes and one edge
+      And the connect answers the edge that was already there
 
     Scenario: The user disconnects an edge
       Given the flow "Triage" with a manual trigger connected to a template

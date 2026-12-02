@@ -406,8 +406,8 @@ defmodule HalC2.Flows.Nodes.StateWrite do
 
   @impl true
   def run(inputs, config, ctx) do
-    HalC2.Flows.State.write(ctx.flow_id, text(config, "key", "last"), inputs["value"])
-    {:ok, %{}}
+    with :ok <- HalC2.Flows.State.write(ctx.flow_id, text(config, "key", "last"), inputs["value"]),
+         do: {:ok, %{}}
   end
 end
 
