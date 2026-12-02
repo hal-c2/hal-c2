@@ -390,6 +390,11 @@ defmodule HalC2.Plugins.Extension do
       `deniedTools` names for the provider: `"tool"` (Claude's tool names, such as
       `"WebFetch"`), `"capability"` (Codex's `"collaboration"`, `"goals"` and
       `"image_media"`) or nil when the provider takes none.
+    * `node_types()`: the flow node types it offers, `HalC2.Flows.NodeType` modules
+      whose spec names the type without the plugin's id (`"action"`); flows know it as
+      `"<pluginId>.action"` while the plugin runs (`HalC2.Plugins.node_types/0`). Only
+      the types its `plugin.json` declares under `contributes.nodeTypes` count, with
+      the permissions declared there at most.
 
   What else it may do goes through `HalC2.Plugins.Host`, checked against the
   permissions the user granted.
@@ -404,9 +409,11 @@ defmodule HalC2.Plugins.Extension do
               {:ok, term} | {:error, String.t() | map}
   @callback observe(event :: map, context :: map) :: any
   @callback shape_run(run :: map, context :: map) :: map | nil
+  @callback node_types() :: [module]
   @optional_callbacks handle_event: 2,
                       agent_tools: 1,
                       call_agent_tool: 3,
                       observe: 2,
-                      shape_run: 2
+                      shape_run: 2,
+                      node_types: 0
 end

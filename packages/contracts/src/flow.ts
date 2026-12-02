@@ -113,7 +113,10 @@ export const FlowNode = Schema.Struct({
   position: FlowPosition,
   collapsed: Schema.Boolean,
   origin: FlowOrigin,
-  /** What the user changed on a plugin's node: config keys, `"label"`, `"position"`. */
+  /**
+   * What the user changed on a plugin's node: `"config.<key>"` for each config key,
+   * `"label"` and `"position"`.
+   */
   overrides: Schema.Array(Schema.String),
   hidden: Schema.Boolean,
 });
@@ -364,6 +367,23 @@ export type FlowMermaidInput = typeof FlowMermaidInput.Type;
 /** The flow as Mermaid flowchart text, for clients that show a picture instead of a canvas. */
 export const FlowMermaidResult = Schema.Struct({ text: Schema.String });
 export type FlowMermaidResult = typeof FlowMermaidResult.Type;
+
+// A plugin's flows: what the user changed on one, and the way back
+
+/** Puts the plugin's nodes back as the plugin ships them; nodes it no longer has go. */
+export const FlowNodeResetInput = Schema.Struct({
+  flowId: FlowId,
+  nodeIds: Schema.Array(FlowNodeId),
+});
+export type FlowNodeResetInput = typeof FlowNodeResetInput.Type;
+
+/** Puts a plugin's flow back as the plugin ships it, forgetting every change. */
+export const FlowResetInput = Schema.Struct({ flowId: FlowId });
+export type FlowResetInput = typeof FlowResetInput.Type;
+
+/** A copy the user owns, turned off; a plugin's update never touches it. */
+export const FlowDuplicateInput = Schema.Struct({ flowId: FlowId, name: TrimmedNonEmptyString });
+export type FlowDuplicateInput = typeof FlowDuplicateInput.Type;
 
 // Errors
 

@@ -1,0 +1,274 @@
+defmodule HalC2.Flows.Shipped do
+  @moduledoc """
+  The flows plugins ship, as flows on this MC, and why a flow is held.
+
+  A running plugin's `contributes.flows` are in `HalC2.Plugins.shipped_flows/0`, each
+  with its base (`HalC2.Flows.Overrides.base/1`) and the plugin's revision. `refresh/0`
+  makes each one the flow `plugin:<pluginId>:<flowId>` (turned off, owned by the
+  plugin), rebases it onto the base when the revision moved, and works out every
+  flow's hold: its plugin is off (`pluginOff`), a node's type is not offered
+  (`nodeTypeMissing`), or a change of the user's no longer fits the plugin's update
+  (`overrideConflict`). `HalC2.Plugins` calls it when what the running plugins offer
+  changes, and `HalC2.Flows.boot/0` as flows start; `prune/1`, called from both, deletes
+  the flows of a plugin that is gone.
+
+  The user edits a plugin's flow as any other (`HalC2.Flows`), and the way back is here:
+  `reset_nodes/1`, `reset/1`, and `duplicate/1`, a copy of their own.
+  """
+
+  alias HalC2.Flows
+  alias HalC2.Flows.{Live, NodeTypes, Overrides}
+  alias HalC2.Orchestration.Entities
+  alias HalC2.{Patch, StreamState, Streams}
+
+  @doc "The id of the flow plugin `plugin_id` ships as `flow_id`."
+  def id(plugin_id, flow_id), do: "plugin:#{plugin_id}:#{flow_id}"
+
+  @doc """
+  Materialises and rebases the running plugins' flows, then settles every flow's hold.
+  A flow whose hold changed while it is on is armed again (`HalC2.Flows.Live`).
+  """
+  def refresh do
+    shipped = HalC2.Plugins.shipped_flows()
+    Enum.each(shipped, &materialise/1)
+    shipped = Map.new(shipped, &{&1.id, &1})
+    for flow <- Flows.list(), do: settle(flow, shipped[flow["id"]])
+    :ok
+  end
+
+  @doc """
+  Works out the flow `flow_id`'s hold again: `HalC2.Flows.transact/2` calls it after an
+  edit of a held flow, so removing the wire or node a hold names lets the flow run.
+  """
+  def settle(flow_id) when is_binary(flow_id) do
+    case Flows.get(flow_id) do
+      nil -> :ok
+      flow -> settle(flow, HalC2.Plugins.shipped_flow(flow_id))
+    end
+  end
+
+  defp settle(flow, shipped) do
+    hold = hold(flow, shipped)
+
+    if hold != flow["held"] do
+      # Another write (a grant, a refresh) may have set the same hold since `flow` was read.
+      Streams.transact(Flows.index(), :flow, fn state ->
+        case StreamState.get(state, "flow")[flow["id"]] do
+          nil -> {[], :ok}
+          %{"held" => ^hold} -> {[], :ok}
+          now -> {[{"flow", flow["id"], Patch.diff(now, Map.put(now, "held", hold))}], :ok}
+        end
+      end)
+
+      if flow["enabled"], do: Live.rearm(flow["id"])
+    end
+
+    :ok
+  end
+
+  @doc """
+  Deletes the flows of the plugins that are no longer on this MC; `installed` are the
+  ids of those that are, running or not. A copy the user duplicated is theirs and stays.
+  """
+  def prune(installed) do
+    for %{"owner" => %{"type" => "plugin", "pluginId" => plugin}, "id" => id} <- Flows.list(),
+        plugin not in installed,
+        do: Flows.drop(id)
+
+    :ok
+  end
+
+  # A shipped flow the MC has not got yet starts as the plugin ships it, turned off; one
+  # it has from another revision is rebased onto this one. The flow takes the revision
+  # only once its graph is written, so a write the store refuses is tried again on the
+  # next refresh: a new flow starts without one, and a rebase onto nothing is the
+  # plugin's flow as it ships.
+  defp materialise(%{id: id} = shipped) do
+    owner = %{
+      "type" => "plugin",
+      "pluginId" => shipped.plugin_id,
+      "flowId" => shipped.flow_id,
+      "revision" => shipped.revision
+    }
+
+    case Flows.get(id) do
+      %{"owner" => %{"revision" => revision}} when revision == shipped.revision ->
+        :ok
+
+      flow ->
+        with {:ok, flow} <-
+               if(flow, do: {:ok, flow}, else: create(shipped, %{owner | "revision" => nil})),
+             {:ok, _} <- write(id, &Overrides.rebase(&1, shipped.base)) do
+          Streams.transact(Flows.index(), :flow, fn state ->
+            now = StreamState.get(state, "flow")[id] || flow
+            next = %{now | "owner" => owner, "updatedAt" => Entities.now()}
+
+            case Patch.diff(now, next) do
+              :unchanged -> {[], :ok}
+              patch -> {[{"flow", id, patch}], :ok}
+            end
+          end)
+        end
+    end
+  end
+
+  defp create(%{id: id} = shipped, owner) do
+    at = Entities.now()
+
+    flow = %{
+      "id" => id,
+      "name" => shipped.name,
+      "enabled" => false,
+      "concurrency" => 1,
+      "owner" => owner,
+      "held" => nil,
+      "createdAt" => at,
+      "updatedAt" => at
+    }
+
+    Streams.transact(Flows.index(), :flow, fn _ ->
+      {[{"flow", id, Patch.diff(nil, flow)}], {:ok, flow}}
+    end)
+  end
+
+  # Why `flow` does not run, or nil. `shipped` is what its plugin ships now, or nil.
+  defp hold(%{"owner" => %{"type" => "plugin", "pluginId" => plugin}}, nil),
+    do: %{"code" => "pluginOff", "reason" => "The plugin #{plugin} that ships it is off."}
+
+  defp hold(flow, shipped) do
+    graph = full_graph(Streams.state(Flows.stream_id(flow["id"])))
+
+    missing =
+      graph.nodes
+      |> Map.values()
+      |> Enum.filter(&(not &1["hidden"]))
+      |> Enum.map(& &1["type"])
+      |> Enum.sort()
+      |> Enum.find(&(NodeTypes.spec(&1) == nil))
+
+    conflicts =
+      if shipped, do: Overrides.conflicts(graph, shipped.base, &NodeTypes.spec/1), else: []
+
+    cond do
+      missing ->
+        %{
+          "code" => "nodeTypeMissing",
+          "reason" => "There is no node type #{missing} on this MC: its plugin is off or gone."
+        }
+
+      conflicts != [] ->
+        %{"code" => "overrideConflict", "reason" => Overrides.describe(hd(conflicts), graph)}
+
+      true ->
+        nil
+    end
+  end
+
+  # --- the way back ----------------------------------------------------------------------
+
+  @doc "`flow.node.reset`: puts nodes of a plugin's flow back as the plugin ships them."
+  def reset_nodes(%{"flowId" => flow_id, "nodeIds" => ids}) when is_list(ids) do
+    with {:ok, shipped} <- shipped(flow_id) do
+      write(flow_id, &Overrides.reset_nodes(&1, shipped.base, ids))
+      refresh()
+      {:ok, %{}}
+    end
+  end
+
+  def reset_nodes(_input), do: {:error, "flowId and nodeIds are required."}
+
+  @doc "`flow.reset`: puts a plugin's flow back as the plugin ships it."
+  def reset(%{"flowId" => flow_id}) do
+    with {:ok, shipped} <- shipped(flow_id) do
+      write(flow_id, fn _graph -> Overrides.reset(shipped.base) end)
+      refresh()
+      {:ok, %{}}
+    end
+  end
+
+  def reset(_input), do: {:error, "flowId is required."}
+
+  # The plugin's flow `flow_id` as its plugin ships it now.
+  defp shipped(flow_id) do
+    case Flows.get(flow_id) do
+      nil ->
+        Flows.not_found(flow_id)
+
+      %{"owner" => %{"type" => "plugin", "pluginId" => plugin}} = flow ->
+        case HalC2.Plugins.shipped_flow(flow_id) do
+          nil ->
+            {:error,
+             %{
+               "_tag" => "FlowHeld",
+               "message" => "The plugin #{plugin} is off, so its flow cannot be put back now.",
+               "hold" => hold(flow, nil)
+             }}
+
+          shipped ->
+            {:ok, shipped}
+        end
+
+      _ ->
+        {:error, "Only a plugin's flow can be put back as the plugin ships it."}
+    end
+  end
+
+  @doc """
+  `flow.duplicate`: a copy of the flow as it shows, turned off and the user's, so a
+  plugin's update never touches it. What the user hid is left out.
+  """
+  def duplicate(%{"flowId" => flow_id, "name" => name}) do
+    with %{} <- Flows.get(flow_id) || Flows.not_found(flow_id),
+         {:ok, copy} <- Flows.create(name) do
+      graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
+      mine = &Map.merge(&1, %{"origin" => "user", "hidden" => false})
+
+      write(copy["id"], fn _ ->
+        %{
+          nodes:
+            Map.new(graph.nodes, fn {id, n} -> {id, mine.(n) |> Map.put("overrides", [])} end),
+          edges: Map.new(graph.edges, fn {id, e} -> {id, mine.(e)} end)
+        }
+      end)
+
+      {:ok, %{"flowId" => copy["id"]}}
+    end
+  end
+
+  def duplicate(_input), do: {:error, "flowId and name are required."}
+
+  # --- the graph in the stream -----------------------------------------------------------
+
+  @doc "The flow's nodes and edges, hidden ones too, as `HalC2.Flows.Overrides` takes them."
+  def full_graph(state),
+    do: %{nodes: StreamState.get(state, "flowNode"), edges: StreamState.get(state, "flowEdge")}
+
+  @doc """
+  Writes `fun.(graph)` over the flow's nodes and edges in its stream, as the patches
+  between them, and arms the flow again if it is on.
+  """
+  def write(flow_id, fun) do
+    Flows.transact(flow_id, fn state ->
+      graph = full_graph(state)
+      {changes(graph, fun.(graph), flow_id), {:ok, %{}}}
+    end)
+  end
+
+  @doc "The patches that take the flow `flow_id`'s graph `from` to `to`."
+  def changes(from, to, flow_id) do
+    changes("flowNode", from.nodes, to.nodes, flow_id) ++
+      changes("flowEdge", from.edges, to.edges, flow_id)
+  end
+
+  defp changes(kind, from, to, flow_id) do
+    gone = for id <- Map.keys(from), not Map.has_key?(to, id), do: {kind, id, Patch.delete()}
+
+    set =
+      for {id, entity} <- Enum.sort(to),
+          entity = Map.put(entity, "flowId", flow_id),
+          entity != from[id],
+          do: {kind, id, Patch.diff(from[id], entity)}
+
+    gone ++ set
+  end
+end
