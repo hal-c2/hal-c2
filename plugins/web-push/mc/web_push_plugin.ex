@@ -44,7 +44,9 @@ defmodule HalC2Plugins.WebPush do
 
   @id "web-push"
   @backoff [1_000, 2_000, 4_000, 8_000, 16_000]
-  # Alert ids remembered per phone, so an alert heard twice is sent once.
+  # Alert ids remembered per phone, so an alert heard twice is sent once. A
+  # batch larger than this is remembered whole (see `notify_phone/6`), so the
+  # window never drops part of the batch just delivered.
   @remembered 256
 
   # --- the plugin's callbacks -------------------------------------------------------
@@ -234,7 +236,19 @@ defmodule HalC2Plugins.WebPush do
 
     if alert != nil or changed? do
       body = Payload.message(alert, card, now)
-      ids = Enum.take(sent_ids ++ Enum.map(send_now, & &1["id"]), -@remembered)
+
+      # Remember the whole batch just sent, however large, on top of the usual
+      # window: the same evaluation heard again (through the plugin's flow)
+      # must find every one of its ids here, or the overflow would look fresh
+      # and go a second time. A card-only delivery remembers nothing new and
+      # must not shrink the window either. The next alert batch trims what
+      # came before it back to `@remembered`, so this stays bounded by the
+      # window plus one batch.
+      ids =
+        case Enum.map(send_now, & &1["id"]) do
+          [] -> sent_ids
+          batch -> Enum.take(sent_ids, -@remembered) ++ batch
+        end
 
       state = %{
         state

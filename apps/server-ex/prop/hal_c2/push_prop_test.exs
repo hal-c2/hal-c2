@@ -78,6 +78,60 @@ defmodule HalC2.PushPropTest do
     end
   end
 
+  # One evaluation can carry more due alerts than the plugin's per-phone
+  # remembered window (256 ids). Heard both ways — as a channel notification
+  # and through its own `web-push.notify` flow node — every alert in it must
+  # still reach the phone once: the state machine above never builds a batch
+  # that large, so this draws the batch size across the window instead.
+  property "a batch larger than the remembered window heard both ways is pushed once",
+    numtests: HalC2.Prop.numtests(25) do
+    forall n <- oneof([choose(1, 5), choose(250, 280)]) do
+      trap_exit do
+        home = scratch_home()
+        setup_case(home)
+
+        HalC2.Prop.start_services([
+          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+          HalC2.Streams,
+          HalC2.Shell,
+          {Push, clock: &clock/0, emit: &HalC2Plugins.WebPush.deliver_event/1},
+          {HalC2Plugins.WebPush, %{}}
+        ])
+
+        _ = register("s1", [], false, 1)
+
+        due =
+          for i <- 1..n do
+            %{
+              "id" => "b#{i}",
+              "kind" => "completed",
+              "title" => "B#{i}",
+              "environmentId" => "env",
+              "threadId" => "bt#{i}"
+            }
+          end
+
+        event = %{"type" => "alert", "due" => due, "activity" => nil, "sentAt" => @start}
+        HalC2Plugins.WebPush.deliver_event(event)
+        :ok = HalC2Plugins.WebPush.drain()
+        {:ok, %{}} = HalC2Plugins.WebPush.NotifyNode.run(%{"event" => event}, %{}, %{})
+
+        got =
+          case :ets.lookup(__MODULE__, {:alert, "s1"}) do
+            [{{:alert, "s1"}, titles}] -> titles
+            [] -> []
+          end
+
+        HalC2.Prop.stop_services()
+        Application.delete_env(:hal_c2, :web_push)
+        File.rm_rf!(home)
+
+        (got == Enum.map(1..n, &"b#{&1}"))
+        |> when_fail(IO.puts("batch of #{n}: got #{inspect(got)}"))
+      end
+    end
+  end
+
   # --- model ----------------------------------------------------------------------
 
   # regs: `session => %{muted: [thread], quiet: boolean, endpoint: n}`; held: the

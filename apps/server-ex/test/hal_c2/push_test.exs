@@ -503,6 +503,40 @@ defmodule HalC2.PushTest do
     end
   end
 
+  test "a batch bigger than the remembered window heard both ways is pushed once", %{
+    context: context,
+    phone: phone
+  } do
+    register(context, phone)
+
+    # One evaluation with more due alerts than the plugin's per-phone dedup
+    # window (256), handed to the plugin as a channel notification and again
+    # through its `web-push.notify` flow node, as the shipped alerts flow does.
+    due =
+      for i <- 1..300 do
+        %{
+          "id" => "batch-#{i}",
+          "kind" => "completed",
+          "key" => "batch:#{i}",
+          "title" => "Batch #{i}",
+          "environmentId" => context.mc.environment,
+          "threadId" => "batch-thread-#{i}"
+        }
+      end
+
+    event = %{"type" => "alert", "due" => due, "activity" => nil, "sentAt" => 0}
+    apply(HalC2Plugins.WebPush, :deliver_event, [event])
+    :ok = drain()
+
+    assert {:ok, %{}} =
+             apply(HalC2Plugins.WebPush.NotifyNode, :run, [%{"event" => event}, %{}, %{}])
+
+    :ok = drain()
+
+    assert [%{"kind" => "grouped", "title" => "300 agents finished"}] = PushPhone.alerts(phone)
+    assert length(PushPhone.requests(phone)) == 1
+  end
+
   test "the activity card follows the work and clears once", %{context: context, phone: phone} do
     context = register(context, phone, %{"liveActivity" => true})
     context = World.add_run(context, "Fix checkout", "running")
