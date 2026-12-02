@@ -25,6 +25,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
        %{args: [title, repository]} = context do
     context = World.create_project(context, title)
     World.github_remote(context, World.project(context, title).root, repository)
+    # A wake reads the user's switch from the settings and wakes nothing
+    # while they cannot say.
+    Mc.ensure(HalC2.Settings)
     Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
     Mc.ensure(HalC2.PullRequests.Wakes)
 
