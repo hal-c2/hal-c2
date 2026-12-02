@@ -272,10 +272,11 @@ export interface TuiComposerState {
    * named them only when they differed from the default.)
    */
   readonly namesAccess: boolean;
-  /** The prompt's project runs its agents in the sandbox (Settings → Projects). */
+  /** The prompt's project's containment tier (Settings → Projects). */
   readonly sandboxed: boolean;
   /** Why the project's MC cannot sandbox its agents ("" when it can). */
   readonly sandboxReason: string;
+  readonly sandboxTier: "off" | "os" | "microvm";
   /** The footer shows only the model and the primary action. */
   readonly compact: boolean;
   /** The composer box's width, centred in the conversation column. */
@@ -868,17 +869,21 @@ export function createComposer(options: ComposerOptions): Composer {
     project?.newThreadRuntimeMode ??
     resolveProjectSettings(settings, projectId as never, project).settings.defaultRuntimeMode;
   /**
-   * A project's sandbox as the MC that owns it names it on the project row: on, and
-   * why it cannot be made. An MC that names nothing never sandboxes.
+   * The owning MC names whether containment is on, its tier, and why it cannot
+   * be made. An MC that names nothing never sandboxes; an older one means `os`.
    */
   const sandboxIn = (projectId: string | null) => {
     const state =
       projectId === null
         ? undefined
         : projects().find((project) => project.id === projectId)?.agentSandbox;
-    return state?.on === true
-      ? { sandboxed: true, sandboxReason: state.reason ?? "" }
-      : { sandboxed: false, sandboxReason: "" };
+    const on = state?.on === true;
+    const sandboxTier = on ? (state?.tier ?? "os") : "off";
+    return {
+      sandboxed: on,
+      sandboxReason: on ? (state?.reason ?? "") : "",
+      sandboxTier,
+    };
   };
   /** The open thread's project, from the sidebar's row while its detail loads. */
   const selectedProjectId = (): string | null => {

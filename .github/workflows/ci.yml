@@ -461,6 +461,19 @@ jobs:
           "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap socat
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
+      # x86_64 ubuntu-24.04 exposes KVM (the runner image's Android acceleration
+      # relies on it). Build the pinned image and make the real microVM scenarios
+      # a gate here; elsewhere their runner skips with the missing prerequisite.
+      - name: Build the agent microVM image on KVM
+        if: contains(matrix.dirs, 'settings')
+        timeout-minutes: 15
+        run: |
+          test -c /dev/kvm
+          "$GITHUB_WORKSPACE"/apps/server-ex/priv/agent-microvm/build.sh \
+            --output "$RUNNER_TEMP/agent-microvm-image" \
+            --work "$RUNNER_TEMP/agent-microvm-build"
+          echo "HAL_C2_AGENT_MICROVM_IMAGE=$RUNNER_TEMP/agent-microvm-image" >>"$GITHUB_ENV"
+
       # Regex content search needs ripgrep, which the runner image lacks.
       # Its own step, so its download's retry budget isn't shared with apt's. The tarball is
       # cached: its release download has broken CI setup with a 403 before (#1769).

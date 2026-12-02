@@ -63,8 +63,13 @@ defmodule HalC2.AgentSandboxTest do
   describe "the egress proxy's listeners" do
     setup %{tmp_dir: dir} do
       Application.put_env(:hal_c2, :home, dir)
-      # A socket path must fit in 108 bytes, so the listeners go under the temp folder.
-      sockets = Path.join(System.tmp_dir!(), "p#{System.unique_integer([:positive])}")
+      # A socket path must fit in 108 bytes, even with a long external TMPDIR.
+      sockets =
+        Path.join(
+          System.get_env("XDG_RUNTIME_DIR") || System.tmp_dir!(),
+          "p#{System.unique_integer([:positive])}"
+        )
+
       Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
 
       on_exit(fn ->
@@ -163,31 +168,35 @@ defmodule HalC2.AgentSandboxTest do
       project = %{"id" => "p1", "workspaceRoot" => "/srv/shop"}
       machine = {:ok, Bubblewrap}
 
-      assert AgentSandbox.state(project, %{}, machine) == %{"on" => false}
-      assert AgentSandbox.state(%{project | "id" => "p2"}, @on, machine) == %{"on" => false}
+      assert AgentSandbox.state(project, %{}, machine) == %{"on" => false, "tier" => "off"}
+
+      assert AgentSandbox.state(%{project | "id" => "p2"}, @on, machine) == %{
+               "on" => false,
+               "tier" => "off"
+             }
 
       assert AgentSandbox.state(%{project | "id" => "p2"}, %{"agentSandbox" => true}, machine) ==
-               %{"on" => true, "driver" => "bubblewrap"}
+               %{"on" => true, "tier" => "os", "driver" => "bubblewrap"}
 
       off = %{
         "agentSandbox" => true,
         "projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => false}}
       }
 
-      assert AgentSandbox.state(project, off, machine) == %{"on" => false}
+      assert AgentSandbox.state(project, off, machine) == %{"on" => false, "tier" => "off"}
     end
 
     test "names the driver this machine sandboxes with, or why it cannot" do
       project = %{"id" => "p1", "workspaceRoot" => "/srv/shop"}
 
       assert AgentSandbox.state(project, @on, {:ok, Seatbelt}) ==
-               %{"on" => true, "driver" => "seatbelt"}
+               %{"on" => true, "tier" => "os", "driver" => "seatbelt"}
 
       assert AgentSandbox.state(project, @on, {:error, "needs socat"}) ==
-               %{"on" => true, "reason" => "needs socat"}
+               %{"on" => true, "tier" => "os", "reason" => "needs socat"}
 
       # Not checked yet: only that it is on.
-      assert AgentSandbox.state(project, @on, nil) == %{"on" => true}
+      assert AgentSandbox.state(project, @on, nil) == %{"on" => true, "tier" => "os"}
     end
 
     test "says a project holding the home folder cannot be contained" do

@@ -129,13 +129,12 @@ defmodule HalC2.MixProject do
   end
 
   # The machine-files helper (native/machine-files, HalC2.MachineFiles.Helper), the
-  # orphan reaper's (native/pid-kill, HalC2.Subprocess.Orphans) and the Mermaid renderer
-  # (native/mermaid, HalC2.Mermaid) in priv/bin. The first two are Linux-only: elsewhere
-  # the MC says machine files are not supported, and kills with `kill`.
+  # orphan reaper's (native/pid-kill, HalC2.Subprocess.Orphans), the agent microVM
+  # launcher and the Mermaid renderer in priv/bin. The first three are Linux-only.
   defp stage_native_helpers(release) do
     crates =
       if :os.type() == {:unix, :linux},
-        do: ~w(machine-files pid-kill mermaid),
+        do: ~w(machine-files pid-kill agent-microvm mermaid),
         else: ~w(mermaid)
 
     root = Path.expand("../..", __DIR__)
@@ -288,7 +287,7 @@ defmodule HalC2.MixProject do
         digest.(
           [Path.join(own, "priv/cursor-acp/package.json")] ++
             for(
-              crate <- ~w(machine-files pid-kill),
+              crate <- ~w(machine-files pid-kill agent-microvm),
               file <-
                 Enum.map(~w(Cargo.toml Cargo.lock), &Path.join(root, "native/#{crate}/#{&1}")) ++
                   Path.wildcard(Path.join(root, "native/#{crate}/src/*.rs")),

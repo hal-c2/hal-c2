@@ -445,8 +445,8 @@ SettingsPage {
         }
     }
 
-    // Whether this project's agents run contained. It applies from the next
-    // session a thread starts, and off is the way back out.
+    // The project's containment tier. It applies from the next session a
+    // thread starts, and off is the way back out.
     Row {
         id: sandbox
 
@@ -455,21 +455,22 @@ SettingsPage {
         project: page
         objectName: "sandbox"
         title: qsTr("Agent sandbox")
-        // With a reason, a checkout's MC cannot sandbox (its project row says why).
-        description: (sandbox.entry?.reason ?? "").length > 0 ? qsTr("%1 Its turns fail until it can.").arg(sandbox.entry.reason) : qsTr("Agents write only to the thread's checkout and reach only their provider, the git forges over HTTPS and the hosts you allow. A machine that cannot sandbox fails the turn and says why.")
+        // With a reason, a checkout's MC cannot make the selected tier.
+        description: (sandbox.entry?.reason ?? "").length > 0 ? qsTr("%1 Its turns fail until it can.").arg(sandbox.entry.reason) : qsTr("Contain agents with the operating system or a Linux microVM. Both limit writes and egress. A machine that cannot make the chosen tier fails the turn and says why.")
         mixed: sandbox.entry?.mixed ?? false
         resetKey: "sandbox"
         resettable: sandbox.entry?.resettable ?? false
 
-        ShellSwitch {
+        ShellComboBox {
             objectName: "control"
             enabled: page.editable && (page.settings?.available ?? false)
-            checked: sandbox.entry?.value === true
+            outline: true
+            implicitWidth: 200
+            model: (sandbox.entry?.options ?? []).map(option => option.label)
+            currentIndex: (sandbox.entry?.options ?? []).findIndex(option => option.value === sandbox.entry?.value)
+            displayText: sandbox.entry?.label ?? ""
             Accessible.name: qsTr("Agent sandbox")
-            onToggled: {
-                page.send("sandbox", { value: checked });
-                checked = Qt.binding(() => sandbox.entry?.value === true);
-            }
+            onActivated: index => page.send("sandbox", { value: sandbox.entry.options[index].value })
         }
     }
 
@@ -480,7 +481,7 @@ SettingsPage {
 
         project: page
         objectName: "allowedHosts"
-        visible: sandbox.entry?.value === true
+        visible: (sandbox.entry?.value ?? "off") !== "off"
         title: qsTr("Allowed hosts")
         description: qsTr("More hosts sandboxed agents may reach, separated by commas: example.com, *.example.com for its subdomains, or host:port. HTTPS unless a port is given.")
         mixed: sandbox.entry?.hostsMixed ?? false

@@ -1,5 +1,6 @@
 # Sources:
 #   hal-c2/hal-c2#1970 (contain agent processes: workspace-only writes, allowlisted egress)
+#   hal-c2/hal-c2#1971 and features/settings/agent-microvm.feature (microVM tier)
 #   "Clean-Room Requirements and System Design" (Tiered Containment Broker, the OS tier)
 #   docs/user/project-settings.md (Agent sandbox)
 #   apps/server-ex/lib/hal_c2/agent_sandbox.ex, agent_sandbox/bubblewrap.ex,
@@ -121,8 +122,8 @@ Feature: Running agents in a sandbox
     When the user allows "example.com, *.example.org host:8443" in the project settings of "shop"
     Then "shop" lets its agents reach "example.com", "*.example.org" and "host:8443"
 
-  # The composer shows a "Sandboxed" chip, or "Can't sandbox" with the reason, from the project's
-  # row (packages/qml Composer.qml; the TUI's footer says "sandboxed"). Desktop:
+  # The composer shows "OS sandbox" or "MicroVM", or "Can't sandbox" with the reason,
+  # from the owning MC's project row (packages/qml Composer.qml and the TUI footer).
   # steps/project_settings.rs. TUI: apps/tui/src/host/host.test.ts.
   @desktop @mobile @tui @backlog-mobile @backlog-tui
   Scenario: The composer says when the project's agents run in the sandbox
@@ -144,3 +145,16 @@ Feature: Running agents in a sandbox
     Given the project "farm" lives on "attic", another MC of the cluster, which runs its agents in a sandbox but needs socat
     When the user starts a new thread in "farm"
     Then the composer says the thread cannot be sandboxed because it needs socat
+
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  Scenario: The user chooses the microVM tier and the composer names it
+    When the user picks the "microvm" agent sandbox tier in the project settings of "shop"
+    Then the project settings of "shop" show the "microvm" agent sandbox tier
+    And the user can list more hosts the agents of "shop" may reach
+    When the user starts a new thread in "shop"
+    Then the composer says the thread uses the "microvm" tier
+    When the user picks the "off" agent sandbox tier in the project settings of "shop"
+    Then the project settings of "shop" show the "off" agent sandbox tier
+    And the allowed hosts of "shop" are not offered
+    When the user starts a new thread in "shop"
+    Then the composer no longer says the thread is sandboxed

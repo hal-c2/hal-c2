@@ -94,13 +94,20 @@ defmodule HalC2.ShellAgentSandboxPropTest do
   defp expected(state, id) do
     if Map.get(state.overrides, id, state.environment) == true do
       case state.machine do
-        nil -> %{"on" => true}
-        {:ok, HalC2.AgentSandbox.Bubblewrap} -> %{"on" => true, "driver" => "bubblewrap"}
-        {:ok, HalC2.AgentSandbox.Seatbelt} -> %{"on" => true, "driver" => "seatbelt"}
-        {:error, reason} -> %{"on" => true, "reason" => reason}
+        nil ->
+          %{"on" => true, "tier" => "os"}
+
+        {:ok, HalC2.AgentSandbox.Bubblewrap} ->
+          %{"on" => true, "tier" => "os", "driver" => "bubblewrap"}
+
+        {:ok, HalC2.AgentSandbox.Seatbelt} ->
+          %{"on" => true, "tier" => "os", "driver" => "seatbelt"}
+
+        {:error, reason} ->
+          %{"on" => true, "tier" => "os", "reason" => reason}
       end
     else
-      %{"on" => false}
+      %{"on" => false, "tier" => "off"}
     end
   end
 

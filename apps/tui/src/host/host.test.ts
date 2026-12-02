@@ -257,10 +257,14 @@ describe("sandboxed composer", () => {
     connect();
     emitShell(withSandbox({ on: true, driver: "bubblewrap" }));
     await host.idle();
-    expect(get("composer")).toMatchObject({ sandboxed: true, sandboxReason: "" });
+    expect(get("composer")).toMatchObject({
+      sandboxed: true,
+      sandboxReason: "",
+      sandboxTier: "os",
+    });
 
     emitShell(withSandbox({ on: false }));
-    expect(get("composer").sandboxed).toBe(false);
+    expect(get("composer")).toMatchObject({ sandboxed: false, sandboxTier: "off" });
     host.destroy();
   });
 
@@ -268,7 +272,7 @@ describe("sandboxed composer", () => {
   it("follows the MC that owns the project, not the settings here", async () => {
     const { host, connect, emitShell, settings, get } = boot();
     connect();
-    settings.emitServerSettings({ ...DEFAULT_SERVER_SETTINGS, agentSandbox: false });
+    settings.emitServerSettings({ ...DEFAULT_SERVER_SETTINGS, agentSandbox: "off" });
     emitShell(
       withSandbox({ on: true, reason: "The agent sandbox needs socat, which this machine lacks." }),
     );
@@ -277,6 +281,15 @@ describe("sandboxed composer", () => {
       sandboxed: true,
       sandboxReason: "The agent sandbox needs socat, which this machine lacks.",
     });
+    host.destroy();
+  });
+
+  it("names the microVM tier from the owning MC", async () => {
+    const { host, connect, emitShell, get } = boot();
+    connect();
+    emitShell(withSandbox({ on: true, tier: "microvm", driver: "microvm" }));
+    await host.idle();
+    expect(get("composer")).toMatchObject({ sandboxed: true, sandboxTier: "microvm" });
     host.destroy();
   });
 

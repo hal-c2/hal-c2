@@ -1,0 +1,62 @@
+diff --git a/src/main.rs b/src/main.rs
+index 5f46402..2b429d6 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -177,6 +177,10 @@ struct Opt {
+     #[arg(long)]
+     readonly: bool,
+
++    /// Allow writes but reject unlink, rmdir and rename operations.
++    #[arg(long, conflicts_with = "readonly")]
++    no_delete: bool,
++
+     /// Action to take when seccomp finds a not allowed syscall (none, kill, log, trap)
+     #[arg(long, value_parser = parse_seccomp, default_value = "kill")]
+     seccomp: SeccompAction,
+@@ -855,5 +859,6 @@ fn main() {
+         readdirplus,
+         writeback: opt.writeback,
++        no_delete: opt.no_delete,
+         allow_direct_io: opt.allow_direct_io,
+         killpriv_v2,
+         security_label: opt.security_label,
+diff --git a/src/passthrough/mod.rs b/src/passthrough/mod.rs
+index a95b4fb..db4c02f 100644
+--- a/src/passthrough/mod.rs
++++ b/src/passthrough/mod.rs
+@@ -301,6 +301,9 @@ pub struct Config {
+     /// The default value for this option is `false`.
+     pub writeback: bool,
+
++    /// Whether existing paths must survive guest unlink, rmdir and rename requests.
++    pub no_delete: bool,
++
+     /// The path of the root directory.
+     ///
+     /// The default is `/`.
+@@ -460,5 +463,6 @@ impl Default for Config {
+             cache_policy: Default::default(),
+             writeback: false,
++            no_delete: false,
+             root_dir: String::from("/"),
+             mountinfo_prefix: None,
+             xattr: false,
+@@ -1084,6 +1088,9 @@ impl PassthroughFs {
+     }
+
+     fn do_unlink(&self, parent: Inode, name: &CStr, flags: libc::c_int) -> io::Result<()> {
++        if self.cfg.no_delete {
++            return Err(io::Error::from_raw_os_error(libc::EPERM));
++        }
+         let data = self.inodes.get(parent).ok_or_else(ebadf)?;
+         let parent_file = data.get_file()?;
+
+@@ -2117,5 +2124,8 @@ impl FileSystem for PassthroughFs {
+         newname: FileName<'_>,
+         flags: u32,
+     ) -> io::Result<()> {
++        if self.cfg.no_delete {
++            return Err(io::Error::from_raw_os_error(libc::EPERM));
++        }
+         let old_inode = self.inodes.get(olddir).ok_or_else(ebadf)?;
+         let new_inode = self.inodes.get(newdir).ok_or_else(ebadf)?;

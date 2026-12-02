@@ -70,13 +70,19 @@ function environmentOf(settings: Settings, projectId: string) {
   };
 }
 
-/** Whether the project's agents run in the sandbox, and the more hosts they reach. */
+const SANDBOX_TIERS = ["off", "os", "microvm"] as const;
+const SANDBOX_LABEL = { off: "Off", os: "OS sandbox", microvm: "MicroVM" } as const;
+type SandboxTier = (typeof SANDBOX_TIERS)[number];
+
+/** The project's containment tier and the more hosts its agents may reach. */
 function sandboxOf(settings: Settings, projectId: string) {
   const own = record(overridesOf(settings)[projectId]);
-  const on = own.agentSandbox ?? settings.agentSandbox;
+  const saved = own.agentSandbox ?? settings.agentSandbox;
+  const tier: SandboxTier =
+    saved === true || saved === "os" ? "os" : saved === "microvm" ? "microvm" : "off";
   const hosts = own.agentSandboxAllowedHosts ?? settings.agentSandboxAllowedHosts;
   return {
-    on: on === true,
+    tier,
     hosts: Array.isArray(hosts)
       ? hosts.filter((host): host is string => typeof host === "string")
       : [],
@@ -231,14 +237,15 @@ export function projectsSection(
     return rows;
   };
 
-  // Off is the way back out; the hosts row shows only while it is on. Whether it is
-  // on is what the MC that owns the project names on its row (a project on another
-  // MC of the cluster follows that MC's settings), else the settings here.
+  // The owning MC's row decides what is active, including on another machine;
+  // the settings here are the fallback for an older MC and while edits land.
   const sandboxRows = (target: ShellProject): SectionItem[] => {
     if (!settings) return [];
     const own = sandboxOf(settings, target.id);
-    const on = target.agentSandbox?.on ?? own.on;
-    const reason = on ? (target.agentSandbox?.reason ?? "") : "";
+    const state = target.agentSandbox;
+    const tier: SandboxTier =
+      state?.on === undefined ? own.tier : state.on ? (state.tier ?? "os") : "off";
+    const reason = tier === "off" ? "" : (state?.reason ?? "");
     const { hosts } = own;
     const listed = hosts.join(", ");
     const rows: SectionItem[] = [
@@ -246,11 +253,14 @@ export function projectsSection(
         kind: "row",
         id: "sandbox",
         label: "Agent sandbox",
-        value: on ? "On" : "Off",
-        run: () => changeEnvironment(target, { agentSandbox: !on }),
+        value: SANDBOX_LABEL[tier],
+        run: () =>
+          changeEnvironment(target, {
+            agentSandbox: SANDBOX_TIERS[(SANDBOX_TIERS.indexOf(tier) + 1) % SANDBOX_TIERS.length]!,
+          }),
       },
     ];
-    if (on) {
+    if (tier !== "off") {
       rows.push({
         kind: "row",
         id: "sandbox-hosts",

@@ -4823,10 +4823,8 @@ QString ComposerController::defaultRuntimeModeOf(const QString& target) const {
   return newThreadRuntimeMode(QString(), QString());
 }
 
-// The target's project's sandbox as the MC that owns it names it on the
-// project row (agentSandbox): whether its agents run in it, and why that MC
-// cannot make it (empty when it can). An MC that names nothing never
-// sandboxes.
+// The target's project's containment as the owning MC names it: on, why it
+// cannot be made, and its tier. An older MC that names no tier means `os`.
 ComposerController::Sandbox ComposerController::sandboxOf(const QString& target) const {
   QString environmentId;
   QString projectId;
@@ -4843,7 +4841,8 @@ ComposerController::Sandbox ComposerController::sandboxOf(const QString& target)
   if (projectId.isEmpty()) return {};
   const QJsonObject state = m_store->projectRow(environmentId, projectId).value(QLatin1String("agentSandbox")).toObject();
   if (!state.value(QLatin1String("on")).toBool()) return {};
-  return {true, state.value(QLatin1String("reason")).toString()};
+  const QString tier = state.contains(QLatin1String("tier")) ? state.value(QLatin1String("tier")).toString() : QStringLiteral("os");
+  return {true, state.value(QLatin1String("reason")).toString(), tier};
 }
 
 // The project's MC names what a new thread there starts in; from an MC that
@@ -5105,6 +5104,7 @@ QVariant ComposerController::composerState(const QVariantMap& turn) const {
       {QStringLiteral("runtimeModes"), composer::runtimeModes(instance)},
       {QStringLiteral("sandboxed"), sandbox.on},
       {QStringLiteral("sandboxReason"), sandbox.reason},
+      {QStringLiteral("sandboxTier"), sandbox.tier},
       {QStringLiteral("interactionMode"), interactionModeOf(target)},
       {QStringLiteral("showInteractionModeToggle"), planOn},
       {QStringLiteral("usageLimits"), m_usageLimits.contains(target) ? QVariant(m_usageLimits.value(target)) : QVariant::fromValue(nullptr)},

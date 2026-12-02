@@ -469,6 +469,7 @@ private:
   struct Sandbox {
     bool on = false;
     QString reason;
+    QString tier = QStringLiteral("off");
   };
   Sandbox sandboxOf(const QString& target) const;
   // The Space page on show, when no thread or draft is.

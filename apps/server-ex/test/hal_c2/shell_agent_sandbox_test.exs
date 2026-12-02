@@ -46,20 +46,21 @@ defmodule HalC2.ShellAgentSandboxTest do
     )
 
     :ok = Shell.sync()
-    assert sandbox_of("p1") == %{"on" => false}
+    assert sandbox_of("p1") == %{"on" => false, "tier" => "off"}
 
     machine({:ok, HalC2.AgentSandbox.Bubblewrap})
     put_settings(%{"projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => true}}})
-    assert sandbox_of("p1") == %{"on" => true, "driver" => "bubblewrap"}
+    assert sandbox_of("p1") == %{"on" => true, "tier" => "os", "driver" => "bubblewrap"}
 
     machine({:error, "The agent sandbox needs socat, which this machine lacks."})
 
     assert sandbox_of("p1") == %{
              "on" => true,
+             "tier" => "os",
              "reason" => "The agent sandbox needs socat, which this machine lacks."
            }
 
     put_settings(%{"projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => false}}})
-    assert sandbox_of("p1") == %{"on" => false}
+    assert sandbox_of("p1") == %{"on" => false, "tier" => "off"}
   end
 end
