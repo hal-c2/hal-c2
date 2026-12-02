@@ -4,8 +4,12 @@ defmodule HalC2.PluginMigrationPropTest do
   feature's settings over into a bundled plugin's on the first MC start that
   has it: it runs once, the old keys leave the document, the moved values
   land without overwriting the plugin's own, it is turned on only when a key
-  that names use was in use (and the user had not already chosen), and it
-  grants exactly the declared permissions the plugin asks for. The host's
+  that names use was in use, recorded off only when such a key says the user
+  turned the feature off (`false`), and left with no recorded choice
+  otherwise (and a choice the user had already made always wins), and it
+  grants exactly the declared permissions the plugin asks for. Eligibility
+  is computed from the input alone, never from what the migration returned.
+  The host's
   scan applying it is covered by `test/hal_c2/plugins_bundled_test.exs` and
   `features/plugins/bundled-packages.feature`.
   """
@@ -64,6 +68,11 @@ defmodule HalC2.PluginMigrationPropTest do
   defp in_use?(doc, from),
     do: Enum.any?(from, &(doc[&1] not in [nil, false, "", [], %{}]))
 
+  # Turned off, as distinct from never configured: a `from` key set to
+  # `false`, with none of them in use.
+  defp turned_off?(doc, from),
+    do: not in_use?(doc, from) and Enum.any?(from, &(doc[&1] == false))
+
   defp old_keys(migration),
     do: Enum.uniq(migration.from_settings_keys ++ Map.keys(migration.move_settings))
 
@@ -76,9 +85,11 @@ defmodule HalC2.PluginMigrationPropTest do
       old = old_keys(migration)
       present = Enum.filter(old, &(Map.has_key?(doc, &1) and doc[&1] != nil))
 
-      ran =
-        result == :migrated and present != [] and
-          get_in(doc, ["plugins", @id, "migrated"]) != true
+      # Eligibility from the input alone: an old key present and not already
+      # migrated. Every assertion below uses this, so a migration that
+      # always no-ops (or always runs) fails here.
+      ran = present != [] and get_in(doc, ["plugins", @id, "migrated"]) != true
+      result_ok = if ran, do: result == :migrated, else: result == :noop
 
       moved_ok =
         Enum.all?(migration.move_settings, fn {key, to} ->
@@ -90,24 +101,33 @@ defmodule HalC2.PluginMigrationPropTest do
       granted = get_in(next, ["plugins", @id, "granted"]) || []
       before = get_in(doc, ["plugins", @id, "granted"]) || []
 
-      grant_ok =
-        Enum.all?(granted, &(&1 in before or (&1 in migration.grant_permissions and &1 in asked))) and
-          Enum.all?(before, &(&1 in granted)) and
-          ((ran and in_use?(doc, migration.from_settings_keys)) or granted == before)
+      # Exactly the prior grants, plus (only for a used feature) the
+      # declared permissions the plugin asks for: no more, and no fewer.
+      expected_granted =
+        if ran and in_use?(doc, migration.from_settings_keys) do
+          MapSet.union(
+            MapSet.new(before),
+            MapSet.intersection(MapSet.new(migration.grant_permissions), MapSet.new(asked))
+          )
+        else
+          MapSet.new(before)
+        end
+
+      grant_ok = MapSet.new(granted) == expected_granted
 
       prior_choice = get_in(doc, ["plugins", @id, "enabled"])
 
-      enabled_ok =
-        case {ran, prior_choice} do
-          {true, nil} ->
-            get_in(next, ["plugins", @id, "enabled"]) ==
-              if(in_use?(doc, migration.from_settings_keys), do: true, else: nil)
-
-          {_ran, choice} ->
-            get_in(next, ["plugins", @id, "enabled"]) == choice
+      expected_enabled =
+        cond do
+          prior_choice != nil -> prior_choice
+          ran and in_use?(doc, migration.from_settings_keys) -> true
+          ran and turned_off?(doc, migration.from_settings_keys) -> false
+          true -> nil
         end
 
-      (result in [:migrated, :noop] and again == :noop and same == next and
+      enabled_ok = get_in(next, ["plugins", @id, "enabled"]) == expected_enabled
+
+      (result_ok and again == :noop and same == next and
          (not ran or Enum.all?(old, &(not Map.has_key?(next, &1)))) and
          (not ran or get_in(next, ["plugins", @id, "migrated"]) == true) and
          (result != :noop or next == doc) and
