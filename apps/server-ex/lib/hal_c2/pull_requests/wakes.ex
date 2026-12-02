@@ -119,7 +119,7 @@ defmodule HalC2.PullRequests.Wakes do
 
   # Settings restarted (`one_for_one`, so this process survived): its watchers
   # started empty, so watch again, then sweep for an enable not heard of —
-  # still only while the wakes are on, as `due?/1` and `decide/3` also hold.
+  # still only while the wakes are on, as `due?/2` and `decide/4` also hold.
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{settings: ref} = state) do
     {:noreply, rewatch(state), :hibernate}
   end
