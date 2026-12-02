@@ -263,7 +263,7 @@ fn section(world: &World) -> Value {
     world.state("deviceSettings")
 }
 
-fn open_integrations(world: &mut World) -> Outcome {
+pub(crate) fn open_integrations(world: &mut World) -> Outcome {
     if world.shell_subscriptions() == 0 {
         world.connect()?;
         world.sync()?;

@@ -3,7 +3,7 @@ defmodule HalC2.Flows do
   Flows: graphs of typed nodes the user builds (`packages/contracts/src/flow.ts`).
 
   The `flows` stream holds one `flow` entity per flow, and `flow:<id>` that flow's
-  `flowNode`, `flowEdge` and `flowRun` entities. Every edit is a
+  `flowNode`, `flowEdge`, `flowGrant` and `flowRun` entities. Every edit is a
   `HalC2.Streams.transact/3` on the flow's stream, decided against
   `HalC2.Flows.Graph`'s rules, so clients follow flows as they follow Spaces.
 
@@ -11,7 +11,7 @@ defmodule HalC2.Flows do
   run at a time; each run is a `HalC2.Flows.Run`.
   """
 
-  alias HalC2.Flows.{Graph, Live, NodeTypes, State}
+  alias HalC2.Flows.{Graph, Grants, Live, NodeTypes, Overrides, Shipped, State}
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState, Streams}
 
@@ -66,14 +66,27 @@ defmodule HalC2.Flows do
 
   def set_enabled(_id, _enabled), do: invalid("enabled is true or false.")
 
-  @doc "Deletes a flow with its nodes, edges, runs, files and receipts."
+  @doc """
+  Deletes a flow with its nodes, edges, runs, files and receipts. A plugin's flow goes
+  with its plugin; the user turns it off, or duplicates it to have one of their own.
+  """
   def delete(id) do
-    with {:ok, _} <- fetch(id) do
+    with {:ok, flow} <- fetch(id),
+         :ok <- users(flow),
+         do: drop(id)
+  end
+
+  @doc """
+  Deletes the flow `id` whoever owns it, as `delete/1` does: what goes with a plugin
+  that is gone (`HalC2.Flows.Shipped.prune/1`).
+  """
+  def drop(id) do
+    with {:ok, _flow} <- fetch(id) do
       Live.stop(id)
 
       Streams.transact(stream_id(id), :flow, fn state ->
         changes =
-          for kind <- ~w(flowNode flowEdge flowRun),
+          for kind <- ~w(flowNode flowEdge flowGrant flowRun),
               {entity, _} <- StreamState.get(state, kind),
               do: {kind, entity, Patch.delete()}
 
@@ -110,6 +123,14 @@ defmodule HalC2.Flows do
     end)
   end
 
+  defp users(%{"owner" => %{"type" => "plugin", "pluginId" => plugin}}),
+    do:
+      invalid(
+        "The plugin #{plugin} ships this flow, so it goes with the plugin. Turn it off instead."
+      )
+
+  defp users(_flow), do: :ok
+
   defp fetch(id) do
     case get(id) do
       nil -> not_found(id)
@@ -128,13 +149,27 @@ defmodule HalC2.Flows do
 
   # --- nodes and edges ---------------------------------------------------------------
 
-  @doc "The flow's nodes and edges as a `HalC2.Flows.Graph`."
-  def graph(state),
-    do: Graph.new(StreamState.get(state, "flowNode"), StreamState.get(state, "flowEdge"))
+  @doc """
+  The flow's nodes and edges as a `HalC2.Flows.Graph`: what runs and what an edit is
+  checked against. A plugin's nodes and edges the user removed stay in the stream
+  hidden (`HalC2.Flows.Overrides`), and are not in it.
+  """
+  def graph(state) do
+    shown = fn entities ->
+      for {id, e} <- entities, e["hidden"] != true, into: %{}, do: {id, e}
+    end
+
+    Graph.new(
+      shown.(StreamState.get(state, "flowNode")),
+      shown.(StreamState.get(state, "flowEdge"))
+    )
+  end
 
   @doc """
-  Decides `fun.(state)` in the flow's stream, refusing a flow that does not exist, and
-  re-arms a flow that is on once its nodes changed.
+  Decides `fun.(state)` in the flow's stream, refusing a flow that does not exist, then
+  holds the flow for the grants its nodes now lack (or lets it go once none is) and
+  re-arms a flow that is on. A flow held for its plugin has its whole hold worked out
+  again, so the edit that settles it lets the flow run (`HalC2.Flows.Shipped.settle/1`).
   """
   def transact(flow_id, fun) when is_binary(flow_id) do
     reply =
@@ -142,7 +177,15 @@ defmodule HalC2.Flows do
         if get(flow_id), do: fun.(state), else: {[], not_found(flow_id)}
       end)
 
-    with {:ok, _} <- reply, do: Live.rearm(flow_id)
+    with {:ok, _} <- reply do
+      case get(flow_id)["held"] do
+        %{"code" => code} when code != "awaitingGrant" -> Shipped.settle(flow_id)
+        _ -> settle_grants(flow_id)
+      end
+
+      Live.rearm(flow_id)
+    end
+
     reply
   end
 
@@ -180,7 +223,7 @@ defmodule HalC2.Flows do
 
   def update_node(%{"flowId" => flow_id, "nodeId" => node_id} = input) do
     transact(flow_id, fn state ->
-      case StreamState.get(state, "flowNode")[node_id] do
+      case graph(state).nodes[node_id] do
         nil ->
           {[], node_not_found(node_id)}
 
@@ -206,8 +249,15 @@ defmodule HalC2.Flows do
                 else: &1
               )
             )
+            |> record(
+              Enum.map(Map.keys(input["config"] || %{}), &Overrides.config_key/1) ++
+                Enum.filter(["label"], &Map.has_key?(input, &1))
+            )
 
-          {[{"flowNode", node_id, Patch.diff(node, next)}], {:ok, next}}
+          # An edit that changes nothing writes nothing (`Patch.diff/2` is `:unchanged`).
+          if next == node,
+            do: {[], {:ok, node}},
+            else: {[{"flowNode", node_id, Patch.diff(node, next)}], {:ok, next}}
       end
     end)
   end
@@ -217,7 +267,7 @@ defmodule HalC2.Flows do
   def move_nodes(%{"flowId" => flow_id, "moves" => moves}) when is_list(moves) do
     if Enum.all?(moves, &(is_binary(&1["nodeId"]) and position(&1["position"]) == :ok)) do
       transact(flow_id, fn state ->
-        nodes = StreamState.get(state, "flowNode")
+        nodes = graph(state).nodes
 
         case Enum.find(moves, &(nodes[&1["nodeId"]] == nil)) do
           nil ->
@@ -225,6 +275,7 @@ defmodule HalC2.Flows do
               for %{"nodeId" => id, "position" => p} <- moves,
                   node = nodes[id],
                   next = Map.put(node, "position", Map.take(p, ~w(x y))),
+                  next = if(next != node, do: record(next, ["position"]), else: next),
                   next != node,
                   do: {"flowNode", id, Patch.diff(node, next)}
 
@@ -243,10 +294,18 @@ defmodule HalC2.Flows do
 
   def remove_nodes(%{"flowId" => flow_id, "nodeIds" => ids}) when is_list(ids) do
     transact(flow_id, fn state ->
-      graph = graph(state)
-      {_, edges} = Graph.remove_nodes(graph, ids)
-      nodes = for id <- ids, Map.has_key?(graph.nodes, id), do: {"flowNode", id, Patch.delete()}
-      {nodes ++ Enum.map(edges, &{"flowEdge", &1, Patch.delete()}), {:ok, %{}}}
+      graph = Shipped.full_graph(state)
+      shown = graph(state).nodes
+      ids = Enum.filter(ids, &Map.has_key?(shown, &1))
+      gone = MapSet.new(ids)
+
+      # A removed node's grants go with it; a plugin's node shown again asks anew.
+      grants =
+        for {key, %{"nodeId" => node_id}} <- StreamState.get(state, "flowGrant"),
+            MapSet.member?(gone, node_id),
+            do: {"flowGrant", key, Patch.delete()}
+
+      {Shipped.changes(graph, Overrides.remove_nodes(graph, ids), flow_id) ++ grants, {:ok, %{}}}
     end)
   end
 
@@ -280,12 +339,19 @@ defmodule HalC2.Flows do
 
   def disconnect(%{"flowId" => flow_id, "edgeIds" => ids}) when is_list(ids) do
     transact(flow_id, fn state ->
-      edges = StreamState.get(state, "flowEdge")
-      {for(id <- ids, Map.has_key?(edges, id), do: {"flowEdge", id, Patch.delete()}), {:ok, %{}}}
+      graph = Shipped.full_graph(state)
+      {Shipped.changes(graph, Overrides.disconnect(graph, ids), flow_id), {:ok, %{}}}
     end)
   end
 
   def disconnect(_input), do: invalid("flowId and edgeIds are required.")
+
+  # On a plugin's node, what the user changed joins its overrides, so the plugin's
+  # update keeps it (`HalC2.Flows.Overrides`).
+  defp record(%{"origin" => "plugin"} = node, keys),
+    do: Map.update(node, "overrides", keys, &Enum.sort(Enum.uniq(&1 ++ keys)))
+
+  defp record(node, _keys), do: node
 
   defp position(%{"x" => x, "y" => y}) when is_number(x) and is_number(y), do: :ok
   defp position(_), do: invalid("A position has a number x and y.")
@@ -320,6 +386,145 @@ defmodule HalC2.Flows do
          "message" => @refusals[reason],
          "reason" => to_string(reason)
        }}
+
+  # --- grants ------------------------------------------------------------------------
+
+  @doc """
+  Grants node `nodeId` `permission` with `scope` (`FlowGrantInput`), replacing what it
+  had; a flow held only for that lets go. Only a permission the node's type asks for
+  can be granted.
+  """
+  def grant(%{
+        "flowId" => flow_id,
+        "nodeId" => node_id,
+        "permission" => permission,
+        "scope" => scope
+      })
+      when is_binary(node_id) and is_binary(permission) and is_map(scope) do
+    transact(flow_id, fn state ->
+      with {:ok, node} <- grantable(state, node_id, permission) do
+        key = grant_id(node_id, permission)
+        previous = StreamState.get(state, "flowGrant")[key]
+
+        grant = %{
+          "id" => key,
+          "flowId" => flow_id,
+          "nodeId" => node["id"],
+          "permission" => permission,
+          "scope" => Grants.scope(scope),
+          "grantedAt" => Entities.now()
+        }
+
+        if previous && previous["scope"] == grant["scope"],
+          do: {[], {:ok, previous}},
+          else: {[{"flowGrant", key, Patch.diff(previous, grant)}], {:ok, grant}}
+      else
+        error -> {[], error}
+      end
+    end)
+  end
+
+  def grant(_input), do: invalid("flowId, nodeId, permission and scope are required.")
+
+  @doc "Takes back node `nodeId`'s `permission` (`FlowRevokeInput`); the flow is held again."
+  def revoke(%{"flowId" => flow_id, "nodeId" => node_id, "permission" => permission})
+      when is_binary(node_id) and is_binary(permission) do
+    transact(flow_id, fn state ->
+      key = grant_id(node_id, permission)
+
+      if Map.has_key?(StreamState.get(state, "flowGrant"), key),
+        do: {[{"flowGrant", key, Patch.delete()}], {:ok, %{}}},
+        else: {[], {:ok, %{}}}
+    end)
+  end
+
+  def revoke(_input), do: invalid("flowId, nodeId and permission are required.")
+
+  @doc """
+  Whether node `node_id` of the flow may use `value` of `name` under `permission` now,
+  as its run asks before each thing it does (`HalC2.Flows.Grants.allowed?/5`).
+  """
+  def allowed?(flow_id, node_id, permission, name, value) do
+    case Streams.get(stream_id(flow_id), "flowGrant", grant_id(node_id, permission)) do
+      %{"scope" => scope} ->
+        Grants.allowed?(%{{node_id, permission} => scope}, node_id, permission, name, value)
+
+      _ ->
+        false
+    end
+  end
+
+  defp grant_id(node_id, permission), do: node_id <> ":" <> permission
+
+  defp grantable(state, node_id, permission) do
+    with %{} = node <- graph(state).nodes[node_id] || node_not_found(node_id) do
+      if permission in ((NodeTypes.spec(node["type"]) || %{})["permissions"] || []),
+        do: {:ok, node},
+        else: invalid("That node does not ask for #{permission}.")
+    end
+  end
+
+  # Holds the flow `awaitingGrant` while a node needs what no grant covers, and lets go
+  # of that hold once nothing is missing; another hold stays. Decided in the flow's
+  # stream, so holds follow its edits in order.
+  defp settle_grants(flow_id) do
+    Streams.transact(stream_id(flow_id), :flow, fn state ->
+      hold = grant_hold(state)
+
+      update_flow(flow_id, fn
+        %{"held" => %{"code" => code}} = flow when code != "awaitingGrant" -> flow
+        flow -> Map.put(flow, "held", hold)
+      end)
+
+      {[], :ok}
+    end)
+  end
+
+  @doc """
+  The hold a flow with `state` waits on for its grants (`FlowHold` with `missing`), or
+  nil when its nodes have every grant they need.
+  """
+  def grant_hold(state) do
+    nodes = graph(state).nodes
+
+    needs =
+      for {node_id, node} <- nodes,
+          module = NodeTypes.module(node["type"]),
+          module && function_exported?(module, :needs, 1),
+          {permission, scope} <- module.needs(node["config"] || %{}),
+          scope = Grants.scope(scope),
+          scope != %{},
+          into: %{},
+          do: {{node_id, permission}, scope}
+
+    grants =
+      for {_, %{"nodeId" => node_id, "permission" => permission, "scope" => scope}} <-
+            StreamState.get(state, "flowGrant"),
+          into: %{},
+          do: {{node_id, permission}, scope}
+
+    consent = fn node_id, permission, scope ->
+      node = nodes[node_id]
+      NodeTypes.module(node["type"]).consent(node["label"], permission, scope)
+    end
+
+    missing = Grants.missing(needs, grants)
+
+    with %{} = hold <- Grants.hold(missing, consent) do
+      Map.put(
+        hold,
+        "missing",
+        for {node_id, permission, scope} <- missing do
+          %{
+            "nodeId" => node_id,
+            "permission" => permission,
+            "scope" => scope,
+            "consent" => consent.(node_id, permission, scope)
+          }
+        end
+      )
+    end
+  end
 
   # --- runs --------------------------------------------------------------------------
 
@@ -551,8 +756,20 @@ defmodule HalC2.Flows do
     :ok
   end
 
-  @doc "Starts the flows that are on, and drops schedule tasks no flow arms any more."
+  @doc """
+  Deletes the flows of plugins removed while the MC was down, starts the flows that are
+  on, and drops schedule tasks no flow arms any more.
+  """
   def boot do
+    # The plugins' scan ran before flows started, so it pruned nothing. With no plugin
+    # host here (a test's), nothing is pruned.
+    case HalC2.Plugins.installed() do
+      nil -> :ok
+      installed -> Shipped.prune(installed)
+    end
+
+    # The running plugins' flows, and every flow's hold, before any is armed.
+    Shipped.refresh()
     on = for flow <- list(), flow["enabled"], do: flow["id"]
     Enum.each(on, &Live.ensure/1)
     armed = MapSet.new(Live.armed(:schedule), fn {flow, node, _} -> Live.task_id(flow, node) end)

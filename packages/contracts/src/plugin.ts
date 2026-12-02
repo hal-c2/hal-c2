@@ -168,6 +168,38 @@ export const PluginSlotContribution = Schema.Struct({
 export type PluginSlotContribution = typeof PluginSlotContribution.Type;
 
 /**
+ * A flow the plugin ships: `path` holds the flow as JSON (`{nodes, edges}` in the
+ * shape of `flowNode`/`flowEdge`, with ids the author keeps across versions, which is
+ * what lets a user's changes survive an update). Enabling the plugin makes it the flow
+ * `plugin:<pluginId>:<id>`.
+ */
+export const PluginFlowContribution = Schema.Struct({
+  id: Slug.annotate({
+    description:
+      "Lowercase letters, digits and dashes, starting with a letter. Unique among the plugin's flows.",
+  }),
+  name: NonEmpty,
+  path: PackagePath,
+  description: Schema.optionalKey(Schema.String),
+});
+export type PluginFlowContribution = typeof PluginFlowContribution.Type;
+
+/**
+ * A node type the plugin's MC code provides (its module's `node_types/0`), listed so
+ * the consent and the node palette can name it before any code runs. Flows use it as
+ * `<pluginId>.<type>`; `permissions` are the plugin's own that the node uses.
+ */
+export const PluginNodeTypeContribution = Schema.Struct({
+  type: NonEmpty.check(Schema.isPattern(/^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*$/)).annotate({
+    description: "camelCase words joined by dots, such as resolveTitle or github.sync.",
+  }),
+  label: NonEmpty,
+  description: Schema.optionalKey(Schema.String),
+  permissions: Schema.optionalKey(Schema.Array(PluginPermissionId)),
+});
+export type PluginNodeTypeContribution = typeof PluginNodeTypeContribution.Type;
+
+/**
  * What a running plugin adds to its environment's clients. Each part is one
  * self-contained QML file: clients fetch only the files named here, so a part
  * cannot import the package's other files.
@@ -187,6 +219,8 @@ export const PluginContributions = Schema.Struct({
   slots: Schema.optionalKey(Schema.Array(PluginSlotContribution)),
   /** The plugin's own settings page; without it clients build one from `settings`. */
   settingsPage: Schema.optionalKey(PackagePath),
+  flows: Schema.optionalKey(Schema.Array(PluginFlowContribution)),
+  nodeTypes: Schema.optionalKey(Schema.Array(PluginNodeTypeContribution)),
 });
 export type PluginContributions = typeof PluginContributions.Type;
 

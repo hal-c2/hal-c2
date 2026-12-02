@@ -536,8 +536,8 @@ defmodule HalC2Plugins.Memory do
       case File.rename(path, aside) do
         result when result == :ok or result == {:error, :enoent} ->
           # The unreadable file's proposals and observations may still be on a page, or
-          # read again from the kept file: new ids never repeat them.
-          graph = Graph.new(System.os_time(:microsecond))
+          # read again from the kept file: a new graph's ids never repeat them.
+          graph = Graph.new()
 
           {:reply, {:ok, %{"keptAs" => Path.basename(aside)}},
            changed(%{state | held: nil}, graph)}
@@ -737,7 +737,7 @@ defmodule HalC2Plugins.Memory do
       case JSON.decode(text) do
         {:ok, graph} ->
           if Graph.valid?(graph),
-            do: %{state | graph: graph},
+            do: %{state | graph: Graph.with_gen(graph)},
             else: hold(state, "#{@file_name} is not memory this plugin can read.")
 
         _ ->

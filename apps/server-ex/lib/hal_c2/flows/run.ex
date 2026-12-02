@@ -85,14 +85,13 @@ defmodule HalC2.Flows.Run do
 
   defp step(flow_id, run_id, graph, node, {fired, payload}, acc) do
     id = node["id"]
-    module = NodeTypes.module(node["type"])
-    spec = module && module.spec()
+    spec = NodeTypes.spec(node["type"])
     edges = Graph.inputs(graph, id)
     done = Enum.filter(edges, &(acc.status[&1["from"]["nodeId"]] == "completed"))
     required = if spec, do: for(%{"optional" => false} = p <- spec["inputs"], do: p), else: []
 
     cond do
-      (spec && spec["role"] == "source") and id != fired ->
+      spec != nil and spec["role"] == "source" and id != fired ->
         skip(flow_id, run_id, id, acc)
 
       edges != [] and done == [] ->
@@ -101,7 +100,7 @@ defmodule HalC2.Flows.Run do
       Enum.any?(required, &(fed?(edges, &1["id"]) and not fed?(done, &1["id"]))) ->
         skip(flow_id, run_id, id, acc)
 
-      module == nil ->
+      spec == nil ->
         fail(flow_id, run_id, node, "There is no node type #{node["type"]} on this MC.", acc)
 
       missing = Enum.find(required, &(not fed?(edges, &1["id"]))) ->
@@ -115,13 +114,13 @@ defmodule HalC2.Flows.Run do
             {e["to"]["port"], get_in(acc.outputs, [e["from"]["nodeId"], e["from"]["port"]])}
           end)
 
-        run_node(flow_id, run_id, node, module, spec, inputs, payload, acc)
+        run_node(flow_id, run_id, node, spec, inputs, payload, acc)
     end
   end
 
   defp fed?(edges, port), do: Enum.any?(edges, &(&1["to"]["port"] == port))
 
-  defp run_node(flow_id, run_id, node, module, spec, inputs, payload, acc) do
+  defp run_node(flow_id, run_id, node, spec, inputs, payload, acc) do
     id = node["id"]
     set_node(flow_id, run_id, id, %{"status" => "running", "startedAt" => Entities.now()})
 
@@ -132,10 +131,14 @@ defmodule HalC2.Flows.Run do
       owner: acc.owner,
       trigger: if(spec["role"] == "source", do: payload),
       waiting: fn -> set_node(flow_id, run_id, id, %{"status" => "waiting"}, "waiting") end,
-      thread: fn thread_id -> set_node(flow_id, run_id, id, %{"threadId" => thread_id}) end
+      thread: fn thread_id -> set_node(flow_id, run_id, id, %{"threadId" => thread_id}) end,
+      allowed?: fn permission, name, value ->
+        Flows.allowed?(flow_id, id, permission, name, value)
+      end,
+      counts: fn counts -> set_node(flow_id, run_id, id, %{"counts" => counts}) end
     }
 
-    case safely(fn -> module.run(inputs, node["config"] || %{}, ctx) end) do
+    case safely(fn -> NodeTypes.run(node["type"], inputs, node["config"] || %{}, ctx) end) do
       {:ok, outputs} when is_map(outputs) ->
         typed =
           for %{"id" => port, "type" => type} <- spec["outputs"],

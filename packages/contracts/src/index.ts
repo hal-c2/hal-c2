@@ -58,3 +58,4 @@ export * from "./rpc.ts";
 export * from "./worktreeSetup.ts";
 export * from "./plugin.ts";
 export * from "./slack.ts";
+export * from "./aws.ts";

@@ -6,8 +6,13 @@ defmodule HalC2Plugins.Memory.Graph do
       %{
         "scopes" => %{key => %{"title", "entities" => %{name => entity}, "relations" => [relation]}},
         "pending" => [proposal],
+        "gen" => string,
         "next" => integer
       }
+
+  Ids are `"<o|p><gen>-<next>"`: `gen` is drawn afresh for every new graph, so an id a
+  page still shows from an earlier graph (one set aside by Start afresh, say) never
+  names something in this one, whatever the clock did in between.
 
   A scope's key is `"user"` or a project's (`HalC2Plugins.Memory.Guard.project_key/2`).
   An entity is `%{"name", "type", "observations" => [observation]}`, an observation
@@ -39,12 +44,18 @@ defmodule HalC2Plugins.Memory.Graph do
   @open_limit 20
   @read_limit 200
 
-  @doc "A graph with nothing in it, its ids counting from `next`."
-  def new(next \\ 1), do: %{"scopes" => %{}, "pending" => [], "next" => next}
+  @doc "A graph with nothing in it and ids of its own."
+  def new, do: %{"scopes" => %{}, "pending" => [], "gen" => gen(), "next" => 1}
+
+  @doc "`graph` as read back from a file, given ids of its own if it has none."
+  def with_gen(graph), do: Map.put_new_lazy(graph, "gen", &gen/0)
+
+  defp gen, do: Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false)
 
   @doc "Whether `graph` has the shape this module keeps, as read back from a file."
-  def valid?(%{"scopes" => scopes, "pending" => pending, "next" => next})
-      when is_map(scopes) and is_list(pending) and is_integer(next) do
+  def valid?(%{"scopes" => scopes, "pending" => pending, "next" => next} = graph)
+      when is_map(scopes) and is_list(pending) and is_integer(next) and
+             (not is_map_key(graph, "gen") or is_binary(:erlang.map_get("gen", graph))) do
     Enum.all?(scopes, fn {key, scope} -> is_binary(key) and valid_scope?(scope) end) and
       Enum.all?(pending, &valid_proposal?/1)
   end
@@ -401,7 +412,7 @@ defmodule HalC2Plugins.Memory.Graph do
     do: scope["entities"] |> Map.values() |> Enum.map(&length(&1["observations"])) |> Enum.sum()
 
   defp next_id(graph, prefix),
-    do: {"#{prefix}#{graph["next"]}", %{graph | "next" => graph["next"] + 1}}
+    do: {"#{prefix}#{graph["gen"]}-#{graph["next"]}", %{graph | "next" => graph["next"] + 1}}
 
   @doc """
   Holds a checked change to scope `key` as a proposal for the user: `{:ok, graph, id}`,
