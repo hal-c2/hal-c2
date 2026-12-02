@@ -52,6 +52,13 @@ defmodule HalC2.Settings do
   """
   def hal_c2_subagents?, do: settings()["nativeSubagents"] == "hal-c2"
 
+  @doc """
+  Whether a thread's agent is woken when a pull request it links has news
+  (`pullRequestWakesEnabled`; on unless turned off). Read by
+  `HalC2.PullRequests.Wakes` at every check, so a change applies at once.
+  """
+  def pull_request_wakes?, do: settings()["pullRequestWakesEnabled"] != false
+
   # The keys a project may override (`ProjectSettingsOverrides`).
   @project_scoped ~w(worktreeCleanup defaultModelSelection defaultRuntimeMode defaultThreadEnvMode
                      newWorktreesStartFromOrigin worktreeSubmodules defaultAutoPull

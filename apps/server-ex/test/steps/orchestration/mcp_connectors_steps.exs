@@ -259,7 +259,10 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
     edit_connectors(context, &(&1 ++ [connector]))
   end
 
+  # Settings may not be running yet when a scenario configures connectors before its
+  # providers start (`features/providers/workspace-trust.feature`).
   defp edit_connectors(context, edit) do
+    Mc.ensure(HalC2.Settings)
     {settings, version} = HalC2.Settings.get()
     connectors = edit.(settings["mcpConnectors"] || [])
     {:ok, _} = HalC2.Settings.put(Map.put(settings, "mcpConnectors", connectors), version)

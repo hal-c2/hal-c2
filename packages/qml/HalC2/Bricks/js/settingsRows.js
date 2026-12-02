@@ -32,6 +32,8 @@ var general = [
       description: "Snooze usage-limit stops until the reported reset time. Combine with auto-resume to continue when they wake." },
     { key: "sidebarAutoSettleOnMerge", kind: "switch", title: "Auto-settle merged threads", requires: "threadAutoSettlement",
       description: "Settle a thread when its pull request merges. Closed pull requests still settle automatically." },
+    { key: "pullRequestWakesEnabled", kind: "switch", title: "Pull request wakes",
+      description: "Wake a thread's agent when a pull request it links has news — a review, a comment, failing checks, a conflict, the merge queue, a merge or a close — so agents never poll the host themselves. News while off is told in one message when this is turned back on." },
     { key: "sidebarAutoSettleAfterDays", kind: "settleDays", title: "Auto-settle inactive threads", requires: "threadAutoSettlement",
       description: "Sidebar threads with no activity for this long settle automatically.",
       daysTitle: "Days of inactivity before auto-settle",

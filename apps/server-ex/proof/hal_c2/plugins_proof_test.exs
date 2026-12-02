@@ -72,6 +72,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.package_module/1" => "the one-plugin-module rule over the modules given",
       "HalC2.Plugins handle_call {:compile_target, _}" => @reads,
       "HalC2.Plugins handle_call {:checked, _, _, _}" => @checked,
+      "HalC2.Plugins handle_info {:sandbox_specs, _, _}" =>
+        "records the node specs a running plugin's sandbox (HalC2.Plugins.Sandbox) answered as it booted; starts and stops nothing",
       "HalC2.Plugins.call_tool/3" => "runs a plugin's tool in the caller's process",
       "HalC2.Plugins.call_tool_of/4" =>
         "runs one plugin's tool in the caller's process, refusing any other",
@@ -88,6 +90,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.slack_event/2" =>
         "hands a Slack event to the plugins granted slack:read, each in a task after the last",
       "HalC2.Plugins.publish/3" => @topics,
+      "HalC2.Plugins.forget_flow/1" => @topics,
       "HalC2.Plugins.subscribe_topic/4" => @topics,
       "HalC2.Plugins.unsubscribe_topic/4" => @topics,
       "HalC2.Plugins handle_call :list" => @reads,
@@ -101,6 +104,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins handle_call {:subscribe_topic, _, _, _, _}" => @topics,
       "HalC2.Plugins handle_cast {:unsubscribe_topic, _, _, _, _}" => @topics,
       "HalC2.Plugins handle_cast {:publish, _, _, _}" => @topics,
+      "HalC2.Plugins handle_cast {:forget_flow, _}" => @topics,
       "HalC2.Plugins handle_cast {:denied, _, _}" => @consent,
       "HalC2.Plugins handle_cast {:worker, _, _}" =>
         "a worker announced before an update in place, its supervisor unknown: ignored",

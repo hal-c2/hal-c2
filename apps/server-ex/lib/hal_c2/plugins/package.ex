@@ -60,7 +60,12 @@ defmodule HalC2.Plugins.Package do
                   "nodeTypes" =>
                     {:list,
                      {:map, %{"type" => :node_type, "label" => :text},
-                      %{"description" => :string, "permissions" => {:list, :text}}}}
+                      %{
+                        "description" => :string,
+                        "permissions" => {:list, :text},
+                        "pure" => :bool,
+                        "module" => :module
+                      }}}
                 }}
   @shape {:map, %{},
           %{
@@ -91,6 +96,8 @@ defmodule HalC2.Plugins.Package do
   @text ~w(.qml .js .mjs .json .md .txt .svg .css)
   # `PluginNodeTypeContribution`'s pattern; flows name the type `<pluginId>.<type>`.
   @node_type ~r/^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*$/
+  # An Elixir module name, as a pure node type's `module` gives it.
+  @module ~r/^[A-Z][A-Za-z0-9_]*(\.[A-Z][A-Za-z0-9_]*)*$/
 
   @doc "A permission's label as the consent shows it."
   def permission_label(id), do: @permissions[id] || id
@@ -115,7 +122,8 @@ defmodule HalC2.Plugins.Package do
     with {:ok, text} <- File.read(file),
          {:ok, json} <- decode(text),
          :ok <- check(json, Path.basename(dir)),
-         :ok <- check_flows(json, dir) do
+         :ok <- check_flows(json, dir),
+         :ok <- check_pure(json, dir) do
       sources = dir |> Path.join("mc/*.ex") |> Path.wildcard() |> Enum.sort()
       {:ok, manifest(json), sources, hash}
     else
@@ -438,6 +446,11 @@ defmodule HalC2.Plugins.Package do
       do: "#{at} must be camelCase words joined by dots, such as resolveTitle"
   end
 
+  defp misshapen(value, :module, at) when is_binary(value) do
+    if not Regex.match?(@module, value),
+      do: "#{at} must be an Elixir module name, such as AwsBudget.Plan"
+  end
+
   defp misshapen(value, :path, at) when is_binary(value) do
     if not Regex.match?(@path, value), do: "#{at} must be a relative path inside the package"
   end
@@ -538,6 +551,48 @@ defmodule HalC2.Plugins.Package do
 
         {:error, message} ->
           {:error, "plugin.json ships the flow #{inspect(flow["id"])}, but #{message}"}
+      end
+    end)
+  end
+
+  @doc """
+  The directory of the package at `dir`'s pure code (`pure/*.ex`, which runs in
+  `HalC2.Plugins.Sandbox`), or nil when it has none.
+  """
+  def pure(dir) do
+    pure = Path.join(dir, "pure")
+    if Path.wildcard(Path.join(pure, "*.ex")) != [], do: pure
+  end
+
+  # A pure node type names the module in `pure/` that runs it, and asks for no
+  # permission: its sandbox has nothing a permission would let it use.
+  defp check_pure(json, dir) do
+    list((json["contributes"] || %{})["nodeTypes"])
+    |> Enum.find_value(:ok, fn node_type ->
+      type = inspect(node_type["type"])
+
+      cond do
+        node_type["pure"] != true and node_type["module"] != nil ->
+          {:error,
+           "plugin.json names a module for the node type #{type}, which only a pure node type has."}
+
+        node_type["pure"] != true ->
+          nil
+
+        node_type["module"] == nil ->
+          {:error,
+           "plugin.json marks the node type #{type} pure, but names no module in pure/ to run it."}
+
+        (node_type["permissions"] || []) != [] ->
+          {:error,
+           "plugin.json gives the pure node type #{type} permissions; it runs in a sandbox, where none apply."}
+
+        pure(dir) == nil ->
+          {:error,
+           "plugin.json marks the node type #{type} pure, but the plugin has no pure/*.ex code."}
+
+        true ->
+          nil
       end
     end)
   end
