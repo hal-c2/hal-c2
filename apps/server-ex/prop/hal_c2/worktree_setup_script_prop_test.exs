@@ -37,12 +37,10 @@ defmodule HalC2.WorktreeSetupScriptPropTest do
       write(dir, file)
       write(root, root_file)
 
+      # No id: trust is the row's own flag. With an id, `HalC2.Projects.trusted?/1`
+      # reads the stored project, and with no store running here it fails closed.
       picked =
-        WorktreeSetup.setup_script(
-          %{"id" => "p1", "scripts" => saved, "trusted" => trusted},
-          root,
-          dir
-        )
+        WorktreeSetup.setup_script(%{"scripts" => saved, "trusted" => trusted}, root, dir)
 
       File.rm_rf!(dir)
       File.rm_rf!(root)
