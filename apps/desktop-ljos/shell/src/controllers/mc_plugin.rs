@@ -1090,12 +1090,23 @@ impl McPlugin {
                 self.label(engine, environment)
             ));
         }
+        if entry["sandboxed"].as_bool().unwrap_or(false) {
+            lines.push(format!(
+                "Its nodes run in a sandbox on {}, with no network, home folder or environment.",
+                self.label(engine, environment)
+            ));
+        }
         let input = json!({"id": id, "acceptPermissions": accepted});
         let failed = "The plugin could not be enabled";
         if lines.is_empty() {
             self.request(environment, "plugins.enable", input, failed);
             return;
         }
+        let description = if accepted.is_empty() {
+            lines.join("\n")
+        } else {
+            format!("It asks to:\n{}", lines.join("\n"))
+        };
         let name = text(&entry, "name");
         let title = format!("Enable \"{}\"?", if name.is_empty() { id } else { name });
         let me = self.me.clone();
@@ -1110,7 +1121,7 @@ impl McPlugin {
             menus.confirm(
                 engine,
                 &title,
-                &format!("It asks to:\n{}", lines.join("\n")),
+                &description,
                 "Enable",
                 false,
                 Some(accepted),
