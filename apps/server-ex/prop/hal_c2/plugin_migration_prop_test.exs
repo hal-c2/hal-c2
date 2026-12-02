@@ -4,7 +4,9 @@ defmodule HalC2.PluginMigrationPropTest do
   feature's settings over into a bundled plugin's on the first MC start that
   has it: it runs once, the old keys leave the document, the moved values
   land without overwriting the plugin's own, it is turned on only when a key
-  that names use was in use (and the user had not already chosen), and it
+  that names use was in use — or the feature's data is in the store's meta,
+  for a feature that kept no settings (`from_store_meta`, passed here as the
+  generated `meta_used?`) — and the user had not already chosen, and it
   grants exactly the declared permissions the plugin asks for. The host's
   scan applying it is covered by `test/hal_c2/plugins_bundled_test.exs` and
   `features/plugins/bundled-packages.feature`.
@@ -69,16 +71,20 @@ defmodule HalC2.PluginMigrationPropTest do
 
   property "a migration runs once, moves and drops the old keys, and grants no more than declared",
     numtests: HalC2.Prop.numtests(200) do
-    forall {doc, {migration, asked}} <- {document(), migration()} do
-      {result, next} = Migration.apply(doc, @id, migration, asked)
-      {again, same} = Migration.apply(next, @id, migration, asked)
+    forall {doc, {migration, asked}, meta_used?} <- {document(), migration(), boolean()} do
+      {result, next} = Migration.apply(doc, @id, migration, asked, meta_used?)
+      {again, same} = Migration.apply(next, @id, migration, asked, meta_used?)
 
       old = old_keys(migration)
       present = Enum.filter(old, &(Map.has_key?(doc, &1) and doc[&1] != nil))
 
-      ran =
-        result == :migrated and present != [] and
+      should_run =
+        (present != [] or meta_used?) and
           get_in(doc, ["plugins", @id, "migrated"]) != true
+
+      ran = result == :migrated and should_run
+
+      used? = meta_used? or in_use?(doc, migration.from_settings_keys)
 
       moved_ok =
         Enum.all?(migration.move_settings, fn {key, to} ->
@@ -93,21 +99,29 @@ defmodule HalC2.PluginMigrationPropTest do
       grant_ok =
         Enum.all?(granted, &(&1 in before or (&1 in migration.grant_permissions and &1 in asked))) and
           Enum.all?(before, &(&1 in granted)) and
-          ((ran and in_use?(doc, migration.from_settings_keys)) or granted == before)
+          if ran and used? do
+            # Exactly the declared permissions the plugin asks for, no others:
+            # the meta-only path (no settings key present, `meta_used?`) lands here too.
+            Enum.sort(granted) ==
+              Enum.sort(
+                Enum.uniq(before ++ Enum.filter(migration.grant_permissions, &(&1 in asked)))
+              )
+          else
+            granted == before
+          end
 
       prior_choice = get_in(doc, ["plugins", @id, "enabled"])
 
       enabled_ok =
         case {ran, prior_choice} do
           {true, nil} ->
-            get_in(next, ["plugins", @id, "enabled"]) ==
-              if(in_use?(doc, migration.from_settings_keys), do: true, else: nil)
+            get_in(next, ["plugins", @id, "enabled"]) == if(used?, do: true, else: nil)
 
           {_ran, choice} ->
             get_in(next, ["plugins", @id, "enabled"]) == choice
         end
 
-      (result in [:migrated, :noop] and again == :noop and same == next and
+      (result == :migrated == should_run and again == :noop and same == next and
          (not ran or Enum.all?(old, &(not Map.has_key?(next, &1)))) and
          (not ran or get_in(next, ["plugins", @id, "migrated"]) == true) and
          (result != :noop or next == doc) and
@@ -117,7 +131,7 @@ defmodule HalC2.PluginMigrationPropTest do
       |> when_fail(
         IO.puts("""
         document: #{inspect(doc)}
-        migration: #{inspect(migration)} asked: #{inspect(asked)}
+        migration: #{inspect(migration)} asked: #{inspect(asked)} meta_used?: #{inspect(meta_used?)}
         result: #{inspect(result)} next: #{inspect(next)}
         """)
       )
