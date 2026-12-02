@@ -66,6 +66,15 @@ Item {
         apiKey.clear();
         baseUrl.clear();
         address.clear();
+        // An open hub dialog holds the old environment's typed key (or hub)
+        // too: accepting it now would send it to this environment.
+        addHubDialog.close();
+        hubUrl.clear();
+        hubKey.clear();
+        hubLabel.clear();
+        removeHubDialog.close();
+        removeHubDialog.hubId = "";
+        removeHubDialog.label = "";
         if (page.environment.length === 0)
             return;
         const environment = page.environment;

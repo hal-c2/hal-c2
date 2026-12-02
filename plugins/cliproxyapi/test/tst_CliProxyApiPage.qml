@@ -445,6 +445,40 @@ Item {
             compare(find("cliproxyapiKeyValue").text, "sk-ant-work");
         }
 
+        function test_an_open_hub_dialog_does_not_carry_its_key_to_another_environment() {
+            // The remove dialog first, on this environment: closed the same
+            // way, its hub forgotten.
+            plugin.publish("hubs", {
+                hubs: [
+                    {
+                        id: "cliproxy-hub.example",
+                        label: "Team hub",
+                        url: "https://hub.example",
+                        enabled: true
+                    }
+                ]
+            });
+            tryVerify(() => find("cliproxyapiHubRemove:cliproxy-hub.example") !== null);
+            mouseClick(find("cliproxyapiHubRemove:cliproxy-hub.example"));
+            tryVerify(() => find("cliproxyapiRemoveHubDialog")?.visible === true);
+            plugin.environments = ["local", "work"];
+            loader.item.environment = "work";
+            verify(find("cliproxyapiRemoveHubDialog")?.visible !== true);
+            compare(asked(), []);
+            // Then the add dialog, typed on "work" and abandoned by a switch.
+            mouseClick(find("cliproxyapiAddHub"));
+            tryVerify(() => find("cliproxyapiAddHubDialog")?.visible === true);
+            find("cliproxyapiHubUrl").text = "https://hub.example";
+            find("cliproxyapiHubKey").text = "machine-b-secret";
+            find("cliproxyapiHubLabel").text = "Team hub";
+            loader.item.environment = "local";
+            verify(find("cliproxyapiAddHubDialog")?.visible !== true);
+            compare(find("cliproxyapiHubUrl").text, "");
+            compare(find("cliproxyapiHubKey").text, "");
+            compare(find("cliproxyapiHubLabel").text, "");
+            compare(asked(), []);
+        }
+
         function test_a_reply_from_an_environment_the_page_left_is_dropped() {
             plugin.hold = true;
             mouseClick(find("cliproxyapiRemove:claude-user@example.com.json"));
