@@ -145,17 +145,35 @@ defmodule HalC2.Flows.Graph do
           problem = edge_problem(graph, e, spec_of),
           do: {id, problem}
 
-    doubled =
-      graph.edges
-      |> Enum.group_by(fn {_, e} -> {e["from"], e["to"]} end)
-      |> Enum.filter(fn {_, es} -> length(es) > 1 end)
-      |> Enum.map(fn {ports, _} -> {:doubled, ports} end)
-
-    loop = if length(order(graph)) < map_size(graph.nodes), do: [:cycle], else: []
+    doubled = for ports <- doubled(graph), do: {:doubled, ports}
+    loop = if stuck(graph) != [], do: [:cycle], else: []
     edges ++ doubled ++ loop
   end
 
-  defp edge_problem(graph, e, spec_of) do
+  @doc "The `{from, to}` ports joined by more than one edge, in a stable order."
+  def doubled(graph) do
+    graph.edges
+    |> Enum.group_by(fn {_, e} -> {e["from"], e["to"]} end)
+    |> Enum.filter(fn {_, es} -> length(es) > 1 end)
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.sort()
+  end
+
+  @doc """
+  The nodes a loop keeps from ever running: those on a loop and every node after one,
+  sorted. Empty when the edges form no loop.
+  """
+  def stuck(graph) do
+    ordered = MapSet.new(order(graph))
+    graph.nodes |> Map.keys() |> Enum.reject(&MapSet.member?(ordered, &1)) |> Enum.sort()
+  end
+
+  @doc """
+  The first rule edge `e` breaks on its own, or nil: `:node` or `:port` for an end that
+  is not there, `:type` for ports whose types do not fit.
+  """
+  @spec edge_problem(graph, map, (String.t() -> map | nil)) :: reason | nil
+  def edge_problem(graph, e, spec_of) do
     with {:ok, out} <- port(graph, e["from"], "outputs", spec_of),
          {:ok, in_} <- port(graph, e["to"], "inputs", spec_of),
          :ok <- types(out["type"], in_["type"]) do

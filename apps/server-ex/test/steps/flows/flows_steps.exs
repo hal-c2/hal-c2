@@ -930,7 +930,8 @@ defmodule HalC2.Steps.Flows.Flows do
   defp flow_id(context, name),
     do: (context[:flows] || %{})[name] || flunk("no flow #{inspect(name)} in this scenario")
 
-  defp listed(_context, name), do: Enum.any?(Flows.list(), &(&1["name"] == name))
+  # A flow by its name, or a plugin's by its id (`plugin:<plugin>:<flow>`).
+  defp listed(_context, name), do: Enum.any?(Flows.list(), &(name in [&1["name"], &1["id"]]))
 
   defp flow_state(id), do: Streams.state(Flows.stream_id(id))
 
