@@ -29,14 +29,19 @@ defmodule HalC2.WorktreeSetupScriptPropTest do
   # A matching main checkout must not change the outcome, so generate it independently too.
   defp root_file, do: frequency([{3, :same}, {3, file()}])
 
-  property "a checked-in setup script waits for a saved action",
+  property "setup scripts wait for workspace trust and import",
     numtests: HalC2.Prop.numtests(200) do
-    forall {saved, file, root_file} <- {scripts(), file(), root_file()} do
+    forall {saved, file, root_file, trusted} <- {scripts(), file(), root_file(), boolean()} do
       root_file = if root_file == :same, do: file, else: root_file
       [root, dir] = for name <- ~w(root worktree), do: HalC2.Prop.scratch_home("setup-#{name}")
       write(dir, file)
       write(root, root_file)
-      picked = WorktreeSetup.setup_script(%{"id" => "p1", "scripts" => saved}, root, dir)
+
+      # No id: trust is the row's own flag. With an id, `HalC2.Projects.trusted?/1`
+      # reads the stored project, and with no store running here it fails closed.
+      picked =
+        WorktreeSetup.setup_script(%{"scripts" => saved, "trusted" => trusted}, root, dir)
+
       File.rm_rf!(dir)
       File.rm_rf!(root)
 
@@ -45,14 +50,17 @@ defmodule HalC2.WorktreeSetupScriptPropTest do
 
       expected =
         cond do
+          saved_setup == nil and file_setup == nil -> :none
+          not trusted -> :skip
           saved_setup -> {:run, saved_setup}
-          file_setup == nil -> :none
           true -> :skip
         end
 
       ((match?({:skip, _}, picked) and expected == :skip) or picked == expected)
       |> when_fail(
-        IO.inspect({saved, file, root_file, picked}, label: "saved, file, root, picked")
+        IO.inspect({saved, file, root_file, trusted, picked},
+          label: "saved, file, root, trusted, picked"
+        )
       )
     end
   end

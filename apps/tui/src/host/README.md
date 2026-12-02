@@ -114,12 +114,13 @@ follows the `flows` stream and the open flow's `flow:<id>`
 (`client-runtime/state/flows`) and offers only connections whose port types fit.
 
 The `projects` section (`sections/projects.ts`) is where a project is changed:
-where its new threads start and its actions (add, edit, delete, import from
-`hal-c2.json`), through `client.updateProject`. Removing it and the palette's
-run entries are the workspace feature's (`features/workspace.ts`); its
+its workspace trust, where its new threads start and its actions (add, edit,
+delete, import from `hal-c2.json`), through `client.updateProject`. Removing it
+and the palette's run entries are the workspace feature's (`features/workspace.ts`); its
 "Add or edit a project script…" opens this page. `project.action.run
-{projectId, actionId}` is the one runner (palette, page, shortcut): it types an
-action's command into the open thread's terminal (`terminal.runAction`: the active terminal, or a new one while that
+{projectId, actionId}` is the one runner (palette, page, shortcut): an untrusted
+project asks for trust first; otherwise it types an action's command into the
+open thread's terminal (`terminal.runAction`: the active terminal, or a new one while that
 runs something), with `HAL_C2_PROJECT_ROOT` / `HAL_C2_WORKTREE_PATH` set.
 
 Settings reach machines other than the one the terminal is connected to

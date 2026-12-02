@@ -29,6 +29,21 @@ Feature: Projects on an MC
     And it has no scripts and is not deleted
 
   @mc
+  Scenario: Workspace trust is off for a new project and can be reversed
+    Given the folder "~/code/app" exists
+    When a client creates project "p1" for "~/code/app"
+    Then project "p1" is untrusted
+    When the user trusts "p1"
+    Then project "p1" is trusted
+    When the user marks "p1" untrusted
+    Then project "p1" is untrusted
+
+  @mc
+  Scenario: Projects recorded before workspace trust stay trusted
+    Given project "legacy" existed before workspace trust
+    Then project "legacy" is trusted
+
+  @mc
   Scenario: A project can be created with its own title, model and scripts
     When a client creates project "p1" titled "App" with a default model and a test script
     Then project "p1" has that title, default model and script

@@ -125,13 +125,19 @@ defmodule HalC2.Acp do
   @doc """
   The command and environment that start an instance's agent for a thread's
   runtime mode: the binary set in its settings, or a registry agent's install;
-  `:acp_commands` overrides it (tests).
+  `:acp_commands` overrides it (tests). `trusted: false` adds Cursor's
+  project-settings deferral flag.
   """
-  def command(instance, runtime_mode \\ nil) do
+  def command(instance, runtime_mode \\ nil, opts \\ []) do
     override = Application.get_env(:hal_c2, :acp_commands, %{})[instance]
 
     case override || instance(instance) do
       [_ | _] = command ->
+        command =
+          if instance == "cursor" and opts[:trusted] == false,
+            do: command ++ ["--workspace-untrusted"],
+            else: command
+
         {:ok, command, instance_env(instance)}
 
       {@registry, entry} ->
@@ -142,7 +148,12 @@ defmodule HalC2.Acp do
         migrate_cursor_credentials(instance)
         credentials = cursor_credentials(instance)
 
-        {:ok, [node_command(), cursor_script(), "--mode", runtime_mode || "approval-required"],
+        command = [node_command(), cursor_script(), "--mode", runtime_mode || "approval-required"]
+
+        command =
+          if opts[:trusted] == false, do: command ++ ["--workspace-untrusted"], else: command
+
+        {:ok, command,
          [
            {"HAL_C2_CURSOR_CREDENTIALS", credentials},
            {"HAL_C2_CURSOR_PLATFORM", cursor_platform()} | instance_env(instance)

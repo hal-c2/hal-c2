@@ -605,6 +605,29 @@ fn the_sidebar_lists_a_plugins_unlisted_thread_once_it_stops() {
 }
 
 #[test]
+fn enabling_a_plugin_with_sandboxed_nodes_says_where_they_run() {
+    let (hub, _) = hub("enable-sandboxed");
+    plugins(
+        &hub,
+        "env-1",
+        vec![json!({
+            "id": "budget", "name": "Budget", "revision": "1", "status": "stopped",
+            "runsCode": false, "sandboxed": true, "permissions": [],
+        })],
+    );
+    hub.dispatch(
+        "mcPlugins.enable",
+        json!({"environment": "env-1", "id": "budget"}),
+    );
+    assert_eq!(count(&hub, "plugins.enable"), 0);
+    let question = hub.published("confirmation");
+    assert_eq!(
+        question["description"],
+        "Its nodes run in a sandbox on Laptop, with no network, home folder or environment."
+    );
+}
+
+#[test]
 fn enabling_asks_for_the_permissions_first_and_only_then_enables() {
     let (hub, _) = hub("enable");
     plugins(

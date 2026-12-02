@@ -86,11 +86,24 @@ defmodule HalC2.Steps.Settings.ProjectEnvironment do
     context
   end
 
-  step ~r/^a (?<provider>Codex|Claude|OpenCode|Grok|Cursor|Pi|Muse Code) thread in "(?<project>[^"]+)" runs a turn$/,
+  step ~r/^an? (?<provider>Codex|Claude|OpenCode|Grok|Cursor|Pi|Muse Code) thread in "(?<project>[^"]+)" runs a turn$/,
        %{args: [provider, _project]} = context do
     context
     |> fakes(provider)
     |> World.run_turns(@thread, @instances[provider], ["hello"])
+  end
+
+  # The next turn of the thread the step above started, run to its end.
+  step "the thread in {string} runs another turn", context do
+    count = length(World.runs(context, @thread))
+    context = World.post_message(context, @thread, "again")
+
+    World.await_value(context, @thread, fn state ->
+      length(StreamState.list(state, "run")) > count
+    end)
+
+    World.await_idle(context, @thread)
+    context
   end
 
   defp fakes(context, "Pi"), do: HalC2.Test.FakeAcp.install_pi(context, %{}, enabled: true)
@@ -128,6 +141,13 @@ defmodule HalC2.Steps.Settings.ProjectEnvironment do
   step "{string} shows its environment is not loaded", %{args: [title]} = context do
     %{id: id} = World.project(context, title)
     assert HalC2.ProjectEnvironment.source(HalC2.Settings.for_project(id)) == "off"
+    context
+  end
+
+  step "the thread shows the project environment was deferred because the project is untrusted",
+       context do
+    assert notice(context) =~ "project is not trusted"
+    assert notice(context) =~ "mise and direnv were not run"
     context
   end
 
