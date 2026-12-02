@@ -246,6 +246,16 @@ defmodule HalC2.ProjectsTest do
     refute Projects.trusted?(%{"id" => "p1", "trusted" => true})
   end
 
+  # Regression (#1922 merge queue): a read that raised, rather than exited, crashed the
+  # provider runtime asking mid-turn instead of failing closed.
+  test "trust fails closed when the store's file cannot be opened", %{tmp_dir: dir} do
+    trusted = %{"id" => "p1", "trusted" => true}
+    File.rm!(Path.join(dir, "hal-c2.sqlite"))
+
+    refute Projects.trusted?("p1")
+    refute Projects.trusted?(trusted)
+  end
+
   test "browse lists matching folders, hiding dot-folders unless asked", %{tmp_dir: dir} do
     for name <- ~w(alpha alps beta .hidden), do: File.mkdir_p!(Path.join(dir, name))
     File.write!(Path.join(dir, "alpine.txt"), "")
