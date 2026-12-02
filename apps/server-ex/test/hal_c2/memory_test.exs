@@ -54,6 +54,20 @@ defmodule HalC2.MemoryTest do
       assert {~s(token: "[redacted]"), 0} = Guard.redact(~s(token: "[redacted]"))
     end
 
+    test "a quote that cannot end the value does not close it, so a later secret inside goes too" do
+      assert {~s(password="[redacted]"), 1} = Guard.redact(~s(password="abc token="xyz123"))
+
+      assert {~s({"password":"[redacted]","token":"[redacted]"}), 2} =
+               Guard.redact(~s({"password":"hunter22","token":"abcdef12"}))
+    end
+
+    test "a value stays on its key's line, but a closed quoted one may sit on the next" do
+      assert {~s(password=\n"ordinary note), 0} = Guard.redact(~s(password=\n"ordinary note))
+
+      assert {~s(password:\n  "[redacted]"\nuser: bob), 1} =
+               Guard.redact(~s(password:\n  "hunter22"\nuser: bob))
+    end
+
     test "an escaped quote does not end a quoted value, and one never closed runs to the line's end" do
       assert {~s(password="[redacted]" user=bob), 1} =
                Guard.redact(~s(password="abc\\"def ghi" user=bob))

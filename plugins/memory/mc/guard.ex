@@ -36,8 +36,10 @@ defmodule HalC2Plugins.Memory.Guard do
 
   # `Authorization: Bearer x`, `password = x`, `"api_key": "x"`: the value goes, a
   # quoted one whole, whatever it holds (escaped quotes too), keeping its quotes. A
-  # quote that never closes takes the rest of the line with it.
-  @assigned ~r/(?i)(\bbearer\s+|\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[:=]\s*)("(?:[^"\\\r\n]|\\[^\r\n])+"|'(?:[^'\\\r\n]|\\[^\r\n])+'|"[^"\r\n][^\r\n]*|'[^'\r\n][^\r\n]*|[^\s"',;]{6,})/
+  # quote closes the value only where the value can end; one that does not close
+  # takes the rest of the line with it, so a later `token="x"` inside it goes too.
+  # The value is on the key's line, but a closed quoted one may sit on the next (YAML).
+  @assigned ~r/(?i)(\bbearer[^\S\r\n]+|\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?[^\S\r\n]*[:=][^\S\r\n]*)((?:\r?\n\s*)?"(?:[^"\\\r\n]|\\[^\r\n])+"(?=[\s,;})\]&.\/>]|\z)|(?:\r?\n\s*)?'(?:[^'\\\r\n]|\\[^\r\n])+'(?=[\s,;})\]&.\/>]|\z)|"[^"\r\n][^\r\n]*|'[^'\r\n][^\r\n]*|[^\s"',;]{6,})/
   @already [@redacted, ~s("#{@redacted}"), "'#{@redacted}'"]
 
   @doc """
@@ -50,17 +52,27 @@ defmodule HalC2Plugins.Memory.Guard do
       end)
 
     assigned =
-      @assigned |> Regex.scan(text) |> Enum.count(fn [_, _, value] -> value not in @already end)
+      @assigned
+      |> Regex.scan(text)
+      |> Enum.count(fn [_, _, value] -> elem(lead(value), 1) not in @already end)
 
     text =
-      Regex.replace(@assigned, text, fn
-        whole, _key, value when value in @already -> whole
-        _whole, key, "\"" <> _ -> key <> ~s("#{@redacted}")
-        _whole, key, "'" <> _ -> key <> "'#{@redacted}'"
-        _whole, key, _value -> key <> @redacted
+      Regex.replace(@assigned, text, fn whole, key, value ->
+        case lead(value) do
+          {_, value} when value in @already -> whole
+          {lead, "\"" <> _} -> key <> lead <> ~s("#{@redacted}")
+          {lead, "'" <> _} -> key <> lead <> "'#{@redacted}'"
+          {lead, _value} -> key <> lead <> @redacted
+        end
       end)
 
     {text, count + assigned}
+  end
+
+  # A value split from the line break and indent before it, which stay.
+  defp lead(value) do
+    rest = String.trim_leading(value)
+    {binary_part(value, 0, byte_size(value) - byte_size(rest)), rest}
   end
 
   # The tools that fetch or search the web, by the names providers give them
