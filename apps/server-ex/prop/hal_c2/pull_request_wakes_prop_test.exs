@@ -3,7 +3,11 @@ defmodule HalC2.PullRequestWakesPropTest do
   A state machine over one thread and the two pull requests it may link: links and
   unlinks, host snapshots synced onto them, the thread settled, unsettled, archived and
   unarchived, the user's pull-request-wakes setting turned off and on, a run of its own
-  working, the thread marked as a delegated task's child, and the MC restarting, with
+  working, the thread marked as a delegated task's child, the streams restarting, and
+  the settings service restarting (the gate a check reads survives it: the setting
+  itself is kept, and no news is heard or told by the restart — the wakes process
+  watching again after it is `WakesSettingsRestartTest`'s, since this model drives
+  `check/1` and starts no wakes process), with
   `HalC2.PullRequests.Wakes.check/1` asked between any of them. The model keeps what
   the thread was told of each link and checks what the thread is promised:
 
@@ -122,6 +126,7 @@ defmodule HalC2.PullRequestWakesPropTest do
         {2, {:call, __MODULE__, :link, [oneof(@numbers)]}},
         {6, {:call, __MODULE__, :check, []}},
         {1, {:call, __MODULE__, :restart, []}},
+        {1, {:call, __MODULE__, :restart_settings, []}},
         {1, {:call, __MODULE__, if(state.settled, do: :unsettle, else: :settle), []}},
         {1, {:call, __MODULE__, if(state.archived, do: :unarchive, else: :archive), []}},
         {1, {:call, __MODULE__, if(state.wakes, do: :wakes_off, else: :wakes_on), []}},
@@ -301,6 +306,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   def next_state(state, _result, {:call, _, :work, [k, _]}), do: %{state | busy: true, runs: k}
   def next_state(state, _result, {:call, _, :finish, _}), do: %{state | busy: false}
   def next_state(state, _result, {:call, _, :restart, []}), do: state
+  def next_state(state, _result, {:call, _, :restart_settings, []}), do: state
 
   # Woken, or yielding to settlement, the thread has heard the news either way.
   # A child done with its task has handed every link over.
@@ -716,6 +722,8 @@ defmodule HalC2.PullRequestWakesPropTest do
   end
 
   def restart, do: observe(fn -> HalC2.Prop.restart_service(HalC2.Streams) end)
+
+  def restart_settings, do: observe(fn -> HalC2.Prop.restart_service(HalC2.Settings) end)
 
   def check, do: observe(fn -> Wakes.check(@thread) end)
 

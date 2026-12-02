@@ -161,8 +161,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   end
 
   # The user's switch for the wakes: the MC's settings document, as a client
-  # writes it. Turning them on checks every thread, as the wakes' own
-  # settings watch does.
+  # writes it. Turning them on is left to the wakes' own settings watch: no
+  # check or sweep is asked for here, only a drain of what the change sent
+  # them, so the scenario fails if the notification does not sweep by itself.
   step "the user has turned pull request wakes off", context do
     Mc.ensure(HalC2.Settings)
     {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", false))
@@ -172,7 +173,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   step "the user turns pull request wakes on", context do
     Mc.ensure(HalC2.Settings)
     {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", true))
-    check(context)
+    _ = :sys.get_state(HalC2.PullRequests.Wakes)
+    await_turns(context)
   end
 
   step "the host cannot be reached", context do
@@ -517,7 +519,11 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   defp check(context) do
     flush(context)
     :ok = HalC2.PullRequests.Wakes.sweep()
+    await_turns(context)
+  end
 
+  # Every turn a wake started has ended.
+  defp await_turns(context) do
     for {title, _id} <- context.threads do
       World.await_thread(context, title, fn state ->
         not Enum.any?(

@@ -56,9 +56,19 @@ defmodule HalC2.PullRequests.Wakes do
   @impl true
   def init(_opts) do
     :ok = HalC2.Shell.subscribe(self())
-    HalC2.Settings.watch(self())
-    {:ok, nil, {:continue, :sweep}}
+    {:ok, %{settings: watch_settings()}, {:continue, :sweep}}
   end
+
+  # Before the settings watch was restored, the state held nothing. Settings
+  # may be suspended for the same upgrade, so the call waits for the next
+  # message (`HalC2.ProviderUsageLimits.code_change/3`).
+  @impl true
+  def code_change(_old_vsn, nil, _extra) do
+    send(self(), :watch_settings)
+    {:ok, %{settings: nil}}
+  end
+
+  def code_change(_old_vsn, state, _extra), do: {:ok, state}
 
   @impl true
   def handle_continue(:sweep, state) do
@@ -87,7 +97,39 @@ defmodule HalC2.PullRequests.Wakes do
     {:noreply, state, :hibernate}
   end
 
+  # Settings restarted (`one_for_one`, so this process survived): its watchers
+  # started empty, so watch again, then sweep for an enable not heard of —
+  # still only while the wakes are on, as `due?/1` and `decide/3` also hold.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{settings: ref} = state) do
+    state = %{state | settings: watch_settings()}
+    if state.settings != nil and HalC2.Settings.pull_request_wakes?(), do: check_all()
+    {:noreply, state, :hibernate}
+  end
+
+  def handle_info(:watch_settings, %{settings: nil} = state) do
+    state = %{state | settings: watch_settings()}
+    if state.settings != nil and HalC2.Settings.pull_request_wakes?(), do: check_all()
+    {:noreply, state, :hibernate}
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
+
+  # The settings process's monitor, having told it to tell of every change, or
+  # nil (and a retry due) while it is between restarts. Watching by name may
+  # land on the replacement when the monitored one has just gone; its `:DOWN`
+  # then watches the replacement again, which a watcher holds once either way.
+  defp watch_settings do
+    case Process.whereis(HalC2.Settings) do
+      nil ->
+        Process.send_after(self(), :watch_settings, 100)
+        nil
+
+      pid ->
+        ref = Process.monitor(pid)
+        HalC2.Settings.watch(self())
+        ref
+    end
+  end
 
   defp check_all do
     for {{_mc, id}, {"thread", row}} <-

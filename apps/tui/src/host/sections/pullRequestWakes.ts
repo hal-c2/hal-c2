@@ -17,6 +17,7 @@ export function pullRequestWakesSection(host: SectionHost): SettingsSection {
   let value: boolean | null = null;
   let error: string | null = null;
   let generation = 0;
+  let saves: Promise<void> = Promise.resolve();
 
   const machine = () =>
     machines.find((candidate) => candidate.id === machineId) ??
@@ -54,7 +55,10 @@ export function pullRequestWakesSection(host: SectionHost): SettingsSection {
     if (!target) return;
     value = next;
     host.refresh();
-    void host.track(
+    // One save behind the other, in press order: a save that commits after a
+    // newer one retries against its version and would store the older value
+    // last, while the row keeps showing the newer one.
+    saves = saves.then(() =>
       changeSettings(client, target, (settings) => ({
         ...settings,
         pullRequestWakesEnabled: next,
@@ -66,6 +70,7 @@ export function pullRequestWakesSection(host: SectionHost): SettingsSection {
         },
       ),
     );
+    void host.track(saves);
   };
 
   return {

@@ -224,6 +224,48 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
     assert %{"checksState" => nil} = summarize(base)
   end
 
+  # A snapshot's failed checks hold trimmed nonempty names (the contract's
+  # `failedChecks`): a blank context fails the state but is not named.
+  test "a failing status with a blank context fails the checks but is not named",
+       %{tmp_dir: tmp} do
+    statuses = fn rows ->
+      %{
+        "/api/v1/repos/acme/shop/commits/abc123/status" =>
+          {200, %{"state" => "failure", "total_count" => length(rows), "statuses" => rows}}
+      }
+    end
+
+    {base, _log} =
+      serve(
+        tmp,
+        routes(
+          statuses.([
+            %{"context" => "", "status" => "failure"},
+            %{"context" => "  ", "status" => "error"},
+            %{
+              "context" => " ci / test ",
+              "status" => "failure",
+              "target_url" => "https://forgejo.test/run/1"
+            }
+          ])
+        )
+      )
+
+    summary = summarize(base)
+    assert summary["checksState"] == "failing"
+
+    assert summary["failedChecks"] == [
+             %{"name" => "ci / test", "url" => "https://forgejo.test/run/1"}
+           ]
+
+    {base, _log} =
+      serve(tmp, routes(statuses.([%{"context" => "", "status" => "failure"}])))
+
+    summary = summarize(base)
+    assert summary["checksState"] == "failing"
+    refute Map.has_key?(summary, "failedChecks")
+  end
+
   test "a merged pull request is merged; a conflicting one says so", %{tmp_dir: tmp} do
     {base, _log} =
       serve(

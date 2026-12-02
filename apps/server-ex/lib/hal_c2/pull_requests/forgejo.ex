@@ -171,11 +171,14 @@ defmodule HalC2.PullRequests.Forgejo do
             is_binary(state),
             do: state
 
+      # A name a wake can say: blank contexts are left out rather than named,
+      # as `GitHub.checks/1` leaves them, since a snapshot's `failedChecks`
+      # hold trimmed nonempty names. The state above still fails on them.
       failing =
         for status <- statuses,
             (status["status"] || status["state"]) in ~w(failure error),
-            is_binary(status["context"]),
-            do: %{"name" => status["context"], "url" => status["target_url"]}
+            name = trimmed(status["context"]),
+            do: %{"name" => name, "url" => status["target_url"]}
 
       failed = Enum.take(failing, 10)
 
