@@ -291,10 +291,36 @@ defmodule HalC2.ScheduledTasks do
         &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
       )
 
-    if schedule && send,
+    if schedule && send && valid_task?(flow, schedule, send),
       do: %{flow: flow, schedule: schedule, send: send, timer: timer},
       else: nil
   end
+
+  # Whether what the view would make of this flow is a task the contract
+  # (`packages/contracts/src/scheduledTask.ts`) can hold: a non-empty title
+  # and prompt, a project, and a schedule that reads as one. Edits through
+  # `HalC2.Flows` refuse to save a node that breaks this
+  # (`HalC2.Flows.Nodes.AgentSend.validate/1`); a flow that still breaks it
+  # — saved before that, or written by nobody's editor — is left out of the
+  # view instead of making the whole frame undecodable on every client.
+  defp valid_task?(flow, schedule, send) do
+    config = send["config"] || %{}
+
+    filled?(flow["name"]) and filled?(config["prompt"]) and filled?(config["projectId"]) and
+      readable_schedule?(HalC2.Flows.Nodes.Schedule.schedule(schedule["config"] || %{}))
+  end
+
+  # The read model's schedule, not the write floor: an interval an older MC
+  # saved under a minute still lists (`HalC2.Flows.Nodes.Schedule`).
+  defp readable_schedule?(%{"type" => "interval", "everyMs" => ms}),
+    do: is_integer(ms) and ms > 0
+
+  defp readable_schedule?(%{"type" => "fixed_time", "timeOfDay" => time}),
+    do: time_of_day(time) != nil
+
+  defp readable_schedule?(_schedule), do: false
+
+  defp filled?(value), do: is_binary(value) and String.trim(value) != ""
 
   defp timers_by_flow do
     if Process.whereis(__MODULE__) do

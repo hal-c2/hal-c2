@@ -214,13 +214,15 @@ defmodule HalC2.Flows do
 
   def add_node(%{"flowId" => flow_id, "type" => type, "position" => position} = input) do
     with :ok <- position(position),
-         {:ok, spec} <- node_type(type) do
+         {:ok, spec} <- node_type(type),
+         config = defaults(spec) |> Map.merge(clean(input["config"])),
+         :ok <- NodeTypes.validate(type, config) do
       node = %{
         "id" => HalC2.Environment.uuid4(),
         "flowId" => flow_id,
         "type" => type,
         "label" => input["label"],
-        "config" => defaults(spec) |> Map.merge(clean(input["config"])),
+        "config" => config,
         "position" => Map.take(position, ~w(x y)),
         "collapsed" => false,
         "origin" => "user",
@@ -275,10 +277,16 @@ defmodule HalC2.Flows do
                 Enum.filter(["label"], &Map.has_key?(input, &1))
             )
 
-          # An edit that changes nothing writes nothing (`Patch.diff/2` is `:unchanged`).
-          if next == node,
-            do: {[], {:ok, node}},
-            else: {[{"flowNode", node_id, Patch.diff(node, next)}], {:ok, next}}
+          case NodeTypes.validate(node["type"], next["config"]) do
+            {:error, message} ->
+              {[], {:error, message}}
+
+            :ok ->
+              # An edit that changes nothing writes nothing (`Patch.diff/2` is `:unchanged`).
+              if next == node,
+                do: {[], {:ok, node}},
+                else: {[{"flowNode", node_id, Patch.diff(node, next)}], {:ok, next}}
+          end
       end
     end)
   end

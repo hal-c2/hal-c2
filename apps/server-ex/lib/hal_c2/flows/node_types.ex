@@ -57,6 +57,21 @@ defmodule HalC2.Flows.NodeTypes do
   defp plugin_spec(_type), do: nil
 
   @doc """
+  Whether settings may be saved on a node of `type`
+  (`HalC2.Flows.NodeType.validate/1`); a type with no rule of its own — a
+  plugin's, whose code this module does not hold — allows them.
+  """
+  def validate(type, config) do
+    case module(type) do
+      nil ->
+        :ok
+
+      module ->
+        if function_exported?(module, :validate, 1), do: module.validate(config), else: :ok
+    end
+  end
+
+  @doc """
   Runs node type `type` (`HalC2.Flows.NodeType.run/3`): one of these modules in the
   caller, or a running plugin's through `HalC2.Plugins.run_node/4`.
   """

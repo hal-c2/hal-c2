@@ -236,6 +236,30 @@ defmodule HalC2.Flows.Nodes.AgentSend do
     })
   end
 
+  # A scheduled task's node holds the task's prompt and project, and the
+  # scheduled tasks view sends them as the contract's non-empty prompt and
+  # non-null project (`packages/contracts/src/scheduledTask.ts`); an edit
+  # that clears either is refused here rather than saved. A flow that is no
+  # task's keeps the looseness `run/3` allows (a prompt fed in, a thread
+  # named instead of a project).
+  @impl true
+  def validate(%{"scheduledTask" => true} = config) do
+    cond do
+      blank?(config["prompt"]) ->
+        {:error, "A scheduled task needs a prompt: write the prompt to send."}
+
+      blank?(config["projectId"]) ->
+        {:error, "A scheduled task needs a project: choose the project it runs in."}
+
+      true ->
+        :ok
+    end
+  end
+
+  def validate(_config), do: :ok
+
+  defp blank?(value), do: not (is_binary(value) and String.trim(value) != "")
+
   @impl true
   def run(inputs, config, ctx) do
     prompt =
