@@ -184,6 +184,9 @@ defmodule HalC2.SpaceCoeditingTest do
     assert merged["text"] == "Ship it on Monday. Then sleep."
     assert merged["conflict"]["text"] == "Ship it on Tuesday. Then rest."
     assert merged["conflict"]["by"] == %{"type" => "agent", "threadId" => "t1"}
+    # The words a person settling it compares against are the block's own now.
+    assert merged["conflict"]["currentText"] == merged["text"]
+    assert merged["conflict"]["currentRevision"] == merged["revision"]
 
     # An agent's edit on the current revision lands too, and still leaves it.
     current = read_block(s, p, block["id"])
@@ -204,6 +207,8 @@ defmodule HalC2.SpaceCoeditingTest do
     assert kept["text"] == "Ship it on Monday. Then nap."
     assert kept["conflict"]["text"] == "Ship it on Tuesday. Then rest."
     assert kept["conflict"]["by"] == %{"type" => "agent", "threadId" => "t1"}
+    assert kept["conflict"]["currentText"] == kept["text"]
+    assert kept["conflict"]["currentRevision"] == kept["revision"]
 
     # A person's edit that lands settles it: they saw the block.
     assert {:ok, settled} =

@@ -788,12 +788,25 @@ defmodule HalC2.Space.Blocks do
               "updatedAt" => Entities.now(),
               "revision" => revision(block) + 1
             })
+            |> keep_current()
 
           {[{"block", id, Patch.diff(block, next)}], {:ok, next}}
       end
     end
     |> Pages.refused()
   end
+
+  # A conflict still waiting after an edit landed (an agent's leaves it) shows
+  # the words the block keeps now, so whoever settles it compares against them.
+  defp keep_current(%{"conflict" => %{} = conflict} = block) do
+    Map.put(block, "conflict", %{
+      conflict
+      | "currentText" => block["text"],
+        "currentRevision" => block["revision"]
+    })
+  end
+
+  defp keep_current(block), do: block
 
   # The order keys a block placed `after_id` sits between, leaving out `moving`.
   defp place(state, page_id, after_id, moving) do
