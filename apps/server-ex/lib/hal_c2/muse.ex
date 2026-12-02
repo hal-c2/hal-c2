@@ -75,8 +75,9 @@ defmodule HalC2.Muse do
   Starts a host for `instance` in `cwd` and completes the handshake. Returns
   `{:ok, conn, granted}` (the capabilities Muse granted) or `{:error, reason}`.
   The caller is the connection's handler. Options as `launch/2`, plus `:log` (a
-  thread id for `HalC2.ProviderLog`) and `:project` (the turn whose project
-  environment the host gets, `HalC2.ProjectEnvironment`).
+  thread id for `HalC2.ProviderLog`), `:project` (the turn whose project
+  environment the host gets, `HalC2.ProjectEnvironment`) and `:contain` (its agent
+  sandbox, `HalC2.AgentSandbox`).
   """
   def connect(instance, cwd, opts \\ []) do
     {:ok, argv, env} = launch(instance, opts)
@@ -90,7 +91,8 @@ defmodule HalC2.Muse do
              env: env,
              dialect: :v2,
              log: opts[:log],
-             durable: opts[:durable]
+             durable: opts[:durable],
+             contain: opts[:contain]
            ) do
       case handshake(conn, opts[:read_only]) do
         {:ok, %{"schema" => %{"version" => @schema_version}} = init} ->

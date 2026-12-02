@@ -466,6 +466,7 @@ private:
   void carryInto(const QString& draftId, const QString& from);
   QString newThreadRuntimeMode(const QString& environmentId, const QString& projectId) const;
   QString defaultRuntimeModeOf(const QString& target) const;
+  bool sandboxedOf(const QString& target) const;
   // The Space page on show, when no thread or draft is.
   QString openPage() const;
   bool onPage() const { return !m_pageId.isEmpty(); }

@@ -4823,6 +4823,28 @@ QString ComposerController::defaultRuntimeModeOf(const QString& target) const {
   return newThreadRuntimeMode(QString(), QString());
 }
 
+// Whether the target's project runs its agents in the sandbox, as the
+// settings this client's MC holds read it: the project's override, else the
+// environment's. A project on another MC reads as this MC's value.
+bool ComposerController::sandboxedOf(const QString& target) const {
+  QString projectId;
+  if (onPage() && target == pageKey(m_pageId)) {
+    projectId = pageProject();
+  } else if (const auto thread = m_store->thread(target)) {
+    projectId = thread->projectId;
+  } else if (const auto kept = NativeShell::of(this)->controller<DraftController>()->draft(target)) {
+    projectId = kept->projectId;
+  }
+  if (projectId.isEmpty()) return false;
+  if (const auto* settings = NativeShell::of(this)->controller<SettingsController>()) {
+    for (const QString& path : {QStringLiteral("projectSettingsOverrides.%1.agentSandbox").arg(projectId),
+                                QStringLiteral("agentSandbox")}) {
+      if (const QVariant on = settings->value(path); on.typeId() == QMetaType::Bool) return on.toBool();
+    }
+  }
+  return false;
+}
+
 // The project's MC names what a new thread there starts in; from an MC that
 // does not, the settings this client's MC holds.
 QString ComposerController::newThreadRuntimeMode(const QString& environmentId, const QString& projectId) const {
@@ -5079,6 +5101,7 @@ QVariant ComposerController::composerState(const QVariantMap& turn) const {
       {QStringLiteral("runtimeMode"), composer::shownRuntimeMode(instance, runtimeModeOf(target))},
       {QStringLiteral("defaultRuntimeMode"), composer::shownRuntimeMode(instance, defaultRuntimeModeOf(target))},
       {QStringLiteral("runtimeModes"), composer::runtimeModes(instance)},
+      {QStringLiteral("sandboxed"), sandboxedOf(target)},
       {QStringLiteral("interactionMode"), interactionModeOf(target)},
       {QStringLiteral("showInteractionModeToggle"), planOn},
       {QStringLiteral("usageLimits"), m_usageLimits.contains(target) ? QVariant(m_usageLimits.value(target)) : QVariant::fromValue(nullptr)},

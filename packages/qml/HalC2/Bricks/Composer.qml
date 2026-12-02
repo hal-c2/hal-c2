@@ -2046,6 +2046,42 @@ Rectangle {
                             }
                         }
 
+                        // The project runs its agents in the sandbox (Settings → Project).
+                        RowLayout {
+                            id: sandboxed
+                            objectName: "sandboxed"
+
+                            readonly property string hint: qsTr("Agents write only to this checkout and reach only the hosts the project allows.")
+
+                            visible: composer.model?.sandboxed === true
+                            spacing: Theme.space.xs
+                            Layout.leftMargin: Theme.space.sm
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: qsTr("Sandboxed")
+                            Accessible.description: hint
+
+                            HoverHandler {
+                                id: sandboxedHover
+                            }
+
+                            ToolTip.visible: sandboxedHover.hovered
+                            ToolTip.text: hint
+
+                            ShellIcon {
+                                name: "shield"
+                                size: Theme.icon.sm
+                                color: composer.iconMuted
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+
+                            Text {
+                                text: qsTr("Sandboxed")
+                                color: composer.secondary
+                                font.pixelSize: Theme.type.meta.size
+                                font.weight: Font.Medium
+                            }
+                        }
+
                         Item {
                             Layout.fillWidth: true
                         }

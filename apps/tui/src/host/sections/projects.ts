@@ -70,12 +70,31 @@ function environmentOf(settings: Settings, projectId: string) {
   };
 }
 
+/** Whether the project's agents run in the sandbox, and the more hosts they reach. */
+function sandboxOf(settings: Settings, projectId: string) {
+  const own = record(overridesOf(settings)[projectId]);
+  const on = own.agentSandbox ?? settings.agentSandbox;
+  const hosts = own.agentSandboxAllowedHosts ?? settings.agentSandboxAllowedHosts;
+  return {
+    on: on === true,
+    hosts: Array.isArray(hosts)
+      ? hosts.filter((host): host is string => typeof host === "string")
+      : [],
+  };
+}
+
+/** The hosts a typed list names: split on commas, spaces and lines, each once. */
+export function parseHosts(typed: string): string[] {
+  return [...new Set(typed.split(/[,\s]+/).filter((host) => host !== ""))];
+}
+
 /** Run the row's project action in the open thread's terminal (`project.action.run`). */
 export const RUN_PROJECT_ACTION = "project.action.run";
 
 /**
  * Projects: each one's folder, where its new threads start, where its agent
- * sessions load its environment from (the MC's settings), its actions (named
+ * sessions load its environment from and whether they run in the sandbox (the
+ * MC's settings), its actions (named
  * commands, run in the open thread's terminal) with what its hal-c2.json
  * offers to import, and removing it from HAL-C2. Changes go to the MC as
  * `project.update`; the page follows the shell snapshot. Removing a project and
@@ -212,6 +231,49 @@ export function projectsSection(
     return rows;
   };
 
+  // Off is the way back out; the hosts row shows only while it is on.
+  const sandboxRows = (target: ShellProject): SectionItem[] => {
+    if (!settings) return [];
+    const { on, hosts } = sandboxOf(settings, target.id);
+    const listed = hosts.join(", ");
+    const rows: SectionItem[] = [
+      {
+        kind: "row",
+        id: "sandbox",
+        label: "Agent sandbox",
+        value: on ? "On" : "Off",
+        run: () => changeEnvironment(target, { agentSandbox: !on }),
+      },
+    ];
+    if (on) {
+      rows.push({
+        kind: "row",
+        id: "sandbox-hosts",
+        label: "Allowed hosts",
+        value: listed === "" ? "None" : listed,
+        run: () =>
+          host.ask(
+            {
+              label: "Allowed hosts",
+              value: listed,
+              placeholder: "example.com, *.example.com, host:8443",
+            },
+            (text) => {
+              const next = parseHosts(text);
+              if (next.join(", ") !== listed) {
+                changeEnvironment(target, { agentSandboxAllowedHosts: next });
+              }
+            },
+          ),
+      });
+    }
+    rows.push({
+      kind: "note",
+      text: "Agents write only to the thread's checkout and reach only their provider, the git forges over HTTPS and the hosts you allow. A machine that cannot sandbox fails the turn and says why.",
+    });
+    return rows;
+  };
+
   const saveScripts = (
     target: ShellProject,
     scripts: ReadonlyArray<ProjectScript>,
@@ -315,6 +377,7 @@ export function projectsSection(
       { kind: "row", id: "folder", label: "Folder", value: target.workspaceRoot },
       workspaceRow(target),
       ...environmentRows(target),
+      ...sandboxRows(target),
       { kind: "blank" },
       { kind: "heading", text: "Actions" },
     ];

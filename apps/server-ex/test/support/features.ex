@@ -39,6 +39,7 @@ defmodule HalC2.Test.Features do
       # Module names come from the file path: `Features.Threads.SettleTest`.
       |> Enum.map(&%{&1 | file: Path.relative_to(&1.file, Path.dirname(@root))})
       |> Enum.map(&skip_without_fuse/1)
+      |> Enum.map(&skip_without_sandbox/1)
 
     Cucumber.RunCoordinator.ensure_started()
 
@@ -136,6 +137,20 @@ defmodule HalC2.Test.Features do
           "(vp run build:machine-files): #{reason}"
       )
 
+      %{feature | tags: ["skip" | feature.tags]}
+    else
+      _ -> feature
+    end
+  end
+
+  # These run agents in a real bubblewrap sandbox (`HalC2.AgentSandbox.Bubblewrap`); a
+  # machine that cannot make one skips them, saying why.
+  @sandbox ~w(features/settings/agent-sandbox.feature)
+
+  defp skip_without_sandbox(feature) do
+    with true <- feature.file in @sandbox,
+         {:error, reason} <- HalC2.AgentSandbox.Bubblewrap.check() do
+      IO.puts(:stderr, "skipping #{feature.file}: #{reason}")
       %{feature | tags: ["skip" | feature.tags]}
     else
       _ -> feature

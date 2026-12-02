@@ -67,7 +67,7 @@ defmodule HalC2.Settings do
                      sourceControlWritingStyle threadTitleInstructions pullRequestMergeMethod sidebarAutoSettleOnMerge
                      sidebarAutoSettleAfterDays continueThreadsAfterServerUpdate
                      responseStreamingMode projectEnvironment projectEnvironmentFile
-                     disabledMcpConnectors)
+                     disabledMcpConnectors agentSandbox agentSandboxAllowedHosts)
 
   @doc """
   The settings as they apply to one project: its `projectSettingsOverrides` entry

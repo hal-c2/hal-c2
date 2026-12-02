@@ -238,3 +238,39 @@ describe("createHost", () => {
     });
   });
 });
+
+// features/settings/agent-sandbox.feature: the composer says when the thread's
+// project runs its agents in the sandbox, and follows the setting back off.
+describe("sandboxed composer", () => {
+  it("names the sandbox while the project has it on, and drops it when it is turned off", async () => {
+    const sandboxed = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: { p1: { agentSandbox: true } },
+    };
+    const fake = fakeClient({ getServerConfig: async () => ({ settings: sandboxed }) as never });
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 140, rows: 40 },
+      log: () => {},
+      now: () => NOW,
+    });
+    fake.connect();
+    await host.idle();
+    expect((host.state.get("composer") as any).sandboxed).toBe(true);
+
+    host.dispatch("composer.settings.changed", {
+      ...sandboxed,
+      projectSettingsOverrides: { p1: { agentSandbox: false } },
+    });
+    expect((host.state.get("composer") as any).sandboxed).toBe(false);
+    host.destroy();
+  });
+
+  it("is quiet for a project that has not turned it on", async () => {
+    const { host, connect, get } = boot();
+    connect();
+    await host.idle();
+    expect(get("composer").sandboxed).toBe(false);
+    host.destroy();
+  });
+});

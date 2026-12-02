@@ -317,6 +317,22 @@ fn new_thread_runtime_mode(engine: &Engine, environment_id: &str, project_id: &s
     "full-access".into()
 }
 
+/// Whether the project's agents run in the sandbox: its override in the
+/// settings this client's MC holds, else that MC's own value. A project on
+/// another machine reads as this client's MC's value.
+fn sandboxed(engine: &Engine, project_id: &str) -> bool {
+    let settings = Settings::of(engine);
+    for path in [
+        format!("projectSettingsOverrides.{project_id}.agentSandbox"),
+        "agentSandbox".to_owned(),
+    ] {
+        if let Some(on) = settings.value(&path).as_ref().and_then(Json::as_bool) {
+            return on;
+        }
+    }
+    false
+}
+
 /// A hook that runs `f` on the composer, deferred as [`later`].
 fn hook(me: &Me<Composer>, f: fn(&mut Composer, &Engine)) -> impl Fn(&Engine) + 'static {
     let me = me.clone();
@@ -934,6 +950,21 @@ impl Composer {
             return new_thread_runtime_mode(engine, &environment_id, &project_id);
         }
         new_thread_runtime_mode(engine, "", "")
+    }
+
+    /// Whether the target's agents run in the sandbox (its project's
+    /// `agentSandbox`), for the composer's Sandboxed chip.
+    fn sandboxed_of(&self, engine: &Engine, target: &str) -> bool {
+        let project_id = if self.on_page() && target == page::page_key(&self.page_id) {
+            self.page_project(engine)
+        } else if let Some(thread) = thread_of(engine, target) {
+            thread.project_id.clone()
+        } else if drafts::draft(engine, target).is_some() {
+            draft_launch_place(engine, target).1
+        } else {
+            return false;
+        };
+        sandboxed(engine, &project_id)
     }
 
     /// A new thread (`drafts::start_carrying` names `from` only then)

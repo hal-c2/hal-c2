@@ -45,6 +45,9 @@ defmodule HalC2.Application do
       {HalC2.Store, path: HalC2.Store.home_path()},
       HalC2.Auth,
       HalC2.Settings,
+      # Before any agent starts: the sandboxed agents' only way out, listening again
+      # for those an earlier MC left running.
+      HalC2.AgentSandbox.Proxy,
       # Turns for the streams migrating an older MC's long snapshot, one at a time.
       HalC2.Streams.Migrations,
       HalC2.Streams,

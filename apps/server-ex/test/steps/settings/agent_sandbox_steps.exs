@@ -1,0 +1,292 @@
+defmodule HalC2.Steps.Settings.AgentSandbox do
+  @moduledoc """
+  Steps for `features/settings/agent-sandbox.feature`. The sandboxed "agent" of the
+  first scenarios is a small shell script the MC starts the way it starts a provider
+  (`HalC2.Subprocess.start/2` with `:contain`), in a real bubblewrap sandbox; the
+  turns run the fake Codex (`test/support/fake_codex.py`), whose trace's first line
+  names the network namespace it ran in.
+
+  A sandboxed Codex writes only to its checkout and its own folders, so its home and
+  trace live in a folder the sandbox gives it (under the MC's provider runtimes, the
+  one MC folder a provider's may be in), not the MC's home the other fakes log to.
+  """
+  use Cucumber.StepDefinition
+
+  import ExUnit.Assertions
+
+  alias HalC2.Subprocess
+  alias HalC2.Test.Mc
+  alias HalC2.Test.Mc.World
+
+  @thread "Work"
+
+  defp choose(context, title, settings) do
+    %{id: id} = World.project(context, title)
+    World.update_settings(context, %{"projectSettingsOverrides" => %{id => settings}})
+  end
+
+  # The proxy's sockets in a folder of the scenario's own, short enough for a socket path.
+  defp proxy(context) do
+    unless Map.has_key?(context, :proxy) do
+      dir = Path.join(System.tmp_dir!(), "e#{rem(System.unique_integer([:positive]), 100_000)}")
+      File.rm_rf!(dir)
+      ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(dir) end)
+      World.put_app_env(:agent_sandbox_socket_dir, dir)
+      Mc.ensure(HalC2.AgentSandbox.Proxy)
+    end
+
+    Map.put(context, :proxy, true)
+  end
+
+  step "{string} runs its agents in a sandbox", %{args: [title]} = context do
+    context = World.fake_providers(context)
+    codex_home = Path.join([HalC2.Paths.data_dir(), "providers", "codex-sandboxed"])
+    File.mkdir_p!(codex_home)
+    World.put_env("CODEX_HOME", codex_home)
+    World.put_env("FAKE_CODEX_TRACE", Path.join(codex_home, "trace.jsonl"))
+
+    context
+    |> proxy()
+    |> choose(title, %{"agentSandbox" => true})
+  end
+
+  step "{string} allows its agents to reach a test host", %{args: [title]} = context do
+    context = test_host(context)
+    choose(context, title, %{"agentSandboxAllowedHosts" => ["127.0.0.1:#{context.test_host}"]})
+  end
+
+  step "the user turns off the sandbox of {string}", %{args: [title]} = context do
+    choose(context, title, %{"agentSandbox" => false})
+  end
+
+  # --- a script as the agent ------------------------------------------------------
+
+  step "a sandboxed agent of {string} writes a file in its checkout and one outside it",
+       %{args: [title]} = context do
+    %{root: root} = World.project(context, title)
+    outside = Mc.tmp_dir(context.mc, "outside")
+
+    context =
+      run(context, title, """
+      echo in > #{root}/inside.txt
+      echo out > #{outside}/outside.txt || echo "refused"
+      """)
+
+    Map.merge(context, %{
+      inside: Path.join(root, "inside.txt"),
+      outside: Path.join(outside, "outside.txt")
+    })
+  end
+
+  step "the file in the checkout is written", context do
+    assert File.read(context.inside) == {:ok, "in\n"}, context.output
+    context
+  end
+
+  step "the file outside the checkout is not", context do
+    refute File.exists?(context.outside)
+    assert context.output =~ "refused"
+    context
+  end
+
+  step "a sandboxed agent of {string} lists the user's home folder", %{args: [title]} = context do
+    run(context, title, "ls -A \"$HOME\"")
+  end
+
+  # What a sandbox shows under the home folder: the top folder of each path it binds there.
+  step "it sees only the folders the sandbox gives it", context do
+    home = HalC2.Paths.user_home()
+    {argv, _env} = HalC2.AgentSandbox.wrap(["sh"], [], context.spec)
+
+    given =
+      for path <- argv,
+          String.starts_with?(path, home <> "/"),
+          into: MapSet.new(),
+          do: path |> Path.relative_to(home) |> Path.split() |> hd()
+
+    seen = context.output |> String.split("\n", trim: true) |> MapSet.new()
+    assert MapSet.subset?(seen, given), "#{inspect(MapSet.difference(seen, given))} shown"
+    context
+  end
+
+  step "a sandboxed agent of {string} connects to the test host", %{args: [title]} = context do
+    context = test_host(context)
+    port = context.test_host
+    proxy_port = HalC2.AgentSandbox.Bubblewrap.proxy_port(%{mc_port: HalC2.Web.port()})
+
+    run(context, title, """
+    socat -u PROXY:127.0.0.1:127.0.0.1:#{port},proxyport=#{proxy_port} STDOUT 2>&1 || echo "proxied: failed"
+    socat -u TCP:127.0.0.1:#{port},connect-timeout=3 STDOUT 2>&1 || echo "direct: failed"
+    """)
+  end
+
+  step "the connection is made", context do
+    assert context.output =~ "hello from the test host", context.output
+    context
+  end
+
+  step "the proxy refuses it", context do
+    # socat names the proxy's 403 by its reason.
+    assert context.output =~ "Forbidden", context.output
+    assert context.output =~ "proxied: failed"
+    refute context.output =~ "hello from the test host"
+    context
+  end
+
+  step "connecting directly fails too", context do
+    assert context.output =~ "direct: failed", context.output
+    context
+  end
+
+  # A host on the MC's machine that greets whoever connects.
+  defp test_host(%{test_host: _} = context), do: context
+
+  defp test_host(context) do
+    {:ok, listener} =
+      :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, reuseaddr: true])
+
+    {:ok, port} = :inet.port(listener)
+
+    serve = fn serve ->
+      case :gen_tcp.accept(listener) do
+        {:ok, socket} ->
+          :gen_tcp.send(socket, "hello from the test host\n")
+          :gen_tcp.close(socket)
+          serve.(serve)
+
+        _ ->
+          :ok
+      end
+    end
+
+    pid = spawn(fn -> serve.(serve) end)
+    :ok = :gen_tcp.controlling_process(listener, pid)
+    ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :kill) end)
+    Map.put(context, :test_host, port)
+  end
+
+  # Runs `script` as the project's sandboxed agent would run: what it printed is
+  # `context.output`, its sandbox `context.spec`.
+  defp run(context, title, script) do
+    %{id: id, root: root} = World.project(context, title)
+    settings = HalC2.Settings.for_project(id)
+
+    {:ok, spec} =
+      HalC2.AgentSandbox.spec(%{
+        provider: "codex",
+        workspace: root,
+        thread_id: "agent-sandbox-#{System.unique_integer([:positive])}",
+        extra_hosts: List.wrap(settings["agentSandboxAllowedHosts"])
+      })
+
+    {:ok, sub} =
+      Subprocess.start(["/bin/sh", "-c", script], contain: spec, cd: root, stderr_tail: true)
+
+    Map.merge(context, %{output: collect(sub, []), spec: spec})
+  end
+
+  defp collect(%Subprocess{reader: reader} = sub, acc) do
+    receive do
+      {:subprocess_lines, ^reader, lines} ->
+        Subprocess.ack(sub)
+        collect(sub, acc ++ lines)
+
+      {:subprocess_eof, ^reader} ->
+        Enum.join(acc ++ [Subprocess.stderr_tail(sub)], "\n")
+    after
+      30_000 -> flunk("the sandboxed agent did not finish: #{Enum.join(acc, "\n")}")
+    end
+  end
+
+  # --- Codex turns ----------------------------------------------------------------
+
+  step "a Codex thread in {string} has run a turn", %{args: [_title]} = context do
+    context
+    |> World.fake_providers()
+    |> World.run_turns(@thread, "codex", ["hello"])
+  end
+
+  step "the Codex thread runs another turn", context do
+    count = length(World.runs(context, @thread))
+    context = World.post_message(context, @thread, "again")
+    World.await_value(context, @thread, &(length(HalC2.StreamState.list(&1, "run")) > count))
+    World.await_idle(context, @thread)
+    context
+  end
+
+  step "the Codex session ran in the sandbox", context do
+    start = last_start()
+    refute start["netns"] == own_netns(), "the session shares the MC's network"
+    assert start["proxy"] =~ ~r{^http://127\.0\.0\.1:\d+$}
+    context
+  end
+
+  step "the Codex session ran outside the sandbox", context do
+    start = last_start()
+    assert start["netns"] == own_netns()
+    assert start["proxy"] in [nil, System.get_env("HTTPS_PROXY")]
+    context
+  end
+
+  step "the Codex agent did not start", context do
+    assert starts() == []
+    context
+  end
+
+  defp own_netns, do: File.read_link!("/proc/self/ns/net")
+
+  defp last_start do
+    assert [_ | _] = starts = starts(), "Codex never started"
+    List.last(starts)
+  end
+
+  # The first trace line of each Codex the scenario started.
+  defp starts do
+    case File.read(System.get_env("FAKE_CODEX_TRACE")) do
+      {:ok, text} ->
+        for line <- String.split(text, "\n", trim: true),
+            %{"argv" => _} = start <- [JSON.decode!(line)],
+            do: start
+
+      {:error, :enoent} ->
+        []
+    end
+  end
+
+  # --- machines that cannot sandbox -------------------------------------------------
+
+  step "this machine has no bubblewrap", context do
+    World.put_app_env(:bwrap_paths, %{"bwrap" => false})
+    context
+  end
+
+  step "this machine has no socat", context do
+    World.put_app_env(:bwrap_paths, %{"socat" => false})
+    context
+  end
+
+  # A bwrap that fails the way one does where AppArmor blocks user namespaces.
+  step "this machine blocks unprivileged user namespaces", context do
+    bwrap = Path.join(Mc.tmp_dir(context.mc, "bwrap"), "bwrap")
+
+    File.write!(
+      bwrap,
+      "#!/bin/sh\necho 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n"
+    )
+
+    File.chmod!(bwrap, 0o755)
+    World.put_app_env(:bwrap_paths, %{"bwrap" => bwrap})
+    context
+  end
+
+  step "this machine runs Windows", context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    context
+  end
+
+  step ~r/^the turn fails saying the sandbox (?<reason>.+)$/, %{args: [reason]} = context do
+    assert [%{"status" => "failed", "failure" => failure}] = World.runs(context, @thread)
+    assert failure =~ reason
+    context
+  end
+end

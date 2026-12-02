@@ -655,6 +655,7 @@ impl Composer {
             "runtimeMode": model::shown_runtime_mode(instance, &self.runtime_mode_of(engine, &target)),
             "defaultRuntimeMode": model::shown_runtime_mode(instance, &self.default_runtime_mode_of(engine, &target)),
             "runtimeModes": model::runtime_modes(instance),
+            "sandboxed": self.sandboxed_of(engine, &target),
             "interactionMode": self.interaction_mode_of(engine, &target),
             "showInteractionModeToggle": plan_on,
             "usageLimits": self.usage_limits.get(&target).cloned().unwrap_or(Json::Null),

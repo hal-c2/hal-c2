@@ -72,3 +72,53 @@ describe("project environment", () => {
     host.destroy();
   });
 });
+
+// features/settings/agent-sandbox.feature: the project's page turns the agent
+// sandbox on and off as the project's override, and takes the more hosts its
+// agents may reach while it is on.
+describe("agent sandbox", () => {
+  it("is off until turned on, takes allowed hosts, and turns back off", async () => {
+    const { fake, host, document, text } = boot();
+    fake.connect();
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+Off/);
+    expect(text()).not.toContain("Allowed hosts");
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(document)).toEqual({ agentSandbox: true });
+    expect(text()).toMatch(/Agent sandbox\s+On/);
+    expect(text()).toMatch(/Allowed hosts\s+None/);
+
+    host.dispatch("section.activate", { id: "sandbox-hosts" });
+    expect(host.state.get("mode")).toBe("sectionInput");
+    host.dispatch("section.input.submit", {
+      text: "example.com, *.example.org\nhost:8443 example.com",
+    });
+    await host.settled();
+    expect(overrides(document)).toEqual({
+      agentSandbox: true,
+      agentSandboxAllowedHosts: ["example.com", "*.example.org", "host:8443"],
+    });
+    expect(text()).toMatch(/Allowed hosts\s+example\.com, \*\.example\.org, host:8443/);
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(document)?.agentSandbox).toBe(false);
+    expect(text()).toMatch(/Agent sandbox\s+Off/);
+    expect(text()).not.toContain("Allowed hosts");
+    host.destroy();
+  });
+
+  it("follows the environment's value when the project has no override", async () => {
+    const { fake, host, document, text } = boot();
+    document.settings = { agentSandbox: true, agentSandboxAllowedHosts: ["intranet:8080"] };
+    fake.connect();
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+On/);
+    expect(text()).toMatch(/Allowed hosts\s+intranet:8080/);
+    host.destroy();
+  });
+});

@@ -272,6 +272,8 @@ export interface TuiComposerState {
    * named them only when they differed from the default.)
    */
   readonly namesAccess: boolean;
+  /** The prompt's project runs its agents in the sandbox (Settings → Projects). */
+  readonly sandboxed: boolean;
   /** The footer shows only the model and the primary action. */
   readonly compact: boolean;
   /** The composer box's width, centred in the conversation column. */
@@ -863,6 +865,21 @@ export function createComposer(options: ComposerOptions): Composer {
   const newThreadRuntime = (projectId: string | null, project: ProjectRow | null | undefined) =>
     project?.newThreadRuntimeMode ??
     resolveProjectSettings(settings, projectId as never, project).settings.defaultRuntimeMode;
+  /**
+   * Whether a project's agents run in the sandbox, as the settings here read it.
+   * A project on another MC reads as this MC's value.
+   */
+  const sandboxedIn = (projectId: string | null) =>
+    projectId !== null &&
+    resolveProjectSettings(settings, projectId as never, null).settings.agentSandbox === true;
+  /** The open thread's project, from the sidebar's row while its detail loads. */
+  const selectedProjectId = (): string | null => {
+    const current = store.getState();
+    if (current.selection?.kind !== "thread") return null;
+    const id = current.selection.id;
+    if (current.detail?.id === id) return current.detail.projectId;
+    return current.shell?.threads.find((thread) => thread.id === id)?.projectId ?? null;
+  };
   const pageModel = (page: ComposerPage): ModelSelection | null => {
     const chosen = pageChoices.get(page.key)?.modelSelection;
     if (chosen) return runnable(resolveModelSelection(modelOptions, chosen) ?? chosen);
@@ -1093,6 +1110,9 @@ export function createComposer(options: ComposerOptions): Composer {
         description: RUNTIME_MODE_META[mode].description,
       })),
       namesAccess: !!newDraft || !!page || !!detail,
+      sandboxed: sandboxedIn(
+        newDraft ? newDraft.projectId : page ? pageProjectId(page) : selectedProjectId(),
+      ),
       compact,
       rows: rowsOverride ?? autoRows(draft.text),
       surfaceWidth,
@@ -3193,6 +3213,13 @@ export function createComposer(options: ComposerOptions): Composer {
             () => {},
           ),
         );
+        return true;
+      // The MC pushed new settings: the defaults and the sandbox chip follow.
+      case "composer.settings.changed":
+        if (payload && typeof payload === "object") {
+          settings = payload as ServerSettings;
+          publish();
+        }
         return true;
       case "composer.runtimePicker.toggle":
         openRuntimePicker();

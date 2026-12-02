@@ -30,6 +30,9 @@ defmodule HalC2.Subprocess do
   With `:sandbox`, the program runs in an OpenShell sandbox over an exec stream
   (`HalC2.Subprocess.Sandboxed`), with the same messages.
 
+  With `:contain` (a `HalC2.AgentSandbox` spec), the program runs on this machine inside
+  the agent sandbox, durable or not.
+
   The readers wait on `HalC2.Pump`, not in this module, so a hot code update loads
   this module however long they have waited: each chunk runs its newest `step/2`.
   """
@@ -69,6 +72,8 @@ defmodule HalC2.Subprocess do
   @spec start(command, keyword) :: {:ok, t} | {:error, term}
   def start(cmd, opts \\ []) do
     {durable, opts} = Keyword.pop(opts, :durable)
+    {contain, opts} = Keyword.pop(opts, :contain)
+    {cmd, opts} = contained(cmd, opts, if(opts[:sandbox], do: nil, else: contain))
 
     cond do
       # In a sandbox the program gets only the sandbox's environment and directory,
@@ -83,6 +88,15 @@ defmodule HalC2.Subprocess do
       true ->
         start_owned(cmd, opts)
     end
+  end
+
+  defp contained(cmd, opts, nil), do: {cmd, opts}
+
+  defp contained(cmd, opts, spec) do
+    env = HalC2.AgentSandbox.env(Enum.to_list(opts[:env] || []), spec)
+    wrap = &spec.driver.wrap(&1, env, spec)
+    cmd = if is_function(cmd, 1), do: &wrap.(cmd.(&1)), else: wrap.(cmd)
+    {cmd, Keyword.put(opts, :env, env)}
   end
 
   defp start_durable(thread_id, cmd, opts) do
