@@ -289,7 +289,7 @@ defmodule HalC2.Import.PreviousInstall do
               script["id"] != nil,
               do: script["id"]
 
-        case Projects.mutate(input, existing_script_ids: existing) do
+        case Projects.mutate(input, existing_script_ids: existing, trusted: true) do
           {:ok, local} ->
             # The project's row is written a moment after the commit; a retry of a failed
             # import must find the project it made, not try to make it again.

@@ -118,6 +118,8 @@ export function makeCursorAcp(input: {
   readonly write: (message: object) => void;
   /** The platform the MC runs on (`process.platform`); Cursor's sandbox is not on Windows. */
   readonly platform?: string;
+  /** Whether HAL-C2 trusts the workspace's repository-local settings. */
+  readonly trusted?: boolean;
   /** How long a model catalog request may take before Cursor reads as unavailable. */
   readonly catalogTimeoutMs?: number;
 }) {
@@ -253,9 +255,13 @@ export function makeCursorAcp(input: {
           input.mode !== "full-access" && input.mode !== "text-generation-unsandboxed" && !windows,
       },
       enableAgentRetries: true,
-      // The SDK loads no CLI settings — rules, skills, the user's own MCP
-      // servers — unless its setting sources are named.
-      settingSources: text ? [] : ["project", "user", "team", "mdm", "plugins"],
+      // Project settings, rules and MCP servers stay deferred until HAL-C2
+      // trusts the workspace; text generation never loads setting sources.
+      settingSources: text
+        ? []
+        : input.trusted === false
+          ? ["user", "team", "mdm", "plugins"]
+          : ["project", "user", "team", "mdm", "plugins"],
     },
   });
 

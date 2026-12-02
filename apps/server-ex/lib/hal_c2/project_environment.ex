@@ -13,9 +13,11 @@ defmodule HalC2.ProjectEnvironment do
   `"dotenv"` reads
   `projectEnvironmentFile` (`.env` by default), relative to the working directory.
   The working directory is the thread's worktree, not the project root, since a
-  worktree's config can differ. The managers' own trust still applies: an `.envrc`
-  that is not `direnv allow`ed or a mise config that is not `mise trust`ed is reported,
-  never bypassed.
+  worktree's config can differ. An untrusted project never runs mise or direnv;
+  the session gets a notice instead. Dotenv parsing executes nothing and remains
+  available. Once a project is trusted, the managers' own trust still applies: an
+  `.envrc` that is not `direnv allow`ed or a mise config that is not `mise trust`ed
+  is reported, never bypassed.
 
   Every session also gets its thread's temp folder (`HalC2.Scratch`), whether or not
   the project's environment is on.
@@ -63,7 +65,18 @@ defmodule HalC2.ProjectEnvironment do
 
     loaded =
       if is_binary(project) and is_binary(cwd) do
-        {loaded, warnings} = load(HalC2.Settings.for_project(project), cwd)
+        settings = HalC2.Settings.for_project(project)
+
+        {loaded, warnings} =
+          if source(settings) == "auto" and not HalC2.Projects.trusted?(project) do
+            {[],
+             [
+               "The project is not trusted, so mise and direnv were not run. Trust it under Settings → Project to load its environment."
+             ]}
+          else
+            load(settings, cwd)
+          end
+
         if warnings != [], do: notice(context, warnings)
         loaded
       else

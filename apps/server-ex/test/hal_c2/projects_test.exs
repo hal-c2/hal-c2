@@ -204,6 +204,58 @@ defmodule HalC2.ProjectsTest do
              Projects.mutate(%{"type" => "project.update", "projectId" => "p1", "scripts" => []})
   end
 
+  test "new projects are untrusted and trust can be reversed", %{tmp_dir: dir} do
+    assert {:ok, %{"trusted" => false}} =
+             Projects.mutate(%{
+               "type" => "project.create",
+               "projectId" => "p1",
+               "workspaceRoot" => dir
+             })
+
+    assert {:ok, %{"trusted" => true}} =
+             Projects.mutate(%{
+               "type" => "project.update",
+               "projectId" => "p1",
+               "trusted" => true
+             })
+
+    assert Projects.trusted?("p1")
+
+    assert {:ok, %{"trusted" => false}} =
+             Projects.mutate(%{
+               "type" => "project.update",
+               "projectId" => "p1",
+               "trusted" => false
+             })
+
+    refute Projects.trusted?("p1")
+    # Event-log records from before workspace trust have no flag.
+    assert Projects.trusted?(%{"id" => "legacy"})
+  end
+
+  # Regression (#1922 review): the gate failed open on a lookup it could not make.
+  test "trust fails closed when the project cannot be read or found" do
+    # An id naming no project is untrusted; no project at all has nothing to defer.
+    refute Projects.trusted?("missing")
+    assert Projects.trusted?(nil)
+
+    # A store that cannot be read is untrusted for an id and a record alike, even a
+    # record that would be trusted by its own flag.
+    stop_supervised!(HalC2.Store)
+    refute Projects.trusted?("p1")
+    refute Projects.trusted?(%{"id" => "p1", "trusted" => true})
+  end
+
+  # Regression (#1922 merge queue): a read that raised, rather than exited, crashed the
+  # provider runtime asking mid-turn instead of failing closed.
+  test "trust fails closed when the store's file cannot be opened", %{tmp_dir: dir} do
+    trusted = %{"id" => "p1", "trusted" => true}
+    File.rm!(Path.join(dir, "hal-c2.sqlite"))
+
+    refute Projects.trusted?("p1")
+    refute Projects.trusted?(trusted)
+  end
+
   test "browse lists matching folders, hiding dot-folders unless asked", %{tmp_dir: dir} do
     for name <- ~w(alpha alps beta .hidden), do: File.mkdir_p!(Path.join(dir, name))
     File.write!(Path.join(dir, "alpine.txt"), "")
