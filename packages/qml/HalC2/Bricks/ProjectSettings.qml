@@ -439,7 +439,8 @@ SettingsPage {
         project: page
         objectName: "sandbox"
         title: qsTr("Agent sandbox")
-        description: qsTr("Agents write only to the thread's checkout and reach only their provider, the git forges over HTTPS and the hosts you allow. A machine that cannot sandbox fails the turn and says why.")
+        // With a reason, a checkout's MC cannot sandbox (its project row says why).
+        description: (sandbox.entry?.reason ?? "").length > 0 ? qsTr("%1 Its turns fail until it can.").arg(sandbox.entry.reason) : qsTr("Agents write only to the thread's checkout and reach only their provider, the git forges over HTTPS and the hosts you allow. A machine that cannot sandbox fails the turn and says why.")
         mixed: sandbox.entry?.mixed ?? false
         resetKey: "sandbox"
         resettable: sandbox.entry?.resettable ?? false

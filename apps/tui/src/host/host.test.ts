@@ -2,7 +2,13 @@ import { describe, expect, it } from "bun:test";
 
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 
-import { fakeClient, projectTwo, shell, thread } from "../../features/support/fakeClient.ts";
+import {
+  fakeClient,
+  project,
+  projectTwo,
+  shell,
+  thread,
+} from "../../features/support/fakeClient.ts";
 import type { OrchestrationShellSnapshot } from "../connection.ts";
 import { createHost } from "./host.ts";
 
@@ -240,29 +246,37 @@ describe("createHost", () => {
 });
 
 // features/settings/agent-sandbox.feature: the composer says when the thread's
-// project runs its agents in the sandbox, and follows the setting back off.
+// project runs its agents in the sandbox, as the MC that owns the project names it
+// on its row, and follows it back off.
 describe("sandboxed composer", () => {
-  it("names the sandbox while the project has it on, and drops it when it is turned off", async () => {
-    const sandboxed = {
-      ...DEFAULT_SERVER_SETTINGS,
-      projectSettingsOverrides: { p1: { agentSandbox: true } },
-    };
-    const fake = fakeClient({ getServerConfig: async () => ({ settings: sandboxed }) as never });
-    const host = createHost({
-      client: fake.client,
-      size: { columns: 140, rows: 40 },
-      log: () => {},
-      now: () => NOW,
-    });
-    fake.connect();
-    await host.idle();
-    expect((host.state.get("composer") as any).sandboxed).toBe(true);
+  const withSandbox = (agentSandbox: unknown) =>
+    shell(undefined, [{ ...project, agentSandbox }] as never);
 
-    host.dispatch("composer.settings.changed", {
-      ...sandboxed,
-      projectSettingsOverrides: { p1: { agentSandbox: false } },
+  it("names the sandbox while the project's row has it on, and drops it when it is turned off", async () => {
+    const { host, connect, emitShell, get } = boot();
+    connect();
+    emitShell(withSandbox({ on: true, driver: "bubblewrap" }));
+    await host.idle();
+    expect(get("composer")).toMatchObject({ sandboxed: true, sandboxReason: "" });
+
+    emitShell(withSandbox({ on: false }));
+    expect(get("composer").sandboxed).toBe(false);
+    host.destroy();
+  });
+
+  // A project on another MC of the cluster: this MC's own settings leave it off.
+  it("follows the MC that owns the project, not the settings here", async () => {
+    const { host, connect, emitShell, settings, get } = boot();
+    connect();
+    settings.emitServerSettings({ ...DEFAULT_SERVER_SETTINGS, agentSandbox: false });
+    emitShell(
+      withSandbox({ on: true, reason: "The agent sandbox needs socat, which this machine lacks." }),
+    );
+    await host.idle();
+    expect(get("composer")).toMatchObject({
+      sandboxed: true,
+      sandboxReason: "The agent sandbox needs socat, which this machine lacks.",
     });
-    expect((host.state.get("composer") as any).sandboxed).toBe(false);
     host.destroy();
   });
 

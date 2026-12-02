@@ -18,6 +18,11 @@
 #   - A turn the machine cannot sandbox fails and says why; it never runs unsandboxed.
 #   - A provider's own sandbox (Codex, Cursor, Claude, Muse) still runs inside HAL-C2's.
 #   - Windows has no OS sandbox yet; macOS writes a Seatbelt profile, not yet proven on a Mac.
+#   - The MC that owns a project names its sandbox on the project's row (agentSandbox: on, the
+#     driver, or why that machine cannot sandbox; HalC2.AgentSandbox.state/3,
+#     test/hal_c2/shell_agent_sandbox_test.exs, prop/hal_c2/shell_agent_sandbox_prop_test.exs).
+#     Clients read the chip from the row, never from their own MC's settings, so a project on
+#     another MC of the cluster shows that MC's sandbox.
 
 Feature: Running agents in a sandbox
   A project can run its agents contained: they write only to the thread's checkout and reach
@@ -116,8 +121,9 @@ Feature: Running agents in a sandbox
     When the user allows "example.com, *.example.org host:8443" in the project settings of "shop"
     Then "shop" lets its agents reach "example.com", "*.example.org" and "host:8443"
 
-  # The composer shows a static "Sandboxed" chip (packages/qml Composer.qml; the TUI's footer says
-  # "sandboxed"). Desktop: steps/project_settings.rs. TUI: apps/tui/src/host/host.test.ts.
+  # The composer shows a "Sandboxed" chip, or "Can't sandbox" with the reason, from the project's
+  # row (packages/qml Composer.qml; the TUI's footer says "sandboxed"). Desktop:
+  # steps/project_settings.rs. TUI: apps/tui/src/host/host.test.ts.
   @desktop @mobile @tui @backlog-mobile @backlog-tui
   Scenario: The composer says when the project's agents run in the sandbox
     Given "shop" runs its agents in a sandbox
@@ -125,3 +131,16 @@ Feature: Running agents in a sandbox
     Then the composer says the thread is sandboxed
     When the user turns off the sandbox of "shop"
     Then the composer no longer says the thread is sandboxed
+
+  # The other MC's row says it sandboxes "farm"; this MC's own settings leave the sandbox off.
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  Scenario: A project on another MC shows that MC's sandbox
+    Given the project "farm" lives on "attic", another MC of the cluster, which runs its agents in a sandbox
+    When the user starts a new thread in "farm"
+    Then the composer says the thread is sandboxed
+
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  Scenario: The composer says why the project's MC cannot sandbox its agents
+    Given the project "farm" lives on "attic", another MC of the cluster, which runs its agents in a sandbox but needs socat
+    When the user starts a new thread in "farm"
+    Then the composer says the thread cannot be sandboxed because it needs socat

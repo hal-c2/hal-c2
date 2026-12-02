@@ -252,6 +252,18 @@ fn override_elsewhere(world: &mut World, project: &str, key: &str, value: Value)
     world.sync()
 }
 
+/// The sandbox state this scenario's MC names on `project`'s row
+/// (`agentSandbox`), as the MC does once its settings say so.
+fn sandbox_on_row(world: &mut World, project: &str, state: Value) -> Outcome {
+    let Some(row) = world.mc.projects.get_mut(project) else {
+        return Ok(());
+    };
+    row["agentSandbox"] = state;
+    let row = row.clone();
+    world.mc.send_row_of(project, &row, "project");
+    world.sync()
+}
+
 pub fn register(steps: &mut Steps) {
     // projects.feature
     steps.step(
@@ -892,11 +904,57 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step(
         &format!("{Q} runs its agents in a sandbox"),
-        |world, c, _| override_elsewhere(world, &c[0], "agentSandbox", json!(true)),
+        |world, c, _| {
+            override_elsewhere(world, &c[0], "agentSandbox", json!(true))?;
+            sandbox_on_row(world, &c[0], json!({"on": true, "driver": "bubblewrap"}))
+        },
     );
     steps.step(
         &format!("the user turns off the sandbox of {Q}"),
-        |world, c, _| override_elsewhere(world, &c[0], "agentSandbox", json!(false)),
+        |world, c, _| {
+            override_elsewhere(world, &c[0], "agentSandbox", json!(false))?;
+            sandbox_on_row(world, &c[0], json!({"on": false}))
+        },
+    );
+    // The project lives only on the other MC, whose row names its sandbox;
+    // this MC's settings leave the sandbox off.
+    steps.step(
+        &format!("the project {Q} lives on {Q}, another MC of the cluster, which runs its agents in a sandbox(?: but (needs socat))?"),
+        |world, c, _| {
+            let (project, environment) = (c[0].clone(), c[1].clone());
+            join_machine(world, &environment);
+            let state = if c[2].is_empty() {
+                json!({"on": true, "driver": "bubblewrap"})
+            } else {
+                json!({"on": true, "reason": "The agent sandbox needs socat, which this machine lacks."})
+            };
+            world.mc.send_peer_row_of(
+                &environment,
+                &project,
+                &json!({"id": project, "title": project, "workspaceRoot": format!("/home/{environment}/{project}"),
+                        "createdAt": AT, "updatedAt": AT, "agentSandbox": state}),
+                "project",
+            );
+            world.sync()?;
+            world.wait_for(&format!("{project} in the sidebar"), move |w| {
+                w.project_key(&project) != project
+            })
+        },
+    );
+    steps.step(
+        "the composer says the thread cannot be sandboxed because it needs socat",
+        |world, _, _| {
+            world.wait_for_with(
+                |w| {
+                    let composer = w.state("composer");
+                    composer["sandboxed"] == json!(true)
+                        && composer["sandboxReason"]
+                            .as_str()
+                            .is_some_and(|r| r.contains("needs socat"))
+                },
+                |w| format!("the composer is {}", show(&w.state("composer"))),
+            )
+        },
     );
     steps.step(
         &format!("the user allows {Q} in the project settings of {Q}"),

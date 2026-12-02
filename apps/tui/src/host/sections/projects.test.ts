@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { fakeClient } from "../../../features/support/fakeClient.ts";
+import { fakeClient, project, shell } from "../../../features/support/fakeClient.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
 
@@ -119,6 +119,29 @@ describe("agent sandbox", () => {
     await host.settled();
     expect(text()).toMatch(/Agent sandbox\s+On/);
     expect(text()).toMatch(/Allowed hosts\s+intranet:8080/);
+    host.destroy();
+  });
+
+  // A project on another MC of the cluster: that MC names its sandbox on the row,
+  // and the settings here leave it off.
+  it("shows what the MC that owns the project names, with why it cannot sandbox", async () => {
+    const { fake, host, text } = boot();
+    fake.connect();
+    fake.emitShell(
+      shell(undefined, [
+        {
+          ...project,
+          agentSandbox: {
+            on: true,
+            reason: "The agent sandbox needs socat, which this machine lacks.",
+          },
+        },
+      ] as never),
+    );
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+On/);
+    expect(text()).toContain("needs socat, which this machine lacks. Its turns fail until it can.");
     host.destroy();
   });
 });

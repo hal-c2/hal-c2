@@ -87,6 +87,38 @@ defmodule HalC2.AgentSandbox do
   end
 
   @doc """
+  Whether this machine can make the sandbox: `{:ok, driver}`, or `{:error, reason}`.
+  It runs the driver's check, which for bubblewrap starts `bwrap` once.
+  """
+  @spec machine() :: {:ok, module} | {:error, String.t()}
+  def machine do
+    with {:ok, driver} <- driver(), :ok <- driver.check(), do: {:ok, driver}
+  end
+
+  @doc """
+  What `project`'s row says of its sandbox (`agentSandbox`, put there by `HalC2.Shell`),
+  so a client on any machine shows the state of the MC that runs the project's agents:
+  `"on"`, and while it is on, the `"driver"` this machine makes it with or the
+  `"reason"` it cannot. `machine` is `machine/0`'s answer, or nil until it is known
+  (then only `"on"`). `settings` are this MC's.
+  """
+  @spec state(map, map, nil | {:ok, module} | {:error, String.t()}) :: map
+  def state(project, settings, machine) do
+    resolved = HalC2.Settings.resolve(settings, project["id"])
+
+    if resolved["agentSandbox"] == true do
+      case {workspace_allowed(project["workspaceRoot"]), machine} do
+        {{:error, reason}, _} -> %{"on" => true, "reason" => reason}
+        {:ok, {:error, reason}} -> %{"on" => true, "reason" => reason}
+        {:ok, {:ok, driver}} -> %{"on" => true, "driver" => driver_id(driver)}
+        {:ok, nil} -> %{"on" => true}
+      end
+    else
+      %{"on" => false}
+    end
+  end
+
+  @doc """
   A spec for one launch: `provider` (a driver id such as `"codex"`) in `workspace`, with
   `thread_id`'s temp folder and the project's `extra_hosts`.
   """
@@ -284,6 +316,8 @@ defmodule HalC2.AgentSandbox do
 
   # A checkout that is the whole system or holds the home folder would leave nothing
   # contained.
+  defp workspace_allowed(nil), do: :ok
+
   defp workspace_allowed(workspace) do
     home = HalC2.Paths.user_home()
 
@@ -293,6 +327,9 @@ defmodule HalC2.AgentSandbox do
          "The agent sandbox cannot contain a project rooted at #{workspace}: it holds your home folder."},
       else: :ok
   end
+
+  # The id clients see: "bubblewrap", "seatbelt".
+  defp driver_id(driver), do: driver |> Module.split() |> List.last() |> String.downcase()
 
   defp thread_dir(nil), do: nil
   defp thread_dir(thread_id), do: HalC2.Scratch.thread_dir(thread_id)

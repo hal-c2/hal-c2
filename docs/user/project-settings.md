@@ -172,5 +172,7 @@ runs inside this one.
 
 The sandbox needs Linux with `bubblewrap` and `socat` installed and unprivileged user namespaces
 allowed. A machine without them never runs the agent uncontained: the turn fails and the thread
-says what is missing. macOS has a sandbox profile that has not been tested yet, and Windows is not
+says what is missing. Before you send, the prompt shows **Can't sandbox** instead of **Sandboxed**,
+and the project's settings say what the machine lacks. A project on another machine of the cluster
+shows that machine's sandbox. macOS has a sandbox profile that has not been tested yet, and Windows is not
 supported. Turn **Agent sandbox** off to run the project's agents without it again.

@@ -434,8 +434,10 @@ private:
             {QStringLiteral("options"), options}};
   }
 
-  // Whether agents run in the sandbox, and the more hosts they reach.
-  QVariantMap sandboxRow() const {
+  // Whether agents run in the sandbox, the more hosts they reach, and why a
+  // checkout's MC cannot make it (reason, empty when each can), as that MC
+  // names on its project row.
+  QVariantMap sandboxRow(const QList<sidebar::Project>& checkouts) const {
     const auto on = scope()->read([](const QJsonObject& settings, const QString& projectId) {
       return QJsonValue(effective(settings, projectId, kSandbox).toBool(false));
     });
@@ -443,8 +445,15 @@ private:
       const QJsonValue value = effective(settings, projectId, kAllowedHosts);
       return value.isArray() ? value : QJsonValue(QJsonArray());
     });
+    QString reason;
+    for (const sidebar::Project& member : checkouts) {
+      const QJsonObject state = m_store->projectRow(member.environmentId, member.id).value(QLatin1String("agentSandbox")).toObject();
+      reason = state.value(QLatin1String("on")).toBool() ? state.value(QLatin1String("reason")).toString() : QString();
+      if (!reason.isEmpty()) break;
+    }
     return {{QStringLiteral("value"), !on.mixed && on.value.toBool()},
             {QStringLiteral("mixed"), on.mixed},
+            {QStringLiteral("reason"), reason},
             {QStringLiteral("resettable"), resettable(kSandbox, QJsonValue(false))},
             {QStringLiteral("hosts"), hosts.mixed ? QVariantList() : hosts.value.toArray().toVariantList()},
             {QStringLiteral("hostsMixed"), hosts.mixed}};
@@ -568,7 +577,7 @@ private:
     });
     environment.insert(QStringLiteral("file"), file.mixed ? QString() : file.value.toString());
     published.insert(QStringLiteral("environment"), environment);
-    published.insert(QStringLiteral("sandbox"), sandboxRow());
+    published.insert(QStringLiteral("sandbox"), sandboxRow(checkouts));
     if (state == QLatin1String("ready")) {
       published.insert(QStringLiteral("note"), QStringLiteral("Can't find a setting? Keep this project picked above and hop to any other settings page."));
       // The icon of the first checkout whose environment is connected.

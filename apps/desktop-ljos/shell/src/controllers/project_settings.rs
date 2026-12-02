@@ -18,7 +18,7 @@
 //! {layers: [{key, label, value, effective}], overridingProjects:
 //! [{projectId, environmentId, title, value}]}}, and the others' {options:
 //! [{value, label, description}]}}, and sandbox: {value, mixed, resettable,
-//! hosts: [host], hostsMixed}.
+//! hosts: [host], hostsMixed, reason} (why a checkout's MC cannot sandbox).
 //!
 //! Actions (`projectSettings.`): `rename {title}`, `icon {emoji | icon |
 //! faviconPath}` (without one, back to automatic), `remove {key}` (one
@@ -711,8 +711,10 @@ impl ProjectSettings {
         })
     }
 
-    /// Whether agents run in the sandbox, and the more hosts they reach.
-    fn sandbox_row(&self, engine: &Engine) -> Json {
+    /// Whether agents run in the sandbox, the more hosts they reach, and
+    /// why a checkout's MC cannot make it (`reason`, "" when each can), as
+    /// that MC names on its project row.
+    fn sandbox_row(&self, engine: &Engine, checkouts: &[Project]) -> Json {
         let scope = SettingsScope::of(engine);
         let on = scope.read(|settings, project_id| {
             Some(Json::Bool(
@@ -725,9 +727,23 @@ impl ProjectSettings {
                 _ => json!([]),
             })
         });
+        let reason = checkouts
+            .iter()
+            .find_map(|member| {
+                store::with(engine, |s| {
+                    let state = s
+                        .project_row(&member.environment_id, &member.id)?
+                        .get("agentSandbox")?;
+                    let reason = state.get("reason")?.as_str()?;
+                    (state.get("on") == Some(&Json::Bool(true)) && !reason.is_empty())
+                        .then(|| reason.to_owned())
+                })
+            })
+            .unwrap_or_default();
         json!({
             "value": !on.mixed && on.value == Some(Json::Bool(true)),
             "mixed": on.mixed,
+            "reason": reason,
             "resettable": self.resettable(engine, SANDBOX, Json::Bool(false)),
             "hosts": if hosts.mixed { json!([]) } else { hosts.value.unwrap_or(json!([])) },
             "hostsMixed": hosts.mixed,
@@ -942,7 +958,7 @@ impl ProjectSettings {
         for choice in CHOICES {
             published[choice.name] = self.choice_row(engine, choice);
         }
-        published["sandbox"] = self.sandbox_row(engine);
+        published["sandbox"] = self.sandbox_row(engine, &checkouts);
         if state == "ready" {
             published["note"] = "Can't find a setting? Keep this project picked above and hop to any other settings page.".into();
             // The icon of the first checkout whose environment is connected.

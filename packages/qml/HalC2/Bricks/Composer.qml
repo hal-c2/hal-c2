@@ -2046,18 +2046,21 @@ Rectangle {
                             }
                         }
 
-                        // The project runs its agents in the sandbox (Settings → Project).
+                        // The project runs its agents in the sandbox (Settings → Project), as
+                        // the MC that owns it says; with a reason, that MC cannot make it.
                         RowLayout {
                             id: sandboxed
                             objectName: "sandboxed"
 
-                            readonly property string hint: qsTr("Agents write only to this checkout and reach only the hosts the project allows.")
+                            readonly property string reason: composer.model?.sandboxReason ?? ""
+                            readonly property color warning: Theme.palette.color("warningForeground", "#f59e0b")
+                            readonly property string hint: reason.length > 0 ? qsTr("%1 Turns fail until it can.").arg(reason) : qsTr("Agents write only to this checkout and reach only the hosts the project allows.")
 
                             visible: composer.model?.sandboxed === true
                             spacing: Theme.space.xs
                             Layout.leftMargin: Theme.space.sm
                             Accessible.role: Accessible.StaticText
-                            Accessible.name: qsTr("Sandboxed")
+                            Accessible.name: reason.length > 0 ? qsTr("Can't sandbox") : qsTr("Sandboxed")
                             Accessible.description: hint
 
                             HoverHandler {
@@ -2068,15 +2071,15 @@ Rectangle {
                             ToolTip.text: hint
 
                             ShellIcon {
-                                name: "shield"
+                                name: sandboxed.reason.length > 0 ? "triangle-alert" : "shield"
                                 size: Theme.icon.sm
-                                color: composer.iconMuted
+                                color: sandboxed.reason.length > 0 ? sandboxed.warning : composer.iconMuted
                                 Layout.alignment: Qt.AlignVCenter
                             }
 
                             Text {
-                                text: qsTr("Sandboxed")
-                                color: composer.secondary
+                                text: sandboxed.reason.length > 0 ? qsTr("Can't sandbox") : qsTr("Sandboxed")
+                                color: sandboxed.reason.length > 0 ? sandboxed.warning : composer.secondary
                                 font.pixelSize: Theme.type.meta.size
                                 font.weight: Font.Medium
                             }

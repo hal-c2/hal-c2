@@ -1707,3 +1707,32 @@ it.effect("encodes compatible icons inside snapshots and client commands", () =>
     assert.deepEqual(yield* decodeNightlyIcon(command.projectIcon), fallback);
   }),
 );
+
+const decodeProjectShell = Schema.decodeUnknownEffect(OrchestrationProjectShell);
+
+// The MC that owns a project names its agent sandbox on the row; an older MC names
+// nothing, which reads as off.
+it.effect("decodes the agent sandbox a project's MC names on its row", () =>
+  Effect.gen(function* () {
+    const row = {
+      id: "shop",
+      title: "Shop",
+      workspaceRoot: "/srv/shop",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const reason = "The agent sandbox needs socat, which this machine lacks.";
+    assert.deepEqual(
+      (yield* decodeProjectShell({ ...row, agentSandbox: { on: true, reason } })).agentSandbox,
+      { on: true, reason },
+    );
+    assert.deepEqual(
+      (yield* decodeProjectShell({ ...row, agentSandbox: { on: true, driver: "bubblewrap" } }))
+        .agentSandbox,
+      { on: true, driver: "bubblewrap" },
+    );
+    assert.equal((yield* decodeProjectShell(row)).agentSandbox, undefined);
+  }),
+);

@@ -231,10 +231,15 @@ export function projectsSection(
     return rows;
   };
 
-  // Off is the way back out; the hosts row shows only while it is on.
+  // Off is the way back out; the hosts row shows only while it is on. Whether it is
+  // on is what the MC that owns the project names on its row (a project on another
+  // MC of the cluster follows that MC's settings), else the settings here.
   const sandboxRows = (target: ShellProject): SectionItem[] => {
     if (!settings) return [];
-    const { on, hosts } = sandboxOf(settings, target.id);
+    const own = sandboxOf(settings, target.id);
+    const on = target.agentSandbox?.on ?? own.on;
+    const reason = on ? (target.agentSandbox?.reason ?? "") : "";
+    const { hosts } = own;
     const listed = hosts.join(", ");
     const rows: SectionItem[] = [
       {
@@ -269,7 +274,10 @@ export function projectsSection(
     }
     rows.push({
       kind: "note",
-      text: "Agents write only to the thread's checkout and reach only their provider, the git forges over HTTPS and the hosts you allow. A machine that cannot sandbox fails the turn and says why.",
+      text:
+        reason !== ""
+          ? `${reason} Its turns fail until it can.`
+          : "Agents write only to the thread's checkout and reach only their provider, the git forges over HTTPS and the hosts you allow. A machine that cannot sandbox fails the turn and says why.",
     });
     return rows;
   };

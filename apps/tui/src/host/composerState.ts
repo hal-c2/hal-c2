@@ -274,6 +274,8 @@ export interface TuiComposerState {
   readonly namesAccess: boolean;
   /** The prompt's project runs its agents in the sandbox (Settings → Projects). */
   readonly sandboxed: boolean;
+  /** Why the project's MC cannot sandbox its agents ("" when it can). */
+  readonly sandboxReason: string;
   /** The footer shows only the model and the primary action. */
   readonly compact: boolean;
   /** The composer box's width, centred in the conversation column. */
@@ -866,12 +868,18 @@ export function createComposer(options: ComposerOptions): Composer {
     project?.newThreadRuntimeMode ??
     resolveProjectSettings(settings, projectId as never, project).settings.defaultRuntimeMode;
   /**
-   * Whether a project's agents run in the sandbox, as the settings here read it.
-   * A project on another MC reads as this MC's value.
+   * A project's sandbox as the MC that owns it names it on the project row: on, and
+   * why it cannot be made. An MC that names nothing never sandboxes.
    */
-  const sandboxedIn = (projectId: string | null) =>
-    projectId !== null &&
-    resolveProjectSettings(settings, projectId as never, null).settings.agentSandbox === true;
+  const sandboxIn = (projectId: string | null) => {
+    const state =
+      projectId === null
+        ? undefined
+        : projects().find((project) => project.id === projectId)?.agentSandbox;
+    return state?.on === true
+      ? { sandboxed: true, sandboxReason: state.reason ?? "" }
+      : { sandboxed: false, sandboxReason: "" };
+  };
   /** The open thread's project, from the sidebar's row while its detail loads. */
   const selectedProjectId = (): string | null => {
     const current = store.getState();
@@ -1110,7 +1118,7 @@ export function createComposer(options: ComposerOptions): Composer {
         description: RUNTIME_MODE_META[mode].description,
       })),
       namesAccess: !!newDraft || !!page || !!detail,
-      sandboxed: sandboxedIn(
+      ...sandboxIn(
         newDraft ? newDraft.projectId : page ? pageProjectId(page) : selectedProjectId(),
       ),
       compact,

@@ -52,6 +52,50 @@ defmodule HalC2.AgentSandboxTest do
     refute "api.anthropic.com" in hosts
   end
 
+  describe "the state a project's row carries" do
+    @on %{"projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => true}}}
+
+    test "is off unless the project or the environment turns it on" do
+      project = %{"id" => "p1", "workspaceRoot" => "/srv/shop"}
+      machine = {:ok, Bubblewrap}
+
+      assert AgentSandbox.state(project, %{}, machine) == %{"on" => false}
+      assert AgentSandbox.state(%{project | "id" => "p2"}, @on, machine) == %{"on" => false}
+
+      assert AgentSandbox.state(%{project | "id" => "p2"}, %{"agentSandbox" => true}, machine) ==
+               %{"on" => true, "driver" => "bubblewrap"}
+
+      off = %{
+        "agentSandbox" => true,
+        "projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => false}}
+      }
+
+      assert AgentSandbox.state(project, off, machine) == %{"on" => false}
+    end
+
+    test "names the driver this machine sandboxes with, or why it cannot" do
+      project = %{"id" => "p1", "workspaceRoot" => "/srv/shop"}
+
+      assert AgentSandbox.state(project, @on, {:ok, Seatbelt}) ==
+               %{"on" => true, "driver" => "seatbelt"}
+
+      assert AgentSandbox.state(project, @on, {:error, "needs socat"}) ==
+               %{"on" => true, "reason" => "needs socat"}
+
+      # Not checked yet: only that it is on.
+      assert AgentSandbox.state(project, @on, nil) == %{"on" => true}
+    end
+
+    test "says a project holding the home folder cannot be contained" do
+      home = %{"id" => "p1", "workspaceRoot" => HalC2.Paths.user_home()}
+
+      assert %{"on" => true, "reason" => reason} =
+               AgentSandbox.state(home, @on, {:ok, Bubblewrap})
+
+      assert reason =~ "holds your home folder"
+    end
+  end
+
   describe "a provider's writable folders" do
     setup %{tmp_dir: dir} do
       previous = Application.fetch_env(:hal_c2, :home)

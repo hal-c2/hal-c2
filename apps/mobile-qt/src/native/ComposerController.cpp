@@ -4823,26 +4823,27 @@ QString ComposerController::defaultRuntimeModeOf(const QString& target) const {
   return newThreadRuntimeMode(QString(), QString());
 }
 
-// Whether the target's project runs its agents in the sandbox, as the
-// settings this client's MC holds read it: the project's override, else the
-// environment's. A project on another MC reads as this MC's value.
-bool ComposerController::sandboxedOf(const QString& target) const {
+// The target's project's sandbox as the MC that owns it names it on the
+// project row (agentSandbox): whether its agents run in it, and why that MC
+// cannot make it (empty when it can). An MC that names nothing never
+// sandboxes.
+ComposerController::Sandbox ComposerController::sandboxOf(const QString& target) const {
+  QString environmentId;
   QString projectId;
   if (onPage() && target == pageKey(m_pageId)) {
+    environmentId = m_client->environment();
     projectId = pageProject();
   } else if (const auto thread = m_store->thread(target)) {
+    environmentId = thread->environmentId;
     projectId = thread->projectId;
   } else if (const auto kept = NativeShell::of(this)->controller<DraftController>()->draft(target)) {
+    environmentId = kept->environmentId;
     projectId = kept->projectId;
   }
-  if (projectId.isEmpty()) return false;
-  if (const auto* settings = NativeShell::of(this)->controller<SettingsController>()) {
-    for (const QString& path : {QStringLiteral("projectSettingsOverrides.%1.agentSandbox").arg(projectId),
-                                QStringLiteral("agentSandbox")}) {
-      if (const QVariant on = settings->value(path); on.typeId() == QMetaType::Bool) return on.toBool();
-    }
-  }
-  return false;
+  if (projectId.isEmpty()) return {};
+  const QJsonObject state = m_store->projectRow(environmentId, projectId).value(QLatin1String("agentSandbox")).toObject();
+  if (!state.value(QLatin1String("on")).toBool()) return {};
+  return {true, state.value(QLatin1String("reason")).toString()};
 }
 
 // The project's MC names what a new thread there starts in; from an MC that
@@ -5047,6 +5048,7 @@ QVariant ComposerController::composerState(const QVariantMap& turn) const {
       projects.append(entry);
     }
   }
+  const Sandbox sandbox = sandboxOf(target);
   QVariantMap state{
       {QStringLiteral("target"), target},
       {QStringLiteral("routeKind"), page ? QStringLiteral("page") : isDraft ? QStringLiteral("draft") : QStringLiteral("server")},
@@ -5101,7 +5103,8 @@ QVariant ComposerController::composerState(const QVariantMap& turn) const {
       {QStringLiteral("runtimeMode"), composer::shownRuntimeMode(instance, runtimeModeOf(target))},
       {QStringLiteral("defaultRuntimeMode"), composer::shownRuntimeMode(instance, defaultRuntimeModeOf(target))},
       {QStringLiteral("runtimeModes"), composer::runtimeModes(instance)},
-      {QStringLiteral("sandboxed"), sandboxedOf(target)},
+      {QStringLiteral("sandboxed"), sandbox.on},
+      {QStringLiteral("sandboxReason"), sandbox.reason},
       {QStringLiteral("interactionMode"), interactionModeOf(target)},
       {QStringLiteral("showInteractionModeToggle"), planOn},
       {QStringLiteral("usageLimits"), m_usageLimits.contains(target) ? QVariant(m_usageLimits.value(target)) : QVariant::fromValue(nullptr)},
