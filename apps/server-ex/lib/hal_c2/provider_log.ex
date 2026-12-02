@@ -95,13 +95,22 @@ defmodule HalC2.ProviderLog do
   credentials cannot reach the log.
   """
   def options(thread_id, opts) do
-    # The names of the MCP servers attached, when the caller named them;
-    # HAL-C2's own server is the only one a Claude session attaches
-    # (`HalC2.Claude.Session`).
+    # The names of the MCP servers attached, when the caller named them; a
+    # Claude session names HAL-C2's own server and the user's connectors
+    # (`HalC2.Claude.Session`) — names only, never their env or headers.
     servers =
       case opts[:mcp_servers] do
-        names when is_list(names) -> names
-        _ -> if opts[:mcp], do: ["hal-c2"], else: []
+        names when is_list(names) ->
+          names
+
+        _ ->
+          connectors =
+            Enum.flat_map(List.wrap(opts[:mcp_connectors]), fn
+              %{name: name} when is_binary(name) -> [name]
+              _ -> []
+            end)
+
+          if(opts[:mcp], do: ["hal-c2"], else: []) ++ connectors
       end
 
     event =

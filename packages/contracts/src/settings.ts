@@ -1147,6 +1147,44 @@ export type WorktreeCleanup = typeof WorktreeCleanup.Type;
 export const ProjectEnvironmentSource = Schema.Literals(["off", "auto", "dotenv"]);
 export type ProjectEnvironmentSource = typeof ProjectEnvironmentSource.Type;
 
+/**
+ * One env variable (stdio) or header (HTTP) of an MCP connector. A `sensitive`
+ * value lives in the MC's secret store: the document a client reads carries
+ * `valueRedacted` and an empty `value`, and sending a redacted entry back
+ * means "keep what is stored" — the same rule as a provider instance's
+ * sensitive environment variables.
+ */
+export const McpConnectorVariable = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  value: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  sensitive: Schema.optionalKey(Schema.Boolean),
+  valueRedacted: Schema.optionalKey(Schema.Boolean),
+});
+export type McpConnectorVariable = typeof McpConnectorVariable.Type;
+
+/**
+ * One MCP server the user configured once on an MC and every agent session
+ * gets beside HAL-C2's own `hal-c2` server: a stdio command or an HTTP
+ * endpoint. `id` is the stable key a project's `disabledMcpConnectors`
+ * override names; `name` is the server name agents see (`hal-c2` is
+ * reserved). Server-authoritative: sessions are prepared on the MC, so the
+ * answer must not differ between clients of the same environment.
+ */
+export const McpConnector = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  enabled: Schema.optionalKey(Schema.Boolean),
+  transport: Schema.Literals(["stdio", "http"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("stdio" as const)),
+  ),
+  command: Schema.optionalKey(Schema.String),
+  args: Schema.optionalKey(Schema.Array(Schema.String)),
+  env: Schema.optionalKey(Schema.Array(McpConnectorVariable)),
+  url: Schema.optionalKey(Schema.String),
+  headers: Schema.optionalKey(Schema.Array(McpConnectorVariable)),
+});
+export type McpConnector = typeof McpConnector.Type;
+
 export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "worktreeCleanup",
   "defaultModelSelection",
@@ -1169,6 +1207,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "responseStreamingMode",
   "projectEnvironment",
   "projectEnvironmentFile",
+  "disabledMcpConnectors",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1199,6 +1238,8 @@ export const ProjectSettingsOverrides = Schema.Struct({
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   projectEnvironment: ForwardCompatibleOptional(ProjectEnvironmentSource),
   projectEnvironmentFile: Schema.optionalKey(TrimmedString),
+  /** Ids of environment MCP connectors turned off for this project's agents. */
+  disabledMcpConnectors: Schema.optionalKey(Schema.Array(Schema.String)),
 } satisfies Record<ProjectScopedServerSettingKey, unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1272,6 +1313,12 @@ export const ServerSettings = Schema.Struct({
    * between a desktop window and a phone attached to the same server.
    */
   enableAgentBrowserAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** MCP servers configured once here and given to every agent session (`McpConnector`). */
+  mcpConnectors: Schema.Array(McpConnector).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Connector ids withheld from every agent; a project override replaces this list. */
+  disabledMcpConnectors: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   projectAgentBrowserAccessOverrides: Schema.Record(ProjectId, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -1673,6 +1720,8 @@ export const ServerSettingsPatch = Schema.Struct({
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
+  mcpConnectors: Schema.optionalKey(Schema.Array(McpConnector)),
+  disabledMcpConnectors: Schema.optionalKey(Schema.Array(Schema.String)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),

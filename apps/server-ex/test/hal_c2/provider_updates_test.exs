@@ -146,7 +146,9 @@ defmodule HalC2.ProviderUpdatesTest do
                    15_000
 
     assert HalC2.ProviderUpdates.advisory("codex", codex, "0.1.0")["status"] == "unknown"
-    refute_received {:logged, :warning, _}
+    # Only the npm lookup's own line: the tap sees every warning the VM logs, and an
+    # earlier test's client can still be logging its reconnects.
+    refute_received {:logged, :warning, "Configured npm version lookup failed" <> _}
     assert [_] = log |> File.read!() |> String.split("\n", trim: true)
   end
 

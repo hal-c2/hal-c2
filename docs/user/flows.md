@@ -1,16 +1,20 @@
-# Flows
+# Nodes
 
-A flow is a small automation drawn as a graph: a trigger starts it, each node hands what it made
-to the next along a wire, and the last nodes do something with the result. Open **Flows** from
-the sidebar, run **Open flows** from the command palette, or press `Ctrl+Alt+N` (`Cmd+Alt+N` on a
-Mac). The page lists every flow on the environment; pick one to open it in the editor, or make a
-new one.
+A flow runs steps when something happens: a timer, a message, or you. You build it from
+nodes. Each node takes what its inputs carry, does one thing and passes its outputs on. A
+flow lives on the machine you made it on.
 
 Every edit goes to your MC as you make it, so another device with the same flow open sees it at
 once. A flow can be turned off without deleting it, and when the MC holds a flow (it needs
-something it lacks) the page says why.
+something it lacks) its page says why.
 
-## Editing
+## On the desktop
+
+Open **Flows** from the sidebar, run **Open flows** from the command palette, or press
+`Ctrl+Alt+N` (`Cmd+Alt+N` on a Mac). The page lists every flow on the environment; pick one to
+open it in the editor, or make a new one.
+
+### Editing
 
 - **Add a node** with `Shift+A`, the **+** button above the canvas, or a right-click on an empty part of the
   canvas; it lands where you opened the menu. Type to search the node types by name.
@@ -30,7 +34,7 @@ something it lacks) the page says why.
 The panel on the right shows the selected node's settings. Changes there are sent as you make
 them.
 
-## Runs
+### Runs
 
 **Run now** starts the flow by hand, and **Cancel run** stops a run in progress. While a flow is
 open, each node shows how it did in the latest run, with the error on a node that failed, and
@@ -38,3 +42,24 @@ each wire a short preview of the value it carried. A node is skipped, and drawn 
 of its required inputs had nothing that completed, so the nodes after it are skipped too. A
 trigger that did not start the run is skipped as well. Select a node and choose **Full value** on an
 output to fetch the whole of what it produced.
+
+## In the terminal
+
+Press `Ctrl+X` and then `o`, or pick **Flows** from the command palette. The list shows
+whether each flow is on, off, or held, and why.
+
+Open a flow to see its nodes in the order they run, each with what it did in the last run.
+From there you can run it, cancel a run, turn it on or off, add a node, and open a node to
+change its label, its settings and what it connects to. **Connect…** lists only the
+connections whose two ends carry the same kind of value. A port that takes or gives
+anything connects to every kind. An input can take several
+connections, so a step can be fed by whichever of two triggers started the run.
+
+A node shows as skipped, not failed, when the run never reached it: a trigger that did
+not start the run, or a node whose required input got nothing, and what depends on it.
+
+**Picture** draws the whole flow as text. It can't be edited there.
+
+A setting is typed on one line: separate the entries of a list with commas, and write `\n`
+where a long text starts a new line. When an entry itself holds a comma, write the list as
+JSON: `["bugs, urgent", "support"]`.

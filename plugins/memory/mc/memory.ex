@@ -1,0 +1,850 @@
+defmodule HalC2Plugins.Memory do
+  @moduledoc """
+  Memory every agent shares, whatever its provider: a graph of entities, the relations
+  between them and observations about them (`HalC2Plugins.Memory.Graph`), which agents
+  search, read and change through this plugin's agent tools in HAL-C2's MCP server.
+
+  Each observation keeps where it came from: the thread, provider and model that wrote
+  it, when, and how far to trust it. Memory has two scopes: the user's, which every
+  thread reads, and each project's, keyed by the project's git remote so every clone
+  and worktree of a repository shares it (`HalC2Plugins.Memory.Guard.project_key/2`).
+
+  The plugin hears every turn (`observe/2`). A thread whose turn called a tool that
+  brings outside content into the conversation (`Guard.external?/1`) may still read,
+  but what it writes waits as a proposal the user approves or rejects on the Memory
+  page, until its agent starts a new conversation. So does what a thread writes when
+  the plugin cannot tell: it did not follow the thread's turn from its start, or it
+  missed turn events. Secrets are redacted before anything is kept.
+
+  The graph is kept in `memory.json` in the plugin's data directory, written whole
+  after each change. A file that cannot be read is left as it is and memory is held:
+  the tools refuse until the user reads it again or starts afresh on the page, which
+  keeps the unreadable file beside the new one.
+
+  The page follows the `memory` topic, a summary of the scopes and the proposals
+  waiting (`summary/1`), and asks for a scope's contents by `call("scope", ...)`.
+  """
+  @behaviour HalC2.Plugins.Extension
+  use GenServer
+
+  require Logger
+
+  alias HalC2.Plugins.Host
+  alias HalC2Plugins.Memory.{Graph, Guard}
+
+  @id "memory"
+  @file_name "memory.json"
+  @topic "memory"
+  # How long a project's memory key is trusted before its remote is read again.
+  @project_ttl_ms 10 * 60_000
+
+  @read_tools ~w(memory_search memory_open memory_read)
+  @write_ops %{
+    "memory_create" => "create",
+    "memory_add_observations" => "observe",
+    "memory_delete" => "delete"
+  }
+
+  # --- extension ------------------------------------------------------------------------
+
+  @impl HalC2.Plugins.Extension
+  def start_link(settings), do: GenServer.start_link(__MODULE__, settings, name: __MODULE__)
+
+  @impl HalC2.Plugins.Extension
+  def validate_settings(_settings), do: :ok
+
+  @impl HalC2.Plugins.Extension
+  def call("scope", %{"key" => key}, _context) when is_binary(key),
+    do: GenServer.call(__MODULE__, {:scope, key})
+
+  def call("approve", %{"id" => id}, _context) when is_binary(id),
+    do: GenServer.call(__MODULE__, {:approve, id})
+
+  def call("reject", %{"id" => id}, _context) when is_binary(id),
+    do: GenServer.call(__MODULE__, {:reject, id})
+
+  def call("edit", %{"key" => key, "id" => id, "content" => content}, _context)
+      when is_binary(key) and is_binary(id),
+      do: GenServer.call(__MODULE__, {:edit, key, id, content})
+
+  def call("delete", %{"key" => key} = input, _context) when is_binary(key) do
+    with {:ok, input, _} <- Graph.check("delete", Map.delete(input, "key")),
+         do: GenServer.call(__MODULE__, {:user_write, key, "delete", input})
+  end
+
+  def call("add", %{"key" => key, "entity" => entity, "content" => content} = input, _context)
+      when is_binary(key) do
+    change = %{
+      "entities" => [%{"name" => entity, "type" => input["type"], "observations" => [content]}]
+    }
+
+    with {:ok, change, _} <- Graph.check("create", change),
+         do: GenServer.call(__MODULE__, {:user_write, key, "create", change})
+  end
+
+  def call("forget", %{"key" => key}, _context) when is_binary(key),
+    do: GenServer.call(__MODULE__, {:forget, key})
+
+  def call("readAgain", _input, _context), do: GenServer.call(__MODULE__, :read_again)
+  def call("startAfresh", _input, _context), do: GenServer.call(__MODULE__, :start_afresh)
+  def call(method, _input, _context), do: {:error, "memory has no method #{method}."}
+
+  # --- turns ----------------------------------------------------------------------------
+
+  # What of a turn event the server looks at.
+  @heard ~w(type threadId provider model newConversation tool dropped waiting)
+
+  # Runs in the plugin's feed, one event at a time; each call into the server is
+  # synchronous, so `Host.await_feed/2` waiting on the feed has waited for the server too.
+  # Every event reaches the server, which also tells from them whether events were lost
+  # (`dropped/2`, and `follow/2` for a feed that went down or was replaced).
+  @impl HalC2.Plugins.Extension
+  def observe(event, _context) do
+    case GenServer.call(__MODULE__, {:heard, Map.take(event, @heard)}) do
+      {:judge, thread_id} ->
+        GenServer.call(__MODULE__, {:judged, thread_id, from_history(thread_id)})
+
+      :ok ->
+        :ok
+    end
+  end
+
+  # How many ended turns a history page holds, and how many pages back the plugin reads.
+  @history_page 50
+  @history_pages 10
+
+  # What a conversation the plugin joined late took in before: its ended turns, as far
+  # back as the plugin reads. The history does not say where the conversation began, so
+  # every turn the thread ran counts, and a thread with more than the plugin reads is
+  # judged to have taken in outside content. A provider's subagent's calls are its own
+  # thread's, out of reach here, so a turn one worked in counts as outside content too.
+  defp from_history(thread_id, before \\ nil, pages \\ @history_pages)
+
+  defp from_history(_thread_id, _before, 0),
+    do: {:tainted, "it ran more turns than the memory plugin reads back"}
+
+  defp from_history(thread_id, before, pages) do
+    case Host.history(@id, thread_id, before: before, limit: @history_page) do
+      {:ok, turns} ->
+        case Enum.find_value(turns, &outside/1) do
+          nil when length(turns) < @history_page -> :clean
+          nil -> from_history(thread_id, hd(turns)["runId"], pages - 1)
+          reason -> {:tainted, reason}
+        end
+
+      {:error, _} ->
+        {:tainted, "its earlier turns could not be read"}
+    end
+  end
+
+  defp outside(turn) do
+    tool = Enum.find_value(turn["items"] || [], &(Guard.external?(&1["tool"]) && &1["tool"]))
+
+    cond do
+      tool -> "it called #{tool}"
+      turn["subagents"] == true -> "a subagent worked in it"
+      true -> nil
+    end
+  end
+
+  # --- agent tools ----------------------------------------------------------------------
+
+  @impl HalC2.Plugins.Extension
+  def agent_tools(%{thread_id: thread_id}) when is_binary(thread_id), do: tools()
+  def agent_tools(_context), do: []
+
+  @scope_read %{
+    "type" => "string",
+    "enum" => ["user", "project"],
+    "description" => "Only the user's memory or only this project's; both when left out."
+  }
+  @scope_write %{
+    "type" => "string",
+    "enum" => ["user", "project"],
+    "description" =>
+      "project (the default): what holds for this repository. user: what holds for the user everywhere."
+  }
+  @strings %{"type" => "array", "items" => %{"type" => "string"}}
+  @relation %{
+    "type" => "object",
+    "required" => ["from", "type", "to"],
+    "properties" => %{
+      "from" => %{"type" => "string"},
+      "type" => %{"type" => "string", "description" => "In active voice: uses, owns, depends_on."},
+      "to" => %{"type" => "string"}
+    }
+  }
+
+  defp tools do
+    limits = Graph.limits()
+
+    [
+      tool(
+        "memory_search",
+        "Search the memory agents share across threads and providers for entities whose name, type or observations hold every word of the query. Check it before work that may have been learned about before.",
+        %{"query" => %{"type" => "string"}, "scope" => @scope_read},
+        ["query"]
+      ),
+      tool(
+        "memory_open",
+        "Open entities of the shared memory by name: all their observations, with who wrote each and how far to trust it, and their relations.",
+        %{"names" => @strings, "scope" => @scope_read},
+        ["names"]
+      ),
+      tool(
+        "memory_read",
+        "An outline of the shared memory: entities, their types and relations, the most observed first, at most 200. observations: how many of each entity's newest observations to include (0 when left out).",
+        %{
+          "scope" => @scope_read,
+          "observations" => %{"type" => "integer", "minimum" => 0, "maximum" => 20}
+        },
+        []
+      ),
+      tool(
+        "memory_create",
+        "Remember durable facts for later threads and other agents: create entities (a name, a type, observations) and relations between entities. An entity that exists gets the new observations. Keep each observation one short fact (at most #{limits.content} characters); never secrets.",
+        %{
+          "entities" => %{
+            "type" => "array",
+            "items" => %{
+              "type" => "object",
+              "required" => ["name"],
+              "properties" => %{
+                "name" => %{"type" => "string"},
+                "type" => %{"type" => "string", "description" => "person, service, convention…"},
+                "observations" => @strings
+              }
+            }
+          },
+          "relations" => %{"type" => "array", "items" => @relation},
+          "scope" => @scope_write
+        },
+        []
+      ),
+      tool(
+        "memory_add_observations",
+        "Add facts to entities the shared memory has.",
+        %{
+          "observations" => %{
+            "type" => "array",
+            "items" => %{
+              "type" => "object",
+              "required" => ["entity", "contents"],
+              "properties" => %{"entity" => %{"type" => "string"}, "contents" => @strings}
+            }
+          },
+          "scope" => @scope_write
+        },
+        ["observations"]
+      ),
+      tool(
+        "memory_delete",
+        "Delete what has become wrong from the shared memory: entities by name (with their relations), observations by id, relations.",
+        %{
+          "entities" => @strings,
+          "observations" => @strings,
+          "relations" => %{"type" => "array", "items" => @relation},
+          "scope" => @scope_write
+        },
+        []
+      )
+    ]
+  end
+
+  defp tool(name, description, properties, required) do
+    schema = %{"type" => "object", "properties" => properties}
+    schema = if required == [], do: schema, else: Map.put(schema, "required", required)
+    %{"name" => name, "description" => description, "inputSchema" => schema}
+  end
+
+  @impl HalC2.Plugins.Extension
+  def call_agent_tool(name, arguments, %{thread_id: thread_id})
+      when name in @read_tools and is_binary(thread_id) and is_map(arguments) do
+    with {:ok, scopes} <- read_scopes(thread_id, arguments["scope"]),
+         keys = Enum.map(scopes, &elem(&1, 0)),
+         {:ok, found} <- read(name, keys, arguments) do
+      {:ok, Map.put(found, "scopes", Map.new(scopes))}
+    end
+  end
+
+  def call_agent_tool(name, arguments, %{thread_id: thread_id})
+      when is_map_key(@write_ops, name) and is_binary(thread_id) and is_map(arguments) do
+    op = @write_ops[name]
+
+    with {:ok, input, redactions} <- Graph.check(op, Map.drop(arguments, ["scope"])),
+         {:ok, key, title} <- write_scope(thread_id, arguments["scope"]) do
+      # What the thread did just before this call reaches the plugin first.
+      fed = Host.await_feed(@id)
+      by = %{"threadId" => thread_id, "threadTitle" => thread_title(thread_id)}
+
+      with {:ok, answer} <-
+             GenServer.call(__MODULE__, {:write, thread_id, fed, key, title, op, input, by}) do
+        {:ok, redacted(answer, redactions)}
+      end
+    end
+  end
+
+  def call_agent_tool(name, _arguments, _context), do: {:error, "memory has no tool #{name}."}
+
+  defp read("memory_search", keys, %{"query" => query}) when is_binary(query),
+    do: GenServer.call(__MODULE__, {:read, &%{"entities" => Graph.search(&1, keys, query)}})
+
+  defp read("memory_open", keys, %{"names" => names}) when is_list(names),
+    do:
+      GenServer.call(
+        __MODULE__,
+        {:read, &Graph.open(&1, keys, Enum.filter(names, fn name -> is_binary(name) end))}
+      )
+
+  defp read("memory_read", keys, arguments) do
+    limit =
+      case arguments["observations"] do
+        n when is_integer(n) -> n |> max(0) |> min(20)
+        _ -> 0
+      end
+
+    GenServer.call(__MODULE__, {:read, &Graph.read(&1, keys, limit)})
+  end
+
+  defp read(_name, _keys, _arguments), do: {:error, "Give a query, or names, as the tool asks."}
+
+  defp redacted(answer, 0), do: answer
+
+  defp redacted(answer, n),
+    do:
+      Map.put(
+        answer,
+        "redacted",
+        "#{n} secret(s) were replaced by [redacted]; memory keeps none."
+      )
+
+  # `{key, title}` of each scope a thread reads: the user's, its project's, or both.
+  defp read_scopes(_thread_id, "user"), do: {:ok, [{"user", "You"}]}
+
+  defp read_scopes(thread_id, scope) do
+    user = {"user", "You"}
+
+    case {scope, project(thread_id)} do
+      {"project", {:ok, key, title}} -> {:ok, [{key, title}]}
+      {"project", {:error, message}} -> {:error, message}
+      {_, {:ok, key, title}} -> {:ok, [user, {key, title}]}
+      {_, {:error, _}} -> {:ok, [user]}
+    end
+  end
+
+  defp write_scope(_thread_id, "user"), do: {:ok, "user", "You"}
+
+  defp write_scope(thread_id, scope) when scope in [nil, "project"] do
+    with {:ok, key, title} <- project(thread_id), do: {:ok, key, title}
+  end
+
+  defp write_scope(_thread_id, scope),
+    do: {:error, "scope is user or project, not #{inspect(scope)}."}
+
+  # The key and title of the memory of a thread's project, its git remote's where it
+  # has one. Reading remotes runs git, so a project's key is kept a while.
+  defp project(thread_id) do
+    with {:ok, project_id} <- thread_project(thread_id) do
+      case GenServer.call(__MODULE__, {:project, project_id}) do
+        {key, title} ->
+          {:ok, key, title}
+
+        nil ->
+          {key, title} = project_key(project_id)
+          GenServer.cast(__MODULE__, {:project, project_id, {key, title}})
+          {:ok, key, title}
+      end
+    end
+  end
+
+  defp thread_project(thread_id) do
+    case Host.thread_project(@id, thread_id) do
+      {:ok, project_id} -> {:ok, project_id}
+      _ -> {:error, "This thread has no project memory; give scope user."}
+    end
+  end
+
+  defp project_key(project_id) do
+    remote =
+      case Host.projects(@id) do
+        {:ok, projects} -> Enum.find(projects, &(&1["id"] == project_id))
+        _ -> nil
+      end
+
+    case remote do
+      %{"repository" => repository} ->
+        {Guard.project_key(remote, project_id), repository}
+
+      nil ->
+        {Guard.project_key(nil, project_id), project_title(project_id)}
+    end
+  end
+
+  defp project_title(project_id) do
+    with {:ok, rows} <- Host.threads(@id),
+         %{"projectTitle" => title} when is_binary(title) <-
+           Enum.find(rows, &(&1["projectId"] == project_id)) do
+      title |> Guard.redact() |> elem(0)
+    else
+      _ -> project_id
+    end
+  end
+
+  defp thread_title(thread_id) do
+    case Host.thread(@id, thread_id) do
+      {:ok, %{"title" => title}} when is_binary(title) -> title |> Guard.redact() |> elem(0)
+      _ -> nil
+    end
+  end
+
+  # --- server ---------------------------------------------------------------------------
+
+  @impl GenServer
+  def init(_settings) do
+    state = %{
+      graph: Graph.new(),
+      held: nil,
+      threads: %{},
+      projects: %{},
+      revision: 0,
+      feed: nil,
+      unsure: 0
+    }
+
+    {:ok, state |> load() |> publish()}
+  end
+
+  @impl GenServer
+  def handle_call({:read, _fun}, _from, %{held: held} = state) when held != nil,
+    do: {:reply, {:error, held_message(held)}, state}
+
+  def handle_call({:read, fun}, _from, state), do: {:reply, {:ok, fun.(state.graph)}, state}
+
+  def handle_call({:write, _, _, _, _, _, _, _}, _from, %{held: held} = state) when held != nil,
+    do: {:reply, {:error, held_message(held)}, state}
+
+  def handle_call({:write, thread_id, fed, key, title, op, input, by}, _from, state) do
+    state = feed_lost(state)
+    thread = state.threads[thread_id]
+    by = Map.merge(by, Map.take(thread || %{}, ["provider", "model"]))
+    at = now()
+
+    case review_reason(thread, fed) do
+      nil ->
+        by = Map.put(by, "tier", "agent")
+
+        case Graph.apply_op(state.graph, key, title, op, input, by, at) do
+          {:ok, graph, summary} -> {:reply, {:ok, summary}, changed(state, graph)}
+          {:error, message} -> {:reply, {:error, message}, state}
+        end
+
+      reason ->
+        by = Map.put(by, "tier", "untrusted-external")
+
+        case Graph.propose(state.graph, key, title, op, input, by, reason, at) do
+          {:ok, graph, id} ->
+            answer = %{
+              "pending" => id,
+              "message" =>
+                "Not stored yet: #{reason}, so this change waits for the user to approve it on the Memory page."
+            }
+
+            {:reply, {:ok, answer}, changed(state, graph)}
+
+          {:error, message} ->
+            {:reply, {:error, message}, state}
+        end
+    end
+  end
+
+  def handle_call({:user_write, _key, _op, _input}, _from, %{held: held} = state)
+      when held != nil,
+      do: {:reply, {:error, held_message(held)}, state}
+
+  def handle_call({:user_write, key, op, input}, _from, state) do
+    by = %{"tier" => "human-approved", "threadId" => nil, "provider" => nil, "model" => nil}
+
+    # A scope another client forgot while this page had it open is gone, not made anew.
+    with {:ok, title} <- user_scope(state.graph, key),
+         {:ok, graph, summary} <- Graph.apply_op(state.graph, key, title, op, input, by, now()) do
+      {:reply, {:ok, summary}, changed(state, graph)}
+    else
+      {:error, message} -> {:reply, {:error, message}, state}
+    end
+  end
+
+  def handle_call({:scope, key}, _from, state) do
+    case state.graph["scopes"][key] do
+      nil when key == "user" -> {:reply, {:ok, scope_view("user", nil)}, state}
+      nil -> {:reply, {:error, "There is no such memory."}, state}
+      scope -> {:reply, {:ok, scope_view(key, scope)}, state}
+    end
+  end
+
+  # Held memory is not this graph: changing it would save over the unreadable file.
+  def handle_call(change, _from, %{held: held} = state)
+      when held != nil and elem(change, 0) in [:approve, :reject, :edit, :forget],
+      do: {:reply, {:error, held_message(held)}, state}
+
+  def handle_call({:approve, id}, _from, state) do
+    case Graph.approve(state.graph, id, now()) do
+      {:ok, graph, summary} -> {:reply, {:ok, summary}, changed(state, graph)}
+      {:error, message} -> {:reply, {:error, message}, state}
+    end
+  end
+
+  def handle_call({:reject, id}, _from, state) do
+    case Graph.reject(state.graph, id) do
+      {:ok, graph} -> {:reply, {:ok, %{}}, changed(state, graph)}
+      {:error, message} -> {:reply, {:error, message}, state}
+    end
+  end
+
+  def handle_call({:edit, key, id, content}, _from, state) do
+    case Graph.edit(state.graph, key, id, content, now()) do
+      {:ok, graph} -> {:reply, {:ok, %{}}, changed(state, graph)}
+      {:error, message} -> {:reply, {:error, message}, state}
+    end
+  end
+
+  def handle_call({:forget, key}, _from, state) do
+    graph =
+      state.graph
+      |> update_in(["scopes"], &Map.delete(&1, key))
+      |> update_in(["pending"], &Enum.reject(&1, fn proposal -> proposal["scope"] == key end))
+
+    {:reply, {:ok, %{}}, changed(state, graph)}
+  end
+
+  # Memory that is not held is what the file has, or newer: reading it again would drop
+  # changes that could not be saved.
+  def handle_call(:read_again, _from, %{held: nil} = state), do: {:reply, {:ok, %{}}, state}
+
+  def handle_call(:read_again, _from, state) do
+    state = load(%{state | held: nil})
+
+    reply = if state.held, do: {:error, held_message(state.held)}, else: {:ok, %{}}
+    {:reply, reply, publish(state)}
+  end
+
+  def handle_call(:start_afresh, _from, %{held: nil} = state), do: {:reply, {:ok, %{}}, state}
+
+  def handle_call(:start_afresh, _from, state) do
+    with {:ok, path} <- path() do
+      aside = aside(path, System.os_time(:second), 0)
+
+      case File.rename(path, aside) do
+        result when result == :ok or result == {:error, :enoent} ->
+          # The unreadable file's proposals and observations may still be on a page, or
+          # read again from the kept file: new ids never repeat them.
+          graph = Graph.new(System.os_time(:microsecond))
+
+          {:reply, {:ok, %{"keptAs" => Path.basename(aside)}},
+           changed(%{state | held: nil}, graph)}
+
+        {:error, reason} ->
+          {:reply, {:error, "#{@file_name} could not be moved aside: #{reason}"}, state}
+      end
+    else
+      {:error, message} -> {:reply, {:error, message}, state}
+    end
+  end
+
+  def handle_call({:judged, thread_id, judged}, _from, state) do
+    thread = Map.delete(state.threads[thread_id] || %{}, "status")
+
+    taint =
+      case {thread["taint"], judged} do
+        {taint, _} when taint != nil -> taint
+        {nil, {:tainted, reason}} -> reason
+        {nil, :clean} -> nil
+      end
+
+    {:reply, :ok, put_thread(state, thread_id, Map.put(thread, "taint", taint))}
+  end
+
+  # A turn event, from the feed that delivers it. `{:judge, thread_id}` asks the feed to
+  # read the thread's earlier turns (`from_history/1`) and answer `{:judged, ...}`.
+  def handle_call({:heard, event}, {feed, _tag}, state) do
+    state = state |> follow(feed) |> dropped(event)
+    {reply, state} = heard(event, state)
+    {:reply, reply, %{state | unsure: max(state.unsure - 1, 0)}}
+  end
+
+  def handle_call({:project, project_id}, _from, state) do
+    reply =
+      case state.projects[project_id] do
+        {value, at} -> if System.monotonic_time(:millisecond) - at < @project_ttl_ms, do: value
+        nil -> nil
+      end
+
+    {:reply, reply, state}
+  end
+
+  # The feed went down with whatever events it still held, and those sent until the next
+  # one starts are lost.
+  @impl GenServer
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{feed: {_, ref}} = state),
+    do: {:noreply, %{missed(state) | feed: nil}}
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl GenServer
+  def handle_cast({:project, project_id, value}, state),
+    do:
+      {:noreply, put_in(state.projects[project_id], {value, System.monotonic_time(:millisecond)})}
+
+  defp user_scope(_graph, "user"), do: {:ok, "You"}
+
+  defp user_scope(graph, key) do
+    case graph["scopes"][key] do
+      %{"title" => title} -> {:ok, title}
+      nil -> {:error, "There is no such memory."}
+    end
+  end
+
+  defp put_thread(state, thread_id, thread), do: put_in(state.threads[thread_id], thread)
+
+  @missed "the memory plugin missed some of what agents did"
+
+  defp heard(%{"type" => "turn.started", "threadId" => thread_id} = event, state)
+       when is_binary(thread_id) do
+    by = %{"provider" => event["provider"], "model" => event["model"]}
+    known = state.threads[thread_id]
+    # A start that may have been sent before events the feed missed is followed by
+    # events the plugin never heard, of this thread too.
+    unsure = if state.unsure > 0, do: @missed
+
+    cond do
+      event["newConversation"] == true ->
+        taint = if unsure, do: (known || %{})["taint"] || unsure
+        {:ok, put_thread(state, thread_id, Map.put(by, "taint", taint))}
+
+      known != nil and known["status"] != "judging" ->
+        thread =
+          known
+          |> Map.merge(by)
+          |> Map.delete("status")
+          |> Map.update("taint", unsure, &(&1 || unsure))
+
+        {:ok, put_thread(state, thread_id, thread)}
+
+      true ->
+        thread = by |> Map.put("status", "judging") |> Map.put("taint", unsure)
+        {{:judge, thread_id}, put_thread(state, thread_id, thread)}
+    end
+  end
+
+  defp heard(%{"type" => "turn.item", "threadId" => thread_id, "tool" => tool}, state)
+       when is_binary(thread_id) do
+    if Guard.external?(tool) do
+      thread = state.threads[thread_id] || %{"status" => "unfollowed"}
+      thread = Map.update(thread, "taint", "it called #{tool}", &(&1 || "it called #{tool}"))
+      {:ok, put_thread(state, thread_id, thread)}
+    else
+      {:ok, state}
+    end
+  end
+
+  defp heard(_event, state), do: {:ok, state}
+
+  # The feed tells the next event it delivers how many it dropped, and how many were
+  # still waiting behind that one (`HalC2.Plugins.Feed`): those, and it, may have been
+  # sent before the dropped ones.
+  defp dropped(state, %{"dropped" => n} = event) when is_integer(n) and n > 0 do
+    waiting = if is_integer(event["waiting"]), do: event["waiting"], else: 0
+    %{missed(state) | unsure: max(state.unsure, waiting + 1)}
+  end
+
+  defp dropped(state, _event), do: state
+
+  # The feed delivering events. One that is not the feed the plugin heard before
+  # replaced a feed that went down: what the old one held, and what was sent while
+  # there was none, is lost. A new feed hears only what was sent after it started.
+  defp follow(%{feed: {feed, _}} = state, feed), do: state
+
+  defp follow(state, feed) do
+    state =
+      case state.feed do
+        nil ->
+          state
+
+        {_old, ref} ->
+          Process.demonitor(ref, [:flush])
+          %{missed(state) | unsure: 0}
+      end
+
+    %{state | feed: {feed, Process.monitor(feed)}}
+  end
+
+  # A feed that went down without the plugin hearing of it yet.
+  defp feed_lost(%{feed: {feed, ref}} = state) do
+    if Process.alive?(feed) do
+      state
+    else
+      Process.demonitor(ref, [:flush])
+      %{missed(state) | feed: nil}
+    end
+  end
+
+  defp feed_lost(state), do: state
+
+  # Every thread the plugin follows may have done what it did not hear.
+  defp missed(state) do
+    threads =
+      Map.new(state.threads, fn {id, thread} ->
+        {id, Map.update(thread, "taint", @missed, &(&1 || @missed))}
+      end)
+
+    %{state | threads: threads}
+  end
+
+  # Why a write from a thread waits for the user, or nil when it need not.
+  defp review_reason(_thread, :busy),
+    do: "the memory plugin has not caught up with what agents did"
+
+  defp review_reason(nil, _fed), do: "the memory plugin has not followed this thread's turn"
+
+  defp review_reason(%{"status" => status}, _fed) when status in ["judging", "unfollowed"],
+    do: "the memory plugin has not followed this thread's turn"
+
+  defp review_reason(%{"taint" => taint}, _fed) when is_binary(taint),
+    do: "this conversation took in outside content (#{taint})"
+
+  defp review_reason(_thread, _fed), do: nil
+
+  defp held_message(held),
+    do: "Memory is held: #{held} The user can read it again or start afresh on the Memory page."
+
+  # --- keeping it ------------------------------------------------------------------------
+
+  defp path do
+    {:ok, Path.join(Host.data_dir(@id), @file_name)}
+  rescue
+    error in File.Error ->
+      {:error, "#{@file_name}'s folder could not be made (#{:file.format_error(error.reason)})."}
+  end
+
+  # A name beside `path` for the unreadable file that no file set aside before has.
+  defp aside(path, at, n) do
+    name = if n == 0, do: "#{path}.unreadable-#{at}", else: "#{path}.unreadable-#{at}-#{n}"
+    if File.exists?(name), do: aside(path, at, n + 1), else: name
+  end
+
+  defp load(state) do
+    with {:ok, path} <- path(),
+         {:ok, text} <- read_file(path) do
+      case JSON.decode(text) do
+        {:ok, graph} ->
+          if Graph.valid?(graph),
+            do: %{state | graph: graph},
+            else: hold(state, "#{@file_name} is not memory this plugin can read.")
+
+        _ ->
+          hold(state, "#{@file_name} is not memory this plugin can read.")
+      end
+    else
+      :none -> %{state | graph: Graph.new()}
+      {:error, message} -> hold(state, message)
+    end
+  end
+
+  defp read_file(path) do
+    case File.read(path) do
+      {:ok, text} -> {:ok, text}
+      {:error, :enoent} -> :none
+      {:error, reason} -> {:error, "#{@file_name} could not be read (#{reason})."}
+    end
+  end
+
+  defp hold(state, message) do
+    Logger.warning("memory is held: #{message}")
+    %{state | held: message, graph: Graph.new()}
+  end
+
+  # Saves the graph and tells the page. A graph that cannot be saved is still kept in
+  # memory, and the page says so.
+  defp changed(state, graph) do
+    state = %{state | graph: graph}
+
+    saved =
+      with {:ok, file} <- path(),
+           tmp = file <> ".tmp",
+           :ok <- File.write(tmp, JSON.encode!(graph)),
+           do: File.rename(tmp, file)
+
+    state =
+      case saved do
+        :ok ->
+          Map.delete(state, :unsaved)
+
+        {:error, reason} ->
+          Logger.warning("memory could not be saved: #{inspect(reason)}")
+
+          Map.put(
+            state,
+            :unsaved,
+            "Memory could not be saved (#{reason}); changes last until the MC stops."
+          )
+      end
+
+    publish(state)
+  end
+
+  defp publish(state) do
+    state = %{state | revision: state.revision + 1}
+    Host.publish(@id, @topic, summary(state))
+    state
+  end
+
+  @doc false
+  # What the page shows without opening a scope: each scope's size, and the proposals
+  # waiting with what each would change.
+  def summary(state) do
+    scopes =
+      for {key, scope} <- Map.put_new(state.graph["scopes"], "user", nil) do
+        scope = scope || %{"title" => "You", "entities" => %{}, "relations" => []}
+
+        %{
+          "key" => key,
+          "title" => scope["title"] || key,
+          "kind" => kind(key),
+          "entities" => map_size(scope["entities"]),
+          "observations" =>
+            scope["entities"]
+            |> Map.values()
+            |> Enum.map(&length(&1["observations"]))
+            |> Enum.sum(),
+          "relations" => length(scope["relations"])
+        }
+      end
+      |> Enum.sort_by(&{&1["key"] != "user", String.downcase(&1["title"])})
+
+    %{
+      "revision" => state.revision,
+      "scopes" => scopes,
+      "pending" => state.graph["pending"],
+      "held" => state.held,
+      "unsaved" => Map.get(state, :unsaved)
+    }
+  end
+
+  defp kind("user"), do: "user"
+  defp kind("git:" <> _), do: "repository"
+  defp kind(_key), do: "project"
+
+  defp scope_view(key, nil),
+    do: %{"key" => key, "title" => "You", "entities" => [], "relations" => []}
+
+  defp scope_view(key, scope) do
+    %{
+      "key" => key,
+      "title" => scope["title"] || key,
+      "entities" =>
+        scope["entities"] |> Map.values() |> Enum.sort_by(&String.downcase(&1["name"])),
+      "relations" => scope["relations"]
+    }
+  end
+
+  defp now, do: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+end
