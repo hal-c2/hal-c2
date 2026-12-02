@@ -65,6 +65,19 @@ defmodule HalC2.Flows.Nodes.Schedule do
     round(minutes * 60_000)
   end
 
+  @impl true
+  def validate(config) do
+    case text(config, "timeOfDay") do
+      nil ->
+        :ok
+
+      time ->
+        if Regex.match?(~r/^([01]?\d|2[0-3]):([0-5]\d)$/, String.trim(time)),
+          do: :ok,
+          else: {:error, "The time of day must be HH:MM, such as 09:30."}
+    end
+  end
+
   @doc "The node's schedule, as a timer record and the scheduled tasks form hold it."
   def schedule(config) do
     case text(config, "timeOfDay") do

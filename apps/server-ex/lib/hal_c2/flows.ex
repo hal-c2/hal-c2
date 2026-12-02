@@ -223,7 +223,10 @@ defmodule HalC2.Flows do
   def add_node(%{"flowId" => flow_id, "type" => type, "position" => position} = input) do
     with :ok <- position(position),
          {:ok, spec} <- node_type(type),
-         config = defaults(spec) |> Map.merge(clean(input["config"])),
+         config =
+           defaults(spec)
+           |> Map.merge(clean(input["config"]))
+           |> edited_schedule(type, clean(input["config"])),
          :ok <- NodeTypes.validate(type, config) do
       node = %{
         "id" => HalC2.Environment.uuid4(),
@@ -264,6 +267,7 @@ defmodule HalC2.Flows do
               {key, nil}, acc -> Map.delete(acc, key)
               {key, value}, acc -> Map.put(acc, key, value)
             end)
+            |> edited_schedule(node["type"], input["config"] || %{})
 
           next =
             node
@@ -1029,6 +1033,27 @@ defmodule HalC2.Flows do
   end
 
   def schedule_config(_schedule), do: %{"everyMinutes" => 60}
+
+  # A task-backed schedule holds its interval as both `everyMs` and
+  # `everyMinutes` (`schedule_config/1` writes the pair, and the read prefers
+  # the milliseconds, which is how a legacy count under the minute floor
+  # reads back). An edit that sets only the minutes the editor exposes must
+  # not leave the stale millisecond count in charge, and one that sets only
+  # milliseconds refreshes the minutes beside it, as a task save writes them.
+  defp edited_schedule(config, "trigger.schedule", changes) do
+    cond do
+      changes["everyMinutes"] != nil and changes["everyMs"] == nil ->
+        Map.delete(config, "everyMs")
+
+      is_integer(changes["everyMs"]) and changes["everyMinutes"] == nil ->
+        Map.put(config, "everyMinutes", changes["everyMs"] / 60_000)
+
+      true ->
+        config
+    end
+  end
+
+  defp edited_schedule(config, _type, _changes), do: config
 
   @doc "A prompt-sending node's config for a scheduled task's destination and launch."
   def send_config(task) do
