@@ -101,6 +101,40 @@ defmodule HalC2.Steps.Plugins.WebPush do
     Map.put(context, :heard_flow, id)
   end
 
+  # The upgrade file's background (features/plugins/web-push-upgrade.feature):
+  # a paired phone registered with the core alone, no plugin anywhere yet.
+  step "a phone registered for push with an MC that still sent push itself", context do
+    Mc.ensure(PushPhone)
+    PushPhone.stand_in_delivery()
+
+    {:ok, access, _, _} =
+      HalC2.Auth.exchange(HalC2.Auth.create_pairing_token(context.mc.store), %{
+        "label" => "Phone"
+      })
+
+    {:ok, ticket, _} = HalC2.Auth.issue_ticket(access)
+
+    context
+    |> Map.merge(%{mc_name: "My MacBook", push: %{}, distributor: "ntfy"})
+    |> World.put_client("phone", Mc.connect(context.mc, "wsTicket=#{ticket}"))
+    |> World.create_project("shop")
+    |> Map.put(:phone, PushPhone.start("/ntfy/up-phone"))
+    |> register()
+  end
+
+  # A start's plugin half: the host scans, finds the bundled package the update
+  # shipped (nothing of the user's replaces it), and runs its migration over
+  # what the old MC left — here, the phone's registration.
+  step "the MC is updated and starts again", context do
+    context |> Fixtures.ensure() |> Fixtures.rescan()
+  end
+
+  step "the user was never asked to approve the web-push plugin", context do
+    assert %{"status" => "running", "source" => "bundled"} = Fixtures.entry(@id)
+    assert HalC2.Plugins.granted(@id) == ["push:deliver"]
+    context
+  end
+
   step "the phone's endpoint answers that it is gone", context do
     PushPhone.answer(context.phone, [410])
     context
@@ -170,7 +204,8 @@ defmodule HalC2.Steps.Plugins.WebPush do
   # The core hands its alert event out, then the plugin's deliveries land.
   defp drain do
     :ok = Push.drain()
-    apply(HalC2Plugins.WebPush, :drain, [])
+    if Code.ensure_loaded?(HalC2Plugins.WebPush), do: apply(HalC2Plugins.WebPush, :drain, [])
+    :ok
   end
 
   # The flow's runs once one of them ended and none is going, waited for on its

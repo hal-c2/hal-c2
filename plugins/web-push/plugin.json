@@ -4,7 +4,10 @@
   "version": "0.1.0",
   "apiVersion": 1,
   "description": "Tells your phones when an agent finishes, fails or needs you. The MC decides an alert is due; this plugin carries it to every phone registered for push, encrypted for that phone, through the UnifiedPush distributor you picked on it (ntfy, NextPush, your own) — no HAL-C2-hosted service in between. A phone's muted threads and quiet hours, which it registers with, are honoured here, and a phone that follows live activity gets the activity card as it changes. It also ships a notify node and a flow that runs the MC's alert into it, so an alert can travel through a flow of yours on its way to the phones. Notifications inside the apps themselves are the clients' own and need no plugin.",
-  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "author": {
+    "name": "HAL-C2",
+    "url": "https://github.com/hal-c2/hal-c2"
+  },
   "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/web-push",
   "license": "MIT",
   "icon": "assets/icon.svg",
@@ -31,5 +34,10 @@
         "permissions": ["push:deliver"]
       }
     ]
+  },
+  "defaultEnabled": true,
+  "migration": {
+    "fromStoreMeta": ["push:"],
+    "grantPermissions": ["push:deliver"]
   }
 }

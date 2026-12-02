@@ -1544,19 +1544,29 @@ defmodule HalC2.Plugins do
         migration = plugin.manifest[:migration],
         migration != nil do
       asked = Enum.map(permissions(plugin), & &1["id"])
+      meta? = meta_used?(migration)
 
       if not HalC2.Settings.unreadable?() and
            match?(
              {:migrated, _},
-             HalC2.Plugins.Migration.apply(HalC2.Settings.settings(), id, migration, asked)
+             HalC2.Plugins.Migration.apply(HalC2.Settings.settings(), id, migration, asked, meta?)
            ) do
         HalC2.Settings.update(fn settings ->
-          elem(HalC2.Plugins.Migration.apply(settings, id, migration, asked), 1)
+          elem(HalC2.Plugins.Migration.apply(settings, id, migration, asked, meta?), 1)
         end)
       end
     end
 
     :ok
+  end
+
+  # Whether the store holds meta under one of the migration's prefixes: the old
+  # feature's own data (a push registration, say), which no migration moves.
+  defp meta_used?(migration) do
+    prefixes = migration[:from_store_meta] || []
+
+    prefixes != [] and Process.whereis(HalC2.Store) != nil and
+      Enum.any?(prefixes, &(HalC2.Store.metas(HalC2.Store.path(), &1) != %{}))
   end
 
   # A version that stops asking for a permission gives it up, so a later one that

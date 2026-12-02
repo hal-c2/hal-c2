@@ -84,6 +84,7 @@ defmodule HalC2.Plugins.Package do
               {:map, %{},
                %{
                  "fromSettingsKeys" => {:list, :text},
+                 "fromStoreMeta" => {:list, :text},
                  "moveSettings" => {:record, :text},
                  "grantPermissions" => {:list, :text}
                }}
@@ -638,6 +639,11 @@ defmodule HalC2.Plugins.Package do
       from_settings_keys:
         if(is_list(migration["fromSettingsKeys"]),
           do: Enum.filter(migration["fromSettingsKeys"], &is_binary/1),
+          else: []
+        ),
+      from_store_meta:
+        if(is_list(migration["fromStoreMeta"]),
+          do: Enum.filter(migration["fromStoreMeta"], &is_binary/1),
           else: []
         ),
       move_settings:

@@ -301,7 +301,8 @@ defmodule HalC2.Steps.Mobile.Notifications do
   # The core hands its alert event out, then the plugin's deliveries land.
   defp drain do
     :ok = Push.drain()
-    apply(HalC2Plugins.WebPush, :drain, [])
+    if Code.ensure_loaded?(HalC2Plugins.WebPush), do: apply(HalC2Plugins.WebPush, :drain, [])
+    :ok
   end
 
   defp quiet_hours(context, quiet) do
