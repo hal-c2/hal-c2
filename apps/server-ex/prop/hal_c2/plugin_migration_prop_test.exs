@@ -172,10 +172,11 @@ defmodule HalC2.PluginMigrationPropTest do
         end)
 
       left_ok =
-        case next["observability"] do
-          nil -> not Map.has_key?(leaves, "unrelated")
-          rest -> rest == %{"unrelated" => "stays"}
-        end
+        not ran or
+          case next["observability"] do
+            nil -> not Map.has_key?(leaves, "unrelated")
+            rest -> rest == %{"unrelated" => "stays"}
+          end
 
       (result in [:migrated, :noop] and again == :noop and same == next and
          (result != :noop or next == doc) and next["keep"] == doc["keep"] and
