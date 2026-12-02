@@ -104,7 +104,9 @@ it, and only something new it asks for waits for you.
 
 A plugin you add yourself is off until you turn it on; it cannot turn itself
 on. (A bundled plugin that replaces something that was on by default is on
-until you turn it off.) Turning it on shows what it asks to
+until you turn it off, and a folder that takes a bundled plugin's place
+keeps that plugin's default; a new name of your own still starts off.)
+Turning it on shows what it asks to
 do, such as commenting on pull requests or starting threads, and why. It runs
 only if you accept, and an update that asks for more waits until you accept
 again. Plugins that run code on the MC say so: they can do anything the MC can.
