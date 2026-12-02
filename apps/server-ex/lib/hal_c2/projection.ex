@@ -59,6 +59,7 @@ defmodule HalC2.Projection do
       "title" => JS.get(project, "title"),
       "workspaceRoot" => JS.get(project, "workspaceRoot"),
       "defaultModelSelection" => JS.json(JS.get(project, "defaultModelSelection")),
+      "trusted" => JS.get(project, "trusted") != false,
       "scripts" => JS.json(JS.get(project, "scripts") || []),
       "createdAt" => JS.get(project, "createdAt"),
       "updatedAt" => JS.get(project, "updatedAt")

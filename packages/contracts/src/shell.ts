@@ -369,6 +369,8 @@ export const ShellWorkspaceState = Schema.Struct({
   threadKey: Schema.String,
   projectTitle: Schema.NullOr(Schema.String),
   projectRoot: Schema.NullOr(Schema.String),
+  /** Absent from older shells means trusted. */
+  projectTrusted: Schema.optional(Schema.Boolean),
   threadTitle: Schema.String,
   isDraft: Schema.Boolean,
   envMode: ShellWorkspaceEnvMode,

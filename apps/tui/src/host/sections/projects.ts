@@ -92,11 +92,11 @@ export function parseHosts(typed: string): string[] {
 export const RUN_PROJECT_ACTION = "project.action.run";
 
 /**
- * Projects: each one's folder, where its new threads start, where its agent
- * sessions load its environment from and whether they run in the sandbox (the
- * MC's settings), its actions (named
- * commands, run in the open thread's terminal) with what its hal-c2.json
- * offers to import, and removing it from HAL-C2. Changes go to the MC as
+ * Projects: each one's folder and workspace trust, where its new threads start,
+ * where its agent sessions load its environment from and whether they run in
+ * the sandbox (the MC's settings), its actions (named commands, run in the open
+ * thread's terminal after the trust check) with what its hal-c2.json offers to
+ * import, and removing it from HAL-C2. Changes go to the MC as
  * `project.update`; the page follows the shell snapshot. Removing a project and
  * the palette's run entries are the workspace feature's (`features/workspace.ts`).
  */
@@ -296,7 +296,31 @@ export function projectsSection(
     );
   };
 
+  const changeTrust = (target: ShellProject, trusted: boolean) => {
+    void host.track(client.updateProject(target.id as never, { trusted })).then(
+      () => {
+        host.status(
+          trusted ? `Trusted ${target.title}.` : `${target.title} is untrusted.`,
+          "success",
+        );
+        host.refresh();
+      },
+      (cause: unknown) => host.status(`Could not save project trust: ${errorText(cause)}`, "error"),
+    );
+  };
+
+  const askToTrust = (target: ShellProject) => {
+    host.confirm(
+      `Trust ${target.title}? Repository-supplied setup scripts, project actions and environment commands may run.`,
+      () => changeTrust(target, true),
+    );
+  };
+
   const run = (target: ShellProject, script: ProjectScript) => {
+    if (target.trusted === false) {
+      askToTrust(target);
+      return;
+    }
     if (!options.runAction(target.id, script)) {
       host.status(`Open a thread in ${target.title} to run its actions.`, "warning");
     }
@@ -340,7 +364,7 @@ export function projectsSection(
         kind: "row",
         id: `project-${entry.id}`,
         label: entry.title,
-        value: entry.workspaceRoot,
+        value: entry.trusted === false ? `Untrusted · ${entry.workspaceRoot}` : entry.workspaceRoot,
         clip: true,
         run: () => {
           view = { kind: "project", projectId: entry.id };
@@ -383,6 +407,17 @@ export function projectsSection(
   const projectPage = (target: ShellProject): SectionPage => {
     const items: SectionItem[] = [
       { kind: "row", id: "folder", label: "Folder", value: target.workspaceRoot },
+      {
+        kind: "row",
+        id: "trust",
+        label: "Workspace trust",
+        value:
+          target.trusted === false
+            ? "Untrusted · repository commands deferred"
+            : "Trusted · repository commands may run",
+        tone: target.trusted === false ? "warning" : "text",
+        run: () => (target.trusted === false ? askToTrust(target) : changeTrust(target, false)),
+      },
       workspaceRow(target),
       ...environmentRows(target),
       ...sandboxRows(target),

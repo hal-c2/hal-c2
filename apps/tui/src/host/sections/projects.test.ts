@@ -26,6 +26,35 @@ function boot() {
 const overrides = (document: { settings: Record<string, unknown> }) =>
   (document.settings.projectSettingsOverrides as Record<string, Record<string, unknown>>)?.p1;
 
+describe("workspace trust", () => {
+  it("shows an untrusted project, asks before trusting it, and can reverse trust", async () => {
+    const { fake, host, text } = boot();
+    fake.connect();
+    const current = fake.latestShell();
+    fake.emitShell({
+      ...current,
+      projects: current.projects.map((project) => ({ ...project, trusted: false })),
+    });
+
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Workspace trust\s+Untrusted · repository commands deferred/);
+
+    host.dispatch("section.activate", { id: "trust" });
+    expect(host.state.get("mode")).toBe("sectionConfirm");
+    host.dispatch("section.confirm.yes");
+    await host.settled();
+    expect(fake.latestShell().projects[0]?.trusted).toBe(true);
+    expect(text()).toMatch(/Workspace trust\s+Trusted · repository commands may run/);
+
+    host.dispatch("section.activate", { id: "trust" });
+    await host.settled();
+    expect(fake.latestShell().projects[0]?.trusted).toBe(false);
+    expect(text()).toMatch(/Workspace trust\s+Untrusted · repository commands deferred/);
+    host.destroy();
+  });
+});
+
 describe("project environment", () => {
   it("is off until chosen, cycles through its sources and back to off", async () => {
     const { fake, host, document, text } = boot();

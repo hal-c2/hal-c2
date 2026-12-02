@@ -1,7 +1,7 @@
 //! `projectSettings`, desktop-qt's ProjectSettingsController: Settings →
 //! Project. The picked logical project's name and icon, which every checkout
-//! in the scope takes (`project.update` on each, in turn), its checkouts and
-//! removing them ([`projects::ask_to_remove`] asks first), and how new
+//! in the scope takes (`project.update` on each, in turn), its workspace trust,
+//! checkouts and removing them ([`projects::ask_to_remove`] asks first), and how new
 //! threads start: the model, permissions, workspace and worktree submodules,
 //! and whether its agents run in the sandbox and which more hosts they reach,
 //! as the project's overrides or, with no project picked, the environments'
@@ -331,6 +331,18 @@ impl Controller for ProjectSettings {
             "rename" => self.rename(engine, text(payload, "title").trim()),
             "icon" => self.set_icon(engine, payload),
             "remove" => self.remove(engine, text(payload, "key")),
+            "trust" => {
+                let mut fields = Map::new();
+                fields.insert(
+                    "trusted".into(),
+                    payload
+                        .get("value")
+                        .and_then(Json::as_bool)
+                        .unwrap_or(false)
+                        .into(),
+                );
+                self.update(engine, fields, "Failed to update project trust");
+            }
             "model" => self.set_model(engine, text(payload, "key")),
             "reset" => self.reset(engine, text(payload, "key")),
             "inspect" => {
@@ -974,6 +986,7 @@ impl ProjectSettings {
                 .unwrap_or_default(),
             );
             let mut custom = false;
+            let mut trusted = true;
             let mut listed = Vec::new();
             for member in &checkouts {
                 let own = Json::Object(
@@ -985,6 +998,7 @@ impl ProjectSettings {
                 custom = custom
                     || own.get("projectIcon").is_some_and(|icon| !icon.is_null())
                     || !text(&own, "faviconPath").is_empty();
+                trusted = trusted && own.get("trusted").and_then(Json::as_bool).unwrap_or(true);
                 listed.push(json!({
                     "key": member.key(),
                     "environment": scope.label(engine, &member.environment_id),
@@ -993,6 +1007,7 @@ impl ProjectSettings {
             }
             let icon = row.get("projectIcon").cloned().unwrap_or(Json::Null);
             published["name"] = self.display_name(engine).into();
+            published["trusted"] = trusted.into();
             published["icon"] = json!({
                 "label": icon_label(&row),
                 "emoji": text(&icon, "emoji"),

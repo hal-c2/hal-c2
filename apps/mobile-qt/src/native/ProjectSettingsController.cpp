@@ -1,6 +1,6 @@
 // Settings → Project: the picked logical project's name and icon, which
 // every checkout in the scope takes (`project.update` on each, in turn), its
-// checkouts and removing them (ProjectController asks first), and how new
+// workspace trust, checkouts and removing them (ProjectController asks first), and how new
 // threads start: the model, permissions, workspace, worktree submodules and
 // where sessions load the project's environment from, and whether its agents
 // run in the sandbox and which more hosts they reach, as the project's overrides or, with no project picked, the environments'
@@ -224,6 +224,8 @@ public:
              QStringLiteral("Failed to update project icon"));
     } else if (name == QLatin1String("remove")) {
       remove(input.value(QStringLiteral("key")).toString());
+    } else if (name == QLatin1String("trust")) {
+      update({{QStringLiteral("trusted"), input.value(QStringLiteral("value")).toBool()}}, QStringLiteral("Failed to update project trust"));
     } else if (name == QLatin1String("model")) {
       setModel(input.value(QStringLiteral("key")).toString());
     } else if (name == QLatin1String("sandbox")) {
@@ -601,6 +603,7 @@ private:
       }
       const int count = int(checkouts.size());
       published.insert(QStringLiteral("name"), displayName());
+      published.insert(QStringLiteral("trusted"), std::all_of(checkouts.cbegin(), checkouts.cend(), [](const sidebar::Project& member) { return member.trusted; }));
       published.insert(QStringLiteral("icon"),
                        QVariantMap{{QStringLiteral("label"), iconLabel(row)},
                                    {QStringLiteral("emoji"), at(row.value(QLatin1String("projectIcon")).toObject(), "emoji")},
