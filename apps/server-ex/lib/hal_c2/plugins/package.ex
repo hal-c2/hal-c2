@@ -76,7 +76,15 @@ defmodule HalC2.Plugins.Package do
                 %{"label" => :text, "description" => :string, "exec" => :bool}}},
             "execCalls" => {:list, :text},
             "contributes" => @contributes,
-            "threadsStay" => :bool
+            "threadsStay" => :bool,
+            "defaultEnabled" => :bool,
+            "migration" =>
+              {:map, %{},
+               %{
+                 "fromSettingsKeys" => {:list, :text},
+                 "moveSettings" => {:record, :text},
+                 "grantPermissions" => {:list, :text}
+               }}
           }}
   # `PackagePath`'s pattern: never absolute, never `..`.
   @path ~r/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.\/-]+$/
@@ -371,6 +379,9 @@ defmodule HalC2.Plugins.Package do
       problem = undeclared_node_permission(json) ->
         {:error, "plugin.json #{problem}"}
 
+      problem = migration_problem(json) ->
+        {:error, "plugin.json #{problem}"}
+
       type = core_node_type(json) ->
         {:error, "plugin.json names a node type #{type}, which is HAL-C2's own."}
 
@@ -411,6 +422,10 @@ defmodule HalC2.Plugins.Package do
     |> Enum.find_value(fn {item, i} -> misshapen(item, shape, "#{at}[#{i}]") end)
   end
 
+  defp misshapen(value, {:record, shape}, at) when is_map(value) do
+    Enum.find_value(value, fn {key, item} -> misshapen(item, shape, under(at, key)) end)
+  end
+
   defp misshapen(value, :text, _at) when is_binary(value) and value != "", do: nil
 
   defp misshapen(value, :slug, at) when is_binary(value) do
@@ -432,6 +447,7 @@ defmodule HalC2.Plugins.Package do
   defp misshapen(value, :bool, _at) when is_boolean(value), do: nil
   defp misshapen(_value, :bool, at), do: "#{at} must be true or false"
   defp misshapen(_value, {:map, _, _}, at), do: "#{at} must be an object"
+  defp misshapen(_value, {:record, _}, at), do: "#{at} must be an object"
   defp misshapen(_value, {:list, _}, at), do: "#{at} must be a list"
   defp misshapen(_value, :int, at), do: "#{at} must be a whole number"
   defp misshapen(_value, _text, at), do: "#{at} must be text"
@@ -480,6 +496,32 @@ defmodule HalC2.Plugins.Package do
           "gives the node type #{inspect(node_type["type"])} the permission #{inspect(id)}, which the plugin does not ask for."
       end
     end)
+  end
+
+  # A migration may grant only what the plugin asks for, and may move an old
+  # setting only to a setting the plugin declares (`HalC2.Plugins.Migration`).
+  defp migration_problem(json) do
+    migration = json["migration"]
+    asked = MapSet.new(list(json["permissions"]), & &1["id"])
+    declared = MapSet.new(list(json["settings"]), & &1["key"])
+
+    cond do
+      not is_map(migration) ->
+        nil
+
+      id =
+          Enum.find(migration["grantPermissions"] || [], &(not MapSet.member?(asked, &1))) ->
+        "gives its migration the permission #{inspect(id)}, which the plugin does not ask for."
+
+      key =
+          Enum.find_value(migration["moveSettings"] || %{}, fn {_from, to} ->
+            if not MapSet.member?(declared, to), do: to
+          end) ->
+        "moves an old setting to #{inspect(key)}, which is not one of its settings."
+
+      true ->
+        nil
+    end
   end
 
   # Each shipped flow's file is there and holds a flow (`HalC2.Flows.Overrides.base/1`).
@@ -582,7 +624,32 @@ defmodule HalC2.Plugins.Package do
             reason: permission["reason"]
           }
         end,
+      default_enabled: json["defaultEnabled"] == true,
+      migration: migration(json["migration"]),
       package: json
     }
   end
+
+  # The migration as `HalC2.Plugins.Migration` reads it, or nil.
+  defp migration(%{} = migration) do
+    %{
+      from_settings_keys:
+        if(is_list(migration["fromSettingsKeys"]),
+          do: Enum.filter(migration["fromSettingsKeys"], &is_binary/1),
+          else: []
+        ),
+      move_settings:
+        if(is_map(migration["moveSettings"]),
+          do: Map.filter(migration["moveSettings"], fn {_from, to} -> is_binary(to) end),
+          else: %{}
+        ),
+      grant_permissions:
+        if(is_list(migration["grantPermissions"]),
+          do: Enum.filter(migration["grantPermissions"], &is_binary/1),
+          else: []
+        )
+    }
+  end
+
+  defp migration(_), do: nil
 end
