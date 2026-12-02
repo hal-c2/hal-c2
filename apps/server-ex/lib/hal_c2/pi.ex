@@ -109,7 +109,8 @@ defmodule HalC2.Pi do
   (`HalC2.Mcp.for_agent/2`'s server), `:ephemeral` (no session file), `:bare` (no
   extensions and no tools, for a short-lived process that only copies a session),
   `:trusted` (false disables discovered extensions, MCP and project files while keeping
-  HAL-C2's explicit extension), and `:extra` (arguments after HAL-C2's own).
+  HAL-C2's explicit extension, and has Pi ignore project-local files over the user's
+  `--approve` and Pi's own remembered trust), and `:extra` (arguments after HAL-C2's own).
   """
   def launch(instance, opts \\ []) do
     with {:ok, args} <- resolve_launch_args(HalC2.Acp.setting(instance, "launchArgs")) do
@@ -117,6 +118,8 @@ defmodule HalC2.Pi do
       ephemeral = Keyword.get(opts, :ephemeral, false)
       extension = not bare and not ephemeral
       args = if bare, do: without_extensions(args), else: args
+      untrusted = opts[:trusted] == false
+      args = if untrusted, do: without_approve(args), else: args
 
       # A short-lived Pi (discovery, text generation, a fork copy) runs offline:
       # Pi renews expired logins as it starts, and stopping it mid-renewal can
@@ -129,8 +132,9 @@ defmodule HalC2.Pi do
           if(ephemeral, do: ["--no-session"], else: []) ++
           offline ++
           args ++
-          if(opts[:trusted] == false,
+          if(untrusted,
             do: [
+              "--no-approve",
               "--no-extensions",
               "--no-mcp",
               "--no-context-files",
@@ -161,6 +165,18 @@ defmodule HalC2.Pi do
 
       {:ok, argv, env}
     end
+  end
+
+  # The user's `--approve` is dropped for an untrusted project, a flag's value kept.
+  defp without_approve(args) do
+    {kept, _value?} =
+      Enum.reduce(args, {[], false}, fn
+        arg, {kept, true} -> {[arg | kept], false}
+        arg, {kept, false} when arg in ["--approve", "-a"] -> {kept, false}
+        arg, {kept, false} -> {[arg | kept], arg in @with_value}
+      end)
+
+    Enum.reverse(kept)
   end
 
   # Drops the user's extension and tool picks (flags and their values), which

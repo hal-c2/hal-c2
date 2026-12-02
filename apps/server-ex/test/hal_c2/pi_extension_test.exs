@@ -51,4 +51,30 @@ defmodule HalC2.PiExtensionTest do
     assert {:ok, trusted, _env} = HalC2.Pi.launch("pi")
     refute "--no-mcp" in trusted
   end
+
+  # Pi keeps its own project trust (a folder approved before, or `defaultProjectTrust`),
+  # which `--no-approve` overrides for the run; the user's `--approve` does not undo it.
+  test "an untrusted workspace has Pi ignore project-local files over the user's --approve", %{
+    tmp_dir: dir
+  } do
+    Application.put_env(:hal_c2, :home, dir)
+
+    start_supervised!(HalC2.Settings)
+    {_, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"providers" => %{"pi" => %{"launchArgs" => "--approve --name -a"}}},
+        version
+      )
+
+    assert {:ok, argv, _env} = HalC2.Pi.launch("pi", trusted: false)
+    assert "--no-approve" in argv
+    refute "--approve" in argv
+    assert ["--name", "-a"] in Enum.chunk_every(argv, 2, 1, :discard)
+
+    assert {:ok, trusted, _env} = HalC2.Pi.launch("pi")
+    assert "--approve" in trusted
+    refute "--no-approve" in trusted
+  end
 end
