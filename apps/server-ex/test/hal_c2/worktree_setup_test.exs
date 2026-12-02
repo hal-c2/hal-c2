@@ -229,6 +229,21 @@ defmodule HalC2.WorktreeSetupTest do
     refute File.exists?(Path.join(snapshot["worktreePath"], "setup.txt"))
   end
 
+  # Regression (#1922 merge queue, WorktreeSetupScriptPropTest): a trusted record with
+  # an id was skipped. Its id is looked up first: a record not stored yet goes by its
+  # own flag, and only a store that cannot be read defers it.
+  test "a trusted record's saved setup script runs unless its store cannot be read",
+       %{repo: repo} do
+    script = %{"command" => "echo a", "name" => "a", "runOnWorktreeCreate" => true}
+    record = %{"id" => "not-stored", "scripts" => [script], "trusted" => true}
+
+    assert HalC2.WorktreeSetup.setup_script(record, repo, repo) == {:run, script}
+
+    stop_supervised!(HalC2.Store)
+    assert {:skip, detail} = HalC2.WorktreeSetup.setup_script(record, repo, repo)
+    assert detail =~ "project is not trusted"
+  end
+
   # The repository's own hal-c2.json lists a PowerShell variant after the POSIX one.
   @project_file JSON.encode!(%{
                   "scripts" => [
