@@ -180,6 +180,31 @@ defmodule HalC2.AgentMicroVMTest do
              %{"on" => true, "tier" => "microvm", "reason" => "checked: no"}
   end
 
+  test "an unsupported architecture is named, not called unsupported", %{dir: dir} do
+    os_type = Application.fetch_env(:hal_c2, :os_type)
+    system_architecture = Application.fetch_env(:hal_c2, :system_architecture)
+    Application.put_env(:hal_c2, :os_type, {:unix, :linux})
+    Application.put_env(:hal_c2, :system_architecture, ~c"aarch64-unknown-linux-gnu")
+
+    on_exit(fn ->
+      restore(:os_type, os_type)
+      restore(:system_architecture, system_architecture)
+    end)
+
+    configure(Path.join(dir, "image"), Path.join(dir, "kvm"))
+    assert {:error, reason} = MicroVM.check()
+    assert reason == "The agent microVM does not support aarch64 yet."
+    refute reason =~ "unsupported"
+
+    # x86_64 under either spelling is the supported architecture: the refusal
+    # moves on to the missing KVM device.
+    for triple <- [~c"x86_64-pc-linux-gnu", ~c"amd64-pc-linux-gnu"] do
+      Application.put_env(:hal_c2, :system_architecture, triple)
+      assert {:error, reason} = MicroVM.check()
+      assert reason =~ "/dev/kvm"
+    end
+  end
+
   defp spec(workspace) do
     %{
       driver: MicroVM,

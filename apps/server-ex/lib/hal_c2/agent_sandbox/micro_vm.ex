@@ -202,18 +202,38 @@ defmodule HalC2.AgentSandbox.MicroVM do
 
   defp platform do
     case {Application.get_env(:hal_c2, :os_type, :os.type()), arch()} do
-      {{:unix, :linux}, "x86_64"} -> :ok
-      {{:unix, :linux}, arch} -> {:error, "#{@purpose} does not support #{arch} yet."}
-      _ -> {:error, "#{@purpose} is supported only on Linux."}
+      {{:unix, :linux}, "x86_64"} ->
+        :ok
+
+      {{:unix, :linux}, arch} ->
+        {:error, "#{@purpose} does not support #{arch} yet."}
+
+      _ ->
+        {:error, "#{@purpose} is supported only on Linux."}
     end
   end
 
+  # The machine's architecture as users name it ("x86_64", "aarch64"), from the
+  # first segment of the system architecture triple; it also names the image
+  # directory, so an unsupported machine's (missing) image is looked for under
+  # its own name. Only x86_64 is supported today (#2012).
   defp arch do
-    arch = :erlang.system_info(:system_architecture) |> to_string()
+    arch =
+      Application.get_env(
+        :hal_c2,
+        :system_architecture,
+        :erlang.system_info(:system_architecture)
+      )
+      |> to_string()
 
-    if String.contains?(arch, "x86_64") or String.contains?(arch, "amd64"),
-      do: "x86_64",
-      else: "unsupported"
+    if String.contains?(arch, "x86_64") or String.contains?(arch, "amd64") do
+      "x86_64"
+    else
+      case String.split(arch, "-", parts: 2) do
+        [name | _] when name != "" -> name
+        _ -> "this machine's architecture"
+      end
+    end
   end
 
   # The device is the fixed /dev/kvm; its application-env override is for tests.
