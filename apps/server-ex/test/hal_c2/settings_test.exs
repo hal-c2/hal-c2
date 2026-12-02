@@ -68,6 +68,16 @@ defmodule HalC2.SettingsTest do
     refute Settings.hal_c2_subagents?()
   end
 
+  test "pull request wakes are on until the setting turns them off" do
+    assert Settings.pull_request_wakes?()
+
+    {:ok, 1} = Settings.put(%{"pullRequestWakesEnabled" => false}, 0)
+    refute Settings.pull_request_wakes?()
+
+    {:ok, 2} = Settings.put(%{"pullRequestWakesEnabled" => true}, 1)
+    assert Settings.pull_request_wakes?()
+  end
+
   test "settings stay readable while the settings server cannot answer" do
     doc = %{"enableAssistantStreaming" => false}
     assert {:ok, 1} = Settings.put(doc, 0)

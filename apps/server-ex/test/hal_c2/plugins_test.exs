@@ -80,6 +80,15 @@ defmodule HalC2.PluginsTest do
     refute_received {:hal_c2_plugin_topic, _, "notes", "t", _}
   end
 
+  test "what a flow published outlives a rescan, and goes with the flow" do
+    Plugins.publish("flow:f1", "t", 1)
+    Plugins.handle("rescan", %{})
+    assert {:ok, 1} = Plugins.subscribe_topic(self(), "flow:f1", "t")
+
+    Plugins.forget_flow("f1")
+    assert {:ok, nil} = Plugins.subscribe_topic(follower(), "flow:f1", "t")
+  end
+
   # Found by the plugin host's property: the model forgot nothing while an update held it.
   test "what a plugin published is forgotten once an update holds it for permissions" do
     running("notes")

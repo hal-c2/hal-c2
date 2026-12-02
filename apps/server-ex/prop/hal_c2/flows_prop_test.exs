@@ -19,6 +19,14 @@ defmodule HalC2.FlowsPropTest do
   edges come into it, one of them did, and is skipped otherwise; a required input
   nothing is connected to fails the step; and a step that ran got a value on exactly
   the inputs whose feeders completed.
+
+  The fourth is runs against what stops around them, over fires from two sources, runs
+  let go, the flow's `HalC2.Flows.Live` crashing or killed outright, and the flows'
+  processes restarting: a trigger joins the queued run of its own source and no other;
+  a Live that goes takes its run's task with it; what a crashed Live ran and queued ends
+  failed as it goes; what a killed one left ends failed once the next takes the flow
+  over, or the flows restart; and after a restart nothing shows as going and the flow,
+  which is on, has its Live again.
   """
 
   use ExUnit.Case, async: false
@@ -91,7 +99,8 @@ defmodule HalC2.FlowsPropTest do
                   payload: %{},
                   key: key,
                   summary: "Prop",
-                  coalesce: false
+                  coalesce: false,
+                  by_hand: true
                 })
 
               case runs[key] do
@@ -166,7 +175,14 @@ defmodule HalC2.FlowsPropTest do
 
       let {edges, fired} <-
             {list({choose(0, n - 1), choose(0, n - 1), oneof(~w(a b))}), oneof([0, 1])} do
-        edges = for {i, j, port} <- edges, i < j, j >= 2, do: {i, j, port}
+        # `prop.loose` has only `a`.
+        edges =
+          for {i, j, port} <- edges,
+              i < j,
+              j >= 2,
+              port == "a" or Enum.at(types, j) == "prop.strict",
+              do: {i, j, port}
+
         {types, Enum.uniq(edges), fired}
       end
     end
@@ -176,77 +192,330 @@ defmodule HalC2.FlowsPropTest do
     numtests: HalC2.Prop.numtests(60) do
     forall {types, edges, fired} <- gating_case() do
       trap_exit do
-        previous = Application.get_env(:hal_c2, :flow_node_types)
-        Application.put_env(:hal_c2, :flow_node_types, [Strict, Loose])
         start()
-        {:ok, flow} = Flows.create("Gating")
-
-        ids =
-          types
-          |> Enum.with_index()
-          |> Enum.map(fn {type, i} ->
-            {:ok, node} =
-              Flows.add_node(%{
-                "flowId" => flow["id"],
-                "type" => type,
-                "position" => %{"x" => 0, "y" => i * 100}
-              })
-
-            node["id"]
-          end)
-
-        # A port the type does not have is refused; the model keeps the edges taken.
-        taken =
-          for {i, j, port} <- edges,
-              match?(
-                {:ok, _},
-                Flows.connect(%{
-                  "flowId" => flow["id"],
-                  "from" => %{"nodeId" => Enum.at(ids, i), "port" => out(Enum.at(types, i))},
-                  "to" => %{"nodeId" => Enum.at(ids, j), "port" => port}
-                })
-              ),
-              do: {i, j, port}
-
-        {:ok, run, _} =
-          Live.call(flow["id"], %{
-            node_id: Enum.at(ids, fired),
-            payload: %{},
-            key: "gating",
-            summary: "Prop",
-            coalesce: false
-          })
-
-        values =
-          for {id, i} <- Enum.with_index(ids), into: %{} do
-            {i, HalC2.Flows.State.output(flow["id"], run["id"], id, "got")}
-          end
-
-        HalC2.Prop.stop_services()
-        restore(previous)
-
-        statuses =
-          for {id, i} <- Enum.with_index(ids), into: %{}, do: {i, run["nodes"][id]["status"]}
-
-        expected = gated(types, taken, fired)
-        got = for {i, v} <- values, v != nil, into: %{}, do: {i, v["value"]}
-
-        (statuses == Map.new(expected, fn {i, {status, _}} -> {i, status} end) and
-           got ==
-             for({i, {"completed", ports}} <- expected, ports != nil, into: %{}, do: {i, ports}))
-        |> when_fail(
-          IO.inspect(%{types: types, edges: taken, fired: fired, run: statuses, model: expected})
-        )
-        |> aggregate(Enum.map(Map.values(statuses), &String.to_atom/1))
+        HalC2.Prop.put_env(:flow_node_types, [Strict, Loose])
+        # Stopped whatever fails below, so the next case starts clean.
+        try do
+          gating(types, edges, fired)
+        after
+          HalC2.Prop.stop_services()
+        end
       end
     end
   end
 
+  defp gating(types, edges, fired) do
+    {:ok, flow} = Flows.create("Gating")
+
+    ids =
+      types
+      |> Enum.with_index()
+      |> Enum.map(fn {type, i} ->
+        {:ok, node} =
+          Flows.add_node(%{
+            "flowId" => flow["id"],
+            "type" => type,
+            "position" => %{"x" => 0, "y" => i * 100}
+          })
+
+        node["id"]
+      end)
+
+    # Every edge drawn joins ports the types have, so each is taken.
+    for {i, j, port} <- edges do
+      {:ok, _} =
+        Flows.connect(%{
+          "flowId" => flow["id"],
+          "from" => %{"nodeId" => Enum.at(ids, i), "port" => out(Enum.at(types, i))},
+          "to" => %{"nodeId" => Enum.at(ids, j), "port" => port}
+        })
+    end
+
+    {:ok, run, _} =
+      Live.call(flow["id"], %{
+        node_id: Enum.at(ids, fired),
+        payload: %{},
+        key: "gating",
+        summary: "Prop",
+        coalesce: false,
+        by_hand: true
+      })
+
+    values =
+      for {id, i} <- Enum.with_index(ids), into: %{} do
+        {i, HalC2.Flows.State.output(flow["id"], run["id"], id, "got")}
+      end
+
+    statuses =
+      for {id, i} <- Enum.with_index(ids), into: %{}, do: {i, run["nodes"][id]["status"]}
+
+    expected = gated(types, edges, fired)
+    got = for {i, v} <- values, v != nil, into: %{}, do: {i, v["value"]}
+
+    (statuses == Map.new(expected, fn {i, {status, _}} -> {i, status} end) and
+       got ==
+         for({i, {"completed", ports}} <- expected, ports != nil, into: %{}, do: {i, ports}))
+    |> when_fail(
+      IO.inspect(%{types: types, edges: edges, fired: fired, run: statuses, model: expected})
+    )
+    |> aggregate(Enum.map(Map.values(statuses), &String.to_atom/1))
+  end
+
+  # --- runs against crashes ----------------------------------------------------------
+
+  @stopped "The flow stopped during this run."
+  @restarted "The MC's flows restarted during this run."
+  # Every wait is for a message a run or a process sends; this only bounds a failing case.
+  @wait 10_000
+
+  property "runs end, and flows start again, whatever stops around them",
+    numtests: HalC2.Prop.numtests(30) do
+    forall steps <-
+             resize(
+               14,
+               list(
+                 frequency([
+                   {5, {:fire, oneof([0, 1])}},
+                   {3, :let_go},
+                   {1, :crash},
+                   {1, :kill},
+                   {1, :restart}
+                 ])
+               )
+             ) do
+      # More restarts than `HalC2.Flows.Supervisor`'s intensity (3 in 5 s) end it, as
+      # OTP should, and hand the restart to the supervisor above.
+      steps = restarts_at_most(steps, 3)
+
+      trap_exit do
+        start()
+        HalC2.Prop.put_env(:flow_node_types, HalC2.Test.FlowNodes.modules())
+        HalC2.Prop.put_env(:flow_test_hold, self())
+
+        try do
+          {flow_id, sources} = held_flow()
+          model = %{running: nil, queue: [], runs: %{}, orphans: []}
+
+          {_model, failures} =
+            Enum.reduce(steps, {model, []}, fn step, {model, failures} ->
+              {model, broke} = crash_step(step, model, flow_id, sources)
+              {model, failures ++ Enum.map(broke ++ crash_check(model, flow_id), &{step, &1})}
+            end)
+
+          (failures == [])
+          |> when_fail(IO.inspect(%{steps: steps, failures: failures}))
+          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :fire, else: &1)))
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  defp restarts_at_most(steps, n) do
+    {kept, _} =
+      Enum.flat_map_reduce(steps, 0, fn
+        :restart, seen when seen >= n -> {[], seen}
+        :restart, seen -> {[:restart], seen + 1}
+        step, seen -> {[step], seen}
+      end)
+
+    kept
+  end
+
+  # A flow that is on, whose two sources each feed a step that holds until let go.
+  defp held_flow do
+    {:ok, %{"id" => flow_id}} = Flows.create("Held")
+
+    [a, b, hold] =
+      for {type, y} <- [{"trigger.manual", 0}, {"trigger.manual", 100}, {"test.hold", 200}] do
+        {:ok, node} =
+          Flows.add_node(%{
+            "flowId" => flow_id,
+            "type" => type,
+            "position" => %{"x" => 0, "y" => y}
+          })
+
+        node["id"]
+      end
+
+    for source <- [a, b] do
+      {:ok, _} =
+        Flows.connect(%{
+          "flowId" => flow_id,
+          "from" => %{"nodeId" => source, "port" => "event"},
+          "to" => %{"nodeId" => hold, "port" => "value"}
+        })
+    end
+
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    {flow_id, [a, b]}
+  end
+
+  # One step against the flow: the model after it, and what broke while it ran.
+  defp crash_step({:fire, i}, model, flow_id, sources) do
+    {:ok, run_id} =
+      Live.fire(flow_id, %{
+        node_id: Enum.at(sources, i),
+        payload: %{},
+        key: HalC2.Environment.uuid4(),
+        summary: "Prop",
+        coalesce: true,
+        by_hand: true
+      })
+
+    # A Live that was killed left its runs to this one, which took them over.
+    model = end_runs(%{model | orphans: []}, model.orphans, @stopped)
+
+    cond do
+      model.running == nil ->
+        start_run(model, run_id, [])
+
+      queued = List.keyfind(model.queue, i, 0) ->
+        {model, if(elem(queued, 1) == run_id, do: [], else: [{:joined_another, run_id}])}
+
+      Map.has_key?(model.runs, run_id) ->
+        {model, [{:not_new, run_id}]}
+
+      true ->
+        {%{
+           model
+           | queue: model.queue ++ [{i, run_id}],
+             runs: Map.put(model.runs, run_id, :queued)
+         }, []}
+    end
+  end
+
+  defp crash_step(:let_go, %{running: nil} = model, _flow_id, _sources), do: {model, []}
+
+  defp crash_step(:let_go, %{running: {run_id, task}} = model, flow_id, _sources) do
+    ref = Process.monitor(task)
+    send(task, :let_go)
+    down = await_down(ref)
+    model = %{model | running: nil, runs: Map.put(model.runs, run_id, {"completed", nil})}
+
+    case model.queue do
+      [{_, next} | rest] ->
+        start_run(%{model | queue: rest}, next, down)
+
+      [] ->
+        # The Live has taken the run's end once it answers.
+        :sys.get_state(live(flow_id))
+        {model, down}
+    end
+  end
+
+  defp crash_step(:crash, model, flow_id, _sources) do
+    case live(flow_id) do
+      nil ->
+        {model, []}
+
+      live ->
+        downs = monitor_going(live, model)
+        catch_exit(GenServer.call(live, :no_such_call))
+        broke = Enum.flat_map(downs, &await_down/1)
+        {end_runs(%{model | running: nil, queue: []}, going(model), @stopped), broke}
+    end
+  end
+
+  defp crash_step(:kill, model, flow_id, _sources) do
+    case live(flow_id) do
+      nil ->
+        {model, []}
+
+      live ->
+        downs = monitor_going(live, model)
+        Process.exit(live, :kill)
+        broke = Enum.flat_map(downs, &await_down/1)
+        {%{model | running: nil, queue: [], orphans: model.orphans ++ going(model)}, broke}
+    end
+  end
+
+  defp crash_step(:restart, model, flow_id, _sources) do
+    tasks = Process.whereis(HalC2.Flows.Tasks)
+    ref = Process.monitor(tasks)
+    Process.exit(tasks, :kill)
+    broke = await_down(ref)
+
+    # The supervisor answers once it has started its children again; the boot step
+    # once it has started the flows that are on.
+    {_, start, _, _} =
+      HalC2.Flows.Supervisor
+      |> Supervisor.which_children()
+      |> List.keyfind({HalC2.Flows.Boot, :start}, 0)
+
+    :sys.get_state(start)
+
+    # What was going may have ended as its task went, before the restart reached it.
+    model =
+      %{model | running: nil, queue: [], orphans: []}
+      |> end_runs(model.orphans, @restarted)
+      |> end_runs(going(model), :any)
+
+    {model, broke ++ if(live(flow_id), do: [], else: [:flow_not_started_again])}
+  end
+
+  defp start_run(model, run_id, broke) do
+    receive do
+      {:flow_held, ^run_id, task} ->
+        {%{model | running: {run_id, task}, runs: Map.put(model.runs, run_id, :going)}, broke}
+    after
+      @wait -> {model, [{:did_not_start, run_id} | broke]}
+    end
+  end
+
+  defp going(model) do
+    running = if model.running, do: [elem(model.running, 0)], else: []
+    running ++ Enum.map(model.queue, &elem(&1, 1))
+  end
+
+  defp end_runs(model, run_ids, error) do
+    runs = Enum.reduce(run_ids, model.runs, &Map.put(&2, &1, {"failed", error}))
+    %{model | runs: runs}
+  end
+
+  defp monitor_going(live, model) do
+    task = if model.running, do: [Process.monitor(elem(model.running, 1))], else: []
+    [Process.monitor(live) | task]
+  end
+
+  defp await_down(ref) do
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> []
+    after
+      @wait -> [:still_running]
+    end
+  end
+
+  defp live(flow_id) do
+    case Registry.lookup(HalC2.Flows.Registry, flow_id) do
+      [{pid, _}] -> pid
+      [] -> nil
+    end
+  end
+
+  # Each run's receipt says what the model says; no receipt is one the model never saw.
+  defp crash_check(model, flow_id) do
+    kept = Streams.state(Flows.stream_id(flow_id)) |> HalC2.StreamState.get("flowRun")
+
+    unknown = for id <- Map.keys(kept), not Map.has_key?(model.runs, id), do: {:unknown, id}
+
+    wrong =
+      for {id, expected} <- model.runs,
+          run = kept[id] || %{},
+          not receipt?(expected, run["status"], run["error"]),
+          do: {:receipt, id, expected, Map.take(run, ~w(status error))}
+
+    unknown ++ wrong
+  end
+
+  defp receipt?(:queued, status, _), do: status == "queued"
+  defp receipt?(:going, status, _), do: status in ~w(running waiting)
+  defp receipt?({status, :any}, got, _), do: got == status
+  defp receipt?({status, error}, got, got_error), do: got == status and got_error == error
+
   defp out("trigger.manual"), do: "event"
   defp out(_step), do: "got"
-
-  defp restore(nil), do: Application.delete_env(:hal_c2, :flow_node_types)
-  defp restore(types), do: Application.put_env(:hal_c2, :flow_node_types, types)
 
   # The model: each node's `{status, inputs it got}`, in index order.
   defp gated(types, edges, fired) do
@@ -371,10 +640,7 @@ defmodule HalC2.FlowsPropTest do
       not Map.has_key?(elem(@types[state.nodes[to]], 0), in_) ->
         :port
 
-      not Graph.fits?(
-        elem(@types[state.nodes[from]], 1)[out],
-        elem(@types[state.nodes[to]], 0)[in_]
-      ) ->
+      not fits?(elem(@types[state.nodes[from]], 1)[out], elem(@types[state.nodes[to]], 0)[in_]) ->
         :type
 
       reaches?(state.edges, to, from) ->
@@ -384,6 +650,10 @@ defmodule HalC2.FlowsPropTest do
         nil
     end
   end
+
+  # The rule as the spec states it, not as `HalC2.Flows.Graph` codes it: the same type,
+  # or `any` on either end.
+  defp fits?(out, in_), do: out == in_ or out == "any" or in_ == "any"
 
   defp reaches?(edges, a, b) do
     next = for {^a, _, to, _} <- edges, do: to
