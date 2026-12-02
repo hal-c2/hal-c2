@@ -1507,8 +1507,17 @@ defmodule HalC2.Plugins do
     plugins =
       Map.new(loaded, fn plugin ->
         case state.plugins[plugin.id] do
+          # The same code keeps running, but from where it is now: an identical
+          # replacement removed leaves the bundled package in its place (#1980).
           %{hash: hash} = old when hash == plugin.hash ->
-            {plugin.id, %{old | reload_error: plugin.reload_error}}
+            {plugin.id,
+             %{
+               old
+               | reload_error: plugin.reload_error,
+                 file: plugin.file,
+                 package: plugin.package,
+                 bundled_package: plugin.bundled_package
+             }}
 
           _ ->
             {plugin.id, plugin}

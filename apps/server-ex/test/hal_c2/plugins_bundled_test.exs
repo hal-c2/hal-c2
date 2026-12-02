@@ -85,6 +85,18 @@ defmodule HalC2.PluginsBundledTest do
     assert %{"version" => "1.0.0", "source" => "bundled"} = entry("clock")
   end
 
+  test "removing an identical copy of a bundled package brings the bundled one back" do
+    start_supervised!(Plugins)
+    File.mkdir_p!(plugins_dir())
+    File.cp_r!(Path.join(@fixtures, "clock"), Path.join(plugins_dir(), "clock"))
+    Plugins.handle("rescan", %{})
+    assert %{"source" => "package"} = entry("clock")
+
+    File.rm_rf!(Path.join(plugins_dir(), "clock"))
+    Plugins.handle("rescan", %{})
+    assert %{"source" => "bundled", "bundled" => true} = entry("clock")
+  end
+
   test "a bundled package that is on by default runs, and a choice to turn it off is kept",
        %{tmp_dir: dir} do
     root = Path.join(dir, "bundled")
