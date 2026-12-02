@@ -60,6 +60,73 @@ defmodule HalC2.AgentSandboxTest do
     refute Enum.any?(hosts, &(&1 =~ ~r{[ /]} or &1 == ""))
   end
 
+  describe "the egress proxy's listeners" do
+    setup %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+      # A socket path must fit in 108 bytes, so the listeners go under the temp folder.
+      sockets = Path.join(System.tmp_dir!(), "p#{System.unique_integer([:positive])}")
+      Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
+
+      on_exit(fn ->
+        Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
+        Application.delete_env(:hal_c2, :home)
+        File.rm_rf!(sockets)
+      end)
+
+      %{sockets: sockets}
+    end
+
+    # The listeners are Unix sockets on Linux.
+    @tag skip: :os.type() != {:unix, :linux}
+    test "one acceptor failing leaves the proxy, its sessions and the other listeners" do
+      start_supervised!(Proxy)
+      proxy = Process.whereis(Proxy)
+      {:ok, %{socket: a}} = Proxy.listen(["a.test"])
+      {:ok, %{socket: b}} = Proxy.listen(["b.test"])
+      :ok = Proxy.put_session("t1", "k1")
+
+      %{acceptor: acceptor} =
+        :sys.get_state(Proxy).listeners |> Map.values() |> Enum.find(&(&1.endpoint.socket == a))
+
+      ref = Process.monitor(acceptor)
+      Process.exit(acceptor, {:accept, :econnaborted})
+      assert_receive {:DOWN, ^ref, :process, _, {:accept, :econnaborted}}
+
+      assert Proxy.listen(["a.test"]) == {:ok, %{socket: a}}
+      assert Process.whereis(Proxy) == proxy
+      assert Proxy.session("t1") == "k1"
+
+      for path <- [a, b], do: assert(refused?(path, "c.test:443"))
+    end
+
+    @tag skip: :os.type() != {:unix, :linux}
+    test "a new proxy listens again only where a durable agent goes out", %{sockets: sockets} do
+      start_supervised!(Proxy)
+      {:ok, %{socket: kept}} = Proxy.listen(["kept.test"])
+      {:ok, %{socket: dropped}} = Proxy.listen(["dropped.test"])
+
+      durable = Path.join(HalC2.Subprocess.Durable.root(), "d1")
+      File.mkdir_p!(durable)
+      :ok = Proxy.used_by(durable, ["kept.test"])
+
+      :ok = stop_supervised(Proxy)
+      start_supervised!(Proxy)
+
+      assert refused?(kept, "c.test:443")
+      refute File.exists?(Path.dirname(dropped))
+      assert sockets |> File.ls!() |> length() == 1
+    end
+  end
+
+  # Whether the listener at `path` answers a CONNECT to `target` with a 403.
+  defp refused?(path, target) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 5_000)
+    :ok = :gen_tcp.send(socket, "CONNECT #{target} HTTP/1.1\r\n\r\n")
+    {:ok, reply} = :gen_tcp.recv(socket, 0, 5_000)
+    :gen_tcp.close(socket)
+    String.starts_with?(reply, "HTTP/1.1 403")
+  end
+
   describe "an allowed host" do
     test "is the bare host of a pasted URL, its port and wildcard kept" do
       assert AgentSandbox.host_pattern("https://example.com/") == {:ok, "example.com"}

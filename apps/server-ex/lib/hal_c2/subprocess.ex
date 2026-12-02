@@ -92,10 +92,16 @@ defmodule HalC2.Subprocess do
 
   defp contained(cmd, opts, nil), do: {cmd, opts}
 
+  # A durable program records the proxy listener it goes out through, so the next MC
+  # listens there again for it and lets go of the ones no program uses.
   defp contained(cmd, opts, spec) do
     env = HalC2.AgentSandbox.env(Enum.to_list(opts[:env] || []), spec)
-    wrap = &spec.driver.wrap(&1, env, spec)
-    cmd = if is_function(cmd, 1), do: &wrap.(cmd.(&1)), else: wrap.(cmd)
+
+    cmd = fn dir ->
+      if dir, do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts)
+      spec.driver.wrap(if(is_function(cmd, 1), do: cmd.(dir), else: cmd), env, spec)
+    end
+
     {cmd, Keyword.put(opts, :env, env)}
   end
 

@@ -7,8 +7,13 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   On Linux a listener is a Unix socket `s` in a folder of its own, which the sandbox
   binds in (`HalC2.AgentSandbox.Bubblewrap`); on macOS a loopback TCP port. The folder
-  keeps the allowlist (`hosts`), and a new MC listens again on every folder it finds,
-  so an agent that outlived the MC (`HalC2.Subprocess.Durable`) keeps its way out.
+  keeps the allowlist (`hosts`). A durable agent (`HalC2.Subprocess.Durable`) records
+  the folder it goes out through in its own (`used_by/2`), and a new MC listens again
+  on the folders those name, so an agent that outlived the MC keeps its way out, and
+  removes the rest.
+
+  Each listener's acceptor is linked to the proxy, which traps its exit and listens on
+  that allowlist again: one listener's failure never takes the others down.
 
   It also keeps which sandbox each thread's provider session was started in
   (`session/1`), which `HalC2.Orchestration` compares to restart a session whose
@@ -25,6 +30,10 @@ defmodule HalC2.AgentSandbox.Proxy do
   @head_limit 8_192
   @head_timeout 10_000
   @connect_timeout 10_000
+  # How long an acceptor waits when the system is out of file descriptors.
+  @accept_backoff 200
+  # The file in a durable program's folder naming the listener folder it uses.
+  @egress "egress"
   # sockaddr_un holds 108 bytes.
   @max_socket_path 100
 
@@ -88,6 +97,16 @@ defmodule HalC2.AgentSandbox.Proxy do
     end
   end
 
+  @doc """
+  Records in `durable_dir`, a durable program's folder, that it goes out through the
+  listener of `hosts`, so the next MC listens there again for it.
+  """
+  @spec used_by(String.t(), [String.t()]) :: :ok | {:error, File.posix()}
+  def used_by(durable_dir, hosts), do: File.write(Path.join(durable_dir, @egress), folder(hosts))
+
+  # The name of the listener folder of `hosts`.
+  defp folder(hosts), do: hash(hosts |> Enum.uniq() |> Enum.sort() |> Enum.join("\n"), 12)
+
   @doc "The folder the listeners live in."
   @spec base_dir() :: String.t()
   def base_dir do
@@ -100,22 +119,33 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   @impl true
   def init(_opts) do
+    Process.flag(:trap_exit, true)
+
     if :ets.whereis(@sessions) == :undefined,
       do: :ets.new(@sessions, [:named_table, :public, :set, read_concurrency: true])
 
     base = base_dir()
     state = %{base: base, listeners: %{}}
+    used = in_use()
 
-    # Listen again where the MC before this one did, for the agents that outlived it.
+    # Listen again where the MC before this one did, for the agents that outlived it;
+    # a folder none of them uses goes.
     state =
       base
-      |> Path.join("*/hosts")
+      |> Path.join("*")
       |> Path.wildcard()
-      |> Enum.reduce(state, fn file, state ->
-        with {:ok, text} <- File.read(file),
+      |> Enum.reduce(state, fn dir, state ->
+        file = Path.join(dir, "hosts")
+
+        with true <- MapSet.member?(used, Path.basename(dir)),
+             {:ok, text} <- File.read(file),
              {:ok, state, _endpoint} <- open(state, String.split(text, "\n", trim: true)) do
           state
         else
+          false ->
+            _ = File.rm_rf(dir)
+            state
+
           other ->
             Logger.warning("agent sandbox: no proxy again for #{file}: #{inspect(other)}")
             state
@@ -123,6 +153,20 @@ defmodule HalC2.AgentSandbox.Proxy do
       end)
 
     {:ok, state}
+  end
+
+  # The listener folders the durable programs on this machine go out through.
+  defp in_use do
+    HalC2.Subprocess.Durable.root()
+    |> Path.join("*/" <> @egress)
+    |> Path.wildcard()
+    |> Enum.flat_map(fn file ->
+      case File.read(file) do
+        {:ok, name} -> [String.trim(name)]
+        _ -> []
+      end
+    end)
+    |> MapSet.new()
   end
 
   @impl true
@@ -133,12 +177,39 @@ defmodule HalC2.AgentSandbox.Proxy do
     end
   end
 
+  # An acceptor that ended: its allowlist is listened on again, the others untouched.
+  @impl true
+  def handle_info({:EXIT, pid, reason}, state) do
+    case Enum.find(state.listeners, fn {_, listener} -> listener.acceptor == pid end) do
+      {key, listener} ->
+        Logger.warning("agent sandbox: a proxy listener stopped (#{inspect(reason)}); again")
+        state = %{state | listeners: Map.delete(state.listeners, key)}
+
+        case open(state, listener.hosts) do
+          {:ok, state, _endpoint} ->
+            {:noreply, state}
+
+          {:error, why} ->
+            Logger.warning("agent sandbox: no proxy again: #{why}")
+            {:noreply, state}
+        end
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
   defp open(state, hosts) do
-    key = hash(Enum.join(hosts, "\n"), 12)
+    key = folder(hosts)
 
     case state.listeners do
-      %{^key => %{endpoint: endpoint}} ->
-        {:ok, state, endpoint}
+      # Its acceptor may have ended with its exit not yet seen here.
+      %{^key => %{endpoint: endpoint, acceptor: acceptor}} ->
+        if Process.alive?(acceptor),
+          do: {:ok, state, endpoint},
+          else: open(%{state | listeners: Map.delete(state.listeners, key)}, hosts)
 
       _ ->
         dir = Path.join(state.base, key)
@@ -146,9 +217,9 @@ defmodule HalC2.AgentSandbox.Proxy do
         with :ok <- mkdir(dir),
              :ok <- File.write(Path.join(dir, "hosts"), Enum.join(hosts, "\n") <> "\n"),
              {:ok, socket, endpoint} <- bind(dir) do
-          acceptor = spawn_link(fn -> accept(socket, hosts) end)
+          acceptor = HalC2.Pump.spawn_link(__MODULE__, {:accept, socket, hosts})
           :ok = :gen_tcp.controlling_process(socket, acceptor)
-          listener = %{endpoint: endpoint, socket: socket, acceptor: acceptor}
+          listener = %{endpoint: endpoint, socket: socket, acceptor: acceptor, hosts: hosts}
           {:ok, put_in(state.listeners[key], listener), endpoint}
         else
           {:error, reason} when is_binary(reason) ->
@@ -216,52 +287,116 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   defp listen_opts, do: [:binary, active: false, packet: :raw, backlog: 128, reuseaddr: true]
 
-  defp accept(listener, hosts) do
-    case :gen_tcp.accept(listener) do
-      {:ok, client} ->
-        pid = spawn(fn -> serve(hosts) end)
+  # Every loop here runs on `HalC2.Pump`, which waits for it, so a hot code update
+  # never finds a listener or a connection waiting in this module's code. A listener's
+  # acceptor (`{:accept, ...}`) hands each connection to a process of its own, which
+  # reads the CONNECT head (`{:head, ...}`), connects (`{:connect, ...}`) and relays
+  # (`{:relay, ...}`) until either side closes. A connection's socket closes with its
+  # process, whichever way that ends.
+  @doc false
+  def step({:accept, listener, _hosts} = state, :start),
+    do: {:call, {:gen_tcp, :accept, [listener]}, state}
 
-        case :gen_tcp.controlling_process(client, pid) do
-          :ok -> send(pid, {:client, client})
-          _ -> :gen_tcp.close(client)
-        end
+  def step({:accept, listener, hosts} = state, {:called, {:ok, client}}) do
+    pid = HalC2.Pump.spawn(__MODULE__, {:serve, hosts})
 
-        accept(listener, hosts)
+    case :gen_tcp.controlling_process(client, pid) do
+      :ok -> send(pid, {:client, client})
+      _ -> :gen_tcp.close(client)
+    end
 
-      {:error, :closed} ->
-        :ok
+    {:call, {:gen_tcp, :accept, [listener]}, state}
+  end
 
-      {:error, reason} ->
-        exit({:accept, reason})
+  def step({:accept, _listener, _hosts}, {:called, {:error, :closed}}), do: {:done, :ok}
+
+  # Out of file descriptors: the listener waits for some rather than end.
+  def step({:accept, listener, hosts}, {:called, {:error, reason}})
+      when reason in [:emfile, :enfile, :system_limit],
+      do: {:receive, %{}, @accept_backoff, {:backoff, listener, hosts}}
+
+  # Anything else ends the acceptor, and the proxy listens on its allowlist again.
+  def step({:accept, _listener, _hosts}, {:called, {:error, reason}}),
+    do: exit({:accept, reason})
+
+  def step({:backoff, listener, hosts}, :timeout),
+    do: {:call, {:gen_tcp, :accept, [listener]}, {:accept, listener, hosts}}
+
+  def step({:serve, _hosts} = state, :start), do: {:receive, %{client: true}, 5_000, state}
+  def step({:serve, hosts}, {:message, {:client, client}}), do: head(client, hosts, "")
+  def step({:serve, _hosts}, :timeout), do: {:done, :ok}
+
+  def step({:head, client, hosts, acc}, {:called, {:ok, data}}),
+    do: head(client, hosts, acc <> data)
+
+  def step({:head, client, _hosts, _acc}, {:called, _error}), do: close([client])
+
+  def step({:connect, client, _host, _port, rest}, {:called, {:ok, upstream}}) do
+    :ok = :gen_tcp.send(client, "HTTP/1.1 200 Connection Established\r\n\r\n")
+    if rest != "", do: :gen_tcp.send(upstream, rest)
+    :ok = :inet.setopts(client, active: :once)
+    :ok = :inet.setopts(upstream, active: :once)
+    relay(client, upstream)
+  end
+
+  def step({:connect, client, host, port, _rest}, {:called, {:error, reason}}) do
+    refuse(client, "502 Bad Gateway", "#{host}:#{port} could not be reached: #{inspect(reason)}")
+    close([client])
+  end
+
+  def step({:relay, client, upstream}, {:message, {:tcp, from, data}}) do
+    to = if from == client, do: upstream, else: client
+
+    case :gen_tcp.send(to, data) do
+      :ok ->
+        :inet.setopts(from, active: :once)
+        relay(client, upstream)
+
+      _ ->
+        close([client, upstream])
     end
   end
 
-  defp serve(hosts) do
-    receive do
-      {:client, client} ->
-        try do
-          serve(client, hosts)
-        after
-          :gen_tcp.close(client)
-        end
-    after
-      5_000 -> :ok
+  def step({:relay, client, upstream}, {:message, _closed_or_error}),
+    do: close([client, upstream])
+
+  defp relay(client, upstream),
+    do:
+      {:receive, %{tcp: true, tcp_closed: true, tcp_error: true}, :infinity,
+       {:relay, client, upstream}}
+
+  # The head read so far is `acc`: once whole, the connection is let through or refused.
+  defp head(client, hosts, acc) do
+    case :binary.split(acc, "\r\n\r\n") do
+      [head, rest] ->
+        through(client, hosts, head, rest)
+
+      [_] when byte_size(acc) >= @head_limit ->
+        close([client])
+
+      [_] ->
+        {:call, {:gen_tcp, :recv, [client, 0, @head_timeout]}, {:head, client, hosts, acc}}
     end
   end
 
-  defp serve(client, hosts) do
-    with {:ok, head, rest} <- read_head(client, ""),
-         {:ok, host, port} <- target(head) do
-      if allowed?(hosts, host, port) do
-        tunnel(client, host, port, rest)
-      else
-        refuse(
-          client,
-          "403 Forbidden",
-          "HAL-C2's agent sandbox does not allow #{host}:#{port}. Add it to the project's allowed hosts in Settings."
-        )
-      end
-    else
+  defp through(client, hosts, head, rest) do
+    case target(head) do
+      {:ok, host, port} ->
+        if allowed?(hosts, host, port) do
+          {:call,
+           {:gen_tcp, :connect,
+            [String.to_charlist(host), port, [:binary, active: false], @connect_timeout]},
+           {:connect, client, host, port, rest}}
+        else
+          refuse(
+            client,
+            "403 Forbidden",
+            "HAL-C2's agent sandbox does not allow #{host}:#{port}. Add it to the project's allowed hosts in Settings."
+          )
+
+          close([client])
+        end
+
       {:error, :not_connect} ->
         refuse(
           client,
@@ -269,25 +404,13 @@ defmodule HalC2.AgentSandbox.Proxy do
           "HAL-C2's agent sandbox proxies HTTPS (CONNECT) only."
         )
 
-      {:error, _} ->
-        :ok
+        close([client])
     end
   end
 
-  defp read_head(client, acc) do
-    case :binary.split(acc, "\r\n\r\n") do
-      [head, rest] ->
-        {:ok, head, rest}
-
-      [_] when byte_size(acc) >= @head_limit ->
-        {:error, :too_long}
-
-      [_] ->
-        case :gen_tcp.recv(client, 0, @head_timeout) do
-          {:ok, data} -> read_head(client, acc <> data)
-          error -> error
-        end
-    end
+  defp close(sockets) do
+    Enum.each(sockets, &:gen_tcp.close/1)
+    {:done, :ok}
   end
 
   @doc false
@@ -298,56 +421,6 @@ defmodule HalC2.AgentSandbox.Proxy do
 
       nil ->
         {:error, :not_connect}
-    end
-  end
-
-  defp tunnel(client, host, port, rest) do
-    case :gen_tcp.connect(
-           String.to_charlist(host),
-           port,
-           [:binary, active: false],
-           @connect_timeout
-         ) do
-      {:ok, upstream} ->
-        :ok = :gen_tcp.send(client, "HTTP/1.1 200 Connection Established\r\n\r\n")
-        if rest != "", do: :gen_tcp.send(upstream, rest)
-        :ok = :inet.setopts(client, active: :once)
-        :ok = :inet.setopts(upstream, active: :once)
-        relay(client, upstream)
-
-      {:error, reason} ->
-        refuse(
-          client,
-          "502 Bad Gateway",
-          "#{host}:#{port} could not be reached: #{inspect(reason)}"
-        )
-    end
-  end
-
-  defp relay(client, upstream) do
-    receive do
-      {:tcp, ^client, data} ->
-        forward(upstream, client, data, client, upstream)
-
-      {:tcp, ^upstream, data} ->
-        forward(client, upstream, data, client, upstream)
-
-      {:tcp_closed, _} ->
-        :gen_tcp.close(upstream)
-
-      {:tcp_error, _, _} ->
-        :gen_tcp.close(upstream)
-    end
-  end
-
-  defp forward(to, from, data, client, upstream) do
-    case :gen_tcp.send(to, data) do
-      :ok ->
-        :inet.setopts(from, active: :once)
-        relay(client, upstream)
-
-      _ ->
-        :gen_tcp.close(upstream)
     end
   end
 
