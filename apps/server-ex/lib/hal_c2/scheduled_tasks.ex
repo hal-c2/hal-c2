@@ -1,31 +1,49 @@
 defmodule HalC2.ScheduledTasks do
   @moduledoc """
-  Scheduled tasks (`scheduledTasks.*`): prompts that run on an interval or at a
-  local time of day, in a thread or in a new thread each time.
+  Scheduled tasks (`scheduledTasks.*`) and the one timer behind every schedule.
 
-  Tasks live in `<home>/scheduled-tasks.json`. One timer wakes for the next due
-  run, at least every minute, so a changed clock or a sleeping host is noticed.
-  A fixed-time run missed by more than ten minutes (the host was off) moves to
-  its next slot instead of firing late, and so does every due run on an MC without
-  automatic actions (`HAL_C2_MC_NO_AUTO_ACTIONS`), where a task only runs when asked
+  A scheduled task is a flow: a `trigger.schedule` node feeding an `agent.send`
+  node marked `scheduledTask`, whose config holds the prompt, destination and
+  launch settings (`HalC2.Flows.Nodes.AgentSend`). The task's id is its flow's,
+  its title the flow's name, its paused state the flow's off state, and editing
+  it in the flow editor edits the task. The functions the scheduled tasks
+  settings and the `schedule_task` MCP tools call (`list/1`, `upsert/1`,
+  `delete/1`, `set_enabled/1`, `run_now/1`, `start/1` for a task's id) are a
+  view over those flows, with the wire shape scheduled tasks have always had
+  (`packages/contracts/src/scheduledTask.ts`). Tasks saved before they were
+  flows become flows as the MC starts (`HalC2.Flows.migrate_scheduled_tasks/0`).
+
+  This process is the timer every `trigger.schedule` arms, and a Space page's
+  schedule with it. Its records live in `<home>/scheduled-tasks.json`: one per
+  armed (or once-armed) schedule node and per scheduled page, each holding its
+  schedule, its next run and its run history — for a scheduled task, the very
+  fields its settings show, which is why its record stays, turned off, while
+  its flow is off. Nothing here holds a task's prompt any more. One timer
+  wakes for the next due run, at least every minute, so a changed clock or a
+  sleeping host is noticed. A fixed-time run missed by more than ten minutes
+  (the host was off) moves to its next slot instead of firing late, and so
+  does every due run on an MC without automatic actions
+  (`HAL_C2_MC_NO_AUTO_ACTIONS`), where a task only runs when asked
   (`scheduledTasks.runNow`). Watchers (client sockets) get
-  `{:hal_c2_scheduled_tasks, mc, tasks}` whenever a task changes.
+  `{:hal_c2_scheduled_tasks, mc, tasks}` (the view) whenever a task changes:
+  the process keeps the view's shape from `refresh_flow/1` and merges each
+  task's timer fields into it as it tells them, so it never reads a flow's
+  stream itself — nothing that holds a stream's transaction may call this
+  process, because it writes to those streams.
 
-  A run gets an hour to send its prompt. One that has not finished by then is
-  stopped, the run its own prompt started (or queued) in its thread is
-  interrupted (or cancelled while queued) — never another turn in that thread —
-  and the run is recorded as failed ("The run timed out."), so a prompt that
-  never comes back cannot keep its task `running` for good. A task that starts
-  a new thread per run is given that thread's id up front, so the same cleanup
-  finds its thread too.
+  A run gets an hour. For a flow that hour ends when the flow's run does
+  (`HalC2.Flows.scheduled/2` waits for it). One that has not finished by then
+  is stopped, its flow run is cancelled — which stops the turn its prompt
+  started, in its own thread, never another — and the run is recorded as
+  failed ("The run timed out."), so a prompt that never comes back cannot
+  keep its task `running` for good.
 
-  A task can keep a Space page up to date instead (`HalC2.Space.Schedule`): it has a
+  A record can keep a Space page up to date instead (`HalC2.Space.Schedule`): it has a
   `page` target, and its run writes the page rather than sending a prompt. Such a task
   is seen and managed on its page, so `list/1` and watchers leave it out; every change
   to it is shown on the page's `schedule` field in the Space's stream. While its page is
   in the trash the task is `held`: it has no next run, and letting go of it aims the
-  next run afresh, so what it missed does not run. Nothing that holds a stream's
-  transaction may call this process, because it writes to those streams, and a stream
+  next run afresh, so what it missed does not run. A stream
   that does not answer in time is left for the next tick (`by_space/4`).
   """
 
@@ -33,6 +51,8 @@ defmodule HalC2.ScheduledTasks do
 
   require Logger
 
+  alias HalC2.Flows
+  alias HalC2.Flows.Live
   alias HalC2.Orchestration
 
   @min_interval 60_000
@@ -44,21 +64,110 @@ defmodule HalC2.ScheduledTasks do
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
-  def list(_input \\ %{}), do: {:ok, %{"tasks" => GenServer.call(__MODULE__, :list)}}
-  def upsert(input), do: GenServer.call(__MODULE__, {:upsert, input})
-  def delete(%{"id" => id}), do: GenServer.call(__MODULE__, {:delete, id})
+  # --- the scheduled tasks view ------------------------------------------------
+  # These run in their caller, over the flows; only the timer records they need
+  # come from the process. An id that names no scheduled task's flow names a
+  # timer record instead (a page's task, a flow's own record), as it did when
+  # every caller but the settings used this process's ids.
 
-  def set_enabled(%{"id" => id, "enabled" => enabled}),
-    do: GenServer.call(__MODULE__, {:set_enabled, id, enabled})
+  @doc "The scheduled tasks: every flow that is one, oldest first."
+  def list(_input \\ %{}), do: {:ok, %{"tasks" => view_tasks()}}
+
+  @doc """
+  Saves a scheduled task, as the flow it is: a new one's flow is made (with the
+  given `id`, or a fresh one), a saved one's flow is renamed, reconfigured and
+  turned on or off to match. Fields a save does not carry keep their values,
+  as they always have, except `threadId`, which a save without one unbinds. An
+  unchanged schedule keeps its pending run.
+  """
+  def upsert(input) do
+    id = input["id"]
+    parts = id && task_parts(id)
+
+    cond do
+      input["requireExisting"] == true and parts == nil ->
+        error("Schedule task not found.", id)
+
+      Map.has_key?(input, "schedule") and invalid_schedule?(input["schedule"]) ->
+        error("The schedule is not valid.", id)
+
+      true ->
+        id = id || HalC2.Environment.uuid4()
+        save_task(id, input, parts)
+        {:ok, %{"task" => view_entry(id)}}
+    end
+  end
+
+  def delete(%{"id" => id}) do
+    case task_parts(id) do
+      nil ->
+        GenServer.call(__MODULE__, {:delete, id})
+
+      parts ->
+        # The timer record first: ending it answers whoever waits on its run.
+        if parts.timer, do: GenServer.call(__MODULE__, {:delete, parts.timer["id"]})
+
+        case Flows.delete(id) do
+          {:ok, _} -> {:ok, %{"id" => id}}
+          {:error, %{"message" => message}} -> error(message, id)
+          other -> other
+        end
+    end
+  end
+
+  def set_enabled(%{"id" => id, "enabled" => enabled}) do
+    case task_parts(id) do
+      nil ->
+        GenServer.call(__MODULE__, {:set_enabled, id, enabled})
+
+      _parts ->
+        case Flows.set_enabled(id, enabled) do
+          {:ok, _} -> {:ok, %{"task" => view_entry(id)}}
+          {:error, message} when is_binary(message) -> error(message, id)
+          other -> other
+        end
+    end
+  end
 
   @doc "Runs a task now and replies once its message is sent."
   # The call waits as long as a run may take (the cap below, plus slack for the
-  # scheduler to record the timeout and answer), so a caller whose run wedges
+  # timer to record the timeout and answer), so a caller whose run wedges
   # is answered with the timed-out task instead of a call timeout long before.
   # The websocket RPC serving it gives this method the same budget
   # (`HalC2.Web.Socket.rpc_timeout/1`), so the answer reaches clients too.
-  def run_now(%{"id" => id}),
-    do: GenServer.call(__MODULE__, {:run_now, id}, run_timeout_ms() + 5_000)
+  def run_now(%{"id" => id}) do
+    case task_parts(id) do
+      nil ->
+        GenServer.call(__MODULE__, {:run_now, id}, run_timeout_ms() + 5_000)
+
+      parts ->
+        parts
+        |> ensure_timer()
+        |> then(&GenServer.call(__MODULE__, {:run_now, &1}, run_timeout_ms() + 5_000))
+        |> task_answer(id)
+    end
+  end
+
+  @doc "Starts a task's run and replies at once, with its status `running`."
+  def start(%{"id" => id}) do
+    case task_parts(id) do
+      nil ->
+        GenServer.call(__MODULE__, {:start, id})
+
+      parts ->
+        parts
+        |> ensure_timer()
+        |> then(&GenServer.call(__MODULE__, {:start, &1}))
+        |> task_answer(id)
+    end
+  end
+
+  # A timer run's answer names its record, or holds a timer record where the
+  # caller reads a task; both become the task's.
+  defp task_answer({:ok, _record}, id), do: {:ok, %{"task" => view_entry(id)}}
+
+  defp task_answer({:error, %{} = e}, id), do: {:error, Map.put(e, "taskId", id)}
+  defp task_answer(other, _id), do: other
 
   @doc "The tasks that keep a page up to date."
   def page_tasks, do: GenServer.call(__MODULE__, :page_tasks)
@@ -69,19 +178,51 @@ defmodule HalC2.ScheduledTasks do
   """
   def put_page_task(input), do: GenServer.call(__MODULE__, {:put_page_task, input})
 
-  @doc "The tasks that start a flow."
+  @doc "The timer records that start a flow."
   def flow_tasks, do: GenServer.call(__MODULE__, :flow_tasks)
 
   @doc """
-  Saves the task of a flow's schedule trigger (`id`, `flow`: `%{"flowId", "nodeId"}`,
-  `title`, `schedule`). Its run starts the flow (`HalC2.Flows.scheduled/2`); like a
-  page's, it is seen on its flow and left out of `list/1`. It runs while it exists: the
-  flow deletes it when it is turned off.
+  Saves the timer record of a flow's schedule trigger (`id`, `flow`:
+  `%{"flowId", "nodeId"}`, `title`, `schedule`). Its run starts the flow
+  (`HalC2.Flows.scheduled/2`); like a page's, it is seen on its flow and left
+  out of `list/1` — unless the flow is a scheduled task, whose task's history
+  and next run it is. Arming a schedule saves its record turned on; the flow
+  going off turns the record off with it, and the record goes only with its
+  node or flow.
   """
   def put_flow_task(input), do: GenServer.call(__MODULE__, {:put_flow_task, input})
 
-  @doc "Starts a task's run and replies at once, with its status `running`."
-  def start(%{"id" => id}), do: GenServer.call(__MODULE__, {:start, id})
+  @doc "The task records saved before scheduled tasks were flows, for their move."
+  def prompt_tasks, do: GenServer.call(__MODULE__, :prompt_tasks)
+
+  @doc """
+  Turns the saved task `id`'s record into its flow's timer record (`timer_id`,
+  for the schedule node `node_id`), keeping its schedule, next run and history.
+  """
+  def migrated(id, timer_id, node_id),
+    do: GenServer.call(__MODULE__, {:migrated, id, timer_id, node_id})
+
+  @doc """
+  Tells the watchers the task the flow `flow_id` is now (or that it is none):
+  called as a flow changes, in the changer, so this process never reads a
+  flow's stream. Without this process running there is nobody to tell.
+  """
+  def refresh_flow(flow_id) do
+    if Process.whereis(__MODULE__),
+      do: GenServer.call(__MODULE__, {:put_view, flow_id, view_entry(flow_id)}),
+      else: :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc "Tells the watchers every task there is, as the MC starts."
+  def refresh_all do
+    if Process.whereis(__MODULE__),
+      do: GenServer.call(__MODULE__, {:refresh_view, view_tasks()}),
+      else: :ok
+  catch
+    :exit, _ -> :ok
+  end
 
   @doc """
   Holds, lets go of, or deletes the page tasks of a Space by what became of their pages.
@@ -98,6 +239,222 @@ defmodule HalC2.ScheduledTasks do
 
   def subscribe(pid, ref \\ nil), do: GenServer.call(__MODULE__, {:subscribe, pid, ref})
   def unsubscribe(pid, ref \\ nil), do: GenServer.cast(__MODULE__, {:unsubscribe, pid, ref})
+
+  # --- the view over the flows ---------------------------------------------------
+  # A flow is a scheduled task when it has a schedule trigger and a prompt-sending
+  # node marked `scheduledTask`; the first of each, in reading order, is the
+  # task's. Everything the task's shape needs is the flow's, its nodes', or its
+  # timer record's.
+
+  defp view_tasks do
+    timers = timers_by_flow()
+
+    Flows.list()
+    |> Enum.flat_map(fn flow ->
+      case task_parts(flow, timers[flow["id"]]) do
+        nil -> []
+        parts -> [task_view(parts)]
+      end
+    end)
+    |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
+  end
+
+  defp view_entry(id) do
+    case task_parts(id) do
+      nil -> nil
+      parts -> task_view(parts)
+    end
+  end
+
+  # The parts of the scheduled task the flow `id` is, or nil when it is none
+  # (or when there are no streams to read a flow from, in a timer-only test).
+  defp task_parts(id) when is_binary(id) do
+    case Process.whereis(HalC2.Streams.Registry) && Flows.get(id) do
+      nil -> nil
+      flow -> task_parts(flow, timers_by_flow()[id])
+    end
+  end
+
+  defp task_parts(_id), do: nil
+
+  defp task_parts(flow, timer) do
+    nodes =
+      Flows.graph(HalC2.Streams.state(Flows.stream_id(flow["id"]))).nodes
+      |> Map.values()
+      |> Enum.sort_by(&{&1["position"]["y"], &1["position"]["x"], &1["id"]})
+
+    schedule = Enum.find(nodes, &(&1["type"] == "trigger.schedule"))
+
+    send =
+      Enum.find(
+        nodes,
+        &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+      )
+
+    if schedule && send,
+      do: %{flow: flow, schedule: schedule, send: send, timer: timer},
+      else: nil
+  end
+
+  defp timers_by_flow do
+    if Process.whereis(__MODULE__) do
+      Map.new(flow_tasks(), &{&1["flow"]["flowId"], &1})
+    else
+      %{}
+    end
+  catch
+    :exit, _ -> %{}
+  end
+
+  defp task_view(%{flow: flow, schedule: schedule, send: send, timer: timer}) do
+    config = send["config"] || %{}
+
+    %{
+      "id" => flow["id"],
+      "title" => flow["name"],
+      "prompt" => config["prompt"] || "",
+      "enabled" => flow["enabled"],
+      "schedule" => HalC2.Flows.Nodes.Schedule.schedule(schedule["config"] || %{}),
+      "projectId" => config["projectId"],
+      "threadId" => HalC2.Flows.NodeType.text(config, "threadId"),
+      "workspaceStrategy" => config["workspaceStrategy"],
+      "modelSelection" => config["modelSelection"],
+      "runtimeMode" => config["runtimeMode"],
+      "interactionMode" => config["interactionMode"],
+      "createdBy" => config["createdBy"] || "user",
+      "creationSource" => config["creationSource"] || "web",
+      "createdAt" => flow["createdAt"],
+      "updatedAt" => latest(flow["updatedAt"], timer && timer["updatedAt"]),
+      "nextRunAt" => timer && timer["nextRunAt"],
+      "lastRunAt" => timer && timer["lastRunAt"],
+      "lastRunStatus" => (timer && timer["lastRunStatus"]) || "never",
+      "lastRunError" => timer && timer["lastRunError"],
+      "runCount" => (timer && timer["runCount"]) || 0
+    }
+  end
+
+  # ISO times in one format sort as they read.
+  defp latest(a, b) when is_binary(a) and is_binary(b), do: max(a, b)
+  defp latest(a, _b), do: a
+
+  # The task's timer record's id, the record made first when its flow was never
+  # armed (a paused task runs by hand through its record, as every run does).
+  defp ensure_timer(%{timer: %{"id" => id}}), do: id
+
+  defp ensure_timer(%{flow: flow, schedule: schedule}) do
+    id = Live.task_id(flow["id"], schedule["id"])
+
+    put_flow_task(%{
+      "id" => id,
+      "title" => flow["name"],
+      "flow" => %{"flowId" => flow["id"], "nodeId" => schedule["id"]},
+      "schedule" => HalC2.Flows.Nodes.Schedule.schedule(schedule["config"] || %{})
+    })
+
+    unless flow["enabled"],
+      do: GenServer.call(__MODULE__, {:set_enabled, id, false})
+
+    id
+  end
+
+  # Saves the task `id` from an upsert's input: its flow (made or completed
+  # first), its nodes' configs, and its on/off state.
+  defp save_task(id, input, parts) do
+    parts = parts || make_task_flow(id, input)
+    title = input["title"] || parts.flow["name"] || "Scheduled task"
+    if title != parts.flow["name"], do: Flows.rename(id, title)
+
+    if Map.has_key?(input, "schedule") do
+      Flows.update_node(%{
+        "flowId" => id,
+        "nodeId" => parts.schedule["id"],
+        "config" => Flows.schedule_config(input["schedule"])
+      })
+    end
+
+    Flows.update_node(%{
+      "flowId" => id,
+      "nodeId" => parts.send["id"],
+      "config" => saved_send_config(input, parts.send["config"] || %{}, title)
+    })
+
+    enabled =
+      if is_boolean(input["enabled"]), do: input["enabled"], else: parts.flow["enabled"]
+
+    if enabled != Flows.get(id)["enabled"], do: Flows.set_enabled(id, enabled)
+
+    # A paused task still has its record (its history, and what a run by hand
+    # goes through), made now when its flow was never armed.
+    ensure_timer(task_parts(id))
+    :ok
+  end
+
+  # The flow of a task being saved for the first time, completed when a flow
+  # with its id is already there without being a task yet.
+  defp make_task_flow(id, input) do
+    flow =
+      case Flows.get(id) do
+        nil ->
+          {:ok, flow} = Flows.create(input["title"] || "Scheduled task", id)
+          flow
+
+        flow ->
+          flow
+      end
+
+    nodes = Flows.graph(HalC2.Streams.state(Flows.stream_id(id))).nodes
+
+    schedule =
+      Enum.find(Map.values(nodes), &(&1["type"] == "trigger.schedule")) ||
+        add_task_node(id, "trigger.schedule", 0, Flows.schedule_config(input["schedule"]))
+
+    send =
+      Enum.find(
+        Map.values(nodes),
+        &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+      ) || add_task_node(id, "agent.send", 300, saved_send_config(input, %{}, input["title"]))
+
+    Flows.connect(%{
+      "flowId" => id,
+      "from" => %{"nodeId" => schedule["id"], "port" => "event"},
+      "to" => %{"nodeId" => send["id"], "port" => "event"}
+    })
+
+    %{flow: flow, schedule: schedule, send: send, timer: timers_by_flow()[id]}
+  end
+
+  defp add_task_node(flow_id, type, x, config) do
+    {:ok, node} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => type,
+        "position" => %{"x" => x, "y" => 0},
+        "config" => config
+      })
+
+    node
+  end
+
+  # A save's sending config over the node's: what the save carries wins, a
+  # `threadId` it leaves out unbinds, and who made the task stays unless the
+  # save says. The task's title is its new threads'.
+  defp saved_send_config(input, existing, title) do
+    carried = fn key -> if Map.has_key?(input, key), do: input[key], else: existing[key] end
+
+    %{
+      "scheduledTask" => true,
+      "prompt" => carried.("prompt"),
+      "projectId" => carried.("projectId"),
+      "threadId" => input["threadId"],
+      "title" => title,
+      "workspaceStrategy" => carried.("workspaceStrategy"),
+      "modelSelection" => carried.("modelSelection"),
+      "runtimeMode" => carried.("runtimeMode"),
+      "interactionMode" => carried.("interactionMode"),
+      "createdBy" => input["createdBy"] || existing["createdBy"] || "user",
+      "creationSource" => input["creationSource"] || existing["creationSource"] || "web"
+    }
+  end
 
   # --- server ------------------------------------------------------------------
 
@@ -126,7 +483,10 @@ defmodule HalC2.ScheduledTasks do
       watchers: %{},
       timer: nil,
       unsettled: MapSet.new(),
-      silent: MapSet.new()
+      silent: MapSet.new(),
+      # The scheduled tasks as their flows shape them, told by whoever changes
+      # a flow; empty until flows start and say (`refresh_all/0` in the boot).
+      view: []
     }
 
     {:ok, state, {:continue, :pages}}
@@ -136,11 +496,65 @@ defmodule HalC2.ScheduledTasks do
   # a run the stop cut off is shown as failed on its page.
   @impl true
   def handle_continue(:pages, state) do
+    # The view is rebuilt in a process of its own (it reads flows' streams),
+    # so a timer restarted without the flows tells watchers the tasks again;
+    # the flows' boot does the same when the whole MC starts.
+    spawn(fn -> refresh_all() end)
     {:noreply, state |> reconcile(page_tasks(state)) |> changed()}
   end
 
   @impl true
-  def handle_call(:list, _from, state), do: {:reply, public(state), state}
+  def handle_call(:prompt_tasks, _from, state),
+    do: {:reply, state |> sorted() |> Enum.reject(&(&1["page"] || &1["flow"])), state}
+
+  def handle_call({:migrated, id, timer_id, node_id}, _from, state) do
+    state =
+      case state.tasks[id] do
+        nil ->
+          state
+
+        task ->
+          records =
+            if state.tasks[timer_id] do
+              state.tasks
+            else
+              timer =
+                task
+                |> Map.take(~w(title enabled schedule createdAt updatedAt nextRunAt lastRunAt
+                     lastRunStatus lastRunError runCount createdBy))
+                |> Map.merge(%{
+                  "id" => timer_id,
+                  "flow" => %{"flowId" => id, "nodeId" => node_id},
+                  "threadId" => nil,
+                  "creationSource" => "flow"
+                })
+
+              Map.put(state.tasks, timer_id, aim(timer))
+            end
+
+          changed(%{state | tasks: Map.delete(records, id)})
+      end
+
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:refresh_view, tasks}, _from, state) do
+    state = %{state | view: tasks}
+    tell(state)
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:put_view, id, entry}, _from, state) do
+    view =
+      state.view
+      |> Enum.reject(&(&1["id"] == id))
+      |> Kernel.++(List.wrap(entry))
+      |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
+
+    state = %{state | view: view}
+    tell(state)
+    {:reply, :ok, state}
+  end
 
   def handle_call(:page_tasks, _from, state), do: {:reply, page_tasks(state), state}
 
@@ -202,23 +616,7 @@ defmodule HalC2.ScheduledTasks do
 
   def handle_call({:subscribe, pid, ref}, _from, state) do
     watchers = HalC2.Watchers.add(state.watchers, pid, ref)
-    {:reply, {:ok, public(state)}, %{state | watchers: watchers}}
-  end
-
-  def handle_call({:upsert, input}, _from, state) do
-    existing = input["id"] && state.tasks[input["id"]]
-
-    cond do
-      input["requireExisting"] == true and existing == nil ->
-        {:reply, error("Schedule task not found.", input["id"]), state}
-
-      invalid_schedule?(input["schedule"]) ->
-        {:reply, error("The schedule is not valid.", input["id"]), state}
-
-      true ->
-        task = build(input, existing, now())
-        {:reply, {:ok, %{"task" => task}}, state |> put(task) |> changed()}
-    end
+    {:reply, {:ok, merged_view(state)}, %{state | watchers: watchers}}
   end
 
   def handle_call({:delete, id}, _from, state) do
@@ -308,7 +706,17 @@ defmodule HalC2.ScheduledTasks do
 
   def handle_info({:DOWN, _ref, :process, pid, reason}, %{runs: runs} = state)
       when is_map_key(runs, pid) do
-    {state, _task} = complete(state, pid, {:error, "The run stopped: #{inspect(reason)}"})
+    # A run that dies because what it was waiting on stopped — the MC going
+    # down around it, its flow's processes first — is the run the next start
+    # would have found still running and marked in the same words.
+    message =
+      case reason do
+        :shutdown -> "The server stopped during this run."
+        {:shutdown, _} -> "The server stopped during this run."
+        _ -> "The run stopped: #{inspect(reason)}"
+      end
+
+    {state, _task} = complete(state, pid, {:error, message})
     {:noreply, changed(state)}
   end
 
@@ -321,6 +729,7 @@ defmodule HalC2.ScheduledTasks do
     Process.demonitor(run.ref, [:flush])
     Process.exit(pid, :kill)
     interrupt_turn(pid, run)
+    cancel_flow_run(pid, run)
     {state, _task} = complete(state, pid, {:error, "The run timed out."})
     {:noreply, changed(state)}
   end
@@ -356,7 +765,11 @@ defmodule HalC2.ScheduledTasks do
             do: run,
             else: Map.put(run, :timer, arm_timeout(pid, remaining_ms(run)))
 
-        run = Map.put_new_lazy(run, :thread_id, fn -> state.tasks[run.id]["threadId"] end)
+        run =
+          Map.put_new_lazy(run, :thread_id, fn ->
+            state.tasks[run.id]["threadId"] || view_thread(state, state.tasks[run.id] || %{})
+          end)
+
         run = Map.put_new_lazy(run, :message_id, fn -> message_id(run) end)
         {pid, run}
       end)
@@ -365,6 +778,7 @@ defmodule HalC2.ScheduledTasks do
       state
       |> Map.put_new(:unsettled, MapSet.new())
       |> Map.put_new(:silent, MapSet.new())
+      |> Map.put_new(:view, [])
 
     {:ok, %{state | runs: runs}}
   end
@@ -375,12 +789,15 @@ defmodule HalC2.ScheduledTasks do
     at = now()
     fire_key = "#{task["id"]}:#{DateTime.to_unix(at, :millisecond)}:#{trigger}"
     running = Map.merge(task, %{"lastRunStatus" => "running", "updatedAt" => iso(at)})
-    # The thread this run's prompt lands in: the task's own, or — for a task
-    # that starts a new thread each run — one minted now and handed to the
-    # launch, so a run that times out mid-launch still has a thread to clean up.
-    # A task that writes a page or starts a flow sends no prompt, so it has no thread.
+    # The thread this run's prompt lands in, for a run stopped mid-send: a flow
+    # run's own cleanup finds it on its run record, but a prompt sent in the
+    # flow's place (a test's fake) is cleaned up here, in the thread the task
+    # names — read from the view this process already keeps, not the flow's
+    # stream. A record that writes a page has no thread. A prompt record an
+    # upgrade left (it becomes a flow at the next start) is never fired (`due?/2`).
     thread_id =
-      task["threadId"] || if(!task["page"] and !task["flow"], do: HalC2.Environment.uuid4())
+      task["threadId"] || view_thread(state, task) ||
+        if(!task["page"] and !task["flow"], do: HalC2.Environment.uuid4())
 
     # Linked, so a scheduler that dies takes its runs with it, and monitored, so a run
     # that exits fails its task.
@@ -400,6 +817,8 @@ defmodule HalC2.ScheduledTasks do
       trigger: trigger,
       thread_id: thread_id,
       message_id: message_id(fire_key),
+      flow: task["flow"],
+      fire_key: fire_key,
       timer: arm_timeout(pid)
     }
 
@@ -512,6 +931,103 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
+  # Ends the flow run a stopped timer run was waiting on (its hour ran out, or its
+  # record was deleted): cancelling it stops the turn its prompt started, through
+  # the thread its sending node named on the run. A prompt a test's fake sent in
+  # the flow's place never made a flow run, so its turn is cleaned up as a
+  # prompt run's always was, in the thread the task names. In its own process,
+  # bounded like `interrupt_turn/2`'s, for the same wedged-stream reasons; a
+  # cleanup that fails or gives up is logged.
+  defp cancel_flow_run(pid, run) do
+    with %{"flowId" => flow_id} <- run[:flow],
+         fire_key when is_binary(fire_key) <- run[:fire_key] do
+      spawn(fn ->
+        ref = Process.monitor(pid)
+
+        receive do
+          {:DOWN, ^ref, :process, ^pid, _} -> :ok
+        end
+
+        cleanup =
+          Task.async(fn ->
+            try do
+              cancel_scheduled_run(flow_id, fire_key, run)
+              :ok
+            catch
+              kind, reason when kind in [:exit, :throw, :error] ->
+                {:error, Exception.format(kind, reason, __STACKTRACE__)}
+            end
+          end)
+
+        case Task.yield(cleanup, @cleanup_timeout_ms) || Task.shutdown(cleanup, :brutal_kill) do
+          {:ok, :ok} ->
+            :ok
+
+          {:ok, {:error, reason}} ->
+            Logger.warning("scheduled flow run cleanup failed for flow #{flow_id}: #{reason}")
+
+          {:exit, reason} ->
+            Logger.warning(
+              "scheduled flow run cleanup exited for flow #{flow_id}: #{inspect(reason)}"
+            )
+
+          nil ->
+            Logger.warning(
+              "scheduled flow run cleanup gave up after #{@cleanup_timeout_ms} ms for flow #{flow_id}"
+            )
+        end
+      end)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp cancel_scheduled_run(flow_id, fire_key, run) do
+    state = HalC2.Streams.state(Flows.stream_id(flow_id))
+
+    active =
+      Enum.find(HalC2.StreamState.list(state, "flowRun"), fn flow_run ->
+        flow_run["trigger"]["key"] == "schedule:" <> fire_key and
+          flow_run["status"] in ~w(queued running waiting)
+      end)
+
+    if active do
+      Flows.cancel_run(%{"flowId" => flow_id, "runId" => active["id"]})
+
+      # A prompt the run sent into a thread that is not its own is cleaned up
+      # by its message's id, exactly as a prompt run's was: cancelling the
+      # flow run stops turns only on threads a node named as its own, and a
+      # dispatch killed mid-flight can still land in its thread's stream
+      # after its sender is gone (`clean_up_prompt/2` reads after it there).
+      sends =
+        for {_id, node} <- Flows.graph(state).nodes,
+            node["type"] == "agent.send",
+            (node["config"] || %{})["scheduledTask"] == true,
+            do: node
+
+      for node <- sends do
+        thread_id =
+          get_in(active, ["nodes", node["id"], "threadId"]) || run[:thread_id]
+
+        if is_binary(thread_id),
+          do: clean_up_prompt(thread_id, "flow-message:#{active["id"]}:#{node["id"]}")
+      end
+    end
+
+    :ok
+  end
+
+  # The thread the task a timer record belongs to sends into, as the view this
+  # process keeps last heard it; nil for a record that is no task's.
+  defp view_thread(state, %{"flow" => %{"flowId" => id}}) do
+    case Enum.find(state.view, &(&1["id"] == id)) do
+      %{"threadId" => thread_id} -> thread_id
+      _ -> nil
+    end
+  end
+
+  defp view_thread(_state, _task), do: nil
+
   defp clean_up_prompt(thread_id, message_id) do
     case prompt_run(thread_id, message_id) do
       %{"id" => run_id, "status" => "queued"} ->
@@ -589,6 +1105,7 @@ defmodule HalC2.ScheduledTasks do
       Process.demonitor(ref, [:flush])
       Process.exit(pid, :kill)
       interrupt_turn(pid, run)
+      cancel_flow_run(pid, run)
       if from, do: GenServer.reply(from, error("Schedule task not found.", id))
     end
 
@@ -639,12 +1156,10 @@ defmodule HalC2.ScheduledTasks do
     })
   end
 
-  # Sends the prompt: into the task's thread, or as the first message of a new
-  # one (`thread_id`, minted in `start_run/4` for such a task).
-  defp fire(task, fire_key, thread_id) do
-    command_id = "scheduled-task:#{fire_key}"
-    message_id = message_id(fire_key)
-
+  # What a due record does: a page's writes its page, a flow's starts its flow
+  # and waits out the run. A prompt is a flow's to send
+  # (`HalC2.Flows.Nodes.AgentSend`), never this process's.
+  defp fire(task, fire_key, _thread_id) do
     result =
       cond do
         # Tests fire into a fake of their own.
@@ -657,46 +1172,12 @@ defmodule HalC2.ScheduledTasks do
         task["flow"] ->
           HalC2.Flows.scheduled(task, fire_key)
 
-        task["threadId"] ->
-          Orchestration.dispatch(%{
-            "type" => "message.dispatch",
-            "commandId" => command_id,
-            "threadId" => task["threadId"],
-            "messageId" => message_id,
-            "scheduledTaskId" => task["id"],
-            "text" => task["prompt"],
-            "attachments" => [],
-            "modelSelection" => task["modelSelection"],
-            "createdBy" => task["createdBy"],
-            "creationSource" => task["creationSource"],
-            "dispatchMode" => %{"type" => "queue_after_active"}
-          })
-
         true ->
-          Orchestration.launch_thread(%{
-            "commandId" => command_id,
-            "threadId" => thread_id,
-            "projectId" => task["projectId"],
-            "title" => task["title"],
-            "modelSelection" => task["modelSelection"],
-            "runtimeMode" => task["runtimeMode"],
-            "interactionMode" => task["interactionMode"],
-            "workspaceStrategy" => task["workspaceStrategy"],
-            "createdBy" => task["createdBy"],
-            "creationSource" => task["creationSource"],
-            "initialMessage" => %{
-              "messageId" => message_id,
-              "scheduledTaskId" => task["id"],
-              "text" => task["prompt"],
-              "attachments" => []
-            }
-          })
+          {:error, "The scheduled task is still becoming a flow."}
       end
 
     case result do
       {:ok, _} -> :ok
-      # The thread of a task that is gone: the user reads this, not the command's own id.
-      {:error, "unknown thread " <> _} -> {:error, "Thread not found."}
       {:error, %{"message" => message}} -> {:error, message}
       {:error, reason} when is_binary(reason) -> {:error, reason}
       other -> {:error, inspect(other)}
@@ -818,7 +1299,12 @@ defmodule HalC2.ScheduledTasks do
 
   defp time_of_day(_), do: nil
 
-  defp due?(task, at), do: task["enabled"] and before?(task["nextRunAt"], at, 0)
+  # A prompt record saved before tasks were flows is due to become one, never
+  # to fire: the flows' boot makes its flow before its slot can be aimed.
+  defp due?(task, at),
+    do:
+      task["enabled"] and (task["page"] != nil or task["flow"] != nil) and
+        before?(task["nextRunAt"], at, 0)
 
   defp missed?(%{"schedule" => %{"type" => "fixed_time"}} = task, at),
     do: before?(task["nextRunAt"], at, @missed_grace)
@@ -845,13 +1331,36 @@ defmodule HalC2.ScheduledTasks do
 
   defp sorted(state), do: state.tasks |> Map.values() |> Enum.sort_by(& &1["createdAt"])
 
-  defp public(state), do: state |> sorted() |> Enum.reject(&(&1["page"] || &1["flow"]))
   defp page_tasks(state), do: state |> sorted() |> Enum.filter(& &1["page"])
+
+  # The tasks the watchers are told: each view entry with its timer record's next
+  # run and history merged in, which move faster than flows are edited.
+  defp merged_view(state) do
+    timers = Map.new(sorted(state), &{&1["flow"] && &1["flow"]["flowId"], &1})
+
+    Enum.map(state.view, fn entry ->
+      case timers[entry["id"]] do
+        nil ->
+          entry
+
+        timer ->
+          entry
+          |> Map.merge(
+            Map.take(timer, ~w(nextRunAt lastRunAt lastRunStatus lastRunError runCount))
+          )
+          |> Map.put("updatedAt", latest(entry["updatedAt"], timer["updatedAt"]))
+      end
+    end)
+  end
+
+  defp tell(state),
+    do:
+      HalC2.Watchers.notify(state.watchers, {:hal_c2_scheduled_tasks, node(), merged_view(state)})
 
   # Saves, tells watchers, shows page tasks on their pages, and re-arms the timer.
   defp changed(state) do
     save(state.path, sorted(state))
-    HalC2.Watchers.notify(state.watchers, {:hal_c2_scheduled_tasks, node(), public(state)})
+    tell(state)
     state |> show_pages() |> schedule()
   end
 
@@ -975,7 +1484,10 @@ defmodule HalC2.ScheduledTasks do
     delay =
       state.tasks
       |> Map.values()
-      |> Enum.filter(&(&1["enabled"] and not running?(state, &1["id"])))
+      |> Enum.filter(
+        &(&1["enabled"] and (&1["page"] != nil or &1["flow"] != nil) and
+            not running?(state, &1["id"]))
+      )
       |> Enum.flat_map(fn task ->
         case task["nextRunAt"] && DateTime.from_iso8601(task["nextRunAt"]) do
           {:ok, time, _} -> [max(DateTime.diff(time, at, :millisecond), 0)]

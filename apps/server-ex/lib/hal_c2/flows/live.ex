@@ -3,10 +3,13 @@ defmodule HalC2.Flows.Live do
   One per flow that is on, or that is running (a flow that is off still runs by hand):
   it holds the flow's triggers and runs it one run at a time.
 
-  Its triggers are armed while the flow is on: a schedule trigger is a scheduled task
+  Its triggers are armed while the flow is on: a schedule trigger is a timer record
   (`HalC2.ScheduledTasks.put_flow_task/1`), and Slack and tool triggers are entries in
   the `HalC2.Flows.Triggers` registry that `HalC2.Flows.slack_event/1` and
-  `HalC2.Flows.tools/0` look up. They go with the process.
+  `HalC2.Flows.tools/0` look up. They go with the process. A schedule's record stays
+  when the flow goes off, turned off with it, so its next run and run history — what
+  the scheduled tasks settings show for a scheduled task's flow — survive a pause;
+  it goes only when its node or its flow does (`HalC2.Flows.boot/0`, `HalC2.Flows.drop/1`).
 
   Each trigger carries a key; the first run a key starts is kept as a receipt in the
   store's meta (`flow-receipt:<flowId>:<key>`), so a trigger delivered again (a Slack
@@ -311,7 +314,7 @@ defmodule HalC2.Flows.Live do
       "id" => id,
       "title" => flow["name"],
       "flow" => %{"flowId" => flow_id, "nodeId" => node["id"]},
-      "schedule" => %{"type" => "interval", "everyMs" => Nodes.Schedule.every_ms(config)}
+      "schedule" => Nodes.Schedule.schedule(config)
     })
 
     Registry.register(HalC2.Flows.Triggers, :schedule, {flow_id, node["id"], config})
@@ -336,7 +339,10 @@ defmodule HalC2.Flows.Live do
 
   defp disarm(state) do
     for kind <- [:schedule, :slack, :mcp], do: Registry.unregister(HalC2.Flows.Triggers, kind)
-    for id <- state.tasks, do: ScheduledTasks.delete(%{"id" => id})
+
+    for id <- state.tasks,
+        do: ScheduledTasks.set_enabled(%{"id" => id, "enabled" => false})
+
     %{state | tasks: MapSet.new()}
   end
 end

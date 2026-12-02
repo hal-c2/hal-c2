@@ -28,12 +28,16 @@ defmodule HalC2.Flows do
   def get(id) when is_binary(id), do: Streams.get(@index, "flow", id)
   def get(_id), do: nil
 
-  def create(name) do
+  @doc """
+  A new flow turned off. `id` and `at` are for a flow made in another one's place
+  (a scheduled task becoming a flow keeps its task's id and creation time).
+  """
+  def create(name, id \\ nil, at \\ nil) do
     with {:ok, name} <- name(name) do
-      at = Entities.now()
+      at = at || Entities.now()
 
       flow = %{
-        "id" => HalC2.Environment.uuid4(),
+        "id" => id || HalC2.Environment.uuid4(),
         "name" => name,
         "enabled" => false,
         "concurrency" => 1,
@@ -50,7 +54,11 @@ defmodule HalC2.Flows do
   end
 
   def rename(id, name) do
-    with {:ok, name} <- name(name), do: update_flow(id, &Map.put(&1, "name", name))
+    with {:ok, name} <- name(name),
+         {:ok, flow} <- update_flow(id, &Map.put(&1, "name", name)) do
+      HalC2.ScheduledTasks.refresh_flow(id)
+      {:ok, flow}
+    end
   end
 
   @doc """
@@ -60,6 +68,7 @@ defmodule HalC2.Flows do
   def set_enabled(id, enabled) when is_boolean(enabled) do
     with {:ok, flow} <- update_flow(id, &Map.put(&1, "enabled", enabled)) do
       if enabled, do: Live.ensure(id), else: Live.stop(id)
+      HalC2.ScheduledTasks.refresh_flow(id)
       {:ok, flow}
     end
   end
@@ -95,6 +104,15 @@ defmodule HalC2.Flows do
 
       Streams.transact(@index, :flow, fn _ -> {[{"flow", id, Patch.delete()}], :ok} end)
       State.remove(id)
+
+      # Its schedules' timer records go with it (a flow merely off keeps them).
+      if Process.whereis(HalC2.ScheduledTasks) do
+        for task <- HalC2.ScheduledTasks.flow_tasks(),
+            task["flow"]["flowId"] == id,
+            do: HalC2.ScheduledTasks.delete(%{"id" => task["id"]})
+
+        HalC2.ScheduledTasks.refresh_flow(id)
+      end
 
       for {key, _} <- HalC2.Store.metas(HalC2.Store.path(), Live.receipt_prefix(id)),
           do: HalC2.Store.delete_meta(key)
@@ -184,6 +202,8 @@ defmodule HalC2.Flows do
       end
 
       Live.rearm(flow_id)
+      # The scheduled tasks settings are a view over flows like this one.
+      HalC2.ScheduledTasks.refresh_flow(flow_id)
     end
 
     reply
@@ -704,16 +724,21 @@ defmodule HalC2.Flows do
   end
 
   @doc """
-  Fires a flow's schedule trigger from its scheduled task (`HalC2.ScheduledTasks`):
-  `{:ok, flow_id}` once the run is queued (the scheduler records any other answer as a
-  failed run), or why not. The scheduler starts before flows do, so a task overdue as
-  the MC starts can fire first; that run fails saying so, and the next goes on schedule.
+  Fires a flow's schedule trigger from its timer record (`HalC2.ScheduledTasks`) and
+  answers once the run ends: `{:ok, flow_id}` for a completed run, else why not (the
+  timer records any other answer as a failed run, so a scheduled task's history says
+  how its prompt fared, not merely that its run queued). The timer only fires a
+  schedule it armed, which arming only a flow that is on does; a timer run someone
+  asked for by hand (a scheduled task's "run now") fires a paused flow too. The timer
+  starts before flows do, so a record overdue as the MC starts can fire first; that
+  run fails saying so, and the next goes on schedule.
   """
   def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
     with :ok <- started(),
-         {:ok, %{"enabled" => true}} <- fetch(flow_id),
-         {:ok, _} <-
-           Live.fire(flow_id, %{
+         {:ok, flow} <- fetch(flow_id),
+         :ok <- not_held(flow),
+         {:ok, %{"status" => "completed"}, _answer} <-
+           Live.call(flow_id, %{
              node_id: node_id,
              payload: %{"firedAt" => Entities.now()},
              key: "schedule:" <> fire_key,
@@ -722,12 +747,29 @@ defmodule HalC2.Flows do
            }) do
       {:ok, flow_id}
     else
-      {:ok, _} -> {:error, "The flow is turned off."}
+      # The key already started its run: a fire delivered twice answers that run.
+      {:ok, run_id} when is_binary(run_id) -> {:ok, flow_id}
+      {:ok, run, _answer} -> {:error, node_error(run) || "The flow's run #{run["status"]}."}
       {:error, %{"message" => message}} -> {:error, message}
     end
   end
 
   def scheduled(_task, _fire_key), do: {:error, "The task names no flow."}
+
+  # A run's failed node's own message, without the label the run's error
+  # carries: a scheduled task's history reads the error's message, as it
+  # always has ("Thread not found.", not who hit it).
+  defp node_error(run) do
+    failed =
+      (run["nodes"] || %{})
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.find_value(fn
+        {_id, %{"status" => "failed", "error" => error}} -> error
+        _ -> nil
+      end)
+
+    failed || run["error"]
+  end
 
   defp started do
     if Process.whereis(HalC2.Flows.Lives),
@@ -758,9 +800,13 @@ defmodule HalC2.Flows do
 
   @doc """
   Deletes the flows of plugins removed while the MC was down, starts the flows that are
-  on, and drops schedule tasks no flow arms any more.
+  on, and drops timer records no flow's schedule stands behind any more. Scheduled
+  tasks an older MC saved become flows first (`migrate_scheduled_tasks/0`), so they
+  start — and are aimed — as the flows they now are.
   """
   def boot do
+    migrate_scheduled_tasks()
+
     # The plugins' scan ran before flows started, so it pruned nothing. With no plugin
     # host here (a test's), nothing is pruned.
     case HalC2.Plugins.installed() do
@@ -772,16 +818,160 @@ defmodule HalC2.Flows do
     Shipped.refresh()
     on = for flow <- list(), flow["enabled"], do: flow["id"]
     Enum.each(on, &Live.ensure/1)
-    armed = MapSet.new(Live.armed(:schedule), fn {flow, node, _} -> Live.task_id(flow, node) end)
 
-    # An MC without its scheduler (a test's) has no tasks to drop.
+    # An MC without its timer (a test's) has no records to drop.
     if Process.whereis(HalC2.ScheduledTasks) do
-      for task <- HalC2.ScheduledTasks.flow_tasks(),
-          not MapSet.member?(armed, task["id"]),
-          do: HalC2.ScheduledTasks.delete(%{"id" => task["id"]})
+      prune_timer_records()
+      HalC2.ScheduledTasks.refresh_all()
     end
 
     :ok
+  end
+
+  # A timer record stands while its flow has the schedule node it names, turned off
+  # with a flow that is off; a record whose flow or node is gone goes.
+  defp prune_timer_records do
+    for task <- HalC2.ScheduledTasks.flow_tasks() do
+      %{"flowId" => flow_id, "nodeId" => node_id} = task["flow"]
+      flow = get(flow_id)
+      node = flow && graph(Streams.state(stream_id(flow_id))).nodes[node_id]
+
+      cond do
+        node == nil or node["type"] != "trigger.schedule" ->
+          HalC2.ScheduledTasks.delete(%{"id" => task["id"]})
+
+        (not flow["enabled"] or flow["held"] != nil) and task["enabled"] ->
+          HalC2.ScheduledTasks.set_enabled(%{"id" => task["id"], "enabled" => false})
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  @doc """
+  Makes a flow of every scheduled task saved before scheduled tasks were flows: a
+  schedule trigger sending its prompt (`agent.send`), with the task's id, title,
+  schedule, destination and launch settings. Done once per task — its record becomes
+  the trigger's timer record with its next run and history kept
+  (`HalC2.ScheduledTasks.migrated/3`), so nothing fires early, late or twice for the
+  move. A task whose flow is already there (an MC stopped mid-move) is finished, not
+  remade. One that cannot be made is logged and left for the next start.
+  """
+  def migrate_scheduled_tasks do
+    if Process.whereis(HalC2.ScheduledTasks) do
+      for task <- HalC2.ScheduledTasks.prompt_tasks() do
+        try do
+          migrate_scheduled_task(task)
+        rescue
+          error ->
+            require Logger
+
+            Logger.error(
+              "scheduled task #{task["id"]} did not become a flow: #{Exception.message(error)}"
+            )
+        catch
+          :exit, reason ->
+            require Logger
+            Logger.error("scheduled task #{task["id"]} did not become a flow: #{inspect(reason)}")
+        end
+      end
+    end
+
+    :ok
+  end
+
+  defp migrate_scheduled_task(task) do
+    id = task["id"]
+
+    flow =
+      case get(id) do
+        nil ->
+          {:ok, flow} = create(task["title"] || "Scheduled task", id, task["createdAt"])
+          flow
+
+        flow ->
+          flow
+      end
+
+    nodes = graph(Streams.state(stream_id(id))).nodes
+
+    schedule_node =
+      Enum.find(Map.values(nodes), &(&1["type"] == "trigger.schedule")) ||
+        add_migrated_node(id, "trigger.schedule", 0, schedule_config(task["schedule"]))
+
+    send_node =
+      Enum.find(
+        Map.values(nodes),
+        &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+      ) || add_migrated_node(id, "agent.send", 300, send_config(task))
+
+    {:ok, _} =
+      connect(%{
+        "flowId" => id,
+        "from" => %{"nodeId" => schedule_node["id"], "port" => "event"},
+        "to" => %{"nodeId" => send_node["id"], "port" => "event"}
+      })
+
+    # The record becomes the trigger's timer record before the flow is turned on, so
+    # arming it builds on its next run and history rather than aiming afresh.
+    :ok =
+      HalC2.ScheduledTasks.migrated(
+        id,
+        Live.task_id(id, schedule_node["id"]),
+        schedule_node["id"]
+      )
+
+    if task["enabled"] and not flow["enabled"], do: set_enabled(id, true)
+    :ok
+  end
+
+  defp add_migrated_node(flow_id, type, x, config) do
+    {:ok, node} =
+      add_node(%{
+        "flowId" => flow_id,
+        "type" => type,
+        "position" => %{"x" => x, "y" => 0},
+        "config" => config
+      })
+
+    node
+  end
+
+  # A schedule trigger's config for a scheduled task's schedule. The nils clear the
+  # other kind's keys on an update (`update_node/1` deletes a key set to nil);
+  # `add_node/1` drops them on a creation.
+  @doc "A schedule trigger's config for a scheduled task's schedule."
+  def schedule_config(%{"type" => "fixed_time", "timeOfDay" => time} = schedule) do
+    %{
+      "timeOfDay" => time,
+      "weekdays" => List.wrap(schedule["weekdays"]),
+      "everyMinutes" => nil,
+      "everyMs" => nil
+    }
+  end
+
+  def schedule_config(%{"type" => "interval", "everyMs" => ms}) when is_integer(ms) do
+    %{"everyMs" => ms, "everyMinutes" => ms / 60_000, "timeOfDay" => nil, "weekdays" => nil}
+  end
+
+  def schedule_config(_schedule), do: %{"everyMinutes" => 60}
+
+  @doc "A prompt-sending node's config for a scheduled task's destination and launch."
+  def send_config(task) do
+    %{
+      "scheduledTask" => true,
+      "prompt" => task["prompt"],
+      "projectId" => task["projectId"],
+      "threadId" => task["threadId"],
+      "title" => task["title"],
+      "workspaceStrategy" => task["workspaceStrategy"],
+      "modelSelection" => task["modelSelection"],
+      "runtimeMode" => task["runtimeMode"],
+      "interactionMode" => task["interactionMode"],
+      "createdBy" => task["createdBy"] || "user",
+      "creationSource" => task["creationSource"] || "web"
+    }
   end
 
   # --- errors ------------------------------------------------------------------------
