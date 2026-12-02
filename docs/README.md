@@ -22,7 +22,7 @@
 - [Devices](./user/devices.md)
 - [MCP connectors](./user/mcp-connectors.md)
 - [Usage and limits](./user/usage.md)
-- [Product usage data](./user/telemetry.md)
+- [Observability](./user/observability.md)
 - [Remote access](./user/remote-access.md)
 - [Running in the background](./user/background-service.md)
 - [Updating HAL-C2](./user/updating.md)

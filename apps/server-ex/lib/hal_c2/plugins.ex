@@ -529,6 +529,73 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # --- observability export -----------------------------------------------------------
+
+  # The running extensions granted `observability:export` that take trace payloads.
+  defp trace_exporters do
+    for {id, module, settings} <- running("extension"),
+        "observability:export" in granted(id),
+        function_exported?(module, :export_traces, 2),
+        do: {id, module, settings}
+  end
+
+  @doc """
+  Hands a client trace payload (OTLP JSON, as `HalC2.Traces.accept/1` took it) to
+  every running trace exporter. `:ok` when none runs (the MC sends nothing
+  anywhere itself) or every exporter took it; `{:error, :export}` when one
+  refused it, so the client hears its export failed.
+  """
+  def export_traces(payload) do
+    results =
+      for {id, module, settings} <- trace_exporters() do
+        context = %{id: id, settings: settings}
+
+        case safely(fn -> module.export_traces(payload, context) end) do
+          :ok ->
+            :ok
+
+          {:error, message} ->
+            Logger.warning("plugin #{id} could not export client traces: #{text(message)}")
+            :error
+
+          other ->
+            Logger.warning(
+              "plugin #{id} answered #{inspect(other, limit: 5)} exporting client traces, not :ok"
+            )
+
+            :error
+        end
+      end
+
+    if :error in results, do: {:error, :export}, else: :ok
+  end
+
+  @doc """
+  How clients show this MC's trace, metric and log export (`ServerObservability`):
+  what the running trace exporters say of themselves, the first that says
+  anything, or no export at all when none runs.
+  """
+  def trace_export_status do
+    status =
+      Enum.find_value(trace_exporters(), fn {id, module, settings} ->
+        if function_exported?(module, :trace_export_status, 1) do
+          case safely(fn -> module.trace_export_status(%{id: id, settings: settings}) end) do
+            %{} = status -> status
+            _ -> nil
+          end
+        end
+      end)
+
+    %{
+      "tracesEnabled" => status["tracesEnabled"] == true,
+      "tracesUrl" => status["tracesUrl"],
+      "metricsEnabled" => status["metricsEnabled"] == true,
+      "metricsUrl" => status["metricsUrl"],
+      "logsEnabled" => status["logsEnabled"] == true,
+      "logsUrl" => status["logsUrl"]
+    }
+  end
+
   @doc "The id of the running git host plugin that serves `host`, or nil."
   def git_host(host) do
     Enum.find_value(running("gitHost"), fn {id, module, settings} ->
@@ -1500,9 +1567,38 @@ defmodule HalC2.Plugins do
         end
       end)
 
+    Enum.each(plugins, fn {id, plugin} -> migrate_legacy(id, plugin) end)
     Enum.each(plugins, fn {id, plugin} -> revoke_dropped(id, plugin) end)
     drop_copies(plugins)
     %{state | plugins: plugins}
+  end
+
+  # A package that took a core feature over (`HalC2.Plugins.Migration`) moves the
+  # settings the core kept into its own before anything starts, so a plugin the
+  # move turned on starts in this same scan with them. A settings document that
+  # refuses the save leaves the old key where it is, to move on a later scan.
+  defp migrate_legacy(id, plugin) do
+    case get_in(plugin, [Access.key(:manifest), Access.key(:package), "migrates"]) do
+      %{"settingsKey" => key, "fields" => fields} = migrates
+      when is_binary(key) and is_list(fields) ->
+        {settings, version} = HalC2.Settings.get()
+        asked = Enum.map(permissions(plugin), & &1["id"])
+
+        case HalC2.Plugins.Migration.move(settings, id, migrates, asked) do
+          :noop ->
+            :ok
+
+          next ->
+            case HalC2.Settings.put(next, version, :host) do
+              {:ok, _} -> :ok
+              {:error, :stale} -> migrate_legacy(id, plugin)
+              {:error, _error} -> :ok
+            end
+        end
+
+      _ ->
+        :ok
+    end
   end
 
   # A version that stops asking for a permission gives it up, so a later one that

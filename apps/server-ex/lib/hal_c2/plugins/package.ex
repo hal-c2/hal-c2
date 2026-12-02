@@ -31,7 +31,11 @@ defmodule HalC2.Plugins.Package do
     "threads:steer" => "Send messages to agents while they work",
     "threads:notice" => "Show notices in threads, with a button to stop the agent",
     "textGeneration" => "Ask your text generation model to write for it",
-    "providers:configure" => "Add provider instances of its own and keep them set up"
+    "providers:configure" => "Add provider instances of its own and keep them set up",
+    "observability:export" =>
+      "Receive the trace spans clients send this MC, to export them where you point it",
+    "diagnostics:read" =>
+      "Read this MC's resource samples and trace diagnostics: the processes it runs, their CPU and memory, and its recorded spans"
   }
 
   @setting_types ~w(text longText secret boolean number choice list object)
@@ -76,7 +80,8 @@ defmodule HalC2.Plugins.Package do
                 %{"label" => :text, "description" => :string, "exec" => :bool}}},
             "execCalls" => {:list, :text},
             "contributes" => @contributes,
-            "threadsStay" => :bool
+            "threadsStay" => :bool,
+            "migrates" => {:map, %{"settingsKey" => :text, "fields" => {:list, :text}}, %{}}
           }}
   # `PackagePath`'s pattern: never absolute, never `..`.
   @path ~r/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.\/-]+$/
@@ -388,6 +393,12 @@ defmodule HalC2.Plugins.Package do
         {:error,
          "plugin.json gives the setting #{inspect(field["key"])} a default it cannot take: #{inspect(field["default"])}."}
 
+      # A migration moves core settings into this plugin's own, so every field it
+      # names must be one of its settings.
+      field = undeclared_migration_field(json) ->
+        {:error,
+         "plugin.json migrates the field #{inspect(field)}, which is not one of its settings."}
+
       true ->
         :ok
     end
@@ -464,6 +475,18 @@ defmodule HalC2.Plugins.Package do
     list((json["contributes"] || %{})["nodeTypes"])
     |> Enum.map(&"#{json["id"]}.#{&1["type"]}")
     |> Enum.find(&HalC2.Flows.NodeTypes.module/1)
+  end
+
+  # The first field `migrates` names that is not one of the plugin's settings, or nil.
+  defp undeclared_migration_field(json) do
+    case json["migrates"] do
+      %{"fields" => fields} when is_list(fields) ->
+        keys = MapSet.new(list(json["settings"]), & &1["key"])
+        Enum.find(fields, &(not MapSet.member?(keys, &1)))
+
+      _ ->
+        nil
+    end
   end
 
   # A node type may only use what the plugin asks for, so the consent covers it.

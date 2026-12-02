@@ -191,7 +191,11 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.provider_instances/3" => @host,
       "HalC2.Plugins.Host.added_instances/2" => @host,
       "HalC2.Plugins.Host.released_instances/2" => @host,
-      "HalC2.Plugins.Host.seal_records/3" => @host
+      "HalC2.Plugins.Host.seal_records/3" => @host,
+      "HalC2.Plugins.Host.resource_snapshot/1" => @host,
+      "HalC2.Plugins.Host.resource_history/3" => @host,
+      "HalC2.Plugins.Host.retry_resources/1" => @host,
+      "HalC2.Plugins.Host.trace_diagnostics/1" => @host
     },
     environment: %{
       "push" => "a commit is pushed to the pull request",

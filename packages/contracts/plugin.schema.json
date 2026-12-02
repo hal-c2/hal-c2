@@ -99,7 +99,9 @@
               "threads:steer",
               "threads:notice",
               "textGeneration",
-              "providers:configure"
+              "providers:configure",
+              "observability:export",
+              "diagnostics:read"
             ]
           },
           "reason": {
@@ -529,7 +531,9 @@
                     "threads:steer",
                     "threads:notice",
                     "textGeneration",
-                    "providers:configure"
+                    "providers:configure",
+                    "observability:export",
+                    "diagnostics:read"
                   ]
                 }
               }
@@ -543,6 +547,24 @@
     },
     "threadsStay": {
       "type": "boolean"
+    },
+    "migrates": {
+      "type": "object",
+      "properties": {
+        "settingsKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": ["settingsKey", "fields"],
+      "additionalProperties": false
     }
   },
   "required": ["id", "name", "version", "apiVersion", "description"],

@@ -56,6 +56,8 @@ export const PluginPermissionId = Schema.Literals([
   "threads:notice",
   "textGeneration",
   "providers:configure",
+  "observability:export",
+  "diagnostics:read",
 ]);
 export type PluginPermissionId = typeof PluginPermissionId.Type;
 
@@ -235,6 +237,19 @@ export const PluginScreenshot = Schema.Struct({
 });
 
 /** `plugin.json`, the root of a package. */
+/**
+ * Taking over a core feature's settings: on a scan that finds this package installed,
+ * the fields named here move from the settings document's `settingsKey` (where an older
+ * core kept them) into this plugin's own settings, and the key is dropped. When one of
+ * the fields held a value the plugin is turned on with the permissions it asks for, so
+ * nobody loses the feature on upgrade and nobody gains one they had off.
+ */
+export const PluginMigration = Schema.Struct({
+  settingsKey: NonEmpty,
+  fields: Schema.Array(NonEmpty),
+});
+export type PluginMigration = typeof PluginMigration.Type;
+
 export const PluginManifest = Schema.Struct({
   $schema: Schema.optionalKey(Schema.String),
   id: PluginId,
@@ -262,6 +277,7 @@ export const PluginManifest = Schema.Struct({
    * each such thread is marked `stays` when it starts.
    */
   threadsStay: Schema.optionalKey(Schema.Boolean),
+  migrates: Schema.optionalKey(PluginMigration),
 });
 export type PluginManifest = typeof PluginManifest.Type;
 
