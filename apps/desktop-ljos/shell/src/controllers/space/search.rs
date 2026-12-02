@@ -1,7 +1,8 @@
 //! Full-text search state for the open Space (`space.search`).
 //!
 //! Pure state machine matching `history.rs`: each query bumps a token so
-//! out-of-order responses from earlier keystrokes are discarded.
+//! out-of-order responses from earlier keystrokes are discarded. A refresh of the
+//! same query while one is out waits for its reply, then asks once more.
 
 use serde_json::{Value, json};
 
@@ -22,6 +23,7 @@ pub struct Search {
     results: Vec<Row>,
     tokens: i64,
     pending_token: i64,
+    again: bool,
     failed: bool,
     pub changed: bool,
 }
@@ -55,6 +57,7 @@ impl Search {
     pub fn set_query(&mut self, query: &str) -> Option<Request> {
         self.query = query.to_owned();
         self.failed = false;
+        self.again = false;
         self.changed = true;
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -75,7 +78,21 @@ impl Search {
         if q.trim().is_empty() {
             return None;
         }
+        if self.pending_token != 0 {
+            self.again = true;
+            return None;
+        }
         self.set_query(&q)
+    }
+
+    /// Another Space is shown: the query stays, its results and any reply still out
+    /// from the last Space do not.
+    pub fn forget(&mut self) {
+        self.results.clear();
+        self.pending_token = 0;
+        self.again = false;
+        self.failed = false;
+        self.changed = true;
     }
 
     pub fn clear(&mut self) {
@@ -89,13 +106,15 @@ impl Search {
         self.query.clear();
         self.results.clear();
         self.pending_token = 0;
+        self.again = false;
         self.failed = false;
         self.changed = true;
     }
 
-    pub fn receive(&mut self, token: i64, response: &Entity) {
+    /// Takes the results; returns the request a refresh asked for meanwhile.
+    pub fn receive(&mut self, token: i64, response: &Entity) -> Option<Request> {
         if token != self.pending_token {
-            return;
+            return None;
         }
         self.pending_token = 0;
         self.failed = false;
@@ -121,17 +140,24 @@ impl Search {
             })
             .unwrap_or_default();
         self.changed = true;
+        if std::mem::take(&mut self.again) {
+            return self.refresh();
+        }
+        None
     }
 
-    pub fn receive_failed(&mut self, token: i64) {
+    /// Whether the failed request was the one asked last.
+    pub fn receive_failed(&mut self, token: i64) -> bool {
         if token != self.pending_token {
-            return;
+            return false;
         }
         self.pending_token = 0;
+        self.again = false;
         self.failed = true;
         // An earlier query's results never show under a failed one.
         self.results.clear();
         self.changed = true;
+        true
     }
 }
 
@@ -187,5 +213,143 @@ mod tests {
         s.receive_failed(r2.token);
         assert!(s.failed());
         assert!(s.results().is_empty());
+    }
+
+    fn hit(token: i64) -> Entity {
+        json!({ "results": [{ "pageId": format!("p{token}"), "title": "Hit" }] })
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn a_refresh_while_asking_waits_for_the_reply_then_asks_once_more() {
+        let mut s = Search::new();
+        let r1 = s.set_query("alpha").expect("first request");
+        assert!(s.refresh().is_none());
+        assert!(s.refresh().is_none());
+        let again = s.receive(r1.token, &hit(r1.token)).expect("one more ask");
+        assert_eq!(s.results().len(), 1);
+        assert!(s.loading());
+        assert!(s.receive(again.token, &hit(again.token)).is_none());
+        assert!(!s.loading());
+    }
+
+    #[test]
+    fn an_older_requests_failure_is_nobodys_news() {
+        let mut s = Search::new();
+        let r1 = s.set_query("alpha").expect("first request");
+        let r2 = s.set_query("beta").expect("second request");
+        assert!(!s.receive_failed(r1.token));
+        assert!(!s.failed());
+        assert!(s.receive_failed(r2.token));
+    }
+
+    #[test]
+    fn another_space_keeps_the_query_and_drops_the_reply_still_out() {
+        let mut s = Search::new();
+        let r1 = s.set_query("alpha").expect("first request");
+        s.receive(r1.token, &hit(r1.token));
+        let r2 = s.refresh().expect("refresh");
+        s.forget();
+        assert!(s.results().is_empty());
+        assert!(s.receive(r2.token, &hit(r2.token)).is_none());
+        assert!(s.results().is_empty());
+        assert_eq!(s.query(), "alpha");
+        assert!(s.refresh().is_some());
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Set(usize),
+        Refresh,
+        Clear,
+        Forget,
+        Reply(usize, bool),
+    }
+
+    fn op() -> impl proptest::strategy::Strategy<Value = Op> {
+        use proptest::prelude::*;
+        prop_oneof![
+            1 => (0..3usize).prop_map(Op::Set),
+            3 => Just(Op::Refresh),
+            1 => Just(Op::Clear),
+            1 => Just(Op::Forget),
+            3 => (0..4usize, proptest::bool::weighted(0.8)).prop_map(|(i, ok)| Op::Reply(i, ok)),
+        ]
+    }
+
+    proptest::proptest! {
+        /// Only a new query, a clear or another Space replaces a reply still out: a
+        /// refresh meanwhile asks once more after it, so the reply always lands.
+        #[test]
+        fn a_refresh_never_discards_the_reply_it_waits_for(
+            ops in proptest::collection::vec(op(), 1..40)
+        ) {
+            let mut s = Search::new();
+            // (token, replaced) for every request still out.
+            let mut out: Vec<(i64, bool)> = Vec::new();
+            let mut wanted = false;
+            let sent = |out: &mut Vec<(i64, bool)>, wanted: &mut bool, r: Option<Request>| {
+                if let Some(r) = r {
+                    out.push((r.token, false));
+                    *wanted = false;
+                }
+            };
+            let replace = |out: &mut Vec<(i64, bool)>| out.iter_mut().for_each(|o| o.1 = true);
+            for op in ops {
+                match op {
+                    Op::Set(i) => {
+                        replace(&mut out);
+                        let r = s.set_query(["", "alpha", "beta"][i]);
+                        sent(&mut out, &mut wanted, r);
+                    }
+                    Op::Refresh => {
+                        let waiting = out.iter().any(|o| !o.1);
+                        let r = s.refresh();
+                        proptest::prop_assert!(!(waiting && r.is_some()));
+                        if waiting {
+                            wanted = true;
+                        }
+                        sent(&mut out, &mut wanted, r);
+                    }
+                    Op::Clear => {
+                        replace(&mut out);
+                        s.clear();
+                    }
+                    Op::Forget => {
+                        replace(&mut out);
+                        s.forget();
+                    }
+                    Op::Reply(i, ok) => {
+                        if out.is_empty() {
+                            continue;
+                        }
+                        let (token, replaced) = out.remove(i % out.len());
+                        let before = s.results();
+                        if ok {
+                            let next = s.receive(token, &hit(token));
+                            if replaced {
+                                proptest::prop_assert!(next.is_none());
+                                proptest::prop_assert_eq!(s.results(), before);
+                            } else {
+                                let page = s.results()[0].get("pageId").cloned();
+                                proptest::prop_assert_eq!(page, Some(json!(format!("p{token}"))));
+                                proptest::prop_assert_eq!(next.is_some(), wanted);
+                                wanted = false;
+                                sent(&mut out, &mut wanted, next);
+                            }
+                        } else {
+                            proptest::prop_assert_eq!(s.receive_failed(token), !replaced);
+                            if !replaced {
+                                wanted = false;
+                            }
+                        }
+                    }
+                }
+                proptest::prop_assert!(out.iter().filter(|o| !o.1).count() <= 1);
+                proptest::prop_assert_eq!(s.loading(), out.iter().any(|o| !o.1));
+            }
+        }
     }
 }

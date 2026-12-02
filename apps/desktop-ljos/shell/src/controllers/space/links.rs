@@ -2,7 +2,9 @@
 //! (`space.page.links`, `space.links.dead`).
 //!
 //! Pure state machine matching `history.rs`: tracks independent stale tokens
-//! for page-level links and Space-wide dead links.
+//! for page-level links and Space-wide dead links. A refresh while a request is
+//! out waits for its reply and then asks once more, so a slow MC still answers
+//! instead of every tick discarding the reply before it lands.
 
 use std::collections::{HashMap, HashSet};
 
@@ -92,7 +94,10 @@ pub struct Links {
     tokens: i64,
     page_token: i64,
     dead_token: i64,
+    page_again: bool,
+    dead_again: bool,
     failed: bool,
+    dead_failed: bool,
     pub changed: bool,
 }
 
@@ -113,8 +118,10 @@ impl Links {
         self.page_token != 0 || self.dead_token != 0
     }
 
+    /// The page's links, or the Space's dead links, could not be read. A dead-link
+    /// failure stays until dead links are read again, whatever the page's links do.
     pub fn failed(&self) -> bool {
-        self.failed
+        self.failed || self.dead_failed
     }
 
     pub fn dead_count(&self) -> i32 {
@@ -161,14 +168,24 @@ impl Links {
         self.request_page()
     }
 
+    /// Asks again about the shown page, or after the reply still out.
     pub fn refresh_page(&mut self) -> Option<Request> {
         if !self.shown {
+            return None;
+        }
+        if self.page_token != 0 {
+            self.page_again = true;
             return None;
         }
         self.request_page()
     }
 
+    /// Asks again for the Space's dead links, or after the reply still out.
     pub fn refresh_dead(&mut self) -> Option<Request> {
+        if self.dead_token != 0 {
+            self.dead_again = true;
+            return None;
+        }
         self.tokens += 1;
         self.dead_token = self.tokens;
         self.changed = true;
@@ -178,7 +195,23 @@ impl Links {
         })
     }
 
+    /// Another Space is shown: nothing read from the last one, nor a reply still out
+    /// from it, shows under this one.
+    pub fn forget(&mut self) {
+        self.outgoing.clear();
+        self.backlinks.clear();
+        self.dead_links.clear();
+        self.page_token = 0;
+        self.dead_token = 0;
+        self.page_again = false;
+        self.dead_again = false;
+        self.failed = false;
+        self.dead_failed = false;
+        self.changed = true;
+    }
+
     fn request_page(&mut self) -> Option<Request> {
+        self.page_again = false;
         if self.page_id.is_empty() {
             self.page_token = 0;
             self.outgoing.clear();
@@ -200,6 +233,7 @@ impl Links {
         }
         self.shown = false;
         self.page_token = 0;
+        self.page_again = false;
         self.failed = false;
         self.changed = true;
     }
@@ -207,18 +241,13 @@ impl Links {
     pub fn clear(&mut self) {
         self.shown = false;
         self.page_id.clear();
-        self.outgoing.clear();
-        self.backlinks.clear();
-        self.dead_links.clear();
-        self.page_token = 0;
-        self.dead_token = 0;
-        self.failed = false;
-        self.changed = true;
+        self.forget();
     }
 
-    pub fn receive_page(&mut self, token: i64, response: &Entity) {
+    /// Takes the page's links; returns the request a refresh asked for meanwhile.
+    pub fn receive_page(&mut self, token: i64, response: &Entity) -> Option<Request> {
         if token != self.page_token {
-            return;
+            return None;
         }
         self.page_token = 0;
         self.failed = false;
@@ -281,22 +310,32 @@ impl Links {
             .unwrap_or_default();
 
         self.changed = true;
+        if self.page_again {
+            return self.request_page();
+        }
+        None
     }
 
-    pub fn receive_page_failed(&mut self, token: i64) {
+    /// Whether the failed request was the one asked last: an older one's failure is
+    /// nobody's news.
+    pub fn receive_page_failed(&mut self, token: i64) -> bool {
         if token != self.page_token {
-            return;
+            return false;
         }
         self.page_token = 0;
+        self.page_again = false;
         self.failed = true;
         self.changed = true;
+        true
     }
 
-    pub fn receive_dead(&mut self, token: i64, response: &Entity) {
+    /// Takes the Space's dead links; returns the request a refresh asked for meanwhile.
+    pub fn receive_dead(&mut self, token: i64, response: &Entity) -> Option<Request> {
         if token != self.dead_token {
-            return;
+            return None;
         }
         self.dead_token = 0;
+        self.dead_failed = false;
         self.dead_links = response
             .get("deadLinks")
             .and_then(Value::as_array)
@@ -332,14 +371,22 @@ impl Links {
             })
             .unwrap_or_default();
         self.changed = true;
+        if std::mem::take(&mut self.dead_again) {
+            return self.refresh_dead();
+        }
+        None
     }
 
-    pub fn receive_dead_failed(&mut self, token: i64) {
+    /// Whether the failed request was the one asked last.
+    pub fn receive_dead_failed(&mut self, token: i64) -> bool {
         if token != self.dead_token {
-            return;
+            return false;
         }
         self.dead_token = 0;
+        self.dead_again = false;
+        self.dead_failed = true;
         self.changed = true;
+        true
     }
 }
 
@@ -353,13 +400,16 @@ mod tests {
         assert!(!l.shown());
         assert_eq!(l.dead_count(), 0);
 
-        let r1 = l.open("p1").0.expect("page request");
+        let (r1, d1) = l.open("p1");
+        let r1 = r1.expect("page request");
+        let d1 = d1.expect("dead request");
         assert!(l.shown());
         assert!(l.loading());
 
         let (r2, d2) = l.open("p2");
         let r2 = r2.expect("second page request");
-        let d2 = d2.expect("dead request");
+        // The dead links are the Space's: the second open asks again once the first answers.
+        assert!(d2.is_none());
         let stale = json!({ "outgoing": [{ "blockId": "b0", "kind": "wikilink", "raw": "[[Old]]", "label": "Old", "targetPageId": "", "targetTitle": "Old", "dead": true, "reason": "missing" }], "backlinks": [] });
         l.receive_page(r1.token, stale.as_object().unwrap());
         assert!(l.loading());
@@ -376,7 +426,15 @@ mod tests {
         let dead_resp = json!({
             "deadLinks": [{ "sourcePageId": "p1", "sourceTitle": "Home", "blockId": "b9", "kind": "wikilink", "raw": "[[Gone]]", "label": "Gone", "targetPageId": "", "targetTitle": "Gone", "reason": "missing" }]
         });
-        l.receive_dead(d2.token, dead_resp.as_object().unwrap());
+        let d3 = l
+            .receive_dead(d1.token, dead_resp.as_object().unwrap())
+            .expect("dead request asked meanwhile");
+        assert_eq!(l.dead_count(), 1);
+        assert!(l.loading());
+        assert!(
+            l.receive_dead(d3.token, dead_resp.as_object().unwrap())
+                .is_none()
+        );
         assert!(!l.loading());
         assert_eq!(l.dead_count(), 1);
 
@@ -386,6 +444,87 @@ mod tests {
 
         l.clear();
         assert_eq!(l.dead_count(), 0);
+    }
+
+    fn links_reply() -> Entity {
+        json!({ "outgoing": [], "backlinks": [] })
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    fn dead_reply(n: usize) -> Entity {
+        let dead: Vec<Value> = (0..n)
+            .map(|i| json!({ "sourcePageId": "p1", "blockId": format!("b{i}"), "raw": "[[Gone]]" }))
+            .collect();
+        json!({ "deadLinks": dead }).as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_dead_link_failure_shows_until_dead_links_are_read() {
+        let mut l = Links::new();
+        let (page, dead) = l.open("p1");
+        assert!(l.receive_dead_failed(dead.unwrap().token));
+        l.receive_page(page.unwrap().token, &links_reply());
+        assert!(l.failed());
+        let dead = l.refresh_dead().expect("dead links again");
+        l.receive_dead(dead.token, &dead_reply(1));
+        assert!(!l.failed());
+        assert_eq!(l.dead_count(), 1);
+    }
+
+    #[test]
+    fn a_refresh_while_asking_waits_for_the_reply_then_asks_once_more() {
+        let mut l = Links::new();
+        let (page, dead) = l.open("p1");
+        let (page, dead) = (page.unwrap(), dead.unwrap());
+        assert!(l.refresh_page().is_none());
+        assert!(l.refresh_dead().is_none());
+        let page_again = l
+            .receive_page(page.token, &links_reply())
+            .expect("page again");
+        let dead_again = l
+            .receive_dead(dead.token, &dead_reply(2))
+            .expect("dead again");
+        assert_eq!(l.dead_count(), 2);
+        assert!(l.receive_page(page_again.token, &links_reply()).is_none());
+        assert!(l.receive_dead(dead_again.token, &dead_reply(0)).is_none());
+        assert!(!l.loading());
+        assert_eq!(l.dead_count(), 0);
+    }
+
+    #[test]
+    fn an_older_requests_failure_is_nobodys_news() {
+        let mut l = Links::new();
+        let first = l.open("p1").0.unwrap();
+        let second = l.select_page("p2");
+        let second = second.unwrap();
+        assert!(!l.receive_page_failed(first.token));
+        assert!(!l.failed());
+        assert!(l.receive_page_failed(second.token));
+        assert!(l.failed());
+    }
+
+    #[test]
+    fn another_space_drops_what_the_last_one_said() {
+        let mut l = Links::new();
+        let dead = l.refresh_dead().unwrap();
+        l.receive_dead(dead.token, &dead_reply(3));
+        let (page, dead) = l.open("p1");
+        l.forget();
+        assert_eq!(l.dead_count(), 0);
+        assert!(
+            l.receive_dead(dead.unwrap().token, &dead_reply(1))
+                .is_none()
+        );
+        assert!(
+            l.receive_page(page.unwrap().token, &links_reply())
+                .is_none()
+        );
+        assert_eq!(l.dead_count(), 0);
+        assert!(l.shown());
+        assert!(l.refresh_dead().is_some());
+        assert!(l.refresh_page().is_some());
     }
 
     #[test]

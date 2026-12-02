@@ -2386,6 +2386,9 @@ impl Space {
             self.links_space = space;
             self.links_offset = offset;
             self.links_refresh.cancel(engine);
+            // What was read from the last Space never shows under this one.
+            self.links.forget();
+            self.search.forget();
             self.refresh_links(engine);
         } else if self.links_offset != offset {
             self.links_offset = offset;
@@ -2442,19 +2445,20 @@ impl Space {
             map.insert("spaceId".into(), json!(space));
         }
         let token = request.token;
-        self.call_full(
+        self.call_with(
             engine,
             "search",
             request.payload,
             move |c, engine, result| {
                 let result = result.as_object().cloned().unwrap_or_default();
-                c.search.receive(token, &result);
+                let next = c.search.receive(token, &result);
                 c.sync_search(engine);
+                c.ask_search(engine, next);
             },
             move |c, engine, _detail| {
-                c.search.receive_failed(token);
+                let current = c.search.receive_failed(token);
                 c.sync_search(engine);
-                String::new()
+                current.then(String::new)
             },
         );
     }
@@ -2482,19 +2486,20 @@ impl Space {
             map.insert("spaceId".into(), json!(space));
         }
         let token = request.token;
-        self.call_full(
+        self.call_with(
             engine,
             "page.links",
             request.payload,
             move |c, engine, result| {
                 let result = result.as_object().cloned().unwrap_or_default();
-                c.links.receive_page(token, &result);
+                let next = c.links.receive_page(token, &result);
                 c.sync_links(engine);
+                c.ask_page_links(engine, next);
             },
             move |c, engine, _detail| {
-                c.links.receive_page_failed(token);
+                let current = c.links.receive_page_failed(token);
                 c.sync_links(engine);
-                String::new()
+                current.then(String::new)
             },
         );
     }
@@ -2509,19 +2514,20 @@ impl Space {
             map.insert("spaceId".into(), json!(space));
         }
         let token = request.token;
-        self.call_full(
+        self.call_with(
             engine,
             "links.dead",
             request.payload,
             move |c, engine, result| {
                 let result = result.as_object().cloned().unwrap_or_default();
-                c.links.receive_dead(token, &result);
+                let next = c.links.receive_dead(token, &result);
                 c.sync_links(engine);
+                c.ask_dead_links(engine, next);
             },
             move |c, engine, _detail| {
-                c.links.receive_dead_failed(token);
+                let current = c.links.receive_dead_failed(token);
                 c.sync_links(engine);
-                String::new()
+                current.then(String::new)
             },
         );
     }
@@ -2589,9 +2595,24 @@ impl Space {
         &mut self,
         engine: &Engine,
         method: &str,
-        mut payload: Json,
+        payload: Json,
         done: impl Fn(&mut Space, &Engine, Json) + 'static,
         refused: impl Fn(&mut Space, &Engine, Entity) -> String + 'static,
+    ) {
+        self.call_with(engine, method, payload, done, move |c, engine, detail| {
+            Some(refused(c, engine, detail))
+        });
+    }
+
+    /// `call_full` whose `refused` returns `None` when the refusal is nobody's news,
+    /// such as a reply a newer request has already replaced: no error, no toast.
+    fn call_with(
+        &mut self,
+        engine: &Engine,
+        method: &str,
+        mut payload: Json,
+        done: impl Fn(&mut Space, &Engine, Json) + 'static,
+        refused: impl Fn(&mut Space, &Engine, Entity) -> Option<String> + 'static,
     ) {
         if method != "list"
             && method != "create"
@@ -2638,7 +2659,9 @@ impl Space {
                     Ok(result) => done(c, engine, result),
                     Err(error) => {
                         let detail = error.detail.as_object().cloned().unwrap_or_default();
-                        let said = refused(c, engine, detail);
+                        let Some(said) = refused(c, engine, detail) else {
+                            return;
+                        };
                         let message = if said.is_empty() { error.message } else { said };
                         c.refuse(engine, &message);
                     }
