@@ -16,19 +16,22 @@ Feature: Snap Shot as a bundled plugin
   desktop's native capture is HAL-C2's handler for that shortcut. Nobody
   loses it on upgrade, and HAL-C2 works as before with it off or absent.
 
+  # The MC ships the plugin in the @mc scenarios only: the older-MC fallback
+  # below is about an MC that does not.
   Background:
     Given an MC with a plugins directory
-    And the MC ships the bundled snapshot plugin
 
   @mc
   Scenario: Snap Shot ships bundled and stays off until turned on
+    Given the MC ships the bundled snapshot plugin
     When the MC starts
     Then "snapshot" is listed as bundled
     And "snapshot" stays disabled
 
   @mc
   Scenario: A user who had Snap Shot on gets it on as a plugin, with what it already used
-    Given the settings have Snap Shot on with its shortcut and cues
+    Given the MC ships the bundled snapshot plugin
+    And the settings have Snap Shot on with its shortcut and cues
     When the MC starts
     Then "snapshot" is running and may hold its shortcut and attach to a draft
     And its shortcut and cues are settings of "snapshot"
@@ -36,7 +39,8 @@ Feature: Snap Shot as a bundled plugin
 
   @mc
   Scenario: A user who had Snap Shot off gets it off, granted nothing
-    Given the settings have Snap Shot off
+    Given the MC ships the bundled snapshot plugin
+    And the settings have Snap Shot off
     When the MC starts
     Then "snapshot" stays disabled
     And "snapshot" was granted nothing
@@ -44,7 +48,8 @@ Feature: Snap Shot as a bundled plugin
 
   @mc
   Scenario: A shortcut Snap Shot cannot hold is refused
-    Given the MC has started
+    Given the MC ships the bundled snapshot plugin
+    And the MC has started
     When the user turns "snapshot" on accepting what it asks for
     And the user saves a modifier pair Snap Shot does not know
     Then the save is refused with Snap Shot's message
@@ -66,6 +71,23 @@ Feature: Snap Shot as a bundled plugin
     When the app connects
     Then the plugin is turned on with that shortcut and those cues
     And the app's own Snap Shot settings are cleared
+
+  # The MC's settings document holds what was saved on the plugin, without
+  # its defaults; the listing cannot tell a saved default from an unsaved one.
+  @desktop @mobile @backlog
+  Scenario: A setting already saved on the plugin is kept when Snap Shot moves in
+    Given Snap Shot was on in the app's own settings with the flash off
+    And the MC lists the snapshot plugin, never turned on, with the flash saved on
+    When the app connects
+    Then the plugin is turned on with the flash on
+
+  @desktop @mobile @backlog
+  Scenario: Capture saved off on the plugin stays off
+    Given Snap Shot was on in the app's own settings
+    And the MC lists the snapshot plugin, never turned on, with capture saved off
+    When the app connects
+    Then the plugin stays off
+    And the app's own Snap Shot settings are kept
 
   @desktop @mobile @backlog
   Scenario: An MC that predates the plugin keeps Snap Shot in the app

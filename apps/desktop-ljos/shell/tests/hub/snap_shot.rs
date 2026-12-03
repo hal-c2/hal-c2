@@ -477,6 +477,26 @@ fn list_snapshot(hub: &Hub, status: &str) {
     );
 }
 
+/// The MC's settings document on env-1, with `saved` as what the snapshot
+/// plugin has saved (`plugins.snapshot.settings`, no defaults).
+fn document(hub: &Hub, saved: Json) {
+    let settings = json!({"plugins": {"snapshot": {"settings": saved}}});
+    hub.mc.frame(
+        &hub.engine,
+        "config",
+        "env-1",
+        json!({"t": "config", "config": {"settings": {}}}),
+    );
+    while let Some(index) = hub.mc.pending_on("env-1", "hal-c2.readSettings") {
+        hub.mc.reply(
+            &hub.engine,
+            index,
+            Ok(json!({"settings": settings, "version": 1})),
+        );
+    }
+    hub.with_controller::<SnapShot, _>(|c, e| c.follow_now(e));
+}
+
 /// The payloads of every call to `method`.
 fn sent(hub: &Hub, method: &str) -> Vec<Json> {
     hub.mc
@@ -508,8 +528,11 @@ fn the_device_rows_move_to_a_fresh_plugin_once_the_mc_takes_them() {
     set(&hub, "snapShotShortcut", chord3());
     set(&hub, "snapShotFlash", json!(false));
     set(&hub, "snapShotEnabled", json!(true));
-    // A fresh MC lists the plugin off, with only its declared defaults.
+    // A fresh MC lists the plugin off, with only its declared defaults. The
+    // take-over waits on its settings document, which says nothing is saved.
     list(&hub, snapshot_entry("disabled", json!({}), false));
+    assert!(sent(&hub, "plugins.saveSettings").is_empty());
+    document(&hub, json!({}));
     let saves = sent(&hub, "plugins.saveSettings");
     assert_eq!(saves.len(), 1);
     let moved = &saves[0]["settings"];
@@ -549,6 +572,7 @@ fn a_refused_take_over_keeps_the_device_rows_and_is_offered_again() {
     let (hub, _) = rig("take-over-refused", portal("hyprland"));
     set(&hub, "snapShotShortcut", chord3());
     set(&hub, "snapShotEnabled", json!(true));
+    document(&hub, json!({}));
     list(&hub, snapshot_entry("disabled", json!({}), false));
     hub.mc.answer(
         &hub.engine,
@@ -579,10 +603,49 @@ fn a_plugin_the_user_turned_off_is_not_turned_back_on() {
     let (hub, desktop) = rig("take-over-off", portal("hyprland"));
     set(&hub, "snapShotShortcut", chord3());
     set(&hub, "snapShotEnabled", json!(true));
+    document(&hub, json!({"enabled": true}));
     // It ran once (its permissions were granted), then was turned off.
     list(
         &hub,
         snapshot_entry("disabled", json!({"enabled": true}), true),
+    );
+    assert!(sent(&hub, "plugins.saveSettings").is_empty());
+    assert!(sent(&hub, "plugins.enable").is_empty());
+    assert!(desktop.borrow().bound.is_none());
+}
+
+#[test]
+fn the_take_over_keeps_a_saved_default() {
+    let (hub, _) = rig("take-over-saved-default", portal("hyprland"));
+    set(&hub, "snapShotShortcut", chord3());
+    set(&hub, "snapShotFlash", json!(false));
+    set(&hub, "snapShotSound", json!("camera-shutter"));
+    set(&hub, "snapShotEnabled", json!(true));
+    // The plugin was never turned on, but its flash was saved on: the
+    // value its listing would show for nothing saved, too.
+    document(&hub, json!({"flash": true}));
+    list(
+        &hub,
+        snapshot_entry("disabled", json!({"flash": true}), false),
+    );
+    let saves = sent(&hub, "plugins.saveSettings");
+    assert_eq!(saves.len(), 1);
+    let moved = &saves[0]["settings"];
+    assert_eq!(moved["flash"], true);
+    assert_eq!(moved["enabled"], true);
+    assert_eq!(moved["shortcut"], chord3());
+    assert_eq!(moved["sound"], "camera-shutter");
+}
+
+#[test]
+fn capture_saved_off_on_the_plugin_is_not_taken_over() {
+    let (hub, desktop) = rig("take-over-saved-off", portal("hyprland"));
+    set(&hub, "snapShotShortcut", chord3());
+    set(&hub, "snapShotEnabled", json!(true));
+    document(&hub, json!({"enabled": false}));
+    list(
+        &hub,
+        snapshot_entry("disabled", json!({"enabled": false}), false),
     );
     assert!(sent(&hub, "plugins.saveSettings").is_empty());
     assert!(sent(&hub, "plugins.enable").is_empty());

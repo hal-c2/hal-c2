@@ -53,28 +53,19 @@ void SnapShotPendingSettings::settle(const std::optional<QJsonObject>& listed) {
 
 namespace snapShotPlugin {
 
-bool takesOver(const QJsonObject& entry) {
+bool takesOver(const QJsonObject& entry, const QJsonObject& saved) {
   const QString status = entry.value(QLatin1String("status")).toString();
   if (status != QLatin1String("disabled") && status != QLatin1String("awaitingConsent")) return false;
   for (const QJsonValue& permission : entry.value(QLatin1String("permissions")).toArray()) {
     if (permission[QLatin1String("granted")].toBool()) return false;
   }
-  return true;
+  return saved.value(QLatin1String("enabled")) != QJsonValue(false);
 }
 
-QJsonObject takenOver(const QJsonObject& entry, const QList<QPair<QString, QJsonValue>>& legacy) {
+QJsonObject takenOver(const QJsonObject& entry, const QJsonObject& saved, const QList<QPair<QString, QJsonValue>>& legacy) {
   QJsonObject settings = entry.value(QLatin1String("settings")).toObject();
-  const QJsonArray fields = entry.value(QLatin1String("settingsSchema")).toArray();
-  const auto defaultOf = [&fields](const QString& key) -> std::optional<QJsonValue> {
-    for (const QJsonValue& field : fields) {
-      if (field[QLatin1String("key")].toString() == key && field.toObject().contains(QLatin1String("default")))
-        return field[QLatin1String("default")];
-    }
-    return std::nullopt;
-  };
   for (const auto& [key, value] : legacy) {
-    const auto listed = settings.constFind(key);
-    if (listed == settings.constEnd() || defaultOf(key) == std::optional<QJsonValue>(*listed)) settings.insert(key, value);
+    if (!saved.contains(key)) settings.insert(key, value);
   }
   return settings;
 }

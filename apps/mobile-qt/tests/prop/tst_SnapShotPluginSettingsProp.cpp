@@ -136,25 +136,31 @@ private slots:
     }));
   }
 
-  void theTakeOverMovesOldRowsOverDefaultsOnly() {
-    QVERIFY(rc::check("an old row replaces a listed default, never a saved value", [] {
-      const auto listed = *rc::gen::container<std::vector<int>>(3, rc::gen::inRange(0, 3));
+  void theTakeOverKeepsWhatWasSavedAndFillsTheRest() {
+    QVERIFY(rc::check("an old row fills a key nothing was saved to; a saved value, default included, stays", [] {
+      // -1: nothing saved to the key; the listing shows its default, 0.
+      const auto saved = *rc::gen::container<std::vector<int>>(3, rc::gen::inRange(-1, 3));
       const auto legacy = *rc::gen::container<std::vector<int>>(3, rc::gen::inRange(0, 3));
-      QJsonObject settings;
+      QJsonObject stored;
+      QJsonObject listed;
       QList<QPair<QString, QJsonValue>> rows;
       for (int i = 0; i < 3; ++i) {
-        settings.insert(kKeys[i], listed[i]);
+        listed.insert(kKeys[i], saved[i] < 0 ? 0 : saved[i]);
+        if (saved[i] >= 0) stored.insert(kKeys[i], saved[i]);
         rows.append({kKeys[i], legacy[i]});
       }
-      const QJsonObject moved = snapShotPlugin::takenOver(entry(QStringLiteral("disabled"), false, settings), rows);
-      for (int i = 0; i < 3; ++i) RC_ASSERT(moved.value(kKeys[i]) == QJsonValue(listed[i] == 0 ? legacy[i] : listed[i]));
+      const QJsonObject moved = snapShotPlugin::takenOver(entry(QStringLiteral("disabled"), false, listed), stored, rows);
+      for (int i = 0; i < 3; ++i) RC_ASSERT(moved.value(kKeys[i]) == QJsonValue(saved[i] < 0 ? legacy[i] : saved[i]));
     }));
-    QVERIFY(snapShotPlugin::takesOver(entry(QStringLiteral("disabled"), false, {})));
-    QVERIFY(snapShotPlugin::takesOver(entry(QStringLiteral("awaitingConsent"), false, {})));
-    // Turned off by the user: it keeps what it was granted, and stays off.
-    QVERIFY(!snapShotPlugin::takesOver(entry(QStringLiteral("disabled"), true, {})));
-    QVERIFY(!snapShotPlugin::takesOver(entry(QStringLiteral("running"), true, {})));
-    QVERIFY(!snapShotPlugin::takesOver(entry(QStringLiteral("error"), false, {})));
+    QVERIFY(snapShotPlugin::takesOver(entry(QStringLiteral("disabled"), false, {}), {}));
+    QVERIFY(snapShotPlugin::takesOver(entry(QStringLiteral("awaitingConsent"), false, {}), {}));
+    QVERIFY(snapShotPlugin::takesOver(entry(QStringLiteral("disabled"), false, {}), {{QStringLiteral("enabled"), true}}));
+    // Capture saved off is the user's choice, as is a plugin turned off: it
+    // keeps what it was granted, and stays off.
+    QVERIFY(!snapShotPlugin::takesOver(entry(QStringLiteral("disabled"), false, {}), {{QStringLiteral("enabled"), false}}));
+    QVERIFY(!snapShotPlugin::takesOver(entry(QStringLiteral("disabled"), true, {}), {}));
+    QVERIFY(!snapShotPlugin::takesOver(entry(QStringLiteral("running"), true, {}), {}));
+    QVERIFY(!snapShotPlugin::takesOver(entry(QStringLiteral("error"), false, {}), {}));
   }
 };
 

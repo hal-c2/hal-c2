@@ -97,11 +97,16 @@ impl PendingSettings {
     }
 }
 
-/// Whether the device's old rows go to the plugin `entry` lists: only a
-/// plugin that has never been turned on on its MC (nothing it asks for was
-/// ever granted) and could be now. One the user turned off keeps its
-/// grants, so it is never turned back on from here.
-pub fn takes_over(entry: &Json) -> bool {
+/// Whether the device's old rows go to the plugin `entry` lists, whose saved
+/// settings are `saved`: only a plugin that has never been turned on on its
+/// MC (nothing it asks for was ever granted) and could be now. One the user
+/// turned off keeps its grants, and one whose capture switch was saved off
+/// says the user chose, so neither is turned on from here.
+///
+/// `saved` is the plugin's settings in the MC's settings document
+/// (`plugins.snapshot.settings`): what was saved, without the declared
+/// defaults the listing fills in, so a saved default is told from none.
+pub fn takes_over(entry: &Json, saved: &Json) -> bool {
     let status = entry.get("status").and_then(Json::as_str).unwrap_or("");
     let never_on = entry
         .get("permissions")
@@ -111,32 +116,22 @@ pub fn takes_over(entry: &Json) -> bool {
                 .iter()
                 .any(|p| p.get("granted").and_then(Json::as_bool) == Some(true))
         });
-    matches!(status, "disabled" | "awaitingConsent") && never_on
+    let switched_off = saved.get("enabled") == Some(&Json::Bool(false));
+    matches!(status, "disabled" | "awaitingConsent") && never_on && !switched_off
 }
 
 /// The settings the take-over saves: the listed ones, with each old row's
-/// value (`legacy`, by the plugin's key) in place of a listed value that is
-/// only the declared default. A value saved on the plugin wins.
-pub fn taken_over(entry: &Json, legacy: &[(&str, Json)]) -> Json {
+/// value (`legacy`, by the plugin's key) for a key nothing was saved to
+/// (`saved`, as [`takes_over`] reads it). A value saved on the plugin wins,
+/// its default included.
+pub fn taken_over(entry: &Json, saved: &Json, legacy: &[(&str, Json)]) -> Json {
     let mut settings = entry
         .get("settings")
         .and_then(Json::as_object)
         .cloned()
         .unwrap_or_default();
-    let default_of = |key: &str| {
-        entry
-            .get("settingsSchema")
-            .and_then(Json::as_array)
-            .and_then(|fields| {
-                fields
-                    .iter()
-                    .find(|f| f.get("key").and_then(Json::as_str) == Some(key))
-            })
-            .and_then(|f| f.get("default"))
-    };
     for (key, value) in legacy {
-        let listed = settings.get(*key);
-        if listed.is_none() || listed == default_of(key) {
+        if saved.get(*key).is_none() {
             settings.insert((*key).to_owned(), value.clone());
         }
     }
@@ -182,33 +177,34 @@ mod tests {
     }
 
     #[test]
-    fn the_take_over_replaces_defaults_and_keeps_saved_values() {
+    fn the_take_over_fills_only_what_was_never_saved() {
         let entry = json!({
             "status": "disabled",
-            "settings": {"enabled": false, "flash": false, "sound": "soft-pop"},
-            "settingsSchema": [
-                {"key": "enabled", "default": false},
-                {"key": "flash", "default": true},
-                {"key": "sound", "default": "soft-pop"},
-            ],
+            "settings": {"enabled": false, "flash": true, "sound": "soft-pop", "animations": false},
             "permissions": [{"id": "globalShortcuts", "granted": false}],
         });
-        assert!(takes_over(&entry));
+        // `flash: true` (its default) and `animations: false` were saved on
+        // the plugin; `enabled` and `sound` are only listed defaults.
+        let saved = json!({"flash": true, "animations": false});
+        assert!(takes_over(&entry, &saved));
         let moved = taken_over(
             &entry,
+            &saved,
             &[
                 ("enabled", json!(true)),
-                ("flash", json!(true)),
+                ("flash", json!(false)),
                 ("sound", json!("camera-shutter")),
+                ("animations", json!(true)),
             ],
         );
-        // `flash: false` was saved on the plugin (its default is true).
         assert_eq!(
             moved,
-            json!({"enabled": true, "flash": false, "sound": "camera-shutter"})
+            json!({"enabled": true, "flash": true, "sound": "camera-shutter", "animations": false})
         );
+        // Capture saved off is the user's choice, as is a plugin turned off.
+        assert!(!takes_over(&entry, &json!({"enabled": false})));
         let turned_off = json!({"status": "disabled", "permissions": [{"id": "globalShortcuts", "granted": true}]});
-        assert!(!takes_over(&turned_off));
-        assert!(!takes_over(&json!({"status": "error"})));
+        assert!(!takes_over(&turned_off, &Json::Null));
+        assert!(!takes_over(&json!({"status": "error"}), &Json::Null));
     }
 }

@@ -166,6 +166,9 @@ void SnapShotController::activate() {
   }
   if (auto* settings = NativeShell::of(this)->controller<SettingsController>()) {
     connect(settings, &SettingsController::deviceChanged, this, &SnapShotController::follow, Qt::UniqueConnection);
+    // The take-over waits on the MC's document (what the plugin has saved).
+    connect(settings, &SettingsController::settingsChanged, this, &SnapShotController::migrateDeviceSettings,
+            Qt::UniqueConnection);
   }
   if (auto* plugins = NativeShell::of(this)->controller<McPluginController>()) {
     // Each listing: a running plugin's settings, and its first listing, which
@@ -281,20 +284,23 @@ const QStringList kLegacy{QStringLiteral("snapShotEnabled"), QStringLiteral("sna
 // does: a user who had capture on keeps it, with their shortcut and cues.
 // Only a plugin never turned on on its MC is taken over (takesOver), and it
 // is turned on with exactly the two permissions the core feature exercised.
-// The rows are cleared once the MC has saved the settings and turned the
-// plugin on; a refusal of either leaves them, to be offered again.
+// A value already saved on the plugin is kept, so it waits for the MC's
+// settings document, which says what was saved. The rows are cleared once
+// the MC has saved the settings and turned the plugin on; a refusal of
+// either leaves them, to be offered again.
 void SnapShotController::migrateDeviceSettings() {
   const QJsonObject entry = pluginEntry();
   auto* settings = NativeShell::of(this)->controller<SettingsController>();
   const QString env = environment();
   if (entry.isEmpty() || !settings || !m_client || env.isEmpty()) return;
-  if (!settings->setting(QStringLiteral("snapShotEnabled")).toBool() || m_pluginMigrationSent ||
-      !snapShotPlugin::takesOver(entry))
+  if (!settings->setting(QStringLiteral("snapShotEnabled")).toBool() || m_pluginMigrationSent || !settings->ready())
     return;
+  const QJsonObject saved = QJsonValue::fromVariant(settings->value(QStringLiteral("plugins.snapshot.settings"))).toObject();
+  if (!snapShotPlugin::takesOver(entry, saved)) return;
   m_pluginMigrationSent = true;
   QList<QPair<QString, QJsonValue>> legacy;
   for (const QString& key : kLegacy) legacy.append({pluginKey(key), QJsonValue::fromVariant(settings->setting(key))});
-  const QJsonObject moved = snapShotPlugin::takenOver(entry, legacy);
+  const QJsonObject moved = snapShotPlugin::takenOver(entry, saved, legacy);
   m_client->call(
       this, env, QStringLiteral("plugins.saveSettings"),
       QJsonObject{{QStringLiteral("id"), QStringLiteral("snapshot")}, {QStringLiteral("settings"), moved}},

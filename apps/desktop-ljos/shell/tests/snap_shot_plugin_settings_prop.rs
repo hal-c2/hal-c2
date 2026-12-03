@@ -4,10 +4,14 @@
 //! of MC come in, once every save is answered and every listing heard,
 //! what the capture controller reads is what its MC holds. So a save is
 //! never left shadowing the MC, and a refused one never sticks.
+//!
+//! And the take-over of a device's old rows: whatever the plugin has saved
+//! (a saved default included) is kept, every key it has not saved takes
+//! the device's row, and a capture switch saved off is never taken over.
 
 use std::collections::VecDeque;
 
-use hal_c2_shell::snap_shot::plugin_settings::PendingSettings;
+use hal_c2_shell::snap_shot::plugin_settings::{PendingSettings, taken_over, takes_over};
 use proptest::prelude::*;
 use serde_json::{Map, Value as Json, json};
 
@@ -172,5 +176,55 @@ proptest! {
                 ops
             );
         }
+    }
+}
+
+/// The take-over's keys and their declared defaults, as the manifest has
+/// them; values are drawn from the default and two others.
+const DEFAULTS: [(&str, u8); 4] = [
+    ("enabled", 0),
+    ("flash", 1),
+    ("sound", 0),
+    ("animations", 1),
+];
+
+/// Value `v` of `key`: the capture switch is a boolean.
+fn val(key: &str, v: u8) -> Json {
+    if key == "enabled" {
+        json!(v % 2 == 1)
+    } else {
+        json!(v)
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn the_take_over_keeps_what_was_saved_and_fills_the_rest(
+        saved in proptest::collection::vec(proptest::option::of(0..3u8), DEFAULTS.len()),
+        rows in proptest::collection::vec(0..3u8, DEFAULTS.len()),
+    ) {
+        // The MC lists every default with what was saved over it.
+        let mut stored = Map::new();
+        let mut listed = Map::new();
+        for (i, (key, default)) in DEFAULTS.iter().enumerate() {
+            listed.insert((*key).to_owned(), val(key, *default));
+            if let Some(value) = saved[i] {
+                stored.insert((*key).to_owned(), val(key, value));
+                listed.insert((*key).to_owned(), val(key, value));
+            }
+        }
+        let stored = Json::Object(stored);
+        let entry = json!({"status": "disabled", "settings": listed,
+            "permissions": [{"id": "globalShortcuts", "granted": false}]});
+        let legacy: Vec<(&str, Json)> =
+            DEFAULTS.iter().zip(&rows).map(|((key, _), row)| (*key, val(key, *row))).collect();
+        let moved = taken_over(&entry, &stored, &legacy);
+        for (i, (key, _)) in DEFAULTS.iter().enumerate() {
+            let expected = saved[i].unwrap_or(rows[i]);
+            prop_assert_eq!(&moved[*key], &val(key, expected), "{}", key);
+        }
+        prop_assert_eq!(takes_over(&entry, &stored), stored.get("enabled") != Some(&json!(false)));
     }
 }

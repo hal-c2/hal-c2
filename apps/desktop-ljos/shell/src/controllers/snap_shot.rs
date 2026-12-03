@@ -518,9 +518,11 @@ impl SnapShot {
     /// had capture on keeps it, with their shortcut and cues. Only a plugin
     /// never turned on on its MC is taken over (`takes_over`), and it is
     /// turned on with exactly the two permissions the core feature
-    /// exercised, as the MC's own migration does for settings it held. The
-    /// rows are cleared once the MC has saved the settings and turned the
-    /// plugin on; a refusal of either leaves them, to be offered again.
+    /// exercised, as the MC's own migration does for settings it held. A
+    /// value already saved on the plugin is kept, so it waits for the MC's
+    /// settings document, which says what was saved. The rows are cleared
+    /// once the MC has saved the settings and turned the plugin on; a
+    /// refusal of either leaves them, to be offered again.
     fn migrate_device_settings(&mut self, engine: &Engine) {
         let (Some(entry), Some(environment)) = (self.plugin(engine), Self::environment(engine))
         else {
@@ -530,7 +532,13 @@ impl SnapShot {
         let legacy_on = settings
             .setting(engine, "snapShotEnabled")
             .is_some_and(|value| value.as_bool() == Some(true));
-        if !legacy_on || self.plugin_migration_sent || !plugin_settings::takes_over(&entry) {
+        if !legacy_on || self.plugin_migration_sent || !settings.ready() {
+            return;
+        }
+        let saved = settings
+            .value("plugins.snapshot.settings")
+            .unwrap_or(Json::Null);
+        if !plugin_settings::takes_over(&entry, &saved) {
             return;
         }
         self.plugin_migration_sent = true;
@@ -538,7 +546,7 @@ impl SnapShot {
             .iter()
             .filter_map(|key| Some((Self::plugin_key(key)?, settings.setting(engine, key)?)))
             .collect();
-        let moved = plugin_settings::taken_over(&entry, &legacy);
+        let moved = plugin_settings::taken_over(&entry, &saved, &legacy);
         let me = self.me.clone();
         let saved_on = environment.clone();
         mc_plugin::save_plugin_settings(
@@ -2265,6 +2273,15 @@ impl Controller for SnapShot {
             self.active = true;
             let me = self.me.clone();
             Settings::of(engine).on_device_changed(move |e| later(e, &me, |c, e| c.follow(e)));
+            // The take-over waits on the MC's document (what the plugin has saved).
+            let me = self.me.clone();
+            Settings::of(engine).on_settings_changed(move |e| {
+                later(e, &me, |c, e| {
+                    if c.active {
+                        c.migrate_device_settings(e);
+                    }
+                })
+            });
             // The snapshot plugin's listing (running, its settings) is what
             // capture follows while the MC has it.
             let me = self.me.clone();

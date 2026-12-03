@@ -27,7 +27,9 @@ captures; captures already attached to drafts stay ordinary attachments.
 An MC that predates this package lists no snapshot plugin: there the
 desktop keeps Snap Shot in its own `snapShot*` settings and captures from
 those, as before. Once it connects to an MC that lists the plugin, never
-turned on, it moves those settings into the plugin and clears them.
+turned on, it moves those settings into the plugin and clears them. A
+setting already saved on the plugin is kept, and capture saved off on the
+plugin is not turned on.
 
 User guide: [docs/user/snapshot.md](../../docs/user/snapshot.md). Behaviour:
 [features/plugins/snapshot.feature](../../features/plugins/snapshot.feature),

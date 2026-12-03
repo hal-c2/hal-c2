@@ -7,6 +7,10 @@
 //   among them) were then wiped.
 // - A setting saved to the plugin was read from a local copy for good, so a
 //   later change from another client never showed.
+// - The take-over told a saved value from a default by comparing it with the
+//   default, so a setting saved on the plugin as its default (flash on) was
+//   overwritten by the device's row, and capture saved off on the plugin was
+//   turned on. The MC's settings document says what was saved.
 
 #include <QtTest>
 
@@ -102,6 +106,14 @@ struct Rig {
 
   SettingsController* settings() { return native.controller<SettingsController>(); }
 
+  // The MC's settings document, with `saved` as the plugin's saved settings.
+  void document(const QJsonObject& saved) {
+    mc.onRpc(QStringLiteral("hal-c2.readSettings"), [this, saved](const FakeMc::Rpc& rpc) {
+      const QJsonObject plugins{{QStringLiteral("snapshot"), QJsonObject{{QStringLiteral("settings"), saved}}}};
+      mc.reply(rpc, QJsonObject{{QStringLiteral("settings"), QJsonObject{{QStringLiteral("plugins"), plugins}}}, {QStringLiteral("version"), 1}});
+    });
+  }
+
   // The settings page, which the user changes a setting from.
   void openPage() { native.controller<NavigationController>()->open(NavigationController::Route::settings(SnapShotController::kSection)); }
 
@@ -170,6 +182,34 @@ private slots:
     // The plugin holds them now: the rows go back to their defaults.
     QTRY_VERIFY(!rig.settings()->setting(QStringLiteral("snapShotEnabled")).toBool());
     QCOMPARE(rig.calls("plugins.saveSettings").size(), 1);
+  }
+
+  void theTakeOverKeepsASavedDefault() {
+    const QJsonObject saved{{QStringLiteral("flash"), true}};
+    Rig rig{entry(QStringLiteral("disabled"), false, saved)};
+    rig.document(saved);
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&rig](const FakeMc::Rpc& rpc) { rig.mc.reply(rpc, QJsonObject()); });
+    rig.start({{QStringLiteral("snapShotEnabled"), true}, {QStringLiteral("snapShotShortcut"), kCustom}, {QStringLiteral("snapShotFlash"), false}});
+
+    QTRY_COMPARE(rig.calls("plugins.saveSettings").size(), 1);
+    const QJsonObject moved = rig.calls("plugins.saveSettings").first().payload.value(QLatin1String("settings")).toObject();
+    QCOMPARE(moved.value(QLatin1String("flash")).toBool(), true);
+    QCOMPARE(moved.value(QLatin1String("enabled")).toBool(), true);
+    QCOMPARE(moved.value(QLatin1String("shortcut")).toObject(), QJsonObject::fromVariantMap(kCustom));
+  }
+
+  void captureSavedOffOnThePluginIsNotTakenOver() {
+    const QJsonObject saved{{QStringLiteral("enabled"), false}};
+    Rig rig{entry(QStringLiteral("disabled"), false, saved)};
+    rig.document(saved);
+    rig.start({{QStringLiteral("snapShotEnabled"), true}});
+    QTRY_VERIFY(!rig.pluginSubscribers.isEmpty() && rig.settings()->ready());
+    // Heard once more, so the listing and the document have certainly been followed.
+    rig.list(entry(QStringLiteral("disabled"), false, {{QStringLiteral("enabled"), false}, {QStringLiteral("flash"), false}}));
+    QTRY_VERIFY(!rig.flash());
+    QVERIFY(rig.calls("plugins.saveSettings").isEmpty());
+    QVERIFY(rig.calls("plugins.enable").isEmpty());
+    QVERIFY(rig.settings()->setting(QStringLiteral("snapShotEnabled")).toBool());
   }
 
   void aRefusedTakeOverKeepsTheRowsAndIsOfferedAgain() {

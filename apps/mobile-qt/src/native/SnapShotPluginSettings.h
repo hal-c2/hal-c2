@@ -47,15 +47,20 @@ private:
 
 namespace snapShotPlugin {
 
-// Whether the device's old rows go to the plugin `entry` lists: only a plugin
-// never turned on on its MC (nothing it asks for was ever granted) that could
-// be now. One the user turned off keeps its grants, so it is never turned back
-// on from here.
-bool takesOver(const QJsonObject& entry);
+// Whether the device's old rows go to the plugin `entry` lists, whose saved
+// settings are `saved`: only a plugin never turned on on its MC (nothing it
+// asks for was ever granted) that could be now. One the user turned off keeps
+// its grants, and one whose capture switch was saved off says the user chose,
+// so neither is turned on from here.
+//
+// `saved` is the plugin's settings in the MC's settings document
+// (`plugins.snapshot.settings`): what was saved, without the declared
+// defaults the listing fills in, so a saved default is told from none.
+bool takesOver(const QJsonObject& entry, const QJsonObject& saved);
 
 // The settings the take-over saves: the listed ones, with each old row's value
-// (`legacy`, by the plugin's key) in place of a listed value that is only the
-// declared default. A value saved on the plugin wins.
-QJsonObject takenOver(const QJsonObject& entry, const QList<QPair<QString, QJsonValue>>& legacy);
+// (`legacy`, by the plugin's key) for a key nothing was saved to (`saved`, as
+// takesOver reads it). A value saved on the plugin wins, its default included.
+QJsonObject takenOver(const QJsonObject& entry, const QJsonObject& saved, const QList<QPair<QString, QJsonValue>>& legacy);
 
 }  // namespace snapShotPlugin
