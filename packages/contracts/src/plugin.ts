@@ -58,6 +58,8 @@ export const PluginPermissionId = Schema.Literals([
   "providers:configure",
   "push:deliver",
   "browserProfiles:writeCookies",
+  "observability:export",
+  "diagnostics:read",
 ]);
 export type PluginPermissionId = typeof PluginPermissionId.Type;
 
@@ -246,8 +248,10 @@ export type PluginContributions = typeof PluginContributions.Type;
  * are. `moveSettings` maps an old top-level key to one of the plugin's own
  * settings keys; `grantPermissions` are granted then without a consent prompt,
  * exactly what the core feature already exercised. Every old settings key named
- * here leaves the settings document. Only a bundled package's migration runs:
- * a package installed by hand cannot take settings over.
+ * here leaves the settings document. An old key may name a setting nested in a
+ * map, written with dots (`observability.otlpTracesUrl`): the value at that
+ * path moves and leaves, with a map it empties. Only a bundled package's
+ * migration runs: a package installed by hand cannot take settings over.
  */
 export const PluginMigration = Schema.Struct({
   fromSettingsKeys: Schema.optionalKey(Schema.Array(NonEmpty)),

@@ -22,10 +22,14 @@
 #   apps/web/src/components/settings/ProcessSignalActions.tsx
 #   apps/tui/src/host/sections/resourceMonitor.ts (groups by purpose)
 
-@priority-low
+@priority-low @plugin-observability
 Feature: Resource monitor
   The resource monitor shows live CPU and memory for everything the MC runs,
-  grouped by what it is for, and keeps a bounded history.
+  grouped by what it is for, and keeps a bounded history. The sampler stays in
+  the MC (Diagnostics reads it too); the monitor page is the observability
+  plugin's on the desktop and the phone. The terminal client shows no plugin
+  pages, so its resource monitor section still reads the MC's sampler until it
+  can show the plugin's page.
 
   @mc
   Scenario: Watching the monitor streams live snapshots

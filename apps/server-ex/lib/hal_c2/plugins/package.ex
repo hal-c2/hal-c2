@@ -35,7 +35,11 @@ defmodule HalC2.Plugins.Package do
     "push:deliver" =>
       "Read the phones registered for push and deliver alerts to them, dropping a registration whose endpoint is gone",
     "browserProfiles:writeCookies" =>
-      "Write cookies into a browser profile, and list the profiles to offer them"
+      "Write cookies into a browser profile, and list the profiles to offer them",
+    "observability:export" =>
+      "Receive the trace spans clients send this MC, to export them where you point it",
+    "diagnostics:read" =>
+      "Read this MC's resource samples and trace diagnostics: the processes it runs, their CPU and memory, and its recorded spans"
   }
 
   @setting_types ~w(text longText secret boolean number choice list object)

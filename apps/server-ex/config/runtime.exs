@@ -31,19 +31,9 @@ if host = present.("HAL_C2_MC_HOST") || present.("HAL_C2_HOST"),
 if System.get_env("HAL_C2_MC_NO_AUTO_ACTIONS") in ~w(1 true),
   do: config(:hal_c2, auto_actions: false)
 
-# Local trace file and the collector client spans are forwarded to (`HalC2.Traces`).
+# The local trace file (`HalC2.Traces`). Sending client spans on to a collector
+# is the observability plugin's job, configured in its settings, not here.
 if System.get_env("HAL_C2_TRACE") in ~w(1 true), do: config(:hal_c2, trace: true)
-if url = System.get_env("HAL_C2_OTLP_TRACES_URL"), do: config(:hal_c2, otlp_traces_url: url)
-
-if headers = System.get_env("HAL_C2_OTLP_HEADERS") do
-  otlp_headers =
-    for pair <- String.split(headers, ","),
-        [key, value] <- [String.split(pair, "=", parts: 2)],
-        into: %{},
-        do: {String.trim(key), URI.decode(String.trim(value))}
-
-  config(:hal_c2, otlp_headers: otlp_headers)
-end
 
 if System.get_env("HAL_C2_PROVIDER_EVENT_LOG") in ~w(1 true),
   do: config(:hal_c2, provider_event_log: true)
