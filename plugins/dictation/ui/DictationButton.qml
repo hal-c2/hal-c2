@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.Basic
 import HalC2.Shell
 import HalC2.Bricks
 
@@ -65,11 +64,14 @@ Row {
         }
     }
 
-    Button {
+    ShellButton {
         id: mic
 
         objectName: "dictationMicrophone"
+        // A recording microphone is the solid error fill, so it reads as live.
+        destructive: root.running
         text: root.status === "transcribing" ? "…" : "🎙"
+        toolTip: mic.Accessible.name
         Accessible.name: root.running ? qsTr("Finish dictating") : qsTr("Dictate")
         Accessible.description: root.status === "transcribing" ? qsTr("Transcribing") : ""
         onClicked: {
@@ -79,38 +81,15 @@ Row {
             else if (root.status === "recording")
                 transcriber.finishRecording();
         }
-
-        background: Rectangle {
-            radius: Theme.radiusSm
-            color: root.running ? Theme.palette.color("error", "#ef4444") : "transparent"
-            border.color: Theme.palette.color("border", "#27272a")
-            border.width: root.running ? 0 : 1
-        }
-        contentItem: Text {
-            text: mic.text
-            color: Theme.palette.color("text", "#e4e4e7")
-            font.pixelSize: Theme.icon.sm
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
     }
 
-    Button {
+    ShellButton {
         objectName: "dictationCancel"
         visible: root.running
+        subtle: true
         text: qsTr("Cancel")
         Accessible.name: qsTr("Cancel dictation")
         onClicked: transcriber.cancel()
-
-        background: Rectangle {
-            color: "transparent"
-        }
-        contentItem: Text {
-            text: qsTr("Cancel")
-            color: Theme.palette.color("textMuted", "#a1a1aa")
-            font.pixelSize: Theme.font.sm
-            verticalAlignment: Text.AlignVCenter
-        }
     }
 
     Text {
