@@ -119,11 +119,27 @@ fn the_installed_release_is_not_offered_again() {
         version: version.into(),
         ..release(1, String::new())
     };
-    let current = environment.app_version.as_str();
-    assert!(logic::select(&[at(current)], current, logic::STABLE, false).is_none());
-    let next = format!("{current}.1");
-    let offer = logic::select(&[at(current), at(&next)], current, logic::STABLE, false);
-    assert_eq!(offer.map(|o| o.release.version), Some(next));
+    // Stable fixtures: this build's own version may be a prerelease, which
+    // the stable channel skips whatever the comparison says.
+    assert!(logic::select(&[at("1.4.0")], "1.4.0", logic::STABLE, false).is_none());
+    let offer = logic::select(&[at("1.4.0"), at("1.4.1")], "1.4.0", logic::STABLE, false);
+    assert_eq!(offer.map(|o| o.release.version), Some("1.4.1".to_owned()));
+}
+
+/// Rust names the architectures `x86_64` and `aarch64`; the assets `x64` and
+/// `arm64`. An ARM64 build finds its own asset.
+#[test]
+fn an_arm64_build_finds_its_asset() {
+    assert_eq!(logic::arch_name("x86_64"), "x64");
+    assert_eq!(logic::arch_name("aarch64"), "arm64");
+    assert_eq!(
+        logic::asset_name("1.4.0", "linux", logic::arch_name("aarch64")).as_deref(),
+        Some("hal-c2-ljos-1.4.0-linux-arm64.AppImage")
+    );
+    assert_eq!(
+        logic::asset_name("1.4.0", "macos", logic::arch_name("aarch64")).as_deref(),
+        Some("hal-c2-ljos-1.4.0-macos-arm64.zip")
+    );
 }
 
 #[test]

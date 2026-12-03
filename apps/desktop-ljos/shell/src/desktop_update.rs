@@ -426,6 +426,17 @@ pub fn signing_refusal(has_key: bool, platform: &str, apple_team_id: &str) -> St
 /// The file a `v<version>` release carries for `platform` and `arch`
 /// (x64, arm64); none where there is no such build. Windows' names are
 /// reserved: the app cannot install them yet.
+/// The release assets' name for a Rust target architecture
+/// (`std::env::consts::ARCH`): `x86_64` is `x64` and `aarch64` is `arm64`,
+/// as [`asset_name`] takes them; any other stays as Rust names it.
+pub fn arch_name(rust_arch: &str) -> &str {
+    match rust_arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
 pub fn asset_name(version: &str, platform: &str, arch: &str) -> Option<String> {
     let arch_ok = matches!(arch, "x64" | "arm64");
     match platform {
@@ -754,13 +765,6 @@ pub struct Environment {
 impl Environment {
     /// This process's.
     pub fn system() -> Environment {
-        let arch = |name: &str| {
-            if name == "x86_64" {
-                "x64".to_owned()
-            } else {
-                name.to_owned()
-            }
-        };
         let platform = if cfg!(target_os = "linux") {
             "linux"
         } else if cfg!(target_os = "macos") {
@@ -772,7 +776,7 @@ impl Environment {
         } else {
             "other"
         };
-        let app_arch = arch(std::env::consts::ARCH);
+        let app_arch = arch_name(std::env::consts::ARCH).to_owned();
         Environment {
             app_version: crate::APP_VERSION.to_owned(),
             platform: platform.into(),
