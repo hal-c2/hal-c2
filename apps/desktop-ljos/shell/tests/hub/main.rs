@@ -7,6 +7,7 @@ mod common;
 
 mod alerts;
 mod archived_threads;
+mod aws;
 mod background_activity;
 mod client_activity;
 mod client_activity_prop;

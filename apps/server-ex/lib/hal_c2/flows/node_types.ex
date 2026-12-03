@@ -1,0 +1,85 @@
+defmodule HalC2.Flows.NodeTypes do
+  @moduledoc """
+  The node types this MC knows: the core's (`HalC2.Flows.Nodes.*`) and any more the
+  app env's `:flow_node_types` lists (tests, and phase 2's plugin node types named
+  `<pluginId>.<type>`). Each is a `HalC2.Flows.NodeType` module.
+  """
+
+  alias HalC2.Flows.Nodes
+
+  @core [
+    Nodes.Manual,
+    Nodes.Schedule,
+    Nodes.Slack,
+    Nodes.McpTool,
+    Nodes.Alert,
+    Nodes.ToolAnswer,
+    Nodes.Template,
+    Nodes.AgentRun,
+    Nodes.AgentSend,
+    Nodes.SlackPost,
+    Nodes.PageWrite,
+    Nodes.ImageGenerate,
+    Nodes.TopicPublish,
+    Nodes.StateRead,
+    Nodes.StateWrite,
+    Nodes.Setting,
+    Nodes.AwsBilling
+  ]
+
+  @doc "Every node type's module, the core's first."
+  def modules, do: @core ++ Application.get_env(:hal_c2, :flow_node_types, [])
+
+  @doc """
+  Every node type's spec, as `flow.nodeTypes` sends them: these modules', then the
+  running plugins' (`HalC2.Plugins.node_types/0`).
+  """
+  def specs,
+    do: Enum.map(modules(), & &1.spec()) ++ Enum.map(HalC2.Plugins.node_types(), & &1.spec)
+
+  @doc "The module of `type`, or nil; a plugin's node type has none here."
+  def module(type), do: Enum.find(modules(), &(&1.spec()["type"] == type))
+
+  @doc "The spec of `type`, or nil."
+  def spec(type) do
+    case module(type) do
+      nil -> plugin_spec(type)
+      module -> module.spec()
+    end
+  end
+
+  defp plugin_spec(type) when is_binary(type) do
+    case HalC2.Plugins.node_type(type) do
+      %{spec: spec} -> spec
+      nil -> nil
+    end
+  end
+
+  defp plugin_spec(_type), do: nil
+
+  @doc """
+  Whether settings may be saved on a node of `type`
+  (`HalC2.Flows.NodeType.validate/1`); a type with no rule of its own — a
+  plugin's, whose code this module does not hold — allows them.
+  """
+  def validate(type, config) do
+    case module(type) do
+      nil ->
+        :ok
+
+      module ->
+        if function_exported?(module, :validate, 1), do: module.validate(config), else: :ok
+    end
+  end
+
+  @doc """
+  Runs node type `type` (`HalC2.Flows.NodeType.run/3`): one of these modules in the
+  caller, or a running plugin's through `HalC2.Plugins.run_node/4`.
+  """
+  def run(type, inputs, config, ctx) do
+    case module(type) do
+      nil -> HalC2.Plugins.run_node(type, inputs, config, ctx)
+      module -> module.run(inputs, config, ctx)
+    end
+  end
+end

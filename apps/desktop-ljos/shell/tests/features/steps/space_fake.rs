@@ -2851,6 +2851,12 @@ pub fn extension(mc: &mut FakeMc) {
     // Every `space.*` call.
     mc.on_rpc("space.", |mc, rpc| {
         let name = rpc.method.clone();
+        // The desktop counts a Space's dead links behind whatever the user is doing.
+        // This fake keeps no links, and that read is not the request a step asks about.
+        if name == "space.links.dead" {
+            mc.reply(rpc, json!({"deadLinks": []}));
+            return Ok(());
+        }
         fake(mc).last_method.clone_from(&name);
         let answer = call(mc, &name, &rpc.payload);
         fake(mc).last_error.clone_from(&answer.error);

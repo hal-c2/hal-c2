@@ -84,6 +84,9 @@ defmodule HalC2.PullRequests.Forgejo do
           end
         end)
 
+      {checks_state, failed_checks} =
+        check_summary(cwd, target, base, get_in(pull, ["head", "sha"]))
+
       %{
         "number" => number,
         "title" => title,
@@ -100,7 +103,7 @@ defmodule HalC2.PullRequests.Forgejo do
         "deletions" => pull["deletions"] || 0,
         "changedFiles" => pull["changed_files"] || 0,
         "reviewDecision" => review_decision(reviews, requested),
-        "checksState" => checks(cwd, target, base, get_in(pull, ["head", "sha"])),
+        "checksState" => checks_state,
         "mergeability" =>
           case pull["mergeable"] do
             true -> "mergeable"
@@ -113,6 +116,11 @@ defmodule HalC2.PullRequests.Forgejo do
       |> Map.merge(
         if(viewer, do: activity(reviews, comments ++ review_comments, viewer, trusted), else: %{})
       )
+      |> then(fn summary ->
+        if failed_checks == [],
+          do: summary,
+          else: Map.put(summary, "failedChecks", failed_checks)
+      end)
     else
       {:error, reason} ->
         Logger.debug("Forgejo pull request #{repository}##{number}: #{inspect(reason)}")
@@ -150,10 +158,12 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
-  # The head's statuses, one per context: a failure (or error) fails it, anything
-  # still pending keeps it pending, and otherwise it passes. Nil when there are none,
-  # or when they cannot all be read: a page of successes says nothing of the next.
-  defp checks(cwd, target, base, sha) do
+  # The head's statuses, one per context, read once: their one-word state (a
+  # failure or error fails it, anything still pending keeps it pending, and
+  # otherwise it passes; nil when there are none, or when they cannot all be
+  # read — a page of successes says nothing of the next) and the ones that
+  # failed, named with their links, for a wake to name.
+  defp check_summary(cwd, target, base, sha) do
     with {:ok, statuses} <- commit_statuses(cwd, target, base, sha) do
       states =
         for status <- statuses,
@@ -161,14 +171,28 @@ defmodule HalC2.PullRequests.Forgejo do
             is_binary(state),
             do: state
 
-      cond do
-        Enum.any?(states, &(&1 in ~w(failure error))) -> "failing"
-        Enum.any?(states, &(&1 == "pending")) -> "pending"
-        Enum.any?(states, &(&1 in ~w(success warning))) -> "passing"
-        true -> nil
-      end
+      # A name a wake can say: blank contexts are left out rather than named,
+      # as `GitHub.checks/1` leaves them, since a snapshot's `failedChecks`
+      # hold trimmed nonempty names. The state above still fails on them.
+      failing =
+        for status <- statuses,
+            (status["status"] || status["state"]) in ~w(failure error),
+            name = trimmed(status["context"]),
+            do: %{"name" => name, "url" => trimmed(status["target_url"])}
+
+      failed = Enum.take(failing, 10)
+
+      state =
+        cond do
+          Enum.any?(states, &(&1 in ~w(failure error))) -> "failing"
+          Enum.any?(states, &(&1 == "pending")) -> "pending"
+          Enum.any?(states, &(&1 in ~w(success warning))) -> "passing"
+          true -> nil
+        end
+
+      {state, failed}
     else
-      _ -> nil
+      _ -> {nil, []}
     end
   end
 
@@ -234,9 +258,16 @@ defmodule HalC2.PullRequests.Forgejo do
           author = login(review["user"]),
           do: {author, at, "review", review_state(review["state"])}
 
+    # A comment's news is when it last changed: an edit is news once, as a new
+    # comment is (upstream #18120).
     comments =
       for comment <- comments,
-          at = utc(comment["created_at"]),
+          at =
+            Enum.max_by(
+              [utc(comment["created_at"]), utc(comment["updated_at"])] |> Enum.reject(&is_nil/1),
+              &(epoch(&1) || 0),
+              fn -> nil end
+            ),
           author = login(comment["user"]),
           do: {author, at, "comment", nil}
 
@@ -249,7 +280,10 @@ defmodule HalC2.PullRequests.Forgejo do
       "activity" => newest(trusted),
       "ownActivity" => newest(own),
       "activities" => newest_of_each_kind(trusted),
-      "ownActivities" => newest_of_each_kind(own)
+      "ownActivities" => newest_of_each_kind(own),
+      # Comment times here are edit times; a snapshot without this was synced
+      # under the creation-time stamp (`Wakes.advance_activity/3`).
+      "commentStamp" => "edited"
     }
   end
 

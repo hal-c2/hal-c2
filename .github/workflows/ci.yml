@@ -11,17 +11,12 @@ name: CI
 # come often and each cancels the last, so a slow job there mostly runs on a commit no one
 # will merge. Properties, proofs and scenarios run once, in the merge queue, on the commit
 # that lands. A merge to main runs only mc_check, to save its build for pull requests.
-# `CI result` is the one check main's ruleset requires.
 #
-# The queue builds several entries at once, each on top of the ones ahead, so the last
-# entry's commit holds every change ahead of it. Only that entry tests: the ones ahead park
-# (`park`), holding no runner, and when the last passes it marks them passed too
-# (merge-queue-stamp.sh), so the queue merges them together. When an entry fails, the
-# watchdog starts the tests of every parked entry ahead of it at once (merge-queue-watchdog.sh),
-# so the first of them to fail is the culprit and the rest ahead of it merge; entries behind a
-# failed one park until GitHub rebuilds them without it. A promoted run is a workflow_dispatch
-# run with `queue` set, which then counts as a queue run. The queue can't see that run's
-# checks, so it copies its answer to where the queue looks (ci-result.sh).
+# The merge queue (merge-queue.sh) merges labelled PRs in batches: it starts a
+# workflow_dispatch run with `queue` set on each batch, and that run's last job is
+# `Merge batch`, the one check main's ruleset requires. Elsewhere that job is `CI result`,
+# which the queue reads to tell whether a PR is ready for it. A batch run wakes the queue
+# when it ends. merge_group runs are GitHub's merge queue, until the ruleset stops using it.
 
 on:
   pull_request:
@@ -37,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       queue:
-        description: For the merge queue watchdog only, which sets it to test a parked entry
+        description: For the merge queue only, which sets it to test a batch
         type: boolean
         default: false
 
@@ -45,11 +40,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A promoted entry shares its commit with the parked run, which never ends by itself. Never
-  # cancel a queue run: its `CI result` still runs, and lands on the commit red or green
-  # while another run tests it. The event is in the group because main's push run has the
-  # commit of the entry that merged, whose parked run may still wait.
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}${{ inputs.queue && '-promoted' || '' }}
+  # The event is in the group because main's push run has the commit of the batch that
+  # merged, whose own run may not have ended yet.
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -65,7 +58,6 @@ jobs:
       scenarios: ${{ steps.changes.outputs.scenarios }}
       named: ${{ steps.changes.outputs.named }}
       proofs: ${{ steps.changes.outputs.proofs }}
-      park: ${{ steps.park.outputs.park || 'false' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -74,26 +66,17 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
-      # A queue entry's HEAD^1 is the PR's last commit when the queue rebases, and the last
-      # entry tests every entry ahead of it: diff against main instead. Not the merge group's
-      # base_sha, nor the sha in its branch name: past the first entry, both are the entry
-      # ahead's commit. Main only fast-forwards to queue commits, so its tip is an ancestor
-      # of this one, and the entries ahead that have merged since were tested already.
+      # A batch's HEAD^1 is only the PR merged in before the last: diff against main, which
+      # the batch is built on. A merge group diffs against main too: past the first entry,
+      # its base_sha is the entry ahead's commit.
       - if: github.event_name == 'merge_group' || inputs.queue
         run: git fetch --no-tags --depth=1 --filter=blob:none origin refs/heads/main && echo "CI_BASE=$(git rev-parse FETCH_HEAD)" >>"$GITHUB_ENV"
-
-      - id: park
-        if: github.event_name == 'merge_group'
-        shell: bash
-        run: .github/scripts/merge-queue-park.sh "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
-        env:
-          GH_TOKEN: ${{ github.token }}
 
       - id: changes
         # Naming the shell turns on pipefail. Without it a failed script is tee's success:
         # no outputs, every job skipped, and a run that tested nothing looks clean.
         shell: bash
-        run: .github/scripts/ci-changes.sh ${{ steps.park.outputs.park == 'true' && 'parked' || github.event_name == 'pull_request' && 'pr' || (github.event_name == 'merge_group' || inputs.queue) && 'queue' || github.event_name == 'push' && 'merged' || 'all' }} | tee -a "$GITHUB_OUTPUT"
+        run: .github/scripts/ci-changes.sh ${{ github.event_name == 'pull_request' && 'pr' || (github.event_name == 'merge_group' || inputs.queue) && 'queue' || github.event_name == 'push' && 'merged' || 'all' }} | tee -a "$GITHUB_OUTPUT"
 
   pr_assets:
     name: PR assets
@@ -250,8 +233,25 @@ jobs:
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh fuse3'
 
+      # A plugin's pure code runs under bubblewrap, in user namespaces that Ubuntu's
+      # AppArmor refuses by default; the sandbox tests skip without it (HalC2.Plugins.Sandbox).
+      - name: Install bubblewrap
+        timeout-minutes: 10
+        run: |
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       # Regex content search needs ripgrep, which the runner image lacks (HalC2.Workspace).
-      # Its own step, so its download's retry budget isn't shared with apt's.
+      # Its own step, so its download's retry budget isn't shared with apt's. The tarball is
+      # cached: its release download has broken CI setup with a 403 before (#1769).
+      - name: Cache the ripgrep tarball
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ripgrep
+          key: ripgrep-${{ hashFiles('.github/scripts/install-ripgrep.sh') }}
+
       - name: Install ripgrep
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/install-ripgrep.sh'
@@ -314,6 +314,16 @@ jobs:
       - name: Install fuse3
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh fuse3'
+
+      # A plugin's pure code runs under bubblewrap, in user namespaces that Ubuntu's
+      # AppArmor refuses by default; the sandbox tests skip without it (HalC2.Plugins.Sandbox).
+      - name: Install bubblewrap
+        timeout-minutes: 10
+        run: |
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Build the machine-files helper
         run: |
@@ -445,7 +455,15 @@ jobs:
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh fuse3'
 
       # Regex content search needs ripgrep, which the runner image lacks.
-      # Its own step, so its download's retry budget isn't shared with apt's.
+      # Its own step, so its download's retry budget isn't shared with apt's. The tarball is
+      # cached: its release download has broken CI setup with a 403 before (#1769).
+      - name: Cache the ripgrep tarball
+        if: contains(matrix.dirs, 'files')
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ripgrep
+          key: ripgrep-${{ hashFiles('.github/scripts/install-ripgrep.sh') }}
+
       - name: Install ripgrep
         if: contains(matrix.dirs, 'files')
         timeout-minutes: 10
@@ -455,6 +473,17 @@ jobs:
         if: contains(matrix.dirs, 'files')
         run: |
           cargo build --locked --release --manifest-path ../../native/machine-files/Cargo.toml
+
+      # flows/sandbox.feature runs a plugin's pure code under bubblewrap, in user namespaces
+      # that Ubuntu's AppArmor refuses by default; it skips without them.
+      - name: Install bubblewrap
+        if: matrix.dirs == 'rest'
+        timeout-minutes: 10
+        run: |
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       # space/diagrams.feature draws with the real helper.
       - name: Build the Mermaid helper
@@ -472,7 +501,9 @@ jobs:
             globs=$(printf '%s/**/*.feature\n' $DIRS | paste -sd,)
           fi
           echo "$globs"
-          HAL_C2_FEATURES="$globs" mix test test/hal_c2/scenarios_test.exs
+          # scenario_home_test.exs runs here as well: this is the job whose `node` is
+          # vite-plus's shim, which a scenario's $HOME must not cut off from its home (#1944).
+          HAL_C2_FEATURES="$globs" mix test test/hal_c2/scenarios_test.exs test/hal_c2/scenario_home_test.exs
 
   tui:
     name: TUI
@@ -610,26 +641,13 @@ jobs:
     timeout-minutes: 2
     steps: *stop-steps
 
-  # A parked queue entry's stand-in for its answer. No runner has this label, so the job
-  # waits without holding one, and `CI result` waits on it: the entry gets its answer from
-  # the run of an entry behind it (merge-queue-stamp.sh), or from a run of its own the
-  # watchdog starts. GitHub drops the job after 24 hours.
-  park:
-    name: Wait for a later queue entry
-    needs: changes
-    if: needs.changes.outputs.park == 'true'
-    runs-on: [self-hosted, hal-c2-parked]
-    timeout-minutes: 1
-    steps:
-      - run: "true"
-
-  # The check main's ruleset requires, since the jobs above vary with the change and matrix
-  # entries change their names. A skipped job passes; a failed or cancelled one does not,
-  # except in a queue run whose entry has left the queue (ci-result.sh). In the queue it
-  # also answers for the entries ahead, which its commit holds, and in a promoted run for
-  # its own entry. It can write checks, so it runs no project code either.
+  # What the run says as one check: a skipped job passes; a failed or cancelled one does
+  # not. Main's ruleset requires it as `Merge batch`, the name it has in a batch run only, so
+  # nothing reaches main that a batch run did not test; the merge queue reads `CI result`
+  # on a PR. It runs no project code beyond the checked out .github/scripts, as it can start
+  # workflows.
   result:
-    name: CI result
+    name: ${{ inputs.queue && 'Merge batch' || 'CI result' }}
     needs:
       [
         changes,
@@ -642,13 +660,13 @@ jobs:
         mc_proofs,
         mc_scenarios,
         tui,
-        park,
       ]
     # Also after a cancel in the queue, which the stop jobs cause: the queue needs an answer.
     if: ${{ always() && (github.event_name == 'merge_group' || inputs.queue || !cancelled()) }}
     permissions:
+      actions: write # waking the merge queue
       contents: read
-      checks: write # answering for queue entries
+      issues: read # whether the PR is queued
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -660,28 +678,18 @@ jobs:
       - run: .github/scripts/ci-result.sh
         env:
           NEEDS: ${{ toJSON(needs) }}
-          QUEUE: ${{ (github.event_name == 'merge_group' || inputs.queue) && 'true' || '' }}
-          GH_TOKEN: ${{ github.token }}
 
-  # GitHub sends no workflow_run when a run GITHUB_TOKEN started ends, so a promoted run
-  # starts the watchdog itself, after `CI result`, and has a failure reported.
-  follow:
-    name: Wake the merge queue watchdog
-    needs: result
-    if: ${{ always() && inputs.queue }}
-    permissions:
-      actions: write # starting the watchdog
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - run: |
-          args=()
-          if [ "$RESULT" != success ]; then
-            args=(-f run="$GITHUB_RUN_ID" -f attempt="$GITHUB_RUN_ATTEMPT" -f branch="$GITHUB_REF_NAME")
+      # A batch's tests ended, or a queued PR became ready: the queue has something to do.
+      # GitHub sends no workflow_run for a run GITHUB_TOKEN started, so this starts it. A
+      # fork's PR gets a token that can't, and waits for the queue's next run.
+      - if: ${{ always() && (inputs.queue || (github.event_name == 'pull_request' && success())) }}
+        run: |
+          if [ -n "$PR" ] && ! gh api "repos/$GH_REPO/issues/$PR/labels" --jq '.[].name' | grep -qx merge; then
+            exit 0
           fi
-          gh workflow run merge-queue-watchdog.yml "${args[@]}" ||
-            echo "::warning::Could not start the merge queue watchdog; its schedule will"
+          gh workflow run merge-queue.yml ||
+            echo "::warning::Could not wake the merge queue; its next run will find this"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.result.result }}
+          PR: ${{ github.event.pull_request.number }}

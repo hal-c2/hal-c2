@@ -5,10 +5,11 @@ defmodule HalC2.Test.FakeCliProxyApi do
   `test/support/fake_cli_proxy_api.sh` stands in for the binary; this answers what the
   plugin asks the proxy, in the shapes v8.0.79 gives (`internal/api/server_management_v8.go`).
 
-  `start/0` returns `%{base, port, agent}`. The scenario sets what it holds with
-  `update/2` (`refuse` to refuse every management key with that message, `queue` of
-  usage records or `no_usage` to refuse the queue with that message, `logs`,
-  `credentials`, `keys`, `access`, `release` files, `hold` to keep every release
+  `start/0` returns `%{base, port, agent}`; `start/1` takes what starts its server from
+  a child spec, for a caller with no ExUnit supervisor (a property case). The scenario
+  sets what it holds with `update/2` (`refuse` to refuse every management key with that
+  message, `queue` of usage records or `no_usage` to refuse the queue with that message,
+  `logs`, `credentials`, `keys`, `access`, `release` files, `hold` to keep every release
   download waiting, and `next`, `%{"GET /path" => [{status, body}]}`, answers the next
   requests to a management path gives instead of what it holds) and reads what it was
   asked with `requests/1`.
@@ -19,7 +20,7 @@ defmodule HalC2.Test.FakeCliProxyApi do
 
   @prefix "/v8/management"
 
-  def start do
+  def start(start_server \\ &ExUnit.Callbacks.start_supervised!(&1, id: make_ref())) do
     {:ok, agent} =
       Agent.start_link(fn ->
         %{
@@ -41,11 +42,7 @@ defmodule HalC2.Test.FakeCliProxyApi do
         }
       end)
 
-    server =
-      ExUnit.Callbacks.start_supervised!(
-        {Bandit, plug: {__MODULE__, agent}, port: 0, ip: :loopback},
-        id: make_ref()
-      )
+    server = start_server.({Bandit, plug: {__MODULE__, agent}, port: 0, ip: :loopback})
 
     {:ok, {_, port}} = ThousandIsland.listener_info(server)
     %{base: "http://127.0.0.1:#{port}", port: port, agent: agent, server: server}

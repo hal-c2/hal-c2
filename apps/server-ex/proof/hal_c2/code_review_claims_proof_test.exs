@@ -81,7 +81,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.count_start/1" => ~w(tell heard counted),
       "HalC2Plugins.CodeReview state :starts" => ~w(bm join count),
       "HalC2Plugins.CodeReview state :machines" => ~w(bm plus membersOf without part),
-      "HalC2Plugins.CodeReview.Checkout.prepare/5" => ~w(checkout claim lock),
+      "HalC2Plugins.CodeReview.Checkout.prepare/6" => ~w(checkout claim lock),
       "HalC2Plugins.CodeReview.Checkout.remove/2" => "defer",
       "HalC2.Plugins.Host.peers/4" =>
         ~w(peers started defer post peer-claims note heldBy restart admit tell toldOf restartingOf muted),
@@ -139,15 +139,23 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "when the next look is; the model looks at any time",
       "HalC2Plugins.CodeReview state :lister" => @shown,
       "HalC2Plugins.CodeReview.Checkout.read/4" => @agent,
-      "HalC2Plugins.CodeReview.Checkout.diff_lines/3" => @agent,
+      "HalC2Plugins.CodeReview.Checkout.diff_lines/4" => @agent,
+      "HalC2Plugins.CodeReview.Checkout.regular?/3" =>
+        "whether a commit has a regular file at a path, which the agent's prompt says of .gitmodules; no claim or run state",
       "HalC2Plugins.CodeReview.Checkout.position/4" => @agent,
       "HalC2Plugins.CodeReview.Checkout.submodules/3" =>
         "fills in the submodules of a checkout prepare made, before its claim, and fails nothing; the model's checkout has no files",
       "HalC2Plugins.CodeReview.Checkout.start/0" =>
         "the table of the attempt refs a machine's runs hold, made when its plugin starts; no claim or post goes through it",
+      "HalC2Plugins.CodeReview.Checkout.same_patch?/4" =>
+        "whether a new push only rebased the reviewed change, read from the clone after prepare; the model's checkout has one head and no patch",
+      "HalC2Plugins.CodeReview handle_call {:carried, _, _}" =>
+        "a run past its claim whose push only rebased what was reviewed: the claim stands as the model's started, and its start is taken off the limits on every machine told, which only makes room, so what the model's budget counts is never more than it admitted",
       "HalC2Plugins.CodeReview.Checkout.release/0" =>
         "a run lets its attempt's refs go once its review has started; the model's checkout has one head and no refs",
       "HalC2.Plugins.Host.publish/3" => @shown,
+      "HalC2.Plugins.Host.push_subscriptions/1" => @host,
+      "HalC2.Plugins.Host.drop_push_subscription/2" => @host,
       "HalC2.Plugins.Host.data_dir/1" => @host,
       "HalC2.Plugins.Host.stop_thread/2" => @agent,
       "HalC2.Plugins.Host.projects/1" => @look,
@@ -180,8 +188,10 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.project_threads/2" => @host,
       "HalC2.Plugins.Host.thread_project/2" => @host,
       "HalC2.Plugins.Host.feed_backlog/1" => @host,
+      "HalC2.Plugins.Host.await_feed/2" => @host,
       "HalC2.Plugins.Host.run_active?/3" => @host,
       "HalC2.Plugins.Host.provider_instances/3" => @host,
+      "HalC2.Plugins.Host.browser_profiles/3" => @host,
       "HalC2.Plugins.Host.added_instances/2" => @host,
       "HalC2.Plugins.Host.released_instances/2" => @host,
       "HalC2.Plugins.Host.seal_records/3" => @host

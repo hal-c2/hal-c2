@@ -70,12 +70,13 @@ Ljós Hof's `hof_vt`). Building the terminal needs Zig (`mise.toml` pins it) and
 
 The browser tabs (`BrowserPanel`'s `WebEngineView`) are Chromium pages drawn off-screen through CEF, Ljós's
 `ljos_webengine`. The `cef` crate fetches CEF's distribution (about 335 MB, 1.5 GB unpacked) when a build first
-needs it: point `CEF_PATH` at a directory outside the repository and it is fetched there once, and copied beside the
-binaries (`libcef.so` and its resources, found through an `$ORIGIN` rpath) on every build. `strip --strip-debug` on
-`libcef.so` there takes it to under 500 MB; CI keeps it that way by CEF's version. CEF starts its other processes
-from `ljos-webengine-helper`, built beside `hal-c2-ljos`. On macOS CEF loads from an application bundle that
-Ljós's `ljos-webengine-bundle` makes: the release makes one (`mise run release:desktop-ljos`, $CEF_PATH naming
-CEF's distribution), and until a dev run does the same a browser tab there says it cannot load.
+needs it, into `CEF_PATH` (mise.toml sets it to `cef` in the user's cache directory unless it is set already), once
+for every checkout, and copies it beside the binaries (`libcef.so` and its resources, found through an `$ORIGIN`
+rpath) on every build. `strip --strip-debug` on `libcef.so` there takes it to under 500 MB; CI keeps it that way by
+CEF's version, and the Linux release strips its copies. CEF starts its other processes from `ljos-webengine-helper`,
+built beside `hal-c2-ljos`. On macOS CEF loads from an application bundle that Ljós's `ljos-webengine-bundle` makes:
+the release makes one (`mise run release:desktop-ljos`), and until a dev run does the same a browser tab there says
+it cannot load.
 
 ## Inspect
 

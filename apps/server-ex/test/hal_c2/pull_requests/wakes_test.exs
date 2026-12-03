@@ -122,6 +122,97 @@ defmodule HalC2.PullRequests.WakesTest do
     assert wake["notification"]["summary"] == "acme/app#12: left merge queue"
   end
 
+  # Comment activity is stamped when it last changed (an edit counts), but a
+  # link heard under the creation-time stamp is first re-baselined — and only
+  # by a snapshot that carries the new stamp. Hearing a pre-upgrade snapshot
+  # (as a boot check does, before the first sync) must not re-baseline it:
+  # an edit from before the upgrade is then not woken for, and a later edit is.
+  test "a link heard before comment edits were stamped is not woken for an old edit" do
+    comment = %{"at" => @at, "author" => "owner-1", "kind" => "comment", "state" => nil}
+
+    stamped = fn _old, at ->
+      activity = %{comment | "at" => at}
+
+      snapshot(%{
+        "mergeQueueRemoval" => nil,
+        "commentStamp" => "edited",
+        "activity" => activity,
+        "activities" => [activity],
+        "ownActivity" => nil,
+        "ownActivities" => []
+      })
+    end
+
+    old =
+      snapshot(%{
+        "mergeQueueRemoval" => nil,
+        "activity" => comment,
+        "activities" => [comment],
+        "ownActivity" => nil,
+        "ownActivities" => []
+      })
+
+    before =
+      heard(%{
+        "activityAt" => @at,
+        "reviewActivityAt" => @at,
+        "commentActivityAt" => @at
+      })
+
+    link = %{"snapshot" => old, "heard" => before}
+    assert {_quiet, [told], []} = Wakes.hear([link], false, true)
+    refute Map.has_key?(told["heard"], "commentEditAt")
+
+    edited = stamped.(old, @later)
+    assert {_quiet, [told], []} = Wakes.hear([%{told | "snapshot" => edited}], false, true)
+    assert told["heard"]["commentActivityAt"] == @later
+    assert Map.has_key?(told["heard"], "commentEditAt")
+
+    edited_again = stamped.(old, "2030-01-01T00:00:30Z")
+
+    assert {_quiet, _told, [{_link, [{:activity, %{"kind" => "comment"}}]}]} =
+             Wakes.hear([%{told | "snapshot" => edited_again}], false, true)
+  end
+
+  test "the wake names the failed checks and where its reviews stand, from the snapshot" do
+    link = %{
+      "host" => "github.com",
+      "repository" => "acme/app",
+      "number" => 12,
+      "url" => "https://github.com/acme/app/pull/12",
+      "snapshot" => %{
+        "baseBranch" => "main",
+        "reviewDecision" => "changes-requested",
+        "failedChecks" => [
+          %{"name" => "ci/test", "url" => "https://github.com/acme/app/actions/runs/42"},
+          %{"name" => "ci/lint", "url" => nil}
+        ]
+      }
+    }
+
+    wake = Wakes.wake("t1", [{link, [:checks_failing]}])
+
+    assert wake["text"] =~
+             "Checks are failing. Failing checks: ci/test (https://github.com/acme/app/actions/runs/42), ci/lint."
+
+    assert wake["text"] =~ "Review: changes requested."
+  end
+
+  test "a snapshot that names no failed checks or review state wakes as before" do
+    link = %{
+      "host" => "github.com",
+      "repository" => "acme/app",
+      "number" => 12,
+      "url" => "https://github.com/acme/app/pull/12",
+      "snapshot" => %{"baseBranch" => "main"}
+    }
+
+    wake = Wakes.wake("t1", [{link, [:checks_failing]}])
+
+    assert wake["text"] =~ "Checks are failing. See which with `gh pr checks"
+    refute wake["text"] =~ "Review:"
+  end
+
   test "a removal for another reason reads sensibly and is not a failure" do
     link = %{
       "host" => "github.com",

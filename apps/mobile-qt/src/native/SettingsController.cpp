@@ -117,6 +117,7 @@ const QList<Row>& rows() {
       {"autoResumeLimitedThreads", false, false},
       {"snoozeLimitedThreads", false, false},
       {"sidebarAutoSettleOnMerge", false, true},
+      {"pullRequestWakesEnabled", false, true},
       {"sidebarAutoSettleAfterDays", false, 3},
       {"sidebarShowSettledPluginThreads", false, false},
       {"sidebarWorkingShelfEnabled", true, true},
@@ -141,6 +142,9 @@ const QList<Row>& rows() {
       {"newWorktreesStartFromOrigin", false, true},
       {"addProjectBaseDirectory", false, QString()},
       {"enableAgentBrowserAccess", false, true},
+      // MCP connectors (McpConnectorsSettings): the whole list is one value.
+      {"mcpConnectors", false, QJsonArray{}},
+      {"disabledMcpConnectors", false, QJsonArray{}},
       {"confirmThreadUnpin", true, false},
       {"confirmThreadArchive", true, false},
       {"confirmThreadDelete", true, true},
@@ -403,7 +407,7 @@ namespace {
 bool projectOverridable(const QString& key) {
   static const QStringList keys{QStringLiteral("newWorktreesStartFromOrigin"), QStringLiteral("sidebarAutoSettleOnMerge"),
                                 QStringLiteral("sidebarAutoSettleAfterDays"), QStringLiteral("continueThreadsAfterServerUpdate"),
-                                QStringLiteral("responseStreamingMode")};
+                                QStringLiteral("responseStreamingMode"), QStringLiteral("disabledMcpConnectors")};
   return keys.contains(key);
 }
 

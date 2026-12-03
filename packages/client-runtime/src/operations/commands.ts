@@ -59,6 +59,7 @@ export interface UpdateProjectInput extends CommandMetadata {
   readonly projectIcon?: ProjectIconOverride | null;
   readonly faviconPath?: string | null;
   readonly defaultThreadEnvMode?: ThreadEnvMode | null;
+  readonly trusted?: boolean;
   readonly scripts?: ReadonlyArray<ProjectScript>;
 }
 
@@ -329,6 +330,7 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly title?: string;
         readonly workspaceRoot?: string;
         readonly defaultModelSelection?: ModelSelection | null;
+        readonly trusted?: boolean;
         readonly scripts?: ReadonlyArray<ProjectScript>;
       }
     | {
@@ -378,6 +380,7 @@ export const updateProject = Effect.fn("EnvironmentCommands.updateProject")(func
     ...(input.defaultThreadEnvMode === undefined
       ? {}
       : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
+    ...(input.trusted === undefined ? {} : { trusted: input.trusted }),
     ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
   });
 });

@@ -162,6 +162,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29220
 #   https://github.com/pingdotgg/t3code/pull/30511
 #   https://github.com/pingdotgg/t3code/pull/29803
+#   https://github.com/hal-c2/hal-c2/issues/1507 (a command moved to the background on its timeout was closed)
 
 @plugin-claude @mc
 Feature: Claude
@@ -926,6 +927,16 @@ Feature: Claude
     Given Claude runs a long command as a background task
     Then the thread shows the command and its output
     And no child thread or subagent is created for it
+
+  # hal-c2#1507: a foreground command that hit its timeout went on in the background, but
+  # the MC closed it with the tool result, so marking it awaited matched nothing and a
+  # delegated child settled while the command still ran.
+  @mc
+  Scenario: A command that outlives its timeout goes on as background work
+    Given Claude's command outlives its timeout and goes on in the background
+    Then the command still runs after the turn, as background work Claude can wait on
+    When Claude reports the moved command ended
+    Then the command ends with what Claude reported
 
   # Upstream #28643: after the task's output file was rewritten, half a character left from the
   # last read turned the new output's first character into "�".

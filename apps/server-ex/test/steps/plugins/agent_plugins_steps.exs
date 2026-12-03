@@ -290,10 +290,13 @@ defmodule HalC2.Steps.Plugins.Fixtures do
   @doc "Starts settings and plugins; the plugins directory is scanned as they start."
   def ensure(context) do
     Mc.ensure(HalC2.Settings)
+    # A plugin with pure node types starts its sandbox under this name.
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Plugins.Sandbox.Registry})
     Mc.ensure(HalC2.Plugins)
     # The first scan runs after Plugins starts; reads like `provider/1` skip the
-    # server, so wait for it to finish.
-    :sys.get_state(HalC2.Plugins)
+    # server, so wait for it to finish. A scan can compile packages, which under
+    # load outlasts the default deadline.
+    :sys.get_state(HalC2.Plugins, 60_000)
     Mc.ensure(HalC2.Orchestration.TurnWatch)
     context
   end

@@ -46,7 +46,12 @@ defmodule HalC2.SpacePropTest do
     keeps a standing site's link;
   - an image has its file exactly as long as its entity exists, whatever shows it: a page
     or block going takes no image with it, and an image going leaves its blocks in place;
-    a trashed image cannot be placed, and only a trashed image can be deleted.
+    a trashed image cannot be placed, and only a trashed image can be deleted;
+  - a page's links, the Space's dead links and a search are read from the pages as they
+    stand through every edit, move, trash, restore and delete: a wikilink finds the page
+    of its title, ignoring case and never in code, and is dead while that page is missing
+    or hidden in the trash; only live pages' links count, a page's backlinks are the live
+    links into it from other pages, and a search finds the live pages holding every word.
   """
 
   use ExUnit.Case, async: false
@@ -66,11 +71,50 @@ defmodule HalC2.SpacePropTest do
   @decks ~w(d1 d2 d3)
   @slides ~w(s1 s2 s3 s4)
   @images ~w(i1 i2 i3)
+  # Texts with wikilinks, each to `{folded title, label}`; the one in code is no link.
+  @wikilinks %{
+    "[[Page p2]]" => [{"page p2", "Page p2"}],
+    "[[page P3|three]] `[[Page p1]]`" => [{"page p3", "three"}],
+    "see [[Page p1]], [[Page p9]]" => [{"page p1", "Page p1"}, {"page p9", "Page p9"}]
+  }
+  @queries ["x", "p2", "page b1", "three", ""]
+  # The kinds whose text can hold a link.
+  @linking ~w(paragraph heading bullet numbered checklist callout footnote generated)
 
   property "a Space's pages, blocks and comments follow the model",
     numtests: HalC2.Prop.numtests(100),
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
+      trap_exit do
+        home = HalC2.Prop.scratch_home("space")
+
+        HalC2.Prop.start_services([
+          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+          HalC2.Streams
+        ])
+
+        {:ok, space} = Space.create("Prop")
+        Process.put(:space, space["id"])
+        File.mkdir_p!(HalC2.Attachments.dir())
+        Process.put(:names, %{})
+        Process.put(:saves, %{})
+        Process.delete(:links)
+        Process.delete(:tokens)
+        {history, state, result} = run_commands(__MODULE__, cmds)
+        HalC2.Prop.stop_services()
+
+        (result == :ok)
+        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+        |> aggregate(command_names(cmds))
+      end
+    end
+  end
+
+  # The same model, its commands those that change what links to what.
+  property "a Space's links and search follow its pages",
+    numtests: HalC2.Prop.numtests(500),
+    max_size: 60 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :links)) do
       trap_exit do
         home = HalC2.Prop.scratch_home("space")
 
@@ -150,6 +194,46 @@ defmodule HalC2.SpacePropTest do
     }
   end
 
+  def command(%{focus: :links} = s) do
+    pages = Map.keys(s.pages)
+    blocks = Map.keys(s.blocks)
+
+    frequency(
+      [
+        {3, {:call, __MODULE__, :create_page, [elements(@pages), parent(pages)]}},
+        {1, {:call, __MODULE__, :restart, []}}
+      ] ++
+        if(pages == [],
+          do: [],
+          else: [
+            {2, {:call, __MODULE__, :move_page, [elements(pages), parent(pages)]}},
+            {3, {:call, __MODULE__, :trash_page, [elements(pages)]}},
+            {3, {:call, __MODULE__, :restore_page, [in_trash(s, pages)]}},
+            {2, {:call, __MODULE__, :delete_page, [in_trash(s, pages)]}},
+            {4,
+             {:call, __MODULE__, :insert_block,
+              [
+                elements(@blocks),
+                elements(pages),
+                elements(~w(paragraph bullet code)),
+                boolean(),
+                after_block(blocks)
+              ]}},
+            {5, {:call, __MODULE__, :read_links, [elements(pages), elements(@queries)]}}
+          ]
+        ) ++
+        if(blocks == [],
+          do: [],
+          else: [
+            {5,
+             {:call, __MODULE__, :edit_block,
+              [elements(blocks), elements(Map.keys(@wikilinks)), nil, nil, nil, :keep, nil]}},
+            {1, {:call, __MODULE__, :delete_block, [elements(blocks)]}}
+          ]
+        )
+    )
+  end
+
   def command(s) do
     pages = Map.keys(s.pages)
     blocks = Map.keys(s.blocks)
@@ -182,6 +266,7 @@ defmodule HalC2.SpacePropTest do
               [elements(@blocks), elements(pages), kind(), boolean(), after_block(blocks)]}},
             {2, {:call, __MODULE__, :save_version, [elements(@saves), elements(pages)]}},
             {1, {:call, __MODULE__, :read_history, [elements(pages)]}},
+            {1, {:call, __MODULE__, :read_links, [elements(pages), elements(@queries)]}},
             {2,
              {:call, __MODULE__, :insert_chart,
               [elements(@blocks), elements(pages), title(), after_block(blocks)]}}
@@ -203,6 +288,10 @@ defmodule HalC2.SpacePropTest do
                 oneof([:keep, nil, "note", "warning"]),
                 oneof([nil, "1", "n"])
               ]}},
+            # A link written into a block, alone.
+            {1,
+             {:call, __MODULE__, :edit_block,
+              [elements(blocks), elements(Map.keys(@wikilinks)), nil, nil, nil, :keep, nil]}},
             {2, {:call, __MODULE__, :edit_table, [elements(blocks), elements(~w(x y))]}},
             {2,
              {:call, __MODULE__, :replace_chart, [elements(blocks), elements(pages), title()]}},
@@ -352,6 +441,7 @@ defmodule HalC2.SpacePropTest do
     do: Map.has_key?(s.pages, page)
 
   def precondition(s, {:call, _, :read_history, [page]}), do: Map.has_key?(s.pages, page)
+  def precondition(s, {:call, _, :read_links, [page, _]}), do: Map.has_key?(s.pages, page)
   def precondition(s, {:call, _, :restore_version, [save]}), do: Map.has_key?(s.saves, save)
 
   def precondition(s, {:call, _, :create_deck, [name]}), do: not Map.has_key?(s.decks, name)
@@ -719,6 +809,24 @@ defmodule HalC2.SpacePropTest do
 
   defp step(s, :read_history, [_page]), do: {:ok, s, 0}
 
+  defp step(s, :read_links, [page, query]) do
+    links = links(s)
+
+    read = %{
+      outgoing: for({^page, link} <- links, do: link),
+      backlinks:
+        for(
+          {source, %{target: ^page, dead: false} = link} <- links,
+          source != page,
+          do: {source, link.block, link.label}
+        ),
+      dead: for({source, %{dead: true} = link} <- links, do: {source, link}),
+      hits: hits(s, query)
+    }
+
+    {{:read, read}, s, 0}
+  end
+
   # The events it takes are two or three on the page and one a block that changes, and
   # any block can differ by its order key alone, which the model does not hold. The
   # page's generated part stays as it is, and is then moved last (`restore_version/1`),
@@ -1035,6 +1143,49 @@ defmodule HalC2.SpacePropTest do
   defp line(%{kind: "details_end"}), do: "</details>"
   defp line(%{text: text}), do: text
 
+  # Every link on a live page, `{page, link}`, by the page's title then in block order.
+  defp links(s) do
+    titles = Map.new(s.pages, fn {name, _} -> {"page " <> name, name} end)
+
+    for page <- s.pages |> Map.keys() |> Enum.filter(&live?(s, &1)) |> Enum.sort(),
+        block <- s.order[page],
+        s.blocks[block].kind in @linking,
+        {title, label} <- Map.get(@wikilinks, s.blocks[block].text, []) do
+      target = titles[title]
+      dead = target == nil or not live?(s, target)
+      reason = if dead, do: if(target, do: "trashed", else: "missing")
+      {page, %{block: block, label: label, target: target, dead: dead, reason: reason}}
+    end
+  end
+
+  # The live pages a search finds, `{page, matchedIn, block}`, title matches first.
+  defp hits(s, query) do
+    terms = query |> String.downcase() |> String.split()
+
+    for page <- s.pages |> Map.keys() |> Enum.filter(&live?(s, &1)),
+        title = "page " <> page,
+        texts = for(b <- s.order[page], s.blocks[b].text not in [nil, ""], do: b),
+        found = fn term ->
+          String.contains?(title, term) or
+            Enum.any?(texts, &String.contains?(text(s, &1), term))
+        end,
+        terms != [] and Enum.all?(terms, found) do
+      block = Enum.find(texts, fn b -> Enum.any?(terms, &String.contains?(text(s, b), &1)) end)
+
+      matched =
+        case {Enum.any?(terms, &String.contains?(title, &1)), block != nil} do
+          {true, true} -> "both"
+          {true, false} -> "title"
+          {false, true} -> "body"
+        end
+
+      {page, matched, block}
+    end
+    |> Enum.sort_by(fn {page, matched, _} -> {matched == "body", page} end)
+  end
+
+  defp text(s, block), do: String.downcase(s.blocks[block].text)
+
   defp live?(s, name) do
     page = s.pages[name]
     not page.trashed and (page.parent == nil or live?(s, page.parent))
@@ -1244,6 +1395,39 @@ defmodule HalC2.SpacePropTest do
     end)
   end
 
+  # The page's links, the Space's dead links and a search, in the model's names.
+  def read_links(page, query) do
+    act(fn space ->
+      name = Map.new(Process.get(:names), fn {name, id} -> {id, name} end)
+      name = &(&1 && Map.get(name, &1, &1))
+      {:ok, links} = Space.page_links(space, id(page))
+      {:ok, dead} = Space.dead_links(space)
+      {:ok, hits} = Space.search(space, query)
+
+      link = fn l ->
+        %{
+          block: name.(l["blockId"]),
+          label: l["label"],
+          target: name.(l["targetPageId"]),
+          dead: l["dead"],
+          reason: l["reason"]
+        }
+      end
+
+      {:read,
+       %{
+         outgoing: Enum.map(links["outgoing"], link),
+         backlinks:
+           Enum.map(
+             links["backlinks"],
+             &{name.(&1["sourcePageId"]), name.(&1["blockId"]), &1["label"]}
+           ),
+         dead: Enum.map(dead, &{name.(&1["sourcePageId"]), %{link.(&1) | dead: true}}),
+         hits: Enum.map(hits, &{name.(&1["pageId"]), &1["matchedIn"], name.(&1["blockId"])})
+       }}
+    end)
+  end
+
   def create_deck(name), do: act_deck(name, &Space.create_deck(&1, name))
 
   def create_deck_from_page(name, page),
@@ -1332,6 +1516,7 @@ defmodule HalC2.SpacePropTest do
   end
 
   defp reason(:ok, _), do: :ok
+  defp reason(:read, read), do: read
   defp reason(:error, {:error, reason, _}), do: reason
 
   defp read_back do

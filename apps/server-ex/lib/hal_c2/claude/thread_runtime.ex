@@ -131,6 +131,13 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp mcp(_state, %{sandbox: true} = turn), do: HalC2.OpenShell.Review.mcp(turn)
   defp mcp(state, turn), do: HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
 
+  # The user's own MCP connectors (`HalC2.Mcp.Connectors`), read at launch like
+  # HAL-C2's server: an edit restarts the CLI with the next turn. A sandboxed
+  # review's agent gets none. The launch keeps only their fingerprint, since this
+  # state is snapshotted to disk; the CLI is handed the values as it starts.
+  defp mcp_connectors(_state, %{sandbox: true}), do: []
+  defp mcp_connectors(state, _turn), do: HalC2.Mcp.Connectors.for_thread(state.thread_id)
+
   defp workers_only?(%{sandbox: true}, _mcp), do: false
   defp workers_only?(_turn, mcp), do: HalC2.Mcp.workers_only?(mcp)
 
@@ -259,7 +266,10 @@ defmodule HalC2.Claude.ThreadRuntime do
   def start_link(thread_id),
     do:
       GenServer.start_link(__MODULE__, thread_id,
-        name: {:via, Registry, {HalC2.Claude.Registry, thread_id}}
+        name: {:via, Registry, {HalC2.Claude.Registry, thread_id}},
+        # A turn's large provider messages would otherwise sit on the heap of a
+        # runtime idle between turns, which never GCs on its own.
+        hibernate_after: 15_000
       )
 
   defp ensure(thread_id) do
@@ -426,16 +436,19 @@ defmodule HalC2.Claude.ThreadRuntime do
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:claudeAgent:#{turn.ids.run}")
     # The CLI also takes its MCP server at launch: a credential renewed since (the old
     # one lapsed, or the project's agent access changed) needs a new process to reach it.
-    # So does another instance of Claude, which runs with its own variables and home.
+    # So does another instance of Claude, which runs with its own variables and home,
+    # and a change of the project's trust, which sets the setting sources it loads.
     launch =
       turn.model
       |> Provider.launch(Map.get(turn, :options, %{}), Entities.instance(ids))
       |> auto_compact(Entities.instance(ids))
       |> with_launch_args(turn, Entities.instance(ids))
       |> Map.put(:mcp, mcp(state, turn))
+      |> Map.put(:mcp_connectors, HalC2.Mcp.Connectors.fingerprint(mcp_connectors(state, turn)))
       |> then(&Map.put(&1, :workers_only, workers_only?(turn, &1.mcp)))
       |> then(&Map.put(&1, :disallowed_tools, disallowed_tools(&1.workers_only, turn)))
       |> Map.put(:instance, Entities.instance(ids))
+      |> Map.put(:trusted, HalC2.Projects.trusted?(turn.project_id))
 
     # Where the turn resumes the conversation, until Claude writes (`kept_head/3`).
     turn =
@@ -1218,9 +1231,10 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:task_list, nil)
        |> Map.put_new(:task_calls, %{})
        |> Map.put_new(:sandbox_spent, nil)
-       |> Map.update!(:launch, &upgrade_launch(&1, state))
+       |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
        |> Map.update!(:requests, &upgrade_requests/1)
        |> upgrade_turn(Map.get(state, :v, 0))
+       |> fingerprint_turn()
        |> Map.put(:v, @state_version)}
 
   # A turn from before v13 did not record whether Claude answered in it, so it may
@@ -1228,7 +1242,21 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp upgrade_turn(%{turn: %{}} = state, v) when v < 13, do: answered(state)
   defp upgrade_turn(state, _v), do: state
 
-  # A session started before launches recorded their MCP server has the thread's own.
+  # A launch that recorded its connectors' values (before they were fingerprinted)
+  # keeps only their fingerprint, the session's and the running turn's copy alike:
+  # either would be snapshotted again. Connectors are read afresh at session start.
+  defp fingerprinted(%{mcp_connectors: connectors} = launch),
+    do: %{launch | mcp_connectors: HalC2.Mcp.Connectors.fingerprint(connectors)}
+
+  defp fingerprinted(launch), do: launch
+
+  defp fingerprint_turn(%{turn: %{launch: %{} = launch} = turn} = state),
+    do: %{state | turn: %{turn | launch: fingerprinted(launch)}}
+
+  defp fingerprint_turn(state), do: state
+
+  # A session started before launches recorded their MCP server has the thread's own,
+  # and one from before they recorded connectors was started without any.
   # One from before they recorded their instance cannot be told from the latest
   # turn's ids: a start that failed on another instance left those naming it while
   # this CLI still runs on the earlier one (restoring them now cannot repair a
@@ -1237,10 +1265,13 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp upgrade_launch(%{} = launch, %{last_ids: %{} = ids, thread_id: thread_id}) do
     launch
     |> Map.put_new_lazy(:mcp, fn -> HalC2.Mcp.for_agent(thread_id, Entities.instance(ids)) end)
+    |> Map.put_new(:mcp_connectors, [])
     |> Map.put_new(:disallowed_tools, [])
     |> then(&Map.put_new(&1, :workers_only, kept_to_workers?(&1.disallowed_tools)))
     |> Map.put_new(:context_window, 200_000)
     |> Map.put_new(:instance, :unknown)
+    # A session started before workspace trust was started trusted.
+    |> Map.put_new(:trusted, true)
   end
 
   defp upgrade_launch(launch, _state), do: launch
@@ -1935,11 +1966,20 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp new_conversation(turn), do: %{turn | native_thread_id: nil} |> Map.delete(:head)
 
   defp start_session(state, turn) do
+    connectors = mcp_connectors(state, turn)
+    trusted = HalC2.Projects.trusted?(turn.project_id)
+
+    launch =
+      turn.launch
+      |> Map.put(:mcp_connectors, HalC2.Mcp.Connectors.fingerprint(connectors))
+      |> Map.put(:trusted, trusted)
+
     opts = [
       handler: self(),
       model: turn.launch.model,
       effort: turn.launch.effort,
       settings: turn.launch.settings,
+      trusted: trusted,
       permission_mode: permission_mode(turn),
       resume: fork_or(turn, :thread, turn.native_thread_id),
       resume_at: fork_or(turn, :turn, Map.get(turn, :head)),
@@ -1948,6 +1988,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       thinking_display: Map.get(turn.launch, :thinking_summaries, false),
       tools: if(Map.get(turn, :read_only), do: ["Read", "Glob", "Grep"]),
       mcp: turn.launch.mcp,
+      mcp_connectors: connectors,
       mcp_allowed:
         if(Map.get(turn, :read_only) and turn.launch.mcp,
           do: HalC2.Mcp.Tools.read_only_allowed()
@@ -1968,7 +2009,7 @@ defmodule HalC2.Claude.ThreadRuntime do
          state
          | session: session,
            permission_mode: permission_mode(turn),
-           launch: turn.launch,
+           launch: launch,
            sandbox_spent: spent
        }}
     end
@@ -2483,7 +2524,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp claude_message(%{"type" => "user", "message" => %{"content" => content}} = message, state)
        when is_list(content) do
     state =
-      Enum.reduce(content, state, fn
+      Enum.reduce(content, moved_to_background(state, content, message["tool_use_result"]), fn
         %{"type" => "tool_result", "tool_use_id" => tool_id} = result, state ->
           tool_result(state, tool_id, result)
 
@@ -2631,6 +2672,33 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp claude_message(_message, state), do: state
+
+  # A foreground command that outlived its timeout goes on in the background: its result
+  # names the task it became (`tool_use_result.backgroundTaskId`), and the command is
+  # background work from then on, as a `run_in_background` launch is (#1507). Claude's
+  # `task_updated` for the move names only the task, which a foreground command's start
+  # left unmapped, and may come either side of the result.
+  defp moved_to_background(state, [%{"type" => "tool_result", "tool_use_id" => tool}], %{
+         "backgroundTaskId" => task_id
+       })
+       when is_binary(task_id) and task_id != "" do
+    cond do
+      state.work[tool] ->
+        %{state | tasks: Map.put(state.tasks, task_id, tool)}
+
+      match?(%{kind: :command}, state.items[tool]) ->
+        %{
+          state
+          | work: Map.put(state.work, tool, %{sub: nil, item: nil, background: true}),
+            tasks: Map.put(state.tasks, task_id, tool)
+        }
+
+      true ->
+        state
+    end
+  end
+
+  defp moved_to_background(state, _content, _result), do: state
 
   # --- the goal (`/goal`) ---------------------------------------------------------------
   # In SDK mode Claude reports its goal only in the transcript: a synthetic answer to

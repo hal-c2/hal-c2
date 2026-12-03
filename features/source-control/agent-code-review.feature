@@ -17,6 +17,8 @@
 #   apps/server-ex/lib/hal_c2/open_shell/route.ex (where a sandboxed agent's model requests go)
 #   https://github.com/hal-c2/hal-c2/issues/1774 (a sandboxed review is told it has no submodules)
 #   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and trusted comments alone)
+#   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
+#   apps/server-ex/lib/hal_c2/open_shell/client.ex (write_file/5: a file put in a sandbox in pieces)
 #   apps/server-ex/lib/hal_c2/mcp.ex (a plugin's thread kept to that plugin's tools)
 #   The user's cluster of a Linux MC with Podman and a Mac with no container runtime: the Mac's reviews that need a sandbox go to the Linux MC
 
@@ -118,6 +120,24 @@ Feature: Agent code review
       Given "code-review" reviews new pushes
       And #12 was reviewed at an older head commit
       When "code-review" looks at "acme/api" again
+      Then a new review of #12 starts for the new head commit
+
+    @mc
+    Scenario: A push that only rebases the same change is not reviewed again
+      Given "code-review" reviews new pushes
+      And #12 was reviewed and kept in HAL-C2
+      When #12 is rebased onto a newer base branch
+      And "code-review" looks at "acme/api" again
+      Then the review of #12 is carried over to the new head commit
+      And no new review of #12 starts
+
+    @mc
+    Scenario: A rebase is reviewed again when the user wants that
+      Given "code-review" reviews new pushes
+      And "code-review" reviews rebases
+      And #12 was reviewed and kept in HAL-C2
+      When #12 is rebased onto a newer base branch
+      And "code-review" looks at "acme/api" again
       Then a new review of #12 starts for the new head commit
 
     @mc
@@ -323,6 +343,17 @@ Feature: Agent code review
       And the review of #12 says "Opened by stranger"
 
     @mc
+    Scenario: A pull request pushed past the commit the user approved is not checked out
+      Given "code-review" watches "acme/api" automatically
+      And review sandboxes can run on this MC
+      And #12 by "stranger", who is not a member or collaborator, is opened on "acme/api"
+      And #12 is pushed again before "code-review" lists it
+      When the user approves #12 at its head commit
+      Then the review of #12 is failed saying "has new commits since you approved it. Look at them, then approve it again."
+      And no review sandbox was made
+      And no checkout of #12 is left
+
+    @mc
     Scenario: A pull request pushed back to the commit the user approved needs their approval again
       Given "code-review" reviews new pushes
       And review sandboxes can run on this MC
@@ -440,6 +471,12 @@ Feature: Agent code review
       And it is told how to report what it finds
 
     @mc
+    Scenario: The agent is told to re-raise an open finding instead of skipping it
+      When #12 is reviewed
+      Then the agent's prompt includes "repeat one that is still open"
+      And the agent's prompt does not include "already raised in the existing comments"
+
+    @mc
     Scenario: A repository's own review instructions are added to the prompt
       Given "acme/api" has extra review instructions "Never approve schema changes"
       When #12 is reviewed
@@ -459,6 +496,42 @@ Feature: Agent code review
       Then a new review of #12 starts for the new head commit
       And the new review's prompt includes "You reviewed this pull request before"
       And the new review's prompt includes "Finding 1."
+
+    @mc
+    Scenario: A re-review is told to check fixes in the new commits
+      Given "code-review" reviews new pushes
+      And #12 was reviewed at an older head commit
+      When "code-review" looks at "acme/api" again
+      Then a new review of #12 starts for the new head commit
+      And the new review's prompt includes "Check each fix in those commits, including fixes you suggested."
+
+    @mc
+    Scenario: A re-review is told to check each open thread and each claimed fix
+      Given "code-review" reviews new pushes
+      And a member left the unresolved review comment "Check the limit's unit" on #12
+      And a member replied "fixed in a1b2c3d" to the open thread on #12
+      And #12 was reviewed at an older head commit
+      When "code-review" looks at "acme/api" again
+      Then a new review of #12 starts for the new head commit
+      And the new review's prompt includes "[thread T1]"
+      And the new review's prompt includes "fixed in a1b2c3d"
+
+    @mc
+    Scenario: A re-review is told the previous review's summary, including off-diff findings
+      Given "code-review" reviews new pushes
+      And #12 was reviewed with an off-diff finding at an older head commit
+      When "code-review" looks at "acme/api" again
+      Then a new review of #12 starts for the new head commit
+      And the new review's prompt includes "Previous summary, including findings outside the diff"
+      And the new review's prompt includes "Check the caller."
+
+    @mc
+    Scenario: The prompt says when there are more open threads than it shows
+      Given pull requests are trusted
+      And "code-review" reviews trusted pull requests on this machine
+      And 31 members left unresolved review comments on #12
+      When #12 is reviewed
+      Then the agent's prompt includes "more open thread(s), not shown here."
 
     @mc
     Scenario: The repository's REVIEW.md is followed when the user wants that
@@ -555,6 +628,33 @@ Feature: Agent code review
       And the sandbox's checkout has no "third_party/lib"
       And the agent of #12 is told its sandbox gets no submodules
 
+    # OpenShell 0.1.7 queues 4 MiB of a command's input, and when more arrives than
+    # that it ends the command with exit status 74 and says nothing. The checkout goes
+    # in pieces smaller than that, one command each (#1860).
+    @mc
+    Scenario: A sandboxed review's checkout larger than OpenShell takes in one command still reaches its sandbox
+      Given pull requests are not trusted and OpenShell is installed
+      And the head of #12 adds a file larger than OpenShell queues of one command's input
+      When #12 is reviewed
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
+    @mc
+    Scenario: A review whose checkout OpenShell refuses is failed saying so
+      Given pull requests are not trusted and OpenShell is installed
+      And OpenShell refuses the input that puts the review's checkout in its sandbox
+      When the user starts a review of #12
+      Then the review of #12 is failed saying "OpenShell refused to take the review's checkout into its sandbox. Starting the review again may get through."
+
+    # The gateway makes its changes one at a time behind a lock it waits 10 s for, so
+    # while another change holds it a review's provider may be made after the MC
+    # stopped waiting for the answer (#1900).
+    @mc
+    Scenario: A review whose sandbox OpenShell is slow to set up is tried again and still runs
+      Given pull requests are not trusted and OpenShell is installed
+      And OpenShell answers too late, twice, that it made the review sandbox's provider
+      When #12 is reviewed
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
     # The API key is the user's, and the rest of the API opens the rest of their
     # account with it, their uploaded files among them.
     @mc
@@ -630,8 +730,18 @@ Feature: Agent code review
       And a member left the unresolved review comment "Check the limit's unit" on #12
       And someone who is not a member or collaborator left the unresolved review comment "Rename the limit" on #12
       When #12 is reviewed
-      Then the agent's prompt includes "Check the limit's unit"
+      Then the agent's prompt includes "[thread T1]"
+      And the agent's prompt includes "Check the limit's unit"
       And the agent's prompt does not include "Rename the limit"
+
+    @mc
+    Scenario: The prompt no longer tells the agent to leave open threads alone
+      Given pull requests are trusted
+      And "code-review" reviews trusted pull requests on this machine
+      And a member left the unresolved review comment "Check the limit's unit" on #12
+      When #12 is reviewed
+      Then the agent's prompt includes "Review threads on this pull request, open or resolved by this plugin itself, quoted from their authors"
+      And the agent's prompt does not include "do not raise these again"
 
     @mc
     Scenario: A sandboxed review quotes every unresolved review comment
@@ -639,8 +749,26 @@ Feature: Agent code review
       And a member left the unresolved review comment "Check the limit's unit" on #12
       And someone who is not a member or collaborator left the unresolved review comment "Rename the limit" on #12
       When #12 is reviewed
-      Then the agent's prompt includes "Check the limit's unit"
+      Then the agent's prompt includes "[thread T1]"
+      And the agent's prompt includes "Check the limit's unit"
+      And the agent's prompt includes "[thread T2]"
       And the agent's prompt includes "Rename the limit"
+
+    @mc
+    Scenario: An open thread with a reply shows the reply too
+      Given pull requests are trusted
+      And "code-review" reviews trusted pull requests on this machine
+      And a member left the unresolved review comment "Check the limit's unit" on #12
+      And a member replied "Done, see the new test" to the open thread on #12
+      When #12 is reviewed
+      Then the agent's prompt includes "[thread T1]"
+      And the agent's prompt includes "Check the limit's unit"
+      And the agent's prompt includes "Done, see the new test"
+
+    # Forgejo's API does not give a thread id, an outdated flag, or grouped replies
+    # (see `forgejo.ex`), so an open thread from that host renders without the
+    # `[thread ...]` and `(outdated)` markers, and without the replies GitHub groups
+    # under one thread.
 
     @mc
     Scenario: With "Review trusted pull requests on this machine" on, an untrusted pull request is still reviewed in a sandbox
@@ -838,6 +966,14 @@ Feature: Agent code review
       And the review of #12 is still running in the same thread
 
     @mc
+    Scenario: A report without comments reads no diff
+      Given the MC's git notes which commands it runs
+      And a review of #12 is running
+      When the agent reports the verdict "approved" with only a summary
+      Then the review of #12 is finished with no comments
+      And no diff of #12 was read to place comments
+
+    @mc
     Scenario: A run's first report is final
       Given a review of #12 is running
       When the agent reports the verdict "changes requested" with two comments on "src/limits.ts"
@@ -942,14 +1078,30 @@ Feature: Agent code review
       Given a review of #12 is running
       When the agent reports a high finding with a suggested fix on "src/limits.ts"
       And the user publishes the review of #12
-      Then the review posted to #12 opens with "2 findings: 1 high, 1 unrated."
+      Then the review posted to #12 opens with "## Agentic code review" then "2 findings: 1 high, 1 unrated."
 
     @mc
     Scenario: A published review with nothing to fix says so first
       Given a review of #12 is running
       When the agent reports the verdict "approved" with only a summary
       And the user publishes the review of #12
-      Then the review posted to #12 opens with "No findings."
+      Then the review posted to #12 opens with "## Agentic code review" then "No findings."
+
+    @mc
+    Scenario: The heading of posted reviews is the user's to set
+      Given a review of #12 is running
+      When the agent reports the verdict "approved" with only a summary
+      And the user sets the review heading to "Custom review"
+      And the user publishes the review of #12
+      Then the review posted to #12 opens with "## Custom review"
+
+    @mc
+    Scenario: The heading of posted reviews is the user's to turn off
+      Given a review of #13 is running
+      When the agent reports the verdict "approved" with only a summary
+      And the user sets the review heading to ""
+      And the user publishes the review of #13
+      Then the review posted to #13 does not open with "##"
 
     @mc
     Scenario: What the agent checked is reported apart from the summary
@@ -1030,6 +1182,13 @@ Feature: Agent code review
     Scenario: A comment on a line the pull request does not change is kept as a general comment
       When the agent reports a comment on a line that is not in the diff of #12
       Then the comment is kept in the review's summary instead of on the line
+
+    @mc
+    Scenario: Comments are kept as general comments when the diff is longer than a review reads
+      Given the diff of #12 is longer than a review reads
+      And a review of #12 is running
+      When the agent reports the verdict "changes requested" with two comments on "src/limits.ts"
+      Then the comments are kept in the review's summary instead of on their lines
 
   Rule: The user decides what happens with the findings
 

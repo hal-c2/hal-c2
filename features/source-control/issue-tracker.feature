@@ -67,6 +67,29 @@ Feature: Issue tracker
       When the user asks the plugin to look now
       Then the tracker looks at GitHub again
 
+    @desktop @backlog-desktop
+    Scenario: The queue lists the highest priority first
+      Given "acme/api" has the open issues #7 labelled "priority: low", #9 labelled "priority: high" and #3 with no priority
+      When the user opens the Issues page
+      Then the queue lists #9, then #7, then #3
+      And issues of the same priority list newest activity first
+
+    @desktop @backlog-desktop
+    Scenario: The queue can be ordered by activity or by when issues were opened
+      Given "acme/api" has the open issues #7 and #9, #9 opened later and #7 updated later
+      When the user sorts the queue by "Newest"
+      Then the queue lists #9, then #7
+      When the user sorts the queue by "Recently updated"
+      Then the queue lists #7, then #9
+
+    @desktop @backlog-desktop
+    Scenario: Searching narrows the queue
+      Given "acme/api" has the open issues #7 "Add limits" and #9 "Flaky test"
+      When the user searches the queue for "flaky"
+      Then only #9 is listed
+      When the user searches the queue for "#7"
+      Then only #7 is listed
+
     @mc @desktop @backlog-desktop
     Scenario: An issue opens with its body and where it stands
       Given "acme/api" has the open issue #7, blocked by #5, in the milestone "Beta"

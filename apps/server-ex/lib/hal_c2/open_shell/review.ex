@@ -41,6 +41,9 @@ defmodule HalC2.OpenShell.Review do
   @bundle "/review/review.bundle"
   @limits %{cpu: "2", memory: "4Gi"}
   @ready_ms 300_000
+  # How often a setup call is tried while the gateway is too busy to answer it.
+  @setup_tries 3
+  @transient [:deadline_exceeded, :unavailable]
   # How long a thread's end and owner are kept once it ended: its plugin asks why it
   # ended as its turn finishes, and a run stopped before its sandbox was made is
   # refused one, well within this.
@@ -362,8 +365,10 @@ defmodule HalC2.OpenShell.Review do
       # taken by one it does not own. One whose answer was lost carries the lease
       # label, so the reaper deletes it.
       result =
-        with {:made, :ok} <- {:made, Client.ensure_profile(conn, profile(model))},
-             {:made, :ok} <- {:made, create_provider(conn, name, model, labels)},
+        with {:made, :ok} <-
+               {:made, setup(fn _again -> Client.ensure_profile(conn, profile(model)) end)},
+             {:made, :ok} <-
+               {:made, setup(&create_provider(conn, name, model, labels, &1))},
              {:ok, _} <-
                Client.create_sandbox(conn, name,
                  labels: labels,
@@ -803,8 +808,34 @@ defmodule HalC2.OpenShell.Review do
     }
   end
 
-  defp create_provider(conn, name, model, labels) do
-    Client.create_provider(conn, name, model.type, model.credentials, labels: labels)
+  # A setup call the gateway did not answer in time, or could not take, is tried
+  # again after a while, up to `@setup_tries` times: it serialises mutations behind
+  # a lock that a slow one holds for the others (#1900). `step` is told whether an
+  # earlier try's answer was lost, which may have landed.
+  defp setup(step, tried \\ 0) do
+    case step.(tried > 0) do
+      {:error, %{status: status}} when status in @transient and tried + 1 < @setup_tries ->
+        Process.sleep(Application.get_env(:hal_c2, :openshell_setup_backoff, 2_000) * (tried + 1))
+        setup(step, tried + 1)
+
+      result ->
+        result
+    end
+  end
+
+  # Again, a provider by its name with every label this attempt gives it, its lease
+  # to the second included, is the one an earlier try made before its answer was lost.
+  # A listing that fails says nothing about whose it is: its error goes to `setup/2`,
+  # which tries again if it is transient.
+  defp create_provider(conn, name, model, labels, again) do
+    case Client.create_provider(conn, name, model.type, model.credentials, labels: labels) do
+      {:error, %{status: :already_exists}} = taken when again ->
+        with {:ok, names} <- Client.list_providers(conn, labels),
+             do: if(name in names, do: :ok, else: taken)
+
+      result ->
+        result
+    end
   end
 
   defp ready(conn, name, deadline) do
@@ -916,12 +947,12 @@ defmodule HalC2.OpenShell.Review do
     echo "base $(git merge-base HEAD refs/review/base || true)"
     """
 
-    with {:ok, tar} <- bundle(spec),
+    with {:ok, file} <- bundle(spec, max(deadline - now(), 1) * 1000),
          upload =
-           Client.upload(conn, name, Path.dirname(@bundle), {:file, tar},
+           Client.write_file(conn, name, @bundle, {:file, file},
              upload_timeout: max(deadline - now(), 1) * 1000
            ),
-         File.rm_rf(Path.dirname(tar)),
+         File.rm_rf(Path.dirname(file)),
          :ok <- upload,
          {:ok, out} <- run(conn, name, ["sh", "-c", script]) do
       lines = String.split(out, "\n", trim: true)
@@ -940,40 +971,39 @@ defmodule HalC2.OpenShell.Review do
     end
   end
 
-  # A tar holding `review.bundle`, a git bundle of the review's two refs, in a
-  # directory of its own the caller removes. The directory is the MC's temporary one
-  # and a unique integer; nothing a client or the agent sends names it.
+  # `review.bundle`, a git bundle of the review's two refs, in a directory of its own
+  # the caller removes. The directory is the MC's temporary one and a unique integer;
+  # nothing a client or the agent sends names it. Git runs in the clone as the
+  # plugin's own git does (`HalC2.Git.isolated/1`), and has `ms`, the review's own
+  # time limit, before it is given up and killed with what it started.
   # sobelow_skip ["Traversal.FileModule"]
-  defp bundle(spec) do
+  defp bundle(spec, ms) do
     dir = Path.join(System.tmp_dir!(), "hal-c2-review-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     file = Path.join(dir, Path.basename(@bundle))
-    tar = Path.join(dir, "review.tar")
+    isolated = HalC2.Git.isolated(spec.clone)
 
-    env = [
-      {"GIT_CONFIG_GLOBAL", "/dev/null"},
-      {"GIT_CONFIG_NOSYSTEM", "1"},
-      {"GIT_TERMINAL_PROMPT", "0"}
-    ]
+    bundled =
+      HalC2.Git.run(spec.clone, ["bundle", "create", "-q", file, spec.head_ref, spec.base_ref],
+        env: isolated[:env],
+        unset: isolated[:unset],
+        timeout: ms,
+        max_bytes: 65_536,
+        stop_children: {__MODULE__, dir}
+      )
 
-    case System.cmd("git", ["bundle", "create", "-q", file, spec.head_ref, spec.base_ref],
-           cd: spec.clone,
-           env: env,
-           stderr_to_stdout: true
-         ) do
-      {_, 0} ->
-        :ok =
-          :erl_tar.create(to_charlist(tar), [
-            {to_charlist(Path.basename(file)), to_charlist(file)}
-          ])
+    case bundled do
+      {:ok, %{status: 0}} ->
+        {:ok, file}
 
-        {:ok, tar}
-
-      {out, _} ->
+      failed ->
         File.rm_rf(dir)
-        {:error, "The review's checkout could not be bundled: #{String.trim(out)}"}
+        {:error, "The review's checkout could not be bundled: #{bundle_error(failed)}"}
     end
   end
+
+  defp bundle_error({:ok, %{out: out, err: err}}), do: String.trim(out <> err)
+  defp bundle_error({:error, reason}) when is_binary(reason), do: reason
 
   defp sha?(value),
     do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{40}([0-9a-f]{24})?\z/, value)
@@ -1102,6 +1132,22 @@ defmodule HalC2.OpenShell.Review do
 
   def why(:timeout), do: "The review's checkout did not reach its sandbox in time."
 
+  # OpenShell 0.1.7 ends a command it has no room to queue more input for with exit
+  # status 74 and, on purpose, nothing on stderr.
+  def why({:upload_failed, 74, ""}),
+    do:
+      "OpenShell refused to take the review's checkout into its sandbox. Starting the review again may get through."
+
+  def why({:upload_failed, code, stderr}) do
+    case String.trim(stderr) do
+      "" ->
+        "The review's checkout could not be put in its sandbox: its command exited #{code}."
+
+      out ->
+        "The review's checkout could not be put in its sandbox: its command exited #{code}: #{out}"
+    end
+  end
+
   def why({:read, reason}),
     do: "The review's checkout could not be read for its sandbox: #{:file.format_error(reason)}."
 
@@ -1115,6 +1161,10 @@ defmodule HalC2.OpenShell.Review do
   def why({:shared_gateway, _environments}),
     do:
       "This MC's OpenShell gateway holds another HAL-C2 environment's sandboxes, so it makes no review sandbox. Give each environment a gateway of its own."
+
+  # A gateway that did not answer, which setup tries again first (#1900).
+  def why(%{status: status, message: message}) when status in @transient,
+    do: "OpenShell did not answer (#{message}). Starting the review again may get through."
 
   # The gateway's cap on the mutations it remembers, a day each (#1883).
   def why(%{message: message}) when is_binary(message) do

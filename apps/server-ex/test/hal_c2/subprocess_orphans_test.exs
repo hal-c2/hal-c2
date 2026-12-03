@@ -19,8 +19,15 @@ defmodule HalC2.Subprocess.OrphansTest do
   @echo ~s(while read l; do echo "$l"; done)
 
   setup %{tmp_dir: dir} do
+    # A test here turns the home into a file; the next test file must not inherit it.
+    home = Application.get_env(:hal_c2, :home)
     Application.put_env(:hal_c2, :home, dir)
-    on_exit(fn -> Application.delete_env(:hal_c2, :pid_kill_helper) end)
+
+    on_exit(fn ->
+      Application.put_env(:hal_c2, :home, home)
+      Application.delete_env(:hal_c2, :pid_kill_helper)
+    end)
+
     :ok
   end
 

@@ -311,9 +311,19 @@ end
 
 defmodule HalC2.Plugins.NotificationChannel do
   @moduledoc """
-  Delivers the MC's notifications (`HalC2.Plugins.notify/1`): a turn that finished
-  while no client had its thread in the foreground arrives as
-  `%{"type" => "turn.finished", "threadId", "title", "status"}`.
+  Carries the MC's notifications outside it. A turn that finished while no client
+  had its thread in the foreground arrives as
+  `%{"type" => "turn.finished", "threadId", "title", "status"}`
+  (`HalC2.Plugins.turn_finished/3`), and an alert the MC decided a thread needs
+  the user for arrives as `%{"type" => "alert", "due", "activity", "sentAt"}`
+  (`HalC2.Plugins.alert/1`, `HalC2.Push`): `due` lists the alerts now due, each
+  `%{"id", "kind", "key", "title", "environmentId", "threadId"}` with kind
+  `completed`, `failed`, `approval` or `input`, and `activity` is the agent
+  activity card at that moment, or nil. A channel that delivers to the phones
+  registered for push reads them with `HalC2.Plugins.Host.push_subscriptions/1`
+  (the `push:deliver` permission); the same alert also starts flows through the
+  core `trigger.alert` node, so a channel may ship a notify node and a default
+  flow instead of, or as well as, answering `notify/2`.
   """
   use HalC2.Plugins.Kind
   @callback notify(notification :: map, settings :: map) :: :ok | {:error, String.t()}
@@ -390,6 +400,11 @@ defmodule HalC2.Plugins.Extension do
       `deniedTools` names for the provider: `"tool"` (Claude's tool names, such as
       `"WebFetch"`), `"capability"` (Codex's `"collaboration"`, `"goals"` and
       `"image_media"`) or nil when the provider takes none.
+    * `node_types()`: the flow node types it offers, `HalC2.Flows.NodeType` modules
+      whose spec names the type without the plugin's id (`"action"`); flows know it as
+      `"<pluginId>.action"` while the plugin runs (`HalC2.Plugins.node_types/0`). Only
+      the types its `plugin.json` declares under `contributes.nodeTypes` count, with
+      the permissions declared there at most.
 
   What else it may do goes through `HalC2.Plugins.Host`, checked against the
   permissions the user granted.
@@ -404,9 +419,11 @@ defmodule HalC2.Plugins.Extension do
               {:ok, term} | {:error, String.t() | map}
   @callback observe(event :: map, context :: map) :: any
   @callback shape_run(run :: map, context :: map) :: map | nil
+  @callback node_types() :: [module]
   @optional_callbacks handle_event: 2,
                       agent_tools: 1,
                       call_agent_tool: 3,
                       observe: 2,
-                      shape_run: 2
+                      shape_run: 2,
+                      node_types: 0
 end

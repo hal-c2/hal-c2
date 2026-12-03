@@ -32,12 +32,21 @@ defmodule HalC2.Claude.Protocol do
       "stdio"
     ]
 
+    settings =
+      if opts[:trusted] == false,
+        do: Map.put(opts[:settings] || %{}, "disableAllHooks", true),
+        else: opts[:settings]
+
     base ++
       flag("--model", opts[:model]) ++
       flag("--effort", opts[:effort]) ++
-      if(opts[:settings] in [nil, %{}],
+      if(opts[:trusted] == false,
+        do: ["--setting-sources", "user", "--strict-mcp-config"],
+        else: []
+      ) ++
+      if(settings in [nil, %{}],
         do: [],
-        else: ["--settings", JSON.encode!(opts[:settings])]
+        else: ["--settings", JSON.encode!(settings)]
       ) ++
       flag("--permission-mode", opts[:permission_mode]) ++
       flag("--resume", opts[:resume]) ++
@@ -130,15 +139,27 @@ defmodule HalC2.Claude.Protocol do
   local MCP servers Claude starts cannot read it (upstream #17898), and the header
   is no `${VAR}` that Claude's subprocess environment scrub would empty.
   """
-  @spec mcp_servers(%{url: String.t(), authorization: String.t()}) :: map
-  def mcp_servers(%{url: url, authorization: authorization}),
-    do: %{
-      "hal-c2" => %{
-        "type" => "http",
-        "url" => url,
-        "headers" => %{"Authorization" => authorization}
-      }
-    }
+  @spec mcp_servers(%{url: String.t(), authorization: String.t()} | nil, [map]) :: map
+  def mcp_servers(mcp, connectors \\ []) do
+    hal_c2 =
+      case mcp do
+        %{url: url, authorization: authorization} ->
+          %{
+            "hal-c2" => %{
+              "type" => "http",
+              "url" => url,
+              "headers" => %{"Authorization" => authorization}
+            }
+          }
+
+        _ ->
+          %{}
+      end
+
+    # The user's own connectors (`HalC2.Mcp.Connectors`) ride along; `hal-c2`
+    # is a reserved name there, so the merge can never shadow it.
+    Map.merge(HalC2.Mcp.Connectors.claude(connectors), hal_c2)
+  end
 
   @spec control_request(String.t(), String.t(), map) :: iodata
   def control_request(request_id, subtype, params),

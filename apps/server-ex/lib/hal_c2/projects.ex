@@ -5,6 +5,8 @@ defmodule HalC2.Projects do
 
   A project is its own stream holding one `project` entity in the shape of the
   contracts' `Project`; its sidebar row follows from it (`HalC2.Projection`).
+  New projects start untrusted, deferring repository-supplied commands until the
+  user trusts them. Records without the flag predate trust and stay trusted.
   Deleting sets `deletedAt`, which removes it from clients' sidebars.
 
   A project in a git checkout carries the contracts' `RepositoryIdentity`, keyed by
@@ -15,9 +17,12 @@ defmodule HalC2.Projects do
   alias HalC2.{Patch, StreamState}
   alias HalC2.Orchestration.Entities
 
-  @spec mutate(map) :: {:ok, map} | {:error, String.t()}
-  def mutate(m) do
-    case apply_mutation(m) do
+  # `existing_script_ids` is an import's saved script ids, already saved under
+  # whatever rules then held: a create carrying them keeps them. It is an
+  # option, not a field of `m`, so no client can name its own ids existing.
+  @spec mutate(map, keyword) :: {:ok, map} | {:error, String.t()}
+  def mutate(m, opts \\ []) do
+    case apply_mutation(m, opts) do
       {:error, {:owned, message, _owner}} -> {:error, message}
       reply -> reply
     end
@@ -29,7 +34,7 @@ defmodule HalC2.Projects do
   """
   @spec mutate_for_client(map) :: {:ok, map} | {:error, String.t() | map}
   def mutate_for_client(m) do
-    case apply_mutation(m) do
+    case apply_mutation(m, []) do
       {:error, {:owned, message, owner}} ->
         {:error, %{"_tag" => "WorkspaceInUse", "message" => message, "projectId" => owner}}
 
@@ -38,7 +43,7 @@ defmodule HalC2.Projects do
     end
   end
 
-  defp apply_mutation(%{"type" => "project.create", "projectId" => id} = m) do
+  defp apply_mutation(%{"type" => "project.create", "projectId" => id} = m, opts) do
     root = workspace_root(m["workspaceRoot"] || "")
 
     cond do
@@ -50,6 +55,9 @@ defmodule HalC2.Projects do
 
       HalC2.Workspace.mc_own_dir?(root) ->
         {:error, "#{root} is inside the MC's own directories"}
+
+      refusal = shape_refusal(m, Keyword.get(opts, :existing_script_ids, [])) ->
+        {:error, refusal}
 
       not File.dir?(root) and m["createWorkspaceRootIfMissing"] != true ->
         {:error, "#{root} does not exist on this machine"}
@@ -66,6 +74,7 @@ defmodule HalC2.Projects do
           "title" => m["title"] || Path.basename(root),
           "workspaceRoot" => root,
           "defaultModelSelection" => m["defaultModelSelection"],
+          "trusted" => Keyword.get(opts, :trusted, false),
           "scripts" => m["scripts"] || [],
           "createdAt" => at,
           "updatedAt" => at,
@@ -83,11 +92,11 @@ defmodule HalC2.Projects do
     end
   end
 
-  defp apply_mutation(%{"type" => "project.update", "projectId" => id} = m) do
+  defp apply_mutation(%{"type" => "project.update", "projectId" => id} = m, _opts) do
     fields =
       m
       |> Map.take(
-        ~w(title defaultModelSelection scripts autoPull projectIcon faviconPath defaultThreadEnvMode)
+        ~w(title defaultModelSelection trusted scripts autoPull projectIcon faviconPath defaultThreadEnvMode)
       )
       |> then(
         &if(m["workspaceRoot"],
@@ -96,7 +105,26 @@ defmodule HalC2.Projects do
         )
       )
 
-    case relative_root(fields) || (fields["workspaceRoot"] && owner(fields["workspaceRoot"], id)) do
+    # Only a scripts update needs the saved ids, and only this project's.
+    existing =
+      if Map.has_key?(fields, "scripts") do
+        path = HalC2.Store.path()
+        project = StreamState.get(StreamState.load(path, id), "project")[id]
+
+        if project && project["deletedAt"] == nil,
+          do: for(script <- List.wrap(project["scripts"]), is_map(script), do: script["id"]),
+          else: []
+      else
+        []
+      end
+
+    refused =
+      case relative_root(fields) do
+        {:refused, error} -> {:refused, error}
+        nil -> if(error = shape_refusal(fields, existing), do: {:refused, error})
+      end
+
+    case refused || (fields["workspaceRoot"] && owner(fields["workspaceRoot"], id)) do
       {:refused, error} ->
         {:error, error}
 
@@ -122,26 +150,43 @@ defmodule HalC2.Projects do
   end
 
   # A project with threads is deleted only with `force`, which deletes its threads first.
-  defp apply_mutation(%{"type" => "project.delete", "projectId" => id} = m) do
+  defp apply_mutation(%{"type" => "project.delete", "projectId" => id} = m, _opts) do
     case {threads(id), m["force"] == true} do
       {[_ | _], false} ->
         {:error, "Project #{id} is not empty."}
 
       {threads, _} ->
         with :ok <- delete_threads(threads, m["commandId"] || "project.delete:#{id}"),
-             :ok <- HalC2.ProjectClones.discard(id),
-             {:ok, _} = deleted <-
-               update(
-                 id,
-                 &Map.merge(&1, %{"deletedAt" => Entities.now(), "updatedAt" => Entities.now()})
-               ) do
-          drop_overrides(id)
+             :ok <- HalC2.ProjectClones.discard(id) do
+          deleted =
+            update(
+              id,
+              &Map.merge(&1, %{"deletedAt" => Entities.now(), "updatedAt" => Entities.now()})
+            )
+
+          # A delete that stopped after tombstoning left the overrides behind, and a
+          # repeated delete is refused by `update/2`: drop the leftover then too, so
+          # the refusal is not what keeps it there for good.
+          case deleted do
+            {:ok, _} -> drop_overrides(id)
+            {:error, _} -> if deleted?(id), do: drop_overrides(id)
+          end
+
           deleted
         end
     end
   end
 
-  defp apply_mutation(%{"type" => type}), do: {:error, "#{type} is not supported"}
+  defp apply_mutation(%{"type" => type}, _opts), do: {:error, "#{type} is not supported"}
+
+  # Whether the stored project is tombstoned: `update/2` refuses it and one that
+  # never existed with the same "unknown project", and only the tombstoned one's
+  # leftover overrides are a deleted project's to drop.
+  defp deleted?(id) do
+    path = HalC2.Store.path()
+    project = StreamState.get(StreamState.load(path, id), "project")[id]
+    match?(%{"deletedAt" => at} when is_binary(at), project)
+  end
 
   # A deleted project's settings go with it: a provider it turned on would otherwise
   # stay checked for a project nobody can open (upstream #17879).
@@ -176,6 +221,41 @@ defmodule HalC2.Projects do
 
   defp identify(nil), do: &Map.delete(&1, "repositoryIdentity")
   defp identify(identity), do: &Map.put(&1, "repositoryIdentity", identity)
+
+  @doc """
+  Whether repository-supplied commands may run for a project. Records written before
+  workspace trust have no flag and stay trusted; only an explicit `false` defers them.
+
+  The gate fails closed: a store that cannot be read (stopped, or a file that fails
+  to open, which raises rather than exits), or an id naming no project, is untrusted.
+  A record passed in whose id is not stored yet goes by its own flag, and no project
+  at all (`nil`) has no repository configuration to defer.
+  """
+  def trusted?(%{} = project) do
+    case is_binary(project["id"]) and stored_project(project["id"]) do
+      %{} = latest -> flag(latest)
+      _ -> flag(project)
+    end
+  catch
+    _kind, _ -> false
+  end
+
+  def trusted?(id) when is_binary(id) do
+    case stored_project(id) do
+      %{} = project -> flag(project)
+      _ -> false
+    end
+  catch
+    _kind, _ -> false
+  end
+
+  def trusted?(nil), do: true
+
+  defp flag(project), do: Map.get(project, "trusted", true) != false
+
+  defp stored_project(id) do
+    HalC2.StreamState.get(HalC2.StreamState.load(HalC2.Store.path(), id), "project")[id]
+  end
 
   @doc """
   The repository a checkout belongs to, as the contracts' `RepositoryIdentity`: its
@@ -229,8 +309,8 @@ defmodule HalC2.Projects do
   what it had. Not a user edit, so the update time stays.
   """
   def identify_repositories do
-    for {{mc, id}, {"project", project}} <- HalC2.Shell.rows(),
-        mc == node() and project["deletedAt"] == nil,
+    for {{_mc, id}, {"project", project}} <- HalC2.Shell.query(mc: :local, kind: "project"),
+        project["deletedAt"] == nil,
         (identity = repository_identity(project["workspaceRoot"])) != nil,
         identity["canonicalKey"] != get_in(project, ["repositoryIdentity", "canonicalKey"]),
         do: update(id, identify(identity))
@@ -263,8 +343,9 @@ defmodule HalC2.Projects do
 
   # The project's threads not yet deleted, archived ones included.
   defp threads(id) do
-    for {{mc, thread_id}, {"thread", row}} <- HalC2.Shell.rows(),
-        mc == node() and row["projectId"] == id and row["deletedAt"] == nil,
+    for {{_mc, thread_id}, {"thread", row}} <-
+          HalC2.Shell.query(mc: :local, kind: "thread", where: %{"projectId" => id}),
+        row["deletedAt"] == nil,
         do: thread_id
   end
 
@@ -297,6 +378,7 @@ defmodule HalC2.Projects do
       "title" => project["title"],
       "workspaceRoot" => project["workspaceRoot"],
       "defaultModelSelection" => project["defaultModelSelection"],
+      "trusted" => Map.get(project, "trusted", true) != false,
       "scripts" => project["scripts"] || [],
       "createdAt" => project["createdAt"],
       "updatedAt" => project["updatedAt"],
@@ -313,9 +395,9 @@ defmodule HalC2.Projects do
   """
   def auto_pull do
     roots =
-      for {{mc, _id}, {"project", project}} <- HalC2.Shell.rows(),
+      for {{_mc, _id}, {"project", project}} <-
+            HalC2.Shell.query(mc: :local, kind: "project"),
           Application.get_env(:hal_c2, :auto_actions, true),
-          mc == node(),
           project["deletedAt"] == nil,
           HalC2.Settings.for_project(project["id"])["defaultAutoPull"] == true,
           uniq: true,
@@ -343,21 +425,25 @@ defmodule HalC2.Projects do
   """
   def at(path) when is_binary(path) do
     path = Path.expand(path)
-    rows = for {{mc, _id}, row} <- HalC2.Shell.rows(), mc == node(), do: row
 
     worktree =
-      Enum.find_value(rows, fn
-        {"thread", %{"worktreePath" => root, "projectId" => id}} when is_binary(root) ->
-          if within?(path, root), do: id
+      Enum.find_value(
+        HalC2.Shell.query(mc: :local, kind: "thread", present: "worktreePath"),
+        fn
+          {_key, {"thread", %{"worktreePath" => root, "projectId" => id}}}
+          when is_binary(root) ->
+            if within?(path, root), do: id
 
-        _ ->
-          nil
-      end)
+          _ ->
+            nil
+        end
+      )
 
     worktree ||
-      rows
+      HalC2.Shell.query(mc: :local, kind: "project", present: "workspaceRoot")
       |> Enum.flat_map(fn
-        {"project", %{"workspaceRoot" => root, "id" => id} = row} when is_binary(root) ->
+        {_key, {"project", %{"workspaceRoot" => root, "id" => id} = row}}
+        when is_binary(root) ->
           if row["deletedAt"] == nil and within?(path, root), do: [{root, id}], else: []
 
         _ ->
@@ -371,16 +457,20 @@ defmodule HalC2.Projects do
 
   @doc "Every folder of this MC's projects: thread worktrees and live project workspaces."
   def roots do
-    for {{mc, _id}, {kind, row}} <- HalC2.Shell.rows(),
-        mc == node(),
-        root = owned_root(kind, row),
-        is_binary(root),
-        do: root
-  end
+    worktrees =
+      for {{_mc, _id}, {"thread", row}} <-
+            HalC2.Shell.query(mc: :local, kind: "thread", present: "worktreePath"),
+          is_binary(row["worktreePath"]),
+          do: row["worktreePath"]
 
-  defp owned_root("thread", row), do: row["worktreePath"]
-  defp owned_root("project", row), do: if(row["deletedAt"] == nil, do: row["workspaceRoot"])
-  defp owned_root(_kind, _row), do: nil
+    workspaces =
+      for {{_mc, _id}, {"project", row}} <-
+            HalC2.Shell.query(mc: :local, kind: "project", present: "workspaceRoot"),
+          row["deletedAt"] == nil and is_binary(row["workspaceRoot"]),
+          do: row["workspaceRoot"]
+
+    worktrees ++ workspaces
+  end
 
   defp within?(path, root) do
     root = Path.expand(root)
@@ -496,6 +586,45 @@ defmodule HalC2.Projects do
 
   defp relative_error(path),
     do: "Workspace #{path} is not an absolute path. Use a full path or one starting with ~/."
+
+  # Why an icon or a script in `fields` cannot be saved, or nil. A script's id
+  # doubles as its shortcut, so a new one must be sayable as one; ids already
+  # saved stay editable even if they no longer fit.
+  defp shape_refusal(fields, existing_script_ids) do
+    icon_refusal(fields["projectIcon"]) || script_refusal(fields["scripts"], existing_script_ids)
+  end
+
+  defp icon_refusal(%{"kind" => "monogram", "text" => text}), do: monogram_refusal(text)
+
+  defp icon_refusal(%{"kind" => "lucide"} = icon),
+    do: monogram_refusal(icon["monogramText"] || icon["monogram"])
+
+  defp icon_refusal(_icon), do: nil
+
+  defp monogram_refusal(text) when is_binary(text) do
+    if length(String.graphemes(text)) > 2,
+      do: "Project monograms must contain at most two characters."
+  end
+
+  defp monogram_refusal(_text), do: nil
+
+  defp script_refusal(scripts, existing) when is_list(scripts) do
+    Enum.find_value(scripts, fn
+      %{"id" => id} ->
+        if id not in existing and
+             not (is_binary(id) and Regex.match?(~r/\A[a-z0-9][a-z0-9-]{0,23}\z/, id)) do
+          shown = if is_binary(id), do: id, else: inspect(id)
+
+          "Script ID '#{shown}' must be 1-24 lowercase letters, digits or hyphens, " <>
+            "starting with a letter or digit."
+        end
+
+      _other ->
+        nil
+    end)
+  end
+
+  defp script_refusal(_scripts, _existing), do: nil
 
   defp expand("~"), do: home()
   defp expand("~/" <> rest), do: Path.join(home(), rest)

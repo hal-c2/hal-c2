@@ -56,6 +56,8 @@ export const PluginPermissionId = Schema.Literals([
   "threads:notice",
   "textGeneration",
   "providers:configure",
+  "push:deliver",
+  "browserProfiles:writeCookies",
 ]);
 export type PluginPermissionId = typeof PluginPermissionId.Type;
 
@@ -168,6 +170,48 @@ export const PluginSlotContribution = Schema.Struct({
 export type PluginSlotContribution = typeof PluginSlotContribution.Type;
 
 /**
+ * A flow the plugin ships: `path` holds the flow as JSON (`{nodes, edges}` in the
+ * shape of `flowNode`/`flowEdge`, with ids the author keeps across versions, which is
+ * what lets a user's changes survive an update). Enabling the plugin makes it the flow
+ * `plugin:<pluginId>:<id>`.
+ */
+export const PluginFlowContribution = Schema.Struct({
+  id: Slug.annotate({
+    description:
+      "Lowercase letters, digits and dashes, starting with a letter. Unique among the plugin's flows.",
+  }),
+  name: NonEmpty,
+  path: PackagePath,
+  description: Schema.optionalKey(Schema.String),
+});
+export type PluginFlowContribution = typeof PluginFlowContribution.Type;
+
+/**
+ * A node type the plugin's MC code provides (its module's `node_types/0`), listed so
+ * the consent and the node palette can name it before any code runs. Flows use it as
+ * `<pluginId>.<type>`; `permissions` are the plugin's own that the node uses.
+ *
+ * A `pure` node type is instead the `module` in the package's `pure/` directory, with
+ * the same `spec/0` and `run/3`, run in a sandbox with no network, home folder,
+ * environment or programs. It takes no permissions.
+ */
+export const PluginNodeTypeContribution = Schema.Struct({
+  type: NonEmpty.check(Schema.isPattern(/^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*$/)).annotate({
+    description: "camelCase words joined by dots, such as resolveTitle or github.sync.",
+  }),
+  label: NonEmpty,
+  description: Schema.optionalKey(Schema.String),
+  permissions: Schema.optionalKey(Schema.Array(PluginPermissionId)),
+  pure: Schema.optionalKey(Schema.Boolean),
+  module: Schema.optionalKey(
+    NonEmpty.check(Schema.isPattern(/^[A-Z][A-Za-z0-9_]*(\.[A-Z][A-Za-z0-9_]*)*$/)).annotate({
+      description: "The Elixir module in pure/ that runs a pure node type, such as AwsBudget.Plan.",
+    }),
+  ),
+});
+export type PluginNodeTypeContribution = typeof PluginNodeTypeContribution.Type;
+
+/**
  * What a running plugin adds to its environment's clients. Each part is one
  * self-contained QML file: clients fetch only the files named here, so a part
  * cannot import the package's other files.
@@ -187,8 +231,31 @@ export const PluginContributions = Schema.Struct({
   slots: Schema.optionalKey(Schema.Array(PluginSlotContribution)),
   /** The plugin's own settings page; without it clients build one from `settings`. */
   settingsPage: Schema.optionalKey(PackagePath),
+  flows: Schema.optionalKey(Schema.Array(PluginFlowContribution)),
+  nodeTypes: Schema.optionalKey(Schema.Array(PluginNodeTypeContribution)),
 });
 export type PluginContributions = typeof PluginContributions.Type;
+
+/**
+ * What a bundled plugin (`HalC2.Plugins.Bundled` packages) takes over from the
+ * core feature it replaces, applied once on the first MC start that has it.
+ * `fromSettingsKeys` are top-level settings keys whose being set means the user
+ * used the feature; `fromStoreMeta` are prefixes of keys in the MC store's meta
+ * table that mean the same, for a feature that kept no settings (push
+ * registrations, say) — those keys are the feature's data and stay where they
+ * are. `moveSettings` maps an old top-level key to one of the plugin's own
+ * settings keys; `grantPermissions` are granted then without a consent prompt,
+ * exactly what the core feature already exercised. Every old settings key named
+ * here leaves the settings document. Only a bundled package's migration runs:
+ * a package installed by hand cannot take settings over.
+ */
+export const PluginMigration = Schema.Struct({
+  fromSettingsKeys: Schema.optionalKey(Schema.Array(NonEmpty)),
+  fromStoreMeta: Schema.optionalKey(Schema.Array(NonEmpty)),
+  moveSettings: Schema.optionalKey(Schema.Record(Schema.String, NonEmpty)),
+  grantPermissions: Schema.optionalKey(Schema.Array(PluginPermissionId)),
+});
+export type PluginMigration = typeof PluginMigration.Type;
 
 export const PluginAuthor = Schema.Struct({
   name: NonEmpty,
@@ -228,6 +295,18 @@ export const PluginManifest = Schema.Struct({
    * each such thread is marked `stays` when it starts.
    */
   threadsStay: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The plugin is on until the user turns it off, as a core feature that was
+   * on by default stays on. Bundled packages only: the MC honours this only
+   * for a package id that ships with it (a replacement of one keeps the
+   * default), so a package the user adds cannot turn itself on. Taken once,
+   * before the user has chosen: a saved choice wins. Permissions are not
+   * granted by this; one that asks for some waits for the user (or its
+   * migration's grant).
+   */
+  defaultEnabled: Schema.optionalKey(Schema.Boolean),
+  /** What the plugin takes over from the core feature it replaces. Bundled packages only. */
+  migration: Schema.optionalKey(PluginMigration),
 });
 export type PluginManifest = typeof PluginManifest.Type;
 
@@ -298,6 +377,8 @@ export const PluginEntry = Schema.Struct({
   restarts: NonNegativeInt,
   /** Whether the plugin runs Elixir inside the MC, with the MC's own access. */
   runsCode: Schema.Boolean,
+  /** Whether the plugin has pure code, which runs in a sandbox rather than in the MC. */
+  sandboxed: Schema.optionalKey(Schema.Boolean),
   settingsSchema: Schema.Array(Schema.Unknown),
   settings: Schema.Record(Schema.String, Schema.Unknown),
   permissions: Schema.Array(
@@ -318,6 +399,12 @@ export const PluginEntry = Schema.Struct({
    * an MC older than the check, as one in a cluster can be mid-upgrade.
    */
   compileCheck: Schema.optionalKey(Schema.NullOr(PluginCompileCheck)),
+  /**
+   * The plugin ships with the MC (a bundled module or package, `source`
+   * `"bundled"` unless a file or package of the user's replaces it): it can be
+   * turned off, not removed. Absent from an MC older than bundled packages.
+   */
+  bundled: Schema.optionalKey(Schema.Boolean),
 });
 export type PluginEntry = typeof PluginEntry.Type;
 

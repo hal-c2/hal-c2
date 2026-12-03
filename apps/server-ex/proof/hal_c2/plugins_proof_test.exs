@@ -55,7 +55,16 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.provider/1" => @reads,
       "HalC2.Plugins.providers/0" => @reads,
       "HalC2.Plugins.running?/2" => @reads,
+      "HalC2.Plugins.installed/0" => @reads,
       "HalC2.Plugins.threads_stay?/1" => @reads,
+      "HalC2.Plugins.node_types/0" => @reads,
+      "HalC2.Plugins.node_type/1" => @reads,
+      "HalC2.Plugins.shipped_flows/0" => @reads,
+      "HalC2.Plugins.shipped_flow/1" => @reads,
+      "HalC2.Plugins.setting/2" => @reads,
+      "HalC2.Plugins handle_call {:setting, _, _}" => @reads,
+      "HalC2.Plugins.run_node/4" =>
+        "runs a plugin node type the plugin tables name; changes nothing the model keeps",
       "HalC2.Plugins.sessions/1" => @reads,
       "HalC2.Plugins.text_backend?/1" => @reads,
       "HalC2.Plugins.tools/1" => @reads,
@@ -63,6 +72,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.package_module/1" => "the one-plugin-module rule over the modules given",
       "HalC2.Plugins handle_call {:compile_target, _}" => @reads,
       "HalC2.Plugins handle_call {:checked, _, _, _}" => @checked,
+      "HalC2.Plugins handle_info {:sandbox_specs, _, _}" =>
+        "records the node specs a running plugin's sandbox (HalC2.Plugins.Sandbox) answered as it booted; starts and stops nothing",
       "HalC2.Plugins.call_tool/3" => "runs a plugin's tool in the caller's process",
       "HalC2.Plugins.call_tool_of/4" =>
         "runs one plugin's tool in the caller's process, refusing any other",
@@ -76,12 +87,16 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.settings_now/2" =>
         "reads a plugin's saved settings, as its feed starts and as it is asked to shape",
       "HalC2.Plugins.turn_finished/3" => "tells the plugins of a finished turn, in a task",
+      "HalC2.Plugins.alert/1" =>
+        "hands an alert the core decided to the running notification channels, in the caller's process; starts and stops nothing",
       "HalC2.Plugins.slack_event/2" =>
         "hands a Slack event to the plugins granted slack:read, each in a task after the last",
       "HalC2.Plugins.publish/3" => @topics,
+      "HalC2.Plugins.forget_flow/1" => @topics,
       "HalC2.Plugins.subscribe_topic/4" => @topics,
       "HalC2.Plugins.unsubscribe_topic/4" => @topics,
       "HalC2.Plugins handle_call :list" => @reads,
+      "HalC2.Plugins handle_call :installed" => @reads,
       "HalC2.Plugins handle_call {:running, _}" => @reads,
       "HalC2.Plugins handle_call {:running?, _}" => @reads,
       "HalC2.Plugins handle_call {:context, _}" => @reads,
@@ -91,6 +106,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins handle_call {:subscribe_topic, _, _, _, _}" => @topics,
       "HalC2.Plugins handle_cast {:unsubscribe_topic, _, _, _, _}" => @topics,
       "HalC2.Plugins handle_cast {:publish, _, _, _}" => @topics,
+      "HalC2.Plugins handle_cast {:forget_flow, _}" => @topics,
       "HalC2.Plugins handle_cast {:denied, _, _}" => @consent,
       "HalC2.Plugins handle_cast {:worker, _, _}" =>
         "a worker announced before an update in place, its supervisor unknown: ignored",

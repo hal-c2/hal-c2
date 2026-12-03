@@ -4,7 +4,9 @@ defmodule HalC2.ClaudeBackgroundWaitPropTest do
   (`HalC2.Claude.ThreadRuntime`) and the agent's marks on it
   (`ThreadRuntime.await_background/3`, behind `hal_c2_background_wait`): the test plays
   Claude starting background commands and their ends, and the agent marking and
-  clearing ids, Claude's task ids or the tool use ids, running or not.
+  clearing ids, Claude's task ids or the tool use ids, running or not. A command runs in
+  the background from its launch (`run_in_background`) or from its timeout, when Claude
+  moves a foreground command there (#1507).
 
   The promise: a mark matches exactly the ids of work still running, and the running
   commands marked awaited (what `HalC2.Projection.BackgroundWork.holding/1` holds the
@@ -114,7 +116,11 @@ defmodule HalC2.ClaudeBackgroundWaitPropTest do
       {3, {:call, __MODULE__, :mark, [ids(oneof(known)), boolean()]}},
       {2, {:call, __MODULE__, :check, []}}
     ]
-    |> Kernel.++(if fresh == [], do: [], else: [{3, {:call, __MODULE__, :start, [oneof(fresh)]}}])
+    |> Kernel.++(
+      if fresh == [],
+        do: [],
+        else: [{3, {:call, __MODULE__, :start, [oneof(fresh), oneof([:launched, :moved])]}}]
+    )
     |> Kernel.++(
       if MapSet.size(running) == 0,
         do: [],
@@ -129,12 +135,12 @@ defmodule HalC2.ClaudeBackgroundWaitPropTest do
     oneof([vector(1, id), vector(2, id), vector(3, id)])
   end
 
-  def precondition(%{started: started}, {:call, _, :start, [c]}), do: c not in started
+  def precondition(%{started: started}, {:call, _, :start, [c, _]}), do: c not in started
   def precondition(%{running: running}, {:call, _, :finish, [c]}), do: c in running
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :start, [c]}),
+  def next_state(state, _result, {:call, _, :start, [c, _]}),
     do: %{state | running: MapSet.put(state.running, c), started: MapSet.put(state.started, c)}
 
   def next_state(state, _result, {:call, _, :finish, [c]}),
@@ -171,22 +177,9 @@ defmodule HalC2.ClaudeBackgroundWaitPropTest do
 
   # --- commands -------------------------------------------------------------------
 
-  def start(c) do
+  def start(c, :launched) do
     says([
-      %{
-        "type" => "assistant",
-        "message" => %{
-          "id" => "m-#{c}",
-          "content" => [
-            %{
-              "type" => "tool_use",
-              "id" => c,
-              "name" => "Bash",
-              "input" => %{"command" => "run #{c}", "run_in_background" => true}
-            }
-          ]
-        }
-      },
+      tool_use(c, %{"command" => "run #{c}", "run_in_background" => true}),
       %{
         "type" => "system",
         "subtype" => "task_started",
@@ -195,20 +188,58 @@ defmodule HalC2.ClaudeBackgroundWaitPropTest do
         "description" => c,
         "task_type" => "local_bash"
       },
-      %{
-        "type" => "user",
-        "message" => %{
-          "role" => "user",
-          "content" => [
-            %{
-              "type" => "tool_result",
-              "tool_use_id" => c,
-              "content" => "Command running in background with ID: #{native({:task, c})}"
-            }
-          ]
-        }
-      }
+      tool_result(c, "Command running in background with ID: #{native({:task, c})}", nil)
     ])
+  end
+
+  # A foreground command that outlived its timeout: Claude moves its task to the
+  # background, and the result names it.
+  def start(c, :moved) do
+    says([
+      tool_use(c, %{"command" => "run #{c}"}),
+      %{
+        "type" => "system",
+        "subtype" => "task_started",
+        "task_id" => native({:task, c}),
+        "tool_use_id" => c,
+        "description" => c,
+        "task_type" => "local_bash",
+        "is_backgrounded" => false
+      },
+      %{
+        "type" => "system",
+        "subtype" => "task_updated",
+        "task_id" => native({:task, c}),
+        "patch" => %{"is_backgrounded" => true}
+      },
+      tool_result(
+        c,
+        "Command did not complete within its 600s timeout and was moved to the " <>
+          "background (ID: #{native({:task, c})}).",
+        %{"backgroundTaskId" => native({:task, c}), "timedOutAfterMs" => 600_000}
+      )
+    ])
+  end
+
+  defp tool_use(c, input),
+    do: %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-#{c}",
+        "content" => [%{"type" => "tool_use", "id" => c, "name" => "Bash", "input" => input}]
+      }
+    }
+
+  defp tool_result(c, text, structured) do
+    message = %{
+      "type" => "user",
+      "message" => %{
+        "role" => "user",
+        "content" => [%{"type" => "tool_result", "tool_use_id" => c, "content" => text}]
+      }
+    }
+
+    if structured, do: Map.put(message, "tool_use_result", structured), else: message
   end
 
   def finish(c) do

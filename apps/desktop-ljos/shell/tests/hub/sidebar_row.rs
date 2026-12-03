@@ -150,6 +150,92 @@ fn a_slim_row_keeps_its_title_when_hover_shows_its_actions() {
     assert_eq!(placed(&hub, root, title), resting);
 }
 
+const PREVIEWED: &str = r#"
+import QtQuick
+import HalC2.Bricks
+
+Item {
+    width: 300
+    height: 300
+    property alias row: row
+    property real rowY: 0
+    property int activations: 0
+
+    SidebarThreadRow {
+        id: row
+        y: parent.rowY
+        width: 280
+        height: implicitHeight
+        active: false
+        projectName: "project"
+        section: "active"
+        item: ({
+            threadId: "t1",
+            title: "A thread title",
+            branch: "main",
+            updatedAt: "2026-01-01T00:00:00Z",
+            wokeAt: null,
+            preview: { project: "project", branch: "feature/search", activity: "Active just now" }
+        })
+        onActivated: parent.activations += 1
+    }
+}
+"#;
+
+/// The row's preview opens beside the row, never over it: a popup takes
+/// the presses that land on it, so a row it covered could not be clicked.
+/// With room it hangs under the row; at the window's bottom edge, above.
+#[test]
+fn a_row_preview_never_covers_the_row() {
+    for (row_y, under) in [(0.0, true), (260.0, false)] {
+        let hub = Hub::new();
+        let dir = tempfile::tempdir().expect("a directory for the probe");
+        std::fs::write(dir.path().join("PreviewProbe.qml"), PREVIEWED).expect("the probe");
+        let mut dirs = Roots::checkout().dirs().expect("the roots are there");
+        dirs.push(dir.path().to_path_buf());
+        let snapshot = ljos::engine();
+        hal_c2_shell::register(&snapshot);
+        let paths: Vec<&std::path::Path> = dirs.iter().map(|p| p.as_path()).collect();
+        let compiled =
+            ljos::dev::compile_quiet(&paths, Some(&snapshot)).expect("the bricks compile");
+        let (root, window) = hub.show(compiled.source, "PreviewProbe");
+        window.resize(300.0, 300.0);
+        hub.engine
+            .write_by_name(root, "rowY", Value::Real(row_y))
+            .expect("rowY");
+        hub.advance(0);
+        let row = row_of(&hub, root);
+        let height = hub.engine.read_by_name(row, "height").to_number();
+        let middle = row_y + height / 2.0;
+
+        window.hover(50.0, middle);
+        hub.advance(1000);
+        let card = match hub.engine.read_by_name(row, "previewCard") {
+            Value::Object(o) => o,
+            other => panic!("the preview: {other:?}"),
+        };
+        assert!(
+            hub.engine.read_by_name(card, "opened").to_boolean(),
+            "resting on the row opens its preview"
+        );
+        let n = |p: &str| hub.engine.read_by_name(card, p).to_number();
+        let (top, bottom) = (n("y"), n("y") + n("height"));
+        if under {
+            assert!(top >= height, "under the row of {height}: {top}..{bottom}");
+        } else {
+            assert!(bottom <= 0.0, "above the row of {height}: {top}..{bottom}");
+        }
+
+        window.click(50.0, middle);
+        hub.advance(0);
+        assert_eq!(
+            hub.engine.read_by_name(root, "activations").to_number(),
+            1.0,
+            "the click reaches the row"
+        );
+    }
+}
+
 /// A layout in a layout keeps the `Layout.preferredHeight` it is given
 /// though its children are shorter, and so does what follows it: the
 /// numbers are Qt's (qml6 6.11.2).

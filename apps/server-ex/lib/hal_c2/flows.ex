@@ -1,0 +1,1146 @@
+defmodule HalC2.Flows do
+  @moduledoc """
+  Flows: graphs of typed nodes the user builds (`packages/contracts/src/flow.ts`).
+
+  The `flows` stream holds one `flow` entity per flow, and `flow:<id>` that flow's
+  `flowNode`, `flowEdge`, `flowGrant` and `flowRun` entities. Every edit is a
+  `HalC2.Streams.transact/3` on the flow's stream, decided against
+  `HalC2.Flows.Graph`'s rules, so clients follow flows as they follow Spaces.
+
+  A flow that is on has a `HalC2.Flows.Live` that holds its triggers and runs it one
+  run at a time; each run is a `HalC2.Flows.Run`.
+  """
+
+  alias HalC2.Flows.{Graph, Grants, Live, NodeTypes, Overrides, Shipped, State}
+  alias HalC2.Orchestration.Entities
+  alias HalC2.{Patch, StreamState, Streams}
+
+  @index "flows"
+
+  def index, do: @index
+  def stream_id(id), do: "flow:" <> id
+
+  # --- flows -------------------------------------------------------------------------
+
+  def list, do: StreamState.list(Streams.state(@index), "flow")
+
+  @doc "The flow `id`, or nil."
+  def get(id) when is_binary(id), do: Streams.get(@index, "flow", id)
+  def get(_id), do: nil
+
+  @doc """
+  A new flow turned off. `id` and `at` are for a flow made in another one's place
+  (a scheduled task becoming a flow keeps its task's id and creation time).
+  """
+  def create(name, id \\ nil, at \\ nil) do
+    with {:ok, name} <- name(name) do
+      at = at || Entities.now()
+
+      flow = %{
+        "id" => id || HalC2.Environment.uuid4(),
+        "name" => name,
+        "enabled" => false,
+        "concurrency" => 1,
+        "owner" => %{"type" => "user"},
+        "held" => nil,
+        "createdAt" => at,
+        "updatedAt" => at
+      }
+
+      Streams.transact(@index, :flow, fn _state ->
+        {[{"flow", flow["id"], Patch.diff(nil, flow)}], {:ok, flow}}
+      end)
+    end
+  end
+
+  def rename(id, name) do
+    with {:ok, name} <- name(name),
+         {:ok, flow} <- update_flow(id, &Map.put(&1, "name", name)) do
+      HalC2.ScheduledTasks.refresh_flow(id)
+      {:ok, flow}
+    end
+  end
+
+  @doc """
+  Turns a flow on or off. On, its `HalC2.Flows.Live` starts and arms its triggers; off,
+  that cancels its run, drops what waited, disarms and stops.
+  """
+  def set_enabled(id, enabled) when is_boolean(enabled) do
+    with {:ok, flow} <- update_flow(id, &Map.put(&1, "enabled", enabled)) do
+      # The task list hears the switch before arming tells it the next run,
+      # so a flow turned on never shows as off with its next run.
+      if enabled do
+        HalC2.ScheduledTasks.refresh_flow(id)
+        Live.ensure(id)
+      else
+        Live.stop(id)
+        HalC2.ScheduledTasks.refresh_flow(id)
+      end
+
+      {:ok, flow}
+    end
+  end
+
+  def set_enabled(_id, _enabled), do: invalid("enabled is true or false.")
+
+  @doc """
+  Deletes a flow with its nodes, edges, runs, files and receipts. A plugin's flow goes
+  with its plugin; the user turns it off, or duplicates it to have one of their own.
+  """
+  def delete(id) do
+    with {:ok, flow} <- fetch(id),
+         :ok <- users(flow),
+         do: drop(id)
+  end
+
+  @doc """
+  Deletes the flow `id` whoever owns it, as `delete/1` does: what goes with a plugin
+  that is gone (`HalC2.Flows.Shipped.prune/1`).
+  """
+  def drop(id) do
+    with {:ok, _flow} <- fetch(id) do
+      Live.stop(id)
+
+      Streams.transact(stream_id(id), :flow, fn state ->
+        changes =
+          for kind <- ~w(flowNode flowEdge flowGrant flowRun),
+              {entity, _} <- StreamState.get(state, kind),
+              do: {kind, entity, Patch.delete()}
+
+        {changes, :ok}
+      end)
+
+      Streams.transact(@index, :flow, fn _ -> {[{"flow", id, Patch.delete()}], :ok} end)
+      State.remove(id)
+      HalC2.Plugins.forget_flow(id)
+
+      # Its schedules' timer records go with it (a flow merely off keeps them).
+      if Process.whereis(HalC2.ScheduledTasks) do
+        for task <- HalC2.ScheduledTasks.flow_tasks(),
+            task["flow"]["flowId"] == id,
+            do: HalC2.ScheduledTasks.delete(%{"id" => task["id"]})
+
+        HalC2.ScheduledTasks.refresh_flow(id)
+      end
+
+      for {key, _} <- HalC2.Store.metas(HalC2.Store.path(), Live.receipt_prefix(id)),
+          do: HalC2.Store.delete_meta(key)
+
+      {:ok, id}
+    end
+  end
+
+  defp update_flow(id, fun) do
+    Streams.transact(@index, :flow, fn state ->
+      case StreamState.get(state, "flow")[id] do
+        nil ->
+          {[], not_found(id)}
+
+        flow ->
+          next = fun.(flow)
+
+          if next == flow,
+            do: {[], {:ok, flow}},
+            else:
+              (
+                next = Map.put(next, "updatedAt", Entities.now())
+                {[{"flow", id, Patch.diff(flow, next)}], {:ok, next}}
+              )
+      end
+    end)
+  end
+
+  defp users(%{"owner" => %{"type" => "plugin", "pluginId" => plugin}}),
+    do:
+      invalid(
+        "The plugin #{plugin} ships this flow, so it goes with the plugin. Turn it off instead."
+      )
+
+  defp users(_flow), do: :ok
+
+  defp fetch(id) do
+    case get(id) do
+      nil -> not_found(id)
+      flow -> {:ok, flow}
+    end
+  end
+
+  defp name(name) when is_binary(name) do
+    case String.trim(name) do
+      "" -> invalid("A flow needs a name.")
+      name -> {:ok, name}
+    end
+  end
+
+  defp name(_), do: invalid("A flow needs a name.")
+
+  # --- nodes and edges ---------------------------------------------------------------
+
+  @doc """
+  The flow's nodes and edges as a `HalC2.Flows.Graph`: what runs and what an edit is
+  checked against. A plugin's nodes and edges the user removed stay in the stream
+  hidden (`HalC2.Flows.Overrides`), and are not in it.
+  """
+  def graph(state) do
+    shown = fn entities ->
+      for {id, e} <- entities, e["hidden"] != true, into: %{}, do: {id, e}
+    end
+
+    Graph.new(
+      shown.(StreamState.get(state, "flowNode")),
+      shown.(StreamState.get(state, "flowEdge"))
+    )
+  end
+
+  @doc """
+  Decides `fun.(state)` in the flow's stream, refusing a flow that does not exist, then
+  holds the flow for the grants its nodes now lack (or lets it go once none is) and
+  re-arms a flow that is on. A flow held for its plugin has its whole hold worked out
+  again, so the edit that settles it lets the flow run (`HalC2.Flows.Shipped.settle/1`).
+  """
+  def transact(flow_id, fun) when is_binary(flow_id) do
+    reply =
+      Streams.transact(stream_id(flow_id), :flow, fn state ->
+        if get(flow_id), do: fun.(state), else: {[], not_found(flow_id)}
+      end)
+
+    with {:ok, _} <- reply do
+      case get(flow_id)["held"] do
+        %{"code" => code} when code != "awaitingGrant" -> Shipped.settle(flow_id)
+        _ -> settle_grants(flow_id)
+      end
+
+      Live.rearm(flow_id)
+      # The scheduled tasks settings are a view over flows like this one.
+      HalC2.ScheduledTasks.refresh_flow(flow_id)
+    end
+
+    reply
+  end
+
+  def transact(_flow_id, _fun), do: invalid("flowId is required.")
+
+  def add_node(%{"flowId" => _flow_id, "type" => _type, "position" => _position} = input),
+    do: add_node(input, true)
+
+  def add_node(_input), do: invalid("flowId, type and position are required.")
+
+  # A node a scheduled task's move adds (`add_migrated_node/4`) carries the
+  # schedule the task was saved with, floor or not; every other new node is
+  # held to it (`schedule_floor/3`).
+  defp add_node(%{"flowId" => flow_id, "type" => type, "position" => position} = input, floor?) do
+    with :ok <- position(position),
+         {:ok, spec} <- node_type(type),
+         config =
+           defaults(spec)
+           |> Map.merge(clean(input["config"]))
+           |> edited_schedule(type, clean(input["config"])),
+         :ok <- NodeTypes.validate(type, config),
+         :ok <- if(floor?, do: schedule_floor(type, nil, config), else: :ok) do
+      node = %{
+        "id" => HalC2.Environment.uuid4(),
+        "flowId" => flow_id,
+        "type" => type,
+        "label" => input["label"],
+        "config" => config,
+        "position" => Map.take(position, ~w(x y)),
+        "collapsed" => false,
+        "origin" => "user",
+        "overrides" => [],
+        "hidden" => false
+      }
+
+      transact(flow_id, fn _state ->
+        {[{"flowNode", node["id"], Patch.diff(nil, node)}], {:ok, node}}
+      end)
+    end
+  end
+
+  defp defaults(spec),
+    do: for(%{"key" => k, "default" => v} <- spec["config"], v != nil, into: %{}, do: {k, v})
+
+  defp clean(%{} = config), do: Map.reject(config, fn {_, v} -> v == nil end)
+  defp clean(_), do: %{}
+
+  def update_node(%{"flowId" => flow_id, "nodeId" => node_id} = input) do
+    transact(flow_id, fn state ->
+      case graph(state).nodes[node_id] do
+        nil ->
+          {[], node_not_found(node_id)}
+
+        node ->
+          config =
+            Enum.reduce(input["config"] || %{}, node["config"], fn
+              {key, nil}, acc -> Map.delete(acc, key)
+              {key, value}, acc -> Map.put(acc, key, value)
+            end)
+            |> edited_schedule(node["type"], input["config"] || %{})
+
+          next =
+            node
+            |> Map.put("config", config)
+            |> then(
+              &if(Map.has_key?(input, "label"),
+                do: Map.put(&1, "label", input["label"]),
+                else: &1
+              )
+            )
+            |> then(
+              &if(is_boolean(input["collapsed"]),
+                do: Map.put(&1, "collapsed", input["collapsed"]),
+                else: &1
+              )
+            )
+            |> record(
+              Enum.map(Map.keys(input["config"] || %{}), &Overrides.config_key/1) ++
+                Enum.filter(["label"], &Map.has_key?(input, &1))
+            )
+
+          with :ok <- NodeTypes.validate(node["type"], next["config"]),
+               :ok <- schedule_floor(node["type"], node["config"] || %{}, next["config"]) do
+            # An edit that changes nothing writes nothing (`Patch.diff/2` is `:unchanged`).
+            if next == node,
+              do: {[], {:ok, node}},
+              else: {[{"flowNode", node_id, Patch.diff(node, next)}], {:ok, next}}
+          else
+            {:error, message} -> {[], {:error, message}}
+          end
+      end
+    end)
+  end
+
+  def update_node(_input), do: invalid("flowId and nodeId are required.")
+
+  def move_nodes(%{"flowId" => flow_id, "moves" => moves}) when is_list(moves) do
+    if Enum.all?(moves, &(is_binary(&1["nodeId"]) and position(&1["position"]) == :ok)) do
+      transact(flow_id, fn state ->
+        nodes = graph(state).nodes
+
+        case Enum.find(moves, &(nodes[&1["nodeId"]] == nil)) do
+          nil ->
+            changes =
+              for %{"nodeId" => id, "position" => p} <- moves,
+                  node = nodes[id],
+                  next = Map.put(node, "position", Map.take(p, ~w(x y))),
+                  next = if(next != node, do: record(next, ["position"]), else: next),
+                  next != node,
+                  do: {"flowNode", id, Patch.diff(node, next)}
+
+            {changes, {:ok, %{}}}
+
+          missing ->
+            {[], node_not_found(missing["nodeId"])}
+        end
+      end)
+    else
+      invalid("Each move names a node and a position.")
+    end
+  end
+
+  def move_nodes(_input), do: invalid("flowId and moves are required.")
+
+  def remove_nodes(%{"flowId" => flow_id, "nodeIds" => ids}) when is_list(ids) do
+    transact(flow_id, fn state ->
+      graph = Shipped.full_graph(state)
+      shown = graph(state).nodes
+      ids = Enum.filter(ids, &Map.has_key?(shown, &1))
+      gone = MapSet.new(ids)
+
+      # A removed node's grants go with it; a plugin's node shown again asks anew.
+      grants =
+        for {key, %{"nodeId" => node_id}} <- StreamState.get(state, "flowGrant"),
+            MapSet.member?(gone, node_id),
+            do: {"flowGrant", key, Patch.delete()}
+
+      {Shipped.changes(graph, Overrides.remove_nodes(graph, ids), flow_id) ++ grants, {:ok, %{}}}
+    end)
+  end
+
+  def remove_nodes(_input), do: invalid("flowId and nodeIds are required.")
+
+  def connect(%{"flowId" => flow_id, "from" => from, "to" => to}) do
+    edge = %{
+      "id" => HalC2.Environment.uuid4(),
+      "flowId" => flow_id,
+      "from" => Map.take(from || %{}, ~w(nodeId port)),
+      "to" => Map.take(to || %{}, ~w(nodeId port)),
+      "origin" => "user",
+      "hidden" => false
+    }
+
+    transact(flow_id, fn state ->
+      case Graph.connect(graph(state), edge, &NodeTypes.spec/1) do
+        {:ok, _graph, ^edge} ->
+          {[{"flowEdge", edge["id"], Patch.diff(nil, edge)}], {:ok, edge}}
+
+        {:ok, _graph, kept} ->
+          {[], {:ok, kept}}
+
+        {:error, reason} ->
+          {[], refused(reason)}
+      end
+    end)
+  end
+
+  def connect(_input), do: invalid("flowId, from and to are required.")
+
+  def disconnect(%{"flowId" => flow_id, "edgeIds" => ids}) when is_list(ids) do
+    transact(flow_id, fn state ->
+      graph = Shipped.full_graph(state)
+      {Shipped.changes(graph, Overrides.disconnect(graph, ids), flow_id), {:ok, %{}}}
+    end)
+  end
+
+  def disconnect(_input), do: invalid("flowId and edgeIds are required.")
+
+  # On a plugin's node, what the user changed joins its overrides, so the plugin's
+  # update keeps it (`HalC2.Flows.Overrides`).
+  defp record(%{"origin" => "plugin"} = node, keys),
+    do: Map.update(node, "overrides", keys, &Enum.sort(Enum.uniq(&1 ++ keys)))
+
+  defp record(node, _keys), do: node
+
+  defp position(%{"x" => x, "y" => y}) when is_number(x) and is_number(y), do: :ok
+  defp position(_), do: invalid("A position has a number x and y.")
+
+  defp node_type(type) do
+    case NodeTypes.spec(type) do
+      nil ->
+        {:error,
+         %{
+           "_tag" => "FlowNodeTypeUnknown",
+           "message" => "There is no node type #{inspect(type)} on this MC.",
+           "type" => to_string(type)
+         }}
+
+      spec ->
+        {:ok, spec}
+    end
+  end
+
+  @refusals %{
+    cycle: "That edge would make a loop.",
+    type: "Those ports carry different types.",
+    port: "That port is not on the node, or is not on that side of it.",
+    node: "That node is not in the flow."
+  }
+
+  defp refused(reason),
+    do:
+      {:error,
+       %{
+         "_tag" => "FlowEdgeRefused",
+         "message" => @refusals[reason],
+         "reason" => to_string(reason)
+       }}
+
+  # --- grants ------------------------------------------------------------------------
+
+  @doc """
+  Grants node `nodeId` `permission` with `scope` (`FlowGrantInput`), replacing what it
+  had; a flow held only for that lets go. Only a permission the node's type asks for
+  can be granted.
+  """
+  def grant(%{
+        "flowId" => flow_id,
+        "nodeId" => node_id,
+        "permission" => permission,
+        "scope" => scope
+      })
+      when is_binary(node_id) and is_binary(permission) and is_map(scope) do
+    transact(flow_id, fn state ->
+      with {:ok, node} <- grantable(state, node_id, permission) do
+        key = grant_id(node_id, permission)
+        previous = StreamState.get(state, "flowGrant")[key]
+
+        grant = %{
+          "id" => key,
+          "flowId" => flow_id,
+          "nodeId" => node["id"],
+          "permission" => permission,
+          "scope" => Grants.scope(scope),
+          "grantedAt" => Entities.now()
+        }
+
+        if previous && previous["scope"] == grant["scope"],
+          do: {[], {:ok, previous}},
+          else: {[{"flowGrant", key, Patch.diff(previous, grant)}], {:ok, grant}}
+      else
+        error -> {[], error}
+      end
+    end)
+  end
+
+  def grant(_input), do: invalid("flowId, nodeId, permission and scope are required.")
+
+  @doc "Takes back node `nodeId`'s `permission` (`FlowRevokeInput`); the flow is held again."
+  def revoke(%{"flowId" => flow_id, "nodeId" => node_id, "permission" => permission})
+      when is_binary(node_id) and is_binary(permission) do
+    transact(flow_id, fn state ->
+      key = grant_id(node_id, permission)
+
+      if Map.has_key?(StreamState.get(state, "flowGrant"), key),
+        do: {[{"flowGrant", key, Patch.delete()}], {:ok, %{}}},
+        else: {[], {:ok, %{}}}
+    end)
+  end
+
+  def revoke(_input), do: invalid("flowId, nodeId and permission are required.")
+
+  @doc """
+  Whether node `node_id` of the flow may use `value` of `name` under `permission` now,
+  as its run asks before each thing it does (`HalC2.Flows.Grants.allowed?/5`).
+  """
+  def allowed?(flow_id, node_id, permission, name, value) do
+    case Streams.get(stream_id(flow_id), "flowGrant", grant_id(node_id, permission)) do
+      %{"scope" => scope} ->
+        Grants.allowed?(%{{node_id, permission} => scope}, node_id, permission, name, value)
+
+      _ ->
+        false
+    end
+  end
+
+  defp grant_id(node_id, permission), do: node_id <> ":" <> permission
+
+  defp grantable(state, node_id, permission) do
+    with %{} = node <- graph(state).nodes[node_id] || node_not_found(node_id) do
+      if permission in ((NodeTypes.spec(node["type"]) || %{})["permissions"] || []),
+        do: {:ok, node},
+        else: invalid("That node does not ask for #{permission}.")
+    end
+  end
+
+  # Holds the flow `awaitingGrant` while a node needs what no grant covers, and lets go
+  # of that hold once nothing is missing; another hold stays. Decided in the flow's
+  # stream, so holds follow its edits in order.
+  defp settle_grants(flow_id) do
+    Streams.transact(stream_id(flow_id), :flow, fn state ->
+      hold = grant_hold(state)
+
+      update_flow(flow_id, fn
+        %{"held" => %{"code" => code}} = flow when code != "awaitingGrant" -> flow
+        flow -> Map.put(flow, "held", hold)
+      end)
+
+      {[], :ok}
+    end)
+  end
+
+  @doc """
+  The hold a flow with `state` waits on for its grants (`FlowHold` with `missing`), or
+  nil when its nodes have every grant they need.
+  """
+  def grant_hold(state) do
+    nodes = graph(state).nodes
+
+    needs =
+      for {node_id, node} <- nodes,
+          module = NodeTypes.module(node["type"]),
+          module && function_exported?(module, :needs, 1),
+          {permission, scope} <- module.needs(node["config"] || %{}),
+          scope = Grants.scope(scope),
+          scope != %{},
+          into: %{},
+          do: {{node_id, permission}, scope}
+
+    grants =
+      for {_, %{"nodeId" => node_id, "permission" => permission, "scope" => scope}} <-
+            StreamState.get(state, "flowGrant"),
+          into: %{},
+          do: {{node_id, permission}, scope}
+
+    consent = fn node_id, permission, scope ->
+      node = nodes[node_id]
+      NodeTypes.module(node["type"]).consent(node["label"], permission, scope)
+    end
+
+    missing = Grants.missing(needs, grants)
+
+    with %{} = hold <- Grants.hold(missing, consent) do
+      Map.put(
+        hold,
+        "missing",
+        for {node_id, permission, scope} <- missing do
+          %{
+            "nodeId" => node_id,
+            "permission" => permission,
+            "scope" => scope,
+            "consent" => consent.(node_id, permission, scope)
+          }
+        end
+      )
+    end
+  end
+
+  # --- runs --------------------------------------------------------------------------
+
+  @doc """
+  Runs the flow now: the trigger `nodeId` names, or else its manual triggers, or else
+  each of its triggers, given `inputs` as its event. Answers the run's id (the last
+  one's when several triggers fire).
+  """
+  def run_now(%{"flowId" => flow_id} = input) do
+    with {:ok, flow} <- fetch(flow_id),
+         :ok <- not_held(flow) do
+      graph = graph(Streams.state(stream_id(flow_id)))
+      sources = sources(graph)
+
+      fired =
+        cond do
+          id = input["nodeId"] -> Enum.filter(sources, &(&1["id"] == id))
+          manual = Enum.filter(sources, &(&1["type"] == "trigger.manual")) |> nonempty() -> manual
+          true -> sources
+        end
+
+      case fired do
+        [] ->
+          {:error,
+           %{"_tag" => "FlowNotFound", "message" => "The flow has no trigger to run it by."}}
+
+        nodes ->
+          inputs = if is_map(input["inputs"]), do: input["inputs"], else: %{}
+
+          nodes
+          |> Enum.map(fn node ->
+            Live.fire(flow_id, %{
+              node_id: node["id"],
+              payload: inputs,
+              key: "manual:" <> HalC2.Environment.uuid4(),
+              summary: "Run by hand",
+              coalesce: true,
+              by_hand: true
+            })
+          end)
+          |> List.last()
+          |> case do
+            {:ok, run_id} -> {:ok, %{"runId" => run_id}}
+            other -> other
+          end
+      end
+    end
+  end
+
+  def run_now(_input), do: invalid("flowId is required.")
+
+  defp nonempty([]), do: nil
+  defp nonempty(list), do: list
+
+  defp sources(graph) do
+    graph.nodes
+    |> Map.values()
+    |> Enum.filter(&(NodeTypes.spec(&1["type"])["role"] == "source"))
+    |> Enum.sort_by(&{&1["position"]["y"], &1["position"]["x"], &1["id"]})
+  end
+
+  defp not_held(%{"held" => nil}), do: :ok
+
+  defp not_held(%{"held" => hold}),
+    do: {:error, %{"_tag" => "FlowHeld", "message" => hold["reason"], "hold" => hold}}
+
+  def cancel_run(%{"flowId" => flow_id, "runId" => run_id}) do
+    with {:ok, _} <- fetch(flow_id),
+         %{} <- Streams.get(stream_id(flow_id), "flowRun", run_id) || run_not_found(run_id),
+         do: Live.cancel(flow_id, run_id)
+  end
+
+  def cancel_run(_input), do: invalid("flowId and runId are required.")
+
+  def run_value(%{"flowId" => flow_id, "runId" => run_id, "nodeId" => node_id, "port" => port}) do
+    with {:ok, _} <- fetch(flow_id),
+         %{} <- Streams.get(stream_id(flow_id), "flowRun", run_id) || run_not_found(run_id) do
+      case State.output(flow_id, run_id, node_id, port) do
+        %{"type" => _, "value" => _} = value ->
+          {:ok, value}
+
+        _ ->
+          {:error,
+           %{"_tag" => "FlowNotFound", "message" => "That run kept no value for that port."}}
+      end
+    end
+  end
+
+  def run_value(_input), do: invalid("flowId, runId, nodeId and port are required.")
+
+  @doc "The flow as a Mermaid flowchart."
+  def mermaid(flow_id) do
+    with {:ok, _} <- fetch(flow_id) do
+      graph = graph(Streams.state(stream_id(flow_id)))
+
+      ids =
+        graph |> Graph.order() |> Enum.with_index(1) |> Map.new(fn {id, i} -> {id, "n#{i}"} end)
+
+      nodes =
+        for id <- Graph.order(graph) do
+          node = graph.nodes[id]
+          label = node["label"] || (NodeTypes.spec(node["type"]) || %{})["label"] || node["type"]
+          ~s(  #{ids[id]}["#{escape(label)}"])
+        end
+
+      edges =
+        graph.edges
+        |> Map.values()
+        |> Enum.filter(&(ids[&1["from"]["nodeId"]] && ids[&1["to"]["nodeId"]]))
+        |> Enum.sort_by(&{ids[&1["from"]["nodeId"]], ids[&1["to"]["nodeId"]], &1["to"]["port"]})
+        |> Enum.map(fn e ->
+          label = escape("#{e["from"]["port"]} → #{e["to"]["port"]}")
+          ~s(  #{ids[e["from"]["nodeId"]]} -->|"#{label}"| #{ids[e["to"]["nodeId"]]})
+        end)
+
+      {:ok, %{"text" => Enum.join(["flowchart LR" | nodes ++ edges], "\n")}}
+    end
+  end
+
+  defp escape(text), do: text |> String.replace("\"", "#quot;") |> String.replace("\n", " ")
+
+  # --- triggers ----------------------------------------------------------------------
+
+  @doc "Starts the flows whose Slack triggers hear `event` (`HalC2.Slack.Bot`)."
+  def slack_event(event) do
+    for {flow_id, node_id, config} <- Live.armed(:slack),
+        HalC2.Flows.Nodes.Slack.hears?(config, event) do
+      Live.fire(flow_id, %{
+        node_id: node_id,
+        payload: event,
+        key: "slack:#{event["channel"]}:#{event["ts"]}",
+        summary: "#{event["userName"] || event["user"] || "Someone"} in #{event["channel"]}",
+        coalesce: false
+      })
+    end
+
+    :ok
+  end
+
+  @doc """
+  Starts the flows whose alert triggers are on with the alert `HalC2.Push` decided
+  (`%{"type" => "alert", "due", "activity", "sentAt"}`). Each run's receipt is keyed
+  by the alerts it carries, so an evaluation the MC hands over twice starts one run.
+  An alert with nothing due (an activity card on its own) starts no flow.
+  """
+  def alert_event(%{"due" => [_ | _] = due} = event) do
+    key = "alert:" <> Enum.map_join(due, ",", & &1["id"])
+    first = hd(due)
+
+    for {flow_id, node_id, _config} <- Live.armed(:alert) do
+      Live.fire(flow_id, %{
+        node_id: node_id,
+        payload: event,
+        key: key,
+        summary: "#{first["title"] || "An agent"} (#{first["kind"]})",
+        coalesce: false
+      })
+    end
+
+    :ok
+  end
+
+  def alert_event(_event), do: :ok
+
+  @doc """
+  The tools the flows that are on offer agents (`HalC2.Mcp`): one per name, the one
+  `call_tool/2` runs when two flows offer the same name.
+  """
+  def tools do
+    for {_flow_id, _node_id, config} <- offered(),
+        do: HalC2.Flows.Nodes.McpTool.tool(config)
+  end
+
+  defp offered do
+    Live.armed(:mcp)
+    |> Enum.sort_by(fn {flow_id, node_id, _} -> {flow_id, node_id} end)
+    |> Enum.uniq_by(fn {_, _, config} -> HalC2.Flows.Nodes.McpTool.name(config) end)
+  end
+
+  @doc """
+  Runs the flow that offers the tool `name` with `arguments` and answers what its
+  tool answer took, or nil when no flow that is on offers it.
+  """
+  def call_tool(name, arguments) do
+    case Enum.find(offered(), fn {_, _, config} ->
+           HalC2.Flows.Nodes.McpTool.name(config) == name
+         end) do
+      nil ->
+        nil
+
+      {flow_id, node_id, _} ->
+        fired =
+          Live.call(flow_id, %{
+            node_id: node_id,
+            payload: if(is_map(arguments), do: arguments, else: %{}),
+            key: "mcp:" <> HalC2.Environment.uuid4(),
+            summary: "An agent called #{name}",
+            coalesce: false
+          })
+
+        case fired do
+          {:ok, %{"status" => "completed"}, answer} ->
+            {:ok, %{"answer" => answer}}
+
+          {:ok, run, _} ->
+            {:error, "flow_failed", run["error"] || "The flow's run #{run["status"]}."}
+
+          {:error, %{"message" => message}} ->
+            {:error, "flow_failed", message}
+        end
+    end
+  end
+
+  @doc """
+  Fires a flow's schedule trigger from its timer record (`HalC2.ScheduledTasks`) and
+  answers once the run ends: `{:ok, flow_id}` for a completed run, else why not (the
+  timer records any other answer as a failed run, so a scheduled task's history says
+  how its prompt fared, not merely that its run queued). The timer only fires a
+  schedule it armed, which arming only a flow that is on does; a timer run someone
+  asked for by hand (a scheduled task's "run now") fires a paused flow too. The timer
+  starts before flows do, so a record overdue as the MC starts can fire first; that
+  run fails saying so, and the next goes on schedule.
+  """
+  def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
+    with :ok <- started(),
+         {:ok, flow} <- fetch(flow_id),
+         :ok <- not_held(flow),
+         {:ok, %{"status" => "completed"}, _answer} <-
+           Live.call(flow_id, %{
+             node_id: node_id,
+             payload: %{"firedAt" => Entities.now()},
+             key: "schedule:" <> fire_key,
+             summary: "On schedule",
+             coalesce: true,
+             by_hand: String.ends_with?(fire_key, ":manual")
+           }) do
+      {:ok, flow_id}
+    else
+      # The key already started its run: a fire delivered twice answers that run.
+      {:ok, run_id} when is_binary(run_id) -> {:ok, flow_id}
+      {:ok, run, _answer} -> {:error, node_error(run) || "The flow's run #{run["status"]}."}
+      {:error, %{"message" => message}} -> {:error, message}
+    end
+  end
+
+  def scheduled(_task, _fire_key), do: {:error, "The task names no flow."}
+
+  # A run's failed node's own message, without the label the run's error
+  # carries: a scheduled task's history reads the error's message, as it
+  # always has ("Thread not found.", not who hit it).
+  defp node_error(run) do
+    failed =
+      (run["nodes"] || %{})
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.find_value(fn
+        {_id, %{"status" => "failed", "error" => error}} -> error
+        _ -> nil
+      end)
+
+    failed || run["error"]
+  end
+
+  defp started do
+    if Process.whereis(HalC2.Flows.Lives),
+      do: :ok,
+      else: {:error, %{"message" => "Flows had not started yet on this MC."}}
+  end
+
+  # --- boot --------------------------------------------------------------------------
+
+  @doc """
+  Fails what a stop cut off: every run of every flow still queued, running or waiting
+  ends failed, saying `reason` (by default, that the MC restarted). Run as the MC starts
+  flows, and again whenever the processes they run in restart, before any starts again.
+  """
+  def fail_cut_off(reason \\ nil) do
+    cut_off =
+      if reason, do: &HalC2.Flows.Run.cut_off(&1, reason), else: &HalC2.Flows.Run.cut_off/1
+
+    for flow <- list() do
+      Streams.transact(stream_id(flow["id"]), :flow, fn state ->
+        changes =
+          for run <- StreamState.list(state, "flowRun"),
+              run["status"] in ~w(queued running waiting),
+              do: {"flowRun", run["id"], Patch.diff(run, cut_off.(run))}
+
+        {changes, :ok}
+      end)
+    end
+
+    :ok
+  end
+
+  @doc """
+  Deletes the flows of plugins removed while the MC was down, starts the flows that are
+  on, and drops timer records no flow's schedule stands behind any more. Scheduled
+  tasks an older MC saved become flows first (`migrate_scheduled_tasks/0`), so they
+  start — and are aimed — as the flows they now are.
+  """
+  def boot do
+    migrate_scheduled_tasks()
+
+    # The plugins' scan ran before flows started, so it pruned nothing. With no plugin
+    # host here (a test's), nothing is pruned.
+    case HalC2.Plugins.installed() do
+      nil -> :ok
+      installed -> Shipped.prune(installed)
+    end
+
+    # The running plugins' flows, and every flow's hold, before any is armed.
+    Shipped.refresh()
+    on = for flow <- list(), flow["enabled"], do: flow["id"]
+    Enum.each(on, &Live.ensure/1)
+
+    # An MC without its timer (a test's) has no records to drop.
+    if Process.whereis(HalC2.ScheduledTasks) do
+      prune_timer_records()
+      HalC2.ScheduledTasks.refresh_all()
+    end
+
+    :ok
+  end
+
+  # A timer record stands while its flow has the schedule node it names, turned off
+  # with a flow that is off; a record whose flow or node is gone goes.
+  defp prune_timer_records do
+    for task <- HalC2.ScheduledTasks.flow_tasks() do
+      %{"flowId" => flow_id, "nodeId" => node_id} = task["flow"]
+      flow = get(flow_id)
+      node = flow && graph(Streams.state(stream_id(flow_id))).nodes[node_id]
+
+      cond do
+        node == nil or node["type"] != "trigger.schedule" ->
+          HalC2.ScheduledTasks.delete(%{"id" => task["id"]})
+
+        (not flow["enabled"] or flow["held"] != nil) and task["enabled"] ->
+          HalC2.ScheduledTasks.set_enabled(%{"id" => task["id"], "enabled" => false})
+
+        true ->
+          :ok
+      end
+    end
+  end
+
+  @doc """
+  Makes a flow of every scheduled task saved before scheduled tasks were flows: a
+  schedule trigger sending its prompt (`agent.send`), with the task's id, title,
+  schedule, destination and launch settings. Done once per task — its record becomes
+  the trigger's timer record with its next run and history kept
+  (`HalC2.ScheduledTasks.migrated/3`), so nothing fires early, late or twice for the
+  move. A task whose flow is already there (an MC stopped mid-move) is finished, not
+  remade. One that cannot be made is logged and left for the next start.
+  """
+  def migrate_scheduled_tasks do
+    if Process.whereis(HalC2.ScheduledTasks) do
+      for task <- HalC2.ScheduledTasks.prompt_tasks() do
+        try do
+          migrate_scheduled_task(task)
+        rescue
+          error ->
+            require Logger
+
+            Logger.error(
+              "scheduled task #{task["id"]} did not become a flow: #{Exception.message(error)}"
+            )
+        catch
+          :exit, reason ->
+            require Logger
+            Logger.error("scheduled task #{task["id"]} did not become a flow: #{inspect(reason)}")
+        end
+      end
+
+      finish_interrupted_moves()
+    end
+
+    :ok
+  end
+
+  # A move converts a task's record before it turns its flow on, leaving
+  # `flowEnablePending` on the record until the flow is armed
+  # (`HalC2.ScheduledTasks`). A record still carrying it, still enabled,
+  # whose flow is off and unheld is a move an MC stop cut in two: turn the
+  # flow on, as the move was about to, so the task keeps the state it was
+  # saved with. Nothing else reads the mark — a task paused since has no
+  # mark (arming cleared it) or a record that is off, and stays paused. One
+  # that cannot be turned on is logged and left, marked, for the next start.
+  defp finish_interrupted_moves do
+    for task <- HalC2.ScheduledTasks.flow_tasks(),
+        task["flowEnablePending"] == true,
+        task["enabled"] == true,
+        %{"flowId" => flow_id} = task["flow"],
+        flow = get(flow_id),
+        flow != nil,
+        flow["enabled"] == false,
+        flow["held"] == nil do
+      try do
+        set_enabled(flow_id, true)
+      rescue
+        error ->
+          require Logger
+
+          Logger.error(
+            "scheduled task #{flow_id} was not turned back on after its move: #{Exception.message(error)}"
+          )
+      catch
+        :exit, reason ->
+          require Logger
+
+          Logger.error(
+            "scheduled task #{flow_id} was not turned back on after its move: #{inspect(reason)}"
+          )
+      end
+    end
+
+    :ok
+  end
+
+  defp migrate_scheduled_task(task) do
+    id = task["id"]
+
+    flow =
+      case get(id) do
+        nil ->
+          {:ok, flow} = create(task["title"] || "Scheduled task", id, task["createdAt"])
+          flow
+
+        flow ->
+          flow
+      end
+
+    nodes = graph(Streams.state(stream_id(id))).nodes
+
+    schedule_node =
+      Enum.find(Map.values(nodes), &(&1["type"] == "trigger.schedule")) ||
+        add_migrated_node(id, "trigger.schedule", 0, schedule_config(task["schedule"]))
+
+    send_node =
+      Enum.find(
+        Map.values(nodes),
+        &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+      ) || add_migrated_node(id, "agent.send", 300, send_config(task))
+
+    {:ok, _} =
+      connect(%{
+        "flowId" => id,
+        "from" => %{"nodeId" => schedule_node["id"], "port" => "event"},
+        "to" => %{"nodeId" => send_node["id"], "port" => "event"}
+      })
+
+    # The record becomes the trigger's timer record before the flow is turned on, so
+    # arming it builds on its next run and history rather than aiming afresh.
+    :ok =
+      HalC2.ScheduledTasks.migrated(
+        id,
+        Live.task_id(id, schedule_node["id"]),
+        schedule_node["id"]
+      )
+
+    if task["enabled"] and not flow["enabled"], do: set_enabled(id, true)
+    :ok
+  end
+
+  defp add_migrated_node(flow_id, type, x, config) do
+    {:ok, node} =
+      add_node(
+        %{
+          "flowId" => flow_id,
+          "type" => type,
+          "position" => %{"x" => x, "y" => 0},
+          "config" => config
+        },
+        false
+      )
+
+    node
+  end
+
+  # A schedule trigger's config for a scheduled task's schedule. The nils clear the
+  # other kind's keys on an update (`update_node/1` deletes a key set to nil);
+  # `add_node/1` drops them on a creation.
+  @doc "A schedule trigger's config for a scheduled task's schedule."
+  def schedule_config(%{"type" => "fixed_time", "timeOfDay" => time} = schedule) do
+    %{
+      "timeOfDay" => time,
+      "weekdays" => List.wrap(schedule["weekdays"]),
+      "everyMinutes" => nil,
+      "everyMs" => nil
+    }
+  end
+
+  def schedule_config(%{"type" => "interval", "everyMs" => ms}) when is_integer(ms) do
+    %{"everyMs" => ms, "everyMinutes" => ms / 60_000, "timeOfDay" => nil, "weekdays" => nil}
+  end
+
+  def schedule_config(_schedule), do: %{"everyMinutes" => 60}
+
+  # A task-backed schedule holds its interval as both `everyMs` and
+  # `everyMinutes` (`schedule_config/1` writes the pair, and the read prefers
+  # the milliseconds, which is how a legacy count under the minute floor
+  # reads back). An edit that sets only the minutes the editor exposes must
+  # not leave the stale millisecond count in charge, and one that sets only
+  # milliseconds refreshes the minutes beside it, as a task save writes them.
+  defp edited_schedule(config, "trigger.schedule", changes) do
+    cond do
+      changes["everyMinutes"] != nil and changes["everyMs"] == nil ->
+        Map.delete(config, "everyMs")
+
+      is_integer(changes["everyMs"]) and changes["everyMinutes"] == nil ->
+        Map.put(config, "everyMinutes", changes["everyMs"] / 60_000)
+
+      true ->
+        config
+    end
+  end
+
+  defp edited_schedule(config, _type, _changes), do: config
+
+  # The minute floor every schedule keeps (`HalC2.ScheduledTasks` refuses to
+  # arm a new or changed interval under it): such an interval is refused
+  # here, where the editor sees the refusal, instead of saving a node whose
+  # timer then never exists. A schedule an older MC saved under the floor
+  # may still be saved while it is the node's schedule unchanged, as its
+  # rearming is allowed, so an edit is judged against the node it replaces
+  # (`previous`, nil for a new node) — which `validate/1` alone cannot see.
+  defp schedule_floor("trigger.schedule", previous, config) do
+    schedule = HalC2.Flows.Nodes.Schedule.schedule(config)
+
+    unchanged =
+      previous != nil and schedule == HalC2.Flows.Nodes.Schedule.schedule(previous)
+
+    case schedule do
+      %{"type" => "interval", "everyMs" => ms}
+      when is_integer(ms) and ms < 60_000 and not unchanged ->
+        {:error, "The schedule's interval must be at least a minute."}
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp schedule_floor(_type, _previous, _config), do: :ok
+
+  @doc "A prompt-sending node's config for a scheduled task's destination and launch."
+  def send_config(task) do
+    %{
+      "scheduledTask" => true,
+      "prompt" => task["prompt"],
+      "projectId" => task["projectId"],
+      "threadId" => task["threadId"],
+      "title" => task["title"],
+      "workspaceStrategy" => task["workspaceStrategy"],
+      "modelSelection" => task["modelSelection"],
+      "runtimeMode" => task["runtimeMode"],
+      "interactionMode" => task["interactionMode"],
+      "createdBy" => task["createdBy"] || "user",
+      "creationSource" => task["creationSource"] || "web"
+    }
+  end
+
+  # --- errors ------------------------------------------------------------------------
+
+  def not_found(id),
+    do: {:error, %{"_tag" => "FlowNotFound", "message" => "There is no flow #{id}."}}
+
+  defp node_not_found(id),
+    do: {:error, %{"_tag" => "FlowNotFound", "message" => "There is no node #{id} in the flow."}}
+
+  defp run_not_found(id),
+    do: {:error, %{"_tag" => "FlowNotFound", "message" => "There is no run #{id} of the flow."}}
+
+  defp invalid(message), do: {:error, message}
+end

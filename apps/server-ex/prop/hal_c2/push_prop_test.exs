@@ -1,14 +1,21 @@
+for file <- ~w(crypto payload web_push_plugin),
+    do: Code.require_file("../../../../plugins/web-push/mc/#{file}.ex", __DIR__)
+
 defmodule HalC2.PushPropTest do
   @moduledoc """
-  `HalC2.Push` against a model of two phones' registrations and three threads whose
-  agents finish turns: phones register (muting some threads, with or without quiet
-  hours from 22:00 to 07:00) and unregister, an endpoint starts answering 410, the clock
-  moves, and the service restarts, also with a turn finishing while it is down.
+  Push — `HalC2.Push` deciding the alerts and the web-push plugin
+  (`HalC2Plugins.WebPush`, its real package code) delivering them — against a model
+  of two phones' registrations and three threads whose agents finish turns: phones
+  register (muting some threads, with or without quiet hours from 22:00 to 07:00) and
+  unregister, an endpoint starts answering 410, the clock moves, and both services
+  restart, also with a turn finishing while the core is down. The core's alert events
+  go straight to the plugin (its `:emit`), and the plugin reads the registrations
+  from the core and drops them through it, as it does through the host.
 
-  The phones' endpoints are this test: the service's `post` decrypts what it is given
+  The phones' endpoints are this test: the plugin's `post` decrypts what it is given
   with the phone's key and notes the alert, or answers `:gone` for a dead endpoint. The
-  clock is the model's. After every command the test drains the service, so the model
-  can say exactly which alerts each phone got. The promises checked:
+  clock is the model's, for both services. After every command the test drains both,
+  so the model can say exactly which alerts each phone got. The promises checked:
 
     * a phone is alerted only while registered, never about a thread it muted, and
       about each finished turn exactly once;
@@ -16,10 +23,10 @@ defmodule HalC2.PushPropTest do
       together, grouped, when they end; a thread muted meanwhile is left out;
     * an endpoint that answers 410 is dropped and gets nothing more until the phone
       registers again;
-    * registrations survive a restart, and a turn that finished before the service
+    * registrations survive a restart, and a turn that finished before the core
       started is not alerted (pingdotgg/t3code#13340), nor is what another MC had when
-      its rows first arrive; alerts held across a restart are kept and sent when the
-      quiet hours allow.
+      its rows first arrive; alerts held across a restart (the plugin's own file of
+      them) are kept and sent when the quiet hours allow.
   """
 
   use ExUnit.Case, async: false
@@ -27,7 +34,7 @@ defmodule HalC2.PushPropTest do
   use PropCheck.StateM
 
   alias HalC2.Push
-  alias HalC2.Push.WebPush
+  alias HalC2Plugins.WebPush.Crypto, as: WebPush
 
   @moduletag timeout: :infinity
 
@@ -48,23 +55,79 @@ defmodule HalC2.PushPropTest do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
         home = scratch_home()
-        setup_case()
+        setup_case(home)
 
         HalC2.Prop.start_services([
           {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
           HalC2.Streams,
           HalC2.Shell,
-          {Push, clock: &clock/0, post: &post/3, sleep: fn _ -> :ok end}
+          {Push, clock: &clock/0, emit: &HalC2Plugins.WebPush.deliver_event/1},
+          {HalC2Plugins.WebPush, %{}}
         ])
 
         create_threads()
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
+        Application.delete_env(:hal_c2, :web_push)
         File.rm_rf!(home)
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
         |> aggregate(command_names(cmds))
+      end
+    end
+  end
+
+  # One evaluation can carry more due alerts than the plugin's per-phone
+  # remembered window (256 ids). Heard both ways — as a channel notification
+  # and through its own `web-push.notify` flow node — every alert in it must
+  # still reach the phone once: the state machine above never builds a batch
+  # that large, so this draws the batch size across the window instead.
+  property "a batch larger than the remembered window heard both ways is pushed once",
+    numtests: HalC2.Prop.numtests(25) do
+    forall n <- oneof([choose(1, 5), choose(250, 280)]) do
+      trap_exit do
+        home = scratch_home()
+        setup_case(home)
+
+        HalC2.Prop.start_services([
+          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+          HalC2.Streams,
+          HalC2.Shell,
+          {Push, clock: &clock/0, emit: &HalC2Plugins.WebPush.deliver_event/1},
+          {HalC2Plugins.WebPush, %{}}
+        ])
+
+        _ = register("s1", [], false, 1)
+
+        due =
+          for i <- 1..n do
+            %{
+              "id" => "b#{i}",
+              "kind" => "completed",
+              "title" => "B#{i}",
+              "environmentId" => "env",
+              "threadId" => "bt#{i}"
+            }
+          end
+
+        event = %{"type" => "alert", "due" => due, "activity" => nil, "sentAt" => @start}
+        HalC2Plugins.WebPush.deliver_event(event)
+        :ok = HalC2Plugins.WebPush.drain()
+        {:ok, %{}} = HalC2Plugins.WebPush.NotifyNode.run(%{"event" => event}, %{}, %{})
+
+        got =
+          case :ets.lookup(__MODULE__, {:alert, "s1"}) do
+            [{{:alert, "s1"}, titles}] -> titles
+            [] -> []
+          end
+
+        HalC2.Prop.stop_services()
+        Application.delete_env(:hal_c2, :web_push)
+        File.rm_rf!(home)
+
+        (got == Enum.map(1..n, &"b#{&1}"))
+        |> when_fail(IO.puts("batch of #{n}: got #{inspect(got)}"))
       end
     end
   end
@@ -244,6 +307,7 @@ defmodule HalC2.PushPropTest do
     observe(fn ->
       set_clock(at)
       HalC2.Prop.restart_service(Push)
+      HalC2.Prop.restart_service(HalC2Plugins.WebPush)
     end)
   end
 
@@ -290,10 +354,11 @@ defmodule HalC2.PushPropTest do
   def join_empty,
     do: observe(fn -> send(Push, {:hal_c2_shell, {:rows, :"pa@prop.invalid", []}}) end)
 
-  # Runs `fun`, drains the service, and returns the alerts each phone got meanwhile.
+  # Runs `fun`, drains both services, and returns the alerts each phone got meanwhile.
   defp observe(fun) do
     fun.()
     :ok = Push.drain()
+    :ok = HalC2Plugins.WebPush.drain()
 
     for {{:alert, session}, titles} <- :ets.tab2list(__MODULE__),
         into: %{},
@@ -327,11 +392,22 @@ defmodule HalC2.PushPropTest do
 
   # --- the phones and the clock ---------------------------------------------------
 
-  defp setup_case do
+  defp setup_case(home) do
     if :ets.whereis(__MODULE__) != :undefined, do: :ets.delete(__MODULE__)
     :ets.new(__MODULE__, [:named_table, :public, :set])
     :ets.insert(__MODULE__, {:clock, @start})
     :persistent_term.put({__MODULE__, :endpoints}, %{})
+
+    # The plugin's outside: this clock and these phones, the registrations read
+    # from the core and dropped through it, its held alerts in the case's home.
+    Application.put_env(:hal_c2, :web_push,
+      clock: &clock/0,
+      post: &post/3,
+      sleep: fn _ -> :ok end,
+      subscriptions: &Push.registrations/0,
+      drop: &Push.unregister/1,
+      held_path: Path.join(home, "held.json")
+    )
 
     for session <- @sessions do
       {public, private} = :crypto.generate_key(:ecdh, :prime256v1)

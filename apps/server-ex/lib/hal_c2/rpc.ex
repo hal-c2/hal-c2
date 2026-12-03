@@ -211,7 +211,9 @@ defmodule HalC2.Rpc do
   def handle("device.detail", input), do: HalC2.Devices.detail(input)
   def handle("device.action", input), do: HalC2.Devices.action(input)
   def handle("slack." <> method, input), do: HalC2.Slack.handle(method, input)
+  def handle("integrations.aws." <> method, input), do: HalC2.Aws.handle(method, input)
   def handle("space." <> method, input), do: HalC2.Space.Rpc.handle(method, input)
+  def handle("flow." <> method, input), do: HalC2.Flows.Rpc.handle(method, input)
   def handle("mermaid.render", input), do: HalC2.Mermaid.handle(input)
   def handle("scheduledTasks.list", input), do: HalC2.ScheduledTasks.list(input)
   def handle("scheduledTasks.upsert", input), do: HalC2.ScheduledTasks.upsert(input)
@@ -479,8 +481,9 @@ defmodule HalC2.Rpc do
     projects.searchContents projects.searchEntries filesystem.browse files.localPath
     agentSessions.scan
     assets.createUrl mcpApps.toolInfo mcpApps.readResource vcs.refreshStatus vcs.listRefs preview.list device.list device.detail
-    slack.status slack.manifest space.list space.files.list space.page.exportMarkdown space.page.history
+    slack.status slack.manifest integrations.aws.status space.list space.files.list space.page.exportMarkdown space.page.history
     space.page.version space.image.providers mermaid.render
+    flow.nodeTypes flow.run.value flow.mermaid
   )
   @pull_request_writes ~w(
     runAction update comment updateComment submitReview replyToThread setThreadResolution
@@ -517,7 +520,7 @@ defmodule HalC2.Rpc do
     do: ["orchestration:operate", "terminal:operate"]
 
   def required_scopes("projects.mutate", %{"type" => "project.update"} = payload) do
-    if Map.has_key?(payload, "workspaceRoot"),
+    if Map.has_key?(payload, "workspaceRoot") or Map.has_key?(payload, "trusted"),
       do: ["orchestration:operate", "terminal:operate"],
       else: ["orchestration:operate"]
   end

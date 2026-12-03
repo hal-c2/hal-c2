@@ -91,6 +91,7 @@ static ROWS: &[Row] = rows![
     "autoResumeLimitedThreads", false, false;
     "snoozeLimitedThreads", false, false;
     "sidebarAutoSettleOnMerge", false, true;
+    "pullRequestWakesEnabled", false, true;
     "sidebarAutoSettleAfterDays", false, 3;
     "sidebarShowSettledPluginThreads", false, false;
     "sidebarWorkingShelfEnabled", true, true;
@@ -116,6 +117,9 @@ static ROWS: &[Row] = rows![
     "newWorktreesStartFromOrigin", false, true;
     "addProjectBaseDirectory", false, "";
     "enableAgentBrowserAccess", false, true;
+    // MCP connectors (McpConnectorsSettings): the whole list is one value.
+    "mcpConnectors", false, [];
+    "disabledMcpConnectors", false, [];
     "confirmThreadUnpin", true, false;
     "confirmThreadArchive", true, false;
     "confirmThreadDelete", true, true;
@@ -173,6 +177,7 @@ pub fn project_overridable(key: &str) -> bool {
             | "sidebarAutoSettleAfterDays"
             | "continueThreadsAfterServerUpdate"
             | "responseStreamingMode"
+            | "disabledMcpConnectors"
     )
 }
 

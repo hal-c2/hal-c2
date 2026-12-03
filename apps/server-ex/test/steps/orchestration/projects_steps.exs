@@ -81,6 +81,51 @@ defmodule HalC2.Steps.Orchestration.Projects do
     context
   end
 
+  step "project {string} is untrusted", %{args: [id]} = context do
+    assert stored(id)["trusted"] == false
+    assert shell_row(context, id)["trusted"] == false
+    context
+  end
+
+  # A project with no record would read as trusted (`HalC2.Projects.trusted?(nil)`).
+  step "project {string} is trusted", %{args: [id]} = context do
+    assert %{} = project = stored(id)
+    assert HalC2.Projects.trusted?(project)
+    context
+  end
+
+  step "the user trusts {string}", %{args: [id]} = context do
+    mutate(context, %{"type" => "project.update", "projectId" => id, "trusted" => true})
+  end
+
+  step "the user marks {string} untrusted", %{args: [id]} = context do
+    mutate(context, %{"type" => "project.update", "projectId" => id, "trusted" => false})
+  end
+
+  step "{string} is marked untrusted", %{args: [title]} = context do
+    %{id: id} = World.project(context, title)
+    mutate(context, %{"type" => "project.update", "projectId" => id, "trusted" => false})
+  end
+
+  step "{string} is marked trusted", %{args: [title]} = context do
+    %{id: id} = World.project(context, title)
+    mutate(context, %{"type" => "project.update", "projectId" => id, "trusted" => true})
+  end
+
+  step "project {string} existed before workspace trust", %{args: [id]} = context do
+    context = World.create_project(context, id)
+
+    :ok =
+      HalC2.Streams.transact(id, :project, fn state ->
+        current = HalC2.StreamState.get(state, "project")[id]
+        next = Map.delete(current, "trusted")
+        {[{"project", id, HalC2.Patch.diff(current, next)}], :ok}
+      end)
+
+    HalC2.Streams.flush_shell(id)
+    context
+  end
+
   step "project {string} has that title, default model and script", %{args: [id]} = context do
     assert {:ok, project} = context.reply
     assert Map.take(project, Map.keys(context.expected)) == context.expected
@@ -461,7 +506,39 @@ defmodule HalC2.Steps.Orchestration.Projects do
     context
   end
 
+  # --- icon and scripts ------------------------------------------------------------
+
+  step "a client sets the icon of {string} to the monogram {string}",
+       %{args: [id, text]} = context do
+    mutate(context, %{
+      "type" => "project.update",
+      "projectId" => id,
+      "projectIcon" => %{"kind" => "monogram", "text" => text, "color" => "violet"}
+    })
+  end
+
+  step "a client adds a script to {string} with the id {string}",
+       %{args: [id, script_id]} = context do
+    scripts = (stored(id)["scripts"] || []) ++ [Map.put(script(), "id", script_id)]
+    mutate(context, %{"type" => "project.update", "projectId" => id, "scripts" => scripts})
+  end
+
   # --- shared folders ---------------------------------------------------------------
+
+  step "a client creates another project for {string}", %{args: [folder]} = context do
+    context = World.create_project(context, "p2")
+    mapped = Mc.Host.path(context, folder)
+
+    {created, context} =
+      World.call(context, "projects.mutate", %{
+        "type" => "project.create",
+        "projectId" => "p3",
+        "workspaceRoot" => mapped,
+        "commandId" => "create-p3"
+      })
+
+    Map.merge(context, %{replies: [created], folder: Path.expand(mapped)})
+  end
 
   step "a client creates or moves another project to {string}", %{args: [folder]} = context do
     context = World.create_project(context, "p2")

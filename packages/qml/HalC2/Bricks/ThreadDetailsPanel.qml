@@ -287,6 +287,22 @@ Rectangle {
                 onClicked: Shell.dispatch("workspace.openInEditor", {})
             }
 
+            Text {
+                Layout.fillWidth: true
+                visible: Shell.state.workspace?.projectTrusted === false
+                text: qsTr("This project is untrusted. Setup scripts and repository environment commands are deferred, and actions ask before trusting it.")
+                color: Theme.palette.color("warningForeground", "#f59e0b")
+                font.pixelSize: Theme.type.meta.size
+                wrapMode: Text.Wrap
+            }
+            ActionRow {
+                objectName: "threadDetailsTrustProject"
+                visible: Shell.state.workspace?.projectTrusted === false
+                iconName: "shield-check"
+                text: qsTr("Trust project")
+                onClicked: Shell.dispatch("workspace.trustProject")
+            }
+
             Heading {
                 visible: root.actions !== null
                 text: qsTr("Actions")

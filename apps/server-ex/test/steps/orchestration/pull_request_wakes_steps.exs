@@ -25,6 +25,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
        %{args: [title, repository]} = context do
     context = World.create_project(context, title)
     World.github_remote(context, World.project(context, title).root, repository)
+    # A wake reads the user's switch from the settings and wakes nothing
+    # while they cannot say.
+    Mc.ensure(HalC2.Settings)
     Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
     Mc.ensure(HalC2.PullRequests.Wakes)
 
@@ -160,6 +163,23 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     end)
   end
 
+  # The user's switch for the wakes: the MC's settings document, as a client
+  # writes it. Turning them on is left to the wakes' own settings watch: no
+  # check or sweep is asked for here, only a drain of what the change sent
+  # them, so the scenario fails if the notification does not sweep by itself.
+  step "the user has turned pull request wakes off", context do
+    Mc.ensure(HalC2.Settings)
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", false))
+    context
+  end
+
+  step "the user turns pull request wakes on", context do
+    Mc.ensure(HalC2.Settings)
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", true))
+    _ = :sys.get_state(HalC2.PullRequests.Wakes)
+    await_turns(context)
+  end
+
   step "the host cannot be reached", context do
     World.cli_rules(context, %{
       "args" => ["api graphql"],
@@ -199,6 +219,20 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     })
     |> Map.delete(:working)
     |> check()
+  end
+
+  # The owner's comment already woke the thread once, and that wake was counted.
+  step "the agent of {string} was woken for a comment from the owner",
+       %{args: [thread]} = context do
+    [pr] = Map.keys(context.prs)
+    context |> change(pr, "the owner comments") |> read() |> woken_once(thread, pr)
+  end
+
+  # CodeRabbit's summary comment already woke the thread once, and that wake was counted.
+  step "the agent of {string} was woken for CodeRabbit's summary comment",
+       %{args: [thread]} = context do
+    [pr] = Map.keys(context.prs)
+    context |> change(pr, "CodeRabbit comments") |> read() |> woken_once(thread, pr)
   end
 
   # --- outcomes ---------------------------------------------------------------------
@@ -260,6 +294,12 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   step "thread {string} still shows {string} as open", %{args: [thread, pr]} = context do
     link = Enum.find(links(context, thread), &(name(&1) == pr))
     assert link["snapshot"]["state"] == "open"
+    context
+  end
+
+  step "thread {string} shows {string} with failing checks", %{args: [thread, pr]} = context do
+    link = Enum.find(links(context, thread), &(name(&1) == pr))
+    assert link["snapshot"]["checksState"] == "failing"
     context
   end
 
@@ -334,6 +374,15 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
         "the owner comments" ->
           comment(pr_state, at, "owner-1", "User", "OWNER")
 
+        "the owner edits that comment" ->
+          update_in(pr_state, ["comments", "nodes"], fn nodes ->
+            Enum.map(nodes, fn node ->
+              if get_in(node, ["author", "login"]) == "owner-1",
+                do: Map.put(node, "lastEditedAt", at),
+                else: node
+            end)
+          end)
+
         "a collaborator comments" ->
           comment(pr_state, at, "collaborator-1", "User", "COLLABORATOR")
 
@@ -348,6 +397,21 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
         "Codex comments" ->
           comment(pr_state, at, "chatgpt-codex-connector", "Bot", "NONE")
+
+        "CodeRabbit reviews" ->
+          review(pr_state, at, "COMMENTED", "coderabbitai", "Bot", "NONE")
+
+        "CodeRabbit comments" ->
+          comment(pr_state, at, "coderabbitai", "Bot", "NONE")
+
+        "CodeRabbit edits its summary comment" ->
+          update_in(pr_state, ["comments", "nodes"], fn nodes ->
+            Enum.map(nodes, fn node ->
+              if get_in(node, ["author", "login"]) == "coderabbitai",
+                do: Map.put(node, "lastEditedAt", at),
+                else: node
+            end)
+          end)
 
         "a contributor from outside the repository comments" ->
           comment(pr_state, at, "outsider", "User", "CONTRIBUTOR")
@@ -376,11 +440,32 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     })
   end
 
-  defp checks(pr, state),
-    do:
-      put_in(pr, ["commits", "nodes"], [
-        %{"commit" => %{"statusCheckRollup" => %{"state" => state}}}
-      ])
+  # A failing rollup names its failed check, as GitHub's contexts do.
+  defp checks(pr, state) do
+    rollup = %{"state" => state}
+
+    rollup =
+      if state == "FAILURE" do
+        Map.put(rollup, "contexts", %{
+          "nodes" => [
+            %{
+              "__typename" => "CheckRun",
+              "name" => "ci/test",
+              "status" => "COMPLETED",
+              "conclusion" => "FAILURE",
+              "startedAt" => pr["updatedAt"],
+              "completedAt" => pr["updatedAt"],
+              "detailsUrl" => "https://github.com/acme/app/actions/runs/42",
+              "checkSuite" => %{"workflowRun" => nil}
+            }
+          ]
+        })
+      else
+        rollup
+      end
+
+    put_in(pr, ["commits", "nodes"], [%{"commit" => %{"statusCheckRollup" => rollup}}])
+  end
 
   defp comment(pr, at, login, type, association) do
     node = %{
@@ -459,7 +544,11 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   defp check(context) do
     flush(context)
     :ok = HalC2.PullRequests.Wakes.sweep()
+    await_turns(context)
+  end
 
+  # Every turn a wake started has ended.
+  defp await_turns(context) do
     for {title, _id} <- context.threads do
       World.await_thread(context, title, fn state ->
         not Enum.any?(

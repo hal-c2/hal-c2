@@ -559,6 +559,22 @@ pub fn register(steps: &mut Steps) {
 
 fn register_markdown(steps: &mut Steps) {
     steps.step(
+        "only the wikilink outside the code is drawn as a link",
+        |world, _, _| {
+            let page = draw_page(world)?;
+            let said = "``[[Roadmap]]`` is how [[Roadmap|the plan]] is linked.";
+            shown_of(world, page, "spaceBlockText:", said)?;
+            let block = shown_of(world, page, "spaceBlock:", said)?;
+            let drawn = string_of(world, block, "drawnSource");
+            expect!(
+                drawn
+                    == "``[[Roadmap]]`` is how [the plan](hal-c2-space-wiki://Roadmap) is linked.",
+                "the block draws {drawn:?}"
+            );
+            Ok(())
+        },
+    );
+    steps.step(
         &format!("the page {Q} holds a table the page does not model yet"),
         |world, c, _| given_block(world, &c[0], "raw", TABLE, false),
     );

@@ -40,8 +40,7 @@
       "key": "port",
       "label": "Port",
       "type": "number",
-      "default": 8317,
-      "description": "The port the proxy listens on, on 127.0.0.1 only."
+      "description": "The port the proxy listens on, on 127.0.0.1 only. Left empty, the plugin picks one no other program on this machine uses, another MC's proxy included, and keeps it."
     },
     {
       "key": "url",

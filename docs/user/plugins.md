@@ -86,7 +86,9 @@ format, and one bound to `Format.relative` moves on once a minute.
 Some plugins do work on a machine rather than in one app, such as
 [agent code review](code-review.md), the [planner](planner.md), the
 [issue tracker](issue-tracker.md), [maintenance](maintenance.md), the
-[office](office.md) and [CLIProxyAPI](#cliproxyapi). They are
+[office](office.md), [memory](memory.md), [CLIProxyAPI](#cliproxyapi),
+[browser import](browser-import.md) and [web push](web-push.md), which carries
+the MC's alerts to your phones. They are
 folders with a `plugin.json`, and each MC runs its own: put the folder in
 `plugins` under the MC's data directory
 (`~/.local/share/hal-c2/elixir/plugins/` on Linux). **Settings → Plugins** lists
@@ -94,7 +96,20 @@ them under the machine that has them, with what they do, who made them and
 screenshots. A folder you put there later shows up after **Look for plugins**
 beside the machine's name, or the MC's next in-place update.
 
-Such a plugin is off until you turn it on. Turning it on shows what it asks to
+Some of these plugins ship with HAL-C2 itself. Their entry says **Bundled
+with HAL-C2**: they come with every MC, you can turn them on or off, and
+there is nothing to remove. A folder in the MC's `plugins` with the same name takes
+the bundled one's place until you remove it. A bundled plugin that took over
+something HAL-C2 itself used to do keeps working as it did: if you used the
+old thing, its plugin is on after the update with your settings moved into
+it, and only something new it asks for waits for you.
+
+A plugin you add yourself is off until you turn it on; it cannot turn itself
+on. (A bundled plugin that replaces something that was on by default is on
+until you turn it off, unless you had turned that thing off: then the plugin
+stays off after the update. A folder that takes a bundled plugin's place
+keeps that plugin's default; a new name of your own still starts off.)
+Turning it on shows what it asks to
 do, such as commenting on pull requests or starting threads, and why. It runs
 only if you accept, and an update that asks for more waits until you accept
 again. Plugins that run code on the MC say so: they can do anything the MC can.
@@ -276,6 +291,11 @@ the proxy's log.
   `plugin_cliproxyapi_codex` stays yours, and the page says it was not added. Each
   machine runs its own proxy and instances: the plugin does not change instances on
   other machines of a cluster.
+- **Its port.** Leave **Port** empty and the plugin picks one no other program on
+  the machine uses and keeps it, so several MCs on one machine each run their own
+  proxy; if something takes it later, the plugin moves to another and the provider
+  instances follow. A port you set yourself that another program holds stops the
+  proxy with a message saying so: set another, or clear it.
 - **A refused management key** (with **Connect**) is not tried again by itself,
   since the proxy locks out an address that keeps failing. Fix the key in the
   plugin's settings, or click **Retry** on the page.

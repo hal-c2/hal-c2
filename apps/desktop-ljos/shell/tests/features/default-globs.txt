@@ -800,6 +800,10 @@ settings/scheduled-tasks.feature
 settings/source-control.feature
 settings/source-control-writing.feature
 settings/integrations.feature
+flows/capabilities.feature:The user adds a connection with access keys*
+flows/capabilities.feature:An SSO profile signs in*
+flows/capabilities.feature:A role is taken on*
+flows/capabilities.feature:The user forgets a connection's access key
 settings/projects.feature
 settings/project-defaults.feature
 settings/licenses.feature
@@ -857,6 +861,7 @@ space/images.feature
 space/presence.feature
 space/markdown.feature
 space/project-files.feature
+space/search-and-links.feature:A wikilink inside code*
 space/prompt.feature
 composer/qt-scenarios.feature
 navigation/qt-scenarios.feature

@@ -51,7 +51,9 @@ defmodule HalC2.ProjectClonesTest do
     assert File.read!(Path.join(dest, "README.md")) == "hello\n"
 
     project = HalC2.Streams.Server.state(HalC2.Streams.ensure("project-9"))
-    assert %{"workspaceRoot" => ^dest} = HalC2.StreamState.get(project, "project")["project-9"]
+
+    assert %{"workspaceRoot" => ^dest, "trusted" => false} =
+             HalC2.StreamState.get(project, "project")["project-9"]
   end
 
   test "a failed clone says why and can be retried", %{dir: dir} do

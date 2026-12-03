@@ -17,7 +17,10 @@ defmodule HalC2.Plugins do
   with a warning. A package's code is compiled only once the user let it run: one
   that is off or waits for consent is compiled when it is started.
 
-  A plugin is off until the user enables it. What is enabled, and each plugin's
+  A plugin is off until the user enables it, except a bundled one (below) and a
+  bundled package whose manifest says it is on by default (`defaultEnabled`,
+  honoured only for ids that ship with the MC, so a package the user adds
+  cannot turn itself on). What is enabled, and each plugin's
   settings, live in the MC's settings document under `plugins.<id>`
   (`%{"enabled", "settings"}`), so they survive restarts and reach every client
   with the settings push; secret fields sit in `<home>/secrets` with a marker in
@@ -30,8 +33,11 @@ defmodule HalC2.Plugins do
   ones are kept in the `HalC2.Plugins.Providers` table, which `provider/1` reads for
   every turn, and each has a sessions supervisor its thread processes run under
   (`sessions/1`), so a crash in one provider leaves the others' threads alone.
-  Codex, Claude and the ACP agents are bundled (`HalC2.Plugins.Bundled`): on unless
-  the user turns them off, and replaced by a plugin file with the same id.
+  Codex, Claude and the ACP agents are bundled modules, and the packages
+  `HalC2.Plugins.Bundled.packages/0` lists are bundled packages
+  (`HalC2.Plugins.Bundled`): the modules are on unless the user turns them
+  off, a package only when its manifest says so, and either is replaced by a
+  plugin file or package with the same id.
 
   A plugin's manifest may ask for `permissions` (`[%{id, label}]`); enabling it
   grants them, recorded under `plugins.<id>.granted` and shown in the listing. A
@@ -60,6 +66,14 @@ defmodule HalC2.Plugins do
   @providers __MODULE__.Providers
   # The ids whose loaded manifest declares `threadsStay`; see `threads_stay?/1`.
   @stays __MODULE__.Stays
+  # `{type, %{plugin_id, module, pure, spec}}` per flow node type a running plugin offers; see
+  # `node_types/0`.
+  @node_types __MODULE__.NodeTypes
+  # `{flowId, %{id, plugin_id, flow_id, name, revision, base}}` per flow a running plugin
+  # ships, `flowId` being `plugin:<pluginId>:<flowId>`; see `shipped_flows/0`.
+  @flows __MODULE__.Flows
+  # The pure node types' sandbox, which `feat/flows-sandbox` (#1911) brings.
+  @compile {:no_warn_undefined, HalC2.Plugins.Sandbox}
   # `{{:list, pid}, ref}`, `{{:topic, id, topic, pid}, ref}` and `{{:last, id, topic}, value}`.
   @watchers __MODULE__.Watchers
   @heir __MODULE__.Heir
@@ -90,6 +104,9 @@ defmodule HalC2.Plugins do
   def api_version, do: @api_version
 
   # Enabling or rescanning can compile a package, which takes longer than a call does.
+  # Every call to this server queues behind such a scan (the first one runs in
+  # `handle_continue`), so they all take this deadline: it only stops a call the
+  # server never answers. `running?/2` alone takes a caller's short one, by design.
   @compiles 60_000
 
   @doc """
@@ -108,7 +125,7 @@ defmodule HalC2.Plugins do
   def handle(method, input, scopes \\ :all)
 
   def handle("list", _input, _scopes),
-    do: {:ok, %{"plugins" => GenServer.call(__MODULE__, :list)}}
+    do: {:ok, %{"plugins" => GenServer.call(__MODULE__, :list, @compiles)}}
 
   def handle("rescan", _input, _scopes), do: {:ok, %{"plugins" => rescan()}}
 
@@ -125,17 +142,18 @@ defmodule HalC2.Plugins do
   end
 
   def handle("disable", %{"id" => id}, _scopes),
-    do: GenServer.call(__MODULE__, {:set_enabled, id, false, []})
+    do: GenServer.call(__MODULE__, {:set_enabled, id, false, []}, @compiles)
 
-  def handle("restart", %{"id" => id}, _scopes), do: GenServer.call(__MODULE__, {:restart, id})
+  def handle("restart", %{"id" => id}, _scopes),
+    do: GenServer.call(__MODULE__, {:restart, id}, @compiles)
 
   def handle("saveSettings", %{"id" => id, "settings" => %{} = settings}, scopes),
-    do: GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)})
+    do: GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)}, @compiles)
 
   # Plugin code runs in the caller, so a slow plugin holds up only its own request.
   def handle("call", %{"id" => id, "method" => method} = input, scopes) do
     with {:ok, module, context} <-
-           GenServer.call(__MODULE__, {:context, id, method, shell?(scopes)}) do
+           GenServer.call(__MODULE__, {:context, id, method, shell?(scopes)}, @compiles) do
       case safely(fn ->
              with(
                {:ok, value} <- module.call(method, input["input"], context),
@@ -156,7 +174,7 @@ defmodule HalC2.Plugins do
   end
 
   def handle("file", %{"id" => id, "path" => path}, _scopes) do
-    with {:ok, dir, revision} <- GenServer.call(__MODULE__, {:file, id, path}) do
+    with {:ok, dir, revision} <- GenServer.call(__MODULE__, {:file, id, path}, @compiles) do
       case Package.file(dir, path, revision) do
         {:ok, file} -> {:ok, file}
         {:error, message} -> {:error, %{"_tag" => "PluginFileNotFound", "message" => message}}
@@ -167,7 +185,7 @@ defmodule HalC2.Plugins do
   # Compiles a package's code without enabling it (`HalC2.Plugins.CompileCheck`), in the
   # caller, so the host answers others meanwhile; the listing keeps the last result.
   def handle("compile", %{"id" => id}, _scopes) do
-    with {:ok, dir, hash} <- GenServer.call(__MODULE__, {:compile_target, id}),
+    with {:ok, dir, hash} <- GenServer.call(__MODULE__, {:compile_target, id}, @compiles),
          {:ok, result} <- CompileCheck.run(dir, Path.wildcard(Path.join(dir, "mc/*.ex"))) do
       check = %{
         "ok" => result.ok,
@@ -189,7 +207,7 @@ defmodule HalC2.Plugins do
         "checkedAt" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
       }
 
-      GenServer.call(__MODULE__, {:checked, id, hash, check})
+      GenServer.call(__MODULE__, {:checked, id, hash, check}, @compiles)
     end
   end
 
@@ -219,7 +237,8 @@ defmodule HalC2.Plugins do
   Sends `{:hal_c2_plugins, mc, list}` to `pid` on every change, under `ref`
   (`HalC2.Watchers`); returns the list.
   """
-  def subscribe(pid, ref \\ nil), do: GenServer.call(__MODULE__, {:subscribe, pid, ref})
+  def subscribe(pid, ref \\ nil),
+    do: GenServer.call(__MODULE__, {:subscribe, pid, ref}, @compiles)
 
   @doc "Stops what `subscribe/2` started."
   def unsubscribe(pid, ref \\ nil), do: GenServer.cast(__MODULE__, {:unsubscribe, pid, ref})
@@ -232,7 +251,7 @@ defmodule HalC2.Plugins do
   plugin was to keep only while it ran.
   """
   def subscribe_topic(pid, id, topic, ref \\ nil),
-    do: GenServer.call(__MODULE__, {:subscribe_topic, pid, id, topic, ref})
+    do: GenServer.call(__MODULE__, {:subscribe_topic, pid, id, topic, ref}, @compiles)
 
   @doc "Stops what `subscribe_topic/4` started."
   def unsubscribe_topic(pid, id, topic, ref \\ nil),
@@ -241,6 +260,12 @@ defmodule HalC2.Plugins do
   @doc "Plugin `id` publishes `value` on `topic` (`HalC2.Plugins.Host.publish/3`)."
   def publish(id, topic, value),
     do: GenServer.cast(__MODULE__, {:publish, id, to_string(topic), json(value)})
+
+  @doc """
+  Forgets what the flow `flow_id` published (`HalC2.Flows.delete/1`). A flow's topics
+  outlive plugin changes, unlike a plugin's, so they go only when the flow does.
+  """
+  def forget_flow(flow_id), do: GenServer.cast(__MODULE__, {:forget_flow, flow_id})
 
   @doc "The permissions plugin `id` was granted."
   def granted(id), do: config(id)["granted"] || []
@@ -398,6 +423,17 @@ defmodule HalC2.Plugins do
   end
 
   @doc """
+  The ids of the plugins on this MC, running or not: `HalC2.Flows.Shipped.prune/1` deletes
+  the flows of the rest. Nil with no host here, or one too busy to answer in a minute,
+  say while it compiles packages; the host prunes itself once that is done.
+  """
+  def installed do
+    GenServer.call(__MODULE__, :installed, @compiles)
+  catch
+    :exit, _ -> nil
+  end
+
+  @doc """
   Whether plugin `id` declares that its threads never leave the machine
   (`"threadsStay"`): the version loaded here says so, running or not, or the package
   on disk does (`Package.threads_stay?/1`). The version loaded answers while a reload
@@ -412,6 +448,87 @@ defmodule HalC2.Plugins do
   rescue
     # The host went away between looking for the table and reading it.
     ArgumentError -> Package.threads_stay?(id)
+  end
+
+  @doc """
+  The flow node types the running plugins offer, `%{plugin_id, module, pure, spec}`
+  each. A plugin offers what its `plugin.json` declares under `contributes.nodeTypes`
+  and either its module's `node_types/0` lists (`HalC2.Flows.NodeType` modules, run in
+  the MC) or, for a `pure` type, its sandbox runs (`pure` is the module there); the spec's
+  `type` is named `<pluginId>.<type>`, and its permissions are cut to the declared
+  ones. A plugin's types are here only while it runs, and this never waits on the host.
+  """
+  def node_types do
+    if :ets.whereis(@node_types) == :undefined,
+      do: [],
+      else: @node_types |> :ets.tab2list() |> Enum.map(&elem(&1, 1))
+  rescue
+    ArgumentError -> []
+  end
+
+  @doc """
+  The flows the running plugins ship (`contributes.flows`), `%{id, plugin_id, flow_id,
+  name, revision, base}` each: `id` is the flow's on this MC (`HalC2.Flows.Shipped`),
+  `base` the shipped file as `HalC2.Flows.Overrides.base/1` reads it, and `revision`
+  the plugin's, which moves when the plugin does. Never waits on the host.
+  """
+  def shipped_flows do
+    if :ets.whereis(@flows) == :undefined,
+      do: [],
+      else: @flows |> :ets.tab2list() |> Enum.map(&elem(&1, 1)) |> Enum.sort_by(& &1.id)
+  rescue
+    ArgumentError -> []
+  end
+
+  @doc "The shipped flow `id` (`plugin:<pluginId>:<flowId>`) while its plugin runs, or nil."
+  def shipped_flow(id) when is_binary(id) do
+    case :ets.whereis(@flows) != :undefined and :ets.lookup(@flows, id) do
+      [{_, entry}] -> entry
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  @doc "The running plugin node type named `type` (`<pluginId>.<type>`), or nil."
+  def node_type(type) when is_binary(type) do
+    case :ets.whereis(@node_types) != :undefined and :ets.lookup(@node_types, type) do
+      [{_, entry}] -> entry
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  @doc """
+  Runs the running plugin node type `type` on a flow node's `inputs` and `config`:
+  `{:ok, outputs}` or `{:error, reason}`, as `HalC2.Flows.NodeType.run/3` answers. A
+  type the MC runs is called in the caller; a pure one (`pure: true` in the manifest)
+  runs in its plugin's sandbox (`HalC2.Plugins.Sandbox.run_node/6`), and gets only the
+  ids and trigger from `ctx`, since what crosses there is JSON. A type that raises, or
+  is not offered (its plugin is off), answers an error, which fails only that node.
+  """
+  def run_node(type, inputs, config, ctx) when is_binary(type) do
+    case node_type(type) do
+      %{plugin_id: id, pure: module} when is_binary(module) ->
+        HalC2.Plugins.Sandbox.run_node(
+          id,
+          module,
+          inputs,
+          config,
+          Map.take(ctx, [:flow_id, :run_id, :node_id, :trigger, :owner])
+        )
+
+      %{module: module} ->
+        case safely(fn -> module.run(inputs, config, ctx) end) do
+          {:ok, outputs} when is_map(outputs) -> {:ok, outputs}
+          {:error, reason} -> {:error, text(reason)}
+          other -> {:error, "#{type} answered #{inspect(other, limit: 5)}, not {:ok, outputs}."}
+        end
+
+      nil ->
+        {:error, "No running plugin offers the node type #{type}."}
+    end
   end
 
   @doc "Whether `id` is a running text-generation backend."
@@ -645,6 +762,19 @@ defmodule HalC2.Plugins do
   end
 
   @doc """
+  Hands the alert the MC decided on (`HalC2.Push`: `%{"type" => "alert", "due",
+  "activity", "sentAt"}`) to every running notification channel. The MC decides
+  that a thread needs the user; carrying that outside the MC — to a phone, a chat,
+  a mailbox — is a channel's job, so with no channel on, an alert goes nowhere
+  outside the clients that are connected. A channel that delivers to the phones
+  reads their registrations through `HalC2.Plugins.Host.push_subscriptions/1`.
+  """
+  def alert(event) do
+    notify(running("notificationChannel"), event)
+    :ok
+  end
+
+  @doc """
   Whether a running extension hears turns (`observe/1`), so what drives a turn builds
   an event only for someone. Reads the hook registry, never this server.
   """
@@ -847,7 +977,7 @@ defmodule HalC2.Plugins do
 
   # `running/1` with the supervisor of each plugin's run.
   defp runs(kind) do
-    GenServer.call(__MODULE__, {:running, kind})
+    GenServer.call(__MODULE__, {:running, kind}, @compiles)
   catch
     :exit, _ -> []
   end
@@ -894,6 +1024,14 @@ defmodule HalC2.Plugins do
   # runs with the saved ones.
   def settings_now(id, fields), do: current(id, fields)
 
+  @doc """
+  The value the running plugin `id` uses now for its setting `key`, as a flow's
+  `setting` node reads it (`HalC2.Flows.Nodes.Setting`). A secret setting is refused:
+  a run keeps what its nodes hand on.
+  """
+  def setting(id, key) when is_binary(id) and is_binary(key),
+    do: GenServer.call(__MODULE__, {:setting, id, key}, @compiles)
+
   # --- server -------------------------------------------------------------------------
 
   @impl true
@@ -901,6 +1039,8 @@ defmodule HalC2.Plugins do
     {:ok, supervisor} = DynamicSupervisor.start_link(strategy: :one_for_one)
     :ets.new(@providers, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@stays, [:named_table, :protected, :set, read_concurrency: true])
+    :ets.new(@node_types, [:named_table, :protected, :set, read_concurrency: true])
+    :ets.new(@flows, [:named_table, :protected, :set, read_concurrency: true])
     :ok = HalC2.Settings.watch(self())
     dir = Path.join(HalC2.Paths.data_dir(), "plugins")
 
@@ -924,6 +1064,7 @@ defmodule HalC2.Plugins do
 
   @impl true
   def handle_call(:list, _from, state), do: {:reply, list(state), state}
+  def handle_call(:installed, _from, state), do: {:reply, installed(state), state}
 
   def handle_call(:rescan, _from, state) do
     state = state |> scan() |> reconcile() |> push()
@@ -937,6 +1078,23 @@ defmodule HalC2.Plugins do
           do: {id, plugin.module, settings(plugin), sup}
 
     {:reply, running, state}
+  end
+
+  def handle_call({:setting, id, key}, _from, state) do
+    reply =
+      case state.plugins[id] do
+        %{sup: sup} = plugin when sup != nil ->
+          case Enum.find(fields(plugin), &(&1["key"] == key)) do
+            nil -> {:error, "The plugin #{id} has no setting #{key}."}
+            %{"secret" => true} -> {:error, "The setting #{key} of #{id} is secret."}
+            _ -> {:ok, Map.get(settings(plugin), key)}
+          end
+
+        _ ->
+          {:error, "The plugin #{id} is off."}
+      end
+
+    {:reply, reply, state}
   end
 
   def handle_call({:running?, id}, _from, state),
@@ -1189,7 +1347,9 @@ defmodule HalC2.Plugins do
   # Only a running plugin publishes: one sent as a plugin stopped, or after it was
   # removed, is not passed on.
   def handle_cast({:publish, id, topic, value}, state) do
-    if match?(%{sup: sup} when sup != nil, state.plugins[id]) do
+    # A flow publishes as `flow:<flowId>` (`HalC2.Flows.Nodes.TopicPublish`).
+    if match?(%{sup: sup} when sup != nil, state.plugins[id]) or
+         String.starts_with?(id, "flow:") do
       for {{:topic, _, _, pid}, entry} <-
             :ets.match_object(@watchers, {{:topic, id, topic, :_}, :_}),
           do: HalC2.Watchers.tell(pid, entry, {:hal_c2_plugin_topic, node(), id, topic, value})
@@ -1197,6 +1357,11 @@ defmodule HalC2.Plugins do
       :ets.insert(@watchers, {{:last, id, topic}, value})
     end
 
+    {:noreply, state}
+  end
+
+  def handle_cast({:forget_flow, flow_id}, state) do
+    forget_topics("flow:" <> flow_id)
     {:noreply, state}
   end
 
@@ -1267,6 +1432,18 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # A running plugin's sandbox booted (`HalC2.Plugins.Sandbox`): its pure node types'
+  # specs, until it boots again or the plugin stops.
+  def handle_info({:sandbox_specs, id, specs}, state) do
+    case state.plugins[id] do
+      %{sup: sup, pure: pure} when sup != nil and pure != nil ->
+        {:noreply, state |> put_in([:plugins, id, :pure_specs], specs) |> sync()}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info(:release_instances, state),
     do: {:noreply, release_instances(%{state | release_retry: nil})}
 
@@ -1281,9 +1458,22 @@ defmodule HalC2.Plugins do
     if :ets.whereis(@stays) == :undefined,
       do: :ets.new(@stays, [:named_table, :protected, :set, read_concurrency: true])
 
+    if :ets.whereis(@node_types) == :undefined,
+      do: :ets.new(@node_types, [:named_table, :protected, :set, read_concurrency: true])
+
+    if :ets.whereis(@flows) == :undefined,
+      do: :ets.new(@flows, [:named_table, :protected, :set, read_concurrency: true])
+
     plugins =
       Map.new(state.plugins, fn {id, plugin} ->
-        {id, plugin |> Map.put_new(:gave_up, nil) |> Map.put_new(:compile_check, nil)}
+        {id,
+         plugin
+         |> Map.put_new(:gave_up, nil)
+         |> Map.put_new(:compile_check, nil)
+         |> Map.put_new(:bundled_package, false)
+         |> Map.put_new(:migration_held, false)
+         |> Map.put_new(:pure, nil)
+         |> Map.put_new(:pure_specs, %{})}
       end)
 
     refs =
@@ -1342,7 +1532,18 @@ defmodule HalC2.Plugins do
     packages =
       Enum.flat_map(Package.dirs(state.dir), &load_package(&1, previous[&1] || [], ids))
 
-    loaded = files ++ packages
+    # The bundled packages (`HalC2.Plugins.Bundled.package_dirs/0`) ship with the
+    # MC; a file or package of the user's with the same id replaces one, and
+    # removing the replacement brings the bundled one back.
+    replaced = MapSet.new(files ++ packages, & &1.id)
+
+    bundled_packages =
+      for dir <- HalC2.Plugins.Bundled.package_dirs(),
+          not MapSet.member?(replaced, Path.basename(dir)),
+          plugin <- load_package(dir, previous[dir] || [], ids, true),
+          do: plugin
+
+    loaded = files ++ packages ++ bundled_packages
     loaded = Enum.map(loaded, &%{&1 | bundled: MapSet.member?(ids, &1.id)})
     loaded = loaded ++ Enum.reject(bundled, fn b -> Enum.any?(loaded, &(&1.id == b.id)) end)
 
@@ -1356,8 +1557,17 @@ defmodule HalC2.Plugins do
     plugins =
       Map.new(loaded, fn plugin ->
         case state.plugins[plugin.id] do
+          # The same code keeps running, but from where it is now: an identical
+          # replacement removed leaves the bundled package in its place (#1980).
           %{hash: hash} = old when hash == plugin.hash ->
-            {plugin.id, %{old | reload_error: plugin.reload_error}}
+            {plugin.id,
+             %{
+               old
+               | reload_error: plugin.reload_error,
+                 file: plugin.file,
+                 package: plugin.package,
+                 bundled_package: plugin.bundled_package
+             }}
 
           _ ->
             {plugin.id, plugin}
@@ -1365,8 +1575,86 @@ defmodule HalC2.Plugins do
       end)
 
     Enum.each(plugins, fn {id, plugin} -> revoke_dropped(id, plugin) end)
+    plugins = migrate(plugins)
     drop_copies(plugins)
     %{state | plugins: plugins}
+  end
+
+  # A bundled package's upgrade migration (`HalC2.Plugins.Migration`), once, on
+  # the first scan that has it: the old core feature's settings move into its
+  # own, it is turned on when the user used the feature, and it is granted
+  # exactly what the feature exercised. A document the MC cannot read refuses
+  # the save, as every save is refused then; the next scan tries again.
+  # Until one saves, its package is held (`migration_held`): the choice it
+  # would have recorded — off, for a user who turned the old feature off —
+  # is not in the settings, so the package's own default must not start it.
+  # While the document the MC started with still cannot be read
+  # (`HalC2.Settings.unreadable?/0`) the settings say nothing about what the
+  # file holds, so that choice is unknown and its package is held then too.
+  defp migrate(plugins) do
+    Map.new(plugins, fn {id, plugin} ->
+      {id, %{plugin | migration_held: migration_held?(id, plugin)}}
+    end)
+  end
+
+  defp migration_held?(id, %{bundled_package: true} = plugin) do
+    case plugin.manifest[:migration] do
+      nil ->
+        false
+
+      migration ->
+        asked = Enum.map(permissions(plugin), & &1["id"])
+        meta? = meta_used?(migration)
+        migrate_doc = &HalC2.Plugins.Migration.apply(&1, id, migration, asked, meta?)
+
+        HalC2.Settings.unreadable?() or
+          (match?({:migrated, _}, migrate_doc.(HalC2.Settings.settings())) and
+             not match?(
+               {:ok, _},
+               HalC2.Settings.update(fn settings -> elem(migrate_doc.(settings), 1) end)
+             ))
+    end
+  end
+
+  defp migration_held?(_id, _plugin), do: false
+
+  # A bundled package whose migration this scan has yet to save (or cannot
+  # yet read the settings for): the choice it records — off, for a user who
+  # turned the old feature off — is not in the settings yet, so the package
+  # only looks runnable on its own default. Compiling runs its code, so it
+  # waits like a package that is off: `migrate/1` settles the choice later
+  # in the scan, and `start/2` compiles it then if it stays runnable.
+  defp migration_pending?(%{bundled_package: true, manifest: manifest, id: id} = plugin) do
+    case manifest[:migration] do
+      nil ->
+        false
+
+      migration ->
+        asked = Enum.map(permissions(plugin), & &1["id"])
+
+        HalC2.Settings.unreadable?() or
+          match?(
+            {:migrated, _},
+            HalC2.Plugins.Migration.apply(
+              HalC2.Settings.settings(),
+              id,
+              migration,
+              asked,
+              meta_used?(migration)
+            )
+          )
+    end
+  end
+
+  defp migration_pending?(_plugin), do: false
+
+  # Whether the store holds meta under one of the migration's prefixes: the old
+  # feature's own data (a push registration, say), which no migration moves.
+  defp meta_used?(migration) do
+    prefixes = migration[:from_store_meta] || []
+
+    prefixes != [] and Process.whereis(HalC2.Store) != nil and
+      Enum.any?(prefixes, &(HalC2.Store.metas(HalC2.Store.path(), &1) != %{}))
   end
 
   # A version that stops asking for a permission gives it up, so a later one that
@@ -1413,34 +1701,38 @@ defmodule HalC2.Plugins do
   # one plugin module; a package without sources is UI parts only. Compiling runs
   # the package's code, so a package compiles only once the user let it run: one
   # that is off or waits for consent compiles when it starts (`start/2`).
-  defp load_package(dir, previous, bundled) do
+  defp load_package(dir, previous, bundled, bundled_package \\ false) do
     id = Path.basename(dir)
 
     case {Package.read(dir), previous} do
       {{:ok, _, _, hash}, [%{hash: hash} | _]} ->
-        Enum.map(previous, &%{&1 | reload_error: nil})
+        Enum.map(previous, &%{&1 | reload_error: nil, bundled_package: bundled_package})
 
       {{:error, _, hash}, [%{hash: hash} | _]} ->
-        previous
+        Enum.map(previous, &%{&1 | bundled_package: bundled_package})
 
       {{:ok, _, _, _}, _} ->
         case stage(id, dir) do
           {:ok, copy} ->
-            load_copy(id, dir, copy, previous, bundled)
+            load_copy(id, dir, copy, previous, bundled, bundled_package)
 
           # The package changed under the copy (an install replacing it), or the cache
           # could not take it: the version that ran stays, and a rescan loads it again.
           # The failure keeps no hash, so a rescan of the same package retries the copy.
           {:error, message} ->
-            failed(previous, message, fn -> %{blank(id, dir, nil) | package: dir} end)
+            failed(previous, message, fn ->
+              %{blank(id, dir, nil) | package: dir, bundled_package: bundled_package}
+            end)
         end
 
       {{:error, message, hash}, _} ->
-        failed(previous, message, fn -> %{blank(id, dir, hash) | package: dir} end)
+        failed(previous, message, fn ->
+          %{blank(id, dir, hash) | package: dir, bundled_package: bundled_package}
+        end)
     end
   end
 
-  defp load_copy(id, dir, copy, previous, bundled) do
+  defp load_copy(id, dir, copy, previous, bundled, bundled_package) do
     case Package.read(copy) do
       {:ok, manifest, sources, hash} ->
         plugin = %{
@@ -1449,15 +1741,22 @@ defmodule HalC2.Plugins do
             sources: sources,
             package: dir,
             files: copy,
+            pure: Package.pure(copy),
             bundled: MapSet.member?(bundled, id),
+            bundled_package: bundled_package,
             problem: api_problem(manifest.api_version)
         }
 
-        if runnable?(plugin), do: compile_package(plugin, previous), else: [plugin]
+        if runnable?(plugin) and not migration_pending?(plugin),
+          do: compile_package(plugin, previous),
+          else: [plugin]
 
       {:error, message, hash} ->
         File.rm_rf(Path.dirname(copy))
-        failed(previous, message, fn -> %{blank(id, dir, hash) | package: dir} end)
+
+        failed(previous, message, fn ->
+          %{blank(id, dir, hash) | package: dir, bundled_package: bundled_package}
+        end)
     end
   end
 
@@ -1681,12 +1980,24 @@ defmodule HalC2.Plugins do
       restarts: 0,
       last_error: nil,
       bundled: false,
+      # A package that ships with the MC (`HalC2.Plugins.Bundled.package_dirs/0`),
+      # as opposed to one in the user's plugins directory.
+      bundled_package: false,
+      # Its bundled migration ran against the settings but could not be saved,
+      # or the settings cannot be read yet, so the choice it would have
+      # recorded is not there yet; held back from starting on a default that
+      # choice was about to overrule.
+      migration_held: false,
       # The package's directory, for a plugin package, and the copy of it this version
       # loaded from and serves files from.
       package: nil,
       files: nil,
       # The package's `mc/` sources while they wait to be compiled.
       sources: [],
+      # The copy's `pure/` directory, which its sandbox runs (`HalC2.Plugins.Sandbox`),
+      # and the specs of the node types there, as the sandbox last said when it booted.
+      pure: nil,
+      pure_specs: %{},
       # The permissions host calls were refused for, since it was last enabled.
       denied: [],
       # What the last `plugins.compile` of this version found, as the listing shows it.
@@ -1698,7 +2009,7 @@ defmodule HalC2.Plugins do
 
   defp runnable?(plugin) do
     (plugin.module != nil or plugin.package != nil) and plugin.problem == nil and
-      enabled?(plugin) and consented?(plugin)
+      not plugin.migration_held and enabled?(plugin) and consented?(plugin)
   end
 
   # A package runs only with every permission it asks for granted, so an update
@@ -1721,9 +2032,23 @@ defmodule HalC2.Plugins do
   defp not_running(plugin),
     do: {:error, %{"_tag" => "PluginNotRunning", "message" => "#{name(plugin)} is not running."}}
 
-  # Bundled plugins are on until the user turns them off; others the other way round.
-  defp enabled?(%{bundled: true, id: id}), do: config(id)["enabled"] != false
-  defp enabled?(plugin), do: config(plugin.id)["enabled"] == true
+  # Bundled plugins are on until the user turns them off; others the other way
+  # round. A manifest's `defaultEnabled` counts only for a package that ships
+  # with the MC, keyed on its id, so a package replacing a bundled one keeps
+  # the default and no other package can turn itself on. What the user chose,
+  # once saved, wins over either default.
+  defp enabled?(plugin) do
+    case config(plugin.id)["enabled"] do
+      true -> true
+      false -> false
+      _ -> plugin.bundled or default_enabled?(plugin)
+    end
+  end
+
+  defp default_enabled?(plugin),
+    do:
+      plugin.manifest[:default_enabled] == true and
+        plugin.id in HalC2.Plugins.Bundled.packages()
 
   # Starts what is enabled and stopped (unless it failed), stops what is not enabled.
   defp reconcile(state) do
@@ -1796,6 +2121,101 @@ defmodule HalC2.Plugins do
   # plugins whose loaded manifest declares `threadsStay`, for `threads_stay?/1`. The
   # second follows the loaded versions (a scan, so an uninstall, drops a plugin from
   # it) and is rebuilt as the plugins load when the host starts again.
+  # The node types plugin `id` offers: those its manifest declares that its module lists
+  # (run in the MC) or, `pure: true`, whose `module` its sandbox answered a spec for.
+  # What the running plugins offer flows: the node types and each shipped flow's revision.
+  defp offering do
+    {@node_types |> :ets.tab2list() |> Enum.map(&elem(&1, 0)) |> Enum.sort(),
+     @flows
+     |> :ets.tab2list()
+     |> Enum.map(fn {key, entry} -> {key, entry.revision} end)
+     |> Enum.sort()}
+  end
+
+  defp offered(id, plugin) do
+    declared =
+      Map.new(
+        get_in(plugin.manifest, [:package, "contributes", "nodeTypes"]) || [],
+        &{&1["type"], &1}
+      )
+
+    in_mc(id, plugin, declared) ++ pure(id, plugin, declared)
+  end
+
+  defp in_mc(id, %{module: module}, declared) when module != nil do
+    listed =
+      if function_exported?(module, :node_types, 0),
+        do: safely(fn -> module.node_types() end),
+        else: []
+
+    for type_module <- List.wrap(listed),
+        is_atom(type_module),
+        spec = safely(fn -> type_module.spec() end),
+        is_map(spec),
+        local = spec["type"],
+        %{} = declaration <- [declared[local]],
+        declaration["pure"] != true do
+      allowed = declaration["permissions"] || []
+      permissions = Enum.filter(spec["permissions"] || allowed, &(&1 in allowed))
+      namespaced(id, local, type_module, nil, Map.put(spec, "permissions", permissions))
+    end
+  end
+
+  defp in_mc(_id, _plugin, _declared), do: []
+
+  # Pure types have no row until the plugin's sandbox has booted and answered their
+  # specs (`pure_specs`, which `HalC2.Plugins.Sandbox` sends); they need no permission.
+  defp pure(id, plugin, declared) do
+    specs = Map.get(plugin, :pure_specs) || %{}
+
+    for {local, %{"pure" => true, "module" => module}} <- declared,
+        spec = specs[module],
+        is_map(spec),
+        do: namespaced(id, local, nil, module, Map.put(spec, "permissions", []))
+  end
+
+  defp namespaced(id, local, module, pure, spec) do
+    type = "#{id}.#{local}"
+    spec = spec |> HalC2.Flows.NodeType.spec() |> Map.merge(%{"type" => type, "pluginId" => id})
+    {type, %{plugin_id: id, module: module, pure: pure, spec: spec}}
+  end
+
+  # The flows plugin `id` ships, read from its files once per revision.
+  defp shipped(id, plugin) do
+    revision = revision(plugin)
+    dir = plugin.files || plugin.package
+
+    for %{"id" => flow_id, "path" => path} = flow <-
+          get_in(plugin.manifest, [:package, "contributes", "flows"]) || [],
+        is_binary(dir),
+        key = HalC2.Flows.Shipped.id(id, flow_id),
+        entry = known(key, revision) || read_shipped(dir, path),
+        do:
+          {key,
+           %{
+             id: key,
+             plugin_id: id,
+             flow_id: flow_id,
+             name: flow["name"] || flow_id,
+             revision: revision,
+             base: entry
+           }}
+  end
+
+  defp known(key, revision) do
+    case :ets.lookup(@flows, key) do
+      [{_, %{revision: ^revision, base: base}}] -> base
+      _ -> nil
+    end
+  end
+
+  defp read_shipped(dir, path) do
+    case Package.read_flow(dir, path) do
+      {:ok, base} -> base
+      {:error, _} -> nil
+    end
+  end
+
   defp sync(state) do
     stays = for {id, %{manifest: %{package: %{"threadsStay" => true}}}} <- state.plugins, do: {id}
     for {id} <- :ets.tab2list(@stays), {id} not in stays, do: :ets.delete(@stays, id)
@@ -1824,16 +2244,51 @@ defmodule HalC2.Plugins do
     for {key, _} <- :ets.tab2list(@providers), key not in keys, do: :ets.delete(@providers, key)
     :ets.insert(@providers, rows)
 
+    types =
+      for {id, %{sup: sup} = plugin} <- state.plugins,
+          sup != nil,
+          row <- offered(id, plugin),
+          do: row
+
+    offered_before = offering()
+    keys = MapSet.new(types, &elem(&1, 0))
+    for {key, _} <- :ets.tab2list(@node_types), key not in keys, do: :ets.delete(@node_types, key)
+    :ets.insert(@node_types, types)
+
+    flows =
+      for {id, %{sup: sup} = plugin} <- state.plugins,
+          sup != nil,
+          row <- shipped(id, plugin),
+          do: row
+
+    keys = MapSet.new(flows, &elem(&1, 0))
+    for {key, _} <- :ets.tab2list(@flows), key not in keys, do: :ets.delete(@flows, key)
+    :ets.insert(@flows, flows)
+
+    # The flows that use them follow: a removed plugin's flows go, a plugin's flow is
+    # made or rebased, and a flow is held or let go (`HalC2.Flows.Shipped`). Not before
+    # flows start: their boot asks for `installed/0`, which answers only once this scan
+    # is done, prunes, and refreshes.
+    if Process.whereis(HalC2.Flows.Lives) do
+      HalC2.Flows.Shipped.prune(installed(state))
+      if offering() != offered_before, do: HalC2.Flows.Shipped.refresh()
+    end
+
     # What a plugin that does not run published, gone: one stopped, removed, or removed
     # while the host was down (the heir keeps the values; this run never held the id).
+    # A flow's (`flow:<flowId>`) stays until the flow goes (`forget_flow/1`).
     running = for {id, %{sup: sup}} <- state.plugins, sup != nil, into: MapSet.new(), do: id
 
     for {{:last, id, _}, _} <- :ets.match_object(@watchers, {{:last, :_, :_}, :_}),
         id not in running,
+        not String.starts_with?(id, "flow:"),
         do: forget_topics(id)
 
     state
   end
+
+  # The plugins on this MC, running or not.
+  defp installed(state), do: Map.keys(state.plugins)
 
   # What plugin `id` last published, gone: see `subscribe_topic/4`.
   defp forget_topics(id), do: :ets.match_delete(@watchers, {{:last, id, :_}, :_})
@@ -1857,6 +2312,23 @@ defmodule HalC2.Plugins do
     children =
       if "extension" in plugin.kinds and module != nil and HalC2.Plugins.Feed.hooks?(module),
         do: children ++ [{HalC2.Plugins.Feed, {id, module, fields(plugin)}}],
+        else: children
+
+    # Its pure code's sandbox, booted now so its node types' specs come in.
+    children =
+      if plugin.pure,
+        do:
+          children ++
+            [
+              {HalC2.Plugins.Sandbox,
+               {id, plugin.pure,
+                [
+                  boot: true,
+                  notify: self(),
+                  max_restarts: @max_restarts,
+                  max_seconds: @max_seconds
+                ]}}
+            ],
         else: children
 
     # A provider's thread processes (`sessions/1`).
@@ -1940,7 +2412,7 @@ defmodule HalC2.Plugins do
 
         for {ref, _} <- refs, do: Process.demonitor(ref, [:flush])
         DynamicSupervisor.terminate_child(state.supervisor, sup)
-        put_in(state.plugins[id], %{plugin | sup: nil})
+        put_in(state.plugins[id], %{plugin | sup: nil, pure_specs: %{}})
 
       _ ->
         state
@@ -2122,10 +2594,12 @@ defmodule HalC2.Plugins do
       "file" => plugin.file && Path.basename(plugin.file),
       "source" =>
         cond do
+          plugin.bundled_package -> "bundled"
           plugin.package -> "package"
           plugin.file -> "file"
           true -> "bundled"
         end,
+      "bundled" => plugin.bundled_package or plugin.bundled,
       "description" => plugin.manifest[:description],
       "author" => package["author"],
       "homepage" => package["homepage"],
@@ -2134,6 +2608,7 @@ defmodule HalC2.Plugins do
       "screenshots" => package["screenshots"] || [],
       "contributes" => package["contributes"] || %{},
       "runsCode" => (plugin.module != nil or plugin.sources != []) and not plugin.bundled,
+      "sandboxed" => plugin.pure != nil,
       "denied" => plugin.denied,
       "revision" => revision(plugin),
       "enabled" => enabled,
