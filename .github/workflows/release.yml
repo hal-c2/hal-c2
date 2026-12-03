@@ -320,6 +320,15 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Checkout (the entitlements)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          path: src
+          sparse-checkout: apps/desktop-ljos/shell/macos/entitlements.plist
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Download the unsigned app
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -360,11 +369,37 @@ jobs:
           security list-keychain -d user -s "$keychain"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
 
-          # Hardened runtime and a timestamp, as notarization requires,
-          # over the whole staged bundle (CEF's framework and helpers with
-          # it), then the seal checked the way the updater checks it.
-          codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app"
+          # Hardened runtime and a timestamp on every piece of code, as
+          # notarization requires, signed inside out and never with --deep:
+          # --deep neither reaches the Mach-O files staged under
+          # Resources/hal-c2 (Node, the MC's ERTS and NIFs) nor hands nested
+          # code its entitlements. Executables (the app, CEF's helper apps,
+          # Node, the MC's ERTS with beam.smp) get entitlements.plist, which
+          # lets the JIT runtimes among them map JIT pages; libraries take
+          # no entitlements.
+          entitlements="$PWD/src/apps/desktop-ljos/shell/macos/entitlements.plist"
+          sign() { codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$@"; }
+          # 1. Every Mach-O file on its own; their order does not matter, as
+          #    no bundle is sealed until step 2 (a bundle's own executable is
+          #    signed again with its bundle there).
+          find "$app/Contents" -type f -print0 |
+            while IFS= read -r -d '' file; do
+              case "$(file -b "$file")" in
+                *Mach-O*executable*) sign --entitlements "$entitlements" "$file" ;;
+                *Mach-O*) sign "$file" ;;
+              esac
+            done
+          # 2. CEF's framework, then its helper apps, then the app itself.
+          for framework in "$app"/Contents/Frameworks/*.framework; do sign "$framework"; done
+          for helper in "$app"/Contents/Frameworks/*.app; do sign --entitlements "$entitlements" "$helper"; done
+          sign --entitlements "$entitlements" "$app"
+          # The seal checked the way the updater checks it, and each staged
+          # Mach-O on its own (the seal records those as resources only).
           codesign --verify --deep --strict "$app"
+          find "$app/Contents/Resources" -type f -print0 |
+            while IFS= read -r -d '' file; do
+              case "$(file -b "$file")" in *Mach-O*) codesign --verify --strict "$file" ;; esac
+            done
           # The Team ID the desktop was built to require of its updates.
           team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
           [ "$team" = "$APPLE_TEAM_ID" ] || { echo "signed with Team ID '$team', the build requires '$APPLE_TEAM_ID'" >&2; exit 1; }
@@ -374,6 +409,11 @@ jobs:
           xcrun notarytool submit "$zip" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
           xcrun stapler staple "$app"
           spctl -a -t exec -vv "$app"
+          # The signed app still starts under the hardened runtime. This
+          # checks the main executable only, not a page's JavaScript in a
+          # helper or the bundled MC: release.md has the maintainer check
+          # those on the draft's zip before publishing.
+          "$app/Contents/MacOS/hal-c2-ljos" --check
           # The stapled ticket rides inside the app, so the zip is made again.
           rm -f "$zip"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"

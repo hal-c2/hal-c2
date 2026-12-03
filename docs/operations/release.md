@@ -116,6 +116,11 @@ To cut one:
 4. Approve the `release` environment when the signing jobs ask.
 5. Check the draft it leaves (assets, notes, signatures), then publish it by hand. A bad draft is
    deleted and the next version cut; the workflow never overwrites an existing release or asset.
+   On a Mac, open the draft's `hal-c2-ljos-<version>-macos-arm64.zip` app and check what the
+   signing job cannot: a browser tab loads a page that runs JavaScript (CEF's helpers under the
+   hardened runtime), and the bundled MC starts (`beam.smp` and Node, signed with
+   `apps/desktop-ljos/shell/macos/entitlements.plist`). The job checks the seal, Gatekeeper and
+   `hal-c2-ljos --check` on the signed app; a JIT entitlement missing shows only at run time.
 
 ### One-time maintainer setup
 
