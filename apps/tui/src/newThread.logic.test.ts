@@ -83,6 +83,10 @@ describe("new-thread parity with the web UI", () => {
     expect(resolveInitialBranch(refs, null)).toBe("feature/tui");
   });
 
+  it("Given new worktrees start from origin, then the default branch is the base", () => {
+    expect(resolveInitialBranch(refs, null, true)).toBe("main");
+  });
+
   it("Given a new-worktree draft, when another ref is selected, then it becomes the base without switching a checkout", () => {
     expect(
       resolveNewThreadBranchSelection({

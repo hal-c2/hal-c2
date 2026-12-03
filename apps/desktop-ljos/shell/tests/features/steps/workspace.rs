@@ -48,7 +48,9 @@ pub struct FakeGit {
 }
 
 fn local_status(repo: &Repo) -> Value {
-    json!({"isRepo": true, "refName": repo.current, "hasWorkingTreeChanges": false})
+    let default = (!repo.default_branch.is_empty()).then_some(&repo.default_branch);
+    json!({"isRepo": true, "refName": repo.current, "hasWorkingTreeChanges": false,
+           "isDefaultRef": default == Some(&repo.current), "defaultRefName": default})
 }
 
 fn send_status(mc: &mut FakeMc, cwd: &str) {
