@@ -145,6 +145,25 @@ defmodule HalC2.PullRequests do
   @asked ~w(setFilesViewed runAction update comment updateComment submitReview replyToThread
             setThreadResolution setReaction requestReviewers setLabels)
 
+  # The bundled plugin package that serves each host kind (`plugins/github`,
+  # `plugins/forgejo`, on the GitHost kind). Local git, worktrees, checkpoints
+  # and commits are core and never gated; the other hosts a driver here reads
+  # (GitLab, Azure DevOps, Bitbucket) have no package yet and stay as they are.
+  @host_plugins %{"github" => "github", "forgejo" => "forgejo"}
+
+  @doc """
+  Whether the bundled plugin that serves host kind `kind` is running, so its
+  pull requests may be read and changed. A kind no package serves is always
+  on. With no plugin host on this node the built-in routing applies, as
+  `HalC2.Plugins.provider/1` has it.
+  """
+  def host_plugin_on?(kind) do
+    case @host_plugins[kind] do
+      nil -> true
+      id -> Process.whereis(HalC2.Plugins) == nil or HalC2.Plugins.running?(id)
+    end
+  end
+
   @doc "Serves `pullRequests.<method>` (`HalC2.Rpc`)."
   def handle(method, input) do
     case @methods[method] do
@@ -256,9 +275,18 @@ defmodule HalC2.PullRequests do
   """
   def list(input) do
     with {:ok, cursors} <- decode_cursors(input["cursors"]) do
-      {github, others} = input |> workspace() |> Enum.split_with(&(&1.kind == "github"))
-      {hosted, others} = Enum.split_with(others, &HalC2.Plugins.git_host(&1.host))
+      # A host whose bundled plugin is off reads as a host that cannot be
+      # browsed here, the way one with no driver does. A host a driver here
+      # reads (GitHub, and `Hosts`' kinds) is read by that driver even when
+      # its plugin also claims the host on the GitHost kind, so the plugin
+      # listing only serves hosts nothing else serves.
+      {off, served} =
+        input |> workspace() |> Enum.split_with(&(not host_plugin_on?(&1.kind)))
+
+      {github, others} = Enum.split_with(served, &(&1.kind == "github"))
       {driven, others} = Enum.split_with(others, &Hosts.kind?(&1.kind))
+      {hosted, others} = Enum.split_with(others, &HalC2.Plugins.git_host(&1.host))
+      others = others ++ off
       plugged = if cursors, do: plugin_listing([]), else: plugin_listing(hosted)
 
       identities =
@@ -858,6 +886,7 @@ defmodule HalC2.PullRequests do
       for ref <- refs,
           project = by_id[ref["projectId"]],
           project.kind in ["github", "forgejo"],
+          host_plugin_on?(project.kind),
           same?(project.repository, ref["repository"]),
           uniq: true,
           do: {project, ref["number"]}
@@ -1141,7 +1170,10 @@ defmodule HalC2.PullRequests do
   left unanswered, is absent.
   """
   def summaries(refs) do
-    all = projects()
+    # A host whose plugin is off answers no summaries, so thread wakes and
+    # linked-PR sync go quiet for it until the plugin is on again; the links
+    # and subscriptions themselves are kept.
+    all = Enum.filter(projects(), &host_plugin_on?(&1.kind))
     forgejo = Enum.filter(all, &(&1.kind == "forgejo"))
     {on_forgejo, rest} = Enum.split_with(refs, &(forgejo_route(&1, forgejo) != nil))
 
@@ -1955,6 +1987,13 @@ defmodule HalC2.PullRequests do
       cond do
         project.kind not in kinds ->
           unavailable("provider-unsupported", project.kind)
+
+        not host_plugin_on?(project.kind) ->
+          unavailable(
+            "provider-unsupported",
+            project.kind,
+            "The #{@host_plugins[project.kind]} plugin is off, so this host's pull requests cannot be browsed. Turn it on in Settings → Plugins."
+          )
 
         project.kind == "github" and
             not Regex.match?(~r/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/, project.repository) ->
