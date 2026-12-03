@@ -222,6 +222,8 @@ const VcsStatusLocalShape = {
   sourceControlProvider: Schema.optional(SourceControlProviderInfo),
   hasPrimaryRemote: Schema.Boolean,
   isDefaultRef: Schema.Boolean,
+  /** The branch the primary remote's HEAD names, when it is known. */
+  defaultRefName: Schema.optional(Schema.NullOr(TrimmedNonEmptyStringSchema)),
   refName: Schema.NullOr(TrimmedNonEmptyStringSchema),
   hasWorkingTreeChanges: Schema.Boolean,
   workingTree: Schema.Struct({

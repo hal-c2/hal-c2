@@ -83,6 +83,25 @@ describe("new-thread parity with the web UI", () => {
     expect(resolveInitialBranch(refs, null)).toBe("feature/tui");
   });
 
+  it("Given new worktrees start from origin, then the default branch is the base", () => {
+    expect(resolveInitialBranch(refs, null, true)).toBe("main");
+  });
+
+  it("Given the default branch is only on origin, then its own name is the base from origin", () => {
+    const remoteOnly = [
+      { name: "feature/tui", current: true, isDefault: false, worktreePath: null },
+      {
+        name: "origin/main",
+        current: false,
+        isDefault: true,
+        isRemote: true,
+        remoteName: "origin",
+        worktreePath: null,
+      },
+    ] as never;
+    expect(resolveInitialBranch(remoteOnly, null, true)).toBe("main");
+  });
+
   it("Given a new-worktree draft, when another ref is selected, then it becomes the base without switching a checkout", () => {
     expect(
       resolveNewThreadBranchSelection({
