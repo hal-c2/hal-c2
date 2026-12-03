@@ -20,8 +20,11 @@ defmodule HalC2Plugins.Dictation do
   `config :hal_c2, :dictation, timeout_ms: ms` bounds one transcription,
   as the tests shorten it.
   """
-  @behaviour HalC2.Plugins.SpeechBackend
-  @behaviour HalC2.Plugins.Extension
+  # Two kinds: the shared callbacks once, then each kind's own
+  # (`HalC2.Plugins.Kind`).
+  @behaviour HalC2.Plugins.Kind
+  @behaviour HalC2.Plugins.SpeechBackend.Own
+  @behaviour HalC2.Plugins.Extension.Own
 
   alias HalC2.Plugins.Host
 
@@ -34,7 +37,7 @@ defmodule HalC2Plugins.Dictation do
 
   # --- speech backend ---------------------------------------------------
 
-  @impl HalC2.Plugins.SpeechBackend
+  @impl HalC2.Plugins.SpeechBackend.Own
   def speech_capabilities(settings) do
     %{
       "languages" => languages(settings),
@@ -43,7 +46,7 @@ defmodule HalC2Plugins.Dictation do
     }
   end
 
-  @impl HalC2.Plugins.SpeechBackend
+  @impl HalC2.Plugins.SpeechBackend.Own
   def transcribe(recording, settings) do
     with {:ok, program} <- program(settings),
          {:ok, audio} <- audio(recording),
@@ -122,7 +125,7 @@ defmodule HalC2Plugins.Dictation do
 
   # --- the composer's button --------------------------------------------
 
-  @impl HalC2.Plugins.Extension
+  @impl HalC2.Plugins.Extension.Own
   def call("localConfig", _input, %{settings: settings}) do
     {:ok,
      %{
@@ -134,8 +137,8 @@ defmodule HalC2Plugins.Dictation do
   def call(method, _input, _context), do: {:error, "Dictation has no #{method} call."}
 
   # --- settings -----------------------------------------------------------
-  # Both kinds share this Kind callback; neither @impl can name both.
 
+  @impl HalC2.Plugins.Kind
   def validate_settings(settings) do
     Enum.find_value(
       [{"program", "Transcription program"}, {"localProgram", "Recording helper"}],

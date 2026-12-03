@@ -20,15 +20,42 @@ defmodule HalC2.Plugins.Kind do
       and never calls back into `HalC2.Plugins`. A plugin without it, or one that
       answers anything else, raises or exits, is restarted with the new settings,
       which stops the work its process was doing.
+
+  A plugin of one kind declares that kind's behaviour. A plugin of several kinds
+  declares this one for the callbacks above and each kind's `Own` behaviour (the
+  kind's callbacks without these), since two behaviours that both declare a
+  callback make Elixir warn when the plugin compiles:
+
+      @behaviour HalC2.Plugins.Kind
+      @behaviour HalC2.Plugins.SpeechBackend.Own
+      @behaviour HalC2.Plugins.Extension.Own
   """
 
+  # The same four as `__using__/1` puts in each kind; `Own` drops exactly these.
+  @callback manifest() :: map
+  @callback validate_settings(settings :: map) :: :ok | {:error, String.t()}
+  @callback start_link(settings :: map) :: GenServer.on_start()
+  @callback settings_changed(pid, settings :: map, old :: map) :: :ok | {:error, term}
+  @optional_callbacks manifest: 0, validate_settings: 1, start_link: 1, settings_changed: 3
+
   defmacro __using__(_opts) do
+    kind = __CALLER__.module
+
     quote do
       @callback manifest() :: map
       @callback validate_settings(settings :: map) :: :ok | {:error, String.t()}
       @callback start_link(settings :: map) :: GenServer.on_start()
       @callback settings_changed(pid, settings :: map, old :: map) :: :ok | {:error, term}
       @optional_callbacks manifest: 0, validate_settings: 1, start_link: 1, settings_changed: 3
+
+      defmodule Own do
+        @moduledoc """
+        The callbacks of `#{inspect(unquote(kind))}` other than `HalC2.Plugins.Kind`'s,
+        for a plugin of several kinds.
+        """
+        def behaviour_info(key) when key in [:callbacks, :optional_callbacks],
+          do: unquote(kind).behaviour_info(key) -- HalC2.Plugins.Kind.behaviour_info(key)
+      end
     end
   end
 end

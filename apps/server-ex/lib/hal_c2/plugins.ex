@@ -88,6 +88,8 @@ defmodule HalC2.Plugins do
     HalC2.Plugins.SpeechBackend => "speechBackend",
     HalC2.Plugins.Extension => "extension"
   }
+  # A plugin of several kinds declares each kind's `Own` behaviour (`HalC2.Plugins.Kind`).
+  @kinds Map.merge(@kinds, Map.new(@kinds, fn {kind, id} -> {Module.concat(kind, Own), id} end))
 
   # The heir starts first, and a restart of it takes this server with it.
   # So does the registry of the plugins' hooks (`HalC2.Plugins.Feed`).
@@ -2034,7 +2036,7 @@ defmodule HalC2.Plugins do
 
   defp kinds(module) do
     behaviours = Keyword.get_values(module.module_info(:attributes), :behaviour) |> List.flatten()
-    for behaviour <- behaviours, kind = @kinds[behaviour], do: kind
+    Enum.uniq(for behaviour <- behaviours, kind = @kinds[behaviour], do: kind)
   end
 
   defp plugin(module, kinds, file, hash) do
