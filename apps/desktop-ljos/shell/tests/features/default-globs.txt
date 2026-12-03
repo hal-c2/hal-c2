@@ -248,6 +248,7 @@ composer/model-and-mode.feature:A machine is named the way*
 composer/model-and-mode.feature:The only connected machine is still shown*
 composer/model-and-mode.feature:A started thread names its machine*
 composer/model-and-mode.feature:The machine is left out*
+composer/model-and-mode.feature:In a cluster a thread names its machine
 composer/model-and-mode.feature:A composer that falls back to another account*
 composer/model-and-mode.feature:A fallback account takes no options*
 composer/model-and-mode.feature:A custom model named like a Codex alias*
@@ -270,6 +271,7 @@ composer/model-and-mode.feature:Only the permissions the provider supports are o
 composer/model-and-mode.feature:A thread whose saved permissions its provider no longer offers*
 composer/model-and-mode.feature:A started thread always names its permissions
 composer/model-and-mode.feature:A new thread says which permissions*
+composer/model-and-mode.feature:Typing after choosing a new thread's permissions*
 composer/model-and-mode.feature:One control chooses the model*
 composer/model-and-mode.feature:A key opens the model control*
 composer/model-and-mode.feature:The model control stays open*

@@ -23,6 +23,11 @@ enum Act {
     TimedOut,
     /// Another window sizes the tab.
     OtherSize(u8),
+    /// The user closes the tab, and the answer to the report in flight
+    /// comes after.
+    Gone(Unheard),
+    /// The close failed: the MC lists the tab again.
+    Back,
 }
 
 fn act() -> impl Strategy<Value = Act> {
@@ -42,6 +47,14 @@ fn act() -> impl Strategy<Value = Act> {
         1 => any::<bool>().prop_map(Act::Resized),
         1 => Just(Act::TimedOut),
         1 => (1u8..4).prop_map(Act::OtherSize),
+        1 => prop_oneof![
+            Just(Unheard::Heard),
+            Just(Unheard::Refused),
+            Just(Unheard::Dropped),
+            Just(Unheard::Unsent),
+        ]
+        .prop_map(Act::Gone),
+        1 => Just(Act::Back),
     ]
 }
 
@@ -84,9 +97,12 @@ proptest! {
         let mut in_flight: Option<(Json, bool, bool, u64)> = None;
         let mut pick: Option<(Json, u64)> = None;
         let mut agents = 0;
+        // The tab went: the view is empty until it comes back.
+        let mut gone = false;
         for act in acts {
             let mut expect_load = None;
             match act {
+                Act::View(..) if gone => {}
                 Act::View(n, done) => {
                     let url = format!("http://localhost:5173/page-{n}");
                     let phase = if done { "loaded" } else { "loading" };
@@ -137,7 +153,7 @@ proptest! {
                             page.refresh(mc.snapshot(), "resized");
                         }
                         page.resized("tab-1", n, (!ok).then_some("refused"));
-                        if !ok {
+                        if !ok && !gone {
                             prop_assert_eq!(page.viewport(), mc.viewport.clone());
                         }
                     }
@@ -145,19 +161,38 @@ proptest! {
                 Act::TimedOut => {
                     if let Some((_, n)) = pick.take() {
                         page.timed_out("tab-1", n);
-                        prop_assert_eq!(page.viewport(), mc.viewport.clone());
+                        prop_assert!(gone || page.viewport() == mc.viewport);
                     }
                 }
                 Act::OtherSize(n) => {
                     mc.viewport = size(n);
                     page.refresh(mc.snapshot(), "resized");
                 }
+                Act::Gone(unheard) => {
+                    page.refresh(Json::Null, "closed");
+                    if let Some((nav, back, forward, owner)) = in_flight.take() {
+                        if matches!(unheard, Unheard::Heard | Unheard::Dropped) {
+                            mc.nav = nav;
+                            mc.back = back;
+                            mc.forward = forward;
+                        }
+                        page.heard("tab-1", owner, unheard);
+                    }
+                    gone = true;
+                }
+                Act::Back => page.refresh(mc.snapshot(), ""),
+            }
+            // Any news of the tab brings it back to an empty view, which
+            // loads it.
+            if gone && page.exists() {
+                gone = false;
+                expect_load = Some(mc.nav["url"].as_str().unwrap_or_default().to_owned());
             }
             let notes = page.take_notes();
             if let Some(url) = expect_load {
                 prop_assert!(
                     notes.contains(&PageNote::LoadRequested(url.clone())),
-                    "an agent's {} is loaded",
+                    "the tab's {} is loaded",
                     url
                 );
             }
@@ -178,9 +213,44 @@ proptest! {
             }
             prop_assert_eq!(page.resizing(), pick.is_some());
             prop_assert!(page.viewport().is_object());
-            if pick.is_none() {
+            if pick.is_none() && !gone {
                 prop_assert_eq!(page.viewport(), mc.viewport.clone());
             }
         }
     }
+}
+
+/// The user closed the page's tab with its last report waiting behind
+/// another, and the connection dropped: the first's answer sent the waiting
+/// one, which took the tab, back with the close lost, for the page's own
+/// echo, and the view stayed empty.
+#[test]
+fn a_page_whose_tab_comes_back_from_a_failed_close_loads_it() {
+    let a = "http://localhost:5173/";
+    let snapshot = json!({
+        "id": "tab-1",
+        "navStatus": {"url": a, "title": "", "_tag": "Success"},
+        "canGoBack": false,
+        "canGoForward": false,
+        "viewport": {"_tag": "fill"},
+    });
+    let mut page = PageCore::default();
+    page.set_tab("tab-1", snapshot.clone());
+    page.report("loading", a, "", 0, "", false, false);
+    page.report("loaded", a, "", 0, "", false, false);
+    let Some(PageEffect::Report { owner, .. }) = page.take_effects().into_iter().next() else {
+        panic!("the first report goes");
+    };
+    page.refresh(Json::Null, "closed");
+    page.heard("tab-1", owner, Unheard::Dropped);
+    assert!(
+        page.take_effects().is_empty(),
+        "no report after the tab went"
+    );
+    page.take_notes();
+    page.refresh(snapshot, "");
+    assert!(
+        page.take_notes()
+            .contains(&PageNote::LoadRequested(a.to_owned()))
+    );
 }
