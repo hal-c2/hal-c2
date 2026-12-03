@@ -108,6 +108,24 @@ fn a_build_that_cannot_verify_refuses_updates_and_says_why() {
     );
 }
 
+/// The app is the release it was installed from: it reports the release's
+/// version (HAL_C2_VERSION, not the crate's), so once it runs 1.4.0 the feed's
+/// 1.4.0 is no longer offered, and only a newer release is.
+#[test]
+fn the_installed_release_is_not_offered_again() {
+    let environment = logic::Environment::system();
+    assert_eq!(environment.app_version, hal_c2_shell::APP_VERSION);
+    let at = |version: &str| Release {
+        version: version.into(),
+        ..release(1, String::new())
+    };
+    let current = environment.app_version.as_str();
+    assert!(logic::select(&[at(current)], current, logic::STABLE, false).is_none());
+    let next = format!("{current}.1");
+    let offer = logic::select(&[at(current), at(&next)], current, logic::STABLE, false);
+    assert_eq!(offer.map(|o| o.release.version), Some(next));
+}
+
 #[test]
 fn asset_names_follow_the_release_contract() {
     let name = |platform, arch| logic::asset_name("1.4.0-rc.1", platform, arch);

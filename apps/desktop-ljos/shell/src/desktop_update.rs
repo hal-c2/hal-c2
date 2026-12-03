@@ -774,11 +774,11 @@ impl Environment {
         };
         let app_arch = arch(std::env::consts::ARCH);
         Environment {
-            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            app_version: crate::APP_VERSION.to_owned(),
             platform: platform.into(),
             app_image: std::env::var("APPIMAGE").unwrap_or_default(),
             // A release build stamps this in; a dev build cannot update.
-            packaged: option_env!("HAL_C2_RELEASE_BUILD").is_some()
+            packaged: crate::RELEASE
                 && (platform != "macos"
                     || std::env::current_exe()
                         .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))),

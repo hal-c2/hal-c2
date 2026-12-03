@@ -107,9 +107,8 @@ const ROOT: &str = hal_c2_shell::runtime::MAIN;
 const APP_ID: &str = "hal-c2-ljos";
 /// A development shell's (main.cpp).
 const DEV_APP_ID: &str = "hal-c2-dev";
-/// A packaged build sets HAL_C2_RELEASE as it builds, as CMake's Release
-/// configuration is desktop-qt's; any other build is a development shell.
-const RELEASE: bool = option_env!("HAL_C2_RELEASE").is_some();
+/// A packaged build (`hal_c2_shell::RELEASE`).
+const RELEASE: bool = hal_c2_shell::RELEASE;
 /// How long a render waits for the MC's first snapshot before it shows what
 /// the cache kept.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);

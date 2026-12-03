@@ -388,10 +388,10 @@ impl DesktopUpdate {
             return self.state.channel.clone();
         }
         let version = with_platform(|platform| {
-            platform.environment.as_ref().map_or_else(
-                || env!("CARGO_PKG_VERSION").to_owned(),
-                |e| e.app_version.clone(),
-            )
+            platform
+                .environment
+                .as_ref()
+                .map_or_else(|| crate::APP_VERSION.to_owned(), |e| e.app_version.clone())
         });
         let stored = Settings::of(engine)
             .device_value(SETTINGS_KEY)
