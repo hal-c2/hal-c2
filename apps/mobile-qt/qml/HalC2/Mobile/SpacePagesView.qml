@@ -54,8 +54,161 @@ ColumnLayout {
         }
     }
 
+    // The field follows the controller: a search it clears, or another Space, empties it.
+    Connections {
+        target: Spaces
+
+        function onSpaceIdChanged() {
+            searchDebounce.stop();
+            searchField.text = "";
+        }
+    }
+
+    Connections {
+        target: Spaces.search
+
+        function onChanged() {
+            if (!Spaces.search.active && !searchDebounce.running)
+                searchField.text = "";
+        }
+    }
+
+    Timer {
+        id: searchDebounce
+
+        interval: 120
+        repeat: false
+        onTriggered: Shell.dispatch("space.search", { query: searchField.text })
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.leftMargin: 12
+        Layout.rightMargin: 12
+        Layout.topMargin: 8
+        Layout.bottomMargin: 4
+        spacing: 6
+
+        TextField {
+            id: searchField
+
+            objectName: "spaceSearchField"
+            Layout.fillWidth: true
+            placeholderText: qsTr("Search pages…")
+            Accessible.name: qsTr("Search pages")
+            onTextEdited: {
+                if (text.trim().length === 0) {
+                    searchDebounce.stop();
+                    Shell.dispatch("space.search.clear", {});
+                } else {
+                    searchDebounce.restart();
+                }
+            }
+            Keys.onReturnPressed: {
+                searchDebounce.stop();
+                Shell.dispatch("space.search", { query: text });
+            }
+        }
+
+        MobileIconButton {
+            objectName: "spaceSearchClear"
+            visible: searchField.text.length > 0
+            iconName: "x"
+            label: qsTr("Clear search")
+            onClicked: {
+                searchField.text = "";
+                searchDebounce.stop();
+                Shell.dispatch("space.search.clear", {});
+            }
+        }
+    }
+
+    ItemDelegate {
+        objectName: "spaceDeadLinksRow"
+        visible: !Spaces.search.active && Spaces.links.deadCount > 0
+        Layout.fillWidth: true
+        Accessible.name: qsTr("Dead links (%1)").arg(Spaces.links.deadCount)
+        onClicked: view.screen.showLinks(Spaces.pageId, "dead")
+
+        contentItem: Label {
+            text: qsTr("Dead links (%1)").arg(Spaces.links.deadCount)
+            color: Theme.palette.color("error", "#ef4444")
+            font.pixelSize: Math.round(13 * Theme.fontScale)
+            font.weight: Font.DemiBold
+        }
+    }
+
+    Label {
+        objectName: "spaceSearchStatus"
+        visible: Spaces.search.active && (Spaces.search.failed || Spaces.search.results.count === 0)
+        Layout.fillWidth: true
+        padding: 16
+        wrapMode: Text.Wrap
+        color: Theme.palette.color("textMuted", "#a1a1aa")
+        font.pixelSize: Math.round(14 * Theme.fontScale)
+        text: Spaces.search.failed
+            ? qsTr("Search failed.")
+            : Spaces.search.loading
+                ? qsTr("Searching…")
+                : qsTr("No pages match “%1”.").arg(Spaces.search.query)
+    }
+
+    ListView {
+        objectName: "spaceSearchResults"
+        visible: Spaces.search.active && Spaces.search.results.count > 0
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        model: Spaces.search.results
+
+        delegate: ItemDelegate {
+            id: hit
+
+            required property string pageId
+            required property string title
+            required property string snippet
+            required property string matchedIn
+
+            objectName: "spaceSearchHit:" + pageId
+            width: ListView.view.width
+            Accessible.name: hit.snippet !== "" ? qsTr("%1, %2").arg(hit.title).arg(hit.snippet) : hit.title
+            implicitHeight: Math.max(56, hitCol.implicitHeight + 16)
+            leftPadding: 16
+            rightPadding: 16
+            topPadding: 8
+            bottomPadding: 8
+            onClicked: view.screen.openPage(hit.pageId)
+
+            contentItem: ColumnLayout {
+                id: hitCol
+
+                spacing: 2
+
+                Label {
+                    Layout.fillWidth: true
+                    text: hit.title
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(15 * Theme.fontScale)
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: hit.snippet !== ""
+                    text: hit.snippet
+                    elide: Text.ElideRight
+                    maximumLineCount: 2
+                    wrapMode: Text.Wrap
+                    color: Theme.palette.color("textMuted", "#a1a1aa")
+                    font.pixelSize: Math.round(13 * Theme.fontScale)
+                }
+            }
+        }
+    }
+
     ListView {
         objectName: "spacePages"
+        visible: !Spaces.search.active
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true

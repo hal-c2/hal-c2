@@ -104,6 +104,9 @@ defmodule HalC2.Plugins do
   def api_version, do: @api_version
 
   # Enabling or rescanning can compile a package, which takes longer than a call does.
+  # Every call to this server queues behind such a scan (the first one runs in
+  # `handle_continue`), so they all take this deadline: it only stops a call the
+  # server never answers. `running?/2` alone takes a caller's short one, by design.
   @compiles 60_000
 
   @doc """
@@ -122,7 +125,7 @@ defmodule HalC2.Plugins do
   def handle(method, input, scopes \\ :all)
 
   def handle("list", _input, _scopes),
-    do: {:ok, %{"plugins" => GenServer.call(__MODULE__, :list)}}
+    do: {:ok, %{"plugins" => GenServer.call(__MODULE__, :list, @compiles)}}
 
   def handle("rescan", _input, _scopes), do: {:ok, %{"plugins" => rescan()}}
 
@@ -139,17 +142,18 @@ defmodule HalC2.Plugins do
   end
 
   def handle("disable", %{"id" => id}, _scopes),
-    do: GenServer.call(__MODULE__, {:set_enabled, id, false, []})
+    do: GenServer.call(__MODULE__, {:set_enabled, id, false, []}, @compiles)
 
-  def handle("restart", %{"id" => id}, _scopes), do: GenServer.call(__MODULE__, {:restart, id})
+  def handle("restart", %{"id" => id}, _scopes),
+    do: GenServer.call(__MODULE__, {:restart, id}, @compiles)
 
   def handle("saveSettings", %{"id" => id, "settings" => %{} = settings}, scopes),
-    do: GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)})
+    do: GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)}, @compiles)
 
   # Plugin code runs in the caller, so a slow plugin holds up only its own request.
   def handle("call", %{"id" => id, "method" => method} = input, scopes) do
     with {:ok, module, context} <-
-           GenServer.call(__MODULE__, {:context, id, method, shell?(scopes)}) do
+           GenServer.call(__MODULE__, {:context, id, method, shell?(scopes)}, @compiles) do
       case safely(fn ->
              with(
                {:ok, value} <- module.call(method, input["input"], context),
@@ -170,7 +174,7 @@ defmodule HalC2.Plugins do
   end
 
   def handle("file", %{"id" => id, "path" => path}, _scopes) do
-    with {:ok, dir, revision} <- GenServer.call(__MODULE__, {:file, id, path}) do
+    with {:ok, dir, revision} <- GenServer.call(__MODULE__, {:file, id, path}, @compiles) do
       case Package.file(dir, path, revision) do
         {:ok, file} -> {:ok, file}
         {:error, message} -> {:error, %{"_tag" => "PluginFileNotFound", "message" => message}}
@@ -181,7 +185,7 @@ defmodule HalC2.Plugins do
   # Compiles a package's code without enabling it (`HalC2.Plugins.CompileCheck`), in the
   # caller, so the host answers others meanwhile; the listing keeps the last result.
   def handle("compile", %{"id" => id}, _scopes) do
-    with {:ok, dir, hash} <- GenServer.call(__MODULE__, {:compile_target, id}),
+    with {:ok, dir, hash} <- GenServer.call(__MODULE__, {:compile_target, id}, @compiles),
          {:ok, result} <- CompileCheck.run(dir, Path.wildcard(Path.join(dir, "mc/*.ex"))) do
       check = %{
         "ok" => result.ok,
@@ -203,7 +207,7 @@ defmodule HalC2.Plugins do
         "checkedAt" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
       }
 
-      GenServer.call(__MODULE__, {:checked, id, hash, check})
+      GenServer.call(__MODULE__, {:checked, id, hash, check}, @compiles)
     end
   end
 
@@ -233,7 +237,8 @@ defmodule HalC2.Plugins do
   Sends `{:hal_c2_plugins, mc, list}` to `pid` on every change, under `ref`
   (`HalC2.Watchers`); returns the list.
   """
-  def subscribe(pid, ref \\ nil), do: GenServer.call(__MODULE__, {:subscribe, pid, ref})
+  def subscribe(pid, ref \\ nil),
+    do: GenServer.call(__MODULE__, {:subscribe, pid, ref}, @compiles)
 
   @doc "Stops what `subscribe/2` started."
   def unsubscribe(pid, ref \\ nil), do: GenServer.cast(__MODULE__, {:unsubscribe, pid, ref})
@@ -246,7 +251,7 @@ defmodule HalC2.Plugins do
   plugin was to keep only while it ran.
   """
   def subscribe_topic(pid, id, topic, ref \\ nil),
-    do: GenServer.call(__MODULE__, {:subscribe_topic, pid, id, topic, ref})
+    do: GenServer.call(__MODULE__, {:subscribe_topic, pid, id, topic, ref}, @compiles)
 
   @doc "Stops what `subscribe_topic/4` started."
   def unsubscribe_topic(pid, id, topic, ref \\ nil),
@@ -1026,7 +1031,7 @@ defmodule HalC2.Plugins do
 
   # `running/1` with the supervisor of each plugin's run.
   defp runs(kind) do
-    GenServer.call(__MODULE__, {:running, kind})
+    GenServer.call(__MODULE__, {:running, kind}, @compiles)
   catch
     :exit, _ -> []
   end
@@ -1079,7 +1084,7 @@ defmodule HalC2.Plugins do
   a run keeps what its nodes hand on.
   """
   def setting(id, key) when is_binary(id) and is_binary(key),
-    do: GenServer.call(__MODULE__, {:setting, id, key})
+    do: GenServer.call(__MODULE__, {:setting, id, key}, @compiles)
 
   # --- server -------------------------------------------------------------------------
 
@@ -1637,6 +1642,9 @@ defmodule HalC2.Plugins do
   # Until one saves, its package is held (`migration_held`): the choice it
   # would have recorded — off, for a user who turned the old feature off —
   # is not in the settings, so the package's own default must not start it.
+  # While the document the MC started with still cannot be read
+  # (`HalC2.Settings.unreadable?/0`) the settings say nothing about what the
+  # file holds, so that choice is unknown and its package is held then too.
   defp migrate(plugins) do
     Map.new(plugins, fn {id, plugin} ->
       {id, %{plugin | migration_held: migration_held?(id, plugin)}}
@@ -1652,16 +1660,40 @@ defmodule HalC2.Plugins do
         asked = Enum.map(permissions(plugin), & &1["id"])
         migrate_doc = &HalC2.Plugins.Migration.apply(&1, id, migration, asked)
 
-        not HalC2.Settings.unreadable?() and
-          match?({:migrated, _}, migrate_doc.(HalC2.Settings.settings())) and
-          not match?(
-            {:ok, _},
-            HalC2.Settings.update(fn settings -> elem(migrate_doc.(settings), 1) end)
-          )
+        HalC2.Settings.unreadable?() or
+          (match?({:migrated, _}, migrate_doc.(HalC2.Settings.settings())) and
+             not match?(
+               {:ok, _},
+               HalC2.Settings.update(fn settings -> elem(migrate_doc.(settings), 1) end)
+             ))
     end
   end
 
   defp migration_held?(_id, _plugin), do: false
+
+  # A bundled package whose migration this scan has yet to save (or cannot
+  # yet read the settings for): the choice it records — off, for a user who
+  # turned the old feature off — is not in the settings yet, so the package
+  # only looks runnable on its own default. Compiling runs its code, so it
+  # waits like a package that is off: `migrate/1` settles the choice later
+  # in the scan, and `start/2` compiles it then if it stays runnable.
+  defp migration_pending?(%{bundled_package: true, manifest: manifest, id: id} = plugin) do
+    case manifest[:migration] do
+      nil ->
+        false
+
+      migration ->
+        asked = Enum.map(permissions(plugin), & &1["id"])
+
+        HalC2.Settings.unreadable?() or
+          match?(
+            {:migrated, _},
+            HalC2.Plugins.Migration.apply(HalC2.Settings.settings(), id, migration, asked)
+          )
+    end
+  end
+
+  defp migration_pending?(_plugin), do: false
 
   # A version that stops asking for a permission gives it up, so a later one that
   # asks again waits for the user like any new permission.
@@ -1753,7 +1785,9 @@ defmodule HalC2.Plugins do
             problem: api_problem(manifest.api_version)
         }
 
-        if runnable?(plugin), do: compile_package(plugin, previous), else: [plugin]
+        if runnable?(plugin) and not migration_pending?(plugin),
+          do: compile_package(plugin, previous),
+          else: [plugin]
 
       {:error, message, hash} ->
         File.rm_rf(Path.dirname(copy))
@@ -1988,8 +2022,9 @@ defmodule HalC2.Plugins do
       # as opposed to one in the user's plugins directory.
       bundled_package: false,
       # Its bundled migration ran against the settings but could not be saved,
-      # so the choice it would have recorded is not there yet; held back from
-      # starting on a default that choice was about to overrule.
+      # or the settings cannot be read yet, so the choice it would have
+      # recorded is not there yet; held back from starting on a default that
+      # choice was about to overrule.
       migration_held: false,
       # The package's directory, for a plugin package, and the copy of it this version
       # loaded from and serves files from.

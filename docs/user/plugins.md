@@ -104,7 +104,8 @@ it, and only something new it asks for waits for you.
 
 A plugin you add yourself is off until you turn it on; it cannot turn itself
 on. (A bundled plugin that replaces something that was on by default is on
-until you turn it off, and a folder that takes a bundled plugin's place
+until you turn it off, unless you had turned that thing off: then the plugin
+stays off after the update. A folder that takes a bundled plugin's place
 keeps that plugin's default; a new name of your own still starts off.)
 Turning it on shows what it asks to
 do, such as commenting on pull requests or starting threads, and why. It runs

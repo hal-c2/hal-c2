@@ -108,7 +108,21 @@ Feature: A thread hears when a pull request it owns needs attention
       | the account the MC is signed in as    | is woken once about "acme/app#12"  |
       | Copilot                               | is woken once about "acme/app#12"  |
       | Codex                                 | is woken once about "acme/app#12"  |
+      | CodeRabbit                            | is woken once about "acme/app#12"  |
       | a contributor from outside the repository | is not woken                   |
+
+  # CodeRabbit reviews as the `coderabbitai` app, with no association to the
+  # repository, and on a re-review edits its summary comment in place.
+  @mc
+  Scenario: CodeRabbit's review wakes the thread
+    When CodeRabbit reviews and the MC reads "acme/app#12" again
+    Then the agent of "t1" is woken once about "acme/app#12"
+
+  @mc
+  Scenario: CodeRabbit editing its summary comment on a re-review wakes the thread once
+    Given the agent of "t1" was woken for CodeRabbit's summary comment
+    When CodeRabbit edits its summary comment and the MC reads "acme/app#12" again
+    Then the agent of "t1" is woken once about "acme/app#12"
 
   # Upstream #18120: Forgejo comments keep their edit time, so an edited comment is news
   # once, the way a new comment is.

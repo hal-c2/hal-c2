@@ -462,6 +462,58 @@ Item {
             compare(screen.view, "spaces");
         }
 
+        function openLinks() {
+            const screen = makeScreen();
+            screen.openSpace("s1");
+            screen.openPage("p1");
+            Spaces.links.shown = true;
+            screen.view = "links";
+            return screen;
+        }
+
+        function test_leavingTheLinksClosesThem() {
+            const screen = openLinks();
+            compare(dispatched("space.links.close").length, 0);
+            verify(screen.stepBack());
+            compare(screen.view, "page");
+            compare(dispatched("space.links.close").length, 1);
+        }
+
+        function test_aPageWhoseLinksShowGoesAwayToTheList() {
+            const screen = openLinks();
+            Spaces.pageId = "p4";
+            compare(screen.view, "pages");
+        }
+
+        function test_aStepOnLinksTheControllerClosedResumesOnThePage() {
+            const step = { view: "links", spaceId: "s1", pageId: "p1", deckId: "" };
+            compare(makeScreen({}, { resumeStep: step }).view, "page");
+            compare(makeScreen({ links: { shown: true, pageId: "p1" } }, { resumeStep: step }).view, "links");
+        }
+
+        function test_theSearchFieldEmptiesWhenTheControllerClearsTheSearch() {
+            const screen = makeScreen();
+            screen.openSpace("s1");
+            const field = findChild(screen, "spaceSearchField");
+            field.text = "alpha";
+            Spaces.search.active = true;
+            Spaces.search.changed();
+            compare(field.text, "alpha");
+            Spaces.search.active = false;
+            Spaces.search.changed();
+            compare(field.text, "");
+        }
+
+        function test_anotherSpaceEmptiesTheSearchField() {
+            const screen = makeScreen();
+            screen.openSpace("s1");
+            const field = findChild(screen, "spaceSearchField");
+            field.text = "alpha";
+            Spaces.search.active = true;
+            Spaces.spaceId = "s2";
+            compare(field.text, "");
+        }
+
         function test_aBlockMovesToTheSlotOneRowAway_data() {
             return [
                 { tag: "up to the top", row: 1, choice: "up", after: "" },
