@@ -47,7 +47,9 @@ using its project, model, and workspace settings. Fixed-time schedules use that
 environment's time zone, which may differ from your phone's.
 
 You can edit, pause, resume, run immediately, or delete a task from the list.
-Leaving an edited form asks before discarding unsaved changes.
+Leaving an edited form asks before discarding unsaved changes. Each task is
+stored once on its environment, so every surface that shows it edits the
+same task.
 
 ## Defaults and inheritance
 
