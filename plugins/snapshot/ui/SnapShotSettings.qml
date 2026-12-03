@@ -21,6 +21,10 @@ SettingsPage {
     readonly property var config: Shell.state.snapShot?.config ?? null
 
     readonly property var settings: Shell.state.snapShot ?? null
+    // The page is another MC's plugin: the capture controller reads and saves
+    // this device's MC's, so nothing here would be that MC's.
+    readonly property bool elsewhere: (snap.plugin?.environment ?? "").length > 0
+        && snap.plugin.environment !== (snap.settings?.environment ?? "")
     readonly property var shortcut: settings?.shortcut ?? null
     readonly property var wizard: settings?.wizard ?? null
     readonly property color muted: Theme.palette.color("inkTertiary", "#a1a1aa")
@@ -160,8 +164,19 @@ SettingsPage {
         }
     }
 
+    Label {
+        objectName: "snapShotElsewhere"
+        Layout.fillWidth: true
+        visible: snap.elsewhere
+        text: qsTr("These are SnapShots' settings on another MC. This device captures through its own MC's SnapShots, so they can be changed only from a device that uses that MC.")
+        color: snap.muted
+        font.pixelSize: Theme.type.body.size
+        wrapMode: Text.Wrap
+    }
+
     Row {
         objectName: "snapShot:enabled"
+        visible: !snap.elsewhere
         heading: qsTr("SnapShots")
         description: snap.settings?.description ?? ""
         status: snap.settings?.status ?? ""
@@ -177,9 +192,14 @@ SettingsPage {
         ShellSwitch {
             objectName: "control"
             enabled: (snap.settings?.ready ?? false) && (snap.settings?.available ?? false) && !(snap.config?.busy ?? false)
+                && !(snap.wizard?.busy ?? false)
             checked: snap.settings?.switchOn ?? false
             Accessible.name: qsTr("SnapShots")
-            onToggled: Shell.dispatch("snapShot.enable", { on: checked })
+            onToggled: {
+                Shell.dispatch("snapShot.enable", { on: checked });
+                // A refusal leaves the state as it was, so nothing would move the switch back.
+                checked = Qt.binding(() => snap.settings?.switchOn ?? false);
+            }
         }
     }
 
@@ -187,7 +207,7 @@ SettingsPage {
     Rectangle {
         objectName: "snapShotSetup"
         Layout.fillWidth: true
-        visible: snap.wizard !== null
+        visible: snap.wizard !== null && !snap.elsewhere
         // Nothing is left or stepped through while the desktop answers.
         enabled: !(snap.wizard?.busy ?? false)
         implicitHeight: setup.implicitHeight + 32
@@ -459,6 +479,7 @@ SettingsPage {
                             required property var modelData
                             width: parent.width
                             text: (modelData.kind === "added" ? "+ " : modelData.kind === "removed" ? "- " : "  ") + modelData.text
+                            textFormat: Text.PlainText
                             color: modelData.kind === "added" ? Theme.palette.color("success", "#34d399")
                                  : modelData.kind === "removed" ? Theme.palette.color("destructive", "#f87171") : snap.muted
                             font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
@@ -649,7 +670,7 @@ SettingsPage {
 
     ColumnLayout {
         Layout.fillWidth: true
-        visible: (snap.settings?.rows ?? false) && snap.wizard === null
+        visible: (snap.settings?.rows ?? false) && snap.wizard === null && !snap.elsewhere
         spacing: Theme.space.md
 
         Row {
