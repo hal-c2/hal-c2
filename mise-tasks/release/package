@@ -18,6 +18,8 @@ fetch_pinned() {
   local path="$1" sha="$2" url="$3" tmp
   tmp="$(mktemp "$path.XXXXXX")"
   if curl -fsSL -o "$tmp" "$url" && printf '%s  %s\n' "$sha" "$tmp" | sha256sum -c - >/dev/null; then
+    # Executable before it lands: another build may run the cached tool.
+    chmod +x "$tmp"
     mv -f "$tmp" "$path"
   else
     rm -f "$tmp"

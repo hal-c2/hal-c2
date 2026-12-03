@@ -225,15 +225,15 @@ jobs:
           MC_PLATFORM: ${{ matrix.mc_platform }}
         run: |
           set -euo pipefail
-          # sort -V puts X.Y.Z before X.Y.Z-rc.N, so an rc of this very
-          # version never counts as below it; an earlier rc of an rc does.
+          # SemVer order: X.Y.Z-rc.N sorts below X.Y.Z. sort -V does that
+          # for a `~` (and not for a `-`), so rc's are sorted as `~rc.N`.
           prev_version="$(
             {
               printf '%s\n' "$VERSION"
               gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
                 --jq '.[] | select(.draft | not) | .tag_name | select(startswith("v")) | ltrimstr("v")'
             } | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || true; } |
-              sort -uV | awk -v v="$VERSION" '$0 == v { found = prev } { prev = $0 } END { print found }'
+              sed 's/-rc\./~rc./' | sort -uV | sed 's/~rc\./-rc./' | awk -v v="$VERSION" '$0 == v { found = prev } { prev = $0 } END { print found }'
           )"
           if [ -z "$prev_version" ]; then
             echo "::notice::no published v* release below $VERSION; the smoke skips its upgrade half"
