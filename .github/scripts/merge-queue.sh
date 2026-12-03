@@ -11,8 +11,8 @@
 #              runs, and the PRs beside it merge on the way
 #   cancelled  with no job failed (someone cancelled it): the queue builds a new batch.
 #              Deleting the `merge-batch` branch does the same
-# A batch whose PRs changed while it tested (a push, the label gone) or whose main moved
-# does not merge, and the next batch tests them as they are now.
+# A batch whose PRs changed while it tested (a push, the label gone, back to draft) or whose
+# main moved does not merge, and the next batch tests them as they are now.
 #
 # A PR that conflicts with main leaves the queue with a comment. One that conflicts only
 # with a PR ahead of it in the batch stays queued for the next batch.
@@ -49,10 +49,11 @@ Label it \`$label\` again to requeue it."
 #   number  head commit  ci (pass, pending, fail)  draft (true/false)  head owner  head branch  title
 # shellcheck disable=SC2016 # GraphQL variables, not shell ones
 queued() {
-  gh api graphql -F owner="${repo%/*}" -F name="${repo#*/}" -F label="$label" -f query='
-    query($owner: String!, $name: String!, $label: String!) {
+  gh api graphql --paginate -F owner="${repo%/*}" -F name="${repo#*/}" -F label="$label" -f query='
+    query($owner: String!, $name: String!, $label: String!, $endCursor: String) {
       repository(owner: $owner, name: $name) {
-        pullRequests(states: OPEN, labels: [$label], first: 50) {
+        pullRequests(states: OPEN, labels: [$label], first: 50, after: $endCursor) {
+          pageInfo { hasNextPage endCursor }
           nodes {
             number isDraft headRefOid headRefName title
             headRepositoryOwner { login }
@@ -67,8 +68,8 @@ queued() {
           }
         }
       }
-    }' | jq -r --arg label "$label" '
-    .data.repository.pullRequests.nodes
+    }' | jq -rs --arg label "$label" '
+    map(.data.repository.pullRequests.nodes[])
     | map({
         number, isDraft, headRefOid, headRefName, title,
         owner: (.headRepositoryOwner.login // "-"),
@@ -87,6 +88,12 @@ queued() {
 members() { # batch tip, its base
   git log --first-parent --merges --reverse --format='%s%x09%P' "$2..$1" |
     sed -nE 's/^Merge pull request #([0-9]+) .*\t[0-9a-f]+ ([0-9a-f]+)$/\1\t\2/p'
+}
+
+# The jobs of the batch's run, in its latest attempt.
+run_jobs() {
+  gh api "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" --paginate |
+    jq -s '{jobs: map(.jobs[])}'
 }
 
 drop_batch() {
@@ -173,25 +180,27 @@ if [ -n "$tip" ]; then
     exit 0
   else
     IFS=$'\t' read -r id status conclusion attempt url <<<"$run"
-    jobs=$(gh api "repos/$repo/actions/runs/$id/attempts/$attempt/jobs?per_page=100" --paginate |
-      jq -s '{jobs: map(.jobs[])}')
-    # `Merge batch` waits for every test, and wakes this before the run itself has ended.
-    verdict=$(jq -r 'first(.jobs[] | select(.name == "Merge batch" and .status == "completed")
-                     | .conclusion) // empty' <<<"$jobs")
-    if [ -z "$verdict" ]; then
-      if [ "$status" != completed ]; then
-        echo "Batch $tip is testing: $url"
-        exit 0
-      fi
-      verdict=$conclusion
-    elif [ "$verdict" != success ] && [ "$status" != completed ]; then
-      # Only the run's own conclusion tells a cancel from a timeout; it ends in seconds.
+    jobs=$(run_jobs)
+    # `Merge batch` starts once every test has ended, and wakes this from its last step, so
+    # the run ends in seconds. Only the run's own conclusion tells a cancel from a timeout.
+    if [ "$status" != completed ] &&
+      jq -e 'any(.jobs[]; .name == "Merge batch" and (.status == "in_progress" or .status == "completed"))' <<<"$jobs" >/dev/null; then
       gh run watch "$id" --repo "$repo" --interval 10 >/dev/null || true
-      conclusion=$(gh api "repos/$repo/actions/runs/$id" --jq '.conclusion // "-"')
+      IFS=$'\t' read -r status conclusion < <(gh api "repos/$repo/actions/runs/$id" \
+        --jq '[.status, .conclusion // "-"] | @tsv')
+      jobs=$(run_jobs)
     fi
+    if [ "$status" != completed ]; then
+      echo "Batch $tip is testing: $url"
+      exit 0
+    fi
+    verdict=$(jq -r --arg run "$conclusion" 'first(.jobs[] | select(.name == "Merge batch")
+                                             | .conclusion) // $run' <<<"$jobs")
     batch=$(members "$tip" "$main")
-    # A member is unchanged when it is still queued with the head the batch merged.
-    changed=$(awk -F'\t' 'NR == FNR { now[$1] = $2; next } now[$1] != $2 { print "#" $1 }' \
+    # A member is unchanged when it is still queued, not as a draft, with the head the batch
+    # merged. Read just now: a label taken off while the batch tested must stop its merge.
+    queue=$(queued)
+    changed=$(awk -F'\t' 'NR == FNR { if ($4 != "true") now[$1] = $2; next } now[$1] != $2 { print "#" $1 }' \
       <(printf '%s\n' "$queue") <(printf '%s\n' "$batch") | paste -sd' ')
     if [ "$verdict" = success ]; then
       if [ -n "$changed" ]; then
