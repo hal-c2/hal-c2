@@ -681,7 +681,24 @@ pub fn register(steps: &mut Steps) {
                 part_aliases(true),
                 part_qml()
             );
-            Brick::show(world, &qml, 720.0, 760.0)
+            Brick::show(world, &qml, 720.0, 760.0)?;
+            // Opened as the user opens them: the editor's toggle, and
+            // Appearance's Import theme.
+            themes(world, |t, engine| {
+                t.set_editor_open(engine, true);
+                t.set_import_open(engine, true);
+            })?;
+            let brick = brick::shown(world)?;
+            world.wait_for_with(
+                |w| opened(w, &brick, "editor") && opened(w, &brick, "importer"),
+                |w| {
+                    format!(
+                        "both dialogs to open; the editor is {}, the import dialog {}",
+                        opened(w, &brick, "editor"),
+                        opened(w, &brick, "importer")
+                    )
+                },
+            )
         },
     );
     steps.step(
@@ -698,6 +715,7 @@ pub fn register(steps: &mut Steps) {
                 hex_of(surface)
             );
             for name in ["editor", "importer"] {
+                expect!(opened(world, &brick, name), "the {name} is closed");
                 let dialog = alias(world, &brick, name)?;
                 let Qml::Object(background) = read(world, dialog, "background") else {
                     fail!("the {name} has no background");
