@@ -34,8 +34,11 @@
 #     route, header and credential stripping, origin rewrite, socket pump)
 #   https://github.com/pingdotgg/t3code/pull/21478
 
+@plugin-devices
 Feature: Device hub on an MC
-  Each MC offers the iOS Simulators and Android Emulators on its own machine. Threads open
+  Each MC offers the iOS Simulators and Android Emulators on its own machine, through the
+  Devices plugin (`features/plugins/devices.feature`): the hub runs only while that plugin
+  is on with its hub setting on, and core works with it absent. Threads open
   devices, the user watches them through the MC, and agents drive the same devices.
 
   Background:

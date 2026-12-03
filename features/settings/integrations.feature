@@ -367,6 +367,7 @@ Feature: Integrations settings
       Then no other browser's files are scanned
       And they are looked for only when the Add profile menu is opened
 
+  @plugin-devices
   Rule: The device hub
 
     @mc

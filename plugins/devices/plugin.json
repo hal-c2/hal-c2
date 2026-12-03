@@ -1,0 +1,61 @@
+{
+  "id": "devices",
+  "name": "Devices",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "The iOS Simulators and Android Emulators on this machine, beside a thread: open one in the thread's Device panel, watch and tap its live screen while an agent works, and, where you allow it, let agents drive the same device through the device tools and the agent-device command line. Nothing is installed or started until the hub is turned on. FFmpeg, which the desktop uses to show the screen, stays the system's and is never bundled.",
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/devices",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "defaultEnabled": false,
+  "migration": {
+    "fromSettingsKeys": ["enableDeviceSupport", "enableAgentDeviceAccess"],
+    "moveSettings": {
+      "enableDeviceSupport": "enabled",
+      "enableAgentDeviceAccess": "agentAccessEnabled",
+      "deviceOnboardingCompleted": "onboardingCompleted",
+      "deviceHosts": "deviceHosts"
+    },
+    "grantPermissions": ["agentTools"]
+  },
+  "permissions": [
+    {
+      "id": "agentTools",
+      "reason": "To offer agents the device tools (list, open, screenshot and close a simulator or emulator) where you turn agent device access on, in this plugin's settings or for one project. An agent drives a device it opened with the agent-device command line the tool hands it, and the device shows in the thread's panel while it does."
+    }
+  ],
+  "settings": [
+    {
+      "key": "enabled",
+      "label": "Device hub",
+      "type": "boolean",
+      "default": false,
+      "description": "Runs the device hub on this machine so threads can open its simulators and emulators. The hub and the agent driver are installed under the MC's home on first use and run with the system Node; turning this off stops them and turns agent access off too. Simulators and emulators keep running until powered off."
+    },
+    {
+      "key": "agentAccessEnabled",
+      "label": "Agent device access",
+      "type": "boolean",
+      "default": false,
+      "description": "Lets agents list, open, screenshot and drive devices through the device tools. A project can override this for its own threads. Agents already running pick the tools up at their next session."
+    },
+    {
+      "key": "onboardingCompleted",
+      "label": "Panel setup finished",
+      "type": "boolean",
+      "default": false,
+      "description": "Set by the Device panel's first-use walkthrough; not a switch to reach for."
+    },
+    {
+      "key": "deviceHosts",
+      "label": "SSH device hosts",
+      "type": "list",
+      "default": [],
+      "description": "Hosts named here are kept for the record and reported unavailable: in a cluster, a remote machine runs its own MC and offers its own devices."
+    }
+  ],
+  "contributes": {
+    "slots": [{ "slot": "thread.sidePanel", "qml": "ui/DeviceSidePanel.qml" }]
+  }
+}
