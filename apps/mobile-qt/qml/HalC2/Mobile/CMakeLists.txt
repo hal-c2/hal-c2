@@ -18,6 +18,7 @@ set(hal_c2_mobile_qml_files
     SpaceCommentsView.qml
     SpaceDeckView.qml
     SpaceHistoryView.qml
+    SpaceLinksView.qml
     SpaceListRow.qml
     SpacePageView.qml
     SpaceImagesView.qml
