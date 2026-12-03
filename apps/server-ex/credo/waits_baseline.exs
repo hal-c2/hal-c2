@@ -32,7 +32,6 @@
   {"lib/hal_c2/preview_forward/listener.ex", [accept: :loop]},
   {"lib/hal_c2/project_clones.ex",
    [follow: :loop, follow: :wait, read_output: :loop, reader: :wait]},
-  {"lib/hal_c2/scheduled_tasks.ex", [interrupt_turn: :wait]},
   {"lib/hal_c2/scratch.ex", [reap: :wait]},
   {"lib/hal_c2/store.ex", [checkpoint_loop: :loop]},
   {"lib/hal_c2/stream_state.ex", [read: :wait]},

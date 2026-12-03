@@ -4,7 +4,7 @@
 # rest of its entries when one fails, so a cancel beside a failure in the same matrix is
 # not a timeout. Input: the run's jobs listing.
 def matrix: .name | sub(" \\(.*$"; "");
-def stop: .name | startswith("Stop the queue run") or . == "CI result";
+def stop: .name | startswith("Stop the queue run") or . == "CI result" or . == "Merge batch";
 ([.jobs[] | select(.name | startswith("Stop the queue run")) | select(.started_at and .conclusion != "skipped")
   | .started_at] | min) as $stopped
 | [.jobs[] | select(.conclusion == "failure" and (stop | not)) | matrix] as $failed

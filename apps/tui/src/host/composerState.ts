@@ -2045,6 +2045,9 @@ export function createComposer(options: ComposerOptions): Composer {
             (ref) => ref.current || (!!project && ref.worktreePath === project.workspaceRoot),
           );
       if (currentRef) branch = currentRef.name;
+    } else if (settings.newWorktreesStartFromOrigin) {
+      // A new worktree from origin starts on the default branch, as the MC will base it.
+      branch = resolveInitialBranch(newDraft.refs, null, true) ?? branch;
     }
     newDraft = {
       ...newDraft,
@@ -2130,7 +2133,11 @@ export function createComposer(options: ComposerOptions): Composer {
             ...newDraft,
             refs: result.refs,
             refsStatus: result.refs.length > 0 ? "ready" : "empty",
-            branch: resolveInitialBranch(result.refs, newDraft.branch),
+            branch: resolveInitialBranch(
+              result.refs,
+              newDraft.branch,
+              newDraft.workspaceMode === "new-worktree" && settings.newWorktreesStartFromOrigin,
+            ),
           };
           publish();
         },

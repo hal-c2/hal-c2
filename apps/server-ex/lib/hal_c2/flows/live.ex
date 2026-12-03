@@ -3,10 +3,13 @@ defmodule HalC2.Flows.Live do
   One per flow that is on, or that is running (a flow that is off still runs by hand):
   it holds the flow's triggers and runs it one run at a time.
 
-  Its triggers are armed while the flow is on: a schedule trigger is a scheduled task
+  Its triggers are armed while the flow is on: a schedule trigger is a timer record
   (`HalC2.ScheduledTasks.put_flow_task/1`), and Slack and tool triggers are entries in
   the `HalC2.Flows.Triggers` registry that `HalC2.Flows.slack_event/1` and
-  `HalC2.Flows.tools/0` look up. They go with the process.
+  `HalC2.Flows.tools/0` look up. They go with the process. A schedule's record stays
+  when the flow goes off, turned off with it, so its next run and run history — what
+  the scheduled tasks settings show for a scheduled task's flow — survive a pause;
+  it goes only when its node or its flow does (`HalC2.Flows.boot/0`, `HalC2.Flows.drop/1`).
 
   Each trigger carries a key; the first run a key starts is kept as a receipt in the
   store's meta (`flow-receipt:<flowId>:<key>`), so a trigger delivered again (a Slack
@@ -37,10 +40,13 @@ defmodule HalC2.Flows.Live do
 
   defp via(flow_id), do: {:via, Registry, {HalC2.Flows.Registry, flow_id}}
 
+  # No registry yet (scheduled tasks boot before the flows) means no Live either.
   defp whereis(flow_id) do
-    case Registry.lookup(HalC2.Flows.Registry, flow_id) do
-      [{pid, _}] -> pid
-      [] -> nil
+    with reg when is_pid(reg) <- Process.whereis(HalC2.Flows.Registry),
+         [{pid, _}] <- Registry.lookup(HalC2.Flows.Registry, flow_id) do
+      pid
+    else
+      _ -> nil
     end
   end
 
@@ -100,7 +106,7 @@ defmodule HalC2.Flows.Live do
   end
 
   @doc """
-  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`): `{flowId, nodeId, config}`.
+  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`, `:alert`): `{flowId, nodeId, config}`.
   None before flows start (`HalC2.Flows.Supervisor`), as MCP and Slack ask regardless.
   """
   def armed(kind) do
@@ -397,7 +403,8 @@ defmodule HalC2.Flows.Live do
         do: Map.values(Flows.graph(Streams.state(Flows.stream_id(state.flow_id))).nodes),
         else: []
 
-    for kind <- [:schedule, :slack, :mcp], do: Registry.unregister(HalC2.Flows.Triggers, kind)
+    for kind <- [:schedule, :slack, :mcp, :alert],
+        do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     tasks =
       for node <- Enum.sort_by(nodes, & &1["id"]), reduce: MapSet.new() do
@@ -416,7 +423,7 @@ defmodule HalC2.Flows.Live do
       "id" => id,
       "title" => flow["name"],
       "flow" => %{"flowId" => flow_id, "nodeId" => node["id"]},
-      "schedule" => %{"type" => "interval", "everyMs" => Nodes.Schedule.every_ms(config)}
+      "schedule" => Nodes.Schedule.schedule(config)
     })
 
     Registry.register(HalC2.Flows.Triggers, :schedule, {flow_id, node["id"], config})
@@ -425,6 +432,11 @@ defmodule HalC2.Flows.Live do
 
   defp arm_node(flow_id, _flow, %{"type" => "trigger.slack"} = node, tasks) do
     Registry.register(HalC2.Flows.Triggers, :slack, {flow_id, node["id"], node["config"] || %{}})
+    tasks
+  end
+
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.alert"} = node, tasks) do
+    Registry.register(HalC2.Flows.Triggers, :alert, {flow_id, node["id"], node["config"] || %{}})
     tasks
   end
 
@@ -440,8 +452,12 @@ defmodule HalC2.Flows.Live do
   defp arm_node(_flow_id, _flow, _node, tasks), do: tasks
 
   defp disarm(state) do
-    for kind <- [:schedule, :slack, :mcp], do: Registry.unregister(HalC2.Flows.Triggers, kind)
-    for id <- state.tasks, do: ScheduledTasks.delete(%{"id" => id})
+    for kind <- [:schedule, :slack, :mcp, :alert],
+        do: Registry.unregister(HalC2.Flows.Triggers, kind)
+
+    for id <- state.tasks,
+        do: ScheduledTasks.set_enabled(%{"id" => id, "enabled" => false})
+
     %{state | tasks: MapSet.new()}
   end
 end
