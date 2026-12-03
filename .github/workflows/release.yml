@@ -210,9 +210,11 @@ jobs:
         shell: bash
         run: mise run release:package
 
-      # The upgrade half of the smoke: the previous published v* release's
-      # single-file MC for this platform, verified against its own .sha256.
-      # The first release has none, and says so instead of failing.
+      # The upgrade half of the smoke: the single-file MC for this platform
+      # of the highest published v* release below this version (by version,
+      # not by date, so a patch cut for an older line still upgrades),
+      # verified against its own .sha256. The first release has none, and
+      # says so instead of failing.
       - name: Fetch the previous release's MC
         if: needs.preflight.outputs.release == 'true' && matrix.os != 'windows'
         shell: bash
@@ -223,13 +225,21 @@ jobs:
           MC_PLATFORM: ${{ matrix.mc_platform }}
         run: |
           set -euo pipefail
-          prev_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '[.[] | select(.draft | not) | select(.tag_name | startswith("v")) | select(.tag_name != "v'"$VERSION"'")] | sort_by(.created_at) | last | .tag_name // empty')"
-          if [ -z "$prev_tag" ]; then
-            echo "::notice::no previous v* release; the smoke skips its upgrade half"
+          # sort -V puts X.Y.Z before X.Y.Z-rc.N, so an rc of this very
+          # version never counts as below it; an earlier rc of an rc does.
+          prev_version="$(
+            {
+              printf '%s\n' "$VERSION"
+              gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                --jq '.[] | select(.draft | not) | .tag_name | select(startswith("v")) | ltrimstr("v")'
+            } | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || true; } |
+              sort -uV | awk -v v="$VERSION" '$0 == v { found = prev } { prev = $0 } END { print found }'
+          )"
+          if [ -z "$prev_version" ]; then
+            echo "::notice::no published v* release below $VERSION; the smoke skips its upgrade half"
             exit 0
           fi
-          prev_version="${prev_tag#v}"
+          prev_tag="v$prev_version"
           asset="hal-c2-mc-$prev_version-$MC_PLATFORM"
           mkdir -p "$RUNNER_TEMP/prev"
           gh release download "$prev_tag" --pattern "$asset" --pattern "$asset.sha256" --dir "$RUNNER_TEMP/prev"
