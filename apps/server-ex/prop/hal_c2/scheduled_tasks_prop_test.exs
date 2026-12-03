@@ -23,7 +23,11 @@ defmodule HalC2.ScheduledTasksPropTest do
   survives a restart, and a restart that slept through due times fires them once.
   An edit of a task's sending node in the flow editor that clears its prompt
   or its project, or of its schedule that gives it an interval under a
-  minute, is refused, leaving the task as it was, and re-running the
+  minute, is refused, leaving the task as it was. A flow-editor edit of the
+  prompt interleaved with partial saves (which carry no prompt) is kept:
+  a partial save sends the node only the fields it carries, so it never
+  writes the prompt its read of the task held back over the editor's. And
+  re-running the
   move of saved tasks into flows changes nothing — in particular a paused
   task stays paused. (A move interrupted between its record's conversion
   and its flow turning on starts from a saved record this model has none
@@ -153,6 +157,7 @@ defmodule HalC2.ScheduledTasksPropTest do
       [
         {6,
          {:call, __MODULE__, :upsert, [ids, schedule(), boolean_enabled(), prompt(), existing()]}},
+        {3, {:call, __MODULE__, :partial_upsert, [ids]}},
         {3, {:call, __MODULE__, :set_enabled, [ids, boolean_enabled()]}},
         {2, {:call, __MODULE__, :delete, [ids]}},
         {3, {:call, __MODULE__, :run_now, [ids]}},
@@ -169,6 +174,7 @@ defmodule HalC2.ScheduledTasksPropTest do
           else: [
             {4, {:call, __MODULE__, :run_now, [oneof(known)]}},
             {2, {:call, __MODULE__, :bad_edit, [oneof(known)]}},
+            {3, {:call, __MODULE__, :edit_prompt, [oneof(known), oneof(["ok", "fail"])]}},
             {2, {:call, __MODULE__, :stale_refresh, [oneof(known)]}}
           ]
         )
@@ -222,6 +228,14 @@ defmodule HalC2.ScheduledTasksPropTest do
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :upsert, args}), do: upsert_model(state, args)
+
+  # The flow editor's prompt is the task's, until a save that carries one.
+  def next_state(state, _result, {:call, _, :edit_prompt, [id, prompt]}) do
+    case state.tasks[id] do
+      nil -> state
+      task -> put_in(state.tasks[id], %{task | prompt: prompt})
+    end
+  end
 
   def next_state(state, _result, {:call, _, :set_enabled, [id, enabled]}) do
     case state.tasks[id] do
@@ -420,6 +434,21 @@ defmodule HalC2.ScheduledTasksPropTest do
       else: match?({:ok, _}, result)
   end
 
+  # A partial save of a saved task keeps everything it does not carry;
+  # of no task it is refused up front (it carries neither prompt nor
+  # project) and makes nothing.
+  defp ok?(state, {:call, _, :partial_upsert, [id]}, result) do
+    if state.tasks[id] == nil,
+      do: match?({:error, %{"_tag" => "ScheduledTaskError"}}, result),
+      else: match?({:ok, %{"task" => %{"id" => ^id}}}, result)
+  end
+
+  defp ok?(state, {:call, _, :edit_prompt, [id, _prompt]}, result) do
+    if state.tasks[id] == nil,
+      do: result == :gone,
+      else: match?({:ok, _}, result)
+  end
+
   defp ok?(state, {:call, _, :bad_edit, [id]}, result) do
     if state.tasks[id] == nil,
       do: result == :gone,
@@ -530,6 +559,17 @@ defmodule HalC2.ScheduledTasksPropTest do
     input |> ScheduledTasks.upsert() |> wrap() |> finish()
   end
 
+  # A save carrying none of the fields the model holds: a saved task
+  # keeps them all, and no task is made from it.
+  def partial_upsert(id) do
+    flush()
+
+    %{"id" => id, "runtimeMode" => "full-access", "threadId" => nil}
+    |> ScheduledTasks.upsert()
+    |> wrap()
+    |> finish()
+  end
+
   def set_enabled(id, enabled) do
     flush()
     %{"id" => id, "enabled" => enabled} |> ScheduledTasks.set_enabled() |> wrap() |> finish()
@@ -564,24 +604,54 @@ defmodule HalC2.ScheduledTasksPropTest do
     {:ok, tasks, []}
   end
 
+  defp nodes_of(id) do
+    case HalC2.Flows.get(id) do
+      nil ->
+        []
+
+      _flow ->
+        id
+        |> HalC2.Flows.stream_id()
+        |> HalC2.Streams.state()
+        |> HalC2.Flows.graph()
+        |> Map.get(:nodes)
+        |> Map.values()
+    end
+  end
+
+  defp send_node_of(id) do
+    Enum.find(
+      nodes_of(id),
+      &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+    )
+  end
+
+  # The flow editor giving a task's sending node another prompt.
+  def edit_prompt(id, prompt) do
+    flush()
+
+    result =
+      case send_node_of(id) do
+        %{} = send ->
+          HalC2.Flows.update_node(%{
+            "flowId" => id,
+            "nodeId" => send["id"],
+            "config" => %{"prompt" => prompt}
+          })
+
+        _ ->
+          :gone
+      end
+
+    result |> wrap() |> finish()
+  end
+
   # The flow editor emptying a task's prompt, then its project, then
   # giving its schedule an interval under a minute: all refused.
   def bad_edit(id) do
     flush()
 
-    nodes =
-      case HalC2.Flows.get(id) do
-        nil ->
-          []
-
-        _flow ->
-          id
-          |> HalC2.Flows.stream_id()
-          |> HalC2.Streams.state()
-          |> HalC2.Flows.graph()
-          |> Map.get(:nodes)
-          |> Map.values()
-      end
+    nodes = nodes_of(id)
 
     send =
       Enum.find(

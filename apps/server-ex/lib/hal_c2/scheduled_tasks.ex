@@ -83,8 +83,11 @@ defmodule HalC2.ScheduledTasks do
   Saves a scheduled task, as the flow it is: a new one's flow is made (with the
   given `id`, or a fresh one), a saved one's flow is renamed, reconfigured and
   turned on or off to match. Fields a save does not carry keep their values,
-  as they always have, except `threadId`, which a save without one unbinds. An
-  unchanged schedule keeps its pending run.
+  as they always have, except `threadId`, which a save without one unbinds. A
+  saved task's sending node is sent only the fields the save carries, so an
+  edit of the node in the flow editor between this save's read of the task
+  and its write is kept rather than written back over. An unchanged schedule
+  keeps its pending run.
   """
   def upsert(input) do
     id = input["id"] || HalC2.Environment.uuid4()
@@ -93,9 +96,12 @@ defmodule HalC2.ScheduledTasks do
 
   # One save of a task at a time, keyed by its id, as `HalC2.Acp.locked/2`
   # holds an instance's: a save runs in its caller and reads the task's
-  # flow before it writes, so two at once could each read the same
-  # snapshot and the later one's full sending config would write the
-  # earlier one's prompt back. Saves of other tasks are not held up.
+  # flow before its writes (the flow's making, its rename, its nodes, its
+  # on/off state), so two at once could interleave those steps on the same
+  # snapshot. Saves of other tasks are not held up. A flow-editor edit
+  # takes no such lock; what keeps it is the partial sending config below
+  # (`partial_send_config/2`), merged into the node's current config by
+  # `HalC2.Flows.update_node/1` in its stream transaction.
   defp locked(id, fun), do: :global.trans({{__MODULE__, id}, self()}, fun, [node()])
 
   defp upsert_locked(id, input) do
@@ -472,6 +478,7 @@ defmodule HalC2.ScheduledTasks do
   # Saves the task `id` from an upsert's input: its flow (made or completed
   # first), its nodes' configs, and its on/off state.
   defp save_task(id, input, parts) do
+    existing? = parts != nil
     parts = parts || make_task_flow(id, input)
     title = input["title"] || parts.flow["name"] || "Scheduled task"
     if title != parts.flow["name"], do: Flows.rename(id, title)
@@ -487,7 +494,11 @@ defmodule HalC2.ScheduledTasks do
     Flows.update_node(%{
       "flowId" => id,
       "nodeId" => parts.send["id"],
-      "config" => saved_send_config(input, parts.send["config"] || %{}, title)
+      "config" =>
+        if(existing?,
+          do: partial_send_config(input, title),
+          else: saved_send_config(input, parts.send["config"] || %{}, title)
+        )
     })
 
     enabled =
@@ -550,9 +561,11 @@ defmodule HalC2.ScheduledTasks do
     node
   end
 
-  # A save's sending config over the node's: what the save carries wins, a
-  # `threadId` it leaves out unbinds, and who made the task stays unless the
-  # save says. The task's title is its new threads'.
+  # A save's full sending config over the node's: what the save carries
+  # wins, a `threadId` it leaves out unbinds, and who made the task stays
+  # unless the save says. The task's title is its new threads'. Used to
+  # refuse a save up front (`refused_send/2`) and to write a new task's
+  # node; a saved task's node gets `partial_send_config/2` instead.
   defp saved_send_config(input, existing, title) do
     carried = fn key -> if Map.has_key?(input, key), do: input[key], else: existing[key] end
 
@@ -569,6 +582,26 @@ defmodule HalC2.ScheduledTasks do
       "createdBy" => input["createdBy"] || existing["createdBy"] || "user",
       "creationSource" => input["creationSource"] || existing["creationSource"] || "web"
     }
+  end
+
+  # What a save of a saved task sends its sending node: only the fields it
+  # carries, so `HalC2.Flows.update_node/1` merges them into the node's
+  # config as it stands when the write lands — a flow-editor edit since
+  # this save read the task is not written back over with the read's
+  # values. `threadId` is always sent (nil, deleting the key, when the
+  # save leaves it out: it unbinds), and so is the task's `title`; who
+  # made the task is sent only when the save says.
+  defp partial_send_config(input, title) do
+    carried = ~w(prompt projectId workspaceStrategy modelSelection runtimeMode interactionMode)
+
+    config =
+      Enum.reduce(carried, %{"threadId" => input["threadId"], "title" => title}, fn key, acc ->
+        if Map.has_key?(input, key), do: Map.put(acc, key, input[key]), else: acc
+      end)
+
+    Enum.reduce(~w(createdBy creationSource), config, fn key, acc ->
+      if input[key], do: Map.put(acc, key, input[key]), else: acc
+    end)
   end
 
   # --- server ------------------------------------------------------------------

@@ -680,6 +680,104 @@ defmodule HalC2.ScheduledTasksFlowsTest do
            } = await_task("t1")
   end
 
+  test "a flow-editor prompt edit survives a partial save that changes something else",
+       %{dir: dir} do
+    start_mc(dir)
+
+    {:ok, %{"task" => %{"id" => "t1"}}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Edited",
+        "prompt" => "old prompt",
+        "enabled" => false,
+        "schedule" => %{"type" => "interval", "everyMs" => 900_000},
+        "projectId" => "p1",
+        "threadId" => "th-1",
+        "workspaceStrategy" => %{"type" => "root"},
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt"},
+        "runtimeMode" => "auto",
+        "interactionMode" => "default",
+        "createdBy" => "agent"
+      })
+
+    send = send_node("t1")
+
+    # The flow editor changes the prompt on the node itself.
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => "t1",
+               "nodeId" => send["id"],
+               "config" => %{"prompt" => "new prompt"}
+             })
+
+    # A save that carries no prompt sends the node only what it carries
+    # (`runtimeMode`, the binding, the title), merged into the node's
+    # current config by `Flows.update_node/1`: had it sent the full
+    # config its read of the task held, a prompt edited between that
+    # read and this write would be written back to "old prompt".
+    assert {:ok, %{"task" => task}} =
+             ScheduledTasks.upsert(%{
+               "id" => "t1",
+               "runtimeMode" => "full-access",
+               "threadId" => "th-1"
+             })
+
+    assert %{
+             "prompt" => "new prompt",
+             "runtimeMode" => "full-access",
+             "projectId" => "p1",
+             "threadId" => "th-1",
+             "workspaceStrategy" => %{"type" => "root"},
+             "modelSelection" => %{"instanceId" => "codex", "model" => "gpt"},
+             "interactionMode" => "default",
+             "createdBy" => "agent"
+           } = task
+
+    assert send_node("t1")["config"]["prompt"] == "new prompt"
+  end
+
+  test "a plain partial save keeps unchanged fields, and one without a threadId unbinds",
+       %{dir: dir} do
+    start_mc(dir)
+
+    {:ok, %{"task" => %{"id" => "t1"}}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Partial",
+        "prompt" => "start",
+        "enabled" => false,
+        "schedule" => %{"type" => "interval", "everyMs" => 900_000},
+        "projectId" => "p1",
+        "threadId" => "th-1",
+        "workspaceStrategy" => %{"type" => "root"},
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt"},
+        "runtimeMode" => "auto",
+        "interactionMode" => "default"
+      })
+
+    assert {:ok, %{"task" => task}} =
+             ScheduledTasks.upsert(%{"id" => "t1", "prompt" => "changed", "threadId" => "th-1"})
+
+    assert %{
+             "title" => "Partial",
+             "prompt" => "changed",
+             "enabled" => false,
+             "schedule" => %{"type" => "interval", "everyMs" => 900_000},
+             "projectId" => "p1",
+             "threadId" => "th-1",
+             "workspaceStrategy" => %{"type" => "root"},
+             "modelSelection" => %{"instanceId" => "codex", "model" => "gpt"},
+             "runtimeMode" => "auto",
+             "interactionMode" => "default"
+           } = task
+
+    # No threadId in the save at all: the binding goes, the rest stays.
+    assert {:ok, %{"task" => %{"prompt" => "changed", "threadId" => nil}}} =
+             ScheduledTasks.upsert(%{"id" => "t1"})
+
+    refute Map.has_key?(send_node("t1")["config"], "threadId")
+  end
+
   test "a removal the view does not hold yet stales a snapshot taken before it", %{dir: dir} do
     start_mc(dir)
 
