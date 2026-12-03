@@ -13,9 +13,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use hal_c2_shell::controllers::navigation::{Navigation, Route};
+use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::controllers::workspace as shell_workspace;
 use serde_json::{Value, json};
 
+use super::settings::save_elsewhere;
 use crate::fake_mc::FakeMc;
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::world::World;
@@ -1029,7 +1031,19 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the user chose a new worktree without a base branch",
         |world, _, _| {
-            // A checkout on no branch (a detached head) offers no base to start from.
+            // A checkout on no branch (a detached head) offers no base to start
+            // from, unless the worktree starts from origin's default branch.
+            save_elsewhere(
+                &mut world.mc,
+                "newWorktreesStartFromOrigin",
+                json!(false),
+                false,
+            );
+            world.wait_for("the shell to take the setting", |w| {
+                let engine = w.engine().clone();
+                Settings::of(&engine).setting(&engine, "newWorktreesStartFromOrigin")
+                    == Some(json!(false))
+            })?;
             let project = first_project(world);
             git_repo(world, &project, &["main"], "", "main");
             send_status(&mut world.mc, &root(&project));
