@@ -11,13 +11,16 @@ defmodule HalC2.Plugins.Migration do
   ever applied: a package installed by hand cannot take settings over.
 
   A migration names `from_settings_keys` (top-level keys whose being in use
-  means the user used the feature), `move_settings` (an old top-level key to
-  one of the plugin's own settings keys) and `grant_permissions` (exactly
-  what the core feature already exercised). When any old key is there, the
-  moved values land in `plugins.<id>.settings` without overwriting a value
-  the plugin already has, every named old key leaves the document, and
-  `plugins.<id>.migrated` records that it ran, so it runs once. When an old
-  key is in use, the plugin is also turned on (unless the user already
+  means the user used the feature), `from_store_meta` (prefixes of keys in the
+  store's meta table that mean the same, for a feature that kept no settings —
+  what they name is the feature's data and stays where it is; the caller says
+  whether any is there), `move_settings` (an old top-level key to one of the
+  plugin's own settings keys) and `grant_permissions` (exactly what the core
+  feature already exercised). When any old key is there, or the feature's meta
+  is, the moved values land in `plugins.<id>.settings` without overwriting a
+  value the plugin already has, every named old key leaves the document, and
+  `plugins.<id>.migrated` records that it ran, so it runs once. When the
+  feature was in use, the plugin is also turned on (unless the user already
   chose) and granted the declared permissions it actually asks for, without
   a consent prompt; anything more it asks for still waits for the user. A
   `from_settings_keys` key set to `false` says the user turned a default-on
@@ -30,29 +33,31 @@ defmodule HalC2.Plugins.Migration do
   @doc """
   Applies plugin `id`'s `migration` (the atom-keyed map
   `HalC2.Plugins.Package` reads from its manifest, or nil) to `settings`,
-  where `asked` is every permission id the plugin's manifest asks for:
-  `{:migrated, settings}` when an old key was there, else `{:noop, settings}`
-  with the document unchanged.
+  where `asked` is every permission id the plugin's manifest asks for and
+  `meta_used?` whether the store holds a meta key under one of the migration's
+  `from_store_meta` prefixes: `{:migrated, settings}` when an old key or the
+  feature's meta was there, else `{:noop, settings}` with the document unchanged.
   """
-  def apply(settings, id, migration, asked)
+  def apply(settings, id, migration, asked, meta_used? \\ false)
 
-  def apply(settings, _id, migration, _asked)
+  def apply(settings, _id, migration, _asked, _meta_used?)
       when not is_map(settings) or not is_map(migration),
       do: {:noop, settings}
 
-  def apply(settings, id, migration, asked) when is_binary(id) do
+  def apply(settings, id, migration, asked, meta_used?) when is_binary(id) do
     config = get_in(settings, ["plugins", id]) || %{}
     from = migration[:from_settings_keys] || []
     move = migration[:move_settings] || %{}
     old = Enum.uniq(from ++ Map.keys(move))
     present = Enum.filter(old, &(Map.has_key?(settings, &1) and settings[&1] != nil))
 
-    if config["migrated"] == true or present == [] do
+    if config["migrated"] == true or (present == [] and not meta_used?) do
       {:noop, settings}
     else
-      # Only a `from_settings_keys` key says the feature was used; a key that
-      # is only moved (its colour, say) does not turn the plugin on.
-      used? = Enum.any?(from, &(settings[&1] != nil and in_use?(settings[&1])))
+      # Only a `from_settings_keys` key, or the feature's own meta, says the
+      # feature was used; a key that is only moved (its colour, say) does not
+      # turn the plugin on.
+      used? = meta_used? or Enum.any?(from, &(settings[&1] != nil and in_use?(settings[&1])))
       # Only `false` says the user turned the feature off; an empty value
       # (`""`, `[]`, `%{}`) says it was never configured, which is no choice.
       off? = not used? and Enum.any?(from, &(settings[&1] == false))
@@ -76,7 +81,7 @@ defmodule HalC2.Plugins.Migration do
     end
   end
 
-  def apply(settings, _id, _migration, _asked), do: {:noop, settings}
+  def apply(settings, _id, _migration, _asked, _meta_used?), do: {:noop, settings}
 
   # What the user already chose for the plugin wins over the migration. A
   # feature that was turned off is recorded off, so the plugin's own default

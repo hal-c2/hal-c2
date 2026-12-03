@@ -13,6 +13,7 @@ folder to install it, or start your own from one of them.
 | [token-economizer](token-economizer/) | Spends fewer tokens on the same work: redirects an agent stuck in a loop, and turns tools a project never uses off at the next conversation. | turns, threads, runs, text generation                         |
 | [office](office/)                     | Your threads as people in a pixel-art office: who works, waits, talks to whom and asks you something.                                        | threads, turns                                                |
 | [memory](memory/)                     | Memory every agent shares, whatever its provider; outside content waits for your approval.                                                   | agent tools, turns, projects, threads                         |
+| [web-push](web-push/)                 | Carries the MC's alerts to the phones registered for push, encrypted for each phone, through its UnifiedPush distributor.                    | push registrations, flows                                     |
 | [cliproxyapi](cliproxyapi/)           | Runs CLIProxyAPI and routes Claude and Codex through it: several subscriptions taking turns, or your own API keys.                           | provider instances                                            |
 | [browser-import](browser-import/)     | Imports cookies from a browser already installed on the machine into a HAL-C2 browser profile.                                               | browser profiles                                              |
 
