@@ -694,9 +694,13 @@ struct PageResize : Step {
     // turned away, and the page keeps showing the one waiting (or, back on a
     // tab whose pick is still out, the size the MC has: check() asks which).
     const bool turnedAway = sut.page->resizing();
+    const QJsonObject shown = QJsonObject::fromVariantMap(sut.page->viewport());
     sut.page->setViewport(viewport().toVariantMap());
     RC_ASSERT(sut.page->resizing());
-    if (turnedAway) return;
+    if (turnedAway) {
+      RC_ASSERT(QJsonObject::fromVariantMap(sut.page->viewport()) == shown);
+      return;
+    }
     sut.lastPick = viewport();
     RC_ASSERT(QJsonObject::fromVariantMap(sut.page->viewport()) == sut.lastPick);
   }
