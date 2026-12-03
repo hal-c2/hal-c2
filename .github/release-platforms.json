@@ -19,7 +19,7 @@
   },
   {
     "id": "darwin-arm64",
-    "runner": "macos-14",
+    "runner": "macos-15",
     "os": "darwin",
     "arch": "arm64",
     "mc_platform": "darwin-arm64",

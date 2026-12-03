@@ -282,7 +282,8 @@ jobs:
     name: Sign and notarize the macOS app
     if: github.ref_type == 'tag'
     needs: [preflight, build]
-    runs-on: macos-14
+    # The same runner as the darwin-arm64 row of release-platforms.json.
+    runs-on: macos-15
     timeout-minutes: 60
     environment: release
     permissions:
