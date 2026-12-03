@@ -1,7 +1,10 @@
-defmodule HalC2.Push.WebPushTest do
+for file <- ~w(crypto payload),
+    do: Code.require_file("../../../../plugins/web-push/mc/#{file}.ex", __DIR__)
+
+defmodule HalC2Plugins.WebPush.CryptoTest do
   use ExUnit.Case, async: true
 
-  alias HalC2.Push.WebPush
+  alias HalC2Plugins.WebPush.Crypto, as: WebPush
 
   defp b64(text), do: Base.url_decode64!(text, padding: false)
 
@@ -116,6 +119,114 @@ defmodule HalC2.Push.WebPushTest do
             {0, 0, 0, 0, 0, 0xFFFF, 0x7F00, 1}
           ],
           do: refute(WebPush.public_address?(address))
+    end
+  end
+end
+
+defmodule HalC2Plugins.WebPush.PayloadTest do
+  use ExUnit.Case, async: true
+
+  alias HalC2Plugins.WebPush.Payload
+
+  @t0 1_700_000_000_000
+
+  defp due(kind, id, title \\ nil),
+    do: %{
+      "kind" => kind,
+      "id" => id,
+      "key" => "env:#{id}",
+      "title" => title || "Thread #{id}",
+      "environmentId" => "env",
+      "threadId" => id
+    }
+
+  describe "the alert" do
+    test "one due alert is that thread's" do
+      assert %{
+               "kind" => "completed",
+               "title" => "Thread a",
+               "body" => "Agent finished",
+               "link" => "hal-c2://threads/env/a",
+               "environmentId" => "env",
+               "threadId" => "a"
+             } = Payload.alert([due("completed", "a")])
+    end
+
+    test "several due alerts group, listing every thread, with a stable id" do
+      due = Enum.map(~w(a b c d e), &due("completed", &1))
+      alert = Payload.alert(due)
+
+      assert alert["kind"] == "grouped"
+      assert alert["title"] == "5 agents finished"
+      assert String.split(alert["body"], "\n") == Enum.map(~w(a b c d e), &"Thread #{&1}")
+      assert alert["threadId"] == "a"
+      assert Payload.alert(due) == alert
+    end
+
+    test "a group's title says what it holds" do
+      assert Payload.alert([due("approval", "1"), due("input", "2")])["title"] ==
+               "2 agents need you"
+
+      assert Payload.alert([due("approval", "1"), due("completed", "3")])["title"] ==
+               "2 agent updates"
+    end
+
+    test "a long group is shortened to fit" do
+      due =
+        for i <- 1..60,
+            do: due("completed", "t#{i}", String.duplicate("t", 119) <> "#{rem(i, 10)}")
+
+      json = Payload.message(Payload.alert(due), nil, @t0)
+      assert byte_size(json) < 3500
+      %{"alert" => %{"body" => body}} = JSON.decode!(json)
+      assert body =~ ~r/\nand \d+ more$/
+    end
+
+    test "titles that read like the count line are titles" do
+      due =
+        for i <- 1..60,
+            do: due("completed", "t#{i}", "and #{i} more " <> String.duplicate("t", 100))
+
+      json = Payload.message(Payload.alert(due), nil, @t0)
+      assert byte_size(json) < 3500
+      %{"alert" => %{"body" => body}} = JSON.decode!(json)
+      assert String.starts_with?(body, "and 1 more ")
+      assert body =~ ~r/\nand \d+ more$/
+    end
+
+    test "an oversized card loses rows, and a message that cannot fit still goes" do
+      row = &%{"status" => "Working", "title" => String.duplicate(&1, 1000), "project" => "shop"}
+      card = %{"active" => true, "rows" => Enum.map(~w(a b c d e), row), "activeCount" => 5}
+
+      %{"activity" => fitted} = JSON.decode!(Payload.message(nil, card, @t0))
+      assert length(fitted["rows"]) == 3
+      assert fitted["activeCount"] == 5
+
+      huge = %{card | "rows" => [row.(String.duplicate("x", 4))]}
+      %{"activity" => %{"rows" => [_]}} = JSON.decode!(Payload.message(nil, huge, @t0))
+    end
+  end
+
+  describe "quiet hours" do
+    # 22:00 to 07:00, an hour east of UTC.
+    @quiet %{"start" => 1320, "end" => 420, "allowApprovals" => false, "utcOffsetMinutes" => 60}
+
+    defp at(hour, minute),
+      do: @t0 - rem(@t0, :timer.hours(24)) + :timer.hours(hour) + :timer.minutes(minute)
+
+    test "the window wraps past midnight in local time" do
+      # 21:30 UTC is 22:30 local.
+      assert Payload.quiet?(@quiet, at(21, 30))
+      assert Payload.quiet?(@quiet, at(5, 59))
+      refute Payload.quiet?(@quiet, at(6, 0))
+      refute Payload.quiet?(@quiet, at(20, 59))
+      refute Payload.quiet?(nil, at(23, 0))
+      refute Payload.quiet?(%{@quiet | "end" => 1320}, at(21, 30))
+    end
+
+    test "the window ends at its end in local time" do
+      assert Payload.quiet_end(@quiet, at(22, 0)) == at(6, 0) + :timer.hours(24)
+      assert Payload.quiet_end(@quiet, at(2, 0)) == at(6, 0)
     end
   end
 end

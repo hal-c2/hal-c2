@@ -54,8 +54,9 @@ defmodule HalC2.Settings do
 
   @doc """
   Whether a thread's agent is woken when a pull request it links has news
-  (`pullRequestWakesEnabled`; on unless turned off). Read by
-  `HalC2.PullRequests.Wakes` at every check, so a change applies at once.
+  (`pullRequestWakesEnabled`; on unless turned off). `HalC2.PullRequests.Wakes`
+  reads it through `try_get/0` at every check, so a change applies at once and
+  the gap while this process restarts cannot read as on.
   """
   def pull_request_wakes?, do: settings()["pullRequestWakesEnabled"] != false
 
@@ -414,6 +415,19 @@ defmodule HalC2.Settings do
   rescue
     # An MC started without settings (tests, tools) has defaults.
     ArgumentError -> {%{}, 0}
+  end
+
+  @doc """
+  `{:ok, {settings, version}}` as `get/0` gives, or `:unavailable` while the
+  settings cannot say: this process between restarts, its table gone with it.
+  One table read, so a caller that must not mistake that gap for the defaults
+  (`HalC2.PullRequests.Wakes`, whose switch defaults to on) fails closed
+  instead of checking for the table and racing its going.
+  """
+  def try_get do
+    {:ok, :ets.lookup_element(__MODULE__, :settings, 2)}
+  rescue
+    ArgumentError -> :unavailable
   end
 
   @doc """

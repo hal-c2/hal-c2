@@ -40,6 +40,7 @@ defmodule HalC2.SlackPropTest do
   setup do
     keys = [
       :bundled_plugins,
+      :bundled_packages,
       :settings_check_ms,
       :slack_backoff_ms,
       :slack_backoff_max_ms,
@@ -83,6 +84,7 @@ defmodule HalC2.SlackPropTest do
   defp start do
     Application.put_env(:hal_c2, :settings_check_ms, nil)
     Application.put_env(:hal_c2, :bundled_plugins, [])
+    Application.put_env(:hal_c2, :bundled_packages, [])
     Application.put_env(:hal_c2, :slack_backoff_ms, 1)
     Application.put_env(:hal_c2, :slack_backoff_max_ms, 20)
     Application.put_env(:hal_c2, :slack_hello_ms, 500)

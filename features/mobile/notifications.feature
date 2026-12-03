@@ -17,6 +17,9 @@
 #   https://github.com/pingdotgg/t3code/pull/27699
 # The @dropped scenarios were HAL-C2 Connect's relay push (and connections/agent-activity-publishing.feature);
 # the MC now pushes through the user's UnifiedPush distributor. This file covers what the phone does with it.
+# Delivery itself is the web-push plugin's (@plugin-web-push, features/plugins/web-push.feature):
+# the core decides an alert is due, the plugin carries it to the phone. The @mc scenarios below
+# run with that plugin on, as it ships.
 
 Feature: Push notifications and live agent activity
   A phone is told when an agent finishes, fails, needs approval or asks a question, and can
@@ -80,8 +83,8 @@ Feature: Push notifications and live agent activity
       | needs approval for a command   |
       | asks the user a question       |
 
-  # Replaces the HAL-C2 Connect relay: the MC pushes itself, through a distributor the user runs or picks.
-  @mc @mobile
+  # Replaces the HAL-C2 Connect relay: the MC's web-push plugin pushes, through a distributor the user runs or picks.
+  @mc @mobile @plugin-web-push
   Scenario Outline: The MC pushes alerts through the UnifiedPush distributor the user picked
     Given the user picked "ntfy" as the phone's UnifiedPush distributor
     And device notifications are on
@@ -120,7 +123,7 @@ Feature: Push notifications and live agent activity
 
   # The MC pushes on its own, so a restart must not replay work it already reported.
   # Upstream #13340: stopped the server replaying old agent alerts on restart
-  @mc @mobile
+  @mc @mobile @plugin-web-push
   Scenario: A restarted MC does not alert about work that finished before it started
     Given "My MacBook" has several threads whose turns finished days ago
     And device notifications are on
@@ -131,7 +134,7 @@ Feature: Push notifications and live agent activity
   # finished turn is, even when it joined with no threads at all.
   # The phone's runner has no step that joins a machine to the cluster yet (#722);
   # the MC's half runs under features/mc.
-  @mc @mobile @backlog-mobile
+  @mc @mobile @backlog-mobile @plugin-web-push
   Scenario: A machine that joins the cluster with no threads alerts about its first finished turn
     Given device notifications are on
     And "Studio" joins the cluster with no threads
@@ -571,7 +574,7 @@ Feature: Push notifications and live agent activity
     And the same alert is delivered again
     Then the phone shows an alert for "Fix checkout"
 
-  @mc @mobile
+  @mc @mobile @plugin-web-push
   Scenario: A grouped alert names every thread it covers
     Given device notifications are on
     And the app is in the background
@@ -680,14 +683,14 @@ Feature: Push notifications and live agent activity
     Then the phone shows it
 
   # New behaviour: the React Native app has no per-thread mute.
-  @mc @mobile
+  @mc @mobile @plugin-web-push
   Scenario: The user mutes alerts for one thread
     Given device notifications are on
     When the user mutes alerts for "Fix checkout"
     And an agent in "Fix checkout" finishes its turn
     Then the phone shows no alert
 
-  @mc @mobile
+  @mc @mobile @plugin-web-push
   Scenario: The user unmutes a thread
     Given alerts for "Fix checkout" are muted
     When the user unmutes "Fix checkout"
@@ -695,13 +698,13 @@ Feature: Push notifications and live agent activity
     Then the phone shows an alert for "Fix checkout"
 
   # New behaviour: the React Native app has no quiet hours; it relies on system focus modes.
-  @mc @mobile
+  @mc @mobile @plugin-web-push
   Scenario: Alerts wait during quiet hours
     Given the user set quiet hours from 22:00 to 07:00
     When an agent finishes its turn at 23:00
     Then the phone shows no alert until 07:00
 
-  @mc @mobile
+  @mc @mobile @plugin-web-push
   Scenario: Approval requests break through quiet hours when the user allows it
     Given the user set quiet hours that let approval requests through
     When an agent needs approval during quiet hours

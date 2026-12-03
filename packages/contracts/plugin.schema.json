@@ -99,7 +99,11 @@
               "threads:steer",
               "threads:notice",
               "textGeneration",
-              "providers:configure"
+              "providers:configure",
+              "push:deliver",
+              "browserProfiles:writeCookies",
+              "observability:export",
+              "diagnostics:read"
             ]
           },
           "reason": {
@@ -529,7 +533,11 @@
                     "threads:steer",
                     "threads:notice",
                     "textGeneration",
-                    "providers:configure"
+                    "providers:configure",
+                    "push:deliver",
+                    "browserProfiles:writeCookies",
+                    "observability:export",
+                    "diagnostics:read"
                   ]
                 }
               },
@@ -552,6 +560,65 @@
     },
     "threadsStay": {
       "type": "boolean"
+    },
+    "defaultEnabled": {
+      "type": "boolean"
+    },
+    "migration": {
+      "type": "object",
+      "properties": {
+        "fromSettingsKeys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "fromStoreMeta": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "moveSettings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "grantPermissions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "projects:read",
+              "pullRequests:read",
+              "pullRequests:write",
+              "issues:read",
+              "issues:write",
+              "slack:read",
+              "slack:write",
+              "threads:read",
+              "threads:create",
+              "threads:organize",
+              "agentTools",
+              "turns:observe",
+              "runs:shape",
+              "threads:steer",
+              "threads:notice",
+              "textGeneration",
+              "providers:configure",
+              "push:deliver",
+              "browserProfiles:writeCookies",
+              "observability:export",
+              "diagnostics:read"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
     }
   },
   "required": ["id", "name", "version", "apiVersion", "description"],

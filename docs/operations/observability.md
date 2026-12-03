@@ -6,7 +6,7 @@ The MC has three sources of diagnostic data:
 
 - logs go to stdout for humans
 - while tracing is on, finished spans go to a local NDJSON trace file
-- client spans can be forwarded over OTLP to a real backend like Grafana LGTM
+- the observability plugin can forward client spans over OTLP to a real backend like Grafana LGTM
 
 Resource sampling is separate: see [resource telemetry](../internals/resource-telemetry.md).
 
@@ -45,20 +45,21 @@ The MC exports no metrics and keeps no metrics file.
 
 ## Forwarding to an OTLP backend
 
-Set `HAL_C2_OTLP_TRACES_URL` to a collector's trace endpoint, and `HAL_C2_OTLP_HEADERS`
-(`key=value,key=value`, values URL-encoded) for any headers it needs. The MC forwards the client
-spans it accepts there, whether or not tracing is on. It does not forward its own spans.
+Forwarding is the observability plugin's, not the MC's: turn it on and set its **OTLP traces
+endpoint** (and **Export headers** for any headers the collector needs) in
+**Settings → Plugins → Observability** ([the user guide](../user/observability.md) covers both).
+The plugin forwards the client spans the MC accepts there, whether or not tracing is on. The MC
+does not forward its own spans, and with the plugin off, absent, or its endpoint empty, nothing is
+sent anywhere.
 
 With Grafana LGTM:
 
 ```bash
 docker run --name lgtm -p 3000:3000 -p 4317:4317 -p 4318:4318 --rm -ti grafana/otel-lgtm
-HAL_C2_OTLP_TRACES_URL=http://localhost:4318/v1/traces mise run mc
 ```
 
-Grafana is then at `http://localhost:3000` (login `admin` / `admin`). The MC reads this at start,
-so restart it after changing the variables. The installed service takes its environment from the
-unit or launch agent, not from your shell.
+Then set the plugin's traces endpoint to `http://localhost:4318/v1/traces`. Grafana is at
+`http://localhost:3000` (login `admin` / `admin`).
 
 ## Debugging from the trace file
 
