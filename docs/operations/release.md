@@ -107,10 +107,12 @@ To cut one:
 1. Land a version-bump PR: `apps/server-ex/VERSION` to the new `X.Y.Z` (or `X.Y.Z-rc.N`), and the
    matching `## <version>` section in `CHANGELOG.md` — it becomes the release notes.
 2. Make sure `ci.yml` and `desktop-ljos.yml` are green on the exact commit to tag — preflight
-   requires their checks on that SHA, and desktop-ljos only runs on its paths, so dispatch it if
-   it skipped. (`CI result` covers the proof-coverage check; if a required check ever has to be
-   forced, run `MIX_ENV=proof mise exec -- mix proof --only "test:test the model covers the code"`
-   by hand first and say so in the PR.)
+   requires their checks on that SHA, `MC check` (with its proof-coverage check) included. Each
+   only runs what a commit's paths need, so dispatch the one that skipped on that commit:
+   `gh workflow run desktop-ljos.yml --ref main`, and `gh workflow run ci.yml --ref main` when the
+   commit touched only docs (the version bump itself always runs `MC check`). If a required check
+   ever has to be forced, run `MIX_ENV=proof mise exec -- mix proof --only "test:test the model
+   covers the code"` by hand first and say so in the PR.
 3. Tag the commit on `main` and push: `git tag -s -a vX.Y.Z -m "HAL-C2 vX.Y.Z"` then
    `git push origin vX.Y.Z` (`-rc.N` versions become GitHub prereleases).
 4. Approve the `release` environment when the signing jobs ask.

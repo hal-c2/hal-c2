@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Fails unless every required check on <sha> completed successfully. The
 # required names are job names of the two workflows a release stands on:
-# ci.yml's one gate (`CI result`, which waits on its MC jobs, the proof
-# coverage check among them) and every desktop-ljos.yml job, its scenario
+# ci.yml's gate (`CI result`) and `MC check` itself (its proof coverage
+# check among it: `CI result` passes when a docs-only commit skips the MC, so
+# it is named here, and such a commit needs ci.yml dispatched on it), and
+# every desktop-ljos.yml job, its scenario
 # shards included (a shard added there must be added here, or a release
 # never sees it; one removed there fails here as never run). A workflow that
 # never ran on the commit (desktop-ljos only runs on its paths, so dispatch
@@ -14,6 +16,7 @@ repo="${GITHUB_REPOSITORY:?release-required-checks: GITHUB_REPOSITORY is unset}"
 
 required=(
   "CI result"
+  "MC check"
   "Format"
   "Clippy"
   "QML compile check"
