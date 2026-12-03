@@ -690,8 +690,11 @@ defmodule HalC2.ScheduledTasks do
 
   def handle_call({:put_view, id, entry}, _from, state) do
     if entry == nil and not Enum.any?(state.view, &(&1["id"] == id)) do
-      # A flow that is no task, and was none: nothing to merge or tell.
-      {:reply, :ok, state}
+      # A flow that is no task, and was none the view held: nothing to merge
+      # or tell. The generation still moves: a snapshot taken before this
+      # removal may carry the task (one deleted as the MC started, before
+      # its entry first reached the view) and must be retaken, not applied.
+      {:reply, :ok, %{state | view_generation: state.view_generation + 1}}
     else
       view =
         state.view
@@ -701,7 +704,8 @@ defmodule HalC2.ScheduledTasks do
 
       # Every flow's change lands here; only one that changes the list is
       # told, and only one that changes the view stales a snapshot of it
-      # being taken in a caller (`refresh_all/0`).
+      # being taken in a caller (`refresh_all/0`) — a removal the branch
+      # above took stales one too, though the view it leaves is the same.
       changed =
         if view == state.view,
           do: state,
