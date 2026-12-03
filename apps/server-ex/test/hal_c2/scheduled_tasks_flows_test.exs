@@ -438,6 +438,36 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     assert_received {:hal_c2_scheduled_tasks, _, [%{"title" => "Nightly renamed"}]}
   end
 
+  test "a paused task's watchers are never told it has a next run", %{dir: dir} do
+    flows = start_mc(dir)
+
+    for {{HalC2.Flows.Boot, :start}, boot, _, _} <- Supervisor.which_children(flows),
+        do: :sys.get_state(boot)
+
+    _ = :sys.get_state(ScheduledTasks)
+    flush_told()
+
+    # A paused task's record is made turned on and then turned off, inside
+    # the save: every telling it causes is in this mailbox once it returns.
+    {:ok, %{"task" => %{"id" => id}}} =
+      ScheduledTasks.upsert(%{
+        "title" => "Paused",
+        "prompt" => "go",
+        "projectId" => "p1",
+        "enabled" => false,
+        "schedule" => %{"type" => "interval", "everyMs" => 3_600_000}
+      })
+
+    told = told_tasks()
+    assert told != []
+
+    for tasks <- told,
+        task <- tasks,
+        task["id"] == id,
+        task["enabled"] == false,
+        do: assert(task["nextRunAt"] == nil, "told a paused task's next run: #{inspect(task)}")
+  end
+
   test "a whole-view snapshot taken before a save neither drops the saved task nor tells the watchers",
        %{dir: dir} do
     start_mc(dir)
@@ -639,6 +669,15 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     assert [entry] = merged
     assert Map.take(entry, Map.keys(shown)) == shown
     refute Map.has_key?(entry, "_scheduleNodeId")
+  end
+
+  # Every list the watchers were told, oldest first, without waiting.
+  defp told_tasks do
+    receive do
+      {:hal_c2_scheduled_tasks, _, tasks} -> [tasks | told_tasks()]
+    after
+      0 -> []
+    end
   end
 
   defp flush_told do

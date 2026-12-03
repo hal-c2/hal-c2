@@ -864,6 +864,7 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "id" => task_id(),
       "title" => "Nightly",
       "prompt" => "Check the build",
+      "projectId" => "parity-project",
       "enabled" => false,
       "schedule" => %{"type" => "interval", "everyMs" => 600_000}
     }

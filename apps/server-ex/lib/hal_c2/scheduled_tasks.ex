@@ -1536,12 +1536,18 @@ defmodule HalC2.ScheduledTasks do
           |> Map.merge(Map.take(timer, @run_fields))
           |> Map.put("updatedAt", latest(entry["updatedAt"], timer["updatedAt"]))
           |> Map.update!("enabled", &(&1 or turning_on?(timer)))
+          |> paused_without_next_run()
 
         true ->
           entry
       end
     end)
   end
+
+  # A paused task's flow is saved before its timer record is turned off with
+  # it, so for a moment the record still holds a run the task will not make.
+  defp paused_without_next_run(%{"enabled" => false} = task), do: Map.put(task, "nextRunAt", nil)
+  defp paused_without_next_run(task), do: task
 
   # A converted record still marked is a move about to turn its flow on (and
   # one an MC stop cut in two is finished at the next start), so it shows on.

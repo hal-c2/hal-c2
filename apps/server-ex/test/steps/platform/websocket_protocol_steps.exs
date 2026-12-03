@@ -832,23 +832,35 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     World.put_client(context, client)
   end
 
+  # A save is several edits of the task's flow, each pushed as the whole list,
+  # so each change waits for the push that shows its outcome.
   step "it adds a task, enables it and deletes it", context do
-    pushed? = &(&1["t"] == "scheduledTasks" and &1["id"] == 1)
+    pushed = fn shows? ->
+      &(&1["t"] == "scheduledTasks" and &1["id"] == 1 and shows?.(&1["tasks"]))
+    end
 
     task = %{
       "title" => "Nightly",
       "prompt" => "summarize the day",
+      "projectId" => "project-1",
       "enabled" => false,
       "schedule" => %{"type" => "interval", "everyMs" => 3_600_000}
     }
 
     {[%{"result" => %{"task" => %{"id" => id}}}, added], context} =
-      push(context, "scheduledTasks.upsert", task, pushed?)
+      push(context, "scheduledTasks.upsert", task, pushed.(&match?([%{"enabled" => false}], &1)))
 
     {[_, enabled], context} =
-      push(context, "scheduledTasks.setEnabled", %{"id" => id, "enabled" => true}, pushed?)
+      push(
+        context,
+        "scheduledTasks.setEnabled",
+        %{"id" => id, "enabled" => true},
+        pushed.(&match?([%{"enabled" => true, "nextRunAt" => next}] when is_binary(next), &1))
+      )
 
-    {[_, deleted], context} = push(context, "scheduledTasks.delete", %{"id" => id}, pushed?)
+    {[_, deleted], context} =
+      push(context, "scheduledTasks.delete", %{"id" => id}, pushed.(&(&1 == [])))
+
     Map.merge(context, %{task_id: id, pushes: [added, enabled, deleted]})
   end
 

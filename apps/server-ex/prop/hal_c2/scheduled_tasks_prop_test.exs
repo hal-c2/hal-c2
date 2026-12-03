@@ -213,6 +213,9 @@ defmodule HalC2.ScheduledTasksPropTest do
     end
   end
 
+  # A stale refresh renames a task's flow, so it needs the task to still
+  # exist once shrinking has dropped the call that saved it.
+  def precondition(state, {:call, _, :stale_refresh, [id]}), do: Map.has_key?(state.tasks, id)
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :upsert, args}), do: upsert_model(state, args)
