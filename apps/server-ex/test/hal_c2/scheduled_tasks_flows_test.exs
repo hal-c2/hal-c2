@@ -54,6 +54,33 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     |> Enum.find(&(&1["type"] == "agent.send"))
   end
 
+  # Runs `fun` in a traced process; its result, and the config it sent the
+  # node `node_id` through `Flows.update_node/1` (nil when it sent none).
+  defp traced_send_update(node_id, fun) do
+    update = {Flows, :update_node, 1}
+    :erlang.trace_pattern(update, true, [:global])
+    task = Task.async(fn -> receive(do: (:go -> fun.())) end)
+    :erlang.trace(task.pid, true, [:call, {:tracer, self()}])
+    send(task.pid, :go)
+    result = Task.await(task, @wait)
+    ref = :erlang.trace_delivered(task.pid)
+    assert_receive {:trace_delivered, _, ^ref}
+    :erlang.trace_pattern(update, false, [:global])
+    {result, sent_config(task.pid, node_id, nil)}
+  end
+
+  defp sent_config(pid, node_id, sent) do
+    receive do
+      {:trace, ^pid, :call, {Flows, :update_node, [%{"nodeId" => ^node_id} = input]}} ->
+        sent_config(pid, node_id, input["config"])
+
+      {:trace, ^pid, :call, _} ->
+        sent_config(pid, node_id, sent)
+    after
+      0 -> sent
+    end
+  end
+
   defp schedule_node(id) do
     Flows.graph(Streams.state(Flows.stream_id(id))).nodes
     |> Map.values()
@@ -714,13 +741,19 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     # (`runtimeMode`, the binding, the title), merged into the node's
     # current config by `Flows.update_node/1`: had it sent the full
     # config its read of the task held, a prompt edited between that
-    # read and this write would be written back to "old prompt".
-    assert {:ok, %{"task" => task}} =
-             ScheduledTasks.upsert(%{
-               "id" => "t1",
-               "runtimeMode" => "full-access",
-               "threadId" => "th-1"
-             })
+    # read and this write would be written back. No hook opens that
+    # window, so what the save sends is read off a trace of it.
+    {result, sent} =
+      traced_send_update(send["id"], fn ->
+        ScheduledTasks.upsert(%{
+          "id" => "t1",
+          "runtimeMode" => "full-access",
+          "threadId" => "th-1"
+        })
+      end)
+
+    assert {:ok, %{"task" => task}} = result
+    assert Enum.sort(Map.keys(sent)) == ["runtimeMode", "threadId", "title"]
 
     assert %{
              "prompt" => "new prompt",
