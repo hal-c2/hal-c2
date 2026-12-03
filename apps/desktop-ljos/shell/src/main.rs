@@ -8,6 +8,7 @@
 //!               [--render PNG [--size WxH] [--settle MS]]
 //!               [--screenshot PNG [--size WxH]] [FOLDER | HOST-ARGUMENT]...
 //!   hal-c2-ljos --check [--qml-dir DIR]
+//!   hal-c2-ljos --version
 //!   hal-c2-ljos --audit [--matrix M] [--rules A,B] [--touch] [--act BOOL]
 //!               [--json] [--allow FILE] [--render options]...
 //!
@@ -344,6 +345,12 @@ fn parse() -> Result<Options, String> {
 }
 
 fn main() -> ExitCode {
+    // The release's version (APP_VERSION), what the updater compares against
+    // the feed; the release task checks it against the assets' names.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("{}", hal_c2_shell::APP_VERSION);
+        return ExitCode::SUCCESS;
+    }
     let mut options = match parse() {
         Ok(o) => o,
         Err(e) => {
