@@ -429,6 +429,25 @@ defmodule Mix.Tasks.HalC2.Upgrade do
         :erpc.call(mc, HalC2.Upgrade.Source, :receive_part, [version, platform, {:chunk, data}])
     end)
 
+    # The bundle's release signature, when it was signed beside it. An MC
+    # from before signatures knows no such piece and refuses it, which
+    # costs nothing: it would not have checked one either.
+    case File.read(path <> ".minisig") do
+      {:ok, signature} ->
+        try do
+          :erpc.call(mc, HalC2.Upgrade.Source, :receive_part, [
+            version,
+            platform,
+            {:minisig, signature}
+          ])
+        catch
+          _, _ -> :ignored
+        end
+
+      _ ->
+        :ok
+    end
+
     sum = (path <> ".sha256") |> File.read!() |> String.split() |> List.first()
 
     :ok =
