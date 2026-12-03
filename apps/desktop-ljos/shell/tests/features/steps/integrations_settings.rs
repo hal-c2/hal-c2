@@ -42,12 +42,70 @@ fn settings_of(mc: &mut FakeMc, environment: &str) -> Map<String, Value> {
     }
 }
 
+/// A device switch as HalC2.Devices reads it: the Devices plugin's own
+/// setting (`plugins.devices.settings`), else the old top-level key a
+/// not-yet-migrated document still holds.
+fn device_flag(settings: &Map<String, Value>, plugin_key: &str, old_key: &str) -> bool {
+    let own = settings
+        .get("plugins")
+        .and_then(|plugins| plugins.get("devices"))
+        .and_then(|devices| devices.get("settings"))
+        .and_then(|own| own.get(plugin_key))
+        .and_then(Value::as_bool);
+    own.unwrap_or_else(|| {
+        settings
+            .get(old_key)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    })
+}
+
+fn device_setting(settings: &Map<String, Value>, plugin_key: &str) -> Option<Value> {
+    settings
+        .get("plugins")?
+        .get("devices")?
+        .get("settings")?
+        .get(plugin_key)
+        .cloned()
+}
+
+/// The `plugins` object with one Devices plugin setting set, as
+/// `device.configure` stores it on the real MC.
+fn with_device_setting(settings: &Map<String, Value>, plugin_key: &str, value: Value) -> Value {
+    let object = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let devices = settings
+        .get("plugins")
+        .and_then(|plugins| plugins.get("devices"));
+    let mut own = object(devices.and_then(|devices| devices.get("settings")));
+    own.insert(plugin_key.to_owned(), value);
+    let mut devices = object(devices);
+    devices.insert("settings".to_owned(), Value::Object(own));
+    let mut plugins = object(settings.get("plugins"));
+    plugins.insert("devices".to_owned(), Value::Object(devices));
+    Value::Object(plugins)
+}
+
+fn save_device(mc: &mut FakeMc, environment: &str, plugin_key: &str, value: Value) {
+    let plugins = with_device_setting(&settings_of(mc, environment), plugin_key, value);
+    save_on(mc, environment, "plugins", plugins);
+}
+
+fn save_device_elsewhere(mc: &mut FakeMc, plugin_key: &str, value: Value, quietly: bool) {
+    let settings = fake_config(mc).settings.clone();
+    let plugins = with_device_setting(&settings, plugin_key, value);
+    save_elsewhere(mc, "plugins", plugins, quietly);
+}
+
 /// HalC2.Devices' state on `environment`: iOS here, Android missing; another
 /// machine says which it is, so the one shown can be told apart.
 fn device_state(mc: &mut FakeMc, environment: &str) -> Value {
     let settings = settings_of(mc, environment);
-    let flag = |key: &str| settings.get(key).and_then(Value::as_bool).unwrap_or(false);
-    let enabled = flag("enableDeviceSupport");
+    let enabled = device_flag(&settings, "enabled", "enableDeviceSupport");
     let tool =
         json!({"requiredVersion": "1.4.0", "installedVersions": ["1.4.0"], "runningVersion": null});
     let mut hub = tool.clone();
@@ -80,7 +138,7 @@ fn device_state(mc: &mut FakeMc, environment: &str) -> Value {
         },
         "sessions": [],
         "onboardingCompleted": enabled,
-        "agentAccessEnabled": flag("enableAgentDeviceAccess"),
+        "agentAccessEnabled": device_flag(&settings, "agentAccessEnabled", "enableAgentDeviceAccess"),
         "hubBasePath": "/api/device-hub",
         "revision": 0,
     })
@@ -122,11 +180,10 @@ fn serve_devices(mc: &mut FakeMc) {
                 mc.refuse(rpc, &refusal);
                 return Ok(());
             }
-            if let Some(enabled) = rpc.payload["enabled"].as_bool() {
-                save_on(mc, &environment, "enableDeviceSupport", json!(enabled));
-            }
-            if let Some(enabled) = rpc.payload["agentAccessEnabled"].as_bool() {
-                save_on(mc, &environment, "enableAgentDeviceAccess", json!(enabled));
+            for key in ["enabled", "agentAccessEnabled", "onboardingCompleted"] {
+                if let Some(enabled) = rpc.payload[key].as_bool() {
+                    save_device(mc, &environment, key, json!(enabled));
+                }
             }
         } else if rpc.method == "device.list" && rpc.payload.get("updateTool").is_some() {
             let fake = mc.part::<FakeDevices>();
@@ -353,7 +410,7 @@ fn expect_stored(world: &mut World, key: &'static str, value: bool) -> Outcome {
     world.wait_for_with(
         |w| {
             w.mc.peek::<crate::steps::settings::FakeConfig>()
-                .is_some_and(|c| c.settings.get(key) == Some(&json!(value)))
+                .is_some_and(|c| device_setting(&c.settings, key) == Some(json!(value)))
         },
         |w| {
             format!(
@@ -363,11 +420,7 @@ fn expect_stored(world: &mut World, key: &'static str, value: bool) -> Outcome {
             )
         },
     )?;
-    let tool = if key == "enableDeviceSupport" {
-        "hub"
-    } else {
-        "agent"
-    };
+    let tool = if key == "enabled" { "hub" } else { "agent" };
     world.wait_for_with(
         |w| at(&section(w), &format!("{tool}.on")) == value,
         |w| {
@@ -400,11 +453,11 @@ pub fn register(steps: &mut Steps) {
     );
 
     steps.step("the device hub is on", |world, _, _| {
-        save_elsewhere(&mut world.mc, "enableDeviceSupport", json!(true), true);
+        save_device_elsewhere(&mut world.mc, "enabled", json!(true), true);
         Ok(())
     });
     steps.step("agent device access is on", |world, _, _| {
-        save_elsewhere(&mut world.mc, "enableAgentDeviceAccess", json!(true), true);
+        save_device_elsewhere(&mut world.mc, "agentAccessEnabled", json!(true), true);
         Ok(())
     });
     steps.step("the user turns on the device hub", |world, _, _| {
@@ -425,17 +478,17 @@ pub fn register(steps: &mut Steps) {
         "agent device access is stored as (on|off) and shown as (on|off)",
         |world, c, _| {
             expect!(c[0] == c[1], "stored as {} but shown as {}", c[0], c[1]);
-            expect_stored(world, "enableAgentDeviceAccess", c[0] == "on")
+            expect_stored(world, "agentAccessEnabled", c[0] == "on")
         },
     );
     steps.step("the device hub is stored as on", |world, _, _| {
-        expect_stored(world, "enableDeviceSupport", true)
+        expect_stored(world, "enabled", true)
     });
     steps.step("the device hub is stored as off", |world, _, _| {
-        expect_stored(world, "enableDeviceSupport", false)
+        expect_stored(world, "enabled", false)
     });
     steps.step("agent device access is stored as off", |world, _, _| {
-        expect_stored(world, "enableAgentDeviceAccess", false)
+        expect_stored(world, "agentAccessEnabled", false)
     });
     steps.step(
         &format!("the user is told device settings were not saved on all environments and could not update {Q}"),
@@ -445,8 +498,8 @@ pub fn register(steps: &mut Steps) {
                 |w| has_toast(w, "Device settings not saved on all environments", &format!("Could not update {name}.")),
                 |w| format!("the failed save to be reported; the shell shows {}", show(&w.state("toasts"))),
             )?;
-            let laptop = document_of(&mut world.mc, "Laptop").settings.get("enableDeviceSupport") == Some(&json!(true));
-            let here = fake_config(&mut world.mc).settings.get("enableDeviceSupport") == Some(&json!(true));
+            let laptop = device_setting(&document_of(&mut world.mc, "Laptop").settings, "enabled") == Some(json!(true));
+            let here = device_setting(&fake_config(&mut world.mc).settings, "enabled") == Some(json!(true));
             expect!(laptop && here, "the other environments to have saved it");
             Ok(())
         },
@@ -499,7 +552,7 @@ pub fn register(steps: &mut Steps) {
             },
         )?;
         turn(world, "hub", true)?;
-        expect_stored(world, "enableDeviceSupport", true)
+        expect_stored(world, "enabled", true)
     });
 
     steps.step("the device hub tool update fails", |world, _, _| {
@@ -550,11 +603,12 @@ pub fn register(steps: &mut Steps) {
             fake_config(&mut world.mc)
                 .elsewhere
                 .insert(c[1].clone(), Map::new());
-            document_of(&mut world.mc, &c[1])
-                .settings
-                .insert("enableDeviceSupport".into(), json!(true));
+            document_of(&mut world.mc, &c[1]).settings.insert(
+                "plugins".into(),
+                json!({"devices": {"settings": {"enabled": true}}}),
+            );
             world.mc.join_named(&c[1]);
-            save_elsewhere(&mut world.mc, "enableDeviceSupport", json!(true), true);
+            save_device_elsewhere(&mut world.mc, "enabled", json!(true), true);
             ready(world)?;
             world.dispatch("settingsScope.environment", json!({"id": ""}))
         },
