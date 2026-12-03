@@ -105,9 +105,15 @@ defmodule HalC2.MixProject do
   # tree survives copying into an app bundle and code signing. Workspace packages the
   # sidecar imports (bundled in by esbuild) therefore stay in its devDependencies:
   # `dependencies` below is copied verbatim for npm, which knows no `workspace:`.
+  # The install is locked: the committed manifest and lockfile in
+  # packages/cursor-acp/release-lock (see its README) are what `npm ci` installs, so a
+  # release never resolves the SDK's transitive dependencies at build time. No
+  # package in the locked tree has an install script (the platform packages are
+  # prebuilt binaries picked by os/cpu), so `--ignore-scripts` loses nothing.
   defp stage_cursor_acp(release) do
     root = Path.expand("../..", __DIR__)
     package = Path.join(root, "packages/cursor-acp")
+    lock = Path.join(package, "release-lock")
     target = Path.join([release.path, "lib", "hal_c2-#{release.version}", "priv", "cursor-acp"])
     File.rm_rf!(target)
     File.mkdir_p!(target)
@@ -115,9 +121,28 @@ defmodule HalC2.MixProject do
     %{"dependencies" => deps} =
       package |> Path.join("package.json") |> File.read!() |> JSON.decode!()
 
-    manifest = %{"private" => true, "type" => "module", "dependencies" => deps}
-    File.write!(Path.join(target, "package.json"), JSON.encode!(manifest))
-    run!("npm", ~w(install --omit=dev --no-audit --no-fund --no-bin-links), target)
+    %{"dependencies" => locked_deps} =
+      lock |> Path.join("package.json") |> File.read!() |> JSON.decode!()
+
+    if deps != locked_deps do
+      Mix.raise("""
+      packages/cursor-acp/release-lock/package.json does not match the dependencies of
+      packages/cursor-acp/package.json. Update it, regenerate its lockfile
+      (npm install --package-lock-only --ignore-scripts in that directory),
+      review the diff, and commit both. See packages/cursor-acp/release-lock/README.md.
+      """)
+    end
+
+    File.cp!(Path.join(lock, "package.json"), Path.join(target, "package.json"))
+    File.cp!(Path.join(lock, "package-lock.json"), Path.join(target, "package-lock.json"))
+
+    run!(
+      "npm",
+      ~w(ci --omit=dev --ignore-scripts --no-audit --no-fund --no-bin-links),
+      target
+    )
+
+    verify_cursor_acp_lock!(target)
 
     run!(
       Path.join(package, "node_modules/.bin/esbuild"),
@@ -127,6 +152,72 @@ defmodule HalC2.MixProject do
     )
 
     release
+  end
+
+  # `npm ci` already refuses a lockfile out of sync with the manifest; this fails
+  # the release when the staged tree is not the locked one: every locked package
+  # present at its locked version (platform packages of other platforms are in
+  # the lock but not installed, so only installed ones are held to it), and no
+  # top-level package the lock does not name.
+  defp verify_cursor_acp_lock!(target) do
+    %{"packages" => packages} =
+      target |> Path.join("package-lock.json") |> File.read!() |> JSON.decode!()
+
+    for {path, %{"version" => version}} <- packages, path != "" do
+      installed = Path.join([target, path, "package.json"])
+
+      if File.exists?(installed) do
+        %{"version" => found} = installed |> File.read!() |> JSON.decode!()
+
+        if found != version do
+          Mix.raise(
+            "staged cursor-acp: #{path} is #{found}, the lockfile pins #{version}; " <>
+              "the staged tree does not match packages/cursor-acp/release-lock/package-lock.json"
+          )
+        end
+      end
+    end
+
+    locked =
+      for {path, _} <- packages,
+          String.starts_with?(path, "node_modules/"),
+          into: MapSet.new(),
+          do: path |> String.trim_leading("node_modules/") |> top_level_package()
+
+    staged =
+      target
+      |> Path.join("node_modules")
+      |> File.ls!()
+      |> Enum.reject(&String.starts_with?(&1, "."))
+      |> Enum.flat_map(fn
+        "@" <> _ = scope ->
+          [target, "node_modules", scope]
+          |> Path.join()
+          |> File.ls!()
+          |> Enum.map(&"#{scope}/#{&1}")
+
+        name ->
+          [name]
+      end)
+      |> MapSet.new()
+
+    extra = MapSet.difference(staged, locked)
+
+    unless MapSet.size(extra) == 0 do
+      Mix.raise(
+        "staged cursor-acp holds packages the lockfile does not name: " <>
+          (extra |> Enum.sort() |> Enum.join(", "))
+      )
+    end
+  end
+
+  # The top-level package a lockfile path under node_modules/ belongs to: a
+  # scoped name is two segments, any other is one.
+  defp top_level_package(path) do
+    case String.split(path, "/") do
+      ["@" <> _ = scope, name | _] -> "#{scope}/#{name}"
+      [name | _] -> name
+    end
   end
 
   # The machine-files helper (native/machine-files, HalC2.MachineFiles.Helper), the
@@ -314,7 +405,10 @@ defmodule HalC2.MixProject do
       # their sources, so a bundle from another platform with the same ones is as good.
       "packages" =>
         digest.(
-          [Path.join(own, "priv/cursor-acp/package.json")] ++
+          [
+            Path.join(own, "priv/cursor-acp/package.json"),
+            Path.join(own, "priv/cursor-acp/package-lock.json")
+          ] ++
             for(
               crate <- ~w(machine-files pid-kill),
               file <-
