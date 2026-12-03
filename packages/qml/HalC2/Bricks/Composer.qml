@@ -1923,6 +1923,15 @@ Rectangle {
                             name: "composer.actions"
                             mode: "append"
                             visible: shown.length > 0
+                            // What a contribution beside the composer may do
+                            // to the draft: put text where the cursor is, as
+                            // its own undo step (dictation's microphone does).
+                            // It cannot read the draft or send it.
+                            slotData: ({
+                                    insertText: function (text) {
+                                        return composer.insertText(text);
+                                    }
+                                })
                         }
                     }
                 }

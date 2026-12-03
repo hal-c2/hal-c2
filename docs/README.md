@@ -4,6 +4,7 @@
 
 - [Install HAL-C2](./user/install.md)
 - [Messages and context](./user/composer.md)
+- [Dictation](./user/dictation.md)
 - [Working with threads](./user/thread-sidebar.md)
 - [Permission modes](./user/permission-modes.md)
 - [Terminal history](./user/terminal.md)

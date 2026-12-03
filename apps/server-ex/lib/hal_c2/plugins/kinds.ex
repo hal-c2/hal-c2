@@ -331,6 +331,34 @@ defmodule HalC2.Plugins.TextGeneration do
               {:ok, map} | {:error, String.t()}
 end
 
+defmodule HalC2.Plugins.SpeechBackend do
+  @moduledoc """
+  Transcribes speech for the composer (`HalC2.Plugins.transcribe/2`, served as
+  `speech.transcribe`): a client that the user chose this environment's speech
+  backend on sends a finished recording and gets its text back. The composer
+  asks for "a speech backend" by the plugin's id; any plugin can provide one,
+  and with none running the composer offers no dictation to this environment.
+
+  A recording is `%{"audio" => base64, "format" => format}` with an optional
+  `"language"` (a BCP 47 tag such as `"de"`; absent means the backend decides).
+  `transcribe/2` answers `{:ok, %{"text" => text}}` (with `"language"` when it
+  knows it) or `{:error, message}`; there is no fallback to another backend —
+  audio goes only where the user sent it. Audio is never kept by the core: it
+  exists only for the call.
+
+  `speech_capabilities/1` (optional) says what the backend can do, so clients
+  can name it before recording: `%{"languages" => [tag], "streaming" => bool,
+  "maxSeconds" => seconds}`, every key optional. Without it the backend is
+  listed with no languages named and no streaming.
+  """
+  use HalC2.Plugins.Kind
+
+  @callback transcribe(recording :: map, settings :: map) ::
+              {:ok, map} | {:error, String.t()}
+  @callback speech_capabilities(settings :: map) :: map
+  @optional_callbacks speech_capabilities: 1
+end
+
 defmodule HalC2.Plugins.Extension do
   @moduledoc """
   The MC part of a plugin package that has UI parts or does work of its own. Every
