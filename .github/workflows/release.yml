@@ -99,10 +99,19 @@ jobs:
             # the manual gate when a required check has to be forced.
             .github/scripts/release-required-checks.sh "$sha"
 
-            # No placeholder key, no release: updaters refuse what they
-            # cannot verify, so a tag with nothing real to sign with fails
-            # here instead of shipping unverifiable updates.
-            [ "$(sed -n 2p release/minisign.pub)" != PLACEHOLDER ] || { echo "release/minisign.pub is still the placeholder" >&2; exit 1; }
+            # No real key, no release: updaters refuse what they cannot
+            # verify, so a tag with nothing real to sign with fails here,
+            # before an hour of builds, instead of at the last check. A
+            # minisign public key line is base64 of "Ed", the 8-byte key id
+            # and the 32-byte Ed25519 key (42 bytes, 56 characters); the
+            # sign job's check still catches a real key that is the wrong one.
+            pub=release/minisign.pub
+            [ -f "$pub" ] || { echo "$pub is missing" >&2; exit 1; }
+            key="$(sed -n 2p "$pub")"
+            [ "$key" != PLACEHOLDER ] || { echo "$pub is still the placeholder" >&2; exit 1; }
+            [[ "$(sed -n 1p "$pub")" == "untrusted comment: "* && "$key" =~ ^[A-Za-z0-9+/]{56}$ ]] &&
+              [ "$(printf '%s' "$key" | base64 -d | head -c 2)" = Ed ] ||
+              { echo "$pub is not a minisign Ed25519 public key (an untrusted comment line, then the key)" >&2; exit 1; }
 
             .github/scripts/release-notes.sh "$version" >/dev/null
             matrix="$(jq -c '{include: map(select(.enabled))}' "$platforms")"
