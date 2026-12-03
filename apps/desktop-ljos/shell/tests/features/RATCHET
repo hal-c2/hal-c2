@@ -247,6 +247,7 @@ composer/model-and-mode.feature: Each model keeps the options the user last gave
 composer/model-and-mode.feature: Each option's default is marked
 composer/model-and-mode.feature: Every saved custom model is offered
 composer/model-and-mode.feature: Favourite models are listed first and can be unfavourited
+composer/model-and-mode.feature: In a cluster a thread names its machine
 composer/model-and-mode.feature: In a cluster, each machine's answers decide only its own threads' picks
 composer/model-and-mode.feature: Models are grouped by provider
 composer/model-and-mode.feature: Models from unavailable providers cannot be chosen
@@ -305,6 +306,7 @@ composer/model-and-mode.feature: The user steps the effort from the keyboard wit
 composer/model-and-mode.feature: The user switches the model for the next turn
 composer/model-and-mode.feature: The user takes a new thread off Auto balance
 composer/model-and-mode.feature: The user's own access change keeps their unsent pick
+composer/model-and-mode.feature: Typing after choosing a new thread's permissions writes the prompt
 composer/model-and-mode.feature: Ultrathink is typed, not picked
 composer/model-and-mode.feature: Unavailable providers stay listed with the reason
 composer/qt-scenarios.feature: A disabled model shows its reason and cannot be chosen
@@ -2963,6 +2965,7 @@ source-control/stacked-pull-requests.feature: Confirming a stack rebase warns it
 source-control/stacked-pull-requests.feature: The thread's pull request shows its stack
 source-control/status-and-changes.feature: Initializing a repository in a plain folder
 source-control/status-and-changes.feature: Status follows the checkout while the thread is open
+source-control/worktrees-and-setup-scripts.feature: A new worktree started from origin is based on the default branch
 source-control/worktrees-and-setup-scripts.feature: A new worktree starts as the setting says, and the thread can differ
 source-control/worktrees-and-setup-scripts.feature: A previous worktree with no branch is just called the previous worktree
 source-control/worktrees-and-setup-scripts.feature: A project that starts in a new worktree starts it as the setting says

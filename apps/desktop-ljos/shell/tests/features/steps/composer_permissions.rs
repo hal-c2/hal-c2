@@ -287,6 +287,13 @@ pub fn register(steps: &mut Steps) {
             click(world, named)
         },
     );
+    steps.step(&format!("the prompt reads {Q}"), |world, c, _| {
+        let wanted = c[0].clone();
+        world.wait_for_with(
+            |w| composer(w)["text"] == json!(wanted),
+            |w| format!("the prompt to read {}", show(&composer(w)["text"])),
+        )
+    });
     steps.step(
         "the user can pick other permissions for the thread",
         |world, _, _| {

@@ -24,6 +24,7 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
 
   step "the local time zone of the MC is used for times of day", context do
     Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
     Mc.ensure(HalC2.WorktreeSetup)
     at = DateTime.utc_now()
     noon = ScheduledTasks.next_run(%{"type" => "fixed_time", "timeOfDay" => "12:00"}, at)
@@ -441,13 +442,10 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
 
   step "the run ends", context do
     :sys.resume(context.suspended)
-    [name] = Map.keys(context.tasks)
-    id = task_id(context, name)
-    # Its message goes out, and the run is over once the scheduler has no run left.
-    World.await_state(context, "t-#{name}", fn state ->
-      Enum.any?(HalC2.StreamState.list(state, "message"), &(&1["scheduledTaskId"] == id))
-    end)
-
+    # The deleted task's run is over however far its prompt got: deleting it
+    # cancelled its flow run, and a prompt already on its way into the held
+    # stream is ended there by the run's cleanup, not left running. The
+    # waiting client being told (the next step's frame) is the receipt.
     context
   end
 
@@ -713,6 +711,9 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
 
   step "a stored task from an older version runs every 30 seconds", context do
     context = pin(context, at(context, "08:00"))
+    # An older MC's save is read as this one starts: the timer and the flows
+    # (whose boot makes a flow of it) both start over it.
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.Flows.Supervisor)
     :ok = ExUnit.Callbacks.stop_supervised(HalC2.ScheduledTasks)
     created = iso(context.now)
 
@@ -738,7 +739,17 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
 
   step "the MC loads it", context do
     Mc.ensure(HalC2.ScheduledTasks)
-    assert %{"schedule" => %{"everyMs" => 30_000}} = current(context, "legacy")
+    Mc.ensure(HalC2.Flows.Supervisor)
+
+    await_task(
+      context,
+      "legacy",
+      &match?(
+        %{"schedule" => %{"everyMs" => 30_000}, "nextRunAt" => next} when is_binary(next),
+        &1
+      )
+    )
+
     run_due(context, "legacy")
   end
 

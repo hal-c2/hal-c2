@@ -1297,6 +1297,27 @@ fn a_refused_close_brings_the_tab_back_in_the_mcs_order() {
     }
 }
 
+/// A close refused after the reload that listed the tab again brings it
+/// back among the tabs before it.
+#[test]
+fn a_close_refused_after_a_reload_brings_the_tab_back_in_the_mcs_order() {
+    let mut sim = Sim::new();
+    for action in [
+        Action::SetThread("t2"),
+        Action::OpenLink("http://localhost:3000/"),
+        Action::OpenLink("http://localhost:3000/"),
+        Action::Answer(0, true, false),
+        Action::Reload,
+        Action::AnswerAll,
+        Action::UserClose("tab-2"),
+        Action::SetActive(true),
+        Action::Answer(1, true, false),
+        Action::Answer(0, false, false),
+    ] {
+        step(&mut sim, &action).unwrap();
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
 
