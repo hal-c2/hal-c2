@@ -484,7 +484,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
     # A real signature over these very bytes, made for an older version's
     # bundle file: the rollback shape, refused on the name alone.
     older = HalC2.Upgrade.Source.file_name("0.0.1", Upgrade.platform())
-    comment = "timestamp:#{System.os_time(:second)}\\tfile:#{older}"
+    comment = "timestamp:#{System.os_time(:second)}\tfile:#{older}"
 
     File.write!(
       Path.join(context.served, name <> ".minisig"),
@@ -603,7 +603,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
     # The mirror serves the genuine asset under its own path; its
     # signature still names the published bundle file, as the release's does.
     named = HalC2.Upgrade.Source.file_name(context.target, platform)
-    comment = "timestamp:#{System.os_time(:second)}\\tfile:#{named}"
+    comment = "timestamp:#{System.os_time(:second)}\tfile:#{named}"
     mirror = Path.join(dir, "#{platform}.tgz")
 
     File.write!(
