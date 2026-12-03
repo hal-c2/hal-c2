@@ -82,6 +82,58 @@ defmodule HalC2.GitTest do
     assert {_, 1} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
   end
 
+  # Exile stops its process with `:kill_timeout` when git is gone but its exit status
+  # never arrives; a worktree setup's fetch took the setup down with it.
+  test "git's Exile process stopping abnormally is an error, not the caller's exit",
+       %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    echo started >&2
+    exec sleep 60
+    """)
+
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    # The streaming process is linked to Exile's; stopping that one is what
+    # `:kill_timeout` does.
+    stop_exile = fn _data ->
+      {:links, links} = Process.info(self(), :links)
+
+      for pid <- links,
+          is_pid(pid),
+          match?({Exile.Process, _, _}, initial_call(pid)),
+          do: Process.exit(pid, :kill)
+    end
+
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        send(test, {:result, HalC2.Git.run(dir, ["fetch"], on_stderr: stop_exile)})
+      end)
+
+    assert_receive {:result, {:error, "git fetch exited: " <> _}}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^caller, :normal}
+  end
+
+  defp initial_call(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dictionary} -> dictionary[:"$initial_call"]
+      nil -> nil
+    end
+  end
+
   test "a variable named in unset is not in git's environment", %{tmp_dir: dir} do
     vars = ~w(GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0)
     previous = Map.new(vars, &{&1, System.get_env(&1)})
