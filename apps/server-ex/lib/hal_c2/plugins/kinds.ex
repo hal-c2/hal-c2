@@ -311,9 +311,19 @@ end
 
 defmodule HalC2.Plugins.NotificationChannel do
   @moduledoc """
-  Delivers the MC's notifications (`HalC2.Plugins.notify/1`): a turn that finished
-  while no client had its thread in the foreground arrives as
-  `%{"type" => "turn.finished", "threadId", "title", "status"}`.
+  Carries the MC's notifications outside it. A turn that finished while no client
+  had its thread in the foreground arrives as
+  `%{"type" => "turn.finished", "threadId", "title", "status"}`
+  (`HalC2.Plugins.turn_finished/3`), and an alert the MC decided a thread needs
+  the user for arrives as `%{"type" => "alert", "due", "activity", "sentAt"}`
+  (`HalC2.Plugins.alert/1`, `HalC2.Push`): `due` lists the alerts now due, each
+  `%{"id", "kind", "key", "title", "environmentId", "threadId"}` with kind
+  `completed`, `failed`, `approval` or `input`, and `activity` is the agent
+  activity card at that moment, or nil. A channel that delivers to the phones
+  registered for push reads them with `HalC2.Plugins.Host.push_subscriptions/1`
+  (the `push:deliver` permission); the same alert also starts flows through the
+  core `trigger.alert` node, so a channel may ship a notify node and a default
+  flow instead of, or as well as, answering `notify/2`.
   """
   use HalC2.Plugins.Kind
   @callback notify(notification :: map, settings :: map) :: :ok | {:error, String.t()}

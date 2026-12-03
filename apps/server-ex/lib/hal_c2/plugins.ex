@@ -829,6 +829,19 @@ defmodule HalC2.Plugins do
   end
 
   @doc """
+  Hands the alert the MC decided on (`HalC2.Push`: `%{"type" => "alert", "due",
+  "activity", "sentAt"}`) to every running notification channel. The MC decides
+  that a thread needs the user; carrying that outside the MC — to a phone, a chat,
+  a mailbox — is a channel's job, so with no channel on, an alert goes nowhere
+  outside the clients that are connected. A channel that delivers to the phones
+  reads their registrations through `HalC2.Plugins.Host.push_subscriptions/1`.
+  """
+  def alert(event) do
+    notify(running("notificationChannel"), event)
+    :ok
+  end
+
+  @doc """
   Whether a running extension hears turns (`observe/1`), so what drives a turn builds
   an event only for someone. Reads the hook registry, never this server.
   """
@@ -1658,7 +1671,8 @@ defmodule HalC2.Plugins do
 
       migration ->
         asked = Enum.map(permissions(plugin), & &1["id"])
-        migrate_doc = &HalC2.Plugins.Migration.apply(&1, id, migration, asked)
+        meta? = meta_used?(migration)
+        migrate_doc = &HalC2.Plugins.Migration.apply(&1, id, migration, asked, meta?)
 
         HalC2.Settings.unreadable?() or
           (match?({:migrated, _}, migrate_doc.(HalC2.Settings.settings())) and
@@ -1688,12 +1702,27 @@ defmodule HalC2.Plugins do
         HalC2.Settings.unreadable?() or
           match?(
             {:migrated, _},
-            HalC2.Plugins.Migration.apply(HalC2.Settings.settings(), id, migration, asked)
+            HalC2.Plugins.Migration.apply(
+              HalC2.Settings.settings(),
+              id,
+              migration,
+              asked,
+              meta_used?(migration)
+            )
           )
     end
   end
 
   defp migration_pending?(_plugin), do: false
+
+  # Whether the store holds meta under one of the migration's prefixes: the old
+  # feature's own data (a push registration, say), which no migration moves.
+  defp meta_used?(migration) do
+    prefixes = migration[:from_store_meta] || []
+
+    prefixes != [] and Process.whereis(HalC2.Store) != nil and
+      Enum.any?(prefixes, &(HalC2.Store.metas(HalC2.Store.path(), &1) != %{}))
+  end
 
   # A version that stops asking for a permission gives it up, so a later one that
   # asks again waits for the user like any new permission.

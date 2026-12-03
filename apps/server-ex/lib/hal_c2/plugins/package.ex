@@ -32,6 +32,10 @@ defmodule HalC2.Plugins.Package do
     "threads:notice" => "Show notices in threads, with a button to stop the agent",
     "textGeneration" => "Ask your text generation model to write for it",
     "providers:configure" => "Add provider instances of its own and keep them set up",
+    "push:deliver" =>
+      "Read the phones registered for push and deliver alerts to them, dropping a registration whose endpoint is gone",
+    "browserProfiles:writeCookies" =>
+      "Write cookies into a browser profile, and list the profiles to offer them",
     "observability:export" =>
       "Receive the trace spans clients send this MC, to export them where you point it",
     "diagnostics:read" =>
@@ -91,6 +95,7 @@ defmodule HalC2.Plugins.Package do
               {:map, %{},
                %{
                  "fromSettingsKeys" => {:list, :text},
+                 "fromStoreMeta" => {:list, :text},
                  "moveSettings" => {:record, :text},
                  "grantPermissions" => {:list, :text}
                }}
@@ -699,6 +704,11 @@ defmodule HalC2.Plugins.Package do
       from_settings_keys:
         if(is_list(migration["fromSettingsKeys"]),
           do: Enum.filter(migration["fromSettingsKeys"], &is_binary/1),
+          else: []
+        ),
+      from_store_meta:
+        if(is_list(migration["fromStoreMeta"]),
+          do: Enum.filter(migration["fromStoreMeta"], &is_binary/1),
           else: []
         ),
       move_settings:

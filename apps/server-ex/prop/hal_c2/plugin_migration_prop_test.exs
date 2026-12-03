@@ -4,12 +4,14 @@ defmodule HalC2.PluginMigrationPropTest do
   feature's settings over into a bundled plugin's on the first MC start that
   has it: it runs once, the old keys leave the document, the moved values
   land without overwriting the plugin's own, it is turned on only when a key
-  that names use was in use, recorded off only when such a key says the user
-  turned the feature off (`false`), and left with no recorded choice
-  otherwise (and a choice the user had already made always wins), and it
-  grants exactly the declared permissions the plugin asks for. Eligibility
-  is computed from the input alone, never from what the migration returned.
-  The host's
+  that names use was in use — or the feature's data is in the store's meta,
+  for a feature that kept no settings (`from_store_meta`, passed here as the
+  generated `meta_used?`) — recorded off only when no such use was there and
+  a key says the user turned the feature off (`false`), and left with no
+  recorded choice otherwise (and a choice the user had already made always
+  wins), and it grants exactly the declared permissions the plugin asks for.
+  Eligibility is computed from the input alone, never from what the
+  migration returned. The host's
   scan applying it is covered by `test/hal_c2/plugins_bundled_test.exs` and
   `features/plugins/bundled-packages.feature`, and a scan whose save of it is
   refused by `HalC2.PluginMigrationHeldPropTest` below.
@@ -79,18 +81,22 @@ defmodule HalC2.PluginMigrationPropTest do
 
   property "a migration runs once, moves and drops the old keys, and grants no more than declared",
     numtests: HalC2.Prop.numtests(200) do
-    forall {doc, {migration, asked}} <- {document(), migration()} do
-      {result, next} = Migration.apply(doc, @id, migration, asked)
-      {again, same} = Migration.apply(next, @id, migration, asked)
+    forall {doc, {migration, asked}, meta_used?} <- {document(), migration(), boolean()} do
+      {result, next} = Migration.apply(doc, @id, migration, asked, meta_used?)
+      {again, same} = Migration.apply(next, @id, migration, asked, meta_used?)
 
       old = old_keys(migration)
       present = Enum.filter(old, &(Map.has_key?(doc, &1) and doc[&1] != nil))
 
-      # Eligibility from the input alone: an old key present and not already
-      # migrated. Every assertion below uses this, so a migration that
-      # always no-ops (or always runs) fails here.
-      ran = present != [] and get_in(doc, ["plugins", @id, "migrated"]) != true
+      # Eligibility from the input alone: an old key present, or the
+      # feature's meta, and not already migrated. Every assertion below uses
+      # this, so a migration that always no-ops (or always runs) fails here.
+      ran =
+        (present != [] or meta_used?) and get_in(doc, ["plugins", @id, "migrated"]) != true
+
       result_ok = if ran, do: result == :migrated, else: result == :noop
+
+      used? = meta_used? or in_use?(doc, migration.from_settings_keys)
 
       moved_ok =
         Enum.all?(migration.move_settings, fn {key, to} ->
@@ -102,10 +108,11 @@ defmodule HalC2.PluginMigrationPropTest do
       granted = get_in(next, ["plugins", @id, "granted"]) || []
       before = get_in(doc, ["plugins", @id, "granted"]) || []
 
-      # Exactly the prior grants, plus (only for a used feature) the
-      # declared permissions the plugin asks for: no more, and no fewer.
+      # Exactly the prior grants, plus (only for a used feature, the
+      # meta-only path included) the declared permissions the plugin asks
+      # for: no more, and no fewer.
       expected_granted =
-        if ran and in_use?(doc, migration.from_settings_keys) do
+        if ran and used? do
           MapSet.union(
             MapSet.new(before),
             MapSet.intersection(MapSet.new(migration.grant_permissions), MapSet.new(asked))
@@ -121,7 +128,7 @@ defmodule HalC2.PluginMigrationPropTest do
       expected_enabled =
         cond do
           prior_choice != nil -> prior_choice
-          ran and in_use?(doc, migration.from_settings_keys) -> true
+          ran and used? -> true
           ran and turned_off?(doc, migration.from_settings_keys) -> false
           true -> nil
         end
@@ -138,7 +145,7 @@ defmodule HalC2.PluginMigrationPropTest do
       |> when_fail(
         IO.puts("""
         document: #{inspect(doc)}
-        migration: #{inspect(migration)} asked: #{inspect(asked)}
+        migration: #{inspect(migration)} asked: #{inspect(asked)} meta_used?: #{inspect(meta_used?)}
         result: #{inspect(result)} next: #{inspect(next)}
         """)
       )

@@ -1,38 +1,43 @@
 defmodule HalC2.Push do
   @moduledoc """
-  Agent push: tells each registered phone when an agent finishes, fails or needs the
-  user, through the UnifiedPush endpoint its distributor gave it, with no HAL-C2-hosted
-  service in between (`HalC2.Push.WebPush`).
+  Agent push, the deciding half: which phones are registered, and which alerts are
+  due when an agent finishes, fails or needs the user (`HalC2.Push.Alerts`).
 
-  A client registers with `register/2` (`hal-c2.registerPush`) under its session; the
-  registration is kept in the store's `meta` table, so it survives restarts, and is
-  dropped when the client is revoked or its endpoint answers 404 or 410.
+  A client registers with `register/2` (`hal-c2.registerPush`) under its session,
+  naming the UnifiedPush endpoint its distributor gave it; the registration is kept
+  in the store's `meta` table, so it survives restarts, and is dropped when the
+  client is revoked. Registrations stay the MC's — a phone registers with the MC it
+  is paired with — and a notification channel granted `push:deliver` reads them
+  (`HalC2.Plugins.Host.push_subscriptions/1`) and drops one whose endpoint is gone.
 
   The service follows every thread row of the cluster (`HalC2.Shell`) and works out
-  alerts and the activity card (`HalC2.Push.Alerts`). Rows that change together are one
-  evaluation, and the alerts due in it go out as one push per phone, grouped when there
-  are several. A phone's muted threads get no alert, wherever they move. Alerts due in
-  its quiet hours are held, beside the registration so a restart keeps them, and sent at
-  their end, except approvals and questions when it lets them through. The MC records
-  when it started, and threads that finished before it say nothing; nor do those of an
-  MC whose rows arrive for the first time, as when it joins the cluster (the shell
-  sends them even when there are none, so a member's first thread is news).
+  the alerts due and the activity card. Carrying an alert anywhere is not the MC's
+  job anymore: each evaluation that has alerts due, or a card that changed, is
+  handed out as one alert event, `%{"type" => "alert", "due", "activity",
+  "sentAt"}`, to the running notification channels (`HalC2.Plugins.alert/1`) and to
+  the flows that start on an alert (`HalC2.Flows.alert_event/1`, the `trigger.alert`
+  node). The web-push plugin (`plugins/web-push`) is the channel that delivers to
+  the registered phones; with no channel on, an alert goes nowhere outside the
+  connected clients, whose own notifications are theirs. The MC records when it
+  started, and threads that finished before it say nothing; nor do those of an MC
+  whose rows arrive for the first time, as when it joins the cluster (the shell
+  sends them even when there are none, so a member's first thread is news). Alerts
+  an earlier MC held for a phone's quiet hours (kept beside its registration) are
+  handed out once at the first evaluation after it starts, for the channel to hold
+  or send by that phone's hours as they stand now.
 
-  `drain/0` evaluates what the shell has sent so far and returns once every push has
-  been delivered or given up; tests call it instead of waiting. Options: `:clock` (a
-  0-arity function returning ms), `:post` (`WebPush.post/3`'s stand-in) and `:sleep`
-  (the backoff between retries).
+  `drain/0` evaluates what the shell has sent so far and returns once the alert
+  event has been handed out; tests call it instead of waiting. Options: `:clock`
+  (a 0-arity function returning ms) and `:emit` (where an alert event goes, in
+  place of the channels and flows).
   """
 
   use GenServer
 
-  require Logger
-
-  alias HalC2.Push.{Alerts, WebPush}
+  alias HalC2.Push.Alerts
 
   @prefix "push:"
   @held_prefix "push-held:"
-  @backoff [1_000, 2_000, 4_000, 8_000, 16_000]
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -53,7 +58,7 @@ defmodule HalC2.Push do
   @doc "The registrations, by session."
   def registrations, do: GenServer.call(__MODULE__, :registrations)
 
-  @doc "Evaluates what is due now and waits for every delivery in flight."
+  @doc "Evaluates what is due now and hands the alert event out."
   def drain, do: GenServer.call(__MODULE__, :drain, :infinity)
 
   defp invalid(message), do: %{"_tag" => "InvalidPushRegistration", "message" => message}
@@ -95,19 +100,38 @@ defmodule HalC2.Push do
     end
   end
 
-  # The literal host; `WebPush.post/3` checks what it resolves to as it sends.
+  # The literal host; whoever delivers checks what it resolves to as it sends.
   defp public_host?(host) do
     host = host |> String.downcase() |> String.trim_trailing(".")
 
     case :inet.parse_address(String.to_charlist(host)) do
       {:ok, address} ->
-        WebPush.public_address?(address)
+        public_address?(address)
 
       {:error, _} ->
         Regex.match?(~r/^[a-z0-9.-]+$/, host) and
           host != "metadata.google.internal" and
           host != "localhost" and not String.ends_with?(host, ".localhost")
     end
+  end
+
+  # Whether `address` is on the public internet: not this machine, a private or
+  # CGNAT (Tailscale) range, link-local, benchmarking, multicast or reserved space,
+  # as itself or as an IPv4-mapped IPv6 address. The delivering channel holds its
+  # own copy for what a host resolves to; this one only vets a literal host.
+  defp public_address?({a, b, _, _}) do
+    not (a in [0, 10, 127] or a >= 224 or {a, b} == {169, 254} or
+           (a == 172 and b in 16..31) or {a, b} == {192, 168} or
+           (a == 100 and b in 64..127) or {a, b} in [{198, 18}, {198, 19}])
+  end
+
+  defp public_address?({0, 0, 0, 0, 0, 0xFFFF, g, h}) do
+    public_address?({div(g, 256), rem(g, 256), div(h, 256), rem(h, 256)})
+  end
+
+  defp public_address?({a, b, c, d, e, f, _, _}) do
+    not ({a, b, c, d, e, f} == {0, 0, 0, 0, 0, 0} or a in 0xFC00..0xFDFF or
+           a in 0xFE80..0xFEBF or a in 0xFF00..0xFFFF)
   end
 
   defp decode(value, field) do
@@ -169,8 +193,7 @@ defmodule HalC2.Push do
 
     state = %{
       clock: clock,
-      post: opts[:post] || (&WebPush.post/3),
-      sleep: opts[:sleep] || (&Process.sleep/1),
+      emit: opts[:emit] || (&emit/1),
       started_at: clock.(),
       seen: %{},
       # The MCs whose rows were seen: the first rows of another are a baseline. The
@@ -181,23 +204,30 @@ defmodule HalC2.Push do
       known:
         MapSet.new([node() | HalC2.Shell.held_mcs()] ++ for({{mc, _id}, _} <- shell, do: mc)),
       registrations: registrations,
-      # Per session: what of the card it was last sent, and the alerts held for quiet
-      # hours.
-      sent: %{},
-      held: load_held(registrations),
-      inflight: %{},
+      # Alerts an earlier MC held for quiet hours, handed out at the first
+      # evaluation; and what of the activity card was last handed out, so an
+      # evaluation that changed nothing hands out nothing.
+      migrated: take_held(registrations),
+      card: :unset,
+      card_refresh_at: nil,
       # Thread rows the shell sent that are not evaluated yet.
       pending: [],
-      waiters: [],
       timer: nil,
       scheduled: false
     }
 
     # Everything the shell holds now is the baseline, as of startup.
     {seen, _due} = Alerts.observe(%{}, threads(shell), state.started_at)
-    # Alerts held before a restart go when their quiet hours allow.
-    if state.held != %{}, do: send(self(), :tick)
+    if state.migrated != [], do: send(self(), :tick)
     {:ok, %{state | seen: seen}, :hibernate}
+  end
+
+  # Where an alert event goes: the running notification channels, and the flows
+  # that start on an alert.
+  defp emit(event) do
+    HalC2.Plugins.alert(event)
+    HalC2.Flows.alert_event(event)
+    :ok
   end
 
   # Registrations of sessions revoked while the MC was down, and ones saved
@@ -219,26 +249,35 @@ defmodule HalC2.Push do
     end
   end
 
-  # Held alerts of a session no longer registered are deleted.
-  defp load_held(registrations) do
+  # Alerts held beside a registration by an MC that still delivered itself: read
+  # once, the kept copies deleted, and handed out at the first evaluation for the
+  # delivering channel to hold or send. Held alerts of a session no longer
+  # registered are dropped with it.
+  defp take_held(registrations) do
     if Process.whereis(HalC2.Store) do
       for {@held_prefix <> session, json} <- HalC2.Store.metas(HalC2.Store.path(), @held_prefix),
-          reduce: %{} do
+          reduce: [] do
         held ->
-          if Map.has_key?(registrations, session) do
-            Map.put(held, session, Enum.map(JSON.decode!(json), &held_alert/1))
-          else
-            persist_held(session, [])
-            held
-          end
+          :ok = HalC2.Store.delete_meta(@held_prefix <> session)
+
+          if Map.has_key?(registrations, session),
+            do: held ++ Enum.map(JSON.decode!(json), &held_due/1),
+            else: held
       end
     else
-      %{}
+      []
     end
   end
 
-  defp held_alert(map),
-    do: Map.new(~w(id kind key title environment_id thread_id)a, &{&1, map[to_string(&1)]})
+  defp held_due(map),
+    do: %{
+      "id" => map["id"],
+      "kind" => map["kind"],
+      "key" => map["key"],
+      "title" => map["title"],
+      "environmentId" => map["environment_id"],
+      "threadId" => map["thread_id"]
+    }
 
   defp valid_session?(session) do
     if Process.whereis(HalC2.Auth),
@@ -249,14 +288,9 @@ defmodule HalC2.Push do
   @impl true
   def handle_call({:register, session, registration}, _from, state) do
     persist(session, registration)
-
-    state = %{
-      state
-      | registrations: Map.put(state.registrations, session, registration),
-        sent: Map.delete(state.sent, session)
-    }
-
-    {:reply, {:ok, %{}}, evaluate(state, [])}
+    state = %{state | registrations: Map.put(state.registrations, session, registration)}
+    # Hand the current card out again: this phone has not been sent it.
+    {:reply, {:ok, %{}}, evaluate(state, [], true)}
   end
 
   def handle_call({:unregister, session}, _from, state),
@@ -264,11 +298,10 @@ defmodule HalC2.Push do
 
   def handle_call(:registrations, _from, state), do: {:reply, state.registrations, state}
 
-  def handle_call(:drain, from, state) do
+  def handle_call(:drain, _from, state) do
     # What the shell sent before this call is in the mailbox once its own reply is.
     if Process.whereis(HalC2.Shell), do: HalC2.Shell.sync()
-    state = state |> take_rows() |> evaluate_rows()
-    {:noreply, reply_when_idle(%{state | waiters: [from | state.waiters]})}
+    {:reply, :ok, state |> take_rows() |> evaluate_rows()}
   end
 
   # Rows that came in so far, gathered from the mailbox so they are one evaluation.
@@ -298,19 +331,20 @@ defmodule HalC2.Push do
 
   defp evaluate_rows(state) do
     {seen, due} = Alerts.observe(state.seen, state.pending, state.started_at)
-    evaluate(%{state | seen: seen, pending: [], scheduled: false}, due)
+    due = Enum.uniq_by(state.migrated ++ Enum.map(due, &due_json/1), & &1["id"])
+    evaluate(%{state | seen: seen, pending: [], scheduled: false, migrated: []}, due, false)
   end
 
   @impl true
   def handle_info({:hal_c2_shell, {:rows, mc, rows}}, state) do
-    # Rows already in the mailbox join these: one evaluation, so one (grouped) alert.
+    # Rows already in the mailbox join these: one evaluation, so one alert event.
     state = put_rows(state, mc, rows)
     unless state.scheduled, do: send(self(), :evaluate)
     {:noreply, %{state | scheduled: true}}
   end
 
   def handle_info(:evaluate, state), do: {:noreply, evaluate_rows(state), :hibernate}
-  def handle_info(:tick, state), do: {:noreply, evaluate(%{state | timer: nil}, []), :hibernate}
+  def handle_info(:tick, state), do: {:noreply, evaluate_rows(%{state | timer: nil}), :hibernate}
 
   # A machine removed from the cluster that joins again is new again.
   def handle_info({:hal_c2_shell, {:mc, mc, :removed}}, state),
@@ -322,43 +356,11 @@ defmodule HalC2.Push do
       ),
       do: {:noreply, drop(state, payload["sessionId"])}
 
-  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
-    case Map.pop(state.inflight, ref) do
-      {nil, _} ->
-        {:noreply, state}
-
-      {{session, endpoint}, inflight} ->
-        state = %{state | inflight: inflight}
-
-        state =
-          case {reason, state.registrations[session]} do
-            {{:shutdown, :gone}, %{"endpoint" => ^endpoint}} -> drop(state, session)
-            _ -> state
-          end
-
-        {:noreply, reply_when_idle(state)}
-    end
-  end
-
   def handle_info(_other, state), do: {:noreply, state}
-
-  defp reply_when_idle(%{inflight: inflight} = state) when map_size(inflight) == 0 do
-    for from <- state.waiters, do: GenServer.reply(from, :ok)
-    %{state | waiters: []}
-  end
-
-  defp reply_when_idle(state), do: state
 
   defp drop(state, session) do
     if Map.has_key?(state.registrations, session), do: unpersist(session)
-    if Map.get(state.held, session, []) != [], do: persist_held(session, [])
-
-    %{
-      state
-      | registrations: Map.delete(state.registrations, session),
-        sent: Map.delete(state.sent, session),
-        held: Map.delete(state.held, session)
-    }
+    %{state | registrations: Map.delete(state.registrations, session)}
   end
 
   defp persist(session, registration) do
@@ -368,14 +370,6 @@ defmodule HalC2.Push do
 
   defp unpersist(session) do
     if Process.whereis(HalC2.Store), do: :ok = HalC2.Store.delete_meta(@prefix <> session)
-  end
-
-  defp persist_held(session, held) do
-    cond do
-      Process.whereis(HalC2.Store) == nil -> :ok
-      held == [] -> :ok = HalC2.Store.delete_meta(@held_prefix <> session)
-      true -> :ok = HalC2.Store.put_meta(@held_prefix <> session, JSON.encode!(held))
-    end
   end
 
   # --- evaluation -------------------------------------------------------------------
@@ -413,133 +407,51 @@ defmodule HalC2.Push do
     end
   end
 
-  defp evaluate(state, due) do
+  defp due_json(due),
+    do: %{
+      "id" => due.id,
+      "kind" => due.kind,
+      "key" => due.key,
+      "title" => due.title,
+      "environmentId" => due.environment_id,
+      "threadId" => due.thread_id
+    }
+
+  # Hands out one alert event when this evaluation has something for a channel:
+  # alerts due, a card that changed since the last one handed out, a running card
+  # due again before it expires wherever it is shown, or a registration that asks
+  # for the card as it stands (`force`).
+  defp evaluate(state, due, force) do
     now = state.clock.()
-    live? = Enum.any?(state.registrations, fn {_, r} -> r["liveActivity"] end)
-    all = if live?, do: threads(HalC2.Shell.query(kind: "thread")), else: []
-    activity = if live?, do: Alerts.activity(all, now)
+    all = threads(HalC2.Shell.query(kind: "thread"))
+    activity = Alerts.activity(all, now)
+
+    refresh? = state.card_refresh_at != nil and now >= state.card_refresh_at
 
     state =
-      Enum.reduce(state.registrations, state, fn {session, registration}, state ->
-        notify(state, session, registration, due, activity, now)
-      end)
+      if due != [] or force or refresh? or Alerts.unstamped(activity) != state.card do
+        state.emit.(%{"type" => "alert", "due" => due, "activity" => activity, "sentAt" => now})
+
+        %{
+          state
+          | card: Alerts.unstamped(activity),
+            card_refresh_at: Alerts.refresh_at(activity)
+        }
+      else
+        state
+      end
 
     schedule(state, all, now)
   end
 
-  defp notify(state, session, registration, due, activity, now) do
-    # Mutes name `environment:thread`; the thread keeps its id when it moves.
-    muted = MapSet.new(registration["mutedThreads"], &(&1 |> String.split(":") |> List.last()))
-    quiet = registration["quietHours"]
-    # A thread muted while its alert was held is muted for that alert too.
-    mine = Enum.reject(due, &MapSet.member?(muted, &1.thread_id))
-    was_held = Map.get(state.held, session, [])
-    held = Enum.reject(was_held, &MapSet.member?(muted, &1.thread_id))
-
-    {send_now, held} =
-      cond do
-        not Alerts.quiet?(quiet, now) ->
-          {held ++ mine, []}
-
-        quiet["allowApprovals"] ->
-          {urgent, rest} = Enum.split_with(mine, &(&1.kind in ~w(approval input)))
-          {urgent, held ++ rest}
-
-        true ->
-          {[], held ++ mine}
-      end
-
-    if held != was_held, do: persist_held(session, held)
-    state = %{state | held: Map.put(state.held, session, held)}
-    alert = if send_now != [], do: Alerts.alert(send_now)
-
-    {card, changed?} =
-      if registration["liveActivity"],
-        do: card(Map.get(state.sent, session), activity, now),
-        else: {nil, false}
-
-    if alert != nil or changed? do
-      body = Alerts.message(alert, card, now)
-      state = %{state | sent: Map.put(state.sent, session, sent(activity))}
-      deliver(state, session, registration, body, if(alert, do: "high", else: "normal"))
-    else
-      state
-    end
-  end
-
-  # What is kept of a card sent: enough to tell whether the next one changed, and when
-  # it must go again regardless.
-  defp sent(nil), do: nil
-
-  defp sent(activity),
-    do: %{card: Alerts.unstamped(activity), refresh_at: Alerts.refresh_at(activity)}
-
-  # The card to send and whether it must go: changed since the last one sent, or about
-  # to expire on the phone while its work goes on; when nothing is left, a cleared card
-  # once.
-  defp card(last, nil, now), do: {Alerts.cleared(now), last != nil}
-
-  defp card(nil, activity, _now), do: {activity, true}
-
-  defp card(last, activity, now),
-    do:
-      {activity,
-       Alerts.unstamped(activity) != last.card or
-         (last.refresh_at != nil and now >= last.refresh_at)}
-
-  defp deliver(state, session, registration, json, urgency) do
-    %{"endpoint" => endpoint, "keys" => %{"p256dh" => p256dh, "auth" => auth}} = registration
-    {:ok, public} = decode(p256dh, "p256dh")
-    {:ok, secret} = decode(auth, "auth")
-    body = WebPush.encrypt(json, public, secret)
-    %{post: post, sleep: sleep} = state
-
-    {_pid, ref} =
-      spawn_monitor(fn ->
-        exit({:shutdown, attempt(post, sleep, endpoint, body, urgency, @backoff)})
-      end)
-
-    %{state | inflight: Map.put(state.inflight, ref, {session, endpoint})}
-  end
-
-  # One request, then one after each backoff step while the endpoint asks for a retry.
-  defp attempt(post, sleep, endpoint, body, urgency, backoff) do
-    case post.(endpoint, body, urgency) do
-      :delivered ->
-        :delivered
-
-      :gone ->
-        :gone
-
-      {:retry, reason} ->
-        case backoff do
-          [] ->
-            Logger.warning("push to #{URI.parse(endpoint).host} gave up: #{inspect(reason)}")
-            :failed
-
-          [wait | rest] ->
-            sleep.(wait)
-            attempt(post, sleep, endpoint, body, urgency, rest)
-        end
-    end
-  end
-
   defp delay(ms), do: ms |> max(0) |> min(:timer.hours(24))
 
-  # Wakes at the next moment something changes with time alone: held alerts at the end
-  # of quiet hours, a finished row leaving the card, a running card due again.
+  # Wakes at the next moment the card changes with time alone: a finished row
+  # leaving it, a running card due again.
   defp schedule(state, all, now) do
     if state.timer, do: Process.cancel_timer(state.timer)
 
-    quiet_ends =
-      for {session, [_ | _]} <- state.held,
-          registration = state.registrations[session],
-          quiet = registration && registration["quietHours"],
-          do: Alerts.quiet_end(quiet, now)
-
-    refreshes = for {_session, %{refresh_at: at}} when at != nil <- state.sent, do: at
-
-    case Enum.reject([Alerts.next_expiry(all, now) | quiet_ends ++ refreshes], &is_nil/1) do
+    case Enum.reject([Alerts.next_expiry(all, now), state.card_refresh_at], &is_nil/1) do
       [] -> %{state | timer: nil}
       # At most a day ahead: it evaluates again then, and a timer cannot wait for ever.
       times -> %{state | timer: Process.send_after(self(), :tick, delay(Enum.min(times) - now))}
