@@ -535,7 +535,8 @@ defmodule HalC2.PullRequests.Discovery do
 
       {:error, reason} ->
         Logger.warning("thread pull request update skipped for #{row["id"]}: #{inspect(reason)}")
-        fail(state, row)
+        # Not written, so not answered: the next sweep asks again.
+        fail(%{state | asked: Map.delete(state.asked, row["id"])}, row)
     end
   end
 
