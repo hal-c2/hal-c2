@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Fails unless every required check on <sha> completed successfully. The
+# required names are job names of the two workflows a release stands on:
+# ci.yml's one gate (`CI result`, which waits on its MC jobs, the proof
+# coverage check among them) and desktop-ljos.yml's jobs. A workflow that
+# never ran on the commit (desktop-ljos only runs on its paths, so dispatch
+# it on the release commit first) counts as missing, not as passed.
+set -euo pipefail
+
+sha="${1:?usage: release-required-checks.sh <sha>}"
+repo="${GITHUB_REPOSITORY:?release-required-checks: GITHUB_REPOSITORY is unset}"
+
+required=(
+  "CI result"
+  "Format"
+  "Clippy"
+  "QML compile check"
+  "Unit and hub tests"
+)
+
+# The newest run of each name on the commit (a re-run supersedes the old one).
+runs="$(gh api --paginate "repos/$repo/commits/$sha/check-runs?per_page=100" \
+  --jq '.check_runs[] | [.id, .name, .status, (.conclusion // "")] | @tsv' |
+  sort -k2,2 -k1,1n |
+  awk -F '\t' '{ line[$2] = $0 } END { for (name in line) print line[name] }')"
+
+status=0
+for name in "${required[@]}"; do
+  row="$(printf '%s\n' "$runs" | awk -F '\t' -v name="$name" '$2 == name')"
+  if [[ -z "$row" ]]; then
+    echo "release-required-checks: '$name' never ran on $sha" >&2
+    status=1
+    continue
+  fi
+  run_status="$(printf '%s' "$row" | cut -f3)"
+  conclusion="$(printf '%s' "$row" | cut -f4)"
+  if [[ "$run_status" != completed || "$conclusion" != success ]]; then
+    echo "release-required-checks: '$name' on $sha is $run_status/${conclusion:-none}, not completed/success" >&2
+    status=1
+  fi
+done
+
+exit "$status"
