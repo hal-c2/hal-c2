@@ -4,7 +4,9 @@ defmodule HalC2.PullRequestHostGatePropTest do
   GitHub and Forgejo pull requests behind their bundled plugins: after any
   sequence of turning the two plugins on and off, each host kind's gate
   matches its plugin's last switch, the two gates never move each other,
-  and a kind no package serves is always on. The packages shipping bundled
+  and a kind no package serves is always on. The gate map a listing
+  reuses (`host_plugin_gates/1`) carries exactly the served kinds among
+  its projects, with the same answers. The packages shipping bundled
   and running by default is in
   `test/hal_c2/pull_requests/host_plugin_gate_test.exs`.
   """
@@ -57,6 +59,26 @@ defmodule HalC2.PullRequestHostGatePropTest do
       Enum.all?(@hosts, &(PullRequests.host_plugin_on?(&1) == expected[&1])) and
         PullRequests.host_plugin_on?("gitlab") and
         PullRequests.host_plugin_on?("unknown")
+    end
+  end
+
+  property "the gate map carries exactly the served kinds among its projects" do
+    forall {ops, kinds} <-
+             {list({elements(@hosts), boolean()}),
+              list(elements(@hosts ++ ["gitlab", "unknown"]))} do
+      for id <- @hosts, do: switch(id, false)
+
+      expected =
+        Enum.reduce(ops, Map.new(@hosts, &{&1, false}), fn {id, on?}, model ->
+          switch(id, on?)
+          Map.put(model, id, on?)
+        end)
+
+      projects = Enum.map(kinds, &%{kind: &1})
+      gates = PullRequests.host_plugin_gates(projects)
+      served = kinds |> Enum.uniq() |> Enum.filter(&(&1 in @hosts))
+
+      gates == Map.new(served, &{&1, expected[&1]})
     end
   end
 

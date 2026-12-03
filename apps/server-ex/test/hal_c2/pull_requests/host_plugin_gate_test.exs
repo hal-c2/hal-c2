@@ -48,6 +48,34 @@ defmodule HalC2.PullRequests.HostPluginGateTest do
     assert PullRequests.host_plugin_on?("gitlab")
   end
 
+  test "the gate map asks the gate once per kind, however many projects share it" do
+    parent = self()
+
+    lookup = fn kind ->
+      send(parent, {:gate_lookup, kind})
+      kind != "github"
+    end
+
+    projects =
+      for kind <- ["github", "forgejo", "github", "gitlab", "forgejo", "github"],
+          do: %{kind: kind}
+
+    gates = PullRequests.host_plugin_gates(projects, lookup)
+
+    # A kind no package serves is absent, so it stays always-on where the
+    # map is read; each served kind was asked exactly once.
+    assert gates == %{"github" => false, "forgejo" => true}
+    assert gate_lookups() == ["forgejo", "github"]
+  end
+
+  test "the gate map follows the plugins' switches" do
+    start_supervised!(Plugins)
+    assert {:ok, _} = Plugins.handle("disable", %{"id" => "github"})
+
+    projects = for kind <- ["github", "github", "forgejo", "gitlab"], do: %{kind: kind}
+    assert PullRequests.host_plugin_gates(projects) == %{"github" => false, "forgejo" => true}
+  end
+
   test "turning a host plugin off closes its gate and turning it on opens it" do
     start_supervised!(Plugins)
 
@@ -57,6 +85,16 @@ defmodule HalC2.PullRequests.HostPluginGateTest do
 
     assert {:ok, _} = Plugins.handle("enable", %{"id" => "github", "acceptPermissions" => []})
     assert PullRequests.host_plugin_on?("github")
+  end
+
+  # The counting lookup above runs in this process, so its messages are
+  # already queued when the gate map returns: draining needs no wait.
+  defp gate_lookups(acc \\ []) do
+    receive do
+      {:gate_lookup, kind} -> gate_lookups([kind | acc])
+    after
+      0 -> Enum.sort(acc)
+    end
   end
 
   defp entry(id) do
