@@ -31,7 +31,11 @@ defmodule HalC2.Plugins.Package do
     "threads:steer" => "Send messages to agents while they work",
     "threads:notice" => "Show notices in threads, with a button to stop the agent",
     "textGeneration" => "Ask your text generation model to write for it",
-    "providers:configure" => "Add provider instances of its own and keep them set up"
+    "providers:configure" => "Add provider instances of its own and keep them set up",
+    "globalShortcuts" =>
+      "Hold shortcuts it declares while another app is in front, and hear when they are pressed",
+    "drafts:attach" =>
+      "Attach what it makes to the draft you are writing, or start one in the current project"
   }
 
   @setting_types ~w(text longText secret boolean number choice list object)
@@ -65,7 +69,11 @@ defmodule HalC2.Plugins.Package do
                         "permissions" => {:list, :text},
                         "pure" => :bool,
                         "module" => :module
-                      }}}
+                      }}},
+                  "globalShortcuts" =>
+                    {:list,
+                     {:map, %{"id" => :slug, "label" => :text, "action" => :text}, %{}}},
+                  "attachToDraft" => :bool
                 }}
   @shape {:map, %{},
           %{
