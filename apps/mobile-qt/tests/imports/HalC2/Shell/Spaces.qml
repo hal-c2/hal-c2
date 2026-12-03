@@ -45,6 +45,25 @@ QtObject {
         readonly property SpaceRows versions: SpaceRows {}
         readonly property SpaceRows blocks: SpaceRows {}
     }
+    readonly property QtObject search: QtObject {
+        signal changed
+        property string query: ""
+        property bool active: false
+        property bool loading: false
+        property bool failed: false
+        readonly property SpaceRows results: SpaceRows {}
+    }
+    readonly property QtObject links: QtObject {
+        signal changed
+        property bool shown: false
+        property string pageId: ""
+        property bool loading: false
+        property bool failed: false
+        property int deadCount: 0
+        readonly property SpaceRows outgoing: SpaceRows {}
+        readonly property SpaceRows backlinks: SpaceRows {}
+        readonly property SpaceRows deadLinks: SpaceRows {}
+    }
 
     function fill(model, rows) {
         model.clear();
@@ -81,6 +100,23 @@ QtObject {
         this.history.reading = history.reading ?? false;
         this.history.shown = history.shown ?? false;
         this.history.changed();
+        const search = state.search ?? {};
+        fill(this.search.results, search.results);
+        this.search.query = search.query ?? "";
+        this.search.active = search.active ?? (this.search.query.trim().length > 0);
+        this.search.loading = search.loading ?? false;
+        this.search.failed = search.failed ?? false;
+        this.search.changed();
+        const links = state.links ?? {};
+        fill(this.links.outgoing, links.outgoing);
+        fill(this.links.backlinks, links.backlinks);
+        fill(this.links.deadLinks, links.deadLinks);
+        this.links.shown = links.shown ?? false;
+        this.links.pageId = links.pageId ?? "";
+        this.links.loading = links.loading ?? false;
+        this.links.failed = links.failed ?? false;
+        this.links.deadCount = links.deadCount ?? this.links.deadLinks.count;
+        this.links.changed();
         page = state.page ?? {};
         pageId = page.id ?? "";
         deck = state.deck ?? {};

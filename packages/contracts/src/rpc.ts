@@ -366,6 +366,8 @@ import {
   SpaceDeckResult,
   SpaceDeleteInput,
   SpaceDeleteResult,
+  SpaceDeadLinksInput,
+  SpaceDeadLinksResult,
   SpaceError,
   SpaceListInput,
   SpaceListResult,
@@ -375,6 +377,7 @@ import {
   SpacePageExportMarkdownResult,
   SpacePageHistoryInput,
   SpacePageHistoryResult,
+  SpacePageLinksResult,
   SpacePagePublishInput,
   SpacePagePublishResult,
   SpacePageUnpublishResult,
@@ -403,6 +406,8 @@ import {
   SpacePageDismissAgentResult,
   SpaceRenameInput,
   SpaceResult,
+  SpaceSearchInput,
+  SpaceSearchResult,
   SpaceBlockVisualizeInput,
   SpaceChartError,
   SpaceSlideDeleteInput,
@@ -638,6 +643,9 @@ export const WS_METHODS = {
   spacePageHistory: "space.page.history",
   spacePageVersion: "space.page.version",
   spacePageRestoreVersion: "space.page.restoreVersion",
+  spaceSearch: "space.search",
+  spacePageLinks: "space.page.links",
+  spaceLinksDead: "space.links.dead",
   spacePageAskAgent: "space.page.askAgent",
   spacePageAgentTarget: "space.page.agentTarget",
   spacePageStopAgent: "space.page.stopAgent",
@@ -2176,6 +2184,24 @@ const WsSpacePageRestoreVersionRpc = Rpc.make(WS_METHODS.spacePageRestoreVersion
   error: SpaceRpcError,
 });
 
+const WsSpaceSearchRpc = Rpc.make(WS_METHODS.spaceSearch, {
+  payload: SpaceSearchInput,
+  success: SpaceSearchResult,
+  error: SpaceRpcError,
+});
+
+const WsSpacePageLinksRpc = Rpc.make(WS_METHODS.spacePageLinks, {
+  payload: SpacePageRef,
+  success: SpacePageLinksResult,
+  error: SpaceRpcError,
+});
+
+const WsSpaceLinksDeadRpc = Rpc.make(WS_METHODS.spaceLinksDead, {
+  payload: SpaceDeadLinksInput,
+  success: SpaceDeadLinksResult,
+  error: SpaceRpcError,
+});
+
 const WsSpacePageScheduleSetRpc = Rpc.make(WS_METHODS.spacePageScheduleSet, {
   payload: SpacePageScheduleSetInput,
   success: SpacePageResult,
@@ -2593,6 +2619,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpaceFilesScanRpc,
   WsSpacePageCreateFromThreadRpc,
   WsSpacePageHistoryRpc,
+  WsSpaceSearchRpc,
+  WsSpacePageLinksRpc,
+  WsSpaceLinksDeadRpc,
   WsSpacePageVersionRpc,
   WsSpacePageRestoreVersionRpc,
   WsSpacePageAskAgentRpc,
