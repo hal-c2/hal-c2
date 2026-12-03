@@ -503,6 +503,8 @@ jobs:
         timeout-minutes: 15
         run: |
           test -c /dev/kvm
+          # virtiofsd links against libseccomp and libcap-ng.
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh libseccomp-dev libcap-ng-dev
           "$GITHUB_WORKSPACE"/apps/server-ex/priv/agent-microvm/build.sh \
             --output "$RUNNER_TEMP/agent-microvm-image" \
             --work "$RUNNER_TEMP/agent-microvm-build"
