@@ -99,7 +99,8 @@
               "threads:steer",
               "threads:notice",
               "textGeneration",
-              "providers:configure"
+              "providers:configure",
+              "push:deliver"
             ]
           },
           "reason": {
@@ -529,7 +530,8 @@
                     "threads:steer",
                     "threads:notice",
                     "textGeneration",
-                    "providers:configure"
+                    "providers:configure",
+                    "push:deliver"
                   ]
                 }
               },
@@ -566,6 +568,13 @@
             "minLength": 1
           }
         },
+        "fromStoreMeta": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "moveSettings": {
           "type": "object",
           "additionalProperties": {
@@ -594,7 +603,8 @@
               "threads:steer",
               "threads:notice",
               "textGeneration",
-              "providers:configure"
+              "providers:configure",
+              "push:deliver"
             ]
           }
         }
