@@ -293,6 +293,8 @@ defmodule HalC2.ScenariosTest do
   test "Given a client following scheduled tasks, when it adds, enables, and deletes a task, then every change pushes the whole list",
        %{port: port, environment: env} do
     start_supervised!(HalC2.ScheduledTasks)
+    # A scheduled task is a flow, armed by the flows.
+    start_supervised!(HalC2.Flows.Supervisor)
     me = Atom.to_string(node())
     client = connect(port) |> sub(1, %{"type" => "scheduledTasks", "mc" => me})
     {%{"t" => "scheduledTasks", "tasks" => []}, client} = WsClient.recv(client, 1_000)
@@ -302,23 +304,32 @@ defmodule HalC2.ScenariosTest do
       rpc(client, env, 2, "scheduledTasks.upsert", %{
         "title" => "Nightly",
         "prompt" => "summarize the day",
+        "projectId" => "project-1",
         "enabled" => false,
         "schedule" => %{"type" => "interval", "everyMs" => 3_600_000}
       })
 
+    # A save is several flow changes, each pushed: wait for the one showing it.
     {[%{"result" => %{"task" => %{"id" => id}}}, %{"tasks" => [added]}], client} =
-      await_all(client, [reply?(2), pushed?])
+      await_all(client, [reply?(2), &(pushed?.(&1) and match?([_], &1["tasks"]))])
 
     assert %{"id" => ^id, "enabled" => false, "nextRunAt" => nil} = added
 
     client = rpc(client, env, 3, "scheduledTasks.setEnabled", %{"id" => id, "enabled" => true})
-    {[_, %{"tasks" => [enabled]}], client} = await_all(client, [reply?(3), pushed?])
+
+    armed? =
+      &(pushed?.(&1) and
+          match?([%{"enabled" => true, "nextRunAt" => n}] when is_binary(n), &1["tasks"]))
+
+    {[%{"t" => "rpc.result", "result" => %{"task" => %{"id" => ^id}}}, %{"tasks" => [enabled]}],
+     client} = await_all(client, [reply?(3), armed?])
+
     assert %{"enabled" => true, "nextRunAt" => next} = enabled
     assert is_binary(next)
 
     client = rpc(client, env, 4, "scheduledTasks.delete", %{"id" => id})
 
     assert {[%{"result" => %{"id" => ^id}}, %{"tasks" => []}], _} =
-             await_all(client, [reply?(4), pushed?])
+             await_all(client, [reply?(4), &(pushed?.(&1) and &1["tasks"] == [])])
   end
 end

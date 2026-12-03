@@ -100,6 +100,10 @@
               "threads:notice",
               "textGeneration",
               "providers:configure",
+              "push:deliver",
+              "browserProfiles:writeCookies",
+              "observability:export",
+              "diagnostics:read",
               "globalShortcuts",
               "drafts:attach"
             ]
@@ -532,6 +536,10 @@
                     "threads:notice",
                     "textGeneration",
                     "providers:configure",
+                    "push:deliver",
+                    "browserProfiles:writeCookies",
+                    "observability:export",
+                    "diagnostics:read",
                     "globalShortcuts",
                     "drafts:attach"
                   ]
@@ -597,6 +605,13 @@
             "minLength": 1
           }
         },
+        "fromStoreMeta": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "moveSettings": {
           "type": "object",
           "additionalProperties": {
@@ -626,6 +641,10 @@
               "threads:notice",
               "textGeneration",
               "providers:configure",
+              "push:deliver",
+              "browserProfiles:writeCookies",
+              "observability:export",
+              "diagnostics:read",
               "globalShortcuts",
               "drafts:attach"
             ]

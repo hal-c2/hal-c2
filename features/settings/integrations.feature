@@ -346,7 +346,7 @@ Feature: Integrations settings
       And no new profile is added
       And the user is told the profile limit was reached
 
-    # packages/contracts/src/browserImport.ts (profileNotSaved): the cookies were written, then the
+    # plugins/browser-import (profileNotSaved): the cookies were written, then the
     # new profile's partition is cleared so nothing is left orphaned.
     @backlog @desktop
     Scenario: A new profile that cannot be saved after an import is not kept

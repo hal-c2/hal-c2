@@ -1032,6 +1032,7 @@ defmodule HalC2.Web.SocketTest do
   test "a wedged scheduledTasks.runNow answers its client with the timed-out task",
        %{port: port} do
     start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
     Application.put_env(:hal_c2, :rpc_timeout, 10)
     Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 200)
 

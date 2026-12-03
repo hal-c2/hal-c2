@@ -154,6 +154,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.Checkout.release/0" =>
         "a run lets its attempt's refs go once its review has started; the model's checkout has one head and no refs",
       "HalC2.Plugins.Host.publish/3" => @shown,
+      "HalC2.Plugins.Host.push_subscriptions/1" => @host,
+      "HalC2.Plugins.Host.drop_push_subscription/2" => @host,
       "HalC2.Plugins.Host.data_dir/1" => @host,
       "HalC2.Plugins.Host.stop_thread/2" => @agent,
       "HalC2.Plugins.Host.projects/1" => @look,
@@ -189,9 +191,14 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.await_feed/2" => @host,
       "HalC2.Plugins.Host.run_active?/3" => @host,
       "HalC2.Plugins.Host.provider_instances/3" => @host,
+      "HalC2.Plugins.Host.browser_profiles/3" => @host,
       "HalC2.Plugins.Host.added_instances/2" => @host,
       "HalC2.Plugins.Host.released_instances/2" => @host,
-      "HalC2.Plugins.Host.seal_records/3" => @host
+      "HalC2.Plugins.Host.seal_records/3" => @host,
+      "HalC2.Plugins.Host.resource_snapshot/1" => @host,
+      "HalC2.Plugins.Host.resource_history/3" => @host,
+      "HalC2.Plugins.Host.retry_resources/1" => @host,
+      "HalC2.Plugins.Host.trace_diagnostics/1" => @host
     },
     environment: %{
       "push" => "a commit is pushed to the pull request",
