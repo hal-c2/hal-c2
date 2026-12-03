@@ -890,7 +890,7 @@ defmodule HalC2.PluginsPropTest do
         # Version 2 takes them live, and a package of UI parts only reads them per call:
         # neither stops. Version 1 starts again with them.
         s =
-          if e.running and match?({:ok, "1", _}, e.desc),
+          if e.running and match?({variant, "1", _} when variant in @working, e.desc),
             do: s |> put_in([:held, id], %{e | running: false, crashes: 0}) |> reconcile(),
             else: s
 
