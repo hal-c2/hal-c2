@@ -202,6 +202,40 @@ defmodule HalC2.PullRequestSyncTest do
     assert length(calls(dir, "pr list")) == 2
   end
 
+  test "a branch whose pull request write is rejected is asked about again", %{dir: dir} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    open = %{"number" => 9, "url" => "#{@url}9", "state" => "OPEN"}
+
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature-9"], "stdout" => [open]}
+    ])
+
+    id = thread!("t-rejected", %{"branch" => "feature-9"})
+    row = await_row(id, & &1)
+
+    # The sweep sees a worktree the thread no longer has, so the write it decides on is
+    # refused as stale.
+    HalC2.Shell.put_row(id, {"thread", Map.put(row, "worktreePath", "/gone")})
+    :ok = HalC2.Shell.sync()
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+
+    :ok = Discovery.sweep()
+    assert length(calls(dir, "pr list")) == 1
+
+    # Past the branch's held answer: nothing was written, so the unchanged thread is not
+    # taken as answered.
+    :atomics.add(clock, 1, 60_000 + 1_000)
+    :ok = Discovery.sweep()
+    assert length(calls(dir, "pr list")) == 2
+  end
+
   test "a held answer that cannot be confirmed is asked about again the next sweep",
        %{dir: dir, root: root} do
     clock = :atomics.new(1, [])
