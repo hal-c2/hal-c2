@@ -177,6 +177,129 @@ private:
   QJsonArray m_read;
 };
 
+// Full-text search state for the open Space (`space.search`), exposed as `Spaces.search`.
+class SpaceSearch : public QObject {
+  Q_OBJECT
+  Q_PROPERTY(QString query READ query NOTIFY changed)
+  Q_PROPERTY(bool active READ active NOTIFY changed)
+  Q_PROPERTY(bool loading READ loading NOTIFY changed)
+  Q_PROPERTY(bool failed READ failed NOTIFY changed)
+  Q_PROPERTY(SpaceRows* results READ results CONSTANT)
+
+public:
+  struct Request {
+    int token = 0;
+    QJsonObject payload;
+  };
+  using Next = std::optional<Request>;
+
+  explicit SpaceSearch(QObject* parent = nullptr);
+
+  QString query() const { return m_query; }
+  bool active() const { return !m_query.trimmed().isEmpty(); }
+  bool loading() const { return m_loading; }
+  bool failed() const { return m_failed; }
+  SpaceRows* results() const { return m_results; }
+
+  Next run(const QString& spaceId, const QString& query);
+  // Asks again for the query, or, while it is out, once more after its answer: a slow
+  // MC still answers instead of every refresh discarding the answer before it lands.
+  Next refresh(const QString& spaceId);
+  void clear();
+  // Takes the answer; returns what a refresh asked for meanwhile.
+  Next receive(int token, const QJsonObject& result);
+  // Whether the refused question was the one asked last: an older one's is nobody's news.
+  bool failedRequest(int token);
+
+signals:
+  void changed();
+
+private:
+  SpaceRows* m_results;
+  QString m_query;
+  QString m_spaceId;
+  int m_token = 0;
+  bool m_loading = false;
+  bool m_again = false;
+  bool m_failed = false;
+};
+
+// Page link graph (outgoing links, backlinks, Space dead links), exposed as `Spaces.links`.
+class SpaceLinks : public QObject {
+  Q_OBJECT
+  Q_PROPERTY(bool shown READ shown NOTIFY changed)
+  Q_PROPERTY(QString pageId READ pageId NOTIFY changed)
+  Q_PROPERTY(bool loading READ loading NOTIFY changed)
+  Q_PROPERTY(bool failed READ failed NOTIFY changed)
+  Q_PROPERTY(int deadCount READ deadCount NOTIFY changed)
+  Q_PROPERTY(SpaceRows* outgoing READ outgoing CONSTANT)
+  Q_PROPERTY(SpaceRows* backlinks READ backlinks CONSTANT)
+  Q_PROPERTY(SpaceRows* deadLinks READ deadLinks CONSTANT)
+
+public:
+  struct Request {
+    int token = 0;
+    QJsonObject payload;
+  };
+  using Next = std::optional<Request>;
+
+  explicit SpaceLinks(QObject* parent = nullptr);
+
+  // The page a link opens among `pages`: a live page's id, or none with
+  // `trashed` set when the only pages it names are hidden by the trash.
+  struct Target {
+    QString pageId;
+    bool trashed = false;
+  };
+  // Resolved as the MC's HalC2.Space.Links does: by id, else the oldest live
+  // page of the title, ignoring case, by `createdAt` then id.
+  static Target resolve(const QHash<QString, QJsonObject>& pages, const QString& targetPageId, const QString& targetTitle);
+
+  bool shown() const { return m_shown; }
+  QString pageId() const { return m_pageId; }
+  bool loading() const { return m_loading; }
+  // The page's links, or the Space's dead links, could not be read; a dead-link refusal
+  // stays until the dead links are read again.
+  bool failed() const { return m_failed || m_deadFailed; }
+  int deadCount() const { return m_deadLinks->rowCount(); }
+  SpaceRows* outgoing() const { return m_outgoing; }
+  SpaceRows* backlinks() const { return m_backlinks; }
+  SpaceRows* deadLinks() const { return m_deadLinks; }
+
+  Next open(const QString& spaceId, const QString& pageId);
+  // Each refresh asks again, or, while its question is out, once more after the answer.
+  Next refreshPage(const QString& spaceId);
+  Next refreshDead(const QString& spaceId);
+  void close();
+  void reset();
+  // Each receive returns what a refresh asked for meanwhile; each failed whether the
+  // refused question was the one asked last.
+  Next receivePage(int token, const QJsonObject& result);
+  bool failedPage(int token);
+  Next receiveDead(int token, const QJsonObject& result);
+  bool failedDead(int token);
+
+signals:
+  void changed();
+
+private:
+  SpaceRows* m_outgoing;
+  SpaceRows* m_backlinks;
+  SpaceRows* m_deadLinks;
+  QString m_pageId;
+  QString m_pageSpaceId;
+  QString m_deadSpaceId;
+  bool m_shown = false;
+  bool m_loading = false;
+  bool m_failed = false;
+  bool m_pageAgain = false;
+  bool m_deadLoading = false;
+  bool m_deadAgain = false;
+  bool m_deadFailed = false;
+  int m_pageToken = 0;
+  int m_deadToken = 0;
+};
+
 // The project sections of the Space sidebar (features/space/project-files.feature): one
 // for each project of the MC with Space files, in the order its projects are given, each
 // holding its files as a tree by folder. A section and each folder start collapsed; which
@@ -277,6 +400,8 @@ class SpacePages : public QObject {
   Q_PROPERTY(SpaceRows* blocks READ blocks CONSTANT)
   Q_PROPERTY(SpaceRows* comments READ comments CONSTANT)
   Q_PROPERTY(SpaceHistory* history READ history CONSTANT)
+  Q_PROPERTY(SpaceSearch* search READ search CONSTANT)
+  Q_PROPERTY(SpaceLinks* links READ links CONSTANT)
   Q_PROPERTY(SpaceRows* decks READ decks CONSTANT)
   Q_PROPERTY(SpaceRows* deckTrash READ deckTrash CONSTANT)
   Q_PROPERTY(SpaceRows* slides READ slides CONSTANT)
@@ -320,6 +445,8 @@ public:
   SpaceRows* blocks() const { return m_blocks; }
   SpaceRows* comments() const { return m_comments; }
   SpaceHistory* history() const { return m_history; }
+  SpaceSearch* search() const { return m_search; }
+  SpaceLinks* links() const { return m_links; }
   SpaceRows* decks() const { return m_decks; }
   SpaceRows* deckTrash() const { return m_deckTrash; }
   SpaceRows* slides() const { return m_slides; }
@@ -520,6 +647,8 @@ private:
   SpaceRows* m_images;
   SpaceRows* m_imageTrash;
   SpaceHistory* m_history;
+  SpaceSearch* m_search;
+  SpaceLinks* m_links;
 };
 
 // The Space view (route kind `space`): follows the `spaces` index and the
@@ -675,6 +804,10 @@ private:
   // returns for its detail.
   void call(const QString& method, QJsonObject payload, std::function<void(const QJsonObject& result)> done = {},
             std::function<QString(const QJsonObject& detail)> refused = {});
+  // call, where `refused` returns nullopt when the refusal is nobody's news (an answer
+  // to a question since asked again), and nothing is said.
+  void callWith(const QString& method, QJsonObject payload, std::function<void(const QJsonObject& result)> done,
+                std::function<std::optional<QString>(const QJsonObject& detail)> refused);
   void refuse(const QString& message);
   void exportPage(const QString& pageId, std::function<void(const QString& markdown)> done);
   void importMarkdown(const QString& markdown);
@@ -695,6 +828,14 @@ private:
   // deck opening closes it, since the page and what is beside it give way.
   void followHistory();
   void askHistory(const SpaceHistory::Next& request);
+  void runSearch(const QString& query);
+  void askSearch(const SpaceSearch::Next& request);
+  void openLinks(const QString& pageId);
+  void followLinks();
+  void refreshLinks();
+  void askPageLinks(const SpaceLinks::Next& request);
+  void askDeadLinks(const SpaceLinks::Next& request);
+  void openLink(const QString& targetPageId, const QString& targetTitle);
   void presentDeck(const QString& id);
   void signImages(const QStringList& imageIds);
   void addImageFile(const QString& url);
@@ -740,4 +881,7 @@ private:
   QString m_synced;
   QTimer* m_historyRefresh;
   qint64 m_historyOffset = -1;
+  QTimer* m_linksRefresh;
+  QString m_linksSpaceId;
+  qint64 m_linksOffset = -1;
 };
