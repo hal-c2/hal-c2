@@ -320,70 +320,9 @@ Feature: MC diagnostics
     When a client exports spans to its MC
     Then the MC accepts them instead of answering not found
 
-  @mc
-  Scenario: The MC forwards client spans to a configured collector
-    Given an OTLP collector is configured on the MC
-    When client spans arrive
-    Then the MC forwards them to the collector
-
-  # Upstream #29786: the collector addresses were read by decoding the whole settings file, so a
-  # retired "token" streaming mode still on disk dropped them and nothing was exported.
-  @backlog @mc @priority-low
-  Scenario: A settings file with a value from an older version keeps its collector
-    Given an OTLP collector is configured in settings.json
-    And settings.json still sets the response streaming mode to the retired "token"
-    When the MC starts and client spans arrive
-    Then the MC forwards them to the collector
-
-  # The standard OpenTelemetry switch turns export off without losing the local trace file.
-  @backlog @mc @priority-low
-  Scenario Outline: The standard telemetry switch stops forwarding to a collector
-    Given an OTLP collector is configured on the MC
-    And tracing is enabled on the MC
-    And the MC's environment sets the standard telemetry switch to "<value>"
-    When client spans arrive
-    Then the MC does not forward them to the collector
-    And the spans are still written to the MC's trace file
-
-    Examples:
-      | value |
-      | true  |
-      | TRUE  |
-
-  @backlog @mc @priority-low
-  Scenario: A standard telemetry switch that is not true is warned about and leaves export on
-    Given an OTLP collector is configured on the MC
-    And the MC's environment sets the standard telemetry switch to "1"
-    When the MC starts
-    Then the MC warns that the switch's value is not recognised
-    And client spans are still forwarded to the collector
-
-  # The MC's own spans and metrics are not exported to a collector yet; only client spans are forwarded.
-  @backlog @mc @priority-low
-  Scenario: The MC sends its own spans and metrics to a configured collector
-    Given an OTLP collector is configured for traces and metrics on the MC
-    When a turn runs and the MC's metrics are sampled
-    Then the collector receives the MC's spans and metrics
-
-  @backlog @mc @priority-low
-  Scenario: The MC sends its log records to a configured logs endpoint
-    Given a logs endpoint is configured on the MC
-    When the MC writes log records
-    Then the endpoint receives them in the format and with the headers it asked for
-
-  @backlog @mc @priority-low
-  Scenario: The MC stays off the network when no logs endpoint is configured
-    Given no logs endpoint is configured on the MC
-    When the MC writes log records
-    Then nothing is sent anywhere
-    And log messages are still attached to the active trace span
-
-  @backlog @mc @priority-low
-  Scenario: Exported log records are not duplicated onto spans
-    Given a logs endpoint is configured on the MC
-    When the MC writes log records during a traced operation
-    Then the records are exported once
-    And the same messages are not also copied onto the span
+  # Sending those spans on to the user's collector is the observability plugin's
+  # job: features/settings/observability.feature (@plugin-observability). With no
+  # exporter running the MC sends nothing anywhere.
 
   @mc
   Scenario: The MC reports per-process I/O

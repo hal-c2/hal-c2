@@ -7,14 +7,17 @@
 #   apps/web/src/components/settings/browserImportWizard.logic.test.ts
 #   apps/web/src/components/settings/IntegrationsSettings.tsx (Import from, browser profiles)
 #   apps/desktop/src/preview/BrowserImport (browser and profile discovery, running detection, cookie reading and writing)
+#   plugins/browser-import (the plugin importing belongs to now; its own scenarios are features/plugins/browser-import.feature)
 
-@priority-low
+@plugin-browser-import @priority-low
 Feature: Importing cookies from another browser
   The user can bring cookies from an installed browser into a HAL-C2 browser profile, so agents
-  and previews are signed in to the same sites.
+  and previews are signed in to the same sites. Importing is the Browser import plugin's;
+  browser profiles themselves are core, and core works with the plugin absent.
 
   Background:
-    Given the user is using the desktop app
+    Given the Browser import plugin is on
+    And the user is using the desktop app
     And the user has opened the browser profiles in Integrations settings
 
   Rule: Finding a browser to import from

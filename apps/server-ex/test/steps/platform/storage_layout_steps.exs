@@ -460,6 +460,7 @@ defmodule HalC2.Steps.Platform.StorageLayout do
 
       "scheduled tasks" ->
         Mc.ensure(HalC2.ScheduledTasks)
+        Mc.ensure(HalC2.Flows.Supervisor)
         assert :sys.get_state(HalC2.ScheduledTasks).path == expected
 
       "device hub state" ->

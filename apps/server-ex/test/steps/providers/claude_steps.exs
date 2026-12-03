@@ -6127,6 +6127,7 @@ defmodule HalC2.Steps.Providers.Claude do
   # A schedule bound to the thread, run now as it would be when it comes due.
   step "a scheduled prompt comes due while the run is active", context do
     Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
     [run] = World.runs(context, @thread)
 
     {:ok, %{"task" => %{"id" => id}}} =

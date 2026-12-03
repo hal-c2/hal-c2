@@ -1,0 +1,24 @@
+{
+  "id": "browser-import",
+  "name": "Browser import",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Imports cookies from a browser already installed on this machine into a HAL-C2 browser profile, so previews and agents are signed in to the same sites. It finds the installed browsers and their profiles, reads a profile's cookies without changing that browser, and writes them into the profile you choose (Settings → Integrations → Browser profiles → Import cookies…). Only cookies come over, never saved passwords. Off until you turn it on: importing is something you choose, and browser profiles are HAL-C2's own, so they stay as they are with this plugin off or not installed.",
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/browser-import",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "permissions": [
+    {
+      "id": "browserProfiles:writeCookies",
+      "reason": "To list your browser profiles so you can choose where the cookies go, and to write the cookies it read from the browser you picked into that profile. It cannot read a profile's cookies back."
+    }
+  ],
+  "defaultEnabled": false,
+  "execCalls": ["import"],
+  "contributes": {
+    "pages": [
+      { "id": "browser-import", "title": "Import cookies", "qml": "ui/BrowserImportPage.qml" }
+    ]
+  }
+}
