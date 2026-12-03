@@ -90,7 +90,6 @@ Feature: Keybindings
         | rightPanel.close             | mod+w               | outside a terminal         | aligned |
         | pullRequest.copyNumber       | mod+shift+k         | outside a terminal         | aligned |
         | appearance.cycle             | mod+alt+shift+a     | outside a terminal         | aligned |
-        | themeEditor.toggle           | mod+alt+shift+t     | anywhere                   | aligned |
         | thread.steerQueuedMessage    | mod+shift+enter     | outside a terminal         | aligned |
         | chat.new                     | mod+shift+o         | outside a terminal         | aligned |
         | composer.host                | mod+shift+h         | outside a terminal         | aligned |

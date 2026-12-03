@@ -14,6 +14,7 @@ folder to install it, or start your own from one of them.
 | [office](office/)                     | Your threads as people in a pixel-art office: who works, waits, talks to whom and asks you something.                                        | threads, turns                                                |
 | [memory](memory/)                     | Memory every agent shares, whatever its provider; outside content waits for your approval.                                                   | agent tools, turns, projects, threads                         |
 | [cliproxyapi](cliproxyapi/)           | Runs CLIProxyAPI and routes Claude and Codex through it: several subscriptions taking turns, or your own API keys.                           | provider instances                                            |
+| [theme-editor](theme-editor/)         | Making your own themes: create, edit, duplicate, import, export and remove them, picking colours off the app. Bundled and on.                | this device's themes                                          |
 
 ## Writing one
 
