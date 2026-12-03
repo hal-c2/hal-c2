@@ -36,6 +36,24 @@ case "$(uname -s)" in
       chmod +x "$tool"
     fi
 
+    # The runtime the AppImage starts with, pinned the same way: left to
+    # itself appimagetool downloads type2-runtime's moving `continuous` build.
+    runtime="${APPIMAGE_RUNTIME:-}"
+    if [[ -z $runtime ]]; then
+      case "$(uname -m)" in
+        x86_64) runtime_arch=x86_64; runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+        aarch64) runtime_arch=aarch64; runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+        *) echo "release:package: no pinned AppImage runtime for $(uname -m); set APPIMAGE_RUNTIME" >&2; exit 1 ;;
+      esac
+      runtime="${XDG_CACHE_HOME:-$HOME/.cache}/hal-c2-release-tools/type2-runtime-20251108-$runtime_arch"
+      if [[ ! -f $runtime ]]; then
+        mkdir -p "$(dirname "$runtime")"
+        curl -fsSL -o "$runtime.tmp" "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$runtime_arch"
+        printf '%s  %s\n' "$runtime_sha" "$runtime.tmp" | sha256sum -c - >/dev/null
+        mv "$runtime.tmp" "$runtime"
+      fi
+    fi
+
     # The installed layout under usr/ (bin/ beside share/hal-c2, as the binary
     # finds them), the desktop entry and icon where AppImage readers look.
     appdir="$(mktemp -d)"
@@ -65,7 +83,7 @@ APPRUN
     chmod +x "$appdir/AppRun"
 
     rm -f "$out"
-    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$(uname -m)" "$tool" --no-appstream "$appdir" "$out" >/dev/null
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$(uname -m)" "$tool" --no-appstream --runtime-file "$runtime" "$appdir" "$out" >/dev/null
     echo "$out"
     ;;
   Darwin)
