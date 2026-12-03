@@ -1393,6 +1393,7 @@ impl Backend for SystemBackend {
         self.spawn(move |send| {
             let agent = ureq::Agent::config_builder()
                 .timeout_global(Some(FEED_TIMEOUT))
+                .https_only(true)
                 .build()
                 .new_agent();
             let result = agent
@@ -1429,8 +1430,10 @@ impl Backend for SystemBackend {
             .insert(release.version.clone(), dir.join(staged_name(release)));
         let release = release.clone();
         self.spawn(move |send| {
+            // The app runs what it downloads: a redirect off https fails.
             let agent = ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(60)))
+                .https_only(true)
                 .build()
                 .new_agent();
             let get = |url: &str| -> Result<(Box<dyn std::io::Read + Send>, Option<u64>), String> {
@@ -1473,11 +1476,25 @@ impl Backend for SystemBackend {
         }
         let file = self.staged.get(version).cloned().unwrap_or_default();
         let environment = environment.clone();
+        // What the staged file's signature must name, from the version
+        // being installed rather than anything the feed said.
+        let Some(expected) =
+            logic::asset_name(version, &environment.platform, &environment.host_arch)
+        else {
+            return vec![Event::Installed(Some(
+                "This platform cannot install updates.".into(),
+            ))];
+        };
+        let version = version.to_owned();
         self.spawn(move |send| {
             let done = |error: Option<String>| send(Event::Installed(error));
+            let signed = Signed {
+                version: &version,
+                file: &expected,
+            };
             match environment.platform.as_str() {
-                "linux" => done(install_app_image(&environment.app_image, &file)),
-                "macos" => done(install_bundle(&file)),
+                "linux" => done(install_app_image(&environment.app_image, &file, &signed)),
+                "macos" => done(install_bundle(&file, &signed)),
                 // UNIMPLEMENTED: Windows. Its release names are reserved
                 // (logic::asset_name), but nothing here unpacks, checks
                 // Authenticode and swaps a Windows build yet, so it refuses.
@@ -1515,7 +1532,7 @@ fn relaunch(target: &str, staged: &str, open_with: &str) -> bool {
 
 /// The new AppImage beside the old one, then renamed over it: the
 /// running copy keeps its open file.
-fn install_app_image(app_image: &str, staged: &PathBuf) -> Option<String> {
+fn install_app_image(app_image: &str, staged: &PathBuf, signed: &Signed) -> Option<String> {
     if app_image.is_empty() {
         return Some("The app is not running from an AppImage.".into());
     }
@@ -1525,7 +1542,7 @@ fn install_app_image(app_image: &str, staged: &PathBuf) -> Option<String> {
         return Some(format!("Could not write {next}."));
     }
     // The copy that becomes the app, checked again before it can run.
-    if let Err(error) = verify_staged(staged, std::path::Path::new(&next)) {
+    if let Err(error) = verify_staged(staged, std::path::Path::new(&next), signed) {
         let _ = std::fs::remove_file(&next);
         return Some(error);
     }
@@ -1549,14 +1566,14 @@ fn install_app_image(app_image: &str, staged: &PathBuf) -> Option<String> {
 
 /// Unzips the new bundle beside the staged zip; the helper swaps it in
 /// once this process is gone.
-fn install_bundle(zip: &PathBuf) -> Option<String> {
+fn install_bundle(zip: &PathBuf, signed: &Signed) -> Option<String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let shown = exe.to_string_lossy();
     let Some(end) = shown.find(".app/") else {
         return Some("The app is not running from its bundle.".into());
     };
     let bundle = shown[..end + 4].to_owned();
-    if let Err(error) = verify_staged(zip, zip) {
+    if let Err(error) = verify_staged(zip, zip, signed) {
         return Some(error);
     }
     let Some(unpacked) = zip.parent().map(|dir| dir.join("unpacked")) else {
@@ -1679,23 +1696,31 @@ pub fn stage(
     Ok(())
 }
 
+/// The version being installed and the asset name its signature must
+/// carry.
+struct Signed<'a> {
+    version: &'a str,
+    file: &'a str,
+}
+
 /// `file` (the staged update, or the copy of it about to run) checked
-/// against the signature staged beside `staged`.
-fn verify_staged(staged: &std::path::Path, file: &std::path::Path) -> Result<(), String> {
+/// against the signature staged beside `staged`, which must be for
+/// `signed`'s asset.
+fn verify_staged(
+    staged: &std::path::Path,
+    file: &std::path::Path,
+    signed: &Signed,
+) -> Result<(), String> {
     let mut signature = staged.as_os_str().to_owned();
     signature.push(".minisig");
     let signature = std::fs::read(&signature)
         .map_err(|_| "The downloaded update has lost its signature.".to_owned())?;
-    let version = staged
-        .parent()
-        .and_then(|dir| dir.file_name())
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
     logic::verify_file(
         logic::trusted_key(logic::RELEASE_KEY).as_ref(),
         &signature,
         file,
-        &version,
+        signed.version,
+        signed.file,
     )
 }
 

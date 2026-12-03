@@ -37,9 +37,9 @@ impl TestKey {
         minisign_verify::PublicKey::decode(&self.pub_file()).expect("a key")
     }
 
-    /// The `.minisig` of `bytes`, prehashed.
-    pub fn sign(&self, bytes: &[u8]) -> String {
-        self.sign_with(bytes, "timestamp:1\tfile:update\thashed", true)
+    /// The `.minisig` of `bytes`, prehashed, for the asset named `file`.
+    pub fn sign(&self, bytes: &[u8], file: &str) -> String {
+        self.sign_with(bytes, &format!("timestamp:1\tfile:{file}"), true)
     }
 
     /// The `.minisig` of `bytes`: prehashed (`ED`) or the legacy kind

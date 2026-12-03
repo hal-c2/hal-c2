@@ -882,6 +882,16 @@ Feature: Updating the server, the desktop app and providers
         | signed by another key                                   | refuses |
         | with no signature                                       | refuses |
         | signed by the release key but not matching its digest   | refuses |
+        | signed by the release key without naming its file       | refuses |
+
+    # The signature's trusted comment names the asset it signed (file:<name>), so a
+    # compromised feed cannot serve an older, genuinely signed build as a newer version.
+    # The install checks the staged file's signature for that name again before it runs.
+    @desktop
+    Scenario: An older signed build offered as a newer version is refused
+      Given a download of "1.4.0" signed by the release key as "hal-c2-ljos-1.3.0-linux-x64.AppImage"
+      Then the app refuses it
+      And nothing it refuses is staged
 
     @desktop
     Scenario: A build without a release key refuses every published update

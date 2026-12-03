@@ -16,6 +16,8 @@ use proptest::prelude::*;
 use serde_json::json;
 use sha2::Digest as _;
 
+const FILE: &str = "hal-c2-ljos-1.4.0-linux-x64.AppImage";
+
 const PLACEHOLDER: &str = "untrusted comment: PLACEHOLDER: no release key yet, see docs/operations/release.md\nPLACEHOLDER\n";
 
 fn sha256(bytes: &[u8]) -> String {
@@ -76,7 +78,7 @@ fn the_placeholder_key_is_no_key() {
     assert!(logic::trusted_key("untrusted comment: x\nnot base64!\n").is_none());
     assert!(logic::trusted_key("").is_none());
     let key = logic::trusted_key(&TestKey::new(7).pub_file()).expect("a key");
-    let signed = TestKey::new(7).sign(b"bytes");
+    let signed = TestKey::new(7).sign(b"bytes", "x");
     let signature = minisign_verify::Signature::decode(&signed).expect("a signature");
     assert!(key.verify(b"bytes", &signature, false).is_ok());
     // The checked-in key: refused until the maintainer replaces it.
@@ -194,7 +196,7 @@ fn the_apple_team_must_be_the_builds() {
 fn a_signed_download_is_staged_with_its_signature() {
     let key = TestKey::new(1);
     let payload = b"an AppImage".to_vec();
-    let signature = key.sign(&payload);
+    let signature = key.sign(&payload, FILE);
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("1.4.0");
     stage(
@@ -214,9 +216,47 @@ fn a_signed_download_is_staged_with_its_signature() {
     let minisig = std::fs::read(&minisig).unwrap();
     assert_eq!(minisig, signature.as_bytes());
     // What the install checks again before it runs the file.
-    logic::verify_file(Some(&key.public()), &minisig, &file, "1.4.0").unwrap();
+    logic::verify_file(Some(&key.public()), &minisig, &file, "1.4.0", FILE).unwrap();
+    // Installing it as another version: its signature names this one.
+    let newer = "hal-c2-ljos-1.5.0-linux-x64.AppImage";
+    assert!(logic::verify_file(Some(&key.public()), &minisig, &file, "1.5.0", newer).is_err());
     std::fs::write(&file, b"an AppImage, changed").unwrap();
-    assert!(logic::verify_file(Some(&key.public()), &minisig, &file, "1.4.0").is_err());
+    assert!(logic::verify_file(Some(&key.public()), &minisig, &file, "1.4.0", FILE).is_err());
+}
+
+#[test]
+fn a_signature_must_name_the_asset_of_the_version_installed() {
+    let key = TestKey::new(1);
+    let payload = b"an older AppImage".to_vec();
+    let stage_with = |signature: String| {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("1.4.0");
+        let result = stage(
+            &release(payload.len() as i64, String::new()),
+            Some(&key.public()),
+            (signature.as_bytes(), None),
+            || body(payload.clone(), 7, true),
+            &target,
+            1024,
+            &|_| {},
+        );
+        (result, staged(&target))
+    };
+    // A genuinely signed older release served under 1.4.0's name.
+    let (result, files) = stage_with(key.sign(&payload, "hal-c2-ljos-1.3.0-linux-x64.AppImage"));
+    assert!(result.unwrap_err().contains("signed as hal-c2-ljos-1.3.0"));
+    assert!(files.is_empty());
+    // No file: field at all.
+    let (result, files) = stage_with(key.sign_with(&payload, "timestamp:1", true));
+    assert!(result.unwrap_err().contains("does not name its file"));
+    assert!(files.is_empty());
+    // Unknown fields beside it are ignored.
+    let (result, _) =
+        stage_with(key.sign_with(&payload, &format!("timestamp:1\tfile:{FILE}\thashed"), true));
+    result.unwrap();
+    let (result, files) = stage_with(key.sign(&payload, FILE));
+    result.unwrap();
+    assert_eq!(files, vec![FILE.to_owned(), format!("{FILE}.minisig")]);
 }
 
 /// A body that must not be read.
@@ -235,7 +275,7 @@ fn an_oversized_download_is_refused_before_it_is_read() {
     let result = stage(
         &release(0, String::new()),
         Some(&key.public()),
-        (key.sign(b"x").as_bytes(), None),
+        (key.sign(b"x", FILE).as_bytes(), None),
         || Ok((Box::new(Untouched), Some(2048))),
         dir.path(),
         1024,
@@ -262,6 +302,10 @@ enum Signer {
     Legacy,
     /// The trusted key's signature with its trusted comment changed.
     EditedComment,
+    /// The trusted key's signature of another version's asset.
+    OtherFile,
+    /// The trusted key's signature naming no file.
+    NoFile,
     Garbage,
     Missing,
 }
@@ -287,6 +331,8 @@ fn signer() -> impl Strategy<Value = Signer> {
         1 => Just(Signer::OtherKey),
         1 => Just(Signer::Legacy),
         1 => Just(Signer::EditedComment),
+        1 => Just(Signer::OtherFile),
+        1 => Just(Signer::NoFile),
         1 => Just(Signer::Garbage),
         1 => Just(Signer::Missing),
     ]
@@ -314,6 +360,7 @@ proptest! {
 
     /// However the bytes arrive, the staged path holds exactly the signed
     /// release or nothing: a missing, foreign, legacy or edited signature,
+    /// one for another version's asset or naming none,
     /// changed bytes, a wrong digest, a missing key or a body over the cap
     /// never reach it, and no partial file is left behind.
     #[test]
@@ -331,12 +378,14 @@ proptest! {
         let trusted = TestKey::new(1);
         let other = TestKey::new(2);
         let signature = match signer {
-            Signer::Trusted => trusted.sign(&payload),
-            Signer::OtherKey => other.sign(&payload),
-            Signer::Legacy => trusted.sign_with(&payload, "timestamp:1", false),
+            Signer::Trusted => trusted.sign(&payload, FILE),
+            Signer::OtherKey => other.sign(&payload, FILE),
+            Signer::Legacy => trusted.sign_with(&payload, &format!("timestamp:1\tfile:{FILE}"), false),
             Signer::EditedComment => trusted
-                .sign(&payload)
+                .sign(&payload, FILE)
                 .replace("timestamp:1", "timestamp:2"),
+            Signer::OtherFile => trusted.sign(&payload, "hal-c2-ljos-1.3.0-linux-x64.AppImage"),
+            Signer::NoFile => trusted.sign_with(&payload, "timestamp:1", true),
             Signer::Garbage => "untrusted comment: x\nnot a signature\n".into(),
             Signer::Missing => String::new(),
         };

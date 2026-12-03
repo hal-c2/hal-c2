@@ -1917,60 +1917,36 @@ pub fn register(steps: &mut Steps) {
     // The system backend's staging (controllers::desktop_update::stage)
     // with a throwaway release key, over bytes instead of the network.
     steps.step(
+        &format!("a download of {Q} signed by the release key as {Q}"),
+        |world, c, _| {
+            let published = b"hal-c2-ljos AppImage".to_vec();
+            let signature = TestKey::new(1).sign(&published, &c[1]);
+            stage_download(world, &c[0], &published, &published, signature, None)
+        },
+    );
+    steps.step(
         "a download (signed by .+|with no signature)",
         |world, c, _| {
             let trusted = TestKey::new(1);
             let published = b"hal-c2-ljos AppImage".to_vec();
+            let file = "hal-c2-ljos-1.4.0-linux-x64.AppImage";
             let signature = match c[0].as_str() {
-                "signed by another key" => TestKey::new(2).sign(&published),
+                "signed by another key" => TestKey::new(2).sign(&published, file),
                 "with no signature" => String::new(),
-                _ => trusted.sign(&published),
+                "signed by the release key without naming its file" => {
+                    trusted.sign_with(&published, "timestamp:1", true)
+                }
+                _ => trusted.sign(&published, file),
             };
             let delivered = if c[0].contains("bytes changed") {
                 b"hal-c2-ljos AppImagf".to_vec()
             } else {
                 published.clone()
             };
-            let sha256 = if c[0].contains("not matching its digest") {
-                "0".repeat(64)
-            } else {
-                logic::digest_hex(&sha2::Sha256::new_with_prefix(&published))
-            };
-            let release = Release {
-                sha256,
-                size: published.len() as i64,
-                ..release("1.4.0", "")
-            };
-            let key = trusted.public();
-            let no_key = fake(world).borrow().no_key;
-            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-            let target = dir.path().join("1.4.0");
-            let verdict = stage(
-                &release,
-                (!no_key).then_some(&key),
-                (signature.as_bytes(), None),
-                || {
-                    let length = delivered.len() as u64;
-                    Ok((Box::new(std::io::Cursor::new(delivered)), Some(length)))
-                },
-                &target,
-                logic::MAX_ASSET_BYTES,
-                &|_| {},
-            );
-            let mut staged_files: Vec<String> = std::fs::read_dir(&target)
-                .map(|entries| {
-                    entries
-                        .flatten()
-                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                        .collect()
-                })
-                .unwrap_or_default();
-            staged_files.sort();
-            let fake = fake(world);
-            let mut fake = fake.borrow_mut();
-            fake.verdict = Some(verdict);
-            fake.staged_files = staged_files;
-            Ok(())
+            let sha256 = c[0]
+                .contains("not matching its digest")
+                .then(|| "0".repeat(64));
+            stage_download(world, "1.4.0", &published, &delivered, signature, sha256)
         },
     );
     steps.step(
@@ -2058,4 +2034,56 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+}
+
+/// The system backend's staging (controllers::desktop_update::stage) of
+/// `version`'s release, published as `published`, arriving as `delivered`,
+/// with a throwaway release key; `sha256` overrides the published digest.
+fn stage_download(
+    world: &mut World,
+    version: &str,
+    published: &[u8],
+    delivered: &[u8],
+    signature: String,
+    sha256: Option<String>,
+) -> Outcome {
+    let trusted = TestKey::new(1);
+    let delivered = delivered.to_vec();
+    let release = Release {
+        sha256: sha256
+            .unwrap_or_else(|| logic::digest_hex(&sha2::Sha256::new_with_prefix(published))),
+        size: published.len() as i64,
+        ..release(version, "")
+    };
+
+    let key = trusted.public();
+    let no_key = fake(world).borrow().no_key;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let target = dir.path().join(version);
+    let verdict = stage(
+        &release,
+        (!no_key).then_some(&key),
+        (signature.as_bytes(), None),
+        || {
+            let length = delivered.len() as u64;
+            Ok((Box::new(std::io::Cursor::new(delivered)), Some(length)))
+        },
+        &target,
+        logic::MAX_ASSET_BYTES,
+        &|_| {},
+    );
+    let mut staged_files: Vec<String> = std::fs::read_dir(&target)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    staged_files.sort();
+    let fake = fake(world);
+    let mut fake = fake.borrow_mut();
+    fake.verdict = Some(verdict);
+    fake.staged_files = staged_files;
+    Ok(())
 }

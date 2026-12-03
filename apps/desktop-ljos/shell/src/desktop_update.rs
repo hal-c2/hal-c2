@@ -446,9 +446,39 @@ pub fn decode_signature(bytes: &[u8]) -> Result<minisign_verify::Signature, Stri
     minisign_verify::Signature::decode(text).map_err(|_| refused())
 }
 
+/// The file a signature's trusted comment names (its `file:` field, of
+/// minisign's tab-separated `key:value` fields); none when it names none.
+pub fn signed_file(signature: &minisign_verify::Signature) -> Option<&str> {
+    signature
+        .trusted_comment()
+        .split('\t')
+        .find_map(|field| field.strip_prefix("file:"))
+}
+
+/// Whether a signature is for `expected`, the asset name of the version
+/// being installed: the trusted comment, which the release key signs,
+/// binds the bytes to that name, so an older release's signed build
+/// cannot pass for a newer one.
+pub fn check_signed_file(
+    signature: &minisign_verify::Signature,
+    expected: &str,
+    version: &str,
+) -> Result<(), String> {
+    match signed_file(signature) {
+        Some(file) if !expected.is_empty() && file == expected => Ok(()),
+        Some(file) => Err(format!(
+            "The download of {version} is signed as {file}, not {expected}."
+        )),
+        None => Err(format!(
+            "The download of {version} has a signature that does not name its file."
+        )),
+    }
+}
+
 /// A download checked as it arrives: its size against the cap and the
 /// release, its digest when there is one, and its signature by the
-/// trusted key, which [`Download::finish`] requires.
+/// trusted key for the release's file, which [`Download::finish`]
+/// requires.
 pub struct Download<'a> {
     verifier: minisign_verify::StreamVerifier<'a>,
     hasher: Sha256,
@@ -460,8 +490,9 @@ pub struct Download<'a> {
 }
 
 impl<'a> Download<'a> {
-    /// Refuses before a byte is read: no key, a signature by another key
-    /// or of the old unhashed kind, or a length over the cap.
+    /// Refuses before a byte is read: no key, a signature by another key,
+    /// of the old unhashed kind or for another file than `release.file`,
+    /// or a length over the cap.
     pub fn begin(
         key: Option<&'a minisign_verify::PublicKey>,
         signature: &'a minisign_verify::Signature,
@@ -478,6 +509,7 @@ impl<'a> Download<'a> {
         if size > cap || content_length.is_some_and(|length| length > cap) {
             return Err(format!("The download of {} is too large.", release.version));
         }
+        check_signed_file(signature, &release.file, &release.version)?;
         let verifier = key.verify_stream(signature).map_err(|_| {
             format!(
                 "The download of {} is not signed by the HAL-C2 release key.",
@@ -530,17 +562,20 @@ impl<'a> Download<'a> {
     }
 }
 
-/// Checks a file on disk against its signature, as it is about to run.
+/// Checks a file on disk against its signature, as it is about to run:
+/// `file` is the asset name of `version` ([`asset_name`]).
 pub fn verify_file(
     key: Option<&minisign_verify::PublicKey>,
     signature: &[u8],
     path: &std::path::Path,
     version: &str,
+    file: &str,
 ) -> Result<(), String> {
     use std::io::Read as _;
     let signature = decode_signature(signature)?;
     let release = Release {
         version: version.to_owned(),
+        file: file.to_owned(),
         ..Release::default()
     };
     let mut download = Download::begin(key, &signature, &release, None, MAX_ASSET_BYTES)?;
