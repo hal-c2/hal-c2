@@ -185,6 +185,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.preflight.outputs.version }}
           MC_PLATFORM: ${{ matrix.mc_platform }}
         run: |
@@ -394,12 +395,14 @@ jobs:
           (umask 077 && printf '%s' "$RELEASE_MINISIGN_KEY" >"$key")
           # The password on stdin: with no terminal, minisign reads it there.
           # `-W` keys (no password) never get here: the docs make the key
-          # with one, and an empty password then fails the signing.
+          # with one, and an empty password then fails the signing. The
+          # trusted comment is minisign's own (timestamp, the file's name,
+          # hashed): the verifiers check the name it binds.
           for asset in dist/*.tar.gz dist/*.AppImage dist/*.zip dist/hal-c2-mc-*; do
             [ -f "$asset" ] || continue
             case "$asset" in *.sha256 | *.minisig) continue ;; esac
             printf '%s\n' "$RELEASE_MINISIGN_PASSWORD" |
-              minisign -S -H -s "$key" -m "$asset" -x "$asset.minisig" -t "hal-c2 release"
+              minisign -S -H -s "$key" -m "$asset" -x "$asset.minisig"
           done
           rm -f "$key"
           ls -la dist
@@ -449,6 +452,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.preflight.outputs.version }}
           PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
           SHA: ${{ needs.preflight.outputs.sha }}
