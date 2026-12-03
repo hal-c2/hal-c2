@@ -87,25 +87,34 @@ defmodule HalC2.ScheduledTasks do
   unchanged schedule keeps its pending run.
   """
   def upsert(input) do
-    id = input["id"]
-    parts = id && task_parts(id)
+    id = input["id"] || HalC2.Environment.uuid4()
+    locked(id, fn -> upsert_locked(id, input) end)
+  end
+
+  # One save of a task at a time, keyed by its id, as `HalC2.Acp.locked/2`
+  # holds an instance's: a save runs in its caller and reads the task's
+  # flow before it writes, so two at once could each read the same
+  # snapshot and the later one's full sending config would write the
+  # earlier one's prompt back. Saves of other tasks are not held up.
+  defp locked(id, fun), do: :global.trans({{__MODULE__, id}, self()}, fun, [node()])
+
+  defp upsert_locked(id, input) do
+    parts = task_parts(id)
     # Refused before any flow is made or changed: a save the task's node would
     # refuse (no prompt, no project) leaves the task as it was.
     refused = refused_send(input, parts)
 
     cond do
       input["requireExisting"] == true and parts == nil ->
-        error("Schedule task not found.", id)
+        error("Schedule task not found.", input["id"])
 
       Map.has_key?(input, "schedule") and invalid_schedule?(input["schedule"]) ->
-        error("The schedule is not valid.", id)
+        error("The schedule is not valid.", input["id"])
 
       refused ->
-        error(refused, id)
+        error(refused, input["id"])
 
       true ->
-        id = id || HalC2.Environment.uuid4()
-
         case save_task(id, input, parts) do
           :ok -> {:ok, %{"task" => view_entry(id)}}
           {:error, _} = failed -> failed
