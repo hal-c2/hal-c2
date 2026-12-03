@@ -220,14 +220,23 @@ defmodule HalC2.Flows do
 
   def transact(_flow_id, _fun), do: invalid("flowId is required.")
 
-  def add_node(%{"flowId" => flow_id, "type" => type, "position" => position} = input) do
+  def add_node(%{"flowId" => _flow_id, "type" => _type, "position" => _position} = input),
+    do: add_node(input, true)
+
+  def add_node(_input), do: invalid("flowId, type and position are required.")
+
+  # A node a scheduled task's move adds (`add_migrated_node/4`) carries the
+  # schedule the task was saved with, floor or not; every other new node is
+  # held to it (`schedule_floor/3`).
+  defp add_node(%{"flowId" => flow_id, "type" => type, "position" => position} = input, floor?) do
     with :ok <- position(position),
          {:ok, spec} <- node_type(type),
          config =
            defaults(spec)
            |> Map.merge(clean(input["config"]))
            |> edited_schedule(type, clean(input["config"])),
-         :ok <- NodeTypes.validate(type, config) do
+         :ok <- NodeTypes.validate(type, config),
+         :ok <- if(floor?, do: schedule_floor(type, nil, config), else: :ok) do
       node = %{
         "id" => HalC2.Environment.uuid4(),
         "flowId" => flow_id,
@@ -246,8 +255,6 @@ defmodule HalC2.Flows do
       end)
     end
   end
-
-  def add_node(_input), do: invalid("flowId, type and position are required.")
 
   defp defaults(spec),
     do: for(%{"key" => k, "default" => v} <- spec["config"], v != nil, into: %{}, do: {k, v})
@@ -289,15 +296,14 @@ defmodule HalC2.Flows do
                 Enum.filter(["label"], &Map.has_key?(input, &1))
             )
 
-          case NodeTypes.validate(node["type"], next["config"]) do
-            {:error, message} ->
-              {[], {:error, message}}
-
-            :ok ->
-              # An edit that changes nothing writes nothing (`Patch.diff/2` is `:unchanged`).
-              if next == node,
-                do: {[], {:ok, node}},
-                else: {[{"flowNode", node_id, Patch.diff(node, next)}], {:ok, next}}
+          with :ok <- NodeTypes.validate(node["type"], next["config"]),
+               :ok <- schedule_floor(node["type"], node["config"] || %{}, next["config"]) do
+            # An edit that changes nothing writes nothing (`Patch.diff/2` is `:unchanged`).
+            if next == node,
+              do: {[], {:ok, node}},
+              else: {[{"flowNode", node_id, Patch.diff(node, next)}], {:ok, next}}
+          else
+            {:error, message} -> {[], {:error, message}}
           end
       end
     end)
@@ -1005,12 +1011,15 @@ defmodule HalC2.Flows do
 
   defp add_migrated_node(flow_id, type, x, config) do
     {:ok, node} =
-      add_node(%{
-        "flowId" => flow_id,
-        "type" => type,
-        "position" => %{"x" => x, "y" => 0},
-        "config" => config
-      })
+      add_node(
+        %{
+          "flowId" => flow_id,
+          "type" => type,
+          "position" => %{"x" => x, "y" => 0},
+          "config" => config
+        },
+        false
+      )
 
     node
   end
@@ -1054,6 +1063,31 @@ defmodule HalC2.Flows do
   end
 
   defp edited_schedule(config, _type, _changes), do: config
+
+  # The minute floor every schedule keeps (`HalC2.ScheduledTasks` refuses to
+  # arm a new or changed interval under it): such an interval is refused
+  # here, where the editor sees the refusal, instead of saving a node whose
+  # timer then never exists. A schedule an older MC saved under the floor
+  # may still be saved while it is the node's schedule unchanged, as its
+  # rearming is allowed, so an edit is judged against the node it replaces
+  # (`previous`, nil for a new node) — which `validate/1` alone cannot see.
+  defp schedule_floor("trigger.schedule", previous, config) do
+    schedule = HalC2.Flows.Nodes.Schedule.schedule(config)
+
+    unchanged =
+      previous != nil and schedule == HalC2.Flows.Nodes.Schedule.schedule(previous)
+
+    case schedule do
+      %{"type" => "interval", "everyMs" => ms}
+      when is_integer(ms) and ms < 60_000 and not unchanged ->
+        {:error, "The schedule's interval must be at least a minute."}
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp schedule_floor(_type, _previous, _config), do: :ok
 
   @doc "A prompt-sending node's config for a scheduled task's destination and launch."
   def send_config(task) do
