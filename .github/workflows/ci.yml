@@ -67,8 +67,8 @@ jobs:
           persist-credentials: false
 
       # A batch's HEAD^1 is only the PR merged in before the last: diff against main, which
-      # the batch is built on. So for a merge group, whose base_sha past the first entry is
-      # the entry ahead's commit.
+      # the batch is built on. A merge group diffs against main too: past the first entry,
+      # its base_sha is the entry ahead's commit.
       - if: github.event_name == 'merge_group' || inputs.queue
         run: git fetch --no-tags --depth=1 --filter=blob:none origin refs/heads/main && echo "CI_BASE=$(git rev-parse FETCH_HEAD)" >>"$GITHUB_ENV"
 

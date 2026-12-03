@@ -204,7 +204,10 @@ if [ -n "$tip" ]; then
       fi
       drop_batch
     else
-      cancelled=$(jq -r --arg run "$conclusion" '$run == "cancelled" and all(.jobs[]; .conclusion != "failure")' <<<"$jobs")
+      # A cancel leaves the tests cancelled, and `Merge batch` failed: it runs anyway.
+      cancelled=$(jq -r --arg run "$conclusion" '$run == "cancelled" and all(.jobs[]
+        | select(.name | startswith("Stop the queue run") or . == "CI result" or . == "Merge batch" | not);
+        .conclusion != "failure")' <<<"$jobs")
       jobs=$(jq -c -f "$here/failed-jobs.jq" <<<"$jobs")
       count=$(grep -c . <<<"$batch" || true)
       if [ "$cancelled" = true ] || [ "$jobs" = "[]" ]; then
