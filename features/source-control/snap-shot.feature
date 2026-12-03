@@ -22,6 +22,11 @@
 # Waiver: desktop-ljos has no native Snap Shot side on Windows (#1568) or macOS
 # (#1569) yet, so the scenarios tagged @backlog-desktop-ljos pass there only
 # against that shell's test doubles. Landing the native ports and proving them on Windows and macOS removes the tag.
+# The desktop runner turns Snap Shot on in the device's own settings, as on an
+# MC that predates the snapshot plugin, so these scenarios prove capture on that
+# path. Capture held by the plugin's settings is "Capture follows the plugin's
+# settings" in plugins/snapshot.feature, @backlog until the runner lists the
+# plugin.
 
 @desktop @plugin-snapshot @priority-low
 Feature: Snap Shot captures another app's window into the draft

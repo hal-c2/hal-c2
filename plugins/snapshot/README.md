@@ -22,8 +22,12 @@ Snap Shot was a core feature kept on by the `snapShot*` client settings. Its
 manifest's migration takes them over: a user who had it on gets this plugin
 on with exactly the two permissions the feature already exercised
 (`globalShortcuts`, `drafts:attach`), and the old keys leave the settings
-document. With the plugin off or absent, nothing is held and nothing
+document. With the plugin listed but off, nothing is held and nothing
 captures; captures already attached to drafts stay ordinary attachments.
+An MC that predates this package lists no snapshot plugin: there the
+desktop keeps Snap Shot in its own `snapShot*` settings and captures from
+those, as before. Once it connects to an MC that lists the plugin, never
+turned on, it moves those settings into the plugin and clears them.
 
 User guide: [docs/user/snapshot.md](../../docs/user/snapshot.md). Behaviour:
 [features/plugins/snapshot.feature](../../features/plugins/snapshot.feature),

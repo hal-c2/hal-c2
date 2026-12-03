@@ -19,7 +19,7 @@ X11 sessions are not supported.
 
 ## Turning it on
 
-Open **Settings** > **Plugins** > **Snap Shot**, turn the plugin on, then open its settings and turn capture on. Setup has two steps: allow capture, then
+Open **Settings** > **Plugins** > **Snap Shot**, turn the plugin on, then open its settings and turn capture on. If you are connected to an older server that does not have the plugin, turn capture on in **Settings** > **SnapShots** instead. Setup has two steps: allow capture, then
 choose a shortcut. Each step shows only what your desktop needs. **Finish later** turns capture back
 off but keeps anything you already installed, so you can resume where you left off.
 

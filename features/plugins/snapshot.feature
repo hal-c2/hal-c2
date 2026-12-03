@@ -49,11 +49,30 @@ Feature: Snap Shot as a bundled plugin
     And the user saves a modifier pair Snap Shot does not know
     Then the save is refused with Snap Shot's message
 
-  # The desktop holds the plugin's shortcut only while the plugin runs and
-  # capture is on; the desktop runner does not run this file yet, so the
-  # snapshot scenarios of source-control/snap-shot.feature (its Background
-  # is the plugin on) and the controller's tests named in the pull request
-  # prove the capture side there.
+  # The desktop runner does not run this file yet. Until it lists the plugin,
+  # the controller's own tests prove these on the clients: the desktop's
+  # tests/hub/snap_shot.rs and the phone's tst_SnapShotPluginRegression.
+  @desktop @mobile @backlog
+  Scenario: Capture follows the plugin's settings
+    Given the snapshot plugin is running with capture on and a shortcut saved
+    When the user presses that shortcut
+    Then the window in front is attached to the draft
+    And changing a cue on another device changes it here too
+
+  @desktop @mobile @backlog
+  Scenario: Snap Shot that was on in the app moves into the plugin
+    Given Snap Shot was on in the app's own settings with a shortcut of the user's
+    And the MC lists the snapshot plugin, never turned on
+    When the app connects
+    Then the plugin is turned on with that shortcut and those cues
+    And the app's own Snap Shot settings are cleared
+
+  @desktop @mobile @backlog
+  Scenario: An MC that predates the plugin keeps Snap Shot in the app
+    Given an MC that does not list the snapshot plugin
+    When the user turns on Snap Shot and chooses a shortcut
+    Then capture follows the app's own settings, as before the plugin
+
   @desktop @backlog-desktop @backlog
   Scenario: With Snap Shot off nothing is held and nothing captures
     Given the snapshot plugin is off
