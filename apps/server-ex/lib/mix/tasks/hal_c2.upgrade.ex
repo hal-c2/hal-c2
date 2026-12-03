@@ -71,8 +71,7 @@ defmodule Mix.Tasks.HalC2.Upgrade do
 
         # The commit's version, as `mise run release:mc` builds it: an MC refuses the
         # version it already runs.
-        {version, 0} = System.cmd(Path.expand("scripts/local-version"), [])
-        build(String.trim(version))
+        build(local_version())
         local_release(Mix.Tasks.HalC2.Bundle.bundle(), home)
 
       opts[:dev] && mcs == [] ->
@@ -88,10 +87,21 @@ defmodule Mix.Tasks.HalC2.Upgrade do
         dev(mcs)
 
       true ->
-        build()
+        # A build from this checkout carries its local version (as
+        # `--release` builds), so MCs take it from whoever has it without
+        # a release signature; an operator who sets `HAL_C2_MC_VERSION`
+        # names the build instead, and a published-looking name is then
+        # treated as one (`HalC2.Upgrade.Source`).
+        build(System.get_env("HAL_C2_MC_VERSION") || local_version())
         connect(mcs, opts[:cookie])
         release(mcs, Mix.Tasks.HalC2.Bundle.bundle())
     end
+  end
+
+  # This commit's local version, as `mise run release:mc` stamps it.
+  defp local_version do
+    {version, 0} = System.cmd(Path.expand("scripts/local-version"), [])
+    String.trim(version)
   end
 
   defp build(version \\ nil) do
