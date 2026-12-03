@@ -1913,10 +1913,23 @@ defmodule HalC2.Orchestration do
           do: :ok = HalC2.Checkpoint.baseline(turn.cwd, turn.scope_id, turn.run_ordinal - 1)
 
         # A run that starts a new conversation first stops the provider's idle session,
-        # which would go on in the conversation it holds.
-        :ok = leave_conversation(thread_id, turn)
-        :ok = reseat(thread_id, turn)
-        :ok = start_turn(thread_id, turn)
+        # which would go on in the conversation it holds. A session that does not stop
+        # (busy after all) keeps its work, and the run fails saying so.
+        with :ok <- leave_conversation(thread_id, turn),
+             :ok <- reseat(thread_id, turn) do
+          :ok = start_turn(thread_id, turn)
+        else
+          {:error, why} ->
+            HalC2.Orchestration.TurnWriter.abandon(
+              thread_id,
+              turn.ids.run,
+              "failed",
+              HalC2.Orchestration.TurnWriter.start_failure(
+                HalC2.ThreadMove.provider_name(turn.ids.instance),
+                why
+              )
+            )
+        end
 
       # The agent must not start in a folder that is not there; the next message tries
       # to make it again.

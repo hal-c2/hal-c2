@@ -453,6 +453,32 @@ defmodule HalC2.TurnLifecycleTest do
     assert_receive {:DOWN, ^ref, :process, _, {:shutdown, :released}}, 5_000
   end
 
+  # A session whose sandbox changed is stopped before the turn starts it again in the
+  # new one. One that does not stop (busy after all) failed the run with "the provider
+  # stopped" instead of saying it was busy.
+  test "a turn whose session must change sandbox but stays busy fails saying so",
+       %{thread_id: thread_id, dir: dir} do
+    Application.put_env(:hal_c2, :agent_sandbox_socket_dir, Path.join(dir, "sockets"))
+    on_exit(fn -> Application.delete_env(:hal_c2, :agent_sandbox_socket_dir) end)
+    start_supervised!(HalC2.AgentSandbox.Proxy)
+
+    {:ok, _} = send_message(thread_id, "m1", "say done")
+    await_statuses(thread_id, ["completed"])
+    [{runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+
+    # The session started in a sandbox the project no longer asks for.
+    :ok = HalC2.AgentSandbox.Proxy.put_session(thread_id, "an-earlier-sandbox")
+    :ok = :sys.suspend(runtime)
+    Application.put_env(:hal_c2, :release_timeout_ms, 0)
+
+    {:ok, _} = send_message(thread_id, "m2", "say done")
+    [_, failed] = await_statuses(thread_id, ["completed", "failed"])
+    assert failed["failure"] == "Codex could not start: the provider's session is busy"
+
+    assert [{^runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+    :ok = :sys.resume(runtime)
+  end
+
   # A released runtime leaves its registry before it stops, so a replacement can
   # register (and be handed the thread's MCP credential) while the release is
   # finishing. The credential is the live session's then: the release must not
