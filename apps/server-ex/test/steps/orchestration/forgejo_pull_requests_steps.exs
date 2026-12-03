@@ -31,6 +31,9 @@ defmodule HalC2.Steps.Orchestration.ForgejoPullRequests do
         cd: root
       )
 
+    # A wake reads the user's switch from the settings and wakes nothing
+    # while they cannot say.
+    Mc.ensure(HalC2.Settings)
     Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
     Mc.ensure(HalC2.PullRequests.Wakes)
 

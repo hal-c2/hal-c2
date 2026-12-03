@@ -51,6 +51,8 @@ Rectangle {
     function showComments(blockId) {
         if (Spaces.history.shown)
             Shell.dispatch("space.history.close", {});
+        if (Spaces.links.shown)
+            Shell.dispatch("space.links.close", {});
         comments.blockId = blockId;
         workspace.commentsShown = true;
         comments.focusDraft();
@@ -103,6 +105,22 @@ Rectangle {
             if (Spaces.history.shown)
                 workspace.commentsShown = false;
         }
+    }
+
+    Connections {
+        target: Spaces.links
+        function onChanged() {
+            if (Spaces.links.shown)
+                workspace.commentsShown = false;
+        }
+    }
+
+    // Links just asked for leave the images, which would hide them; a later refresh of
+    // the open links does not close images the user opened since.
+    readonly property bool linksShown: Spaces.links.shown
+    onLinksShownChanged: {
+        if (linksShown)
+            imagesShown = false;
     }
 
     RowLayout {
@@ -177,7 +195,7 @@ Rectangle {
             Layout.preferredWidth: 1
             Layout.fillHeight: true
             Layout.topMargin: Theme.headerHeight + 1
-            visible: comments.visible || historyPanel.visible
+            visible: comments.visible || historyPanel.visible || linksPanel.visible
             color: workspace.lineColor
         }
 
@@ -199,6 +217,15 @@ Rectangle {
             Layout.fillHeight: true
             Layout.topMargin: Theme.headerHeight + 1
             visible: Spaces.history.shown && !workspace.imagesShown
+        }
+
+        SpaceLinksPanel {
+            id: linksPanel
+
+            Layout.preferredWidth: 300
+            Layout.fillHeight: true
+            Layout.topMargin: Theme.headerHeight + 1
+            visible: Spaces.links.shown && !workspace.imagesShown
         }
     }
 

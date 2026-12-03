@@ -175,11 +175,13 @@ defmodule HalC2.Steps.Plugins.BundledPackages do
   end
 
   step "{string} can read threads", %{args: [id]} = context do
+    scanned()
     assert "threads:read" in HalC2.Plugins.granted(id)
     context
   end
 
   step "{string} was granted nothing", %{args: [id]} = context do
+    scanned()
     assert HalC2.Plugins.granted(id) == []
     context
   end
@@ -191,11 +193,13 @@ defmodule HalC2.Steps.Plugins.BundledPackages do
   end
 
   step "the colour is a setting of {string}", %{args: [id]} = context do
+    scanned()
     assert get_in(HalC2.Settings.settings(), ["plugins", id, "settings", "color"]) == "red"
     context
   end
 
   step "the settings no longer hold {string} or the clock's colour", %{args: [key]} = context do
+    scanned()
     settings = HalC2.Settings.settings()
     refute Map.has_key?(settings, key)
     refute Map.has_key?(settings, "clockColor")
@@ -203,6 +207,7 @@ defmodule HalC2.Steps.Plugins.BundledPackages do
   end
 
   step "the settings still hold {string}", %{args: [key]} = context do
+    scanned()
     assert Map.has_key?(HalC2.Settings.settings(), key)
     context
   end
@@ -278,6 +283,19 @@ defmodule HalC2.Steps.Plugins.BundledPackages do
     File.mkdir_p!(Path.join(dir, "ui"))
     File.write!(Path.join(dir, "plugin.json"), JSON.encode!(manifest))
     File.write!(Path.join([dir, "ui/Clock.qml"]), "import QtQuick\nItem {}\n")
+  end
+
+  # `HalC2.Plugins.granted/1` and `HalC2.Settings.settings/0` read the
+  # settings document directly, skipping the plugins server. Its first scan
+  # (and with it the migration) runs in `handle_continue`, after "the MC
+  # starts" (a restart) has already returned, so a direct read can beat it
+  # and see nothing granted yet. Wait for that scan as `Fixtures.ensure/1`
+  # does; steps that list first (`Fixtures.entry/1`, a call) need no wait.
+  defp scanned do
+    # The drain waits for a scan that can compile packages, which under load
+    # outlasts the default deadline: it only stops a scan that never finishes.
+    if Process.whereis(HalC2.Plugins), do: :sys.get_state(HalC2.Plugins, 60_000)
+    :ok
   end
 
   defp seed(old) do

@@ -164,7 +164,7 @@ set(hal_c2_bricks_qml_files
     PullRequestsPage.qml HomePage.qml UsagePage.qml UsageChart.qml
     SpaceWorkspace.qml SpaceSidebar.qml SpacePage.qml SpaceAgentStrip.qml SpaceViewers.qml SpaceBlock.qml SpaceSlashMenu.qml SpaceComments.qml SpaceBlockImage.qml SpaceImages.qml SpaceFilePicker.qml
     SpaceDeck.qml SpacePresenter.qml
-    SpaceChart.qml SpaceHistoryPanel.qml SpacePageUpdate.qml SpaceUpdateDialog.qml SpaceVersionView.qml
+    SpaceChart.qml SpaceHistoryPanel.qml SpaceLinksPanel.qml SpacePageUpdate.qml SpaceUpdateDialog.qml SpaceVersionView.qml
     ProvidersSettings.qml
     ProviderAuthTerminal.qml
     ProviderCustomModels.qml

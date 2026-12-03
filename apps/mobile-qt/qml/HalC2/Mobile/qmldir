@@ -15,6 +15,7 @@ SpaceBlockRow 1.0 SpaceBlockRow.qml
 SpaceCommentsView 1.0 SpaceCommentsView.qml
 SpaceDeckView 1.0 SpaceDeckView.qml
 SpaceHistoryView 1.0 SpaceHistoryView.qml
+SpaceLinksView 1.0 SpaceLinksView.qml
 SpaceListRow 1.0 SpaceListRow.qml
 SpacePageView 1.0 SpacePageView.qml
 SpaceImagesView 1.0 SpaceImagesView.qml

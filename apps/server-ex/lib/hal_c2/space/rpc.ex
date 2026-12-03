@@ -84,6 +84,19 @@ defmodule HalC2.Space.Rpc do
   defp call("page.restoreVersion", %{"spaceId" => s, "pageId" => p, "version" => v}),
     do: page(Space.restore_page_version(s, p, v))
 
+  defp call("search", %{"spaceId" => s, "query" => query} = i) do
+    with {:ok, results} <- Space.search(s, query, i["limit"]),
+         do: {:ok, %{"results" => results}}
+  end
+
+  defp call("page.links", %{"spaceId" => s, "pageId" => p}),
+    do: Space.page_links(s, p)
+
+  defp call("links.dead", %{"spaceId" => s}) do
+    with {:ok, dead_links} <- Space.dead_links(s),
+         do: {:ok, %{"deadLinks" => dead_links}}
+  end
+
   defp call("page.askAgent", %{"spaceId" => s, "pageId" => p, "request" => request} = input),
     do: agent(Space.ask_page_agent(s, p, request, Map.take(input, PageAgent.choices())))
 
@@ -207,7 +220,7 @@ defmodule HalC2.Space.Rpc do
   @methods ~w(list create rename delete page.create page.rename page.move page.trash
     page.restore page.delete page.publish page.unpublish page.exportMarkdown page.importMarkdown
     page.createFromThread page.openFile page.syncFile files.list files.scan
-    page.history page.version page.restoreVersion
+    page.history page.version page.restoreVersion search page.links links.dead
     page.schedule.set page.schedule.setEnabled page.schedule.runNow page.schedule.remove
     page.askAgent page.agentTarget page.stopAgent page.dismissAgent block.insert block.update block.setChecked
     block.editTable block.move block.delete block.visualize comment.add comment.resolve comment.reopen
