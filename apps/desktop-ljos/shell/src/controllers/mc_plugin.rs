@@ -44,7 +44,7 @@ use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::menus::Menus;
 use crate::controllers::toasts::Toasts;
 use crate::json::Json;
-use crate::mc::{Mc, SubId};
+use crate::mc::{Mc, McError, SubId};
 use crate::store;
 
 const KEY: &str = "mcPlugins";
@@ -120,34 +120,60 @@ pub fn plugin_entry(engine: &Engine, environment: &str, id: &str) -> Option<Json
     .flatten()
 }
 
-/// Whether `environment`'s plugins are known at all, so a handler can tell
-/// "no such plugin there" from "not heard from it yet".
-pub fn plugins_known(engine: &Engine, environment: &str) -> bool {
-    controller::with::<McPlugin, _>(engine, |c, _| c.plugins.contains_key(environment))
-        .unwrap_or(false)
-}
-
 /// Saves plugin `id`'s whole settings on `environment`
-/// (`plugins.saveSettings`), as its settings page does.
-pub fn save_plugin_settings(engine: &Engine, environment: &str, id: &str, settings: Json) {
-    Channel::of(engine).ask(
+/// (`plugins.saveSettings`), as its settings page does; `done` hears the
+/// MC's answer.
+pub fn save_plugin_settings(
+    engine: &Engine,
+    environment: &str,
+    id: &str,
+    settings: Json,
+    done: impl FnOnce(&Engine, Result<Json, McError>) + 'static,
+) {
+    ask_mc(
         engine,
         environment,
         "plugins.saveSettings",
         json!({"id": id, "settings": settings}),
+        done,
     );
 }
 
 /// Turns plugin `id` on on `environment`, accepting the permissions named
-/// (`plugins.enable`). For an upgrade migration only: the permissions it
-/// names are ones the feature it replaced already exercised.
-pub fn enable_plugin(engine: &Engine, environment: &str, id: &str, accept: &[&str]) {
-    Channel::of(engine).ask(
+/// (`plugins.enable`); `done` hears the MC's answer. For an upgrade
+/// migration only: the permissions it names are ones the feature it
+/// replaced already exercised.
+pub fn enable_plugin(
+    engine: &Engine,
+    environment: &str,
+    id: &str,
+    accept: &[&str],
+    done: impl FnOnce(&Engine, Result<Json, McError>) + 'static,
+) {
+    ask_mc(
         engine,
         environment,
         "plugins.enable",
         json!({"id": id, "acceptPermissions": accept}),
+        done,
     );
+}
+
+fn ask_mc(
+    engine: &Engine,
+    environment: &str,
+    method: &str,
+    input: Json,
+    done: impl FnOnce(&Engine, Result<Json, McError>) + 'static,
+) {
+    match controller::mc(engine) {
+        Some(mc) => mc.call(environment, method, input, Box::new(done)),
+        None => {
+            engine.call_at(engine.now(), move |engine| {
+                done(engine, Err(McError::new("not connected")));
+            });
+        }
+    }
 }
 
 fn notify(engine: &Engine, listeners: Vec<Listener>) {

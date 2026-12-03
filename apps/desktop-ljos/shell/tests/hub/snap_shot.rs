@@ -418,11 +418,41 @@ fn the_shortcut_is_bound_only_while_capture_is_on() {
     assert_eq!(page(&hub)["enabled"], false);
 }
 
-/// The snapshot plugin's listing on env-1, as its MC publishes it.
-fn snapshot_entry(status: &str) -> Json {
+/// The capture shortcut chord ctrl+shift+3: not the Hyprland fallback
+/// (ctrl+shift+2), so a binding of it is the saved shortcut's.
+fn chord3() -> Json {
+    json!({"key": "3", "metaKey": false, "ctrlKey": false, "shiftKey": true, "altKey": false,
+        "modKey": true})
+}
+
+/// The snapshot plugin's listing on env-1 as its MC publishes it: every
+/// declared default merged under what was saved (`saved`), and whether
+/// its permissions were ever granted.
+fn snapshot_entry(status: &str, saved: Json, granted: bool) -> Json {
+    let mut settings = json!({
+        "enabled": false, "includeAccessibility": true,
+        "shortcut": {"kind": "both-shift-keys"}, "playSound": true,
+        "sound": "soft-pop", "flash": true, "animations": true,
+    });
+    for (key, value) in saved.as_object().cloned().unwrap_or_default() {
+        settings[key] = value;
+    }
     json!({
         "id": "snapshot", "name": "Snap Shot", "status": status,
-        "settings": {"enabled": true, "shortcut": chord()},
+        "settings": settings,
+        "settingsSchema": [
+            {"key": "enabled", "type": "boolean", "default": false},
+            {"key": "includeAccessibility", "type": "boolean", "default": true},
+            {"key": "shortcut", "type": "object", "default": {"kind": "both-shift-keys"}},
+            {"key": "playSound", "type": "boolean", "default": true},
+            {"key": "sound", "type": "choice", "default": "soft-pop"},
+            {"key": "flash", "type": "boolean", "default": true},
+            {"key": "animations", "type": "boolean", "default": true},
+        ],
+        "permissions": [
+            {"id": "globalShortcuts", "label": "globalShortcuts", "granted": granted},
+            {"id": "drafts:attach", "label": "drafts:attach", "granted": granted},
+        ],
         "contributes": {
             "globalShortcuts": [{"id": "capture", "label": "Capture", "action": "capture"}],
             "attachToDraft": true,
@@ -430,14 +460,32 @@ fn snapshot_entry(status: &str) -> Json {
     })
 }
 
-fn list_snapshot(hub: &Hub, status: &str) {
+fn list(hub: &Hub, entry: Json) {
     hub.mc.frame(
         &hub.engine,
         "plugins",
         "env-1",
-        json!({"t": "plugins", "plugins": [snapshot_entry(status)]}),
+        json!({"t": "plugins", "plugins": [entry]}),
     );
     hub.with_controller::<SnapShot, _>(|c, e| c.follow_now(e));
+}
+
+fn list_snapshot(hub: &Hub, status: &str) {
+    list(
+        hub,
+        snapshot_entry(status, json!({"enabled": true, "shortcut": chord3()}), true),
+    );
+}
+
+/// The payloads of every call to `method`.
+fn sent(hub: &Hub, method: &str) -> Vec<Json> {
+    hub.mc
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(_, m, _)| m == method)
+        .map(|(_, _, payload)| payload.clone())
+        .collect()
 }
 
 #[test]
@@ -446,11 +494,155 @@ fn the_plugin_governs_capture_while_the_mc_lists_it() {
     // No plugin listed yet: the device rows govern, and capture is off.
     assert!(desktop.borrow().bound.is_none());
     list_snapshot(&hub, "running");
-    assert_eq!(desktop.borrow().bound.as_deref(), Some("CTRL+SHIFT+2"));
+    // The listing's own shortcut, not the fallback.
+    assert_eq!(desktop.borrow().bound.as_deref(), Some("CTRL+SHIFT+3"));
     // Turning the plugin off releases the shortcut even though its own
     // capture switch is still on.
     list_snapshot(&hub, "disabled");
     assert!(desktop.borrow().bound.is_none());
+}
+
+#[test]
+fn the_device_rows_move_to_a_fresh_plugin_once_the_mc_takes_them() {
+    let (hub, desktop) = rig("take-over", portal("hyprland"));
+    set(&hub, "snapShotShortcut", chord3());
+    set(&hub, "snapShotFlash", json!(false));
+    set(&hub, "snapShotEnabled", json!(true));
+    // A fresh MC lists the plugin off, with only its declared defaults.
+    list(&hub, snapshot_entry("disabled", json!({}), false));
+    let saves = sent(&hub, "plugins.saveSettings");
+    assert_eq!(saves.len(), 1);
+    let moved = &saves[0]["settings"];
+    assert_eq!(moved["enabled"], true);
+    assert_eq!(moved["shortcut"], chord3());
+    assert_eq!(moved["flash"], false);
+    assert_eq!(moved["sound"], "soft-pop");
+    // Nothing is turned on before the settings are saved, and the rows
+    // stay until the MC has both.
+    assert!(sent(&hub, "plugins.enable").is_empty());
+    hub.mc
+        .answer(&hub.engine, "plugins.saveSettings", Ok(json!(null)));
+    assert_eq!(
+        sent(&hub, "plugins.enable"),
+        [json!({"id": "snapshot", "acceptPermissions": ["globalShortcuts", "drafts:attach"]})]
+    );
+    assert_eq!(setting(&hub, "snapShotEnabled"), json!(true));
+    hub.mc
+        .answer(&hub.engine, "plugins.enable", Ok(json!(null)));
+    assert_eq!(setting(&hub, "snapShotEnabled"), json!(false));
+    assert_ne!(setting(&hub, "snapShotShortcut"), chord3());
+    // The plugin runs with what moved, and governs.
+    list(
+        &hub,
+        snapshot_entry(
+            "running",
+            json!({"enabled": true, "shortcut": chord3(), "flash": false}),
+            true,
+        ),
+    );
+    assert_eq!(desktop.borrow().bound.as_deref(), Some("CTRL+SHIFT+3"));
+    assert_eq!(sent(&hub, "plugins.saveSettings").len(), 1);
+}
+
+#[test]
+fn a_refused_take_over_keeps_the_device_rows_and_is_offered_again() {
+    let (hub, _) = rig("take-over-refused", portal("hyprland"));
+    set(&hub, "snapShotShortcut", chord3());
+    set(&hub, "snapShotEnabled", json!(true));
+    list(&hub, snapshot_entry("disabled", json!({}), false));
+    hub.mc.answer(
+        &hub.engine,
+        "plugins.saveSettings",
+        Err(hal_c2_shell::mc::McError::new(
+            "settings.json cannot be read",
+        )),
+    );
+    assert!(sent(&hub, "plugins.enable").is_empty());
+    assert_eq!(setting(&hub, "snapShotShortcut"), chord3());
+    // The next listing offers them again; a refused enable keeps them too.
+    list(&hub, snapshot_entry("disabled", json!({}), false));
+    assert_eq!(sent(&hub, "plugins.saveSettings").len(), 2);
+    hub.mc
+        .answer(&hub.engine, "plugins.saveSettings", Ok(json!(null)));
+    hub.mc.answer(
+        &hub.engine,
+        "plugins.enable",
+        Err(hal_c2_shell::mc::McError::new("Snap Shot cannot start")),
+    );
+    assert_eq!(setting(&hub, "snapShotEnabled"), json!(true));
+    list(&hub, snapshot_entry("disabled", json!({}), false));
+    assert_eq!(sent(&hub, "plugins.saveSettings").len(), 3);
+}
+
+#[test]
+fn a_plugin_the_user_turned_off_is_not_turned_back_on() {
+    let (hub, desktop) = rig("take-over-off", portal("hyprland"));
+    set(&hub, "snapShotShortcut", chord3());
+    set(&hub, "snapShotEnabled", json!(true));
+    // It ran once (its permissions were granted), then was turned off.
+    list(
+        &hub,
+        snapshot_entry("disabled", json!({"enabled": true}), true),
+    );
+    assert!(sent(&hub, "plugins.saveSettings").is_empty());
+    assert!(sent(&hub, "plugins.enable").is_empty());
+    assert!(desktop.borrow().bound.is_none());
+}
+
+#[test]
+fn a_saved_setting_gives_way_to_the_listing_once_the_mc_has_it() {
+    // A desktop with capture effects, so the flash toggle reads its value.
+    let (hub, _) = rig(
+        "pending",
+        Session {
+            feedback_available: true,
+            ..portal("hyprland")
+        },
+    );
+    list_snapshot(&hub, "running");
+    assert_eq!(page(&hub)["flash"]["checked"], true);
+    hub.dispatch("snapShot.set", json!({"key": "flash", "value": false}));
+    // Read back at once, before the MC answers.
+    assert_eq!(page(&hub)["flash"]["checked"], false);
+    hub.mc
+        .answer(&hub.engine, "plugins.saveSettings", Ok(json!(null)));
+    list(
+        &hub,
+        snapshot_entry(
+            "running",
+            json!({"enabled": true, "shortcut": chord3(), "flash": false}),
+            true,
+        ),
+    );
+    // Another client turns the flash back on: the listing is what shows,
+    // and a later save does not write the old value back.
+    list(
+        &hub,
+        snapshot_entry(
+            "running",
+            json!({"enabled": true, "shortcut": chord3(), "flash": true}),
+            true,
+        ),
+    );
+    assert_eq!(page(&hub)["flash"]["checked"], true);
+    hub.dispatch("snapShot.set", json!({"key": "animations", "value": false}));
+    let saves = sent(&hub, "plugins.saveSettings");
+    assert_eq!(saves.last().unwrap()["settings"]["flash"], true);
+    assert_eq!(saves.last().unwrap()["settings"]["animations"], false);
+}
+
+#[test]
+fn a_refused_save_shows_the_listing_again() {
+    let (hub, desktop) = rig("pending-refused", portal("hyprland"));
+    list_snapshot(&hub, "running");
+    hub.dispatch("snapShot.enable", json!({"on": false}));
+    assert!(desktop.borrow().bound.is_none());
+    hub.mc.answer(
+        &hub.engine,
+        "plugins.saveSettings",
+        Err(hal_c2_shell::mc::McError::new("no")),
+    );
+    assert_eq!(desktop.borrow().bound.as_deref(), Some("CTRL+SHIFT+3"));
 }
 
 #[test]

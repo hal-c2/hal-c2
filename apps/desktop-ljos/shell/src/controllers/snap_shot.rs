@@ -47,6 +47,7 @@ use crate::controllers::toasts::{self, Toasts};
 use crate::json::Json;
 use crate::keybindings::{self as keymap, Shortcut as Chord, command_label, qt};
 use crate::snap_shot::config::{self, Applied, Config, Format, Preview, Target, Tools};
+use crate::snap_shot::plugin_settings::{self, PendingSettings};
 use crate::snap_shot::{self, Backend, Captured, Check, Event, Mode, Unavailable};
 use crate::store;
 use crate::thread_view::summary::Obj;
@@ -146,12 +147,10 @@ pub struct SnapShot {
     config: Option<Arc<Mutex<Config>>>,
     job: Option<JoinHandle<Done>>,
     flow: ConfigFlow,
-    /// Plugin settings saved but not yet read back from the MC's listing
-    /// of the snapshot plugin, by the plugin's key: a save is a round trip
-    /// and the wizard reads what it just wrote.
-    plugin_overlay: std::cell::RefCell<HashMap<String, Json>>,
-    /// The device's old `snapShot*` rows have been offered to the snapshot
-    /// plugin (its settings saved, the plugin turned on) on this run.
+    /// Plugin settings saved but not yet listed back by the MC.
+    plugin_pending: PendingSettings,
+    /// The device's old `snapShot*` rows are on their way to the snapshot
+    /// plugin: its settings are being saved, then it is turned on.
     plugin_migration_sent: bool,
 }
 
@@ -336,14 +335,14 @@ fn app_active(engine: &Engine) -> bool {
 }
 
 impl SnapShot {
-    /// Replaces the backend: main.rs gives the platform's once the shell
-    /// runs, and tests a fake. The shortcut the old one held is let go.
     /// Follows the settings and the plugin's listing again, as a change to
     /// either does; the tests drive a new listing through it.
     pub fn follow_now(&mut self, engine: &Engine) {
         self.follow(engine);
     }
 
+    /// Replaces the backend: main.rs gives the platform's once the shell
+    /// runs, and tests a fake. The shortcut the old one held is let go.
     pub fn set_backend(&mut self, engine: &Engine, backend: Box<dyn Backend>) {
         let events = self.backend.release();
         self.apply(engine, events);
@@ -447,7 +446,9 @@ impl SnapShot {
         if let Some(plugin_key) = Self::plugin_key(key)
             && let Some(entry) = self.plugin(engine)
         {
-            if let Some(saved) = self.plugin_overlay.borrow().get(plugin_key) {
+            if let Some(environment) = Self::environment(engine)
+                && let Some(saved) = self.plugin_pending.value(&environment, plugin_key)
+            {
                 return saved.clone();
             }
             return entry
@@ -469,33 +470,57 @@ impl SnapShot {
             && let Some(entry) = self.plugin(engine)
             && let Some(environment) = Self::environment(engine)
         {
-            self.plugin_overlay
-                .borrow_mut()
-                .insert(plugin_key.to_owned(), value);
-            let mut settings = entry
-                .get("settings")
-                .and_then(Json::as_object)
-                .cloned()
-                .unwrap_or_default();
-            for (saved_key, saved) in self.plugin_overlay.borrow().iter() {
-                settings.insert(saved_key.clone(), saved.clone());
-            }
+            let listed = entry.get("settings").cloned().unwrap_or(Json::Null);
+            let (attempt, settings) =
+                self.plugin_pending
+                    .save(&environment, plugin_key, value, &listed);
+            let me = self.me.clone();
+            let answered_on = environment.clone();
             mc_plugin::save_plugin_settings(
                 engine,
-                &environment,
+                &answered_on,
                 "snapshot",
-                Json::Object(settings),
+                settings,
+                move |engine, result| {
+                    let ok = result.is_ok();
+                    later(engine, &me, move |c, e| {
+                        // Another MC's listing says nothing of this save.
+                        let listed = (Self::environment(e).as_deref() == Some(&*environment))
+                            .then(|| c.plugin(e))
+                            .flatten()
+                            .and_then(|p| p.get("settings").cloned());
+                        c.plugin_pending
+                            .answered(&environment, attempt, ok, listed.as_ref());
+                        c.follow(e);
+                    });
+                },
             );
+            // What was saved shows, and binds or lets go, at once, as a
+            // change to a device row does.
+            later(engine, &self.me, |c, e| c.follow(e));
             return;
         }
         Settings::of(engine).set(engine, key, value);
     }
 
+    /// The device's old rows, by the plugin's key.
+    const LEGACY: [&str; 7] = [
+        "snapShotEnabled",
+        "snapShotIncludeAccessibility",
+        "snapShotShortcut",
+        "snapShotPlaySound",
+        "snapShotSound",
+        "snapShotFlash",
+        "snapShotAnimations",
+    ];
+
     /// Takes this device's old rows over to the plugin, once: a user who
-    /// had capture on keeps it (the plugin is turned on with exactly the
-    /// two permissions the core feature exercised, as its MC migration
-    /// does for settings the MC held), and the rows go once the plugin
-    /// runs with them.
+    /// had capture on keeps it, with their shortcut and cues. Only a plugin
+    /// never turned on on its MC is taken over (`takes_over`), and it is
+    /// turned on with exactly the two permissions the core feature
+    /// exercised, as the MC's own migration does for settings it held. The
+    /// rows are cleared once the MC has saved the settings and turned the
+    /// plugin on; a refusal of either leaves them, to be offered again.
     fn migrate_device_settings(&mut self, engine: &Engine) {
         let (Some(entry), Some(environment)) = (self.plugin(engine), Self::environment(engine))
         else {
@@ -505,55 +530,61 @@ impl SnapShot {
         let legacy_on = settings
             .setting(engine, "snapShotEnabled")
             .is_some_and(|value| value.as_bool() == Some(true));
-        if text(&entry, "status") == "running" {
-            if self.plugin_migration_sent && legacy_on {
-                for key in [
-                    "snapShotEnabled",
-                    "snapShotIncludeAccessibility",
-                    "snapShotShortcut",
-                    "snapShotPlaySound",
-                    "snapShotSound",
-                    "snapShotFlash",
-                    "snapShotAnimations",
-                ] {
-                    if let Some(default) = settings.default_of(key) {
-                        settings.set(engine, key, default);
-                    }
-                }
-            }
-            return;
-        }
-        if !legacy_on || self.plugin_migration_sent {
+        if !legacy_on || self.plugin_migration_sent || !plugin_settings::takes_over(&entry) {
             return;
         }
         self.plugin_migration_sent = true;
-        let mut moved = entry
-            .get("settings")
-            .and_then(Json::as_object)
-            .cloned()
-            .unwrap_or_default();
-        for key in [
-            "snapShotEnabled",
-            "snapShotIncludeAccessibility",
-            "snapShotShortcut",
-            "snapShotPlaySound",
-            "snapShotSound",
-            "snapShotFlash",
-            "snapShotAnimations",
-        ] {
-            if let (Some(plugin_key), Some(value)) =
-                (Self::plugin_key(key), settings.setting(engine, key))
-            {
-                moved.entry(plugin_key.to_owned()).or_insert(value);
+        let legacy: Vec<(&str, Json)> = Self::LEGACY
+            .iter()
+            .filter_map(|key| Some((Self::plugin_key(key)?, settings.setting(engine, key)?)))
+            .collect();
+        let moved = plugin_settings::taken_over(&entry, &legacy);
+        let me = self.me.clone();
+        let saved_on = environment.clone();
+        mc_plugin::save_plugin_settings(
+            engine,
+            &saved_on,
+            "snapshot",
+            moved,
+            move |engine, saved| {
+                if let Err(error) = saved {
+                    eprintln!(
+                        "Snap Shot's settings did not move to its plugin: {}",
+                        error.message
+                    );
+                    later(engine, &me, |c, _| c.plugin_migration_sent = false);
+                    return;
+                }
+                mc_plugin::enable_plugin(
+                    engine,
+                    &environment,
+                    "snapshot",
+                    &["globalShortcuts", "drafts:attach"],
+                    move |engine, enabled| {
+                        later(engine, &me, move |c, e| {
+                            c.plugin_migration_sent = false;
+                            match enabled {
+                                Ok(_) => c.clear_device_settings(e),
+                                Err(error) => eprintln!(
+                                    "Snap Shot's plugin was not turned on: {}",
+                                    error.message
+                                ),
+                            }
+                        });
+                    },
+                );
+            },
+        );
+    }
+
+    /// The old rows back to their defaults: the plugin holds them now.
+    fn clear_device_settings(&mut self, engine: &Engine) {
+        let settings = Settings::of(engine);
+        for key in Self::LEGACY {
+            if let Some(default) = settings.default_of(key) {
+                settings.set(engine, key, default);
             }
         }
-        mc_plugin::save_plugin_settings(engine, &environment, "snapshot", Json::Object(moved));
-        mc_plugin::enable_plugin(
-            engine,
-            &environment,
-            "snapshot",
-            &["globalShortcuts", "drafts:attach"],
-        );
     }
 
     fn on(&self, engine: &Engine, key: &str) -> bool {
@@ -638,6 +669,10 @@ impl SnapShot {
     fn follow(&mut self, engine: &Engine) {
         if !self.active {
             return;
+        }
+        if let Some(environment) = Self::environment(engine) {
+            let listed = self.plugin(engine).and_then(|p| p.get("settings").cloned());
+            self.plugin_pending.listed(&environment, listed.as_ref());
         }
         self.migrate_device_settings(engine);
         let include = self.include_accessibility(engine);
@@ -2145,6 +2180,9 @@ impl SnapShot {
         json!({
             "ready": session.ready,
             "available": available,
+            // The MC whose plugin this device captures with: its page on
+            // another MC is that MC's.
+            "environment": Self::environment(engine).unwrap_or_default(),
             "mode": session.mode.as_str(),
             "backend": session.backend,
             "desktop": session.desktop,
@@ -2217,7 +2255,7 @@ impl Controller for SnapShot {
             config: None,
             job: None,
             flow: ConfigFlow::default(),
-            plugin_overlay: std::cell::RefCell::new(HashMap::new()),
+            plugin_pending: PendingSettings::default(),
             plugin_migration_sent: false,
         }
     }
