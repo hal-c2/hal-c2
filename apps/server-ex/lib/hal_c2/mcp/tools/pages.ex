@@ -9,7 +9,8 @@ defmodule HalC2.Mcp.Tools.Pages do
   alias HalC2.{Space, StreamState}
   alias HalC2.Space.{Files, Pages, Presence}
 
-  @tools ~w(hal_c2_page_list hal_c2_page_read hal_c2_page_block_insert hal_c2_page_block_update
+  @tools ~w(hal_c2_page_list hal_c2_page_read hal_c2_page_search hal_c2_page_links
+            hal_c2_space_dead_links hal_c2_page_block_insert hal_c2_page_block_update
             hal_c2_page_block_delete hal_c2_page_open_file hal_c2_space_files_scan)
 
   def tools, do: @tools
@@ -83,6 +84,24 @@ defmodule HalC2.Mcp.Tools.Pages do
 
   def run("hal_c2_space_files_scan", args, caller),
     do: args |> project(caller) |> Files.scan(args["replace"] == true) |> reply()
+
+  def run("hal_c2_page_search", %{"spaceId" => space, "query" => query} = args, _caller) do
+    with {:ok, results} <- Space.search(space, query, args["limit"]) do
+      {:ok, %{"results" => results}}
+    end
+    |> reply()
+  end
+
+  def run("hal_c2_page_links", %{"spaceId" => space, "pageId" => page}, _caller) do
+    Space.page_links(space, page) |> reply()
+  end
+
+  def run("hal_c2_space_dead_links", %{"spaceId" => space}, _caller) do
+    with {:ok, dead_links} <- Space.dead_links(space) do
+      {:ok, %{"deadLinks" => dead_links}}
+    end
+    |> reply()
+  end
 
   def run(name, _args, _caller),
     do: {:error, "invalid_request", "#{name} is missing a required argument."}

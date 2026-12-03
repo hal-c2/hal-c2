@@ -966,7 +966,7 @@ defmodule HalC2.PullRequests.GitHub do
   @summary_queue_selection " mergeQueueEntry { state position } mergeQueueRemoval: timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } } }"
 
   # Review bots whose reviews and comments count as a member's (logins without `[bot]`).
-  @trusted_bots ~w(copilot-pull-request-reviewer copilot chatgpt-codex-connector)
+  @trusted_bots ~w(copilot-pull-request-reviewer copilot chatgpt-codex-connector coderabbitai)
   @trusted_associations ~w(OWNER MEMBER COLLABORATOR)
 
   # A host that proved to have no merge queue in its schema is asked without the

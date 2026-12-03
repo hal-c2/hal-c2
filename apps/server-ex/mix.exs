@@ -35,6 +35,7 @@ defmodule HalC2.MixProject do
             :assemble,
             &stage_cursor_acp/1,
             &stage_native_helpers/1,
+            &stage_bundled_plugins/1,
             &write_upgrade_manifest/1
           ]
         ]
@@ -152,6 +153,33 @@ defmodule HalC2.MixProject do
       built = Path.join(root, "native/#{crate}/target/release/hal-c2-#{crate}")
       File.cp!(built, Path.join(target, "hal-c2-#{crate}"))
       File.chmod!(Path.join(target, "hal-c2-#{crate}"), 0o755)
+    end
+
+    release
+  end
+
+  # The bundled plugin packages (`priv/bundled-plugins.txt`, read by
+  # `HalC2.Plugins.Bundled`) ship in the release's priv/bundled-plugins/<id>,
+  # copied from the repository's plugins/<id> without any `.git` checkout.
+  defp stage_bundled_plugins(release) do
+    root = Path.expand("../..", __DIR__)
+
+    ids =
+      Path.expand("priv/bundled-plugins.txt", __DIR__)
+      |> File.read!()
+      |> String.split(["\n", "\r"], trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == "" or String.starts_with?(&1, "#")))
+
+    target =
+      Path.join([release.path, "lib", "hal_c2-#{release.version}", "priv", "bundled-plugins"])
+
+    File.rm_rf!(target)
+    File.mkdir_p!(target)
+
+    for id <- ids do
+      File.cp_r!(Path.join(root, "plugins/#{id}"), Path.join(target, id))
+      File.rm_rf!(Path.join([target, id, ".git"]))
     end
 
     release
