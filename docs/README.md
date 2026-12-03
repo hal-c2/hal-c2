@@ -18,7 +18,7 @@
 - [Charts on a page](./user/charts.md)
 - [Publishing a page as a site](./user/sites.md)
 - [SnapShots](./user/snap-shot.md)
-- [Import browser sessions](./user/browser-import.md)
+- [Browser import](./user/browser-import.md)
 - [Devices](./user/devices.md)
 - [MCP connectors](./user/mcp-connectors.md)
 - [Usage and limits](./user/usage.md)

@@ -33,7 +33,9 @@ defmodule HalC2.Plugins.Package do
     "textGeneration" => "Ask your text generation model to write for it",
     "providers:configure" => "Add provider instances of its own and keep them set up",
     "push:deliver" =>
-      "Read the phones registered for push and deliver alerts to them, dropping a registration whose endpoint is gone"
+      "Read the phones registered for push and deliver alerts to them, dropping a registration whose endpoint is gone",
+    "browserProfiles:writeCookies" =>
+      "Write cookies into a browser profile, and list the profiles to offer them"
   }
 
   @setting_types ~w(text longText secret boolean number choice list object)

@@ -100,7 +100,8 @@
               "threads:notice",
               "textGeneration",
               "providers:configure",
-              "push:deliver"
+              "push:deliver",
+              "browserProfiles:writeCookies"
             ]
           },
           "reason": {
@@ -531,7 +532,8 @@
                     "threads:notice",
                     "textGeneration",
                     "providers:configure",
-                    "push:deliver"
+                    "push:deliver",
+                    "browserProfiles:writeCookies"
                   ]
                 }
               },
@@ -604,7 +606,8 @@
               "threads:notice",
               "textGeneration",
               "providers:configure",
-              "push:deliver"
+              "push:deliver",
+              "browserProfiles:writeCookies"
             ]
           }
         }

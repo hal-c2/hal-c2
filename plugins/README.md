@@ -15,6 +15,7 @@ folder to install it, or start your own from one of them.
 | [memory](memory/)                     | Memory every agent shares, whatever its provider; outside content waits for your approval.                                                   | agent tools, turns, projects, threads                         |
 | [web-push](web-push/)                 | Carries the MC's alerts to the phones registered for push, encrypted for each phone, through its UnifiedPush distributor.                    | push registrations, flows                                     |
 | [cliproxyapi](cliproxyapi/)           | Runs CLIProxyAPI and routes Claude and Codex through it: several subscriptions taking turns, or your own API keys.                           | provider instances                                            |
+| [browser-import](browser-import/)     | Imports cookies from a browser already installed on the machine into a HAL-C2 browser profile.                                               | browser profiles                                              |
 
 ## Writing one
 
@@ -41,6 +42,7 @@ What the MC lends a plugin, each behind a permission the user grants:
 - the MC's Slack connection: posting as the bot, and hearing mentions, replies and
   slash commands;
 - tools for agents, offered in HAL-C2's MCP server;
+- the user's browser profiles, to write cookies into (never to read back);
 - a data folder of its own, and topics its UI parts watch.
 
 The packages here use all of it, and their tests show how to test a plugin:
