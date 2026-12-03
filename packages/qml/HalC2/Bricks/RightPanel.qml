@@ -490,6 +490,28 @@ Rectangle {
             bodies: panel.pool
             tabId: panel.open ? panel.activeId : ""
         }
+
+        // The thread side-panel slot: parts running plugins contribute beside
+        // a thread (the Devices plugin's picker is the first), each given the
+        // thread this panel is shown for. Absent while no plugin adds one.
+        PluginSlot {
+            id: sidePanelSlot
+
+            objectName: "threadSidePanelSlot"
+            name: "thread.sidePanel"
+            mode: "append"
+            vertical: true
+            visible: panel.open && shown.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.space.md
+            Layout.rightMargin: Theme.space.md
+            Layout.bottomMargin: Theme.space.md
+            Layout.preferredHeight: implicitHeight
+            slotData: ({
+                    "threadKey": panel.model?.threadKey ?? "",
+                    "threadId": (panel.model?.threadKey ?? "").slice((panel.model?.threadKey ?? "").indexOf(":") + 1)
+                })
+        }
     }
 
     Loader {

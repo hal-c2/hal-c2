@@ -159,7 +159,12 @@ export const PluginThreadKind = Schema.Struct({
 });
 export type PluginThreadKind = typeof PluginThreadKind.Type;
 
-/** Content for one of the shell's named slots (`statusbar`, `sidebar.sections`, ...). */
+/**
+ * Content for one of the shell's named slots (`statusbar`, `sidebar.sections`,
+ * `composer.actions`, `thread.sidePanel`, ...). A part in `thread.sidePanel`
+ * shows in a thread's side panel and is given `slotData` `{threadKey, threadId}`
+ * naming the thread it is shown for.
+ */
 export const PluginSlotContribution = Schema.Struct({
   slot: NonEmpty,
   qml: PackagePath,

@@ -51,9 +51,12 @@ current with its own releases. `device_open` returns the command that runs the p
 `--config` and `--session` flags pinned to the thread's device; a launcher refuses commands
 without them, so an agent never drives the user's other devices by accident.
 
-The tools are offered only where the user allowed agent access (`enableAgentDeviceAccess`, or the
-project's override of it), and the MC readies agent-device only when device support and agent
-access are both enabled and the machine can run at least one platform.
+The tools are offered only where the user allowed agent access (the Devices plugin's
+`agentAccessEnabled` setting, or a project's `enableAgentDeviceAccess` override of it, and never
+while that plugin is off), and the MC readies agent-device only when the plugin's hub and agent
+access are both enabled and the machine can run at least one platform. The plugin is
+[`plugins/devices`](../../plugins/devices): its bundled migration took the old top-level device
+settings over, and this hub service reads them from the plugin's settings from then on.
 
 How to drive a device is returned from `device_open`, not kept in an always-loaded prompt or
 skill: it costs nothing in threads that never open a device and cannot drift from the pinned CLI

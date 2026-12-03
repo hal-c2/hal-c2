@@ -70,7 +70,7 @@ Item {
             Text {
                 text: qsTr("Devices")
                 color: part.foreground
-                font: Theme.font.body
+                font.pixelSize: Theme.type.body.size
                 Layout.fillWidth: true
             }
 
@@ -85,7 +85,7 @@ Item {
             visible: part.state !== null && part.state.hostStatus === "disabled"
             text: qsTr("The device hub is off. Turn it on in this plugin's settings.")
             color: part.muted
-            font: Theme.font.small
+            font.pixelSize: Theme.type.meta.size
             wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
@@ -94,7 +94,7 @@ Item {
             visible: part.refusal.length > 0
             text: part.refusal
             color: part.errorColor
-            font: Theme.font.small
+            font.pixelSize: Theme.type.meta.size
             wrapMode: Text.Wrap
             Layout.fillWidth: true
         }
@@ -117,7 +117,7 @@ Item {
                     Text {
                         text: row.modelData.name
                         color: part.foreground
-                        font: Theme.font.body
+                        font.pixelSize: Theme.type.body.size
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
@@ -125,7 +125,7 @@ Item {
                     Text {
                         text: (row.modelData.platform === "ios" ? qsTr("iOS") : qsTr("Android")) + " · " + row.modelData.version + (row.modelData.booted ? "" : " · " + qsTr("off"))
                         color: part.muted
-                        font: Theme.font.small
+                        font.pixelSize: Theme.type.meta.size
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
@@ -157,7 +157,7 @@ Item {
             visible: part.state !== null && part.devices.length === 0 && part.state.hostStatus !== "disabled"
             text: qsTr("No simulators or emulators on this machine.")
             color: part.muted
-            font: Theme.font.small
+            font.pixelSize: Theme.type.meta.size
             wrapMode: Text.Wrap
             Layout.fillWidth: true
         }

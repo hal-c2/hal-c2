@@ -4,16 +4,17 @@ Each folder here is an MC plugin package: an ordinary plugin that needs nothing
 from this repository but the plugin API. Copy a folder into an MC's `plugins`
 folder to install it, or start your own from one of them.
 
-| Plugin                                | What it does                                                                                                                                 | Uses                                                          |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| [code-review](code-review/)           | An agent reviews pull requests; you decide what reaches GitHub.                                                                              | pull requests, threads, agent tools                           |
-| [planner](planner/)                   | A plan of tasks and milestones as a Gantt chart, board or list; agents propose changes to it.                                                | issues and boards, pull requests, threads, Slack, agent tools |
-| [issue-tracker](issue-tracker/)       | A triage queue over GitHub issues; agents prioritise, ask for follow-up and summarise, and you apply.                                        | issues, threads, agent tools                                  |
-| [maintenance](maintenance/)           | Scheduled maintenance by the maintain skill; you decide whether its branch becomes a pull request.                                           | pull requests, threads, agent tools                           |
-| [token-economizer](token-economizer/) | Spends fewer tokens on the same work: redirects an agent stuck in a loop, and turns tools a project never uses off at the next conversation. | turns, threads, runs, text generation                         |
-| [office](office/)                     | Your threads as people in a pixel-art office: who works, waits, talks to whom and asks you something.                                        | threads, turns                                                |
-| [memory](memory/)                     | Memory every agent shares, whatever its provider; outside content waits for your approval.                                                   | agent tools, turns, projects, threads                         |
-| [cliproxyapi](cliproxyapi/)           | Runs CLIProxyAPI and routes Claude and Codex through it: several subscriptions taking turns, or your own API keys.                           | provider instances                                            |
+| Plugin                                | What it does                                                                                                                                      | Uses                                                          |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| [code-review](code-review/)           | An agent reviews pull requests; you decide what reaches GitHub.                                                                                   | pull requests, threads, agent tools                           |
+| [planner](planner/)                   | A plan of tasks and milestones as a Gantt chart, board or list; agents propose changes to it.                                                     | issues and boards, pull requests, threads, Slack, agent tools |
+| [issue-tracker](issue-tracker/)       | A triage queue over GitHub issues; agents prioritise, ask for follow-up and summarise, and you apply.                                             | issues, threads, agent tools                                  |
+| [maintenance](maintenance/)           | Scheduled maintenance by the maintain skill; you decide whether its branch becomes a pull request.                                                | pull requests, threads, agent tools                           |
+| [token-economizer](token-economizer/) | Spends fewer tokens on the same work: redirects an agent stuck in a loop, and turns tools a project never uses off at the next conversation.      | turns, threads, runs, text generation                         |
+| [office](office/)                     | Your threads as people in a pixel-art office: who works, waits, talks to whom and asks you something.                                             | threads, turns                                                |
+| [memory](memory/)                     | Memory every agent shares, whatever its provider; outside content waits for your approval.                                                        | agent tools, turns, projects, threads                         |
+| [cliproxyapi](cliproxyapi/)           | Runs CLIProxyAPI and routes Claude and Codex through it: several subscriptions taking turns, or your own API keys.                                | provider instances                                            |
+| [devices](devices/)                   | The iOS Simulators and Android Emulators on the machine, beside a thread; agents drive the same device where you allow it. Bundled with every MC. | agent tools, threads                                          |
 
 ## Writing one
 
