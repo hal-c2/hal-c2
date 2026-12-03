@@ -32,34 +32,28 @@ Item {
     Item {
         id: inspector
 
-        // The colour of the topmost thing drawn at a point of the window's
-        // body (the item this slot fills): walk its children front to back,
-        // skipping the branch this part lives in, and take the nearest thing
-        // under the point that paints a colour.
+        // The colour of the topmost thing drawn at a point of the window:
+        // searched from the window's root item, so it holds however deep a
+        // slot nests this part, which (with this picker) is skipped.
         function colorAt(x, y) {
-            let body = inspector;
-            while (body.parent && body.parent.parent && body.parent.childAt !== undefined)
-                body = body.parent;
-            let own = inspector;
-            while (own.parent && own.parent !== body)
-                own = own.parent;
-            const siblings = body.children;
-            for (let index = siblings.length - 1; index >= 0; index -= 1) {
-                const sibling = siblings[index];
-                if (sibling === own || !sibling.visible || sibling.childAt === undefined) continue;
-                const point = inspector.mapToItem(sibling, x, y);
-                if (!sibling.contains(point)) continue;
-                let item = sibling;
-                let at = point;
-                for (let child = item.childAt(at.x, at.y); child !== null; child = item.childAt(at.x, at.y)) {
-                    at = item.mapToItem(child, at.x, at.y);
-                    item = child;
-                }
-                for (let node = item; node; node = node.parent) {
-                    if (node.color !== undefined && node.color.a > 0) return node.color.toString();
-                }
+            let root = inspector;
+            while (root.parent)
+                root = root.parent;
+            return inspector.colorIn(root, x, y);
+        }
+
+        // Under `item`, front to back: the deepest visible thing at the point
+        // that paints a colour, else `item`'s own colour.
+        function colorIn(item, x, y) {
+            const children = item.children;
+            for (let index = children.length - 1; index >= 0; index -= 1) {
+                const child = children[index];
+                if (child === overlay || !child.visible || child.childAt === undefined) continue;
+                if (!child.contains(inspector.mapToItem(child, x, y))) continue;
+                const found = inspector.colorIn(child, x, y);
+                if (found.length > 0) return found;
             }
-            return "";
+            return item.color !== undefined && item.color.a > 0 ? item.color.toString() : "";
         }
 
         anchors.fill: parent

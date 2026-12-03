@@ -250,8 +250,8 @@ fn type_into(world: &mut World, brick: &Brick, object_name: &str, typed: &str) -
     Ok(())
 }
 
-/// The Theme editor plugin's real overlay part, loaded from its package as
-/// the shell's window.overlays slot loads it, filling its host.
+/// The Theme editor plugin's real overlay part, loaded from its package and
+/// filling its host (the picking steps draw it through the real slot).
 fn part_qml() -> String {
     format!(
         "Loader {{ id: part; anchors.fill: parent; source: \"file://{}/ui/ThemeEditorOverlay.qml\" }}\n",
@@ -406,24 +406,19 @@ fn keyboard(world: &mut World) -> Outcome<Brick> {
     shown_or(world, &qml, 720.0, 760.0)
 }
 
-fn inspected_qml() -> String {
-    format!(
-        "import QtQuick\nimport HalC2.Bricks\n\
-         Item {{ width: 900; height: 700; {}\
-           Sidebar {{ width: 256; height: parent.height }}\n\
-           {} }}\n",
-        part_aliases(false),
-        part_qml()
-    )
-}
+/// A sidebar in the real ShellWindow, whose window.overlays slot draws the
+/// running plugin's overlay: the nesting the colour picker climbs in the app
+/// (a bare Loader is shallower and hid a picker that missed what it was on).
+const INSPECTED_QML: &str = "import QtQuick\nimport HalC2.Bricks\n\
+     ShellWindow { width: 900; height: 700; firstRunGate: false\n\
+       Sidebar { width: 256; height: parent.height } }\n";
 
 fn inspected(world: &mut World) -> Outcome<Brick> {
     let fresh = world
         .peek_part::<Shown>()
         .and_then(|shown| shown.0)
         .is_none();
-    let qml = inspected_qml();
-    let brick = shown_or(world, &qml, 900.0, 700.0)?;
+    let brick = shown_or(world, INSPECTED_QML, 900.0, 700.0)?;
     Ok(if fresh {
         takes_keys(world, brick)
     } else {
@@ -933,7 +928,7 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
 
-    // Picking a colour off the app: the editor over a sidebar, with the window's inspector.
+    // Picking a colour off the app: a sidebar in the window, the plugin's overlay over it.
     steps.step(
         "the user inspects the app and picks the sidebar",
         |world, _, _| {

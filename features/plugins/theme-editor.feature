@@ -78,7 +78,8 @@ Feature: The Theme editor plugin
   Rule: A plugin can lay a part over the whole window
 
     # Its colour picker over the app is proved by the picking scenarios in
-    # navigation/theme-editor.feature, which draw this same part.
+    # navigation/theme-editor.feature, which draw this part through this slot
+    # in the real ShellWindow.
     @desktop
     Scenario: A part in the window overlays slot covers the window
       Given the Theme editor plugin starts running
