@@ -11,6 +11,21 @@ arch="$(uname -m)"
 arch="${arch/x86_64/x64}"
 arch="${arch/aarch64/arm64}"
 
+# Downloads <url> to <path> only if it hashes to <sha256>: into a file of its
+# own beside <path> (two builds may share the cache), moved into place once
+# verified, removed when not.
+fetch_pinned() {
+  local path="$1" sha="$2" url="$3" tmp
+  tmp="$(mktemp "$path.XXXXXX")"
+  if curl -fsSL -o "$tmp" "$url" && printf '%s  %s\n' "$sha" "$tmp" | sha256sum -c - >/dev/null; then
+    mv -f "$tmp" "$path"
+  else
+    rm -f "$tmp"
+    echo "release:package: $url did not download, or is not sha256 $sha" >&2
+    exit 1
+  fi
+}
+
 case "$(uname -s)" in
   Linux)
     staged="release/hal-c2-ljos-$version-linux-$arch"
@@ -29,9 +44,7 @@ case "$(uname -s)" in
       tool="${XDG_CACHE_HOME:-$HOME/.cache}/hal-c2-release-tools/appimagetool-1.9.1-$tool_arch.AppImage"
       if [[ ! -f $tool ]]; then
         mkdir -p "$(dirname "$tool")"
-        curl -fsSL -o "$tool.tmp" "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$tool_arch.AppImage"
-        printf '%s  %s\n' "$tool_sha" "$tool.tmp" | sha256sum -c - >/dev/null
-        mv "$tool.tmp" "$tool"
+        fetch_pinned "$tool" "$tool_sha" "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$tool_arch.AppImage"
       fi
       chmod +x "$tool"
     fi
@@ -48,9 +61,7 @@ case "$(uname -s)" in
       runtime="${XDG_CACHE_HOME:-$HOME/.cache}/hal-c2-release-tools/type2-runtime-20251108-$runtime_arch"
       if [[ ! -f $runtime ]]; then
         mkdir -p "$(dirname "$runtime")"
-        curl -fsSL -o "$runtime.tmp" "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$runtime_arch"
-        printf '%s  %s\n' "$runtime_sha" "$runtime.tmp" | sha256sum -c - >/dev/null
-        mv "$runtime.tmp" "$runtime"
+        fetch_pinned "$runtime" "$runtime_sha" "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$runtime_arch"
       fi
     fi
 
