@@ -79,7 +79,7 @@ Item {
     }
 
     // The editor itself, over the window.
-    Popup {
+    ShellPopover {
         id: editor
 
         readonly property var draft: Themes.editing ?? ({})
@@ -161,8 +161,6 @@ Item {
                 if (!Themes.inspecting && Themes.editorOpen && editor.opened) pickButton.forceActiveFocus();
             }
         }
-
-        background: ShellPopoverSurface {}
 
         component ColorField: RowLayout {
             id: colorField
@@ -370,7 +368,7 @@ Item {
     // files picked, or JSON pasted. A file too large or unreadable says so,
     // and a theme already installed asks whether to update it or keep both.
     // Appearance opens it through Themes.importOpen.
-    Popup {
+    ShellPopover {
         id: dialog
 
         readonly property bool conflicted: Themes.importConflicts.length > 0
@@ -419,7 +417,6 @@ Item {
         }
 
         Overlay.modal: ShellScrim {}
-        background: ShellPopoverSurface {}
 
         contentItem: ColumnLayout {
             spacing: Theme.space.sm
