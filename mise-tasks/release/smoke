@@ -4,7 +4,11 @@
 set -euo pipefail
 
 dir="${RELEASE_DIR:-release}"
-version="${SMOKE_VERSION:-${HAL_C2_MC_VERSION:-$(tr -d '[:space:]' <apps/server-ex/VERSION)}}"
+# The version release:mc built (a local build's is `<VERSION>-local.…`), as
+# release:package reads it, unless the caller names one.
+read -r _ built <apps/server-ex/_build/prod/rel/hal_c2/releases/start_erl.data 2>/dev/null || true # no trailing newline
+version="${SMOKE_VERSION:-${HAL_C2_MC_VERSION:-${built:-}}}"
+[[ -n $version ]] || { echo "release:smoke: no version (run release:mc first, or set SMOKE_VERSION)" >&2; exit 1; }
 arch="$(uname -m)"
 arch="${arch/x86_64/x64}"
 arch="${arch/aarch64/arm64}"
@@ -70,8 +74,10 @@ if [[ -n "${PREV_MC:-}" ]]; then
 fi
 run_mc "$mc" "$version"
 
-# The packaged desktop checks its compiled-in QML. DESKTOP_CHECK names the
-# executable (or .app) to run when the default for this platform is not it.
+# The packaged desktop checks its compiled-in QML. By default that is the
+# AppImage or zip release:package made, and a missing one fails: a staged
+# directory left behind is not what ships. DESKTOP_CHECK names the executable
+# (or .app) to run instead.
 desktop_check() { echo "release:smoke: $* --check"; "$@" --check; }
 if [[ -n "${DESKTOP_CHECK:-}" ]]; then
   if [[ $DESKTOP_CHECK == *.app ]]; then
@@ -81,20 +87,14 @@ if [[ -n "${DESKTOP_CHECK:-}" ]]; then
   fi
 elif [[ $platform == linux-* ]]; then
   appimage="$dir/hal-c2-ljos-$version-linux-$arch.AppImage"
-  if [[ -f $appimage ]]; then
-    APPIMAGE_EXTRACT_AND_RUN=1 desktop_check "$appimage"
-  else
-    desktop_check "$dir/hal-c2-ljos-$version-linux-$arch/bin/hal-c2-ljos"
-  fi
+  [[ -f $appimage ]] || { echo "release:smoke: no packaged desktop at $appimage (mise run release:package, or set DESKTOP_CHECK)" >&2; exit 1; }
+  APPIMAGE_EXTRACT_AND_RUN=1 desktop_check "$appimage"
 else
   zip="$dir/hal-c2-ljos-$version-macos-$arch.zip"
-  if [[ -f $zip ]]; then
-    mkdir -p "$scratch/app"
-    ditto -x -k "$zip" "$scratch/app"
-    desktop_check "$scratch/app/HAL-C2 Ljós.app/Contents/MacOS/hal-c2-ljos"
-  else
-    desktop_check "$dir/hal-c2-ljos-$version-darwin-$arch/HAL-C2 Ljós.app/Contents/MacOS/hal-c2-ljos"
-  fi
+  [[ -f $zip ]] || { echo "release:smoke: no packaged desktop at $zip (mise run release:package, or set DESKTOP_CHECK)" >&2; exit 1; }
+  mkdir -p "$scratch/app"
+  ditto -x -k "$zip" "$scratch/app"
+  desktop_check "$scratch/app/HAL-C2 Ljós.app/Contents/MacOS/hal-c2-ljos"
 fi
 
 echo "release:smoke: ok ($version, $platform)"
