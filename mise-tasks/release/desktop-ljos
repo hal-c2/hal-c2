@@ -31,7 +31,11 @@ read -r _ version <apps/server-ex/_build/prod/rel/hal_c2/releases/start_erl.data
 # QML is compiled into it (build.rs's pack), so the release ships none.
 # HAL_C2_VERSION is the version the app reports and its updater compares
 # against: the release's, which its asset names carry, not the crate's.
-(cd apps/desktop-ljos && HAL_C2_RELEASE=1 HAL_C2_VERSION="$version" mise exec -- cargo build --locked --release -q -p hal_c2_shell --bins)
+# HAL_C2_UPDATE_FEED is the releases list its updater reads (src/desktop_update.rs);
+# without one a release never offers an update.
+feed="${HAL_C2_UPDATE_FEED:-https://api.github.com/repos/${GITHUB_REPOSITORY:-hal-c2/hal-c2}/releases}"
+(cd apps/desktop-ljos && HAL_C2_RELEASE=1 HAL_C2_VERSION="$version" HAL_C2_UPDATE_FEED="$feed" \
+  mise exec -- cargo build --locked --release -q -p hal_c2_shell --bins)
 
 out="release/hal-c2-ljos-$version-$platform"
 rm -rf "$out"
