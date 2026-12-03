@@ -177,6 +177,31 @@ defmodule HalC2.PullRequestSyncTest do
     assert calls(dir, "/pulls") == []
   end
 
+  test "a branch missing from a truncated open read is asked about again every sweep",
+       %{dir: dir} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    rules!(dir, [%{"args" => ["pr list", "--head feature-9"], "stdout" => []}])
+    thread!("t-truncated", %{"branch" => "feature-9"})
+
+    # More open pull requests than one read takes in: the branch's could be past the cap.
+    truncated = fn _cwd, _host, _repository -> {:ok, %{pulls: [], complete: false}} end
+    start_supervised!({HalC2.PullRequests.Branches, fetch_open: truncated})
+    start_supervised!({Discovery, interval: nil})
+
+    :ok = Discovery.sweep()
+    assert length(calls(dir, "pr list")) == 1
+
+    # Past the branch's held "none": a complete read would let this sweep skip the
+    # unchanged thread.
+    :atomics.add(clock, 1, 5 * 60_000 + 1_000)
+    :ok = Discovery.sweep()
+    assert length(calls(dir, "pr list")) == 2
+  end
+
   test "a held answer that cannot be confirmed is asked about again the next sweep",
        %{dir: dir, root: root} do
     clock = :atomics.new(1, [])
