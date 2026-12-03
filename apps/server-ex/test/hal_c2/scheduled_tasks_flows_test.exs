@@ -552,6 +552,167 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     assert {:ok, _} = edit.(%{"timeOfDay" => "09:30", "weekdays" => [1]})
   end
 
+  test "a new or changed interval under a minute is refused at save, not silently unarmed",
+       %{dir: dir} do
+    start_mc(dir)
+
+    {:ok, %{"task" => %{"id" => "t1"}}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Quarterly",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "interval", "everyMs" => 900_000},
+        "projectId" => "p1"
+      })
+
+    schedule = schedule_node("t1")
+
+    edit = fn config ->
+      Flows.update_node(%{"flowId" => "t1", "nodeId" => schedule["id"], "config" => config})
+    end
+
+    assert {:error, message} = edit.(%{"everyMs" => 30_000})
+    assert message =~ "at least a minute"
+
+    assert {:error, _} =
+             Flows.add_node(%{
+               "flowId" => "t1",
+               "type" => "trigger.schedule",
+               "position" => %{"x" => 0, "y" => 200},
+               "config" => %{"everyMs" => 30_000}
+             })
+
+    # Nothing was saved over the armed schedule.
+    assert %{"schedule" => %{"type" => "interval", "everyMs" => 900_000}} =
+             await_task("t1", &(&1["schedule"] == %{"type" => "interval", "everyMs" => 900_000}))
+
+    [timer] = await_flow_tasks("t1", 1)
+    assert timer["schedule"] == %{"type" => "interval", "everyMs" => 900_000}
+  end
+
+  test "an unchanged legacy interval under a minute still saves in the editor; a changed one is refused",
+       %{dir: dir} do
+    legacy =
+      saved_task(%{
+        "id" => "old-legacy",
+        "schedule" => %{"type" => "interval", "everyMs" => 10_000},
+        "nextRunAt" => "2026-06-01T00:01:00.000Z"
+      })
+
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, JSON.encode!([legacy]))
+
+    start_mc(dir)
+
+    assert %{"enabled" => true, "schedule" => %{"everyMs" => 10_000}} =
+             await_task("old-legacy", & &1["enabled"])
+
+    :ok = await_unmarked()
+    schedule = schedule_node("old-legacy")
+
+    edit = fn config ->
+      Flows.update_node(%{
+        "flowId" => "old-legacy",
+        "nodeId" => schedule["id"],
+        "config" => config
+      })
+    end
+
+    assert {:ok, _} = edit.(%{"everyMs" => 10_000})
+    assert {:error, message} = edit.(%{"everyMs" => 20_000})
+    assert message =~ "at least a minute"
+
+    assert %{"schedule" => %{"type" => "interval", "everyMs" => 10_000}} =
+             await_task("old-legacy")
+  end
+
+  test "concurrent saves of one task do not write each other's fields back", %{dir: dir} do
+    start_mc(dir)
+
+    {:ok, %{"task" => %{"id" => "t1"}}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Shared",
+        "prompt" => "start",
+        "enabled" => false,
+        "schedule" => %{"type" => "interval", "everyMs" => 900_000},
+        "projectId" => "p1"
+      })
+
+    await_task("t1")
+
+    # Each save changes one field the others leave out, so each takes the
+    # rest from the task it read: released together, every one of them
+    # must still land.
+    saves = [
+      %{"prompt" => "new prompt"},
+      %{"runtimeMode" => "full-access"},
+      %{"interactionMode" => "default"},
+      %{"workspaceStrategy" => %{"type" => "root"}},
+      %{"modelSelection" => %{"instanceId" => "codex", "model" => "gpt"}}
+    ]
+
+    test = self()
+
+    tasks =
+      for save <- saves do
+        Task.async(fn ->
+          send(test, {:ready, self()})
+
+          receive do
+            :go -> ScheduledTasks.upsert(Map.put(save, "id", "t1"))
+          end
+        end)
+      end
+
+    for _ <- saves, do: assert_receive({:ready, _pid}, @wait)
+    for task <- tasks, do: send(task.pid, :go)
+    for task <- tasks, do: assert({:ok, %{"task" => _}} = Task.await(task, @wait))
+
+    assert %{
+             "prompt" => "new prompt",
+             "runtimeMode" => "full-access",
+             "interactionMode" => "default",
+             "workspaceStrategy" => %{"type" => "root"},
+             "modelSelection" => %{"instanceId" => "codex", "model" => "gpt"}
+           } = await_task("t1")
+  end
+
+  test "a removal the view does not hold yet stales a snapshot taken before it", %{dir: dir} do
+    start_mc(dir)
+
+    {:ok, %{"task" => %{"id" => "t1"}}} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Kept",
+        "prompt" => "go",
+        "enabled" => false,
+        "schedule" => %{"type" => "interval", "everyMs" => 900_000},
+        "projectId" => "p1"
+      })
+
+    await_task("t1")
+
+    # A snapshot in flight, as the startup refresh takes one, while a flow
+    # that is no task in the view — a task deleted before its entry first
+    # reached it — is removed: the snapshot must be answered stale and
+    # retaken, never applied over the removal. The calls are the ones
+    # `refresh_all/0` itself makes, as in the property model.
+    :ok = ScheduledTasks.refresh_all()
+    generation = GenServer.call(ScheduledTasks, :view_generation)
+    snapshot = :sys.get_state(ScheduledTasks).view
+    assert Enum.any?(snapshot, &(&1["id"] == "t1"))
+
+    :ok = ScheduledTasks.refresh_flow("no-such-flow")
+
+    assert :stale = GenServer.call(ScheduledTasks, {:refresh_view, generation, snapshot})
+
+    {:ok, merged} = ScheduledTasks.subscribe(self())
+    assert Enum.map(merged, & &1["id"]) == ["t1"]
+  end
+
   test "a migrated task saved under the minute floor rearms after pause and resume",
        %{dir: dir} do
     legacy =

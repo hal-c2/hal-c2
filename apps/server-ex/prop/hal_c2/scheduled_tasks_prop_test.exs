@@ -22,15 +22,17 @@ defmodule HalC2.ScheduledTasksPropTest do
   caller waiting on it and leaving the task free to run again; everything
   survives a restart, and a restart that slept through due times fires them once.
   An edit of a task's sending node in the flow editor that clears its prompt
-  or its project is refused, leaving the task as it was, and re-running the
+  or its project, or of its schedule that gives it an interval under a
+  minute, is refused, leaving the task as it was, and re-running the
   move of saved tasks into flows changes nothing — in particular a paused
   task stays paused. (A move interrupted between its record's conversion
   and its flow turning on starts from a saved record this model has none
   of; `test/hal_c2/scheduled_tasks_flows_test.exs` covers it.) A
   whole-view snapshot of the watchers' list (`refresh_all/0`'s) taken
   before a task's change and submitted after it is stale: it drops
-  nothing and tells nobody, and a fresh snapshot that changes nothing
-  tells nobody either.
+  nothing and tells nobody, and so is one in flight while a flow that
+  is no task in the view is removed from it. A fresh snapshot that
+  changes nothing tells nobody either.
 
   The clock stays inside June 2026 so the wall clock has no daylight-saving change, in
   whatever zone the machine is in.
@@ -159,7 +161,8 @@ defmodule HalC2.ScheduledTasksPropTest do
         {2, {:call, __MODULE__, :set_auto, [boolean()]}},
         {1, {:call, __MODULE__, :list, []}},
         {1, {:call, __MODULE__, :migrate, []}},
-        {2, {:call, __MODULE__, :unchanged_refresh, []}}
+        {2, {:call, __MODULE__, :unchanged_refresh, []}},
+        {2, {:call, __MODULE__, :absent_removal, []}}
       ] ++
         if(known == [],
           do: [],
@@ -420,7 +423,19 @@ defmodule HalC2.ScheduledTasksPropTest do
   defp ok?(state, {:call, _, :bad_edit, [id]}, result) do
     if state.tasks[id] == nil,
       do: result == :gone,
-      else: match?({:refused, {:error, _}, {:error, _}}, result)
+      else: match?({:refused, {:error, _}, {:error, _}, {:error, _}}, result)
+  end
+
+  # The snapshot a removal the view never held staled told nobody, and a
+  # watcher is still answered with every task.
+  defp ok?(state, {:call, _, :absent_removal, []}, result) do
+    case result do
+      {:absent_removal, :stale, false, watcher_ids} ->
+        Enum.sort(watcher_ids) == Enum.sort(Map.keys(state.tasks))
+
+      _ ->
+        false
+    end
   end
 
   # The stale snapshot was refused and told nobody, and what a watcher is
@@ -549,14 +564,15 @@ defmodule HalC2.ScheduledTasksPropTest do
     {:ok, tasks, []}
   end
 
-  # The flow editor emptying a task's prompt, then its project: both refused.
+  # The flow editor emptying a task's prompt, then its project, then
+  # giving its schedule an interval under a minute: all refused.
   def bad_edit(id) do
     flush()
 
-    send =
+    nodes =
       case HalC2.Flows.get(id) do
         nil ->
-          nil
+          []
 
         _flow ->
           id
@@ -565,29 +581,52 @@ defmodule HalC2.ScheduledTasksPropTest do
           |> HalC2.Flows.graph()
           |> Map.get(:nodes)
           |> Map.values()
-          |> Enum.find(
-            &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
-          )
       end
 
-    result =
-      case send do
-        nil ->
-          :gone
+    send =
+      Enum.find(
+        nodes,
+        &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+      )
 
-        send ->
-          edit = fn config ->
+    schedule = Enum.find(nodes, &(&1["type"] == "trigger.schedule"))
+
+    result =
+      case {send, schedule} do
+        {%{}, %{}} ->
+          edit = fn node, config ->
             HalC2.Flows.update_node(%{
               "flowId" => id,
-              "nodeId" => send["id"],
+              "nodeId" => node["id"],
               "config" => config
             })
           end
 
-          {:refused, edit.(%{"prompt" => ""}), edit.(%{"projectId" => nil})}
+          {:refused, edit.(send, %{"prompt" => ""}), edit.(send, %{"projectId" => nil}),
+           edit.(schedule, %{"everyMs" => 30_000, "timeOfDay" => nil})}
+
+        _ ->
+          :gone
       end
 
     result |> wrap() |> finish()
+  end
+
+  # A whole-view snapshot in flight while a flow that is no task in the
+  # view is removed from it, as a task deleted at startup is before its
+  # entry first reaches the view: the snapshot is stale, not applied.
+  def absent_removal do
+    flush()
+    :ok = ScheduledTasks.refresh_all()
+    flush()
+    generation = GenServer.call(ScheduledTasks, :view_generation)
+    snapshot = :sys.get_state(ScheduledTasks).view
+    :ok = ScheduledTasks.refresh_flow("no-such-flow")
+    reply = GenServer.call(ScheduledTasks, {:refresh_view, generation, snapshot})
+    told = told?()
+    {:ok, merged} = ScheduledTasks.subscribe(self())
+
+    {:absent_removal, reply, told, Enum.map(merged, & &1["id"])} |> wrap() |> finish()
   end
 
   # A whole-view snapshot taken before a task's change (its flow's
