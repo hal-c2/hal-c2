@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
 import HalC2.Bricks
@@ -74,7 +73,9 @@ Item {
                 Layout.fillWidth: true
             }
 
-            Button {
+            ShellButton {
+                subtle: true
+                iconName: "refresh-cw"
                 text: qsTr("Refresh")
                 enabled: !part.busy
                 onClicked: part.ask("list", {})
@@ -131,7 +132,8 @@ Item {
                     }
                 }
 
-                Button {
+                ShellButton {
+                    subtle: row.open
                     text: row.open ? qsTr("Close") : qsTr("Open")
                     enabled: !part.busy && part.threadId.length > 0
                     onClicked: {
