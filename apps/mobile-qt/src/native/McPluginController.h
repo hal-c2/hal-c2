@@ -57,6 +57,9 @@ public:
   // runs on `environment`, or until that environment's plugins are known. Once
   // the plugin stops or goes, its threads are listed like any other.
   bool keepsUnlisted(const QString& environment, const QString& id) const;
+  // Whether plugin `id` runs on any environment: what a core entry point the
+  // plugin owns (a command, a settings row) follows.
+  bool isRunning(const QString& id) const;
 
   // Asks plugin `id` on `environment` (`plugins.call`); the answer comes as
   // `answered(request, result, error)`.

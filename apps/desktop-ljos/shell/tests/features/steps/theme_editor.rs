@@ -1,0 +1,190 @@
+//! The Theme editor as a plugin (features/plugins/theme-editor.feature): the
+//! real package in plugins/theme-editor, run by a fake MC part that does
+//! nothing (the plugin has no MC code), and core without it — themes still
+//! picked and drawn, the editor's entry points gone. The editor's own
+//! behaviour is theme_library's (features/navigation/theme-editor.feature),
+//! whose Background runs the plugin headlessly here.
+
+use hal_c2_shell::commands::Commands;
+use hal_c2_shell::controllers::settings::Settings;
+use hal_c2_shell::controllers::theme::Themes;
+use ljos::prelude::Engine;
+use serde_json::{Value, json};
+
+use super::mc_plugin::{
+    FakePluginPart, entry_of, manifest, named, package, run_fake_plugin, run_fake_plugin_headless,
+};
+use super::plugin::{click_item, shell};
+use crate::brick::Brick;
+use crate::expect;
+use crate::harness::{Outcome, Q, Steps, text};
+use crate::world::World;
+
+const ID: &str = "theme-editor";
+
+fn run_plugin(world: &mut World, headless: bool) -> Outcome {
+    let package = package(ID);
+    let read = manifest(&package)?;
+    let part = FakePluginPart {
+        package,
+        ..FakePluginPart::default()
+    };
+    let entry = entry_of(ID, &read, &json!({}));
+    if headless {
+        run_fake_plugin_headless(world, entry, part)
+    } else {
+        run_fake_plugin(world, entry, part)
+    }
+}
+
+fn themes<R>(world: &World, f: impl FnOnce(&mut Themes, &Engine) -> R) -> Outcome<R> {
+    world.with::<Themes, R>(f)
+}
+
+/// Settings → Appearance as the page draws it, over this world's state.
+fn appearance(world: &mut World) -> Outcome<Brick> {
+    Brick::show(
+        world,
+        "import QtQuick\nimport HalC2.Bricks\nAppearanceSettings { width: 720; height: 900 }\n",
+        720.0,
+        900.0,
+    )?;
+    crate::brick::shown(world)
+}
+
+fn visible(world: &mut World, brick: Brick, object_name: &str) -> bool {
+    brick.find_visible(world, object_name).ok().flatten().is_some()
+}
+
+/// Every object name the editor adds to a theme's row, and the heading's.
+fn editor_names(world: &World) -> Vec<String> {
+    let mut names = vec![
+        "newTheme".to_owned(),
+        "importTheme".to_owned(),
+        "duplicate:hal-c2".to_owned(),
+        "removeSelected".to_owned(),
+    ];
+    if let Ok(available) = themes(world, |t, _| t.available()) {
+        for theme in available {
+            let id = text(&theme["id"]);
+            for action in ["duplicate", "edit", "export", "remove", "select"] {
+                names.push(format!("{action}:{id}"));
+            }
+        }
+    }
+    names
+}
+
+fn palette_has(world: &World, title: &str) -> bool {
+    Commands::of(world.engine())
+        .rows()
+        .iter()
+        .any(|row| row.title == title && row.listed && row.enabled)
+}
+
+pub fn register(steps: &mut Steps) {
+    steps.step("the Theme editor plugin is running", |world, _, _| {
+        run_plugin(world, true)
+    });
+    steps.step("the Theme editor plugin starts running", |world, _, _| {
+        run_plugin(world, false)
+    });
+    // Nothing to fake: no environment in these steps runs it until one does.
+    steps.step("the Theme editor plugin is not running", |world, _, _| {
+        shell(world).map(|_| ())
+    });
+    steps.step("no environment runs the Theme editor plugin", |world, _, _| {
+        shell(world).map(|_| ())
+    });
+
+    steps.step(&format!("the user made the theme {Q}"), |world, c, _| {
+        let settings = Settings::of(world.engine());
+        let mut custom = settings
+            .device()
+            .get("customThemes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let id = c[0].to_lowercase().replace(' ', "-");
+        custom.push(json!({"id": id, "label": c[0], "appearance": "dark",
+            "colors": {"canvas": "#102030", "accent": "#88c0d0"}}));
+        let written = settings.write_device(world.engine(), "customThemes", Value::Array(custom));
+        expect!(written, "{}", settings.device_error());
+        world.pump()
+    });
+
+    steps.step(
+        &format!("{Q} can be picked and the app draws with it"),
+        |world, c, _| {
+            let id = c[0].to_lowercase().replace(' ', "-");
+            let brick = appearance(world)?;
+            let use_name = format!("use:{id}");
+            let Some(row) = named(world, brick, &use_name) else {
+                crate::fail!("Appearance has no {}", use_name)
+            };
+            click_item(world, row)?;
+            world.wait_for_with(
+                move |w| themes(w, |t, _| t.resolved_id()).unwrap_or_default() == id,
+                |w| {
+                    format!(
+                        "the shell draws {}",
+                        themes(w, |t, _| t.resolved_id()).unwrap_or_default()
+                    )
+                },
+            )
+        },
+    );
+
+    steps.step(
+        "Appearance offers no way to create, edit, duplicate, import, export or remove a theme",
+        |world, _, _| {
+            let brick = appearance(world)?;
+            world.sync()?;
+            let offered: Vec<String> = editor_names(world)
+                .into_iter()
+                .filter(|name| visible(world, brick, name))
+                .collect();
+            expect!(offered.is_empty(), "Appearance still offers {}", offered.join(", "));
+            Ok(())
+        },
+    );
+
+    steps.step(&format!("{Q} can be edited"), |world, c, _| {
+        let id = c[0].to_lowercase().replace(' ', "-");
+        let brick = appearance(world)?;
+        let edit = format!("edit:{id}");
+        world.wait_for_with(
+            move |w| visible(w, brick, &edit),
+            |_| "the theme's Edit to show".to_owned(),
+        )
+    });
+
+    steps.step(&format!("the command palette has no {Q}"), |world, c, _| {
+        world.sync()?;
+        expect!(!palette_has(world, &c[0]), "the palette still lists {}", c[0]);
+        Ok(())
+    });
+    steps.step(&format!("the command palette has {Q}"), |world, c, _| {
+        let title = c[0].clone();
+        world.wait_for_with(
+            move |w| palette_has(w, &title),
+            |_| "the palette to list the editor's toggle".to_owned(),
+        )
+    });
+
+    steps.step("the user toggles the theme editor", |world, _, _| {
+        let ran = Commands::of(world.engine()).run(world.engine(), "themeEditor.toggle");
+        expect!(ran, "themeEditor.toggle is not registered");
+        world.pump()
+    });
+    steps.step("the editor is drawn over the window", |world, _, _| {
+        let brick = shell(world)?;
+        world.wait_for_with(
+            move |w| {
+                named(w, brick, "themeEditor")
+                    .is_some_and(|editor| brick.flag(w, editor, "opened"))
+            },
+            |_| "the theme editor to open over the window".to_owned(),
+        )
+    });
+}

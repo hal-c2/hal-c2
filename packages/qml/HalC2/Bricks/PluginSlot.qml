@@ -5,6 +5,8 @@ import HalC2.Shell
 // Its children are the built-in content: shown alone when no plugin
 // contributes, and then by `mode`: "replace" puts the contributions in its
 // place, "append" after it, "single_winner" only the first by plugin order.
+// A slot that `fill`s hands each contribution the slot's whole area instead
+// of a cell in a row (the window's overlays: a part over everything).
 //
 //   PluginSlot { name: "statusbar"; Text { text: qsTr("Ready") } }
 Item {
@@ -12,6 +14,7 @@ Item {
 
     property string name: ""
     property string mode: "replace"
+    property bool fill: false
     // Handed to contributions that declare `property var slotData`.
     property var slotData: ({})
     property bool vertical: false
@@ -29,7 +32,13 @@ Item {
         const shown = [];
         const offered = slot.name.length > 0 ? PluginRegistry.contributionsFor(slot.name) : [];
         for (const contribution of slot.mode === "single_winner" ? offered.slice(0, 1) : offered) {
-            const item = contribution.delegate.createObject(content, contribution.given ?? {});
+            const holder = slot.fill ? fillContent : content;
+            const given = Object.assign({}, contribution.given ?? {});
+            if (slot.fill && contribution.mc === true)
+                given.fill = true;
+            const item = contribution.delegate.createObject(holder, given);
+            if (slot.fill && item !== null && item instanceof Item)
+                item.anchors.fill = holder;
             if (contribution.mc === true && item !== null) {
                 // An MC plugin's part is a PluginPart, which loads its file itself.
                 if (item.slotData !== undefined)
@@ -59,9 +68,10 @@ Item {
         slot.shown = shown;
     }
 
-    implicitWidth: content.implicitWidth
-    implicitHeight: content.implicitHeight
+    implicitWidth: slot.fill ? 0 : content.implicitWidth
+    implicitHeight: slot.fill ? 0 : content.implicitHeight
     onModeChanged: rebuild()
+    onFillChanged: rebuild()
     Component.onCompleted: {
         PluginRegistry.mount(slot.name, 1);
         rebuild();
@@ -75,8 +85,17 @@ Item {
         }
     }
 
+    Item {
+        id: fillContent
+
+        anchors.fill: parent
+        visible: slot.fill
+    }
+
     Grid {
         id: content
+
+        visible: !slot.fill
 
         rows: slot.vertical ? -1 : 1
         columns: slot.vertical ? 1 : -1

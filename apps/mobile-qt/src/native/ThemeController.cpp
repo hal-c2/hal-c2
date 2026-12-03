@@ -18,6 +18,7 @@
 
 #include "KeybindingController.h"
 #include "Keybindings.h"
+#include "McPluginController.h"
 #include "MenuController.h"
 #include "NativeShell.h"
 #include "SettingsController.h"
@@ -383,6 +384,34 @@ void ThemeController::activate() {
   commands->add(editor, tr("Toggle theme editor"), [this] { setEditorOpen(!m_editorOpen); });
   commands->setTerms(editor, {QStringLiteral("theme"), QStringLiteral("appearance"), QStringLiteral("colors"),
                               QStringLiteral("palette"), QStringLiteral("customize")});
+  // The editor is the Theme editor plugin's; picking themes above is core's own.
+  if (auto* plugins = NativeShell::of(this)->controller<McPluginController>())
+    connect(plugins, &McPluginController::runningChanged, this, &ThemeController::followEditorPlugin);
+  followEditorPlugin();
+}
+
+void ThemeController::followEditorPlugin() {
+  const auto* plugins = NativeShell::of(this)->controller<McPluginController>();
+  const bool running = plugins && plugins->isRunning(QStringLiteral("theme-editor"));
+  if (auto* keybindings = NativeShell::of(this)->controller<KeybindingController>()) {
+    auto* commands = keybindings->commands();
+    const QString editor = QStringLiteral("themeEditor.toggle");
+    commands->setListed(editor, running);
+    commands->setEnabled(editor, running);
+  }
+  if (!running && m_editorOpen) setEditorOpen(false);
+}
+
+void ThemeController::setImportOpen(bool open) {
+  if (open == m_importOpen) return;
+  m_importOpen = open;
+  emit importOpenChanged();
+}
+
+void ThemeController::setExportId(const QString& id) {
+  if (id == m_exportId) return;
+  m_exportId = id;
+  emit exportIdChanged();
 }
 
 void ThemeController::setEditorOpen(bool open) {

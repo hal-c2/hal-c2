@@ -34,6 +34,7 @@ use crate::bridge::Bridge;
 use crate::commands::{Choice, Commands};
 use crate::controller::{self, Controller, Init};
 use crate::controllers::keybindings::APPEARANCE_CYCLE;
+use crate::controllers::mc_plugin;
 use crate::controllers::menus::{Answer, Menus};
 use crate::controllers::settings::{Settings, same_map};
 use crate::controllers::toasts::Toasts;
@@ -363,6 +364,14 @@ pub struct ThemesObject {
     /// The labels of the themes an import would replace.
     #[qml(notify, readonly)]
     import_conflicts: Value,
+    /// Whether the import dialog is open: Appearance asks, the Theme editor
+    /// plugin's part shows it and writes it back as it closes.
+    #[qml(notify)]
+    import_open: bool,
+    /// The theme Appearance asks the plugin's part to export; "" for none,
+    /// and the part writes "" back once it has asked where to.
+    #[qml(notify)]
+    export_id: Atom,
 }
 
 impl Default for ThemesObject {
@@ -383,6 +392,8 @@ impl Default for ThemesObject {
             picked: Value::Undefined,
             import_error: Atom::from(""),
             import_conflicts: Value::Undefined,
+            import_open: false,
+            export_id: Atom::from(""),
         }
     }
 }
@@ -1830,6 +1841,9 @@ impl Controller for Themes {
             ],
         );
 
+        // The editor is the Theme editor plugin's: its toggle is listed and
+        // runs only while the plugin runs on an environment, and an open
+        // editor closes when it stops. Picking themes above is core's own.
         let editor = "themeEditor.toggle";
         commands.add(
             engine,
@@ -1841,6 +1855,23 @@ impl Controller for Themes {
             editor,
             &["theme", "appearance", "colors", "palette", "customize"],
         );
+        let follow_editor = |engine: &Engine, view: &View| {
+            let running = mc_plugin::is_running(engine, "theme-editor");
+            let commands = Commands::of(engine);
+            commands.set_listed(engine, editor, running);
+            commands.set_enabled(engine, editor, running);
+            if !running && view.editor_open.get() {
+                view.set_editor_open(engine, false);
+            }
+        };
+        follow_editor(engine, &self.view);
+        let weak = Rc::downgrade(&self.view);
+        mc_plugin::on_running_changed(engine, move |engine| {
+            if let Some(view) = weak.upgrade() {
+                view.bridge
+                    .if_open(engine, || follow_editor(engine, &view));
+            }
+        });
     }
 
     fn handle(&mut self, engine: &Engine, action: &str, payload: &Json) -> bool {

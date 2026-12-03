@@ -98,6 +98,13 @@ pub fn keeps_unlisted(engine: &Engine, environment: &str, id: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// Whether plugin `id` runs on any environment: what a core entry point the
+/// plugin owns (a command, a settings row) follows. False while no
+/// environment's plugins are known, and when the controller is absent.
+pub fn is_running(engine: &Engine, id: &str) -> bool {
+    controller::with::<McPlugin, _>(engine, |c, _| c.is_running(id)).unwrap_or(false)
+}
+
 /// The published pages, for the window's tabs.
 pub fn pages(engine: &Engine) -> Vec<Json> {
     controller::with::<McPlugin, _>(engine, |c, _| c.pages.clone()).unwrap_or_default()
@@ -693,6 +700,10 @@ impl McPlugin {
             // News of the member may have come while the shape was out.
             self.follow(engine);
         }
+    }
+
+    pub fn is_running(&self, id: &str) -> bool {
+        self.running.values().any(|ids| ids.contains(id))
     }
 
     pub fn keeps_unlisted(&self, environment: &str, id: &str) -> bool {

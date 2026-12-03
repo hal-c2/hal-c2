@@ -130,6 +130,12 @@ void McPluginController::refused(const QString& environment, int ask) {
   follow();
 }
 
+bool McPluginController::isRunning(const QString& id) const {
+  for (const QSet<QString>& ids : m_running)
+    if (ids.contains(id)) return true;
+  return false;
+}
+
 bool McPluginController::keepsUnlisted(const QString& environment, const QString& id) const {
   const auto it = m_running.constFind(environment);
   return it == m_running.cend() || it->contains(id);

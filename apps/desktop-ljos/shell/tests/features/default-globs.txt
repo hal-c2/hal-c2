@@ -286,6 +286,7 @@ plugins/plugin-contributions.feature
 plugins/turn-hooks.feature
 plugins/token-economizer-*.feature
 plugins/cliproxyapi.feature
+plugins/theme-editor.feature
 navigation/qt-shell-backlog.feature:A device tab streams a device screen
 navigation/qt-shell-backlog.feature:Opening a folder*
 desktop/shell-host.feature:A screenshot taken without a display shows the app's window

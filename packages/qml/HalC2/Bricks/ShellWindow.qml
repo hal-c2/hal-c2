@@ -152,12 +152,13 @@ Window {
 
     CommandPalette {}
 
-    // The theme editor (Themes.editorOpen): the palette's "Toggle theme
-    // editor", its shortcut, and Settings → Appearance open it.
-    ThemeEditor {}
-
-    // Its colour picker: over the layout, under the menus and dialogs.
-    ThemeInspector {
+    // What plugins lay over the whole window (the Theme editor's editor and
+    // colour picker): over the layout, under the menus and dialogs. Empty
+    // while no plugin contributes.
+    PluginSlot {
+        objectName: "windowOverlaysSlot"
+        name: "window.overlays"
+        fill: true
         anchors.fill: parent
     }
 

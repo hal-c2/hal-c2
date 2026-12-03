@@ -2192,6 +2192,22 @@ pub fn register(steps: &mut Steps) {
 // What PluginSteps and the steps files of the plugins' own features share
 // (Plugins.h).
 
+/// `run_fake_plugin` without showing the shell window: the client lists the
+/// plugin running (so what follows it — a command's listing, a settings
+/// page's rows — follows), for scenarios that draw their own bricks.
+pub fn run_fake_plugin_headless(world: &mut World, entry: Json, part: FakePluginPart) -> Outcome {
+    let id = text(&entry["id"]);
+    fake(world).parts.insert(id.clone(), part);
+    let environment = world.mc.environment_id.clone();
+    publish_plugin(world, &environment, entry);
+    if world.shell_subscriptions() == 0 {
+        world.connect()?;
+        world.sync()?;
+    }
+    announce(world);
+    wait_status(world, &id, "running")
+}
+
 /// The scenario's MC runs the plugin `entry` (as `plugins` lists it) with
 /// `part` as its MC part, and the client lists it running.
 pub fn run_fake_plugin(world: &mut World, entry: Json, part: FakePluginPart) -> Outcome {

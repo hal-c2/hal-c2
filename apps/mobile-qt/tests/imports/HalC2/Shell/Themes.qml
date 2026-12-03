@@ -20,6 +20,8 @@ QtObject {
     property var picked: ({})
     property string importError: ""
     property var importConflicts: []
+    property bool importOpen: false
+    property string exportId: ""
     property var calls: []
     // restoreDefaults fails, as a device that cannot save does.
     property bool failSaves: false
@@ -122,6 +124,8 @@ QtObject {
         editing = {};
         opened = {};
         editorOpen = false;
+        importOpen = false;
+        exportId = "";
         calls = [];
     }
 }
