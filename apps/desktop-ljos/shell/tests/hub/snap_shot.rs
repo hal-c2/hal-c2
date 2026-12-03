@@ -418,6 +418,41 @@ fn the_shortcut_is_bound_only_while_capture_is_on() {
     assert_eq!(page(&hub)["enabled"], false);
 }
 
+/// The snapshot plugin's listing on env-1, as its MC publishes it.
+fn snapshot_entry(status: &str) -> Json {
+    json!({
+        "id": "snapshot", "name": "Snap Shot", "status": status,
+        "settings": {"enabled": true, "shortcut": chord()},
+        "contributes": {
+            "globalShortcuts": [{"id": "capture", "label": "Capture", "action": "capture"}],
+            "attachToDraft": true,
+        },
+    })
+}
+
+fn list_snapshot(hub: &Hub, status: &str) {
+    hub.mc.frame(
+        &hub.engine,
+        "plugins",
+        "env-1",
+        json!({"t": "plugins", "plugins": [snapshot_entry(status)]}),
+    );
+    hub.with_controller::<SnapShot, _>(|c, e| c.follow_now(e));
+}
+
+#[test]
+fn the_plugin_governs_capture_while_the_mc_lists_it() {
+    let (hub, desktop) = rig("plugin-governs", portal("hyprland"));
+    // No plugin listed yet: the device rows govern, and capture is off.
+    assert!(desktop.borrow().bound.is_none());
+    list_snapshot(&hub, "running");
+    assert_eq!(desktop.borrow().bound.as_deref(), Some("CTRL+SHIFT+2"));
+    // Turning the plugin off releases the shortcut even though its own
+    // capture switch is still on.
+    list_snapshot(&hub, "disabled");
+    assert!(desktop.borrow().bound.is_none());
+}
+
 #[test]
 fn a_capture_joins_the_shown_thread_draft() {
     let (hub, desktop) = rig("capture", portal("hyprland"));

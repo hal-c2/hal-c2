@@ -39,6 +39,7 @@ use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::composer;
 use crate::controllers::drafts;
 use crate::controllers::keybindings::Keymap;
+use crate::controllers::mc_plugin;
 use crate::controllers::navigation::{self, Navigation, Route};
 use crate::controllers::settings::Settings;
 use crate::controllers::sidebar;
@@ -145,6 +146,13 @@ pub struct SnapShot {
     config: Option<Arc<Mutex<Config>>>,
     job: Option<JoinHandle<Done>>,
     flow: ConfigFlow,
+    /// Plugin settings saved but not yet read back from the MC's listing
+    /// of the snapshot plugin, by the plugin's key: a save is a round trip
+    /// and the wizard reads what it just wrote.
+    plugin_overlay: std::cell::RefCell<HashMap<String, Json>>,
+    /// The device's old `snapShot*` rows have been offered to the snapshot
+    /// plugin (its settings saved, the plugin turned on) on this run.
+    plugin_migration_sent: bool,
 }
 
 /// Runs `f` on the controller once no controller is running: what a
@@ -330,6 +338,12 @@ fn app_active(engine: &Engine) -> bool {
 impl SnapShot {
     /// Replaces the backend: main.rs gives the platform's once the shell
     /// runs, and tests a fake. The shortcut the old one held is let go.
+    /// Follows the settings and the plugin's listing again, as a change to
+    /// either does; the tests drive a new listing through it.
+    pub fn follow_now(&mut self, engine: &Engine) {
+        self.follow(engine);
+    }
+
     pub fn set_backend(&mut self, engine: &Engine, backend: Box<dyn Backend>) {
         let events = self.backend.release();
         self.apply(engine, events);
@@ -381,6 +395,47 @@ impl SnapShot {
     }
 
     // --- Settings ---------------------------------------------------------------
+    //
+    // Snap Shot is the bundled `snapshot` plugin: capture's switch, shortcut
+    // and cues are that plugin's settings on the MC this device serves, and
+    // this controller is the desktop's handler for its contributed global
+    // shortcut. While that MC lists the plugin, its settings govern and
+    // saves go to it; an MC from before the plugin (a cluster mid-upgrade,
+    // or no MC yet) leaves the device's old `snapShot*` rows governing, as
+    // they did when Snap Shot was core.
+
+    /// The plugin's key for a row of the old core settings.
+    fn plugin_key(key: &str) -> Option<&'static str> {
+        Some(match key {
+            "snapShotEnabled" => "enabled",
+            "snapShotIncludeAccessibility" => "includeAccessibility",
+            "snapShotShortcut" => "shortcut",
+            "snapShotPlaySound" => "playSound",
+            "snapShotSound" => "sound",
+            "snapShotFlash" => "flash",
+            "snapShotAnimations" => "animations",
+            _ => return None,
+        })
+    }
+
+    fn environment(engine: &Engine) -> Option<String> {
+        controller::mc(engine).map(|mc| mc.environment())
+    }
+
+    /// The snapshot plugin's listing on this device's MC, when it has one.
+    fn plugin(&self, engine: &Engine) -> Option<Json> {
+        let environment = Self::environment(engine)?;
+        mc_plugin::plugin_entry(engine, &environment, "snapshot")
+    }
+
+    fn plugin_governs(&self, engine: &Engine) -> bool {
+        self.plugin(engine).is_some()
+    }
+
+    fn plugin_running(&self, engine: &Engine) -> bool {
+        self.plugin(engine)
+            .is_some_and(|entry| text(&entry, "status") == "running")
+    }
 
     fn setting(&self, engine: &Engine, key: &str) -> Json {
         if key == RESUME {
@@ -388,6 +443,20 @@ impl SnapShot {
                 .setting(engine, key)
                 .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
                 .unwrap_or_else(|| json!(self.resume));
+        }
+        if let Some(plugin_key) = Self::plugin_key(key)
+            && let Some(entry) = self.plugin(engine)
+        {
+            if let Some(saved) = self.plugin_overlay.borrow().get(plugin_key) {
+                return saved.clone();
+            }
+            return entry
+                .get("settings")
+                .and_then(|settings| settings.get(plugin_key))
+                .cloned()
+                .unwrap_or_else(|| {
+                    Settings::of(engine).default_of(key).unwrap_or(Json::Null)
+                });
         }
         Settings::of(engine)
             .setting(engine, key)
@@ -398,7 +467,95 @@ impl SnapShot {
         if key == RESUME {
             self.resume = value.as_str().unwrap_or_default().to_owned();
         }
+        if let Some(plugin_key) = Self::plugin_key(key)
+            && let Some(entry) = self.plugin(engine)
+            && let Some(environment) = Self::environment(engine)
+        {
+            self.plugin_overlay
+                .borrow_mut()
+                .insert(plugin_key.to_owned(), value);
+            let mut settings = entry
+                .get("settings")
+                .and_then(Json::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (saved_key, saved) in self.plugin_overlay.borrow().iter() {
+                settings.insert(saved_key.clone(), saved.clone());
+            }
+            mc_plugin::save_plugin_settings(
+                engine,
+                &environment,
+                "snapshot",
+                Json::Object(settings),
+            );
+            return;
+        }
         Settings::of(engine).set(engine, key, value);
+    }
+
+    /// Takes this device's old rows over to the plugin, once: a user who
+    /// had capture on keeps it (the plugin is turned on with exactly the
+    /// two permissions the core feature exercised, as its MC migration
+    /// does for settings the MC held), and the rows go once the plugin
+    /// runs with them.
+    fn migrate_device_settings(&mut self, engine: &Engine) {
+        let (Some(entry), Some(environment)) = (self.plugin(engine), Self::environment(engine))
+        else {
+            return;
+        };
+        let settings = Settings::of(engine);
+        let legacy_on = settings
+            .setting(engine, "snapShotEnabled")
+            .is_some_and(|value| value.as_bool() == Some(true));
+        if text(&entry, "status") == "running" {
+            if self.plugin_migration_sent && legacy_on {
+                for key in [
+                    "snapShotEnabled",
+                    "snapShotIncludeAccessibility",
+                    "snapShotShortcut",
+                    "snapShotPlaySound",
+                    "snapShotSound",
+                    "snapShotFlash",
+                    "snapShotAnimations",
+                ] {
+                    if let Some(default) = settings.default_of(key) {
+                        settings.set(engine, key, default);
+                    }
+                }
+            }
+            return;
+        }
+        if !legacy_on || self.plugin_migration_sent {
+            return;
+        }
+        self.plugin_migration_sent = true;
+        let mut moved = entry
+            .get("settings")
+            .and_then(Json::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for key in [
+            "snapShotEnabled",
+            "snapShotIncludeAccessibility",
+            "snapShotShortcut",
+            "snapShotPlaySound",
+            "snapShotSound",
+            "snapShotFlash",
+            "snapShotAnimations",
+        ] {
+            if let (Some(plugin_key), Some(value)) =
+                (Self::plugin_key(key), settings.setting(engine, key))
+            {
+                moved.entry(plugin_key.to_owned()).or_insert(value);
+            }
+        }
+        mc_plugin::save_plugin_settings(engine, &environment, "snapshot", Json::Object(moved));
+        mc_plugin::enable_plugin(
+            engine,
+            &environment,
+            "snapshot",
+            &["globalShortcuts", "drafts:attach"],
+        );
     }
 
     fn on(&self, engine: &Engine, key: &str) -> bool {
@@ -406,6 +563,11 @@ impl SnapShot {
     }
 
     fn enabled(&self, engine: &Engine) -> bool {
+        // With the plugin listed, capture is on only while it runs and its
+        // own switch is on: turning the plugin off releases the shortcut.
+        if self.plugin_governs(engine) {
+            return self.plugin_running(engine) && self.on(engine, "snapShotEnabled");
+        }
         self.on(engine, "snapShotEnabled")
     }
 
@@ -449,7 +611,14 @@ impl SnapShot {
     }
 
     fn panel_open(&self, engine: &Engine) -> bool {
-        navigation::shown(engine) == Route::Settings(SECTION.to_owned())
+        match navigation::shown(engine) {
+            Route::Settings(section) => {
+                section == SECTION
+                    || (section.starts_with("/settings/plugin/")
+                        && section.ends_with("/snapshot"))
+            }
+            _ => false,
+        }
     }
 
     /// Setup is waiting on the desktop and cannot be left or stepped through.
@@ -473,6 +642,7 @@ impl SnapShot {
         if !self.active {
             return;
         }
+        self.migrate_device_settings(engine);
         let include = self.include_accessibility(engine);
         self.backend.set_include_accessibility(include);
         if self.enabled(engine) || self.panel_open(engine) || !self.resume_mark(engine).is_empty() {
@@ -2050,6 +2220,8 @@ impl Controller for SnapShot {
             config: None,
             job: None,
             flow: ConfigFlow::default(),
+            plugin_overlay: std::cell::RefCell::new(HashMap::new()),
+            plugin_migration_sent: false,
         }
     }
 
@@ -2058,6 +2230,14 @@ impl Controller for SnapShot {
             self.active = true;
             let me = self.me.clone();
             Settings::of(engine).on_device_changed(move |e| later(e, &me, |c, e| c.follow(e)));
+            // The snapshot plugin's listing (running, its settings) is what
+            // capture follows while the MC has it.
+            let me = self.me.clone();
+            mc_plugin::on_running_changed(engine, move |e| later(e, &me, |c, e| c.follow(e)));
+            let me = self.me.clone();
+            self.bridge.watch(engine, "mcPlugins", move |e, _| {
+                later(e, &me, |c, e| c.follow(e));
+            });
             // Where the window is, and whether the page is open.
             let me = self.me.clone();
             self.bridge.watch(engine, "route", move |e, _| {

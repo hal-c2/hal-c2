@@ -1,5 +1,10 @@
 # SnapShots
 
+SnapShots are the bundled **Snap Shot** plugin's: it ships with HAL-C2, and you
+turn it on and set it up in **Settings** > **Plugins** > **Snap Shot**. Turning
+the plugin off releases its shortcut. If you had SnapShots on before it became
+a plugin, it is on after the update with your shortcut and cues moved into it.
+
 A SnapShot captures the window you are working in and attaches it to your current draft. The
 attachment carries the app name and window title, and when available the app icon and the window's
 accessibility data (its controls, text, and their positions in the image). Agents can use that data
@@ -14,7 +19,7 @@ X11 sessions are not supported.
 
 ## Turning it on
 
-Open **Settings** > **SnapShots** and turn the feature on. Setup has two steps: allow capture, then
+Open **Settings** > **Plugins** > **Snap Shot**, turn the plugin on, then open its settings and turn capture on. Setup has two steps: allow capture, then
 choose a shortcut. Each step shows only what your desktop needs. **Finish later** turns capture back
 off but keeps anything you already installed, so you can resume where you left off.
 

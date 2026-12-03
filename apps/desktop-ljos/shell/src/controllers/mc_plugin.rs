@@ -103,6 +103,53 @@ pub fn pages(engine: &Engine) -> Vec<Json> {
     controller::with::<McPlugin, _>(engine, |c, _| c.pages.clone()).unwrap_or_default()
 }
 
+/// One environment's listing of plugin `id` (`PluginEntry`), for a native
+/// handler of a plugin contribution (the snapshot plugin's global
+/// shortcut is the desktop's to hold): whether it runs, what it was
+/// granted and its settings are what such a handler follows. `None` while
+/// that environment's plugins are not known, or when it has no such
+/// plugin (an MC from before it, in a cluster mid-upgrade).
+pub fn plugin_entry(engine: &Engine, environment: &str, id: &str) -> Option<Json> {
+    controller::with::<McPlugin, _>(engine, |c, _| {
+        c.plugins
+            .get(environment)?
+            .iter()
+            .find(|entry| text(entry, "id") == id)
+            .cloned()
+    })
+    .flatten()
+}
+
+/// Whether `environment`'s plugins are known at all, so a handler can tell
+/// "no such plugin there" from "not heard from it yet".
+pub fn plugins_known(engine: &Engine, environment: &str) -> bool {
+    controller::with::<McPlugin, _>(engine, |c, _| c.plugins.contains_key(environment))
+        .unwrap_or(false)
+}
+
+/// Saves plugin `id`'s whole settings on `environment`
+/// (`plugins.saveSettings`), as its settings page does.
+pub fn save_plugin_settings(engine: &Engine, environment: &str, id: &str, settings: Json) {
+    Channel::of(engine).ask(
+        engine,
+        environment,
+        "plugins.saveSettings",
+        json!({"id": id, "settings": settings}),
+    );
+}
+
+/// Turns plugin `id` on on `environment`, accepting the permissions named
+/// (`plugins.enable`). For an upgrade migration only: the permissions it
+/// names are ones the feature it replaced already exercised.
+pub fn enable_plugin(engine: &Engine, environment: &str, id: &str, accept: &[&str]) {
+    Channel::of(engine).ask(
+        engine,
+        environment,
+        "plugins.enable",
+        json!({"id": id, "acceptPermissions": accept}),
+    );
+}
+
 fn notify(engine: &Engine, listeners: Vec<Listener>) {
     for listener in listeners {
         Bridge::of(engine).defer(engine, move |engine| listener(engine));
