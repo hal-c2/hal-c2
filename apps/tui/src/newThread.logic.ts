@@ -73,14 +73,25 @@ export function resolveInitialBranch(
   if (preferredBranch && refs.some((ref) => ref.name === preferredBranch)) {
     return preferredBranch;
   }
-  const local = refs.filter((ref) => !ref.isRemote);
   return (
-    (fromOrigin ? local.find((ref) => ref.isDefault)?.name : undefined) ??
+    (fromOrigin ? defaultBranchName(refs) : undefined) ??
     refs.find((ref) => ref.current)?.name ??
     refs.find((ref) => ref.isDefault)?.name ??
     refs[0]?.name ??
     preferredBranch
   );
+}
+
+/**
+ * The default branch by its own name: a local branch, else the remote's ref
+ * without its remote (the MC fetches `origin/<name>` for a base from origin).
+ */
+function defaultBranchName(refs: ReadonlyArray<VcsRef>): string | undefined {
+  const local = refs.find((ref) => !ref.isRemote && ref.isDefault);
+  if (local) return local.name;
+  const remote = refs.find((ref) => ref.isRemote && ref.isDefault);
+  if (!remote) return undefined;
+  return remote.remoteName ? remote.name.replace(`${remote.remoteName}/`, "") : remote.name;
 }
 
 export type NewThreadBranchSelection =
