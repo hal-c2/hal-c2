@@ -547,9 +547,6 @@ defmodule HalC2.Plugins do
     end
   end
 
-  @doc "Whether `id` is a running speech backend."
-  def speech_backend?(id), do: Enum.any?(running("speechBackend"), &(elem(&1, 0) == id))
-
   @doc """
   The running speech backends (`HalC2.Plugins.SpeechBackend`), each
   `%{"id", "languages", "streaming"}` with `"maxSeconds"` when the backend

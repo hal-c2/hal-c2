@@ -60,6 +60,40 @@ defmodule HalC2.DictationPropTest do
     end
   end
 
+  # The exec failure is rescued inside the timed task: a raise there would
+  # kill the caller by link before any error could be answered, so this
+  # also proves the caller survives every run.
+  property "a program that cannot exec answers could not run for every recording" do
+    forall recording <- recording() do
+      recording = Map.put(recording, "audio", Base.encode64("x"))
+
+      case Dictation.transcribe(recording, %{"program" => bad_program()}) do
+        {:error, message} -> message =~ "could not run"
+        _other -> false
+      end
+    end
+  end
+
+  # Only the other-exec bit: executable?/1 passes, the owner's exec check
+  # fails, and System.cmd raises inside the timed task (see the matching
+  # case in test/hal_c2/dictation_test.exs).
+  defp bad_program do
+    path = Path.join(System.tmp_dir!(), "hal-c2-dictation-bad-interpreter")
+
+    unless File.exists?(path),
+      do: File.write!(path, "#!/definitely/not/an/interpreter\necho hi\n")
+
+    File.chmod!(path, 0o001)
+    path
+  end
+
+  property "capabilities name only language tags" do
+    forall settings <- settings() do
+      %{"languages" => languages} = Dictation.speech_capabilities(settings)
+      Enum.all?(languages, &(&1 =~ ~r/\A[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*\z/))
+    end
+  end
+
   property "capabilities always name streaming false and a list of languages" do
     forall settings <- settings() do
       %{"languages" => languages, "streaming" => false, "maxSeconds" => seconds} =

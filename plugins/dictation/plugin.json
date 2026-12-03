@@ -23,7 +23,7 @@
       "label": "Its arguments",
       "type": "list",
       "default": [],
-      "description": "Arguments before the recording's file, one a line. {language} is replaced by the recording's language where one was named."
+      "description": "Arguments before the recording's file, one a line. {language} is replaced by the recording's language where one was named as a tag such as en or de-DE; anything else is dropped and the Language setting stands instead."
     },
     {
       "key": "language",

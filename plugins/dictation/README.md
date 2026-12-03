@@ -9,7 +9,9 @@ each with a program you name — the plugin ships no speech model of its own:
   file as its last argument and answers with what it prints. Any program
   with that shape works — a `whisper.cpp` or Parakeet wrapper, say:
   one audio file in, the transcript (and nothing else) on stdout, exit 0.
-  `{language}` in its arguments is replaced by the recording's language.
+  `{language}` in its arguments is replaced by the recording's language
+  where that is a language tag (such as `en` or `de-DE`); anything else is
+  dropped and the plugin's own Language setting stands instead.
   The recording exists only for the run and is deleted with it.
 - **A microphone in the composer.** The **Recording helper on each device**
   is run by the desktop's and phone's `LocalTranscriber` when the user

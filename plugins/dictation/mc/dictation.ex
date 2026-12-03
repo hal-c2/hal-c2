@@ -55,8 +55,8 @@ defmodule HalC2Plugins.Dictation do
   defp transcript(text, recording, settings) do
     %{"text" => String.trim(text)}
     |> then(fn out ->
-      case recording["language"] || language(settings) do
-        tag when is_binary(tag) and tag != "" -> Map.put(out, "language", tag)
+      case language_tag(recording["language"]) || language_tag(language(settings)) do
+        tag when is_binary(tag) -> Map.put(out, "language", tag)
         _ -> out
       end
     end)
@@ -80,18 +80,35 @@ defmodule HalC2Plugins.Dictation do
     end
   end
 
+  # The exec failure is rescued inside the task and returned as a tagged
+  # result: the task is linked, so a raise in it would take the caller down
+  # by link before Task.yield could answer, and never reach an error return.
   defp timed(program, arguments) do
-    task = Task.async(fn -> System.cmd(program, arguments, stderr_to_stdout: false) end)
+    task =
+      Task.async(fn ->
+        try do
+          {:ran, System.cmd(program, arguments, stderr_to_stdout: false)}
+        rescue
+          e in ErlangError -> {:could_not_run, Exception.message(e)}
+        end
+      end)
 
     case Task.yield(task, timeout_ms()) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {out, 0}} -> {:ok, out}
-      {:ok, {out, status}} -> {:error, failure(program, out, status)}
-      {:exit, reason} -> {:error, "The transcription program failed: #{inspect(reason)}"}
-      nil -> {:error, "The transcription program did not finish in time."}
+      {:ok, {:ran, {out, 0}}} ->
+        {:ok, out}
+
+      {:ok, {:ran, {out, status}}} ->
+        {:error, failure(program, out, status)}
+
+      {:ok, {:could_not_run, message}} ->
+        {:error, "The transcription program could not run: #{message}"}
+
+      {:exit, reason} ->
+        {:error, "The transcription program failed: #{inspect(reason)}"}
+
+      nil ->
+        {:error, "The transcription program did not finish in time."}
     end
-  rescue
-    e in ErlangError ->
-      {:error, "The transcription program could not run: #{Exception.message(e)}"}
   end
 
   defp failure(program, out, status) do
@@ -134,7 +151,19 @@ defmodule HalC2Plugins.Dictation do
                 else: {:error, "#{label} #{path} is not a program this machine can run."}
           end
       end
-    ) || :ok
+    ) || validate_language(settings)
+  end
+
+  defp validate_language(settings) do
+    case setting(settings, "language") do
+      "" ->
+        :ok
+
+      tag ->
+        if language_tag(tag),
+          do: :ok,
+          else: {:error, "Language #{tag} is not a language tag such as en or de-DE."}
+    end
   end
 
   defp program(settings) do
@@ -177,15 +206,23 @@ defmodule HalC2Plugins.Dictation do
 
   defp extension(_recording), do: "audio"
 
+  # Only a language tag is ever substituted into the program's arguments (or
+  # named in an answer): the recording's language comes from the client, so
+  # anything else is dropped and the settings' language stands instead.
   defp arguments(settings, recording) do
-    language = recording["language"] || language(settings) || ""
+    language = language_tag(recording["language"]) || language_tag(language(settings)) || ""
 
     Enum.map(setting_list(settings, "arguments"), &String.replace(&1, "{language}", language))
   end
 
+  @language_tag ~r/\A[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*\z/
+
+  defp language_tag(tag) when is_binary(tag), do: if(tag =~ @language_tag, do: tag)
+  defp language_tag(_tag), do: nil
+
   defp languages(settings) do
-    case language(settings) do
-      tag when is_binary(tag) and tag != "" -> [tag]
+    case language_tag(language(settings)) do
+      tag when is_binary(tag) -> [tag]
       _ -> []
     end
   end
