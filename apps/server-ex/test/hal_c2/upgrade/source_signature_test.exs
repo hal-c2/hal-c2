@@ -78,6 +78,31 @@ defmodule HalC2.Upgrade.SourceSignatureTest do
     assert Source.offer(@version, @platform) == nil
   end
 
+  test "a bundle genuinely signed for another version is refused everywhere",
+       %{tmp_dir: dir, key: key} do
+    archive = tarball(dir, "rolled-back", @version, key, :other_version)
+    place_in_cache(@version, archive)
+
+    # Offered first: a refused fetch drops the archive it refused.
+    assert Source.offer(@version, @platform) == nil
+    assert {:error, %{"_tag" => "ServerSelfUpdateError"}} = Source.fetch(@version, @platform)
+
+    # The operator's way in changes nothing: a signature that is present
+    # must verify for this version, local-only mark or not.
+    :ok = Source.put(@version, @platform, archive)
+    assert Source.offer(@version, @platform) == nil
+    assert {:error, %{"_tag" => "ServerSelfUpdateError"}} = Source.fetch(@version, @platform)
+  end
+
+  test "a bundle whose signature names no file is refused everywhere",
+       %{tmp_dir: dir, key: key} do
+    archive = tarball(dir, "unnamed", @version, key, :no_name)
+    place_in_cache(@version, archive)
+
+    assert Source.offer(@version, @platform) == nil
+    assert {:error, %{"_tag" => "ServerSelfUpdateError"}} = Source.fetch(@version, @platform)
+  end
+
   test "with the placeholder release key a signed published bundle is unverifiable",
        %{tmp_dir: dir, key: key} do
     Application.delete_env(:hal_c2, :minisign_public_key)
@@ -141,6 +166,15 @@ defmodule HalC2.Upgrade.SourceSignatureTest do
     assert %{"minisig" => _} = Source.offer(@version, @platform)
   end
 
+  test "a published bundle received signed for another version is refused at the finish",
+       %{tmp_dir: dir, key: key} do
+    archive = tarball(dir, "rolled-back", @version, key, :other_version)
+
+    assert {:error, reason} = receive(archive, File.read!(archive <> ".minisig"))
+    assert reason =~ "was made for #{Source.file_name("1.0.0", @platform)}"
+    refute File.exists?(cached_archive(@version))
+  end
+
   test "a published bundle received with a bad signature is refused at the finish",
        %{tmp_dir: dir, key: key} do
     archive = tarball(dir, "forged", @version, key, :wrong)
@@ -175,6 +209,23 @@ defmodule HalC2.Upgrade.SourceSignatureTest do
 
     assert {:error, %{"reason" => reason}} = Source.fetch(@version, @platform)
     assert reason =~ "no signature"
+    refute File.exists?(cached_archive(@version))
+  end
+
+  test "a download genuinely signed for another version is refused",
+       %{tmp_dir: dir, key: key} do
+    serve_release(tarball(dir, "rolled-back", @version, key, :other_version))
+
+    assert {:error, %{"reason" => reason}} = Source.fetch(@version, @platform)
+    assert reason =~ "was made for #{Source.file_name("1.0.0", @platform)}"
+    refute File.exists?(cached_archive(@version))
+  end
+
+  test "a download whose signature names no file is refused", %{tmp_dir: dir, key: key} do
+    serve_release(tarball(dir, "unnamed", @version, key, :no_name))
+
+    assert {:error, %{"reason" => reason}} = Source.fetch(@version, @platform)
+    assert reason =~ "does not name the file"
     refute File.exists?(cached_archive(@version))
   end
 
@@ -250,8 +301,9 @@ defmodule HalC2.Upgrade.SourceSignatureTest do
   # --- helpers -----------------------------------------------------------------------------
 
   # A bundle archive holding only its upgrade manifest, signed with `key`
-  # as `sign` says: correctly, over other bytes, or not at all. The
-  # signature, when any, stands beside the archive as downloads keep it.
+  # as `sign` says: correctly, over other bytes, for another version's
+  # file, naming no file, or not at all. The signature, when any, stands
+  # beside the archive as downloads keep it.
   defp tarball(dir, name, version, key, sign) do
     archive = Path.join([dir, name, Source.file_name(version, @platform)])
     File.mkdir_p!(Path.dirname(archive))
@@ -259,22 +311,32 @@ defmodule HalC2.Upgrade.SourceSignatureTest do
     entry = {~c"releases/#{version}/upgrade.json", JSON.encode!(manifest)}
     :ok = :erl_tar.create(String.to_charlist(archive), [entry], [:compressed])
 
-    signed =
+    {signed, named} =
       case sign do
         :valid ->
-          archive
+          {archive, Path.basename(archive)}
 
         :wrong ->
           other = Path.join([dir, name, "other-bytes"])
           File.write!(other, "not the bundle")
-          other
+          {other, Path.basename(archive)}
+
+        :other_version ->
+          {archive, Source.file_name("1.0.0", @platform)}
+
+        :no_name ->
+          {archive, nil}
 
         :none ->
-          nil
+          {nil, nil}
       end
 
     if signed do
-      comment = "timestamp:1735689600\tfile:#{Path.basename(archive)}"
+      comment =
+        if named,
+          do: "timestamp:1735689600\tfile:#{named}",
+          else: "timestamp:1735689600"
+
       File.write!(archive <> ".minisig", Minisign.sign_file(signed, key, comment))
     end
 

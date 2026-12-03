@@ -29,6 +29,50 @@ defmodule HalC2.MinisignTest do
     assert :ok = Minisign.verify_file(file, signature, public)
   end
 
+  test "a signature naming the expected file verifies, its other fields ignored", %{
+    bundle: file,
+    key: key,
+    public: public
+  } do
+    comment = "timestamp:1735689600\tfile:bundle.tar.gz\thashed"
+    signature = Minisign.sign_file(file, key, comment)
+    assert :ok = Minisign.verify_file(file, signature, key: public, expect_file: "bundle.tar.gz")
+    assert :ok = Minisign.verify_file(file, signature, public, expect_file: "bundle.tar.gz")
+  end
+
+  test "a signature made for another file does not verify for the expected one", %{
+    bundle: file,
+    key: key,
+    public: public
+  } do
+    older = "hal-c2-mc-1.0.0-linux-x64.tar.gz"
+    signature = Minisign.sign_file(file, key, "timestamp:1735689600\tfile:#{older}")
+
+    assert {:error, reason} =
+             Minisign.verify_file(file, signature,
+               key: public,
+               expect_file: "hal-c2-mc-2.0.0-linux-x64.tar.gz"
+             )
+
+    assert reason =~ "was made for #{older}"
+    # The signature itself is genuine; only the binding refuses it.
+    assert :ok = Minisign.verify_file(file, signature, public)
+  end
+
+  test "a signature naming no file does not verify when one is expected", %{
+    bundle: file,
+    key: key,
+    public: public
+  } do
+    signature = Minisign.sign_file(file, key, "timestamp:1735689600")
+
+    assert {:error, reason} =
+             Minisign.verify_file(file, signature, key: public, expect_file: "bundle.tar.gz")
+
+    assert reason =~ "does not name the file"
+    assert :ok = Minisign.verify_file(file, signature, public)
+  end
+
   test "a tampered file does not verify", %{bundle: file, signature: signature, public: public} do
     File.write!(file, "the bundle, such as it was")
     assert {:error, reason} = Minisign.verify_file(file, signature, public)

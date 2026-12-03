@@ -3,8 +3,10 @@ defmodule HalC2.Minisign do
   Minisign signatures over release bundles: Ed25519 over the BLAKE2b-512 of
   the file (the prehashed `ED` form `minisign -S -H` writes), with the
   trusted comment covered by the global signature. Verification checks the
-  file signature, the global signature, and that the signature's key id is
-  the trusted key's.
+  file signature, the global signature, that the signature's key id is the
+  trusted key's, and — when the caller names the asset it is installing —
+  that the trusted comment's `file:` field names that same asset, so an
+  older signed bundle cannot be served under a newer version's name.
 
   The trusted key is the minisign public key file at `release/minisign.pub`
   in the repository, read at compile time. Until a release key exists it
@@ -127,9 +129,22 @@ defmodule HalC2.Minisign do
   Verifies the minisign signature `text` over the file at `path` against
   `key` (the trusted key by default): `:ok`, or an error saying what is
   wrong with the signature.
+
+  The third argument may instead be options (`verify_file(path, text,
+  expect_file: name)`), or options may follow the key. One option:
+
+    * `:expect_file` — the name of the asset this signature must have been
+      made for: the trusted comment's `file:` field must hold exactly this
+      name, so a signature over an older release cannot be served under a
+      newer one's name. A comment naming no file or another file is
+      refused; its other fields are ignored. The key is then `:key` in
+      the options, or the trusted key.
   """
-  @spec verify_file(Path.t(), binary(), public_key() | nil) :: :ok | {:error, String.t()}
-  def verify_file(path, text, key \\ nil) do
+  @spec verify_file(Path.t(), binary(), public_key() | keyword() | nil, keyword()) ::
+          :ok | {:error, String.t()}
+  def verify_file(path, text, key \\ nil, opts \\ []) do
+    {key, opts} = if is_list(key), do: {Keyword.get(key, :key), key}, else: {key, opts}
+
     with {:ok, %{key_id: key_id, public_key: public_key}} <- resolve_key(key),
          {:ok, parsed} <- parse_signature(text),
          :ok <- check_key_id(parsed, key_id),
@@ -145,7 +160,8 @@ defmodule HalC2.Minisign do
              parsed.signature <> parsed.trusted_comment,
              parsed.global_signature,
              [public_key, :ed25519]
-           ) || {:error, "the trusted comment does not match its signature"} do
+           ) || {:error, "the trusted comment does not match its signature"},
+         :ok <- check_expected_file(parsed.trusted_comment, opts[:expect_file]) do
       :ok
     end
   end
@@ -201,6 +217,25 @@ defmodule HalC2.Minisign do
 
   defp check_key_id(%{key_id: key_id}, key_id), do: :ok
   defp check_key_id(_, _), do: {:error, "the signature was made with another key"}
+
+  # The trusted comment is only read once its global signature checks out:
+  # tab-separated `key:value` fields, of which only `file:` is read (a
+  # bare field like `hashed`, and any other key, is ignored).
+  defp check_expected_file(_comment, nil), do: :ok
+
+  defp check_expected_file(comment, expected) do
+    named =
+      for field <- String.split(comment, "\t"),
+          [key, value] <- [String.split(field, ":", parts: 2)],
+          key == "file",
+          do: value
+
+    case Enum.find(named, &(&1 != expected)) do
+      nil when named != [] -> :ok
+      nil -> {:error, "the signature does not name the file it was made for"}
+      other -> {:error, "the signature was made for #{other}, not #{expected}"}
+    end
+  end
 
   # --- hashes ---------------------------------------------------------------------
 

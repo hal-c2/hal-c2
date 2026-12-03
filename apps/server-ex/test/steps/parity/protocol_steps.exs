@@ -1186,7 +1186,8 @@ defmodule HalC2.Steps.Parity.Shapes do
       Path.join(System.tmp_dir!(), "hal-c2-parity-sign-#{System.unique_integer([:positive])}")
 
     File.write!(path, archive)
-    signature = HalC2.Minisign.sign_file(path, key, "timestamp:0\tfile:bundle.tar.gz")
+    named = HalC2.Upgrade.Source.file_name(@target, HalC2.Upgrade.platform())
+    signature = HalC2.Minisign.sign_file(path, key, "timestamp:0\tfile:#{named}")
     File.rm!(path)
     sum = Base.encode16(:crypto.hash(:sha256, archive), case: :lower)
 

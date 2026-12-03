@@ -243,6 +243,13 @@ Feature: MC self-update and release upgrades
     And the running version is unchanged
 
   @mc @priority-high
+  Scenario: A downloaded bundle signed for another version is refused
+    Given a downloaded bundle whose release signature names another version
+    When the MC updates
+    Then the update fails saying the signature was made for another version
+    And the running version is unchanged
+
+  @mc @priority-high
   Scenario: An unsigned bundle in the cache is neither installed nor handed to a peer
     Given an unsigned bundle of a published version standing in the MC's cache
     When the MC updates

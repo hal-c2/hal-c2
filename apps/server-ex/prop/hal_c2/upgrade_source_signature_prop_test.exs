@@ -2,15 +2,17 @@ defmodule HalC2.UpgradeSourceSignaturePropTest do
   @moduledoc """
   The signature gate of `HalC2.Upgrade.Source` for a published version:
   however the cache's archive, checksum, `.minisig` and local-only mark
-  are combined — put there signed, unsigned or badly signed by
-  `put/3` (the operator's own way in), written directly as a download
-  from the release URL or a peer would leave them, or taken away again —
-  fetching the version unpacks only a bundle whose signature verifies or
-  that this MC's operator put here over these very bytes, and an offer
-  to a peer is made only under a signature that verifies. An unsigned
-  or badly signed published bundle is never installed and never
-  forwarded. No peer or release URL answers here, so a refused fetch
-  also drops the archive it refused (the failed download after it).
+  are combined — put there signed, unsigned, badly signed or signed for
+  another version by `put/3` (the operator's own way in), written
+  directly as a download from the release URL or a peer would leave
+  them, or taken away again — fetching the version unpacks only a bundle
+  whose signature verifies for this version's file or that this MC's
+  operator put here over these very bytes, and an offer to a peer is
+  made only under a signature that verifies for this version's file. An
+  unsigned, badly signed or other-version-signed published bundle is
+  never installed and never forwarded. No peer or release URL answers
+  here, so a refused fetch also drops the archive it refused (the
+  failed download after it).
   """
 
   use ExUnit.Case, async: false
@@ -68,7 +70,9 @@ defmodule HalC2.UpgradeSourceSignaturePropTest do
   # The marker of the archive in the cache, of the one its checksum file
   # is of, of the one the local-only mark covers (nil for none), and the
   # signature beside it: `:none`, `:bad` (present, verifying over nothing
-  # here), or `{:for, marker}` (a real signature over that marker's bytes).
+  # here), `{:for, marker}` (a real signature over that marker's bytes,
+  # naming this version's file), or `{:other_name, marker}` (a real
+  # signature over that marker's bytes naming another version's file).
   def initial_state, do: %{archive: nil, sum: nil, sig: :none, local: nil}
 
   def command(_state) do
@@ -76,7 +80,9 @@ defmodule HalC2.UpgradeSourceSignaturePropTest do
       {2, {:call, __MODULE__, :put_signed, [marker()]}},
       {2, {:call, __MODULE__, :put_unsigned, [marker()]}},
       {1, {:call, __MODULE__, :put_badly_signed, [marker()]}},
+      {1, {:call, __MODULE__, :put_other_named, [marker()]}},
       {2, {:call, __MODULE__, :downloaded_signed, [marker()]}},
+      {1, {:call, __MODULE__, :downloaded_other_named, [marker()]}},
       {2, {:call, __MODULE__, :downloaded_unsigned, [marker()]}},
       {1, {:call, __MODULE__, :rm_sig, []}},
       {1, {:call, __MODULE__, :corrupt_sig, []}},
@@ -100,6 +106,9 @@ defmodule HalC2.UpgradeSourceSignaturePropTest do
   def next_state(_state, _result, {:call, _, :put_badly_signed, [marker]}),
     do: %{archive: marker, sum: marker, sig: :bad, local: marker}
 
+  def next_state(_state, _result, {:call, _, :put_other_named, [marker]}),
+    do: %{archive: marker, sum: marker, sig: {:other_name, marker}, local: marker}
+
   # A download leaves the archive, its checksum and its signature; the
   # operator's mark is whatever a previous put left, over older bytes.
   def next_state(state, _result, {:call, _, :downloaded_signed, [marker]}),
@@ -107,6 +116,9 @@ defmodule HalC2.UpgradeSourceSignaturePropTest do
 
   def next_state(state, _result, {:call, _, :downloaded_unsigned, [marker]}),
     do: %{state | archive: marker, sum: marker, sig: :none}
+
+  def next_state(state, _result, {:call, _, :downloaded_other_named, [marker]}),
+    do: %{state | archive: marker, sum: marker, sig: {:other_name, marker}}
 
   def next_state(state, _result, {:call, _, :rm_sig, []}), do: %{state | sig: :none}
   def next_state(state, _result, {:call, _, :corrupt_sig, []}), do: %{state | sig: :bad}
@@ -160,7 +172,11 @@ defmodule HalC2.UpgradeSourceSignaturePropTest do
   def put_badly_signed(marker),
     do: Source.put(@version, @platform, bundle(marker, :badly_signed))
 
+  def put_other_named(marker),
+    do: Source.put(@version, @platform, bundle(marker, :other_named))
+
   def downloaded_signed(marker), do: download(marker, :signed)
+  def downloaded_other_named(marker), do: download(marker, :other_named)
   def downloaded_unsigned(marker), do: download(marker, :plain)
 
   # What a download from a peer or the release URL leaves: the archive,
@@ -200,13 +216,14 @@ defmodule HalC2.UpgradeSourceSignaturePropTest do
     do: Path.join(Source.cache_dir(@version), Source.file_name(@version, @platform))
 
   # One archive per marker (the same bytes under every flavour, so a
-  # signature or a mark over the marker is over those bytes), kept signed,
-  # plain, and with a signature over other bytes.
+  # signature or a mark over the marker is over those bytes), kept signed
+  # for this version, plain, with a signature over other bytes, and
+  # signed for another version's file.
   defp bundles(dir, marker, key) do
     manifest = JSON.encode!(%{"version" => @version, "marker" => marker})
     entry = {~c"releases/#{@version}/upgrade.json", manifest}
 
-    Map.new([:signed, :plain, :badly_signed], fn flavour ->
+    Map.new([:signed, :plain, :badly_signed, :other_named], fn flavour ->
       archive = Path.join([dir, "bundles", marker, "#{flavour}.tar.gz"])
       File.mkdir_p!(Path.dirname(archive))
       :ok = :erl_tar.create(String.to_charlist(archive), [entry], [:compressed])
@@ -221,6 +238,13 @@ defmodule HalC2.UpgradeSourceSignaturePropTest do
       File.write!(
         flavours.signed <> ".minisig",
         Minisign.sign_file(flavours.signed, key, comment)
+      )
+
+      other_comment = "timestamp:1735689600\tfile:#{Source.file_name("1.0.0", @platform)}"
+
+      File.write!(
+        flavours.other_named <> ".minisig",
+        Minisign.sign_file(flavours.other_named, key, other_comment)
       )
 
       other = Path.join([dir, "bundles", marker, "other-bytes"])

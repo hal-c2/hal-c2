@@ -16,7 +16,10 @@ defmodule HalC2.Upgrade.Source do
 
   A published version's bundle must carry a valid release signature however
   it arrived — from the URL, from a peer (peers forward the `.minisig` with
-  the archive), or already in the cache that came from either. The one
+  the archive), or already in the cache that came from either — and the
+  signature must name this version's and platform's bundle file in its
+  trusted comment, so a genuinely signed older bundle cannot be served
+  under a newer version's name. The one
   exception is a bundle this MC's operator put here (`put/3`,
   `receive_part/3`, `ensure_own/1`): whoever did that already holds the
   access token or Erlang distribution, which is code execution, so such a
@@ -457,7 +460,11 @@ defmodule HalC2.Upgrade.Source do
            size <= max_small_bytes() ||
              {:error, "the bundle's signature is larger than #{max_small_bytes()} bytes"},
          {:ok, signature} <- File.read(path) do
-      HalC2.Minisign.verify_file(archive, signature)
+      # The archive's name is the published name for the version and
+      # platform being fetched or handed out (`archive_path/2`), and the
+      # signature must name that very file in its trusted comment: a
+      # genuinely signed older bundle is not this version's bundle.
+      HalC2.Minisign.verify_file(archive, signature, expect_file: Path.basename(archive))
     else
       {:error, reason} when is_binary(reason) -> {:error, reason}
       _ -> {:error, "the bundle has no release signature beside it"}

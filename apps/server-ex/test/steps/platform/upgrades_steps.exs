@@ -475,6 +475,26 @@ defmodule HalC2.Steps.Platform.Upgrades do
     Map.put(context, :version, Upgrade.version())
   end
 
+  step "a downloaded bundle whose release signature names another version", context do
+    context = context |> bundle(%{}, [], false) |> serve()
+    name = Path.basename(context.archive)
+    File.cp!(context.archive, Path.join(context.served, name))
+    File.cp!(context.archive <> ".sha256", Path.join(context.served, name <> ".sha256"))
+
+    # A real signature over these very bytes, made for an older version's
+    # bundle file: the rollback shape, refused on the name alone.
+    older = HalC2.Upgrade.Source.file_name("0.0.1", Upgrade.platform())
+    comment = "timestamp:#{System.os_time(:second)}\\tfile:#{older}"
+
+    File.write!(
+      Path.join(context.served, name <> ".minisig"),
+      HalC2.Minisign.sign_file(context.archive, context.release_key, comment)
+    )
+
+    upgrade_url("http://127.0.0.1:#{context.http_port}/hal-c2-mc-{version}-{platform}.tar.gz")
+    Map.put(context, :version, Upgrade.version())
+  end
+
   step "the update fails saying no release signature came with the bundle", context do
     assert {:error, %{"reason" => reason}} = context.reply
     assert reason =~ "no signature"
@@ -485,6 +505,13 @@ defmodule HalC2.Steps.Platform.Upgrades do
   step "the update fails saying the signature does not match", context do
     assert {:error, %{"reason" => reason}} = context.reply
     assert reason =~ "does not match"
+    refute File.exists?(cached(context.mc, context.target))
+    context
+  end
+
+  step "the update fails saying the signature was made for another version", context do
+    assert {:error, %{"reason" => reason}} = context.reply
+    assert reason =~ "was made for hal-c2-mc-0.0.1-"
     refute File.exists?(cached(context.mc, context.target))
     context
   end
@@ -572,7 +599,18 @@ defmodule HalC2.Steps.Platform.Upgrades do
     platform = Upgrade.platform()
     File.cp!(context.archive, Path.join(dir, "#{platform}.tgz"))
     File.cp!(context.archive <> ".sha256", Path.join(dir, "#{platform}.tgz.sha256"))
-    sign_release(context, Path.join(dir, "#{platform}.tgz"))
+
+    # The mirror serves the genuine asset under its own path; its
+    # signature still names the published bundle file, as the release's does.
+    named = HalC2.Upgrade.Source.file_name(context.target, platform)
+    comment = "timestamp:#{System.os_time(:second)}\\tfile:#{named}"
+    mirror = Path.join(dir, "#{platform}.tgz")
+
+    File.write!(
+      mirror <> ".minisig",
+      HalC2.Minisign.sign_file(mirror, context.release_key, comment)
+    )
+
     upgrade_url("http://127.0.0.1:#{context.http_port}/mirror/{version}/{platform}.tgz")
     context
   end
