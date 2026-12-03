@@ -454,9 +454,7 @@ impl SnapShot {
                 .get("settings")
                 .and_then(|settings| settings.get(plugin_key))
                 .cloned()
-                .unwrap_or_else(|| {
-                    Settings::of(engine).default_of(key).unwrap_or(Json::Null)
-                });
+                .unwrap_or_else(|| Settings::of(engine).default_of(key).unwrap_or(Json::Null));
         }
         Settings::of(engine)
             .setting(engine, key)
@@ -614,8 +612,7 @@ impl SnapShot {
         match navigation::shown(engine) {
             Route::Settings(section) => {
                 section == SECTION
-                    || (section.starts_with("/settings/plugin/")
-                        && section.ends_with("/snapshot"))
+                    || (section.starts_with("/settings/plugin/") && section.ends_with("/snapshot"))
             }
             _ => false,
         }
