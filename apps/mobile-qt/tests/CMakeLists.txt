@@ -155,6 +155,12 @@ add_executable(tst_WebLinks native/tst_WebLinks.cpp ../src/ShellBridge.cpp)
 target_include_directories(tst_WebLinks PRIVATE ../src)
 target_link_libraries(tst_WebLinks PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Test)
 add_test(NAME WebLinks COMMAND tst_WebLinks)
+# The device switches as the Devices plugin keeps them (its own settings,
+# with the old top-level keys until its migration moves them).
+add_executable(tst_DevicePluginSettings native/tst_DevicePluginSettings.cpp)
+target_include_directories(tst_DevicePluginSettings PRIVATE ../src/native)
+target_link_libraries(tst_DevicePluginSettings PRIVATE Qt6::Core Qt6::Test)
+add_test(NAME DevicePluginSettings COMMAND tst_DevicePluginSettings)
 add_executable(tst_LocalFolderModel native/tst_LocalFolderModel.cpp ../src/LocalFolderModel.cpp)
 target_include_directories(tst_LocalFolderModel PRIVATE ../src)
 target_link_libraries(tst_LocalFolderModel PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Test)

@@ -64,7 +64,7 @@ Feature: Devices as a bundled plugin
   # The part is shared QML in the shell's side-panel slot; the desktop and
   # phone runners do not run this file yet, so the QML test in
   # plugins/devices/test proves the part there.
-  @backlog @desktop @mobile @backlog-desktop @backlog-mobile
+  @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: The plugin's part picks a device for the thread
     Given the Devices plugin is running and the hub is on
     When the user opens a thread's side panel
