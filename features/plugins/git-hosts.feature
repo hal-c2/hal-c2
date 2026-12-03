@@ -8,11 +8,6 @@
 #     pull-request-actions.feature, pull-request-threads.feature, pull-request-routing.feature,
 #     stacked-pull-requests.feature (the behaviour the two plugins provide)
 
-# The @mc scenarios are proven today by
-# apps/server-ex/test/hal_c2/pull_requests/host_plugin_gate_test.exs (both
-# packages bundled, running by default, and the gate opening and closing);
-# they keep @backlog until the MC feature runner has steps for them.
-
 Feature: Git hosting as bundled plugins
   GitHub and Forgejo hosting ship as the bundled plugin packages "github"
   and "forgejo" on the GitHost kind. They were core, so both are on by
@@ -22,12 +17,25 @@ Feature: Git hosting as bundled plugins
   request screens on every surface are host-contributed: core shows them
   for a host only while that host's plugin is on.
 
-  @mc @backlog
+  @mc
   Scenario: Both host plugins ship bundled and on
     Given an MC with a plugins directory
+    And the MC ships the real bundled package "github"
+    And the MC ships the real bundled package "forgejo"
     When the MC starts
     Then "github" is listed as bundled and running
     And "forgejo" is listed as bundled and running
+
+  @mc
+  Scenario: The gate follows the host plugin's switch
+    Given an MC with a plugins directory
+    And the MC ships the real bundled package "github"
+    When the MC starts
+    Then pull requests on "github" are gated on
+    When the user disables the "github" plugin
+    Then pull requests on "github" are gated off
+    When the user turns "github" on accepting what it asks for
+    Then pull requests on "github" are gated on
 
   @mc @backlog
   Scenario: A host whose plugin is off cannot be browsed, and can again when it is on
@@ -64,9 +72,14 @@ Feature: Git hosting as bundled plugins
     And it still offers its branches, worktrees and commits
 
   # pullRequestWakesEnabled, pullRequestMergeMethod and its overrides are
-  # shared by both hosts and still core settings; moving them into the two
-  # plugins' settings (and out of packages/contracts/src/settings.ts) is
-  # the remaining half of the settings move.
+  # shared by both hosts and still core settings: the merge method is
+  # project-scoped (packages/contracts/src/settings.ts, HalC2.Settings
+  # @project_scoped) and the wakes switch is written by the QML source
+  # control settings and the TUI's pullRequestWakes section, so moving
+  # them into the two plugins' settings has to move those writers (and
+  # decide the project scope) with them; hal-c2/hal-c2#2028. The W0
+  # migration also drops a moved key for the first plugin that takes it,
+  # so a key two plugins share needs a copy-to-both first.
   @mc @backlog
   Scenario: The old pull request settings live in the host plugins' settings
     Given a user who had set a pull request merge method and turned wakes off

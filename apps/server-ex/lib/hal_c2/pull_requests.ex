@@ -164,6 +164,21 @@ defmodule HalC2.PullRequests do
     end
   end
 
+  # Why a host in the listing cannot be browsed, as every surface shows it
+  # (the listing's `providers`): its plugin being off is the user's to fix,
+  # a host with no driver is not.
+  defp unbrowsable_detail(%{kind: kind}) do
+    case @host_plugins[kind] do
+      nil ->
+        "This host cannot be browsed here yet."
+
+      id ->
+        if host_plugin_on?(kind),
+          do: "This host cannot be browsed here yet.",
+          else: "The #{id} plugin is off. Turn it on in Settings → Plugins to browse this host."
+    end
+  end
+
   @doc "Serves `pullRequests.<method>` (`HalC2.Rpc`)."
   def handle(method, input) do
     case @methods[method] do
@@ -321,7 +336,7 @@ defmodule HalC2.PullRequests do
               "searchesOnHost" => false,
               "projectCount" => length(on_host),
               "configured" => false,
-              "detail" => "This host cannot be browsed here yet."
+              "detail" => unbrowsable_detail(first)
             }
           end
 
