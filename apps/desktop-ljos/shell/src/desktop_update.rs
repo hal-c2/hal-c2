@@ -423,9 +423,6 @@ pub fn signing_refusal(has_key: bool, platform: &str, apple_team_id: &str) -> St
     String::new()
 }
 
-/// The file a `v<version>` release carries for `platform` and `arch`
-/// (x64, arm64); none where there is no such build. Windows' names are
-/// reserved: the app cannot install them yet.
 /// The release assets' name for a Rust target architecture
 /// (`std::env::consts::ARCH`): `x86_64` is `x64` and `aarch64` is `arm64`,
 /// as [`asset_name`] takes them; any other stays as Rust names it.
@@ -437,6 +434,9 @@ pub fn arch_name(rust_arch: &str) -> &str {
     }
 }
 
+/// The file a `v<version>` release carries for `platform` and `arch`
+/// (x64, arm64); none where there is no such build. Windows' names are
+/// reserved: the app cannot install them yet.
 pub fn asset_name(version: &str, platform: &str, arch: &str) -> Option<String> {
     let arch_ok = matches!(arch, "x64" | "arm64");
     match platform {
