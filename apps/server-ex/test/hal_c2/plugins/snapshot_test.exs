@@ -7,7 +7,7 @@ defmodule HalC2.Plugins.SnapShotTest do
   @moduletag capture_log: true
 
   # The repository's own packages, so the shipped plugins/snapshot is what runs.
-  @packages Path.expand("../../../../plugins", __DIR__)
+  @packages Path.expand("../../../../../plugins", __DIR__)
   @keys [:bundled_plugins, :bundled_packages, :bundled_packages_dir]
 
   setup %{tmp_dir: dir} do

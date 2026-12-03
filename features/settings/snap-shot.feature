@@ -5,7 +5,8 @@
 #   https://github.com/pingdotgg/t3code/pull/18857
 #   https://github.com/pingdotgg/t3code/pull/15638
 #   https://github.com/pingdotgg/t3code/pull/13286
-#   docs/user/snap-shot.md
+#   docs/user/snapshot.md
+#   plugins/snapshot/plugin.json, plugins/snapshot/ui/SnapShotSettings.qml
 #   docs/internals/linux-snap-shot.md
 #   apps/web/src/components/settings/SnapShotSettings.tsx
 #   apps/web/src/components/settings/SnapShotSettings.logic.ts
@@ -29,13 +30,14 @@
 # (#1569) yet, so the scenarios tagged @backlog-desktop-ljos pass there only
 # against that shell's test doubles. Landing the native ports and proving them on Windows and macOS removes the tag.
 
-@desktop @priority-low
+@desktop @plugin-snapshot @priority-low
 Feature: Snap Shot settings
-  The SnapShots panel turns capture on, walks through setup, records the shortcut and
-  sets the capture cues. Capturing itself lives in source-control/snap-shot.feature.
+  The Snap Shot plugin's settings page turns capture on, walks through setup, records
+  the shortcut and sets the capture cues. Capturing itself lives in
+  source-control/snap-shot.feature.
 
   Background:
-    Given the user opens Settings, SnapShots in the desktop app
+    Given the user opens the Snap Shot plugin's settings in the desktop app
 
   Scenario: Snap Shot is off until the user turns it on
     Given the user never turned on Snap Shot
