@@ -376,6 +376,30 @@ private slots:
     QCOMPARE(loads.count(), 2);
   }
 
+  // The user closed the page's tab with its last report waiting behind another,
+  // and the connection dropped: the first's answer sent the waiting one, which
+  // took the tab, back with the close lost, for the page's own echo, and the
+  // view stayed empty.
+  void aPageWhoseTabComesBackFromAFailedCloseLoadsIt() {
+    Fixture f;
+    QVERIFY(f.show());
+    QVERIFY(f.answerList(list({tab(QStringLiteral("tab-1"), loadedAt(kPageA))}, 1)));
+    BrowserPage page;
+    page.setPreviews(f.previews.get());
+    page.setTabId(QStringLiteral("tab-1"));
+    QSignalSpy loads(&page, &BrowserPage::loadRequested);
+    page.report(QStringLiteral("loading"), kPageA, QString(), 0, QString(), false, false);
+    page.report(QStringLiteral("loaded"), kPageA, QString(), 0, QString(), false, false);
+    QVERIFY(QTest::qWaitFor([&f] { return !f.held.value(QStringLiteral("preview.reportStatus")).isEmpty(); }));
+    f.previews->close(QStringLiteral("tab-1"));
+    QVERIFY(QTest::qWaitFor([&f] { return !f.held.value(QStringLiteral("preview.close")).isEmpty(); }));
+    QVERIFY(!page.exists());
+    f.mc.drop();
+    QVERIFY(QTest::qWaitFor([&page] { return page.exists(); }));
+    QCOMPARE(loads.count(), 1);
+    QCOMPARE(loads.constFirst().constFirst().toString(), kPageA);
+  }
+
   // A page whose tab went from the list (another thread shown) and came back
   // thought its view was still at the tab's address, and never loaded it.
   void aPageWhoseTabComesBackLoadsIt() {
@@ -820,6 +844,23 @@ private slots:
     f.mc.refuse(f.held[QStringLiteral("preview.close")].takeFirst(), QStringLiteral("no such tab"));
     QVERIFY(f.barrier());
     QCOMPARE(f.tabIds(), QStringList());
+  }
+
+  // The thread's MC restarted with the user's close on its way, its tabs gone
+  // and no `closed` for them: the list read again without the tab still left
+  // the close able to bring it back when the MC refused it.
+  void aCloseRefusedAfterAListWithoutTheTabBringsNothingBack() {
+    Fixture f;
+    QVERIFY(f.show());
+    QVERIFY(f.answerList(list({tab(QStringLiteral("tab-1"))}, 1)));
+    f.previews->close(QStringLiteral("tab-1"));
+    QVERIFY(QTest::qWaitFor([&f] { return !f.held.value(QStringLiteral("preview.close")).isEmpty(); }));
+    f.emitEvent(QStringLiteral("opened"), QStringLiteral("tab-9"), 1, {{QStringLiteral("serverEpoch"), QStringLiteral("epoch-2")}});
+    QVERIFY(QTest::qWaitFor([&f] { return !f.held.value(QStringLiteral("preview.list")).isEmpty(); }));
+    QVERIFY(f.answerList(list({tab(QStringLiteral("tab-9"))}, 1, QStringLiteral("epoch-2"))));
+    f.mc.refuse(f.held[QStringLiteral("preview.close")].takeFirst(), QStringLiteral("no such tab"));
+    QVERIFY(f.barrier());
+    QCOMPARE(f.tabIds(), QStringList{QStringLiteral("tab-9")});
   }
 
   // The MC's event for a size, at the address the tab already had, is not the

@@ -487,6 +487,9 @@ void ThreadPreviews::reload() {
                    const QJsonObject list = result.toObject();
                    QList<QJsonObject> rows;
                    QSet<QString> listedBefore;
+                   // The tabs being closed that the MC still has, as the list and what
+                   // came after it say.
+                   QSet<QString> stillOpen;
                    for (const QJsonValue& session : list.value(QLatin1String("sessions")).toArray()) {
                      const QJsonObject snapshot = session.toObject();
                      const QString tabId = snapshot.value(QLatin1String("tabId")).toString();
@@ -495,6 +498,7 @@ void ThreadPreviews::reload() {
                        // tab opened while hidden, say) may not have been.
                        closing->snapshot = snapshot;
                        closing->before = listedBefore;
+                       stillOpen.insert(tabId);
                      } else {
                        rows.append(snapshot);
                      }
@@ -511,16 +515,14 @@ void ThreadPreviews::reload() {
                        restarted = true;
                        continue;
                      }
+                     // The list covers it.
+                     if (revision <= m_revision) continue;
+                     m_revision = revision;
                      const QString tabId = event.value(QLatin1String("tabId")).toString();
-                     const bool closed = event.value(QLatin1String("type")).toString() == QLatin1String("closed");
-                     // The list covering the event leaves the rows right, but a close
-                     // the user is waiting on was still confirmed by it.
-                     if (revision <= m_revision) {
-                       if (closed) m_closing.remove(tabId);
+                     if (followClosing(event)) {
+                       stillOpen.insert(tabId);
                        continue;
                      }
-                     if (followClosing(event)) continue;
-                     m_revision = revision;
                      const auto at = std::find_if(rows.begin(), rows.end(), [&](const QJsonObject& row) {
                        return row.value(QLatin1String("tabId")).toString() == tabId;
                      });
@@ -533,6 +535,9 @@ void ThreadPreviews::reload() {
                        rows.append(*next);
                      }
                    }
+                   // One the MC no longer has (closed, or gone with a restart) is not
+                   // brought back by a close that then fails.
+                   m_closing.removeIf([&](QHash<QString, Closing>::iterator closing) { return !stillOpen.contains(closing.key()); });
                    const auto tabIds = [](const QList<QJsonObject>& rows) {
                      QStringList ids;
                      for (const QJsonObject& row : rows) ids.append(row.value(QLatin1String("tabId")).toString());
