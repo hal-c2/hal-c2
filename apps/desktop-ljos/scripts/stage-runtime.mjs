@@ -70,7 +70,7 @@ if (process.env.HAL_C2_RELEASE) {
         "Record the new version's digests (see docs/operations/release.md).",
     );
   }
-  const platform = `${hostPlatform === "darwin" ? "darwin" : hostPlatform}-${NodeOS.arch()}`;
+  const platform = `${hostPlatform}-${NodeOS.arch()}`;
   const expected = digests.node.platforms[platform]?.binNodeSha256;
   if (expected === undefined) {
     throw new Error(
