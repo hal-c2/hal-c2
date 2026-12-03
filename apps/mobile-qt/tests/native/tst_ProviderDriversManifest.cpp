@@ -136,6 +136,35 @@ class ProviderDriversManifest : public QObject {
     QCOMPARE(ProviderDrivers::fieldValue(text, QStringLiteral("3")), QJsonValue(QStringLiteral("3")));
   }
 
+  void aNumberFieldTakesOnlyStrictJsonNumbersLikeTheDesktop() {
+    // The desktop parses the trimmed text as JSON (instances.rs field_value);
+    // the phone must save the same value for the same text.
+    ProviderDrivers::Field number;
+    number.key = QStringLiteral("retries");
+    number.number = true;
+    const auto saved = [&](const char* text) { return ProviderDrivers::fieldValue(number, QString::fromUtf8(text)); };
+
+    QCOMPARE(saved(" 42 "), QJsonValue(42));
+    QVERIFY(saved(" 42 ").isDouble());
+    QCOMPARE(saved("1e3"), QJsonValue(1000.0));
+    QCOMPARE(saved("-0.5"), QJsonValue(-0.5));
+    // A large integer stays exact rather than rounding through a double.
+    QCOMPARE(saved("9007199254740993").toInteger(), Q_INT64_C(9007199254740993));
+    // Text JSON does not read as a number stays text, untrimmed.
+    QCOMPARE(saved("007"), QJsonValue(QStringLiteral("007")));
+    QCOMPARE(saved("+1"), QJsonValue(QStringLiteral("+1")));
+    QCOMPARE(saved("1."), QJsonValue(QStringLiteral("1.")));
+    QCOMPARE(saved(".5"), QJsonValue(QStringLiteral(".5")));
+    QCOMPARE(saved("-.5"), QJsonValue(QStringLiteral("-.5")));
+    QCOMPARE(saved("1e"), QJsonValue(QStringLiteral("1e")));
+    QCOMPARE(saved("-"), QJsonValue(QStringLiteral("-")));
+    QCOMPARE(saved("1e400"), QJsonValue(QStringLiteral("1e400")));
+    QCOMPARE(saved("1, 2"), QJsonValue(QStringLiteral("1, 2")));
+    QCOMPARE(saved("[1]"), QJsonValue(QStringLiteral("[1]")));
+    QCOMPARE(saved("\"1\""), QJsonValue(QStringLiteral("\"1\"")));
+    QCOMPARE(saved(" many "), QJsonValue(QStringLiteral(" many ")));
+  }
+
   void disabledManifestOptionsAreNotOffered() {
     const QList<ProviderDrivers::Field> fields =
         ProviderDrivers::formFields(QStringLiteral("grok"), grokEntryWithDisabledChoice());

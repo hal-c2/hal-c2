@@ -1,6 +1,8 @@
 #include "ProviderDrivers.h"
 
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonParseError>
 #include <QJsonValue>
 #include <QRegularExpression>
 
@@ -225,9 +227,18 @@ QJsonValue fieldValue(const Field& field, const QString& text) {
     return text;
   }
   if (field.number) {
-    bool ok = false;
-    const double value = text.trimmed().toDouble(&ok);
-    if (ok && qIsFinite(value)) return value;
+    // Strict JSON, as the desktop parses it (instances.rs field_value):
+    // "007", "+1" and "1." stay text, and an integer keeps its exact value
+    // rather than rounding through a double. Qt's parser takes "1." and
+    // "-.5", so the text must first match JSON's number grammar.
+    static const QRegularExpression jsonNumber(QStringLiteral("^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$"));
+    const QString trimmed = text.trimmed();
+    if (!jsonNumber.match(trimmed).hasMatch()) return text;
+    QJsonParseError error;
+    const QJsonArray parsed = QJsonDocument::fromJson((QLatin1Char('[') + trimmed + QLatin1Char(']')).toUtf8(), &error).array();
+    if (error.error == QJsonParseError::NoError && parsed.size() == 1 && parsed.first().isDouble()) {
+      return parsed.first();
+    }
     return text;
   }
   return text;
