@@ -127,6 +127,44 @@ defmodule HalC2.GitTest do
     assert_receive {:DOWN, ^ref, :process, ^caller, :normal}
   end
 
+  test "a shutdown that comes after the task's result still stops a caller" do
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        caller = self()
+
+        HalC2.Git.within(:infinity, fn ->
+          # The caller is held until the result waits for it, so the shutdown comes after.
+          task = self()
+
+          spawn(fn ->
+            :erlang.suspend_process(caller)
+            send(task, :suspended)
+            await_message(caller, &match?({ref, :done} when is_reference(ref), &1))
+            Process.exit(caller, :shutdown)
+            :erlang.resume_process(caller)
+          end)
+
+          receive do: (:suspended -> :done)
+        end)
+
+        send(test, :went_on)
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, ^caller, :shutdown}, 5_000
+    refute_received :went_on
+  end
+
+  defp await_message(pid, match) do
+    {:messages, messages} = Process.info(pid, :messages)
+
+    unless Enum.any?(messages, match) do
+      Process.sleep(1)
+      await_message(pid, match)
+    end
+  end
+
   defp initial_call(pid) do
     case Process.info(pid, :dictionary) do
       {:dictionary, dictionary} -> dictionary[:"$initial_call"]

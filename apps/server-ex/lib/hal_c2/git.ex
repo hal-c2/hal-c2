@@ -172,6 +172,16 @@ defmodule HalC2.Git do
       end
 
       Process.flag(:trap_exit, trap)
+
+      # An exit signal that came after the task's result is a message now; a caller
+      # that did not trap exits stops on it as it would have.
+      unless trap do
+        receive do
+          {:EXIT, from, reason} when from != task.pid and reason != :normal -> exit(reason)
+        after
+          0 -> :ok
+        end
+      end
     end
   end
 
