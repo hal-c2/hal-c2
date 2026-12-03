@@ -41,13 +41,14 @@ fn themes<R>(world: &World, f: impl FnOnce(&mut Themes, &Engine) -> R) -> Outcom
     world.with::<Themes, R>(f)
 }
 
-/// Settings → Appearance as the page draws it, over this world's state.
+/// Settings → Appearance as the page draws it, over this world's state: tall
+/// enough that every theme's row is in the window and can take a click.
 fn appearance(world: &mut World) -> Outcome<Brick> {
     Brick::show(
         world,
-        "import QtQuick\nimport HalC2.Bricks\nAppearanceSettings { width: 720; height: 900 }\n",
+        "import QtQuick\nimport HalC2.Bricks\nAppearanceSettings { width: 720; height: 2400 }\n",
         720.0,
-        900.0,
+        2400.0,
     )?;
     crate::brick::shown(world)
 }
@@ -122,6 +123,9 @@ pub fn register(steps: &mut Steps) {
         &format!("{Q} can be picked and the app draws with it"),
         |world, c, _| {
             let id = c[0].to_lowercase().replace(' ', "-");
+            // The theme the user made is dark only, so picking it picks it
+            // for dark: the app draws with it while it draws dark.
+            super::theme::set_system_dark(world, true)?;
             // The page is the window's root now, so it places the click
             // (the shell's brick would map the row to the wrong point).
             let brick = appearance(world)?;
