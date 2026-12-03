@@ -1596,7 +1596,8 @@ defmodule HalC2.Test.Mc.World do
 
   @doc """
   The fake CLI calls so far whose joined args contain `fragment`, as `%{cmd, args, stdin, cwd}`
-  maps. A call still writing its line (the text after the last newline) is left out until it ends.
+  maps. The fake writes each call's line in one append, so a read sees whole lines and at most
+  one partial line, the last, from a call still writing it; that one is left out until it ends.
   """
   def cli_calls(context, fragment \\ "") do
     context.cli.log
