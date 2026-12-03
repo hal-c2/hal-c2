@@ -606,6 +606,8 @@ defmodule HalC2.Steps.Flows.Flows do
        %{args: [name]} = context do
     Mc.ensure(HalC2.ScheduledTasks)
 
+    Mc.ensure(HalC2.Flows.Supervisor)
+
     context
     |> create(name)
     |> add("trigger", "trigger.schedule", %{"everyMinutes" => 60})
@@ -620,7 +622,9 @@ defmodule HalC2.Steps.Flows.Flows do
   end
 
   step "{string} is not scheduled to run", %{args: [name]} = context do
-    assert scheduled(context, name) == nil
+    # Its timer record stays while the flow is off, with no next run.
+    record = scheduled(context, name)
+    assert record == nil or record["nextRunAt"] == nil
     context
   end
 
