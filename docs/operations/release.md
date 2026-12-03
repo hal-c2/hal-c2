@@ -134,7 +134,11 @@ The workflow assumes these; until they exist its preflight or signing jobs fail 
 - **Apple secrets**, in the same environment: `APPLE_CERTIFICATE` (the Developer ID Application
   `.p12`, base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (the identity's name,
   e.g. `Developer ID Application: … (TEAMID)`), `APPLE_ID`, `APPLE_APP_PASSWORD` (an app-specific
-  password for notarytool), `APPLE_TEAM_ID`.
+  password for notarytool).
+- **The repository variable `HAL_C2_APPLE_TEAM_ID`** (Settings → Secrets and variables → Actions →
+  Variables): the Developer ID Team ID. The macOS build compiles it in, and the desktop's updater
+  refuses any update not signed by that team, so a macOS release build without it never updates
+  itself; a tag fails without it, and the signing job checks the certificate's team matches.
 - **Windows signing** is undecided (Authenticode/EV vs a signing service); decide it with the
   Windows rows below. Until then unsigned Windows builds would face SmartScreen, one more reason
   they stay disabled.

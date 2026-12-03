@@ -134,7 +134,16 @@ jobs:
       matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
     env:
       HAL_C2_MC_VERSION: ${{ needs.preflight.outputs.version }}
+      # The macOS desktop compiles in the Developer ID Team ID its updater
+      # requires of an update's signature; without it a release build
+      # refuses every self-update. Not secret, so a repository variable.
+      HAL_C2_APPLE_TEAM_ID: ${{ matrix.os == 'darwin' && vars.HAL_C2_APPLE_TEAM_ID || '' }}
     steps:
+      - name: Require the Apple Team ID (macOS release)
+        if: github.ref_type == 'tag' && matrix.os == 'darwin'
+        shell: bash
+        run: '[ -n "$HAL_C2_APPLE_TEAM_ID" ] || { echo "repository variable HAL_C2_APPLE_TEAM_ID is unset (docs/operations/release.md)" >&2; exit 1; }'
+
       - name: Checkout the release commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -294,11 +303,11 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_TEAM_ID: ${{ vars.HAL_C2_APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           for secret in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_APP_PASSWORD APPLE_TEAM_ID; do
-            [ -n "${!secret:-}" ] || { echo "missing secret $secret (docs/operations/release.md)" >&2; exit 1; }
+            [ -n "${!secret:-}" ] || { echo "missing $secret (docs/operations/release.md)" >&2; exit 1; }
           done
 
           mkdir -p staged
@@ -324,6 +333,9 @@ jobs:
           # it), then the seal checked the way the updater checks it.
           codesign --force --deep --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app"
           codesign --verify --deep --strict "$app"
+          # The Team ID the desktop was built to require of its updates.
+          team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+          [ "$team" = "$APPLE_TEAM_ID" ] || { echo "signed with Team ID '$team', the build requires '$APPLE_TEAM_ID'" >&2; exit 1; }
 
           zip="$PWD/hal-c2-ljos-$VERSION-macos-arm64.zip"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
