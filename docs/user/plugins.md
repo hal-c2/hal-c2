@@ -25,11 +25,12 @@ deletes the file.
 
 A plugin names the places it adds to:
 
-| Place              | Where it shows                  |
-| ------------------ | ------------------------------- |
-| `sidebar.footer`   | Under the thread list           |
-| `composer.actions` | With the composer's own actions |
-| `statusbar`        | Along the bottom of the window  |
+| Place              | Where it shows                                 |
+| ------------------ | ---------------------------------------------- |
+| `sidebar.footer`   | Under the thread list                          |
+| `composer.actions` | With the composer's own actions                |
+| `statusbar`        | Along the bottom of the window                 |
+| `window.overlays`  | Over the whole window (desktop and phone apps) |
 
 ```qml
 import OpenTUI

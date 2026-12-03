@@ -250,7 +250,6 @@ fn type_into(world: &mut World, brick: &Brick, object_name: &str, typed: &str) -
     Ok(())
 }
 
-
 /// The Theme editor plugin's real overlay part, loaded from its package as
 /// the shell's window.overlays slot loads it, filling its host.
 fn part_qml() -> String {
@@ -263,8 +262,7 @@ fn part_qml() -> String {
 /// `part_qml` with the editor (and the importer, when asked) named on the
 /// root, as the steps read them.
 fn part_aliases(importer: bool) -> String {
-    let mut aliases =
-        "property var editor: part.item ? part.item.editorPopup : null\n".to_owned();
+    let mut aliases = "property var editor: part.item ? part.item.editorPopup : null\n".to_owned();
     if importer {
         aliases += "property var importer: part.item ? part.item.importDialog : null\n";
     }

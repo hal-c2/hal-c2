@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::mc_plugin::{
     FakePluginPart, entry_of, manifest, named, package, run_fake_plugin, run_fake_plugin_headless,
 };
-use super::plugin::{click_item, shell};
+use super::plugin::shell;
 use crate::brick::Brick;
 use crate::expect;
 use crate::harness::{Outcome, Q, Steps, text};
@@ -52,8 +52,12 @@ fn appearance(world: &mut World) -> Outcome<Brick> {
     crate::brick::shown(world)
 }
 
-fn visible(world: &mut World, brick: Brick, object_name: &str) -> bool {
-    brick.find_visible(world, object_name).ok().flatten().is_some()
+fn visible(world: &World, brick: Brick, object_name: &str) -> bool {
+    brick
+        .find_visible(world, object_name)
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 /// Every object name the editor adds to a theme's row, and the heading's.
@@ -93,9 +97,10 @@ pub fn register(steps: &mut Steps) {
     steps.step("the Theme editor plugin is not running", |world, _, _| {
         shell(world).map(|_| ())
     });
-    steps.step("no environment runs the Theme editor plugin", |world, _, _| {
-        shell(world).map(|_| ())
-    });
+    steps.step(
+        "no environment runs the Theme editor plugin",
+        |world, _, _| shell(world).map(|_| ()),
+    );
 
     steps.step(&format!("the user made the theme {Q}"), |world, c, _| {
         let settings = Settings::of(world.engine());
@@ -117,12 +122,10 @@ pub fn register(steps: &mut Steps) {
         &format!("{Q} can be picked and the app draws with it"),
         |world, c, _| {
             let id = c[0].to_lowercase().replace(' ', "-");
+            // The page is the window's root now, so it places the click
+            // (the shell's brick would map the row to the wrong point).
             let brick = appearance(world)?;
-            let use_name = format!("use:{id}");
-            let Some(row) = named(world, brick, &use_name) else {
-                crate::fail!("Appearance has no {}", use_name)
-            };
-            click_item(world, row)?;
+            brick.click(world, &format!("use:{id}"))?;
             world.wait_for_with(
                 move |w| themes(w, |t, _| t.resolved_id()).unwrap_or_default() == id,
                 |w| {
@@ -144,7 +147,11 @@ pub fn register(steps: &mut Steps) {
                 .into_iter()
                 .filter(|name| visible(world, brick, name))
                 .collect();
-            expect!(offered.is_empty(), "Appearance still offers {}", offered.join(", "));
+            expect!(
+                offered.is_empty(),
+                "Appearance still offers {}",
+                offered.join(", ")
+            );
             Ok(())
         },
     );
@@ -161,7 +168,11 @@ pub fn register(steps: &mut Steps) {
 
     steps.step(&format!("the command palette has no {Q}"), |world, c, _| {
         world.sync()?;
-        expect!(!palette_has(world, &c[0]), "the palette still lists {}", c[0]);
+        expect!(
+            !palette_has(world, &c[0]),
+            "the palette still lists {}",
+            c[0]
+        );
         Ok(())
     });
     steps.step(&format!("the command palette has {Q}"), |world, c, _| {
@@ -181,8 +192,7 @@ pub fn register(steps: &mut Steps) {
         let brick = shell(world)?;
         world.wait_for_with(
             move |w| {
-                named(w, brick, "themeEditor")
-                    .is_some_and(|editor| brick.flag(w, editor, "opened"))
+                named(w, brick, "themeEditor").is_some_and(|editor| brick.flag(w, editor, "opened"))
             },
             |_| "the theme editor to open over the window".to_owned(),
         )

@@ -1868,8 +1868,7 @@ impl Controller for Themes {
         let weak = Rc::downgrade(&self.view);
         mc_plugin::on_running_changed(engine, move |engine| {
             if let Some(view) = weak.upgrade() {
-                view.bridge
-                    .if_open(engine, || follow_editor(engine, &view));
+                view.bridge.if_open(engine, || follow_editor(engine, &view));
             }
         });
     }

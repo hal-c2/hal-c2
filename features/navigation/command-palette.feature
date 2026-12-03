@@ -23,8 +23,8 @@
 #   Command palette entries: action:new-thread, action:new-thread-in, action:copy-thread-reference,
 #   action:link-pull-request, action:open-thread-pull-requests, action:open-file-picker,
 #   action:search-project-contents, action:add-project, action:add-project:wsl-folder,
-#   action:change-theme, action:change-appearance, action:pull-requests,
-#   action:theme-editor is the Theme editor plugin's (plugins/theme-editor.feature)
+#   action:change-theme, action:change-appearance,
+#   action:theme-editor (plugins/theme-editor.feature), action:pull-requests,
 #   action:usage, action:settings, action:project-settings, setting:<id>, theme:<id>, appearance:<mode>
 
 Feature: Command palette
