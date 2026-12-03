@@ -486,9 +486,19 @@ void ThreadPreviews::reload() {
                    }
                    const QJsonObject list = result.toObject();
                    QList<QJsonObject> rows;
+                   QSet<QString> listedBefore;
                    for (const QJsonValue& session : list.value(QLatin1String("sessions")).toArray()) {
                      const QJsonObject snapshot = session.toObject();
-                     if (!m_closing.contains(snapshot.value(QLatin1String("tabId")).toString())) rows.append(snapshot);
+                     const QString tabId = snapshot.value(QLatin1String("tabId")).toString();
+                     if (const auto closing = m_closing.find(tabId); closing != m_closing.end()) {
+                       // The list's order is the MC's: rows read before it (a
+                       // tab opened while hidden, say) may not have been.
+                       closing->snapshot = snapshot;
+                       closing->before = listedBefore;
+                     } else {
+                       rows.append(snapshot);
+                     }
+                     listedBefore.insert(tabId);
                    }
                    m_epoch = list.value(QLatin1String("serverEpoch")).toString();
                    m_revision = list.value(QLatin1String("revision")).toInteger(-1);
@@ -509,10 +519,7 @@ void ThreadPreviews::reload() {
                        if (closed) m_closing.remove(tabId);
                        continue;
                      }
-                     if (m_closing.contains(tabId)) {
-                       if (closed) m_closing.remove(tabId);
-                       continue;
-                     }
+                     if (followClosing(event)) continue;
                      m_revision = revision;
                      const auto at = std::find_if(rows.begin(), rows.end(), [&](const QJsonObject& row) {
                        return row.value(QLatin1String("tabId")).toString() == tabId;
@@ -568,11 +575,7 @@ void ThreadPreviews::onEvent(const QJsonObject& event) {
   if (revision <= m_revision) return;
   m_revision = revision;
   const QString tabId = event.value(QLatin1String("tabId")).toString();
-  if (m_closing.contains(tabId)) {
-    // Closed on the MC: a refusal of the user's close does not bring it back.
-    if (event.value(QLatin1String("type")).toString() == QLatin1String("closed")) m_closing.remove(tabId);
-    return;
-  }
+  if (followClosing(event)) return;
   const int row = rowOf(tabId);
   const auto before = row < 0 ? std::nullopt : std::optional(m_rows.at(row));
   const auto next = after(event, before);
@@ -659,16 +662,19 @@ void ThreadPreviews::resizeTab(const QString& tabId, const QJsonObject& viewport
 void ThreadPreviews::close(const QString& tabId) {
   const int row = rowOf(tabId);
   if (row < 0 || m_thread.isEmpty()) return;
-  const QJsonObject snapshot = m_rows.at(row);
-  QSet<QString> before;
-  for (int at = 0; at < row; ++at) before.insert(m_rows.at(at).value(QLatin1String("tabId")).toString());
-  m_closing.insert(tabId);
+  Closing closing{m_rows.at(row), {}};
+  for (int at = 0; at < row; ++at) closing.before.insert(m_rows.at(at).value(QLatin1String("tabId")).toString());
+  m_closing.insert(tabId, closing);
   remove(tabId);
   m_client->call(this, m_environment, QStringLiteral("preview.close"),
                  QJsonObject{{QStringLiteral("threadId"), m_thread}, {QStringLiteral("tabId"), tabId}},
-                 [this, before, snapshot, tabId](const QJsonValue&, const std::optional<QString>& error) {
-                   // Another thread, opened since, forgot what it was closing.
-                   if (!m_closing.remove(tabId)) return;
+                 [this, tabId](const QJsonValue&, const std::optional<QString>& error) {
+                   // Another thread, opened since, forgot what it was closing,
+                   // or the MC closed it anyway.
+                   const auto closing = m_closing.find(tabId);
+                   if (closing == m_closing.end()) return;
+                   const auto [snapshot, before] = *closing;
+                   m_closing.erase(closing);
                    if (!error) return;
                    // It is still open on the MC: it comes back where it was, after the last
                    // of the tabs before it that is still shown. Tabs come in the MC's order,
@@ -689,6 +695,18 @@ void ThreadPreviews::close(const QString& tabId) {
                    }
                    m_notify(QStringLiteral("error"), QStringLiteral("Could not close the browser tab"), *error);
                  });
+}
+
+bool ThreadPreviews::followClosing(const QJsonObject& event) {
+  const auto closing = m_closing.find(event.value(QLatin1String("tabId")).toString());
+  if (closing == m_closing.end()) return false;
+  // Closed on the MC: a refusal of the user's close does not bring it back.
+  if (const auto next = after(event, closing->snapshot)) {
+    closing->snapshot = *next;
+  } else {
+    m_closing.erase(closing);
+  }
+  return true;
 }
 
 void ThreadPreviews::setStatus(const QString& status, const QString& message) {

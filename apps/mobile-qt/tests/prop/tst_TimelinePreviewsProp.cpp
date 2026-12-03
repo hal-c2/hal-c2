@@ -673,11 +673,13 @@ struct PageResize : Step {
       if (!sut.page->exists()) return;
     }
     // One size at a time: a pick while the MC has not answered the last is
-    // turned away, and the page keeps showing the one waiting.
+    // turned away, and the page keeps showing the one waiting (or, back on a
+    // tab whose pick is still out, the size the MC has: check() asks which).
     const bool turnedAway = sut.page->resizing();
     sut.page->setViewport(viewport().toVariantMap());
-    if (!turnedAway) sut.lastPick = viewport();
     RC_ASSERT(sut.page->resizing());
+    if (turnedAway) return;
+    sut.lastPick = viewport();
     RC_ASSERT(QJsonObject::fromVariantMap(sut.page->viewport()) == sut.lastPick);
   }
   void show(std::ostream& os) const override { os << "PageResize(" << QJsonDocument(viewport()).toJson(QJsonDocument::Compact).toStdString() << ")"; }
