@@ -110,6 +110,7 @@ defmodule HalC2Plugins.SnapShot do
 
   defp shortcut?(nil), do: true
   defp shortcut?(%{"kind" => "both-shift-keys"}), do: true
+
   defp shortcut?(%{"kind" => "modifier-pair", "modifier" => modifier}),
     do: modifier in @modifiers
 
