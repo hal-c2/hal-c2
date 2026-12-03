@@ -94,7 +94,10 @@ defmodule HalC2.Steps.Plugins.SnapShot do
 
   step "it contributes the global shortcut {string} and may attach to a draft",
        %{args: [id]} = context do
-    assert %{"globalShortcuts" => [%{"id" => ^id, "action" => "capture"}], "attachToDraft" => true} =
+    assert %{
+             "globalShortcuts" => [%{"id" => ^id, "action" => "capture"}],
+             "attachToDraft" => true
+           } =
              Fixtures.entry("snapshot")["contributes"]
 
     context

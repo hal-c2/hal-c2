@@ -71,8 +71,7 @@ defmodule HalC2.Plugins.Package do
                         "module" => :module
                       }}},
                   "globalShortcuts" =>
-                    {:list,
-                     {:map, %{"id" => :slug, "label" => :text, "action" => :text}, %{}}},
+                    {:list, {:map, %{"id" => :slug, "label" => :text, "action" => :text}, %{}}},
                   "attachToDraft" => :bool
                 }}
   @shape {:map, %{},
@@ -389,7 +388,9 @@ defmodule HalC2.Plugins.Package do
         {:error,
          "plugin.json does not fit its schema: #{at} must differ from the other pages' ids."}
 
-      at = repeated(json, "flows", "id") || repeated(json, "nodeTypes", "type") ->
+      at =
+          repeated(json, "flows", "id") || repeated(json, "nodeTypes", "type") ||
+            repeated(json, "globalShortcuts", "id") ->
         {:error, "plugin.json does not fit its schema: #{at} must differ from the others."}
 
       problem = undeclared_node_permission(json) ->
