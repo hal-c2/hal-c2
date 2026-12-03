@@ -225,15 +225,23 @@ jobs:
           MC_PLATFORM: ${{ matrix.mc_platform }}
         run: |
           set -euo pipefail
-          # SemVer order: X.Y.Z-rc.N sorts below X.Y.Z. sort -V does that
-          # for a `~` (and not for a `-`), so rc's are sorted as `~rc.N`.
+          # The highest published version below this one, in SemVer order
+          # (X.Y.Z-rc.N below X.Y.Z). Python, not sort -V: the macOS leg's BSD
+          # sort orders pre-releases differently from GNU's.
           prev_version="$(
-            {
-              printf '%s\n' "$VERSION"
-              gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-                --jq '.[] | select(.draft | not) | .tag_name | select(startswith("v")) | ltrimstr("v")'
-            } | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || true; } |
-              sed 's/-rc\./~rc./' | sort -uV | sed 's/~rc\./-rc./' | awk -v v="$VERSION" '$0 == v { found = prev } { prev = $0 } END { print found }'
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft | not) | .tag_name | select(startswith("v")) | ltrimstr("v")' |
+              python3 -c '
+          import re, sys
+          def key(v):
+              m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", v)
+              if m:
+                  x, y, z, rc = m.groups()
+                  return (int(x), int(y), int(z), int(rc) if rc else float("inf"))
+          this = key(sys.argv[1])
+          below = [v for v in sys.stdin.read().split() if key(v) and key(v) < this]
+          print(max(below, key=key, default=""))
+          ' "$VERSION"
           )"
           if [ -z "$prev_version" ]; then
             echo "::notice::no published v* release below $VERSION; the smoke skips its upgrade half"

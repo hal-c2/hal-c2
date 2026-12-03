@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Fails unless every required check on <sha> completed successfully. The
 # required names are job names of the two workflows a release stands on:
-# ci.yml's gate (`CI result`) and `MC check` itself (its proof coverage
-# check among it: `CI result` passes when a docs-only commit skips the MC, so
-# it is named here, and such a commit needs ci.yml dispatched on it), and
-# every desktop-ljos.yml job, its scenario
-# shards included (a shard added there must be added here, or a release
-# never sees it; one removed there fails here as never run). A workflow that
-# never ran on the commit (desktop-ljos only runs on its paths, so dispatch
-# it on the release commit first) counts as missing, not as passed.
+# - ci.yml's gate, `CI result`;
+# - ci.yml's `MC check`, which carries the proof-coverage check. It is named
+#   on its own because `CI result` passes when a docs-only commit skips the
+#   MC; dispatch ci.yml on such a commit before tagging it;
+# - every desktop-ljos.yml job, its scenario shards included. A shard added
+#   there must be added here, or a release never sees it; one removed there
+#   fails here as never run.
+# A workflow that never ran on the commit (desktop-ljos runs only on its
+# paths, so dispatch it on the release commit first) counts as missing, not
+# as passed.
 set -euo pipefail
 
 sha="${1:?usage: release-required-checks.sh <sha>}"
