@@ -371,11 +371,13 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Checkout (for the apt script)
+      - name: Checkout (the apt script and the release key)
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.preflight.outputs.sha }}
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            release/minisign.pub
           persist-credentials: false
 
       - name: Download every unsigned artifact
@@ -422,6 +424,28 @@ jobs:
           done
           rm -f "$key"
           ls -la dist
+
+      # What the updaters require of every signature: it verifies against
+      # the committed key, and its trusted comment (which the signature
+      # covers) names the file it signs, under the name it is published as,
+      # so a signature cannot be moved onto another asset.
+      - name: Check every signature names its file
+        shell: bash
+        run: |
+          set -euo pipefail
+          for sig in dist/*.minisig; do
+            asset="${sig%.minisig}"
+            base="$(basename "$asset")"
+            [ -f "$asset" ] || { echo "$sig signs nothing in dist" >&2; exit 1; }
+            minisign -V -q -p release/minisign.pub -m "$asset" -x "$sig"
+            comment="$(sed -n 's/^trusted comment: //p' "$sig")"
+            printf '%s\n' "$comment" | tr '\t' '\n' | grep -qxF "file:$base" ||
+              { echo "$sig: trusted comment '$comment' does not name file:$base" >&2; exit 1; }
+          done
+          for asset in dist/*; do
+            case "$asset" in *.sha256 | *.minisig) continue ;; esac
+            [ -f "$asset.minisig" ] || { echo "$asset has no signature" >&2; exit 1; }
+          done
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
