@@ -77,7 +77,7 @@ which `bin/hal-c2-service` provides from this platform's bundle (`HalC2.Upgrade`
 the rules; `docs/internals/server-updates.md` what they ask of the code).
 
 MCs get a version's bundle from a cluster peer that has it, or else from the
-`mc-v<version>` GitHub release (`.github/workflows/release-mc.yml`; set
+`v<version>` GitHub release (`.github/workflows/release.yml`; set
 `HAL_C2_UPGRADE_URL` to publish elsewhere). From a checkout:
 
 ```sh

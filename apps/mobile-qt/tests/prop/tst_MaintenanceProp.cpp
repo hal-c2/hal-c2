@@ -582,12 +582,12 @@ struct NewCodex : Command {
 };
 
 QJsonArray releases(const std::vector<std::pair<int, int>>& made) {
-  // (minor, kind): 0 stable, 1 nightly, 2 draft, 3 not an MC tag.
+  // (minor, kind): 0 stable, 1 nightly, 2 draft, 3 not a release tag (the retired mc-v scheme).
   QJsonArray releases;
   for (const auto& [minor, kind] : made) {
-    S tag = S("mc-v") + version(minor);
+    S tag = S("v") + version(minor);
     if (kind == 1) tag += S("-nightly.20261030.%1").arg(minor);
-    if (kind == 3) tag = S("desktop-v") + version(minor);
+    if (kind == 3) tag = S("mc-v") + version(minor);
     releases.append(QJsonObject{{S("tag_name"), tag}, {S("draft"), kind == 2}});
   }
   return releases;

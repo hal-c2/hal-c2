@@ -22,7 +22,7 @@ namespace {
 const QString kKey = QStringLiteral("maintenance");
 const QString kOperate = QStringLiteral("orchestration:operate");
 const QString kReleaseIndex = QStringLiteral("https://api.github.com/repos/hal-c2/hal-c2/releases?per_page=100&page=%1");
-const QString kTagPrefix = QStringLiteral("mc-v");
+const QString kTagPrefix = QStringLiteral("v");
 constexpr int kPageSize = 100;
 
 QString text(const QJsonObject& object, QLatin1StringView path) {

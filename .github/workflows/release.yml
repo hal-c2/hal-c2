@@ -72,6 +72,9 @@ jobs:
           else
             # An annotated tag only (docs cut it with `git tag -s -a`), on a
             # commit main already contains: no release of a side branch.
+            # Fetched again by name: checkout can leave a pushed tag as a
+            # lightweight ref, which would read as "not annotated".
+            git fetch --force --no-tags origin "+$GITHUB_REF:$GITHUB_REF"
             [ "$(git cat-file -t "$GITHUB_REF")" = tag ] || { echo "$GITHUB_REF_NAME is not an annotated tag" >&2; exit 1; }
             sha="$(git rev-parse "$GITHUB_REF^{commit}")"
             git fetch --no-tags origin refs/heads/main
@@ -213,8 +216,9 @@ jobs:
             echo "PREV_VERSION=$prev_version"
           } >>"$GITHUB_ENV"
 
+      # On the Windows rows this fails today (release:smoke says why); the
+      # weekly run keeps it there as the target the issues above work to.
       - name: Smoke the built artifacts
-        if: matrix.os != 'windows'
         shell: bash
         env:
           SMOKE_VERSION: ${{ needs.preflight.outputs.version }}
@@ -398,7 +402,7 @@ jobs:
           # with one, and an empty password then fails the signing. The
           # trusted comment is minisign's own (timestamp, the file's name,
           # hashed): the verifiers check the name it binds.
-          for asset in dist/*.tar.gz dist/*.AppImage dist/*.zip dist/hal-c2-mc-*; do
+          for asset in dist/*; do
             [ -f "$asset" ] || continue
             case "$asset" in *.sha256 | *.minisig) continue ;; esac
             printf '%s\n' "$RELEASE_MINISIGN_PASSWORD" |

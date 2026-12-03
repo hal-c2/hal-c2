@@ -15,8 +15,8 @@ launch HAL-C2 and configure providers afterwards.
 Each release publishes the MC as a single file for macOS on Apple Silicon
 (`darwin-arm64`) and for Linux on x86_64 (`linux-x64`) and arm64 (`linux-arm64`).
 Download `hal-c2-mc-<version>-<platform>` from
-[GitHub Releases](https://github.com/hal-c2/hal-c2/releases), where the releases
-named `mc-v<version>` hold it, beside its `.sha256`. It needs no Erlang or Elixir.
+[GitHub Releases](https://github.com/hal-c2/hal-c2/releases), where the release
+`v<version>` holds it, beside its `.sha256` and `.minisig` signature. It needs no Erlang or Elixir.
 Make it executable and run it:
 
 ```bash
