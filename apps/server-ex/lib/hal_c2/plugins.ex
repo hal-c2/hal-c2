@@ -546,6 +546,73 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # --- observability export -----------------------------------------------------------
+
+  # The running extensions granted `observability:export` that take trace payloads.
+  defp trace_exporters do
+    for {id, module, settings} <- running("extension"),
+        "observability:export" in granted(id),
+        function_exported?(module, :export_traces, 2),
+        do: {id, module, settings}
+  end
+
+  @doc """
+  Hands a client trace payload (OTLP JSON, as `HalC2.Traces.accept/1` took it) to
+  every running trace exporter. `:ok` when none runs (the MC sends nothing
+  anywhere itself) or every exporter took it; `{:error, :export}` when one
+  refused it, so the client hears its export failed.
+  """
+  def export_traces(payload) do
+    results =
+      for {id, module, settings} <- trace_exporters() do
+        context = %{id: id, settings: settings}
+
+        case safely(fn -> module.export_traces(payload, context) end) do
+          :ok ->
+            :ok
+
+          {:error, message} ->
+            Logger.warning("plugin #{id} could not export client traces: #{text(message)}")
+            :error
+
+          other ->
+            Logger.warning(
+              "plugin #{id} answered #{inspect(other, limit: 5)} exporting client traces, not :ok"
+            )
+
+            :error
+        end
+      end
+
+    if :error in results, do: {:error, :export}, else: :ok
+  end
+
+  @doc """
+  How clients show this MC's trace, metric and log export (`ServerObservability`):
+  what the running trace exporters say of themselves, the first that says
+  anything, or no export at all when none runs.
+  """
+  def trace_export_status do
+    status =
+      Enum.find_value(trace_exporters(), fn {id, module, settings} ->
+        if function_exported?(module, :trace_export_status, 1) do
+          case safely(fn -> module.trace_export_status(%{id: id, settings: settings}) end) do
+            %{} = status -> status
+            _ -> nil
+          end
+        end
+      end)
+
+    %{
+      "tracesEnabled" => status["tracesEnabled"] == true,
+      "tracesUrl" => status["tracesUrl"],
+      "metricsEnabled" => status["metricsEnabled"] == true,
+      "metricsUrl" => status["metricsUrl"],
+      "logsEnabled" => status["logsEnabled"] == true,
+      "logsUrl" => status["logsUrl"]
+    }
+  end
+
   @doc "The id of the running git host plugin that serves `host`, or nil."
   def git_host(host) do
     Enum.find_value(running("gitHost"), fn {id, module, settings} ->
@@ -844,6 +911,19 @@ defmodule HalC2.Plugins do
       end)
     end
 
+    :ok
+  end
+
+  @doc """
+  Hands the alert the MC decided on (`HalC2.Push`: `%{"type" => "alert", "due",
+  "activity", "sentAt"}`) to every running notification channel. The MC decides
+  that a thread needs the user; carrying that outside the MC — to a phone, a chat,
+  a mailbox — is a channel's job, so with no channel on, an alert goes nowhere
+  outside the clients that are connected. A channel that delivers to the phones
+  reads their registrations through `HalC2.Plugins.Host.push_subscriptions/1`.
+  """
+  def alert(event) do
+    notify(running("notificationChannel"), event)
     :ok
   end
 
@@ -1677,7 +1757,8 @@ defmodule HalC2.Plugins do
 
       migration ->
         asked = Enum.map(permissions(plugin), & &1["id"])
-        migrate_doc = &HalC2.Plugins.Migration.apply(&1, id, migration, asked)
+        meta? = meta_used?(migration)
+        migrate_doc = &HalC2.Plugins.Migration.apply(&1, id, migration, asked, meta?)
 
         HalC2.Settings.unreadable?() or
           (match?({:migrated, _}, migrate_doc.(HalC2.Settings.settings())) and
@@ -1707,12 +1788,27 @@ defmodule HalC2.Plugins do
         HalC2.Settings.unreadable?() or
           match?(
             {:migrated, _},
-            HalC2.Plugins.Migration.apply(HalC2.Settings.settings(), id, migration, asked)
+            HalC2.Plugins.Migration.apply(
+              HalC2.Settings.settings(),
+              id,
+              migration,
+              asked,
+              meta_used?(migration)
+            )
           )
     end
   end
 
   defp migration_pending?(_plugin), do: false
+
+  # Whether the store holds meta under one of the migration's prefixes: the old
+  # feature's own data (a push registration, say), which no migration moves.
+  defp meta_used?(migration) do
+    prefixes = migration[:from_store_meta] || []
+
+    prefixes != [] and Process.whereis(HalC2.Store) != nil and
+      Enum.any?(prefixes, &(HalC2.Store.metas(HalC2.Store.path(), &1) != %{}))
+  end
 
   # A version that stops asking for a permission gives it up, so a later one that
   # asks again waits for the user like any new permission.

@@ -2,7 +2,8 @@
 
 The HAL-C2 phone app can tell you when an agent finishes, fails, needs approval,
 or asks you a question, and can keep a card on the lock screen that follows the
-agents' work. Alerts come from the first machine you paired with, through a
+agents' work. Alerts come from the first machine you paired with, delivered by its
+[web-push plugin](web-push.md) through a
 [UnifiedPush](https://unifiedpush.org) distributor app on the phone such as
 ntfy. Machines paired beside it do not send alerts yet. No HAL-C2 service sits
 in between, and the distributor cannot read what it carries.

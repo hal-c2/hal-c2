@@ -1,7 +1,9 @@
-defmodule HalC2.Push.WebPush do
+defmodule HalC2Plugins.WebPush.Crypto do
   @moduledoc """
   WebPush message encryption (RFC 8291, `Content-Encoding: aes128gcm`, RFC 8188) and
-  delivery to a UnifiedPush endpoint.
+  delivery to a UnifiedPush endpoint, for the web-push plugin
+  (`HalC2Plugins.WebPush`). This was the MC's own delivery before push left the
+  core; it needs nothing of the MC but the registrations it is handed.
 
   Each message gets a fresh ephemeral P-256 key and salt, and goes out as one record of
   size 4096 with the last-record delimiter 0x02. `decrypt/3` is what the phone does with
@@ -92,7 +94,8 @@ defmodule HalC2.Push.WebPush do
     case resolve.(host) do
       {:ok, address} ->
         target = if(query, do: "#{path || "/"}?#{query}", else: path || "/")
-        # Registrations are https (`HalC2.Push`); a test's phone serves http.
+
+        # Registrations are https (the MC checks as a phone registers); a test's phone serves http.
         scheme = if(scheme == "http", do: :http, else: :https)
         request(scheme, address, host, port, target, headers, body)
 

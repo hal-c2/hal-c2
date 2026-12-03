@@ -56,6 +56,10 @@ export const PluginPermissionId = Schema.Literals([
   "threads:notice",
   "textGeneration",
   "providers:configure",
+  "push:deliver",
+  "browserProfiles:writeCookies",
+  "observability:export",
+  "diagnostics:read",
 ]);
 export type PluginPermissionId = typeof PluginPermissionId.Type;
 
@@ -265,14 +269,20 @@ export type PluginProviderContribution = typeof PluginProviderContribution.Type;
  * What a bundled plugin (`HalC2.Plugins.Bundled` packages) takes over from the
  * core feature it replaces, applied once on the first MC start that has it.
  * `fromSettingsKeys` are top-level settings keys whose being set means the user
- * used the feature; `moveSettings` maps an old top-level key to one of the
- * plugin's own settings keys; `grantPermissions` are granted then without a
- * consent prompt, exactly what the core feature already exercised. Every old
- * key named here leaves the settings document. Only a bundled package's
+ * used the feature; `fromStoreMeta` are prefixes of keys in the MC store's meta
+ * table that mean the same, for a feature that kept no settings (push
+ * registrations, say) — those keys are the feature's data and stay where they
+ * are. `moveSettings` maps an old top-level key to one of the plugin's own
+ * settings keys; `grantPermissions` are granted then without a consent prompt,
+ * exactly what the core feature already exercised. Every old settings key named
+ * here leaves the settings document. An old key may name a setting nested in a
+ * map, written with dots (`observability.otlpTracesUrl`): the value at that
+ * path moves and leaves, with a map it empties. Only a bundled package's
  * migration runs: a package installed by hand cannot take settings over.
  */
 export const PluginMigration = Schema.Struct({
   fromSettingsKeys: Schema.optionalKey(Schema.Array(NonEmpty)),
+  fromStoreMeta: Schema.optionalKey(Schema.Array(NonEmpty)),
   moveSettings: Schema.optionalKey(Schema.Record(Schema.String, NonEmpty)),
   grantPermissions: Schema.optionalKey(Schema.Array(PluginPermissionId)),
 });
