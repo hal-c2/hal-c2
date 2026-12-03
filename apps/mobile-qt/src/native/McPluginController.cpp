@@ -112,12 +112,14 @@ void McPluginController::follow() {
       for (const QJsonValue& entry : plugins) fetch(environment, entry.toObject());
       publish();
       noteRunning();
+      emit listingChanged();
     });
     m_subscriptions.insert(environment, {subscription, roster, ask});
   }
   if (!dropped) return;
   publish();
   noteRunning();
+  emit listingChanged();
 }
 
 void McPluginController::refused(const QString& environment, int ask) {
@@ -136,13 +138,6 @@ QJsonObject McPluginController::pluginEntry(const QString& environment, const QS
     if (entry.value(QLatin1String("id")).toString() == id) return entry;
   }
   return {};
-}
-
-int McPluginController::enablePlugin(const QString& environment, const QString& id, const QStringList& accept) {
-  QJsonArray accepted;
-  for (const QString& permission : accept) accepted.append(permission);
-  return ask(environment, QStringLiteral("plugins.enable"),
-             {{QStringLiteral("id"), id}, {QStringLiteral("acceptPermissions"), accepted}});
 }
 
 bool McPluginController::keepsUnlisted(const QString& environment, const QString& id) const {

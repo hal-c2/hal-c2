@@ -16,6 +16,7 @@
 #include "CaptureShortcutConfig.h"
 #include "NativeController.h"
 #include "SnapShotBackend.h"
+#include "SnapShotPluginSettings.h"
 
 class NativeWindow;
 class McClient;
@@ -130,6 +131,8 @@ private:
   bool pluginGoverns() const;
   bool pluginRunning() const;
   void migrateDeviceSettings();
+  // The old rows back to their defaults: the plugin holds them now.
+  void clearDeviceSettings();
   bool enabled() const;
   QJsonObject savedShortcut() const;
   bool mac() const;
@@ -192,7 +195,8 @@ private:
   McClient* m_client;
   ShellStore* m_store;
   // Plugin settings saved but not yet read back from the MC's listing.
-  QJsonObject m_pluginOverlay;
+  SnapShotPendingSettings m_pluginPending;
+  // A take-over of the old rows is out.
   bool m_pluginMigrationSent = false;
   QPointer<SnapShotBackend> m_backend;
   bool m_active = false;

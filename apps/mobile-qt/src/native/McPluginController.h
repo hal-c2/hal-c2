@@ -62,12 +62,6 @@ public:
   // is this client's to hold): empty while that environment's plugins are
   // not known, or when it has no such plugin.
   QJsonObject pluginEntry(const QString& environment, const QString& id) const;
-  // Whether `environment`'s plugins are known at all.
-  bool pluginsKnown(const QString& environment) const { return m_plugins.contains(environment); }
-  // Turns plugin `id` on on `environment`, accepting the permissions named
-  // (`plugins.enable`). For an upgrade migration only: the permissions it
-  // names are ones the feature it replaced already exercised.
-  int enablePlugin(const QString& environment, const QString& id, const QStringList& accept);
 
   // Asks plugin `id` on `environment` (`plugins.call`); the answer comes as
   // `answered(request, result, error)`.
@@ -85,6 +79,9 @@ signals:
   void pagesChanged();
   // What keepsUnlisted answers has changed.
   void runningChanged();
+  // An environment's listing came or went: what pluginEntry answers may have
+  // changed.
+  void listingChanged();
   void answered(int request, const QVariant& result, const QString& error);
   void published(int watch, const QVariant& value);
 
