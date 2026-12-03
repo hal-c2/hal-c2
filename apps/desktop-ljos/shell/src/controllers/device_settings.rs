@@ -478,8 +478,8 @@ impl DeviceSettings {
     fn toggle(
         &self,
         engine: &Engine,
-        key: &'static str,
-        plugin_key: &'static str,
+        // The old top-level key and the Devices plugin's own key for it.
+        (key, plugin_key): (&'static str, &'static str),
         enabled: bool,
         status: String,
         update: String,
@@ -673,8 +673,7 @@ impl DeviceSettings {
 
         let hub = self.toggle(
             engine,
-            HUB,
-            HUB_PLUGIN,
+            (HUB, HUB_PLUGIN),
             !project && self.loaded && connected && !busy && idle,
             self.progress("hub"),
             self.update_label(&tools, "hub"),
@@ -682,8 +681,7 @@ impl DeviceSettings {
         );
         let agent = self.toggle(
             engine,
-            AGENT,
-            AGENT_PLUGIN,
+            (AGENT, AGENT_PLUGIN),
             !targets.is_empty() && (project || (self.loaded && any_hub && !busy)) && idle,
             self.progress("agent"),
             self.update_label(&tools, "agent"),
