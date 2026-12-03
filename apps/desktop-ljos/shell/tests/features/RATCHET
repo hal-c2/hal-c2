@@ -1557,6 +1557,7 @@ plugins/plugin-contributions.feature: The settings of a plugin that did not load
 plugins/plugin-contributions.feature: There are no tabs while no plugin adds a page
 plugins/plugin-contributions.feature: UI parts that watch the same topic share it
 plugins/theme-editor.feature: A part in the window overlays slot covers the window
+plugins/theme-editor.feature: Stopping the plugin closes the theme import dialog for good
 plugins/theme-editor.feature: Turning the plugin on brings the editor back with the user's themes
 plugins/theme-editor.feature: Without the plugin, themes are still picked and drawn, but not edited
 plugins/token-economizer-history-import.feature: The person sees a project's import and forgets what it learned from the plugin's page

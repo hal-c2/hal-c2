@@ -365,7 +365,8 @@ pub struct ThemesObject {
     #[qml(notify, readonly)]
     import_conflicts: Value,
     /// Whether the import dialog is open: Appearance asks, the Theme editor
-    /// plugin's part shows it and writes it back as it closes.
+    /// plugin's part shows it and writes it back as it closes, and it is
+    /// cleared when the plugin stops.
     #[qml(notify)]
     import_open: bool,
     /// The theme Appearance asks the plugin's part to export; "" for none,
@@ -1371,6 +1372,27 @@ impl View {
         });
     }
 
+    fn import_open(&self, engine: &Engine) -> bool {
+        self.cx(engine)
+            .and_then(|cx| cx.get(ThemesObject::IMPORT_OPEN).ok())
+            .unwrap_or(false)
+    }
+
+    fn set_import_open(&self, engine: &Engine, open: bool) {
+        if let Some(cx) = self.cx(engine) {
+            let _ = cx.set(ThemesObject::IMPORT_OPEN, open);
+        }
+    }
+
+    /// The import dialog's part went with its plugin, without closing it:
+    /// forget it was open, and drop what waited on it, as its close would.
+    fn forget_import(&self, engine: &Engine) {
+        if self.import_open(engine) {
+            self.set_import_open(engine, false);
+        }
+        self.clear_import(engine);
+    }
+
     fn clear_import(&self, engine: &Engine) {
         if self.import_error.borrow().is_empty() && self.import_conflicts.borrow().is_empty() {
             return;
@@ -1843,7 +1865,9 @@ impl Controller for Themes {
 
         // The editor is the Theme editor plugin's: its toggle is listed and
         // runs only while the plugin runs on an environment, and an open
-        // editor closes when it stops. Picking themes above is core's own.
+        // editor or import dialog closes when it stops (its part goes without
+        // closing them, so a restart would reopen them). Picking themes above
+        // is core's own.
         let editor = "themeEditor.toggle";
         commands.add(
             engine,
@@ -1860,8 +1884,11 @@ impl Controller for Themes {
             let commands = Commands::of(engine);
             commands.set_listed(engine, editor, running);
             commands.set_enabled(engine, editor, running);
-            if !running && view.editor_open.get() {
-                view.set_editor_open(engine, false);
+            if !running {
+                if view.editor_open.get() {
+                    view.set_editor_open(engine, false);
+                }
+                view.forget_import(engine);
             }
         };
         follow_editor(engine, &self.view);
@@ -2035,6 +2062,16 @@ impl Themes {
 
     pub fn clear_import(&mut self, engine: &Engine) {
         self.view.clear_import(engine);
+    }
+
+    /// Whether the import dialog is open, as Appearance asks for it.
+    pub fn import_open(&self, engine: &Engine) -> bool {
+        self.view.import_open(engine)
+    }
+
+    /// Opens or closes the import dialog, as Appearance's Import theme does.
+    pub fn set_import_open(&mut self, engine: &Engine, open: bool) {
+        self.view.set_import_open(engine, open);
     }
 
     pub fn import_error(&self) -> String {

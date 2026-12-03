@@ -12,7 +12,8 @@ use ljos::prelude::Engine;
 use serde_json::{Value, json};
 
 use super::mc_plugin::{
-    FakePluginPart, entry_of, manifest, named, package, run_fake_plugin, run_fake_plugin_headless,
+    FakePluginPart, change, entry_of, manifest, named, package, run_fake_plugin,
+    run_fake_plugin_headless, wait_status,
 };
 use super::plugin::shell;
 use crate::brick::Brick;
@@ -201,4 +202,44 @@ pub fn register(steps: &mut Steps) {
             |_| "the theme editor to open over the window".to_owned(),
         )
     });
+
+    // The import dialog in the plugin's part over the window, opened as
+    // Appearance's Import theme opens it.
+    steps.step("the user opened the theme import dialog", |world, _, _| {
+        let brick = shell(world)?;
+        themes(world, |t, engine| t.set_import_open(engine, true))?;
+        world.wait_for_with(
+            move |w| import_dialog_opened(w, brick),
+            |_| "the theme import dialog to open".to_owned(),
+        )
+    });
+    steps.step(
+        "the Theme editor plugin is turned back on",
+        |world, _, _| {
+            change(world, ID, |entry| entry["status"] = json!("running"))?;
+            wait_status(world, ID, "running")?;
+            // Its part is back over the window.
+            let brick = shell(world)?;
+            world.wait_for_with(
+                move |w| named(w, brick, "themeImport").is_some(),
+                |_| "the plugin's part to be back over the window".to_owned(),
+            )
+        },
+    );
+    steps.step("the theme import dialog is closed", |world, _, _| {
+        let brick = shell(world)?;
+        world.sync()?;
+        let open = themes(world, |t, engine| t.import_open(engine))?;
+        let shown = import_dialog_opened(world, brick);
+        expect!(
+            !open && !shown,
+            "the import dialog is {} (Themes.importOpen is {open})",
+            if shown { "open" } else { "closed" }
+        );
+        Ok(())
+    });
+}
+
+fn import_dialog_opened(world: &World, brick: Brick) -> bool {
+    named(world, brick, "themeImport").is_some_and(|dialog| brick.flag(world, dialog, "opened"))
 }

@@ -399,7 +399,12 @@ void ThemeController::followEditorPlugin() {
     commands->setListed(editor, running);
     commands->setEnabled(editor, running);
   }
-  if (!running && m_editorOpen) setEditorOpen(false);
+  if (running) return;
+  if (m_editorOpen) setEditorOpen(false);
+  // The import dialog's part goes with the plugin without closing it: forget
+  // it was open, and what waited on it, or a restart would reopen it.
+  setImportOpen(false);
+  clearImport();
 }
 
 void ThemeController::setImportOpen(bool open) {

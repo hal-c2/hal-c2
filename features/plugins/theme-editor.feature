@@ -65,6 +65,17 @@ Feature: The Theme editor plugin
       Then "Aurora" can be edited
       And the command palette has "Toggle theme editor"
 
+    # Stopping the plugin takes its part away without closing the import
+    # dialog in it: core forgets the dialog was open, so a restart does not
+    # bring it back.
+    @desktop
+    Scenario: Stopping the plugin closes the theme import dialog for good
+      Given the Theme editor plugin starts running
+      And the user opened the theme import dialog
+      When "theme-editor" is disabled
+      And the Theme editor plugin is turned back on
+      Then the theme import dialog is closed
+
     # The phone draws the same Appearance page and editor (shared QML); its
     # feature runner does not run this file yet.
     @backlog-mobile @mobile

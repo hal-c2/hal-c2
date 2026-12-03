@@ -467,7 +467,7 @@ fn announce(world: &mut World) {
 /// Changes plugin `id` on every MC that runs it, and tells the client. A
 /// new revision is waited for: the client keys a plugin's tabs by it, so a
 /// step that read a key before the list arrived would read the old one.
-fn change(world: &mut World, id: &str, edit: impl Fn(&mut Json)) -> Outcome {
+pub fn change(world: &mut World, id: &str, edit: impl Fn(&mut Json)) -> Outcome {
     let mut found = false;
     let mut revisions = Vec::new();
     for (environment, plugins) in fake(world).plugins.iter_mut() {
@@ -555,7 +555,7 @@ pub fn describe(world: &World) -> String {
     )
 }
 
-fn wait_status(world: &mut World, id: &str, status: &str) -> Outcome {
+pub fn wait_status(world: &mut World, id: &str, status: &str) -> Outcome {
     world.wait_for_with(
         |w| listed(w, id, "")["status"] == json!(status),
         |w| format!("{id} to be {status}; {}", describe(w)),
