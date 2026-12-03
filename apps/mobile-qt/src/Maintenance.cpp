@@ -90,6 +90,8 @@ std::optional<QString> newestOn(const QJsonArray& releases, const QString& chann
   for (const QJsonValue& value : releases) {
     const QJsonObject release = value.toObject();
     if (release.value(QLatin1String("draft")).toBool()) continue;
+    // Release candidates are GitHub prereleases; a stable server never takes one.
+    if (channel == QLatin1String("stable") && release.value(QLatin1String("prerelease")).toBool()) continue;
     const QString tag = release.value(QLatin1String("tag_name")).toString();
     if (!tag.startsWith(kTagPrefix)) continue;
     const QString version = tag.mid(kTagPrefix.size());

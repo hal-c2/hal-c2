@@ -21,7 +21,7 @@ defmodule HalC2.Upgrade.Source do
   require Logger
 
   @part 256 * 1024
-  @default_url "https://github.com/hal-c2/hal-c2/releases/download/mc-v{version}/hal-c2-mc-{version}-{platform}.tar.gz"
+  @default_url "https://github.com/hal-c2/hal-c2/releases/download/v{version}/hal-c2-mc-{version}-{platform}.tar.gz"
   @link_ttl_ms :timer.minutes(10)
 
   @doc "The file name of a version's bundle for a platform."
