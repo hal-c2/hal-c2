@@ -104,18 +104,18 @@ defmodule Mix.Tasks.HalC2.Upgrade do
     String.trim(version)
   end
 
-  defp build(version \\ nil) do
+  defp build(version) do
     # Earlier builds leave their lib/hal_c2-<version> behind, and the bundle packs all of lib/.
     # Mix does not recompile the app when only HAL_C2_MC_VERSION changes, so its .app would
     # keep an earlier version: its build goes too when it was another version's.
     File.rm_rf!("_build/prod/rel/hal_c2")
 
-    if built_version("_build/prod/lib/hal_c2") != (version || Mix.Project.config()[:version]),
+    if built_version("_build/prod/lib/hal_c2") != version,
       do: File.rm_rf!("_build/prod/lib/hal_c2")
 
     {_, 0} =
       System.cmd("mix", ~w(release --overwrite),
-        env: [{"MIX_ENV", "prod"}] ++ if(version, do: [{"HAL_C2_MC_VERSION", version}], else: []),
+        env: [{"MIX_ENV", "prod"}, {"HAL_C2_MC_VERSION", version}],
         into: IO.stream(),
         stderr_to_stdout: true
       )
