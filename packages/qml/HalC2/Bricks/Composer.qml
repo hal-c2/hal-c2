@@ -1616,6 +1616,7 @@ Rectangle {
                                             id: composer.effortOption.id,
                                             value: composer.effortOption.choices[index].id
                                         });
+                                        composer.focusInput();
                                     }
                                 }
 
@@ -1638,10 +1639,13 @@ Rectangle {
                                         currentIndex: (option.choices ?? []).findIndex(choice => choice.id === option.value)
                                         displayText: composer.selectedLabel(option)
                                         Accessible.name: option.label ?? ""
-                                        onActivated: index => Shell.dispatch("composer.option.set", {
+                                        onActivated: index => {
+                                            Shell.dispatch("composer.option.set", {
                                                 id: selectChip.option.id,
                                                 value: selectChip.option.choices[index].id
-                                            })
+                                            });
+                                            composer.focusInput();
+                                        }
                                     }
                                 }
 
@@ -1694,9 +1698,12 @@ Rectangle {
                                     model: composer.ready ? composer.model.runtimeModes.map(mode => mode.label) : []
                                     currentIndex: composer.ready ? composer.model.runtimeModes.findIndex(mode => mode.value === composer.model.runtimeMode) : -1
                                     Accessible.name: qsTr("Permissions")
-                                    onActivated: index => Shell.dispatch("composer.runtimeMode.set", {
+                                    onActivated: index => {
+                                        Shell.dispatch("composer.runtimeMode.set", {
                                             mode: composer.model.runtimeModes[index].value
-                                        })
+                                        });
+                                        composer.focusInput();
+                                    }
                                 }
 
                                 Chip {
@@ -1991,6 +1998,7 @@ Rectangle {
                                 });
                                 // A refused choice (Auto balance with files attached) leaves the machine shown.
                                 currentIndex = Qt.binding(() => contextStrip.wsReady ? contextStrip.ws.environments.findIndex(env => env.current) : -1);
+                                composer.focusInput();
                             }
                         }
 
@@ -2018,6 +2026,7 @@ Rectangle {
                                     Shell.dispatch("workspace.envMode.set", {
                                         mode: index === 1 ? "worktree" : "local"
                                     });
+                                composer.focusInput();
                             }
                         }
 
@@ -2393,9 +2402,13 @@ Rectangle {
                             model: composer.permissionModes.map(mode => mode.label)
                             currentIndex: current
                             Accessible.name: qsTr("Permissions")
-                            onActivated: index => Shell.dispatch("composer.runtimeMode.set", {
+                            onActivated: index => {
+                                Shell.dispatch("composer.runtimeMode.set", {
                                     mode: composer.permissionModes[index].value
-                                })
+                                });
+                                // Focus left on the picker would let the next keys typed pick again.
+                                composer.focusInput();
+                            }
                         }
                     }
                 }

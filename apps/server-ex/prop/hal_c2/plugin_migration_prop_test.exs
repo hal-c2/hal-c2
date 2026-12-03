@@ -4,12 +4,14 @@ defmodule HalC2.PluginMigrationPropTest do
   feature's settings over into a bundled plugin's on the first MC start that
   has it: it runs once, the old keys leave the document, the moved values
   land without overwriting the plugin's own, it is turned on only when a key
-  that names use was in use, recorded off only when such a key says the user
-  turned the feature off (`false`), and left with no recorded choice
-  otherwise (and a choice the user had already made always wins), and it
-  grants exactly the declared permissions the plugin asks for. Eligibility
-  is computed from the input alone, never from what the migration returned.
-  The host's
+  that names use was in use — or the feature's data is in the store's meta,
+  for a feature that kept no settings (`from_store_meta`, passed here as the
+  generated `meta_used?`) — recorded off only when no such use was there and
+  a key says the user turned the feature off (`false`), and left with no
+  recorded choice otherwise (and a choice the user had already made always
+  wins), and it grants exactly the declared permissions the plugin asks for.
+  Eligibility is computed from the input alone, never from what the
+  migration returned. The host's
   scan applying it is covered by `test/hal_c2/plugins_bundled_test.exs` and
   `features/plugins/bundled-packages.feature`, and a scan whose save of it is
   refused by `HalC2.PluginMigrationHeldPropTest` below.
@@ -79,18 +81,22 @@ defmodule HalC2.PluginMigrationPropTest do
 
   property "a migration runs once, moves and drops the old keys, and grants no more than declared",
     numtests: HalC2.Prop.numtests(200) do
-    forall {doc, {migration, asked}} <- {document(), migration()} do
-      {result, next} = Migration.apply(doc, @id, migration, asked)
-      {again, same} = Migration.apply(next, @id, migration, asked)
+    forall {doc, {migration, asked}, meta_used?} <- {document(), migration(), boolean()} do
+      {result, next} = Migration.apply(doc, @id, migration, asked, meta_used?)
+      {again, same} = Migration.apply(next, @id, migration, asked, meta_used?)
 
       old = old_keys(migration)
       present = Enum.filter(old, &(Map.has_key?(doc, &1) and doc[&1] != nil))
 
-      # Eligibility from the input alone: an old key present and not already
-      # migrated. Every assertion below uses this, so a migration that
-      # always no-ops (or always runs) fails here.
-      ran = present != [] and get_in(doc, ["plugins", @id, "migrated"]) != true
+      # Eligibility from the input alone: an old key present, or the
+      # feature's meta, and not already migrated. Every assertion below uses
+      # this, so a migration that always no-ops (or always runs) fails here.
+      ran =
+        (present != [] or meta_used?) and get_in(doc, ["plugins", @id, "migrated"]) != true
+
       result_ok = if ran, do: result == :migrated, else: result == :noop
+
+      used? = meta_used? or in_use?(doc, migration.from_settings_keys)
 
       moved_ok =
         Enum.all?(migration.move_settings, fn {key, to} ->
@@ -102,10 +108,11 @@ defmodule HalC2.PluginMigrationPropTest do
       granted = get_in(next, ["plugins", @id, "granted"]) || []
       before = get_in(doc, ["plugins", @id, "granted"]) || []
 
-      # Exactly the prior grants, plus (only for a used feature) the
-      # declared permissions the plugin asks for: no more, and no fewer.
+      # Exactly the prior grants, plus (only for a used feature, the
+      # meta-only path included) the declared permissions the plugin asks
+      # for: no more, and no fewer.
       expected_granted =
-        if ran and in_use?(doc, migration.from_settings_keys) do
+        if ran and used? do
           MapSet.union(
             MapSet.new(before),
             MapSet.intersection(MapSet.new(migration.grant_permissions), MapSet.new(asked))
@@ -121,7 +128,7 @@ defmodule HalC2.PluginMigrationPropTest do
       expected_enabled =
         cond do
           prior_choice != nil -> prior_choice
-          ran and in_use?(doc, migration.from_settings_keys) -> true
+          ran and used? -> true
           ran and turned_off?(doc, migration.from_settings_keys) -> false
           true -> nil
         end
@@ -138,7 +145,84 @@ defmodule HalC2.PluginMigrationPropTest do
       |> when_fail(
         IO.puts("""
         document: #{inspect(doc)}
-        migration: #{inspect(migration)} asked: #{inspect(asked)}
+        migration: #{inspect(migration)} asked: #{inspect(asked)} meta_used?: #{inspect(meta_used?)}
+        result: #{inspect(result)} next: #{inspect(next)}
+        """)
+      )
+    end
+  end
+
+  # An old key may name a setting nested in a map, written with dots
+  # (`observability.otlpTracesUrl`): the same laws over the value at that path.
+  @nested ~w(otlpTracesUrl otlpMetricsUrl otlpLogsUrl)
+  @dotted %{
+    from_settings_keys: Enum.map(@nested, &"observability.#{&1}"),
+    move_settings: Map.new(@nested, &{"observability.#{&1}", &1}),
+    grant_permissions: ["p1"]
+  }
+
+  defp nested_document do
+    let {leaves, extra, own, keep} <-
+          {list({elements(@nested), value()}), oneof([:absent, {"unrelated", "stays"}]),
+           list({elements(@nested), value()}), value()} do
+      observability =
+        Map.new(leaves)
+        |> then(fn map ->
+          if extra == :absent, do: map, else: Map.put(map, "unrelated", "stays")
+        end)
+
+      %{
+        "observability" => observability,
+        "keep" => keep,
+        "plugins" => %{@id => %{"granted" => [], "settings" => Map.new(own)}}
+      }
+    end
+  end
+
+  property "a dotted migration moves the nested values and prunes only what it empties",
+    numtests: HalC2.Prop.numtests(200) do
+    forall doc <- nested_document() do
+      {result, next} = Migration.apply(doc, @id, @dotted, ["p1", "p2"])
+      {again, same} = Migration.apply(next, @id, @dotted, ["p1", "p2"])
+
+      leaves = doc["observability"] || %{}
+      own = get_in(doc, ["plugins", @id, "settings"]) || %{}
+      present = Enum.filter(@nested, &(leaves[&1] != nil))
+      ran = result == :migrated and present != []
+      used = Enum.any?(@nested, &(leaves[&1] not in [nil, false, "", [], %{}]))
+      turned_off = not used and Enum.any?(@nested, &(leaves[&1] == false))
+
+      expected_enabled =
+        cond do
+          ran and used -> true
+          ran and turned_off -> false
+          true -> nil
+        end
+
+      moved_ok =
+        Enum.all?(@nested, fn field ->
+          expected = if Map.has_key?(own, field), do: own[field], else: leaves[field]
+
+          not ran or expected == nil or
+            get_in(next, ["plugins", @id, "settings", field]) == expected
+        end)
+
+      left_ok =
+        not ran or
+          case next["observability"] do
+            nil -> not Map.has_key?(leaves, "unrelated")
+            rest -> rest == %{"unrelated" => "stays"}
+          end
+
+      (result in [:migrated, :noop] and again == :noop and same == next and
+         (result != :noop or next == doc) and next["keep"] == doc["keep"] and
+         moved_ok and left_ok and
+         get_in(next, ["plugins", @id, "enabled"]) == expected_enabled and
+         (get_in(next, ["plugins", @id, "granted"]) || []) ==
+           if(ran and used, do: ["p1"], else: []))
+      |> when_fail(
+        IO.puts("""
+        document: #{inspect(doc)}
         result: #{inspect(result)} next: #{inspect(next)}
         """)
       )

@@ -1174,6 +1174,26 @@ fn workspace_choice(steps: &mut Steps) {
             )
         },
     );
+    steps.step(
+        &format!("the new thread's base reads {Q} and no pull request is shown"),
+        |world, c, _| {
+            world.wait_for_with(
+                |w| {
+                    let state = workspace_state(w);
+                    state["branch"] == json!(c[0])
+                        && state["git"]["pullRequest"].is_null()
+                        && state["canOpenPullRequest"] == json!(false)
+                },
+                |w| {
+                    format!(
+                        "the base {}; the header shows {}",
+                        c[0],
+                        show(&workspace_state(w))
+                    )
+                },
+            )
+        },
+    );
     steps.step("the setting stays (off|on)", |world, c, _| {
         world.sync()?;
         let on = c[0] == "on";

@@ -58,7 +58,7 @@ defmodule HalC2.PluginsPropTest do
 
   setup do
     saved =
-      for key <- [:bundled_plugins, :settings_check_ms],
+      for key <- [:bundled_plugins, :bundled_packages, :settings_check_ms],
           do: {key, Application.fetch_env(:hal_c2, key)}
 
     on_exit(fn ->
@@ -99,6 +99,7 @@ defmodule HalC2.PluginsPropTest do
     Process.delete({__MODULE__, :problems})
     Application.put_env(:hal_c2, :settings_check_ms, nil)
     Application.put_env(:hal_c2, :bundled_plugins, [])
+    Application.put_env(:hal_c2, :bundled_packages, [])
     home = HalC2.Prop.scratch_home("plugins")
     File.write!(Path.join(home, "outside.txt"), "outside every package")
     File.mkdir_p!(plugins_dir())
