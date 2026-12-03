@@ -4923,11 +4923,17 @@ defmodule HalC2.Steps.Threads do
     Map.put(context, :gh, rules)
   end
 
+  # The branch's pull request, both as `gh pr list --head` gives it and in the
+  # repository's open pull requests a discovery sweep reads.
   defp open_pull_request(context, branch, number) do
+    pull = %{"number" => number, "url" => pr_url(number), "state" => "OPEN"}
+
     rules = [
+      %{"args" => ["pr list", "--head #{branch}"], "stdout" => [pull]},
       %{
-        "args" => ["pr list", "--head #{branch}"],
-        "stdout" => [%{"number" => number, "url" => pr_url(number), "state" => "OPEN"}]
+        "repository" => "acme/shop",
+        "stdin" => ["PullRequestListOpen"],
+        "pulls" => [Map.put(pull, "headRefName", branch)]
       }
     ]
 
