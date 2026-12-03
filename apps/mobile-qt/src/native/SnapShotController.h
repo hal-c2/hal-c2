@@ -121,6 +121,15 @@ private:
 
   QVariant setting(const QString& key) const;
   void set(const QString& key, const QVariant& value);
+  // Snap Shot is the bundled `snapshot` plugin: while this device's MC lists
+  // it, its settings govern capture and saves go to it; an MC from before
+  // the plugin leaves this device's old snapShot* rows governing.
+  static QString pluginKey(const QString& key);
+  QString environment() const;
+  QJsonObject pluginEntry() const;
+  bool pluginGoverns() const;
+  bool pluginRunning() const;
+  void migrateDeviceSettings();
   bool enabled() const;
   QJsonObject savedShortcut() const;
   bool mac() const;
@@ -180,7 +189,11 @@ private:
   QVariantMap state() const;
 
   ShellBridge* m_bridge;
+  McClient* m_client;
   ShellStore* m_store;
+  // Plugin settings saved but not yet read back from the MC's listing.
+  QJsonObject m_pluginOverlay;
+  bool m_pluginMigrationSent = false;
   QPointer<SnapShotBackend> m_backend;
   bool m_active = false;
   std::function<QDateTime()> m_now;

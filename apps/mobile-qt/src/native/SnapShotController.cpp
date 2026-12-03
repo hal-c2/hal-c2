@@ -15,6 +15,8 @@
 #include "DraftController.h"
 #include "KeybindingController.h"
 #include "Keybindings.h"
+#include "McClient.h"
+#include "McPluginController.h"
 #include "NativeShell.h"
 #include "NavigationController.h"
 #include "SettingsController.h"
@@ -136,8 +138,8 @@ QString desktopName(const QString& desktop) {
 
 }  // namespace
 
-SnapShotController::SnapShotController(ShellBridge* bridge, McClient*, ShellStore* store, QObject* parent)
-    : QObject(parent), m_bridge(bridge), m_store(store), m_now([] { return QDateTime::currentDateTimeUtc(); }) {}
+SnapShotController::SnapShotController(ShellBridge* bridge, McClient* client, ShellStore* store, QObject* parent)
+    : QObject(parent), m_bridge(bridge), m_client(client), m_store(store), m_now([] { return QDateTime::currentDateTimeUtc(); }) {}
 
 void SnapShotController::setConfigTools(const std::optional<CaptureShortcutConfig::Tools>& tools) {
   configTools() = tools;
@@ -163,6 +165,9 @@ void SnapShotController::activate() {
   }
   if (auto* settings = NativeShell::of(this)->controller<SettingsController>()) {
     connect(settings, &SettingsController::deviceChanged, this, &SnapShotController::follow, Qt::UniqueConnection);
+  }
+  if (auto* plugins = NativeShell::of(this)->controller<McPluginController>()) {
+    connect(plugins, &McPluginController::runningChanged, this, &SnapShotController::follow, Qt::UniqueConnection);
   }
   // The user may have changed capture access or the shortcut while away.
   connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, &SnapShotController::onApplicationState, Qt::UniqueConnection);
@@ -192,16 +197,99 @@ void SnapShotController::noteRoute(NativeWindow* window) {
 
 // --- Settings ---------------------------------------------------------------------
 
+QString SnapShotController::pluginKey(const QString& key) {
+  static const QHash<QString, QString> keys{{QStringLiteral("snapShotEnabled"), QStringLiteral("enabled")},
+                                            {QStringLiteral("snapShotIncludeAccessibility"), QStringLiteral("includeAccessibility")},
+                                            {QStringLiteral("snapShotShortcut"), QStringLiteral("shortcut")},
+                                            {QStringLiteral("snapShotPlaySound"), QStringLiteral("playSound")},
+                                            {QStringLiteral("snapShotSound"), QStringLiteral("sound")},
+                                            {QStringLiteral("snapShotFlash"), QStringLiteral("flash")},
+                                            {QStringLiteral("snapShotAnimations"), QStringLiteral("animations")}};
+  return keys.value(key);
+}
+
+QString SnapShotController::environment() const {
+  return m_client ? m_client->environment() : QString();
+}
+
+QJsonObject SnapShotController::pluginEntry() const {
+  const auto* plugins = NativeShell::of(this)->controller<McPluginController>();
+  const QString env = environment();
+  return plugins && !env.isEmpty() ? plugins->pluginEntry(env, QStringLiteral("snapshot")) : QJsonObject();
+}
+
+bool SnapShotController::pluginGoverns() const {
+  return !pluginEntry().isEmpty();
+}
+
+bool SnapShotController::pluginRunning() const {
+  return pluginEntry().value(QLatin1String("status")).toString() == QLatin1String("running");
+}
+
 QVariant SnapShotController::setting(const QString& key) const {
   const auto* settings = NativeShell::of(this)->controller<SettingsController>();
+  const QString plugin = pluginKey(key);
+  if (!plugin.isEmpty()) {
+    const QJsonObject entry = pluginEntry();
+    if (!entry.isEmpty()) {
+      if (m_pluginOverlay.contains(plugin)) return m_pluginOverlay.value(plugin).toVariant();
+      const QJsonObject saved = entry.value(QLatin1String("settings")).toObject();
+      if (saved.contains(plugin)) return saved.value(plugin).toVariant();
+      return settings ? settings->defaultOf(key) : QVariant();
+    }
+  }
   return settings ? settings->setting(key) : QVariant();
 }
 
 void SnapShotController::set(const QString& key, const QVariant& value) {
+  const QString plugin = pluginKey(key);
+  if (!plugin.isEmpty()) {
+    const QJsonObject entry = pluginEntry();
+    auto* plugins = NativeShell::of(this)->controller<McPluginController>();
+    if (!entry.isEmpty() && plugins && !environment().isEmpty()) {
+      m_pluginOverlay[plugin] = QJsonValue::fromVariant(value);
+      QJsonObject saved = entry.value(QLatin1String("settings")).toObject();
+      for (auto it = m_pluginOverlay.cbegin(); it != m_pluginOverlay.cend(); ++it) saved[it.key()] = it.value();
+      plugins->saveSettings(environment(), QStringLiteral("snapshot"), saved.toVariantMap());
+      return;
+    }
+  }
   if (auto* settings = NativeShell::of(this)->controller<SettingsController>()) settings->set(key, value);
 }
 
+// Takes this device's old rows over to the plugin, once, as the desktop
+// does: capture on stays on (the plugin is turned on with exactly the two
+// permissions the core feature exercised) and the rows go once it runs.
+void SnapShotController::migrateDeviceSettings() {
+  const QJsonObject entry = pluginEntry();
+  auto* settings = NativeShell::of(this)->controller<SettingsController>();
+  auto* plugins = NativeShell::of(this)->controller<McPluginController>();
+  if (entry.isEmpty() || !settings || !plugins || environment().isEmpty()) return;
+  static const QStringList old{QStringLiteral("snapShotEnabled"), QStringLiteral("snapShotIncludeAccessibility"),
+                               QStringLiteral("snapShotShortcut"), QStringLiteral("snapShotPlaySound"),
+                               QStringLiteral("snapShotSound"), QStringLiteral("snapShotFlash"),
+                               QStringLiteral("snapShotAnimations")};
+  const bool legacyOn = settings->setting(QStringLiteral("snapShotEnabled")).toBool();
+  if (pluginRunning()) {
+    if (m_pluginMigrationSent && legacyOn) {
+      for (const QString& key : old) settings->set(key, settings->defaultOf(key));
+    }
+    return;
+  }
+  if (!legacyOn || m_pluginMigrationSent) return;
+  m_pluginMigrationSent = true;
+  QJsonObject moved = entry.value(QLatin1String("settings")).toObject();
+  for (const QString& key : old) {
+    const QString plugin = pluginKey(key);
+    if (!moved.contains(plugin)) moved[plugin] = QJsonValue::fromVariant(settings->setting(key));
+  }
+  plugins->saveSettings(environment(), QStringLiteral("snapshot"), moved.toVariantMap());
+  plugins->enablePlugin(environment(), QStringLiteral("snapshot"),
+                        {QStringLiteral("globalShortcuts"), QStringLiteral("drafts:attach")});
+}
+
 bool SnapShotController::enabled() const {
+  if (pluginGoverns()) return pluginRunning() && setting(QStringLiteral("snapShotEnabled")).toBool();
   return setting(QStringLiteral("snapShotEnabled")).toBool();
 }
 
@@ -225,13 +313,18 @@ bool SnapShotController::panelOpen() const {
   if (!shell) return false;
   for (const auto& window : shell->windows()) {
     const auto* navigation = window->controller<NavigationController>();
-    if (navigation && navigation->route() == NavigationController::Route::settings(kSection)) return true;
+    if (!navigation) continue;
+    const QString section = navigation->route().section;
+    if (navigation->route() == NavigationController::Route::settings(kSection) ||
+        (section.startsWith(QLatin1String("/settings/plugin/")) && section.endsWith(QLatin1String("/snapshot"))))
+      return true;
   }
   return false;
 }
 
 void SnapShotController::follow() {
   if (!m_active || !m_backend) return;
+  migrateDeviceSettings();
   m_backend->setIncludeAccessibility(includeAccessibility());
   if (enabled() || panelOpen() || !setting(kResume).toString().isEmpty()) m_backend->probe();
   resumeSetup();

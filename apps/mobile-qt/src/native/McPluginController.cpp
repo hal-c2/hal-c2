@@ -130,6 +130,21 @@ void McPluginController::refused(const QString& environment, int ask) {
   follow();
 }
 
+QJsonObject McPluginController::pluginEntry(const QString& environment, const QString& id) const {
+  for (const QJsonValue& value : m_plugins.value(environment)) {
+    const QJsonObject entry = value.toObject();
+    if (entry.value(QLatin1String("id")).toString() == id) return entry;
+  }
+  return {};
+}
+
+int McPluginController::enablePlugin(const QString& environment, const QString& id, const QStringList& accept) {
+  QJsonArray accepted;
+  for (const QString& permission : accept) accepted.append(permission);
+  return ask(environment, QStringLiteral("plugins.enable"),
+             {{QStringLiteral("id"), id}, {QStringLiteral("acceptPermissions"), accepted}});
+}
+
 bool McPluginController::keepsUnlisted(const QString& environment, const QString& id) const {
   const auto it = m_running.constFind(environment);
   return it == m_running.cend() || it->contains(id);

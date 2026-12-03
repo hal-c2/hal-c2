@@ -57,6 +57,17 @@ public:
   // runs on `environment`, or until that environment's plugins are known. Once
   // the plugin stops or goes, its threads are listed like any other.
   bool keepsUnlisted(const QString& environment, const QString& id) const;
+  // One environment's listing of plugin `id` (PluginEntry), for a native
+  // handler of a plugin contribution (the snapshot plugin's global shortcut
+  // is this client's to hold): empty while that environment's plugins are
+  // not known, or when it has no such plugin.
+  QJsonObject pluginEntry(const QString& environment, const QString& id) const;
+  // Whether `environment`'s plugins are known at all.
+  bool pluginsKnown(const QString& environment) const { return m_plugins.contains(environment); }
+  // Turns plugin `id` on on `environment`, accepting the permissions named
+  // (`plugins.enable`). For an upgrade migration only: the permissions it
+  // names are ones the feature it replaced already exercised.
+  int enablePlugin(const QString& environment, const QString& id, const QStringList& accept);
 
   // Asks plugin `id` on `environment` (`plugins.call`); the answer comes as
   // `answered(request, result, error)`.
