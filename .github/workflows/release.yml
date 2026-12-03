@@ -198,11 +198,14 @@ jobs:
         working-directory: apps/desktop-ljos
         run: mise install
 
+      # release:package depends on release:desktop-ljos, which depends on
+      # release:mc, so a row with a desktop builds the MC there, once.
       - name: Build the MC release and bundle
+        if: matrix.desktop == 'none'
         shell: bash
         run: mise run release:mc
 
-      - name: Build and package the desktop
+      - name: Build the MC, then build and package the desktop
         if: matrix.desktop != 'none'
         shell: bash
         run: mise run release:package
