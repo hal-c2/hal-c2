@@ -1,8 +1,10 @@
 #include <libsecret/secret.h>
 #include <stdio.h>
 
-/* Exit codes are consumed by ChromiumKeys.ts. Stdout contains only the secret,
- * with no newline or other framing that could change the derived cookie key. */
+/* The keyring reader for a Chromium read (see the plugin's README; not built
+ * yet). Its exit codes are consumed by the reader that runs it. Stdout
+ * contains only the secret, with no newline or other framing that could
+ * change the derived cookie key. */
 enum { KEY_MISSING = 2, KEY_LOCKED = 3, READ_FAILED = 4 };
 
 /* Chromium looks its key up by attributes alone: items written by older

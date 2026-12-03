@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#b45309"/>
+  <!-- A cookie with an arrow bringing it in. -->
+  <circle cx="28" cy="36" r="14" fill="#fde68a"/>
+  <circle cx="23" cy="31" r="2.4" fill="#92400e"/>
+  <circle cx="32" cy="34" r="2" fill="#92400e"/>
+  <circle cx="26" cy="41" r="1.8" fill="#92400e"/>
+  <path d="M46 14v14m0 0l-6-6m6 6l6-6" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

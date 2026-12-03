@@ -103,7 +103,7 @@ defmodule HalC2.Application do
       HalC2.PullRequests.Sync,
       HalC2.PullRequests.Wakes,
       HalC2.Orchestration.Settlement,
-      # Agent alerts to the phones, through their UnifiedPush distributors.
+      # Agent alerts: registrations and which are due; delivery is a channel plugin's.
       HalC2.Push,
       # Threads stopped on a usage limit resume at the reset, where the user asked.
       HalC2.Orchestration.LimitRecovery,

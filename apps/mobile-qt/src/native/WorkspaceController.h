@@ -177,6 +177,8 @@ private:
   // The checkout is a Git repository, as far as is known.
   bool repository() const;
   QString currentBranch() const;
+  std::optional<QString> baseBranch(bool fromOrigin) const;
+  bool clustered() const;
   // Neither the thread's machine nor the shell's MC is the one the user sits at:
   // no folder here holds its files, and an editor opens them only over SSH.
   bool farFromHere() const;

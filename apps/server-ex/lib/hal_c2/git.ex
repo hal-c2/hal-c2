@@ -72,7 +72,12 @@ defmodule HalC2.Git do
 
     opts = Keyword.put(opts, :env, env)
 
-    run = fn argv -> within(opts[:timeout], fn -> stream("git", argv, cwd, opts) end) end
+    # Always in a task, also without a timeout: Exile's process is linked to the one
+    # streaming, and when it stops abnormally (`:kill_timeout`, git gone but its exit
+    # status never delivered) that link would take the caller down with it.
+    run = fn argv ->
+      within(opts[:timeout] || :infinity, fn -> stream("git", argv, cwd, opts) end)
+    end
 
     key = opts[:stop_children]
 
@@ -167,6 +172,16 @@ defmodule HalC2.Git do
       end
 
       Process.flag(:trap_exit, trap)
+
+      # An exit signal that came after the task's result is a message now; a caller
+      # that did not trap exits stops on it as it would have.
+      unless trap do
+        receive do
+          {:EXIT, from, reason} when from != task.pid and reason != :normal -> exit(reason)
+        after
+          0 -> :ok
+        end
+      end
     end
   end
 
