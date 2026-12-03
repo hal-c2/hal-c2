@@ -9,7 +9,10 @@ name: Merge queue
 # workflow files, and starts none of main's push workflows.
 
 on:
-  pull_request_target:
+  # Not pull_request_target, which GitHub refuses to start on a public repo by default. A
+  # labelled PR's run only starts this workflow again on main: it gets no key, and the
+  # merger never runs from a PR's copy of this file.
+  pull_request:
     types: [labeled]
   workflow_dispatch:
   schedule:
@@ -18,11 +21,25 @@ on:
 permissions: {}
 
 jobs:
+  wake:
+    name: Wake the merge queue
+    if: github.event_name == 'pull_request' && github.event.label.name == 'merge'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # starting this workflow on main
+    steps:
+      # A fork's PR gets a read-only token: the queue picks it up when its CI passes, or
+      # on the hour.
+      - run: gh workflow run merge-queue.yml --repo "$GITHUB_REPOSITORY" --ref main || echo "::warning::Could not start the merge queue; it runs on the hour."
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   merge:
     name: Merge tested batches
-    # pull_request_target runs this file and script from main, never the PR's: it only
-    # merges the PR's commits, and runs nothing of them.
-    if: github.event_name != 'pull_request_target' || github.event.label.name == 'merge'
+    # Runs this file and script from main only: it merges the PRs' commits, and runs
+    # nothing of them.
+    if: github.event_name != 'pull_request'
     # Job-level, so a run whose job is skipped never takes the place of a pending one.
     concurrency:
       group: merge-queue

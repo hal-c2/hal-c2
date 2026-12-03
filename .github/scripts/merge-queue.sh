@@ -103,7 +103,7 @@ drop_batch() {
 # Builds a batch on main from the queued PRs (only those named, when any are) and starts
 # its tests. Fails when no PR could go in.
 build() { # [numbers...]
-  local only=" $* " number head ci draft owner ref title merged=()
+  local only=" $* " number head ci draft owner ref title out rc merged=()
   git checkout -q --detach "$main"
   while IFS=$'\t' read -r number head ci draft owner ref title; do
     [ -n "$number" ] && [[ "$gone" != *" $number "* ]] || continue
@@ -133,16 +133,21 @@ build() { # [numbers...]
       echo "#$number is in main already"
       continue
     fi
-    if git merge -q --no-ff --no-edit -m "Merge pull request #$number from $owner/$ref" -m "$title" "$head" >/dev/null 2>&1; then
+    if out=$(git merge -q --no-ff --no-edit -m "Merge pull request #$number from $owner/$ref" -m "$title" "$head" 2>&1); then
       merged+=("$number")
-    else
-      git merge --abort
-      if git merge-tree --write-tree "$main" "$head" >/dev/null 2>&1; then
-        echo "#$number conflicts with a PR ahead of it in this batch; it waits for the next"
-      else
-        leave "$number" "Left the merge queue: this PR conflicts with main. Merge main into it, or rebase it."
-      fi
+      continue
     fi
+    # A merge that stopped before it began leaves nothing to abort.
+    git merge --abort 2>/dev/null || git reset -q --hard
+    # merge-tree exits 1 for a conflict and more for an error: only a conflict with main
+    # sends the PR away.
+    rc=0
+    git merge-tree --write-tree "$main" "$head" >/dev/null 2>&1 || rc=$?
+    case $rc in
+      0) echo "#$number conflicts with a PR ahead of it in this batch; it waits for the next" ;;
+      1) leave "$number" "Left the merge queue: this PR conflicts with main. Merge main into it, or rebase it." ;;
+      *) printf '#%s could not be merged; it waits:\n%s\n' "$number" "$out" ;;
+    esac
   done <<<"$queue"
 
   if [ ${#merged[@]} -eq 0 ]; then
