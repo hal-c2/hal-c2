@@ -331,6 +331,40 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
+  # The signed-in account's login and immutable id, either nil unread.
+  defp viewer_account(cwd, target) do
+    case get(cwd, target, "user") do
+      {:ok, %{"login" => login} = user} when is_binary(login) -> {login, account_id(user)}
+      _ -> {nil, nil}
+    end
+  end
+
+  # A Forgejo account's immutable id as a string, as `GitHub.trust/2`'s ids are.
+  defp account_id(%{"id" => id}) when is_integer(id), do: Integer.to_string(id)
+  defp account_id(%{"id" => id}) when is_binary(id), do: trimmed(id)
+  defp account_id(_user), do: nil
+
+  @doc """
+  The account holding `login` on the pull request's server now, in the shape
+  `GitHub.account/2` answers: `{:ok, %{"login", "id", "type"}}`, `{:ok, nil}` when no
+  account holds it, or an error when it could not be read.
+  """
+  def account(ctx, login) do
+    case get(ctx.cwd, target(ctx), "users/#{login}") do
+      {:ok, %{"login" => name} = user} when is_binary(name) ->
+        {:ok, %{"login" => name, "id" => account_id(user), "type" => "User"}}
+
+      {:ok, _} ->
+        {:error, {:failed, "Forgejo answered in an unexpected shape."}}
+
+      {:error, {:not_found, _}} ->
+        {:ok, nil}
+
+      error ->
+        error
+    end
+  end
+
   # --- what a reviewer reads and posts ----------------------------------------------
 
   # `ctx` is `%{cwd, remote_url, repository, number}`: the checkout read through, its
@@ -440,7 +474,13 @@ defmodule HalC2.PullRequests.Forgejo do
   defp remark(kind, user, association, body, at),
     do: %{
       "kind" => kind,
-      "author" => %{"login" => login(user), "isUser" => true, "association" => association},
+      "author" => %{
+        "login" => login(user),
+        "id" => account_id(user || %{}),
+        "type" => "User",
+        "isUser" => true,
+        "association" => association
+      },
       "body" => body || "",
       "createdAt" => utc(at)
     }
@@ -472,7 +512,12 @@ defmodule HalC2.PullRequests.Forgejo do
   Who stands behind the pull request, in the shape `GitHub.trust/2` answers. An
   actor's `association` is `OWNER` for the repository's owner, `COLLABORATOR` for one
   of its collaborators and `NONE` otherwise; Forgejo has no bots or mannequins, so
-  every actor is a user. `labeled` is whoever last added `label` and `requested`
+  every actor is a user, its `id` the account's immutable numeric id as a string and
+  its `type` `"User"`. `committers` are the distinct accounts Forgejo links to the
+  head's commits as their committer (all of them: `committersComplete` is true, and
+  a read that cannot finish is an error); Forgejo's timeline names no force-pusher,
+  so `pusher` is nil. `mergeBase` is the merge-base Forgejo keeps for the pull
+  request, which it updates as the head or the base moves. `labeled` is whoever last added `label` and `requested`
   whoever last asked the signed-in account for a review, from the pull request's
   timeline, with `tied` naming anyone else who did the same within that second.
   """
@@ -483,8 +528,9 @@ defmodule HalC2.PullRequests.Forgejo do
     with {:ok, %{"number" => _} = pull} <- get(ctx.cwd, target, "#{base}/pulls/#{ctx.number}"),
          {:ok, collaborators} <- collaborators(ctx.cwd, target, ctx.repository),
          {:ok, events} <- timeline(ctx.cwd, target, base, ctx.number),
-         {:ok, comments} <- issue_comments(ctx.cwd, target, base, ctx.number) do
-      viewer = viewer(ctx.cwd, target)
+         {:ok, comments} <- issue_comments(ctx.cwd, target, base, ctx.number),
+         {:ok, commits} <- pages(ctx.cwd, target, "#{base}/pulls/#{ctx.number}/commits") do
+      {viewer, viewer_id} = viewer_account(ctx.cwd, target)
       association = &association(&1, owner(pull), collaborators)
 
       as_actor = fn user ->
@@ -495,6 +541,8 @@ defmodule HalC2.PullRequests.Forgejo do
           name ->
             %{
               "login" => name,
+              "id" => account_id(user),
+              "type" => "User",
               "isBot" => false,
               "isUser" => true,
               "association" => association.(user),
@@ -526,14 +574,28 @@ defmodule HalC2.PullRequests.Forgejo do
       head_repo = get_in(pull, ["head", "repo"])
       base_repo = get_in(pull, ["base", "repo"])
 
+      committers =
+        commits
+        |> Enum.map(&(as_actor.(&1["committer"]) || %{"login" => nil}))
+        |> Enum.uniq_by(&(&1["id"] || &1["login"]))
+
       {:ok,
        %{
          "viewer" => viewer,
+         "viewerId" => viewer_id,
          "author" => as_actor.(pull["user"]),
          "isCrossRepository" =>
            is_map(head_repo) and is_map(base_repo) and head_repo["id"] != base_repo["id"],
          "headOwner" => login(get_in(pull, ["head", "repo", "owner"])),
+         "headOwnerId" => account_id(get_in(pull, ["head", "repo", "owner"]) || %{}),
+         "headOwnerType" => "User",
          "headSha" => trimmed(get_in(pull, ["head", "sha"])),
+         "baseRef" => trimmed(get_in(pull, ["base", "ref"])),
+         "baseSha" => trimmed(get_in(pull, ["base", "sha"])),
+         "mergeBase" => trimmed(pull["merge_base"]),
+         "committers" => committers,
+         "committersComplete" => true,
+         "pusher" => nil,
          "comments" =>
            for(
              c <- comments,

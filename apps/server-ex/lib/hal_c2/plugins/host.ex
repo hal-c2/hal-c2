@@ -476,6 +476,15 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  The account holding `ref`'s `login` on its project's host now, with its immutable
+  id (`HalC2.PullRequests.login_account/1`), for a plugin that trusts accounts by
+  the logins its settings name. Needs `pullRequests:read`.
+  """
+  def pull_request_account(id, ref) do
+    with :ok <- permit(id, "pullRequests:read"), do: HalC2.PullRequests.login_account(ref)
+  end
+
+  @doc """
   Opens a pull request of `cwd`'s checkout with `gh pr create` from `fields`:
   `repository`, `base`, `head`, `title` and `body`. Needs `pullRequests:write`. It is
   something asked for, so it goes through a rate limit pause (`HalC2.GitHub.asked/1`). `{:ok, stdout}`, which names the new pull request,

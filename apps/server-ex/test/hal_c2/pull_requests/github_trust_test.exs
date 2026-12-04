@@ -151,6 +151,75 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     refute trust["labeled"]["tied"]
   end
 
+  # Synthetic: who supplied the head, from the accounts GitHub links to its commits
+  # and its last force-push, each with its immutable id and standing. A commit
+  # GitHub links to no account names no one.
+  test "who supplied the head: its committers and its last force-pusher", context do
+    user = fn login, id -> %{"__typename" => "User", "login" => login, "id" => id} end
+
+    edit = fn answer ->
+      answer
+      |> put_in(
+        ["data", "repository", "pullRequest", "commits"],
+        %{
+          "pageInfo" => %{"hasNextPage" => true},
+          "nodes" => [
+            %{"commit" => %{"committer" => %{"user" => user.("olafura", "U_1")}}},
+            %{"commit" => %{"committer" => %{"user" => user.("stranger", "U_2")}}},
+            %{"commit" => %{"committer" => %{"user" => nil}}},
+            %{
+              "commit" => %{
+                "committer" => %{"user" => user.("web-flow", "U_3")},
+                "author" => %{"user" => user.("olafura", "U_1")}
+              }
+            }
+          ]
+        }
+      )
+      |> update_in(["data", "repository", "pullRequest", "timelineItems", "nodes"], fn nodes ->
+        nodes ++
+          [
+            %{
+              "__typename" => "HeadRefForcePushedEvent",
+              "createdAt" => "2026-11-07T22:50:50Z",
+              "actor" => user.("stranger", "U_2")
+            }
+          ]
+      end)
+    end
+
+    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"stranger" => "read"}, edit)
+
+    # The author by their association, the stranger by their read permission, the
+    # unlinked commit by no one; web-flow's commit counts as its author's.
+    assert [
+             %{"login" => "olafura", "id" => _, "association" => "MEMBER"},
+             %{"login" => "stranger", "id" => "U_2", "type" => "User", "role" => "read"},
+             %{"login" => nil}
+           ] = trust["committers"]
+
+    assert trust["committersComplete"] == false
+    assert %{"login" => "stranger", "id" => "U_2", "role" => "read"} = trust["pusher"]
+  end
+
+  test "the account holding a login, by its immutable id", context do
+    rules = [
+      %{
+        "args" => ["users/hubot"],
+        "stdout" => %{"login" => "hubot", "node_id" => "B_1", "type" => "Bot"}
+      },
+      %{"args" => ["users/gone"], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1}
+    ]
+
+    File.write!(Path.join(context.dir, "rules.json"), JSON.encode!(rules))
+    ctx = %{cwd: context.dir, host: "github.com", repository: "acme/api", number: 1}
+
+    assert {:ok, %{"login" => "hubot", "id" => "B_1", "type" => "Bot"}} =
+             GitHub.account(ctx, "hubot")
+
+    assert {:ok, nil} = GitHub.account(ctx, "gone")
+  end
+
   test "a deleted account's pull request is no one's in particular", context do
     trust = trust(context, "EficodeDemoOrg_mythapi-demo_24", nil)
     assert %{"login" => "ghost", "isUser" => true, "association" => "NONE"} = trust["author"]
