@@ -122,7 +122,7 @@ defmodule HalC2.ClusterServerTest do
     refute_received {:sent, _, {:settings, _, _}}
   end
 
-  test "gossip queued before a removal does not bring the member back after it" do
+  test "gossip cast before a removal and merged after it does not bring the member back" do
     fp = String.duplicate("a", 64)
     entry = %{"id" => "m1", "fingerprint" => fp, "version" => HalC2.Upgrade.version()}
     {:ok, %{"members" => members}} = Cluster.admit(entry)
@@ -131,24 +131,29 @@ defmodule HalC2.ClusterServerTest do
     flush_sent()
 
     # The member's table as it cast it before anyone removed it, stamped by a clock an
-    # hour ahead: still admitted, carrying no removal. It is queued in this MC's
-    # mailbox while the process is suspended, so the removal made right after it is
-    # what the mailbox holds behind the cast: the removal is stamped after the queued
-    # admission, and its disconnect leaves the mailbox as it found it.
+    # hour ahead: still admitted, carrying no removal. Its delivery is slower than the
+    # removal asked for here (a remote cast and a local call keep no order between
+    # them), so the mailbox holds the removal first and the cast behind it: the removal
+    # is stamped before the cast's admission, and the cast is merged after it.
     ahead = System.os_time(:millisecond) + 3_600_000
 
-    queued =
+    late =
       Map.update!(members, "m1", fn entry ->
         %{entry | "admittedAt" => ahead, "updatedAt" => ahead}
       end)
 
     :ok = :sys.suspend(Cluster)
-    GenServer.cast(Cluster, {:merge, queued})
+    removal = :gen_server.send_request(Cluster, {:remove, "m1"})
+    GenServer.cast(Cluster, {:merge, late})
     :ok = :sys.resume(Cluster)
+    assert {:reply, :ok} = :gen_server.receive_response(removal, 5_000)
+    _ = :sys.get_state(Cluster)
 
-    :ok = Cluster.remove("m1")
-    assert Transport.connected() == []
     assert Cluster.removed?("m1")
+    assert Cluster.peers() == []
+    assert Cluster.status()["members"] == []
+    assert Transport.connected() == []
+    refute :ets.member(Cluster, {:pin, fp})
     flush_sent()
 
     # A fresh admission still brings it back: it carries the removal it answers.
@@ -158,10 +163,10 @@ defmodule HalC2.ClusterServerTest do
     Application.put_env(:hal_c2, :fake_connected, [member])
     flush_sent()
 
-    # Removed again, then merged with a table cast before that removal by a member
-    # whose clock runs two hours ahead, as one that sat in this MC's mailbox behind
-    # the removal while its disconnect was made: its admission is stamped after the
-    # removal and carries only the earlier one. That is not a rejoin.
+    # Removed again, and a table the member cast before that removal arrives after it,
+    # from a clock two hours ahead: its admission is stamped after the removal and
+    # carries only the earlier removal, the one its readmission answered. That is not
+    # a rejoin either.
     :ok = Cluster.remove("m1")
     assert Transport.connected() == []
     flush_sent()

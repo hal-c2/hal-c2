@@ -6,8 +6,7 @@ defmodule HalC2.ClusterPropTest do
   model of the member table: for each other machine its fingerprint, label, addresses
   and whether it is a member, plus which members are connected. Commands admit and
   remove machines, switch members off and on again, gossip tables in from members (newer than anything seen, with a
-  clock an hour ahead, or older than what is known), remove a machine behind gossip
-  still queued in the mailbox, connect members, fire the gossip
+  clock an hour ahead, or older than what is known), connect members, fire the gossip
   timer, change version and restart the process. After each one the cluster must say
   what the model says: in `peers/0` (what discovery tries), `status/0`, the tables it
   gossips, the certificates it pins and the members it stays connected to; and a copy
@@ -87,9 +86,6 @@ defmodule HalC2.ClusterPropTest do
       {3, {:call, __MODULE__, :remove, [oneof([any_id | known])]}},
       {3, {:call, __MODULE__, :switch, [oneof([any_id | known]), boolean()]}},
       {4, {:call, __MODULE__, :gossip, [gossip_entries(state)]}},
-      {2,
-       {:call, __MODULE__, :queued_gossip_remove,
-        [gossip_entries(state), oneof([any_id | known])]}},
       {3, {:call, __MODULE__, :nodeup, [oneof(["stranger" | @ids])]}},
       {2, {:call, __MODULE__, :peers, []}},
       {2, {:call, __MODULE__, :status, []}},
@@ -210,13 +206,6 @@ defmodule HalC2.ClusterPropTest do
       _, state ->
         state
     end)
-  end
-
-  # The queued gossip is merged first, then the removal behind it is made.
-  def next_state(state, _result, {:call, _, :queued_gossip_remove, [entries, id]}) do
-    state
-    |> next_state(nil, {:call, nil, :gossip, [entries]})
-    |> next_state(nil, {:call, nil, :remove, [id]})
   end
 
   def next_state(state, _result, {:call, _, :nodeup, [id]}) do
@@ -354,31 +343,6 @@ defmodule HalC2.ClusterPropTest do
       observed?(state, next_state(state, newer, call), seen)
   end
 
-  # The removal behind queued gossip: tables went out for the gossip merge and again
-  # for the removal, so what must hold is where the two together land: the table the
-  # model has, its pins and who stays connected.
-  def postcondition(
-        state,
-        {:call, _, :queued_gossip_remove, [entries, id]} = call,
-        {result, seen}
-      ) do
-    after_gossip = next_state(state, nil, {:call, nil, :gossip, [entries]})
-    next = next_state(state, result, call)
-
-    expected =
-      cond do
-        id == state.own -> {:error, :cannot_remove_self}
-        member?(after_gossip, id) or off?(after_gossip, id) -> :ok
-        true -> {:error, :not_a_member}
-      end
-
-    pins = for {_, %{member: true, fp: fp}} <- next.members, into: MapSet.new([seen.fp]), do: fp
-
-    result == expected and view(state, seen.members) == next.members and
-      seen.pins == pins and
-      MapSet.new(seen.connected) == MapSet.new(next.connected, &Cluster.mc_name/1)
-  end
-
   def postcondition(state, call, {result, seen}),
     do: observed?(state, next_state(state, result, call), seen)
 
@@ -434,23 +398,6 @@ defmodule HalC2.ClusterPropTest do
   def switch(id, on), do: observe(Cluster.switch(id, on))
 
   def gossip(entries) do
-    {incoming, newer} = incoming(entries)
-    GenServer.cast(Cluster, {:merge, incoming})
-    observe(newer)
-  end
-
-  # Gossip cast into the mailbox while the process is suspended, so it is still queued
-  # there when the removal behind it is made: cutting a member off does not take a
-  # cast out of this MC's mailbox.
-  def queued_gossip_remove(entries, id) do
-    {incoming, _newer} = incoming(entries)
-    :ok = :sys.suspend(Cluster)
-    GenServer.cast(Cluster, {:merge, incoming})
-    :ok = :sys.resume(Cluster)
-    observe(Cluster.remove(id))
-  end
-
-  defp incoming(entries) do
     %{members: members, id: own} = :sys.get_state(Cluster)
 
     seen =
@@ -480,7 +427,8 @@ defmodule HalC2.ClusterPropTest do
         {id, Map.merge(fields, entry)}
       end)
 
-    {incoming, newer}
+    GenServer.cast(Cluster, {:merge, incoming})
+    observe(newer)
   end
 
   def nodeup(id) do
@@ -513,8 +461,7 @@ defmodule HalC2.ClusterPropTest do
     fp = GenServer.call(Cluster, :fingerprint)
     pins = for {{:pin, fp}, true} <- :ets.match_object(Cluster, {{:pin, :_}, :_}), do: fp
 
-    members = :sys.get_state(Cluster).members
-    own = members[HalC2.Environment.id()]
+    own = :sys.get_state(Cluster).members[HalC2.Environment.id()]
 
     {result,
      %{
@@ -522,7 +469,6 @@ defmodule HalC2.ClusterPropTest do
        pins: MapSet.new(pins),
        connected: ClusterTransport.connected(),
        fp: fp,
-       members: members,
        own_updated: own["updatedAt"]
      }}
   end
