@@ -428,6 +428,11 @@ export const PluginEntry = Schema.Struct({
   sandboxed: Schema.optionalKey(Schema.Boolean),
   settingsSchema: Schema.Array(Schema.Unknown),
   settings: Schema.Record(Schema.String, Schema.Unknown),
+  /**
+   * Moves on with every accepted `plugins.saveSettings`, and survives restarts: a
+   * listing at or past a save's answer shows that save. Absent from an MC older than it.
+   */
+  settingsRevision: Schema.optionalKey(NonNegativeInt),
   permissions: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -486,6 +491,8 @@ export const PluginIdInput = Schema.Struct({ id: TrimmedNonEmptyString });
 export const PluginSaveSettingsInput = Schema.Struct({
   id: TrimmedNonEmptyString,
   settings: Schema.Record(Schema.String, Schema.Unknown),
+  /** Saves only the keys nothing is saved for yet: a take-over of older settings. */
+  fillMissing: Schema.optionalKey(Schema.Boolean),
 });
 
 /** Asks a running plugin's MC part (`HalC2.Plugins.Extension.call/3`). */

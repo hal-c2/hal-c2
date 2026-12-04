@@ -105,6 +105,38 @@ defmodule HalC2.Plugins.SnapShotTest do
     assert message =~ "Shortcut is"
   end
 
+  test "a take-over fills only what nothing was saved to, and each save moves the revision on" do
+    start_supervised!(Plugins)
+    assert %{"settingsRevision" => 0} = entry()
+
+    assert {:ok, %{"settingsRevision" => 1}} =
+             Plugins.handle("saveSettings", %{
+               "id" => "snapshot",
+               "settings" => %{"flash" => false}
+             })
+
+    # Another client saved the flash after the take-over read the document: it stays.
+    assert {:ok,
+            %{
+              "settingsRevision" => 2,
+              "settings" => %{"flash" => false, "sound" => "camera-shutter"}
+            }} =
+             Plugins.handle("saveSettings", %{
+               "id" => "snapshot",
+               "settings" => %{"flash" => true, "sound" => "camera-shutter"},
+               "fillMissing" => true
+             })
+
+    assert stored() == %{"flash" => false, "sound" => "camera-shutter"}
+    assert %{"settingsRevision" => 2} = entry()
+
+    # A refused save changes nothing, the revision neither.
+    assert {:error, _} =
+             Plugins.handle("saveSettings", %{"id" => "snapshot", "settings" => %{"flash" => "x"}})
+
+    assert %{"settingsRevision" => 2} = entry()
+  end
+
   defp seed(old) do
     {:ok, _} = HalC2.Settings.update(fn settings -> Map.merge(settings, old) end)
   end
