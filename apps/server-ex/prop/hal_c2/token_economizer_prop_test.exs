@@ -733,6 +733,42 @@ defmodule HalC2.TokenEconomizerPropTest do
     end
   end
 
+  property "a secret a flag, a header or a URL carries is never shown",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {cmd, secret} <- secret_flag_command() do
+      st = State.update(State.new(), "Bash", %{"command" => cmd}, "", false)
+      shown = State.recent_digest(st)
+
+      not String.contains?(shown, secret)
+      |> when_fail(IO.puts("Command: #{inspect(cmd)}\nShown: #{shown}"))
+    end
+  end
+
+  # A command that carries a random secret the ways commands carry one
+  # without writing it anywhere: a flag's value (quoted or not), a header,
+  # or the credentials or query of a URL.
+  defp secret_flag_command do
+    let {secret, {template, quoted?}, quote} <-
+          {secret(),
+           elements([
+             {"deploy --password=@W --env prod", true},
+             {"deploy --token @W", true},
+             {"tool --api-key @W", true},
+             {"tool --client-secret=@W verify", true},
+             {"mysql -p@W -h db.example.com", false},
+             {"curl -u user:@W https://api.example.com/x", false},
+             {"curl -H \"Authorization: Bearer @W\" https://api.example.com/x", false},
+             {"curl -H 'X-Api-Key: @W' https://api.example.com/x", false},
+             {"curl -H 'Cookie: session=@W' https://api.example.com/x", false},
+             {"http GET https://api.example.com Authorization:Bearer @W", false},
+             {"git clone https://user:@W@host.example.com/r.git", false},
+             {"wget https://host.example.com/x?api_key=@W&p=1", false}
+           ]), elements(["", "'", "\""])} do
+      word = if quoted?, do: quote <> secret <> quote, else: secret
+      {String.replace(template, "@W", word), secret}
+    end
+  end
+
   # How a word may hide what it holds from a reader that does not read it as the shell
   # does: quoted, escaped, or inside a quoting context nested in double quotes.
   @hiding ~w(single double ansi escaped subst param backtick)a

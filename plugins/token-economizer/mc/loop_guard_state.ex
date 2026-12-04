@@ -56,6 +56,26 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
   @assignment Regex.compile!("(^|[\\s;&|(`])([A-Za-z_]\\w*)=#{@value}*")
   # A here-string's text, `<<< '...'`.
   @here_string Regex.compile!("<<<\\s*#{@value}+")
+  # What names a secret when a flag, a header or a query pair carries one: the
+  # word itself or a longer name it is part of (`--api-key`, `--client-secret`,
+  # `--auth-token`). Over-masking a word that only looks like one loses a word
+  # of the digest; under-masking sends the secret to the judge.
+  @secret_word ~S{(?:password|passwd|pass(?![a-z])|token|secret|api[-_]?key|auth(?![a-z])|credential|cookie|session|bearer|private[-_]?key|access[-_]?key)}
+  @flag_equals Regex.compile!("(?i)(--[\\w-]*#{@secret_word}[\\w-]*=)#{@value}+")
+  @flag_space Regex.compile!("(?i)(--[\\w-]*#{@secret_word}[\\w-]*\\s+)#{@value}+")
+  # A header that carries one (`-H "Authorization: Bearer ..."`, a cookie):
+  # everything after its colon, a scheme word and its value included.
+  @header Regex.compile!(
+            "(?i)\\b(authorization|proxy-authorization|cookie|x-api-key|x-auth-token)(\\s*:\\s*)(?:\\\\.|[^\"'\\\\\\s])+(?:\\s+(?:\\\\.|[^\"'\\\\\\s])+)?"
+          )
+  @bearer ~r{(?i)\b(Bearer\s+)[^\s"']+}
+  # Credentials in a URL (`https://user:token@host/...`) and in its query.
+  @userinfo ~r{(\b[a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@}
+  @query_secret Regex.compile!("(?i)([?&][\\w-]*#{@secret_word}[\\w-]*=)[^\\s&'\"]+")
+  # Short flags with the secret attached or right after: `mysql -phunter2`,
+  # `curl -u user:hunter2`.
+  @short_attached Regex.compile!("(^|[\\s;&|])(-p)#{@value}+")
+  @short_user Regex.compile!("(^|[\\s;&|])(-u\\s+)#{@value}+")
 
   def test_run_re, do: @test_run
   def error_re, do: @error
@@ -268,7 +288,9 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
   # What the action log keeps of a command: nothing of one whose every character this
   # does not read as the shell does (`ShellEdits.legible?/1`), for any of its words may
   # be what it writes; never a heredoc's body, a here-string's text, a quoted string over
-  # several lines or the value a variable is set to (`API_TOKEN=... pytest`); and of a
+  # several lines, the value a variable is set to (`API_TOKEN=... pytest`) or a secret
+  # a flag, a header or a URL carries (`--password=...`, `-H "Authorization: ..."`,
+  # `https://user:token@host`); and of a
   # command that writes a file, source or not, or runs code this does not read
   # (`ShellEdits.opaque?/1`: `node -e '...'`, `sh -c '...'`, `... | python3`), only the programs it
   # runs, for any of its words may be what it writes (`printf '...' > a.py`, `echo
@@ -298,7 +320,15 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
       end)
 
     shell = Regex.replace(@here_string, shell, "<<< …")
-    Regex.replace(@assignment, shell, "\\1\\2=…")
+    shell = Regex.replace(@assignment, shell, "\\1\\2=…")
+    shell = Regex.replace(@userinfo, shell, "\\1…@")
+    shell = Regex.replace(@header, shell, "\\1\\2…")
+    shell = Regex.replace(@bearer, shell, "\\1…")
+    shell = Regex.replace(@flag_equals, shell, "\\1…")
+    shell = Regex.replace(@flag_space, shell, "\\1…")
+    shell = Regex.replace(@query_secret, shell, "\\1…")
+    shell = Regex.replace(@short_attached, shell, "\\1\\2…")
+    Regex.replace(@short_user, shell, "\\1\\2…")
   end
 
   defp text(nil), do: ""

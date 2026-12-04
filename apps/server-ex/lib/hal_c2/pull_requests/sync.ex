@@ -11,7 +11,9 @@ defmodule HalC2.PullRequests.Sync do
   read 15 minutes ago. Merged ones, a settled thread's and long-closed ones are left
   alone. The stack is read only when the snapshot changed. A newly linked pull request
   and `request/1` (after an action or a refresh) sync at once. `sweep/0` runs a sweep
-  now and returns when it is done.
+  now and returns when it is done. An MC without automatic actions
+  (`HAL_C2_MC_NO_AUTO_ACTIONS`) does not poll: its timer sweeps nothing, and only
+  what is asked for (`sweep/0`, `request/1`, a link appearing) is read.
   """
 
   use GenServer
@@ -78,7 +80,9 @@ defmodule HalC2.PullRequests.Sync do
 
   @impl true
   def handle_info(:tick, state) do
-    state = sweep(state, nil)
+    state =
+      if Application.get_env(:hal_c2, :auto_actions, true), do: sweep(state, nil), else: state
+
     Process.send_after(self(), :tick, state.interval)
     {:noreply, state, :hibernate}
   end

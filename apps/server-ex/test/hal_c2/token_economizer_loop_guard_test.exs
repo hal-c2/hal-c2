@@ -962,6 +962,38 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
       assert digest(~s(grep -rn "def handle" src)) =~ ~s(grep -rn "def handle" src)
     end
 
+    test "secrets a flag, a header or a URL carries are masked, the command's shape kept" do
+      for cmd <- [
+            "deploy --password=hunter2 --env prod",
+            "deploy --token hunter2",
+            "deploy --token 'hunter2'",
+            "tool --api-key hunter2",
+            "tool --client-secret=hunter2",
+            "mysql -phunter2 -h db.example.com",
+            "curl -u user:hunter2 https://api.example.com/x",
+            ~s(curl -H "Authorization: Bearer abc123token" https://api.example.com/x),
+            "curl -H 'Authorization: Basic abc123token' https://api.example.com/x",
+            "curl -H 'X-Api-Key: hunter2' https://api.example.com/x",
+            "curl -H 'Cookie: session=abc123token' https://api.example.com/x",
+            "http GET https://api.example.com Authorization:Bearer abc123token",
+            "git clone https://user:abc123token@host.example.com/repo.git",
+            "wget 'https://host.example.com/x?api_key=hunter2&page=1'"
+          ] do
+        text = digest(cmd)
+        refute text =~ "hunter2", "#{inspect(cmd)} showed #{inspect(text)}"
+        refute text =~ "abc123token", "#{inspect(cmd)} showed #{inspect(text)}"
+      end
+
+      assert digest("deploy --password=hunter2 --env prod") =~ "deploy --password=… --env prod"
+
+      assert digest("git clone https://user:abc123token@host.example.com/repo.git") =~
+               "git clone https://…@host.example.com/repo.git"
+
+      # Words that only look like them keep theirs.
+      assert digest(~s(git commit --author="Ada Lovelace" --dry-run)) =~ "--author"
+      assert digest("mkdir -p src/new") =~ "mkdir -p src/new"
+    end
+
     test "ends a heredoc where the shell does, and hides the rest when nothing ends it" do
       for cmd <- [
             # Any word is a delimiter.

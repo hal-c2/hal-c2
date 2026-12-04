@@ -2,7 +2,7 @@ defmodule HalC2.PullRequests.WakesGateTest do
   @moduledoc """
   The user's switch for the wakes (`pullRequestWakesEnabled`) at
   `HalC2.PullRequests.Wakes.check/1` and in a sweep: while off — or while the
-  settings cannot say — news wakes nothing and is not marked heard, so
+  settings cannot say, or the MC has no automatic actions — news wakes nothing and is not marked heard, so
   turning the wakes back on tells it once; a switch turned off mid-sweep
   applies from the next thread on. A link's host plugin
   (`HalC2.PullRequests.host_plugin_on?/1`) gates it the same way, link by
@@ -51,6 +51,20 @@ defmodule HalC2.PullRequests.WakesGateTest do
     # The first snapshot is the baseline either way.
     assert Wakes.check("t1") == :quiet
     :ok
+  end
+
+  test "an MC without automatic actions wakes nothing and hears nothing" do
+    sync("failing")
+    Application.put_env(:hal_c2, :auto_actions, false)
+    on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
+
+    assert Wakes.check("t1") == :quiet
+    assert wakes() == []
+    assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
+
+    Application.delete_env(:hal_c2, :auto_actions)
+    assert Wakes.check("t1") == :woken
+    assert [%{"heard" => %{"checksState" => "failing"}}] = pull_requests()
   end
 
   test "while the settings cannot say, a check wakes nothing and hears nothing" do
