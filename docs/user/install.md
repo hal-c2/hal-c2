@@ -60,9 +60,12 @@ minisign -V -p minisign.pub -m hal-c2-mc-<version>-<platform>
 
 Updates do this check themselves: an MC or desktop app installs a published
 release only when it is signed with that key, whether it came from GitHub, the
-MC's cache or another MC. A bundle an operator sends an MC by hand
-(`mix hal_c2.upgrade`) needs no signature, since sending one already takes
-access to that MC, and the MC never passes it on to its peers.
+MC's cache or another MC, and passes one on to its peers only with that
+signature. A bundle an operator sends an MC by hand (`mix hal_c2.upgrade`)
+needs no signature, since sending one already takes access to that MC. Such a
+build from a checkout has a `-local.` version and reaches the cluster's other
+MCs unsigned; an unsigned bundle of a published version stays on the MC it
+was sent to.
 
 ## Where HAL-C2 keeps its files
 
