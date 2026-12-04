@@ -5,4 +5,5 @@
 web-push
 browser-import
 observability
+dictation
 theme-editor

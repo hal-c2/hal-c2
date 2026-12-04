@@ -88,12 +88,23 @@ deletes. Cluster traffic is not published, so a containerised MC does not cluste
 
 `.github/workflows/release-mc.yml` publishes the bundles MCs update from (`HalC2.Upgrade`):
 `hal-c2-mc-<version>-<platform>.tar.gz` and its `.sha256` for `darwin-arm64`, `linux-x64` and
-`linux-arm64`, on an `mc-v<version>` prerelease. Push a `mc-v<version>` tag, or dispatch it with
-a `version` (defaulting to `apps/server-ex/VERSION`). MCs fetch from that release unless
-`HAL_C2_UPGRADE_URL` names another host, and pass bundles on to their cluster peers. See the
+`linux-arm64`, on an `mc-v<version>` prerelease, until the tag-driven release workflow replaces it.
+MCs fetch from the `v<version>` release unless `HAL_C2_UPGRADE_URL` names another host, and install
+only a bundle whose `.minisig` verifies against `release/minisign.pub` (a `-local.` build is
+exempt); they pass bundles and signatures on to their cluster peers. See the
 [MC README](../../apps/server-ex/README.md#upgrades) for building and sending one by hand.
 
 ## Desktop
 
 `.github/workflows/desktop-ljos.yml` builds and tests the Ljós desktop on every change to
 `main` and every pull request that touches it. Nothing publishes a desktop build yet.
+
+## Pinned runtimes
+
+A release build stages only the Node `mise.toml` pins and the CEF archive `Cargo.lock`'s `cef`
+crate downloads, byte for byte against the reviewed digests in
+`apps/desktop-ljos/scripts/runtime-digests.json`; anything else fails the build. When bumping
+Node in `mise.toml` or the `cef` crate, download the new official archives (Node from
+nodejs.org, CEF from the CEF builds index), verify them against Node's `SHASUMS256.txt` or the
+index's sha1, and record the new sha256 values in that file — for Node, `binNodeSha256` is the
+sha256 of `bin/node` inside the verified tarball.

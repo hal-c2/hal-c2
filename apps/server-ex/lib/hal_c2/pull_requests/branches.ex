@@ -9,8 +9,14 @@ defmodule HalC2.PullRequests.Branches do
   A failure is answered again until its wait passes: 20 seconds, doubling with each
   failure in a row up to 15 minutes, and kept past its wait for a long quiet so the
   next one waits longer. `fresh: true` asks past a believed answer, not past a failure's
-  wait. Readers asking for the same branch while it is being read get that read's
+  wait; `fresh: time` (`now/0`) only past one read before `time`, so readers checking
+  the same thing since `time` share one read. Readers asking for the same branch while it is being read get that read's
   answer rather than asking again.
+
+  A repository's open pull requests (`open_pull_requests/4`) are held the same way, keyed
+  by host and repository, so every branch and commit of it is matched from one read:
+  believed for 30 seconds, under the minute discovery sweeps at, so each sweep reads
+  it once. A change made through the MC forgets them too.
 
   A change made through the MC forgets what is held (`forget/0,1`, or of one pull
   request with `forget_pull_request/2`), and a read that was under way then answers its
@@ -28,8 +34,12 @@ defmodule HalC2.PullRequests.Branches do
   @quiet_ttl 5 * 60_000
   @failure_ttl 20_000
   @failure_max_ttl 15 * 60_000
+  @open_pulls_ttl 30_000
 
-  @doc "Options: `fetch`, `(cwd, branch) -> {:ok, pull request | nil} | {:error, reason}`."
+  @doc """
+  Options: `fetch`, `(cwd, branch) -> {:ok, pull request | nil} | {:error, reason}`, and
+  `fetch_open`, `(cwd, host, repository) -> {:ok, %{pulls, complete}} | {:error, reason}`.
+  """
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   @doc """
@@ -44,9 +54,34 @@ defmodule HalC2.PullRequests.Branches do
   """
   def lookup(cwd, branch, opts \\ []) do
     if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
-      GenServer.call(__MODULE__, {:lookup, {cwd, branch}, opts[:fresh] == true}, :infinity)
+      GenServer.call(__MODULE__, {:lookup, {cwd, branch}, fresh(opts)}, :infinity)
     else
       {GitHub.branch_pull_request(cwd, branch), true}
+    end
+  end
+
+  @doc """
+  The open pull requests of `repository` on `host`, read from checkout `cwd` when nothing
+  is believed of them, as `HalC2.PullRequests.GitHub.open_pull_requests/3` gives them:
+  `{{:ok, %{pulls, complete}} | {:error, reason}, read?}`. Option `fresh: true`.
+  """
+  def open_pull_requests(cwd, host, repository, opts \\ []) do
+    key = {:open, String.downcase(host), String.downcase(repository)}
+
+    if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
+      GenServer.call(__MODULE__, {:lookup, key, fresh(opts), cwd}, :infinity)
+    else
+      {GitHub.open_pull_requests(cwd, host, repository), true}
+    end
+  end
+
+  @doc "Now, in the milliseconds of `:github_clock`, for `fresh: time`."
+  def now, do: (Application.get_env(:hal_c2, :github_clock) || (&system_ms/0)).()
+
+  defp fresh(opts) do
+    case opts[:fresh] do
+      time when is_integer(time) -> time
+      fresh -> fresh == true
     end
   end
 
@@ -72,6 +107,7 @@ defmodule HalC2.PullRequests.Branches do
     {:ok,
      %{
        fetch: Keyword.get(opts, :fetch, &GitHub.branch_pull_request/2),
+       fetch_open: Keyword.get(opts, :fetch_open, &GitHub.open_pull_requests/3),
        entries: %{},
        reading: %{},
        readers: %{}
@@ -79,21 +115,23 @@ defmodule HalC2.PullRequests.Branches do
   end
 
   @impl true
-  def handle_call({:lookup, key, fresh?}, from, state) do
+  def handle_call({:lookup, {cwd, _branch} = key, fresh?}, from, state),
+    do: handle_call({:lookup, key, fresh?, cwd}, from, state)
+
+  def handle_call({:lookup, key, fresh, cwd}, from, state) do
     now = now()
     entry = state.entries[key]
 
     cond do
-      entry && entry.expires > now && (match?({:error, _}, entry.answer) or not fresh?) ->
+      entry && entry.expires > now && (match?({:error, _}, entry.answer) or held?(entry, fresh)) ->
         {:reply, {entry.answer, false}, state}
 
       ref = state.reading[key] ->
         {:noreply, update_in(state.readers[ref], &[from | &1])}
 
       true ->
-        {cwd, branch} = key
-        fetch = state.fetch
-        %Task{ref: ref} = Task.async(fn -> safely(fetch, cwd, branch) end)
+        read = reader(state, key, cwd)
+        %Task{ref: ref} = Task.async(fn -> safely(read) end)
 
         {:noreply,
          %{
@@ -105,7 +143,11 @@ defmodule HalC2.PullRequests.Branches do
   end
 
   def handle_call({:forget, cwd}, _from, state) do
-    keep = fn {{key_cwd, _}, _} -> cwd != nil and key_cwd != cwd end
+    # A change to any checkout can change its repository's open pull requests.
+    keep = fn
+      {{:open, _, _}, _} -> false
+      {{key_cwd, _}, _} -> cwd != nil and key_cwd != cwd
+    end
 
     {:reply, :ok,
      %{
@@ -122,6 +164,9 @@ defmodule HalC2.PullRequests.Branches do
     path = String.downcase("/#{repository}/pull/#{number}")
 
     held? = fn
+      {{:open, _, _}, _} ->
+        true
+
       {_, %{answer: {:ok, %{"url" => url}}}} when is_binary(url) ->
         String.downcase(URI.parse(url).path || "") == path
 
@@ -157,21 +202,38 @@ defmodule HalC2.PullRequests.Branches do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  defp safely(fetch, cwd, branch) do
-    fetch.(cwd, branch)
+  defp held?(_entry, false), do: true
+  defp held?(_entry, true), do: false
+  defp held?(entry, since), do: entry.read >= since
+
+  # What reads `key` from checkout `cwd`. GitHub's names are not case sensitive, so the
+  # key's lowercased repository reads the same one.
+  defp reader(%{fetch_open: fetch}, {:open, host, repository}, cwd),
+    do: fn -> fetch.(cwd, host, repository) end
+
+  defp reader(%{fetch: fetch}, {_cwd, branch}, cwd), do: fn -> fetch.(cwd, branch) end
+
+  defp safely(read) do
+    read.()
   catch
     kind, reason -> {:error, {:failed, Exception.format_banner(kind, reason)}}
   end
 
   defp entry({:ok, found}, _before, now) do
-    ttl = if match?(%{"state" => "open"}, found), do: @open_ttl, else: @quiet_ttl
-    %{answer: {:ok, found}, failures: 0, expires: now + ttl}
+    ttl =
+      cond do
+        match?(%{pulls: _}, found) -> @open_pulls_ttl
+        match?(%{"state" => "open"}, found) -> @open_ttl
+        true -> @quiet_ttl
+      end
+
+    %{answer: {:ok, found}, failures: 0, read: now, expires: now + ttl}
   end
 
   defp entry(error, before, now) do
     failures = ((before || %{})[:failures] || 0) + 1
     ttl = min(@failure_ttl * Integer.pow(2, failures - 1), @failure_max_ttl)
-    %{answer: error, failures: failures, expires: now + ttl}
+    %{answer: error, failures: failures, read: now, expires: now + ttl}
   end
 
   # A failure is kept past its wait, so the next one waits longer, until a long quiet.
@@ -181,6 +243,5 @@ defmodule HalC2.PullRequests.Branches do
     end)
   end
 
-  defp now, do: (Application.get_env(:hal_c2, :github_clock) || (&system_ms/0)).()
   defp system_ms, do: System.system_time(:millisecond)
 end
