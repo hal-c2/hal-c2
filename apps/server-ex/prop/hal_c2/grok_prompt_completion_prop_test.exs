@@ -7,7 +7,8 @@ defmodule HalC2.GrokPromptCompletionPropTest do
   interrupt in between if the user stops the turn first. The store may also
   refuse one of the running turn's writes (a full disk, hal-c2#1285): the MC
   then stops the turn itself, its run fails, and a Grok that never answers
-  that stop has its process stopped once its time is out.
+  that stop has its process stopped once its time is out. An ordinary stop
+  Grok never answers is bounded the same way, ending interrupted (#382).
 
   The promise: every turn ends exactly once, with the status its settler
   says, and no notice or late answer ends a turn other than its own. A
@@ -44,9 +45,11 @@ defmodule HalC2.GrokPromptCompletionPropTest do
       trap_exit do
         start_case()
         Application.put_env(:hal_c2, :antigravity_cancel_timeout_ms, 3_600_000)
+        Application.put_env(:hal_c2, :acp_cancel_timeout_ms, 3_600_000)
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
         Application.delete_env(:hal_c2, :antigravity_cancel_timeout_ms)
+        Application.delete_env(:hal_c2, :acp_cancel_timeout_ms)
         HalC2.Test.Machines.refuse_changes(nil)
         HalC2.Acp.forget("grok")
 
@@ -88,7 +91,10 @@ defmodule HalC2.GrokPromptCompletionPropTest do
           ],
           else: []
         ) ++
-        if(state.unrecorded, do: [{3, {:call, __MODULE__, :outlast, []}}], else: [])
+        if(state.unrecorded or (state.interrupted and state.current != nil),
+          do: [{3, {:call, __MODULE__, :outlast, []}}],
+          else: []
+        )
     )
   end
 
@@ -101,7 +107,8 @@ defmodule HalC2.GrokPromptCompletionPropTest do
   def precondition(state, {:call, _, call, []}) when call in [:interrupt, :fail_write],
     do: state.current != nil and not state.interrupted
 
-  def precondition(state, {:call, _, :outlast, []}), do: state.unrecorded
+  def precondition(state, {:call, _, :outlast, []}),
+    do: state.unrecorded or (state.interrupted and state.current != nil)
 
   def precondition(_state, {:call, _, :notice, [_]}), do: true
   def precondition(_state, _call), do: false
@@ -269,10 +276,13 @@ defmodule HalC2.GrokPromptCompletionPropTest do
   end
 
   # The time Grok has to answer the MC's stop runs out: its process is stopped and
-  # the turn ends. The property's bound is an hour, so only this ends it.
+  # the turn ends. The property's bound is an hour, so only this ends it. Which
+  # deadline fired is the one the runtime armed: the unrecorded turn's, or an
+  # ordinary stop's (#382).
   def outlast do
-    {pid, %{turn: %{ids: %{run: run}}}} = runtime()
-    send(pid, {:antigravity_cancel_timeout, run})
+    {pid, %{turn: %{ids: %{run: run}}} = state} = runtime()
+    message = if state[:unrecorded], do: :antigravity_cancel_timeout, else: :acp_cancel_timeout
+    send(pid, {message, run})
     await_until(fn -> match?({_pid, %{turn: nil}}, runtime()) or runtime() == nil end)
     settled()
   end

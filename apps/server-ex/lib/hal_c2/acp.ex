@@ -394,6 +394,15 @@ defmodule HalC2.Acp do
   def cursor_cancel_timeout,
     do: Application.get_env(:hal_c2, :cursor_cancel_timeout_ms, 10_000)
 
+  @doc """
+  How long a stopped turn of any other ACP agent waits for the agent to answer
+  its prompt after `session/cancel` before the turn ends as interrupted anyway
+  and its process is stopped (#382). Antigravity has its own, longer bound
+  (`HalC2.Acp.Antigravity.cancel_timeout/0`).
+  """
+  def cancel_timeout,
+    do: Application.get_env(:hal_c2, :acp_cancel_timeout_ms, 10_000)
+
   # An older Cursor login lives in the SDK's own file (`~/.cursor/sdk/auth.json`):
   # it is copied into this instance's sign-in once, when this instance has none
   # it can read. The SDK's file stays where it was — other SDK clients (and a
