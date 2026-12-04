@@ -1,7 +1,8 @@
 defmodule HalC2.Upgrade.Source do
   @moduledoc """
   Where an MC gets the bundle for a version (`HalC2.Upgrade`), checked against its
-  SHA-256 before use:
+  SHA-256 and, for a published version, its minisign release signature
+  (`HalC2.Minisign`) before use:
 
     1. its own cache, `<home>/upgrades/<version>/`, where `mix hal_c2.upgrade` also
        leaves bundles it built;
@@ -10,8 +11,27 @@ defmodule HalC2.Upgrade.Source do
        of reach (an MC that listens on loopback behind Tailscale Serve), in small
        pieces over distribution (never in one message, which would stall it);
     3. the release artifact at `HAL_C2_UPGRADE_URL` (`{version}` and `{platform}` are
-       filled in), with its `.sha256` beside it;
+       filled in), with its `.sha256` and `.minisig` beside it;
     4. its cache or a peer again, for a bundle of any platform.
+
+  A published version's bundle must carry a valid release signature however
+  it arrived — from the URL, from a peer (peers forward the `.minisig` with
+  the archive), or already in the cache that came from either — and the
+  signature must name this version's and platform's bundle file in its
+  trusted comment, so a genuinely signed older bundle cannot be served
+  under a newer version's name. The one
+  exception is a bundle this MC's operator put here (`put/3`,
+  `receive_part/3`, `ensure_own/1`): whoever did that already holds the
+  access token or Erlang distribution, which is code execution, so such a
+  bundle is marked local-only (`<archive>.local`, holding its SHA-256): it
+  installs here and is never handed to a peer as if it were signed.
+  Versions built from a checkout carry a `-local.` suffix and need no
+  signature at all, for the same reason. A `.minisig` that is present must
+  always verify, local-only or not.
+
+  Downloads are capped: a checksum or signature is at most 4 KiB, an
+  archive at most 1 GiB, refused early on its Content-Length where there
+  is one and counted as it streams, peer pulls included.
 
   Bundles are per platform, since native libraries and ERTS are. HAL-C2's own code in
   one is not, and is all a version that changes nothing else is installed from, so
@@ -21,8 +41,18 @@ defmodule HalC2.Upgrade.Source do
   require Logger
 
   @part 256 * 1024
-  @default_url "https://github.com/hal-c2/hal-c2/releases/download/mc-v{version}/hal-c2-mc-{version}-{platform}.tar.gz"
+  @default_url "https://github.com/hal-c2/hal-c2/releases/download/v{version}/hal-c2-mc-{version}-{platform}.tar.gz"
   @link_ttl_ms :timer.minutes(10)
+  @max_archive_bytes 1_073_741_824
+  @max_small_bytes 4_096
+
+  @doc """
+  Whether `version` was built from a checkout (`<version>-local.…`, what
+  `mix hal_c2.upgrade` and the reload tasks build), so no release
+  signature exists for it and none is asked for.
+  """
+  def local_version?(version),
+    do: is_binary(version) and String.contains?(version, "-local.")
 
   @doc "The file name of a version's bundle for a platform."
   def file_name(version, platform), do: "hal-c2-mc-#{version}-#{platform}.tar.gz"
@@ -60,7 +90,10 @@ defmodule HalC2.Upgrade.Source do
 
   @doc """
   Adds a bundle archive for `version` to this MC's cache, so it can update from
-  it and hand it to peers (`mix hal_c2.upgrade`).
+  it (`mix hal_c2.upgrade`). A `.minisig` beside `source_path` is kept beside
+  the cached archive, so a signed release bundle stays signed (and
+  forwardable to peers); without one the bundle is the operator's own and
+  stays local-only (see the moduledoc).
   """
   def put(version, platform, source_path) do
     :ok = check_bundle_name!(version, platform)
@@ -84,7 +117,18 @@ defmodule HalC2.Upgrade.Source do
         reraise error, __STACKTRACE__
     end
 
-    File.write!(target <> ".sha256", sha256(target))
+    sum = sha256(target)
+    File.write!(target <> ".sha256", sum)
+
+    case File.read(source_path <> ".minisig") do
+      {:ok, signature} when byte_size(signature) <= @max_small_bytes ->
+        File.write!(target <> ".minisig", signature)
+
+      _ ->
+        File.rm(target <> ".minisig")
+    end
+
+    File.write!(target <> ".local", sum)
     :ok
   end
 
@@ -92,18 +136,42 @@ defmodule HalC2.Upgrade.Source do
   Receives a bundle archive in pieces over distribution (`mix hal_c2.upgrade`): `:begin`,
   then each `{:chunk, binary}`, then `{:finish, sha256}`, which checks it and adds it
   to the cache. Pieces are small, so they never hold up the distribution link.
+  `{:minisig, text}` before the finish carries the bundle's release
+  signature, for a signed bundle an operator sends this way; an older
+  sender simply never sends it, and the bundle stays local-only.
   """
   def receive_part(version, platform, :begin) do
     :ok = check_bundle_name!(version, platform)
     path = archive_path(version, platform) <> ".incoming"
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, "")
+    File.rm(path <> ".minisig")
     :ok
   end
 
   def receive_part(version, platform, {:chunk, data}) do
     :ok = check_bundle_name!(version, platform)
-    File.write!(archive_path(version, platform) <> ".incoming", data, [:append])
+    path = archive_path(version, platform) <> ".incoming"
+    File.write!(path, data, [:append])
+
+    if File.stat!(path).size > max_archive_bytes() do
+      File.rm(path)
+      File.rm(path <> ".minisig")
+      {:error, "the bundle is larger than #{max_archive_bytes()} bytes"}
+    else
+      :ok
+    end
+  end
+
+  def receive_part(version, platform, {:minisig, signature}) do
+    :ok = check_bundle_name!(version, platform)
+
+    if is_binary(signature) and byte_size(signature) <= max_small_bytes() do
+      File.write!(archive_path(version, platform) <> ".incoming.minisig", signature)
+      :ok
+    else
+      {:error, "the bundle's signature is larger than #{max_small_bytes()} bytes"}
+    end
   end
 
   def receive_part(version, platform, {:finish, sum}) do
@@ -114,17 +182,47 @@ defmodule HalC2.Upgrade.Source do
     if sha256(incoming) == sum do
       File.rename!(incoming, target)
       File.write!(target <> ".sha256", sum)
-      :ok
+      File.write!(target <> ".local", sum)
+
+      case File.rename(incoming <> ".minisig", target <> ".minisig") do
+        :ok ->
+          check_received_signature(version, target)
+
+        _ ->
+          File.rm(target <> ".minisig")
+          :ok
+      end
     else
       File.rm(incoming)
+      File.rm(incoming <> ".minisig")
       {:error, "the bundle arrived damaged"}
+    end
+  end
+
+  # A signature a sender bothered to send must verify for a published
+  # version; a bad one takes the just-received bundle back out of the cache.
+  defp check_received_signature(version, target) do
+    if local_version?(version) do
+      :ok
+    else
+      case verify_minisig(target) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          for suffix <- ["", ".sha256", ".minisig", ".local"], do: File.rm(target <> suffix)
+          {:error, reason}
+      end
     end
   end
 
   @doc """
   Offered to a peer over distribution: a one-time HTTP link to this MC's copy of
   the bundle, with its SHA-256, or nil when it has none. `:any` offers the bundle of
-  whichever platform it has.
+  whichever platform it has. A published version is offered only with a
+  release signature that verifies here first (and again at the receiver):
+  a local-only bundle — an unsigned repack — is never passed on as if it
+  were the signed release.
   """
   def offer(version, :any) do
     with [platform | _] <- platforms(version), do: offer(version, platform), else: (_ -> nil)
@@ -133,16 +231,22 @@ defmodule HalC2.Upgrade.Source do
   def offer(version, platform) do
     path = archive_path(version, platform)
 
-    with {:ok, sum} <- File.read(path <> ".sha256"), true <- File.regular?(path) do
+    with {:ok, sum} <- File.read(path <> ".sha256"),
+         true <- File.regular?(path),
+         :ok <- forwardable(version, path) do
       token = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
       :persistent_term.put({__MODULE__, token}, {path, System.monotonic_time(:millisecond)})
 
-      %{
+      offer = %{
         "port" => HalC2.Web.port(),
         "path" => "/api/upgrade/#{token}",
         "sha256" => String.trim(sum),
         "platform" => platform
       }
+
+      if local_version?(version),
+        do: offer,
+        else: Map.put(offer, "minisig", File.read!(path <> ".minisig"))
     else
       _ -> nil
     end
@@ -196,15 +300,35 @@ defmodule HalC2.Upgrade.Source do
     :global.trans({{__MODULE__, version}, self()}, fn -> pack_own(version, platform) end, [node()])
   end
 
+  # A whole archive already cached is kept as it is — a signed original
+  # stays the copy peers can take — and only a missing or damaged one is
+  # repacked from the running release. A repack is no longer the signed
+  # release's bytes, so it is marked local-only and its predecessor's
+  # signature goes with it: peers fall back to the release URL rather than
+  # take an unsigned repack of a published version from here.
   defp pack_own(version, platform) do
-    with {:error, _} <- cached(version, platform) do
-      path = archive_path(version, platform)
+    path = archive_path(version, platform)
+
+    unless whole?(path) do
       pack(HalC2.Upgrade.release_root(), path <> ".packing", version: version, lib: :listed)
       File.rename!(path <> ".packing", path)
-      File.write!(path <> ".sha256", sha256(path))
+      sum = sha256(path)
+      File.write!(path <> ".sha256", sum)
+      File.write!(path <> ".local", sum)
+      File.rm(path <> ".minisig")
     end
 
     :ok
+  end
+
+  # An archive and the checksum beside it agreeing, whatever their origin.
+  defp whole?(path) do
+    case File.read(path <> ".sha256") do
+      {:ok, sum} -> File.regular?(path) and sha256(path) == String.trim(sum)
+      _ -> false
+    end
+  rescue
+    File.Error -> false
   end
 
   @doc """
@@ -212,13 +336,19 @@ defmodule HalC2.Upgrade.Source do
   cannot reach its HTTP port: `{:ok, data}`, or `:eof` past its end.
   """
   def read_part(version, platform, offset, length) do
-    case File.open(
-           archive_path(version, platform),
-           [:read, :binary],
-           &:file.pread(&1, offset, length)
-         ) do
-      {:ok, result} -> result
-      error -> error
+    path = archive_path(version, platform)
+
+    # The pull path `offer/2` gates, checked again where the bytes leave:
+    # a published bundle without its signature beside it is local-only and
+    # is not handed out in pieces either. The receiver verifies the
+    # signature over the pulled bytes, so presence is all this checks.
+    if not local_version?(version) and not File.regular?(path <> ".minisig") do
+      {:error, "the bundle of #{version} has no release signature"}
+    else
+      case File.open(path, [:read, :binary], &:file.pread(&1, offset, length)) do
+        {:ok, result} -> result
+        error -> error
+      end
     end
   end
 
@@ -247,10 +377,117 @@ defmodule HalC2.Upgrade.Source do
     path = archive_path(version, platform)
 
     with {:ok, sum} <- File.read(path <> ".sha256"),
-         true <- File.regular?(path) and sha256(path) == String.trim(sum) do
+         sum = String.trim(sum),
+         true <- File.regular?(path),
+         true <- within_archive_cap?(path),
+         true <- sha256(path) == sum,
+         :ok <- verify_cached(version, path, sum) do
       {:ok, platform}
     else
       _ -> {:error, "not cached"}
+    end
+  end
+
+  # --- signatures -----------------------------------------------------------------
+
+  defp max_archive_bytes,
+    do: Application.get_env(:hal_c2, :upgrade_max_archive_bytes, @max_archive_bytes)
+
+  defp max_small_bytes,
+    do: Application.get_env(:hal_c2, :upgrade_max_small_bytes, @max_small_bytes)
+
+  defp within_archive_cap?(path) do
+    case File.stat(path) do
+      {:ok, %{size: size}} -> size <= max_archive_bytes()
+      _ -> false
+    end
+  end
+
+  # What a cached published bundle must show (see the moduledoc): a
+  # signature beside it that verifies, or this MC's own local-only mark
+  # over the very bytes cached. A signature present but bad refuses the
+  # bundle however it got there, mark or not.
+  defp verify_cached(version, archive, sum) do
+    cond do
+      local_version?(version) ->
+        :ok
+
+      File.regular?(archive <> ".minisig") ->
+        refuse_unless_verified(version, archive)
+
+      local_only?(archive, sum) ->
+        :ok
+
+      true ->
+        Logger.warning(
+          "upgrade bundle #{version} in the cache has no release signature; refusing it"
+        )
+
+        {:error, "the bundle of #{version} has no release signature"}
+    end
+  end
+
+  defp refuse_unless_verified(version, archive) do
+    case verify_minisig(archive) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("upgrade bundle #{version} in the cache is refused: #{reason}")
+        {:error, reason}
+    end
+  end
+
+  # The mark `put/3`, `receive_part/3` and `pack_own/2` leave over the
+  # bytes they cached; another archive swapped in under it is not theirs.
+  defp local_only?(archive, sum) do
+    case File.read(archive <> ".local") do
+      {:ok, marked} -> String.trim(marked) == sum
+      _ -> false
+    end
+  end
+
+  # A published bundle may leave this MC only under a valid signature.
+  defp forwardable(version, archive) do
+    if local_version?(version), do: :ok, else: verify_minisig(archive)
+  end
+
+  defp verify_minisig(archive) do
+    path = archive <> ".minisig"
+
+    with {:ok, %{size: size}} <- File.stat(path),
+         true <-
+           size <= max_small_bytes() ||
+             {:error, "the bundle's signature is larger than #{max_small_bytes()} bytes"},
+         {:ok, signature} <- File.read(path) do
+      # The archive's name is the published name for the version and
+      # platform being fetched or handed out (`archive_path/2`), and the
+      # signature must name that very file in its trusted comment: a
+      # genuinely signed older bundle is not this version's bundle.
+      HalC2.Minisign.verify_file(archive, signature, expect_file: Path.basename(archive))
+    else
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      _ -> {:error, "the bundle has no release signature beside it"}
+    end
+  end
+
+  # Keeps a signature fetched or forwarded with `archive` beside it and
+  # verifies it (published versions only; local ones ask for none).
+  defp accept_signature(version, archive, signature) do
+    cond do
+      local_version?(version) ->
+        File.rm(archive <> ".minisig")
+        :ok
+
+      is_binary(signature) and byte_size(signature) <= max_small_bytes() ->
+        File.write!(archive <> ".minisig", signature)
+        verify_minisig(archive)
+
+      is_binary(signature) ->
+        {:error, "the bundle's signature is larger than #{max_small_bytes()} bytes"}
+
+      true ->
+        {:error, "no release signature came with the bundle of #{version}"}
     end
   end
 
@@ -270,8 +507,10 @@ defmodule HalC2.Upgrade.Source do
            platform when is_binary(platform) <- offer["platform"] || platform,
            archive = archive_path(version, platform),
            :ok <- from_peer(peer, "http://#{peer_host(peer)}:#{port}#{path}", version, platform),
-           true <- sha256(archive) == sum || {:error, "the copy from #{peer} does not match"} do
+           :ok <- accept_peer_copy(version, peer, archive, sum, offer["minisig"]) do
         File.write!(archive <> ".sha256", sum)
+        # A peer's copy is not this MC's local bundle, whatever stood here before.
+        File.rm(archive <> ".local")
         Logger.info("upgrade bundle #{version} came from #{peer}")
         {:halt, {:ok, platform}}
       else
@@ -283,6 +522,32 @@ defmodule HalC2.Upgrade.Source do
           {:cont, acc}
       end
     end)
+  end
+
+  # The copy a peer sent is checked before it may stand in the cache: its
+  # checksum, and for a published version the signature the peer forwarded
+  # with its offer. A copy that fails either does not stay behind.
+  defp accept_peer_copy(version, peer, archive, sum, signature) do
+    cond do
+      sha256(archive) != sum ->
+        drop_copy(archive)
+        {:error, "the copy from #{peer} does not match"}
+
+      true ->
+        case accept_signature(version, archive, signature) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            drop_copy(archive)
+            {:error, "the copy from #{peer} is refused: #{reason}"}
+        end
+    end
+  end
+
+  defp drop_copy(archive) do
+    File.rm(archive)
+    File.rm(archive <> ".minisig")
   end
 
   defp from_peer(peer, url, version, platform) do
@@ -311,9 +576,13 @@ defmodule HalC2.Upgrade.Source do
 
   defp pull(peer, version, platform, part, offset) do
     case safe_erpc(peer, __MODULE__, :read_part, [version, platform, offset, @part]) do
-      {:ok, data} ->
-        File.write!(part, data, [:append])
-        pull(peer, version, platform, part, offset + byte_size(data))
+      {:ok, data} when byte_size(data) > 0 ->
+        if offset + byte_size(data) > max_archive_bytes() do
+          {:error, "the bundle from #{peer} is larger than #{max_archive_bytes()} bytes"}
+        else
+          File.write!(part, data, [:append])
+          pull(peer, version, platform, part, offset + byte_size(data))
+        end
 
       :eof ->
         :ok
@@ -332,17 +601,32 @@ defmodule HalC2.Upgrade.Source do
       |> String.replace("{version}", version)
       |> String.replace("{platform}", platform)
 
-    with :ok <- download(url, archive),
-         {:ok, sum} <- fetch_text(url <> ".sha256"),
+    # The small files first: a release location without a checksum, or
+    # (for a published version) without a signature, fails before a
+    # bundle-sized download. Both are checked against the downloaded
+    # archive before it may stand in the cache — before any unpacking.
+    with {:ok, sum} <- fetch_small(url <> ".sha256", "checksum"),
          sum = sum |> String.split() |> List.first(),
-         true <- sha256(archive) == sum || {:error, "#{url} does not match its checksum"} do
+         true <- is_binary(sum) || {:error, "no checksum at #{url}.sha256"},
+         {:ok, signature} <- fetch_signature(version, url),
+         :ok <- download(url, archive),
+         true <- sha256(archive) == sum || {:error, "#{url} does not match its checksum"},
+         :ok <- accept_signature(version, archive, signature) do
       File.write!(archive <> ".sha256", sum)
+      File.rm(archive <> ".local")
       {:ok, platform}
     else
       {:error, reason} ->
-        File.rm(archive)
+        drop_copy(archive)
+        File.rm(archive <> ".local")
         {:error, "#{version} is not available for #{platform}: #{reason}"}
     end
+  end
+
+  defp fetch_signature(version, url) do
+    if local_version?(version),
+      do: {:ok, nil},
+      else: fetch_small(url <> ".minisig", "signature")
   end
 
   # An unpacked bundle is the archive's only while the stamp beside it holds the archive's
@@ -433,7 +717,7 @@ defmodule HalC2.Upgrade.Source do
                sync: false,
                stream: :self
              ) do
-          {:ok, ref} -> receive_body(ref, file, url, download_idle_ms())
+          {:ok, ref} -> receive_body(ref, file, url, download_idle_ms(), 0)
           {:error, reason} -> {:error, "#{url}: #{inspect(reason)}"}
         end
       after
@@ -451,14 +735,33 @@ defmodule HalC2.Upgrade.Source do
     end
   end
 
-  defp receive_body(ref, file, url, idle) do
+  # The archive cap is refused on the Content-Length the answer opens
+  # with, and counted as the body streams for answers without one (or
+  # lying about it).
+  defp receive_body(ref, file, url, idle, received) do
     receive do
-      {:http, {^ref, :stream_start, _headers}} ->
-        receive_body(ref, file, url, idle)
+      {:http, {^ref, :stream_start, headers}} ->
+        case content_length(headers) do
+          length when is_integer(length) and length > 0 ->
+            if length > max_archive_bytes() do
+              :httpc.cancel_request(ref)
+              {:error, "#{url} is larger than #{max_archive_bytes()} bytes"}
+            else
+              receive_body(ref, file, url, idle, received)
+            end
+
+          _ ->
+            receive_body(ref, file, url, idle, received)
+        end
 
       {:http, {^ref, :stream, chunk}} ->
-        :ok = :file.write(file, chunk)
-        receive_body(ref, file, url, idle)
+        if received + byte_size(chunk) > max_archive_bytes() do
+          :httpc.cancel_request(ref)
+          {:error, "#{url} is larger than #{max_archive_bytes()} bytes"}
+        else
+          :ok = :file.write(file, chunk)
+          receive_body(ref, file, url, idle, received + byte_size(chunk))
+        end
 
       {:http, {^ref, :stream_end, _headers}} ->
         :ok
@@ -475,12 +778,39 @@ defmodule HalC2.Upgrade.Source do
     end
   end
 
+  defp content_length(headers) do
+    Enum.find_value(headers, fn {name, value} ->
+      if String.downcase(to_string(name)) == "content-length" do
+        case Integer.parse(to_string(value)) do
+          {length, _} -> length
+          _ -> nil
+        end
+      end
+    end)
+  end
+
   defp download_idle_ms, do: Application.get_env(:hal_c2, :upgrade_download_idle_ms, 60_000)
 
-  defp fetch_text(url) do
-    case :httpc.request(:get, {String.to_charlist(url), []}, http_options(), body_format: :binary) do
-      {:ok, {{_, 200, _}, _, body}} -> {:ok, body}
-      _ -> {:error, "no checksum at #{url}"}
+  # A checksum or a signature: small, and refused over the small cap on
+  # its Content-Length or, failing that, the body that arrived. It is
+  # fetched before the bundle, so a stalled answer gets the download's
+  # idle budget, not a minute of its own.
+  defp fetch_small(url, what) do
+    options = Keyword.put(http_options(), :timeout, download_idle_ms())
+
+    case :httpc.request(:get, {String.to_charlist(url), []}, options, body_format: :binary) do
+      {:ok, {{_, 200, _}, headers, body}} ->
+        length = content_length(headers)
+
+        if (is_integer(length) and length > max_small_bytes()) or
+             byte_size(body) > max_small_bytes() do
+          {:error, "the #{what} at #{url} is larger than #{max_small_bytes()} bytes"}
+        else
+          {:ok, body}
+        end
+
+      _ ->
+        {:error, "no #{what} at #{url}"}
     end
   end
 

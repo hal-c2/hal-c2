@@ -88,8 +88,9 @@ Some plugins do work on a machine rather than in one app, such as
 [issue tracker](issue-tracker.md), [maintenance](maintenance.md), the
 [office](office.md), [memory](memory.md), [observability](observability.md),
 [CLIProxyAPI](#cliproxyapi), [browser import](browser-import.md),
-[web push](web-push.md), which carries the MC's alerts to your phones, and
-[devices](devices.md), the simulators and emulators beside a thread. They are
+[dictation](dictation.md), [web push](web-push.md), which carries the MC's
+alerts to your phones, and [devices](devices.md), the simulators and
+emulators beside a thread. They are
 folders with a `plugin.json`, and each MC runs its own: put the folder in
 `plugins` under the MC's data directory
 (`~/.local/share/hal-c2/elixir/plugins/` on Linux). **Settings → Plugins** lists
