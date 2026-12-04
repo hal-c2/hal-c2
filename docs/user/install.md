@@ -58,8 +58,11 @@ To check that a download is the one HAL-C2 published, verify its signature with
 minisign -V -p minisign.pub -m hal-c2-mc-<version>-<platform>
 ```
 
-Updates do this check themselves: an MC or desktop app installs only a release
-signed with that key.
+Updates do this check themselves: an MC or desktop app installs a published
+release only when it is signed with that key, whether it came from GitHub, the
+MC's cache or another MC. A bundle an operator sends an MC by hand
+(`mix hal_c2.upgrade`) needs no signature, since sending one already takes
+access to that MC, and the MC never passes it on to its peers.
 
 ## Where HAL-C2 keeps its files
 
