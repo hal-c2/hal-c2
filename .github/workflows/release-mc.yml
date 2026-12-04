@@ -32,8 +32,9 @@ jobs:
             platform: linux-x64
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
-    # Never on a dispatch from a workflow token: CI's token may dispatch (it cancels its
-    # own merge-queue runs), and it runs code that is not ours.
+    # Never on a dispatch from a workflow token: CI's stop jobs hold `actions: write` to
+    # cancel their own merge queue runs, which could dispatch this too, and they run code
+    # that is not ours.
     if: github.actor != 'github-actions[bot]'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
