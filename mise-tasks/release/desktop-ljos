@@ -23,10 +23,23 @@ if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
 fi
 target="${CARGO_TARGET_DIR:-$PWD/apps/desktop-ljos/target}/release"
 
+read -r _ version <apps/server-ex/_build/prod/rel/hal_c2/releases/start_erl.data || true # no trailing newline
+[[ -n ${version:-} ]] || { echo "release:desktop-ljos: no MC release version in start_erl.data" >&2; exit 1; }
+
 # HAL_C2_RELEASE makes it the installed app (src/main.rs): its own app id, and
 # the host and Node read from beside the executable instead of this checkout. The
 # QML is compiled into it (build.rs's pack), so the release ships none.
-(cd apps/desktop-ljos && HAL_C2_RELEASE=1 mise exec -- cargo build --locked --release -q -p hal_c2_shell --bins)
+# HAL_C2_VERSION is the version the app reports and its updater compares
+# against: the release's, which its asset names carry, not the crate's.
+# HAL_C2_UPDATE_FEED is the releases list its updater reads (src/desktop_update.rs);
+# without one a release never offers an update.
+feed="${HAL_C2_UPDATE_FEED:-https://api.github.com/repos/${GITHUB_REPOSITORY:-hal-c2/hal-c2}/releases}"
+(cd apps/desktop-ljos && HAL_C2_RELEASE=1 HAL_C2_VERSION="$version" HAL_C2_UPDATE_FEED="$feed" \
+  mise exec -- cargo build --locked --release -q -p hal_c2_shell --bins)
+# What the updater compares against the feed must be the version the assets
+# are named for, or a release would offer itself (or nothing) as an update.
+reported="$("$target/hal-c2-ljos" --version)"
+[[ $reported == "$version" ]] || { echo "release:desktop-ljos: the build reports '$reported', want '$version'" >&2; exit 1; }
 
 # The CEF the build used, held to the reviewed digest before anything is
 # staged. The cef crate's build script (the download-cef crate) downloads
@@ -67,7 +80,6 @@ esac
   exit 1
 }
 
-read -r _ version <apps/server-ex/_build/prod/rel/hal_c2/releases/start_erl.data || true # no trailing newline
 out="release/hal-c2-ljos-$version-$platform"
 rm -rf "$out"
 if [[ $os == Darwin ]]; then
