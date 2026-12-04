@@ -82,7 +82,7 @@ void McPluginController::follow() {
     if (m_store->environmentOnline(environment)) online.append(environment);
   }
   for (auto it = m_refused.begin(); it != m_refused.end();) it = online.contains(it.key()) ? std::next(it) : m_refused.erase(it);
-  bool dropped = false;
+  QStringList dropped;
   for (auto it = m_subscriptions.begin(); it != m_subscriptions.end();) {
     if (online.contains(it.key())) {
       ++it;
@@ -93,7 +93,7 @@ void McPluginController::follow() {
     // What could not be fetched from it is asked for again once it is back.
     const QString prefix = it.key() + QLatin1Char('/');
     for (auto file = m_files.begin(); file != m_files.end();) file = file.key().startsWith(prefix) ? m_files.erase(file) : std::next(file);
-    dropped = true;
+    dropped.append(it.key());
     it = m_subscriptions.erase(it);
   }
   const quint64 roster = m_store->roster();
@@ -112,12 +112,16 @@ void McPluginController::follow() {
       for (const QJsonValue& entry : plugins) fetch(environment, entry.toObject());
       publish();
       noteRunning();
+      emit listed(environment);
+      emit listingChanged();
     });
     m_subscriptions.insert(environment, {subscription, roster, ask});
   }
-  if (!dropped) return;
+  if (dropped.isEmpty()) return;
   publish();
   noteRunning();
+  for (const QString& environment : dropped) emit listed(environment);
+  emit listingChanged();
 }
 
 void McPluginController::refused(const QString& environment, int ask) {
@@ -128,6 +132,14 @@ void McPluginController::refused(const QString& environment, int ask) {
   m_subscriptions.erase(it);
   // News of the member may have come while the shape was out.
   follow();
+}
+
+QJsonObject McPluginController::pluginEntry(const QString& environment, const QString& id) const {
+  for (const QJsonValue& value : m_plugins.value(environment)) {
+    const QJsonObject entry = value.toObject();
+    if (entry.value(QLatin1String("id")).toString() == id) return entry;
+  }
+  return {};
 }
 
 bool McPluginController::isRunning(const QString& id) const {

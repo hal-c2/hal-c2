@@ -68,7 +68,7 @@ ShellWindow {
 
     readonly property string routeKind: route !== null ? route.kind : "home"
     // The phone layout's screen for the route.
-    readonly property string screen: routeKind === "thread" || routeKind === "draft" ? "thread" : routeKind === "settings" ? "settings" : routeKind === "space" ? "space" : "home"
+    readonly property string screen: routeKind === "thread" || routeKind === "draft" ? "thread" : routeKind === "settings" ? "settings" : routeKind === "space" ? "space" : routeKind === "flows" ? "flows" : "home"
     // The settings section the route names; none on the bare settings route,
     // which is the list of them in the phone layout.
     readonly property string openSection: screen === "settings" && route.section && route.section !== "/settings" ? route.section : ""
@@ -84,6 +84,8 @@ ShellWindow {
     property Item threadScreen: null
     // The phone layout's Space screen while it shows, which has steps of its own.
     property Item spaceScreen: null
+    // The Flows screen while it shows, for the system's back to close its open flow.
+    property Item flowsScreen: null
     // The page last written from a thread (`space.written`), which the phone's
     // Space screen opens once it arrives. The wide layout opens it in its own view.
     property string spacePageComing: ""
@@ -121,6 +123,8 @@ ShellWindow {
         else if (layout === "phone" && screen === "thread" && threadScreen !== null && threadScreen.panelShown)
             Shell.dispatch("rightPanel.close");
         else if (layout === "phone" && spaceScreen !== null && spaceScreen.stepBack())
+            return;
+        else if (layout === "phone" && screen === "flows" && flowsScreen !== null && flowsScreen.stepBack())
             return;
         else
             Keybindings.commands.run("navigation.back");
@@ -238,6 +242,9 @@ ShellWindow {
                     // A tablet's or a touchscreen laptop's list is under a
                     // finger as well as a pointer.
                     sidebar.touchRows: true
+                    // And so is a centre view that has touch settings (the
+                    // flows' node editor).
+                    centreView.touch: true
                     // The notice is above the layouts (this shell's own).
                     connectionNotice: false
                 }
@@ -304,6 +311,15 @@ ShellWindow {
                             onAwaitDropped: root.spacePageComing = ""
                             resumeStep: root.spaceStep
                             onStepMoved: step => root.spaceStep = step
+                            onBackRequested: root.stepBack()
+                        }
+                    }
+
+                    Loader {
+                        anchors.fill: parent
+                        active: root.screen === "flows"
+                        onItemChanged: root.flowsScreen = item
+                        sourceComponent: FlowsScreen {
                             onBackRequested: root.stepBack()
                         }
                     }

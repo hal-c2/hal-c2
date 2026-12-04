@@ -1,0 +1,528 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import HalC2.Shell
+
+// The Flows page (route `flows`; FlowsController publishes `flows`): the
+// environment's flows down the side, to create, rename, delete, turn on and
+// off, and run; the open one in the node editor, with the selected node's
+// inspector beside it. Every change is the flow.* action of the same name.
+Rectangle {
+    id: page
+
+    // Under a finger (a tablet, RouteView.touch): the editor's bigger sockets,
+    // pinch zoom, long-press add menu and tap-to-connect.
+    property bool touch: false
+    readonly property var model: Shell.state.flows ?? null
+    readonly property var flows: model ? model.flows : []
+    readonly property string openFlowId: model ? model.openFlowId : ""
+    readonly property var flow: model ? model.flow : null
+    readonly property var run: model ? model.run : null
+    readonly property bool running: run !== null && ["queued", "running", "waiting"].indexOf(run.status) >= 0
+    readonly property bool narrow: width < 900
+    readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
+    readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
+    readonly property color errorColor: Theme.palette.color("errorForeground", "#ef4444")
+    readonly property color warningColor: Theme.palette.color("warningForeground", "#f59e0b")
+    readonly property color borderColor: Theme.palette.color("border", "#27272a")
+
+    function openFlow(flowId) {
+        Shell.dispatch("flow.open", { flowId: flowId });
+    }
+
+    // Asks for a name: a new flow's (flowId "") or a flow's new one.
+    function askName(flowId, name, at) {
+        nameBox.flowId = flowId;
+        nameField.text = name;
+        nameBox.parent = at ?? page;
+        nameBox.open();
+    }
+
+    function askDelete(target, at) {
+        deleteBox.target = target;
+        deleteBox.parent = at ?? page;
+        deleteBox.open();
+    }
+
+    function statusLine(flow) {
+        if (flow.held)
+            return flow.held.reason;
+        return flow.enabled ? qsTr("On") : qsTr("Off");
+    }
+
+    objectName: "flowsPage"
+    color: Theme.palette.color("canvas", "#0b0b0d")
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // The list of flows.
+        Rectangle {
+            id: listPane
+
+            Layout.fillHeight: true
+            Layout.preferredWidth: page.narrow && page.openFlowId.length > 0 ? 0 : 260
+            visible: Layout.preferredWidth > 0
+            color: Theme.palette.color("surface", "#0f0f11")
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: Theme.space.md
+                spacing: Theme.space.sm
+
+                RowLayout {
+                    Layout.fillWidth: true
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Flows")
+                        color: page.foreground
+                        font.pixelSize: Theme.type.title.size
+                        font.weight: Font.DemiBold
+                    }
+
+                    ShellButton {
+                        id: newButton
+
+                        objectName: "flowsNew"
+                        iconName: "plus"
+                        toolTip: qsTr("New flow")
+                        Accessible.name: qsTr("New flow")
+                        onClicked: page.askName("", "", newButton)
+                    }
+                }
+
+                ListView {
+                    id: flowList
+
+                    objectName: "flowsList"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 2
+                    model: page.flows
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    delegate: ItemDelegate {
+                        id: row
+
+                        required property var modelData
+                        readonly property bool current: modelData.id === page.openFlowId
+
+                        objectName: "flowRow:" + modelData.name
+                        width: ListView.view.width
+                        padding: Theme.space.xs
+                        Accessible.name: modelData.name
+                        onClicked: page.openFlow(modelData.id)
+
+                        background: Rectangle {
+                            radius: 6
+                            color: row.current ? Theme.palette.color("surfaceRaised", "#1f1f24") : row.hovered ? Theme.palette.color("accentSurface", "#27272a") : "transparent"
+                        }
+
+                        contentItem: RowLayout {
+                            spacing: Theme.space.xs
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 0
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: row.modelData.name
+                                    color: page.foreground
+                                    elide: Text.ElideRight
+                                    font.pixelSize: Theme.type.body.size
+                                }
+
+                                Label {
+                                    objectName: "flowStatus"
+                                    Layout.fillWidth: true
+                                    text: page.statusLine(row.modelData)
+                                    color: row.modelData.held ? page.warningColor : page.muted
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                    font.pixelSize: Theme.type.caption.size
+                                }
+                            }
+
+                            ShellSwitch {
+                                objectName: "flowEnabled"
+                                checked: row.modelData.enabled
+                                Accessible.name: (row.modelData.enabled ? qsTr("Turn %1 off") : qsTr("Turn %1 on")).arg(row.modelData.name)
+                                onToggled: {
+                                    Shell.dispatch("flow.setEnabled", { flowId: row.modelData.id, enabled: checked });
+                                    checked = Qt.binding(() => row.modelData.enabled);
+                                }
+                            }
+
+                            ShellButton {
+                                id: moreButton
+
+                                objectName: "flowMore"
+                                iconName: "ellipsis"
+                                subtle: true
+                                Accessible.name: qsTr("More for %1").arg(row.modelData.name)
+                                onClicked: rowMenu.popup(moreButton, 0, moreButton.height)
+                            }
+
+                            ShellMenu {
+                                id: rowMenu
+
+                                ShellMenuItem {
+                                    objectName: "flowMenuRunNow"
+                                    text: qsTr("Run now")
+                                    iconName: "play"
+                                    onTriggered: Shell.dispatch("flow.runNow", { flowId: row.modelData.id })
+                                }
+
+                                ShellMenuItem {
+                                    objectName: "flowMenuRename"
+                                    text: qsTr("Rename")
+                                    iconName: "pencil"
+                                    onTriggered: page.askName(row.modelData.id, row.modelData.name, moreButton)
+                                }
+
+                                ShellMenuSeparator {}
+
+                                ShellMenuItem {
+                                    objectName: "flowMenuDelete"
+                                    text: qsTr("Delete")
+                                    iconName: "trash"
+                                    destructive: true
+                                    onTriggered: page.askDelete(row.modelData, moreButton)
+                                }
+                            }
+                        }
+                    }
+
+                    ShellEmptyState {
+                        anchors.fill: parent
+                        visible: flowList.count === 0
+                        iconName: "git-fork"
+                        title: qsTr("No flows yet")
+                        description: qsTr("A flow runs nodes when something happens: a trigger, steps, and what to do with the result.")
+                        actionText: qsTr("New flow")
+                        onActionTriggered: page.askName("", "", newButton)
+                    }
+                }
+            }
+
+            Rectangle {
+                anchors.right: parent.right
+                width: 1
+                height: parent.height
+                color: page.borderColor
+            }
+        }
+
+        // The open flow.
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            RowLayout {
+                objectName: "flowToolbar"
+                Layout.fillWidth: true
+                Layout.margins: Theme.space.sm
+                visible: page.flow !== null
+                spacing: Theme.space.xs
+
+                ShellButton {
+                    objectName: "flowClose"
+                    iconName: page.narrow ? "chevron-left" : "x"
+                    subtle: true
+                    Accessible.name: page.narrow ? qsTr("All flows") : qsTr("Close flow")
+                    onClicked: Shell.dispatch("flow.close", {})
+                }
+
+                Label {
+                    objectName: "flowTitle"
+                    Layout.fillWidth: true
+                    text: page.flow ? page.flow.name : ""
+                    color: page.foreground
+                    elide: Text.ElideRight
+                    font.pixelSize: Theme.type.title.size
+                    font.weight: Font.DemiBold
+                }
+
+                Label {
+                    objectName: "flowRunStatus"
+                    visible: page.run !== null
+                    text: page.run ? qsTr("Last run: %1").arg(page.run.status) : ""
+                    color: page.run && page.run.status === "failed" ? page.errorColor : page.muted
+                    font.pixelSize: Theme.type.meta.size
+                }
+
+                ShellButton {
+                    objectName: "flowUndo"
+                    iconName: "undo-2"
+                    subtle: true
+                    enabled: editor.canUndo
+                    toolTip: qsTr("Undo")
+                    Accessible.name: qsTr("Undo")
+                    onClicked: editor.undo()
+                }
+
+                ShellButton {
+                    objectName: "flowRedo"
+                    iconName: "redo-2"
+                    subtle: true
+                    enabled: editor.canRedo
+                    toolTip: qsTr("Redo")
+                    Accessible.name: qsTr("Redo")
+                    onClicked: editor.redo()
+                }
+
+                ShellButton {
+                    objectName: "flowAddNode"
+                    iconName: "plus"
+                    subtle: true
+                    toolTip: qsTr("Add node (Shift A)")
+                    Accessible.name: qsTr("Add node")
+                    onClicked: editor.openAddMenu(Qt.point(editor.width / 2 - 150, Theme.space.md))
+                }
+
+                ShellButton {
+                    objectName: "flowFrame"
+                    iconName: "maximize-2"
+                    subtle: true
+                    toolTip: qsTr("Frame all (Home)")
+                    Accessible.name: qsTr("Frame all")
+                    onClicked: editor.frameAll()
+                }
+
+                ShellButton {
+                    objectName: "flowCancelRun"
+                    visible: page.running
+                    text: qsTr("Cancel run")
+                    onClicked: Shell.dispatch("flow.run.cancel", { flowId: page.openFlowId, runId: page.run.id })
+                }
+
+                ShellButton {
+                    objectName: "flowRunNow"
+                    primary: true
+                    iconName: "play"
+                    text: qsTr("Run now")
+                    enabled: page.flow !== null && page.flow.held === null
+                    onClicked: Shell.dispatch("flow.runNow", { flowId: page.openFlowId })
+                }
+            }
+
+            Label {
+                objectName: "flowHeld"
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.space.md
+                Layout.rightMargin: Theme.space.md
+                Layout.bottomMargin: Theme.space.xs
+                visible: page.flow !== null && page.flow.held !== null
+                text: page.flow && page.flow.held ? page.flow.held.reason : ""
+                color: page.warningColor
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.type.meta.size
+            }
+
+            Label {
+                objectName: "flowError"
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.space.md
+                Layout.rightMargin: Theme.space.md
+                Layout.bottomMargin: Theme.space.xs
+                visible: text.length > 0 && page.flow !== null
+                text: page.model ? page.model.error : ""
+                color: page.errorColor
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.type.meta.size
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                visible: page.flow !== null
+                color: page.borderColor
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+
+                NodeEditor {
+                    id: editor
+
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: page.openFlowId.length > 0
+                    flowId: page.openFlowId
+                    nodes: page.model ? page.model.nodes : []
+                    edges: page.model ? page.model.edges : []
+                    nodeTypes: page.model ? page.model.nodeTypes : []
+                    run: page.run
+                    replies: page.model ? page.model.replies : ({})
+                    error: page.model ? page.model.error : ""
+                    touchTargets: page.touch
+                    pinchZoom: page.touch
+                    longPressAddMenu: page.touch
+                    tapToConnect: page.touch
+                }
+
+                Rectangle {
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 1
+                    visible: inspector.visible
+                    color: page.borderColor
+                }
+
+                NodeInspector {
+                    id: inspector
+
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: 300
+                    visible: page.openFlowId.length > 0 && (!page.narrow || editor.selectedNode !== null)
+                    flowId: page.openFlowId
+                    node: editor.selectedNode
+                    nodeTypes: page.model ? page.model.nodeTypes : []
+                    run: page.run
+                    value: page.model ? page.model.value : null
+                    onEdited: (node, changes) => editor.update(node, changes)
+                }
+
+                ShellEmptyState {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: page.openFlowId.length === 0
+                    iconName: "git-fork"
+                    title: qsTr("Open a flow")
+                    description: qsTr("Pick a flow to edit its nodes, or make a new one.")
+                    actionText: qsTr("New flow")
+                    onActionTriggered: page.askName("", "", newButton)
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? implicitHeight : 0
+                visible: page.model !== null && page.model.loading === true
+                horizontalAlignment: Text.AlignHCenter
+                padding: Theme.space.xs
+                text: qsTr("Loading the flow…")
+                color: page.muted
+                font.pixelSize: Theme.type.meta.size
+            }
+        }
+    }
+
+    ShellPopover {
+        id: nameBox
+
+        property string flowId: ""
+
+        objectName: "flowNameBox"
+        y: parent ? parent.height + 4 : 0
+        width: 280
+        focus: true
+
+        onOpened: {
+            nameField.selectAll();
+            nameField.forceActiveFocus();
+        }
+
+        function submit() {
+            const name = nameField.text.trim();
+            if (name.length === 0)
+                return;
+            if (flowId.length === 0)
+                Shell.dispatch("flow.create", { name: name });
+            else
+                Shell.dispatch("flow.rename", { flowId: flowId, name: name });
+            close();
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space.sm
+
+            Label {
+                text: nameBox.flowId.length === 0 ? qsTr("New flow") : qsTr("Rename flow")
+                color: page.foreground
+                font.pixelSize: Theme.type.body.size
+                font.weight: Font.DemiBold
+            }
+
+            ShellTextField {
+                id: nameField
+
+                objectName: "flowNameField"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Name")
+                Accessible.name: qsTr("Flow name")
+                onAccepted: nameBox.submit()
+            }
+
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+
+                ShellButton {
+                    text: qsTr("Cancel")
+                    subtle: true
+                    onClicked: nameBox.close()
+                }
+
+                ShellButton {
+                    objectName: "flowNameSave"
+                    primary: true
+                    enabled: nameField.text.trim().length > 0
+                    text: nameBox.flowId.length === 0 ? qsTr("Create") : qsTr("Rename")
+                    onClicked: nameBox.submit()
+                }
+            }
+        }
+    }
+
+    ShellPopover {
+        id: deleteBox
+
+        property var target: null
+
+        objectName: "flowDeleteBox"
+        y: parent ? parent.height + 4 : 0
+        x: parent ? parent.width - width : 0
+        width: 280
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space.sm
+
+            Label {
+                Layout.fillWidth: true
+                text: deleteBox.target ? qsTr("Delete %1? Its nodes and runs go with it.").arg(deleteBox.target.name) : ""
+                color: page.foreground
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.type.body.size
+            }
+
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+
+                ShellButton {
+                    text: qsTr("Cancel")
+                    subtle: true
+                    onClicked: deleteBox.close()
+                }
+
+                ShellButton {
+                    objectName: "flowDeleteConfirm"
+                    destructive: true
+                    text: qsTr("Delete")
+                    onClicked: {
+                        Shell.dispatch("flow.delete", { flowId: deleteBox.target.id });
+                        deleteBox.close();
+                    }
+                }
+            }
+        }
+    }
+}

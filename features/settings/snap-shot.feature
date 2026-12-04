@@ -5,7 +5,8 @@
 #   https://github.com/pingdotgg/t3code/pull/18857
 #   https://github.com/pingdotgg/t3code/pull/15638
 #   https://github.com/pingdotgg/t3code/pull/13286
-#   docs/user/snap-shot.md
+#   docs/user/snapshot.md
+#   plugins/snapshot/plugin.json, plugins/snapshot/ui/SnapShotSettings.qml
 #   docs/internals/linux-snap-shot.md
 #   apps/web/src/components/settings/SnapShotSettings.tsx
 #   apps/web/src/components/settings/SnapShotSettings.logic.ts
@@ -28,14 +29,22 @@
 # Waiver: desktop-ljos has no native Snap Shot side on Windows (#1568) or macOS
 # (#1569) yet, so the scenarios tagged @backlog-desktop-ljos pass there only
 # against that shell's test doubles. Landing the native ports and proving them on Windows and macOS removes the tag.
+# The page is the same whether the MC lists the snapshot plugin (its settings
+# page) or predates it (Settings, SnapShots): one capture controller serves
+# both, and only where the switch, shortcut and cues are kept differs. The
+# desktop runner drives it on an MC that does not list the plugin, so these
+# scenarios prove the page against the device's own settings. Keeping them in
+# the plugin's settings is "Capture follows the plugin's settings" in
+# plugins/snapshot.feature, @backlog until the runner lists the plugin.
 
-@desktop @priority-low
+@desktop @plugin-snapshot @priority-low
 Feature: Snap Shot settings
-  The SnapShots panel turns capture on, walks through setup, records the shortcut and
-  sets the capture cues. Capturing itself lives in source-control/snap-shot.feature.
+  Snap Shot's settings page turns capture on, walks through setup, records the
+  shortcut and sets the capture cues. Capturing itself lives in
+  source-control/snap-shot.feature.
 
   Background:
-    Given the user opens Settings, SnapShots in the desktop app
+    Given the user opens Snap Shot's settings in the desktop app
 
   Scenario: Snap Shot is off until the user turns it on
     Given the user never turned on Snap Shot
