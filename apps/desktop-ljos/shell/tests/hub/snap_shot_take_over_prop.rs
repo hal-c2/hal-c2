@@ -7,9 +7,11 @@
 //! Each MC gets its full retry budget: a refusal is charged only to the MC
 //! the device is on when it arrives, and a late answer from an MC the device
 //! has left charges nothing and offers the take-over to the one it is on. No
-//! take-over call goes to an MC the device is not on. The device's rows stay
-//! until both steps succeed on the MC the device is on, and the next listing
-//! offers a refused take-over again.
+//! take-over call goes to an MC the device is not on. A fill taken is
+//! followed by the enable; a take-over offered again starts with the fill,
+//! or with the enable on an MC that has taken the fill. The device's rows
+//! stay until both steps succeed on the MC the device is on, and the next
+//! listing offers a refused take-over again.
 
 use proptest::prelude::*;
 use serde_json::json;
@@ -44,6 +46,33 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// The take-over's two calls: the save filling the plugin's settings, then
+/// its `plugins.enable`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Fill,
+    Enable,
+}
+
+impl Phase {
+    fn method(self) -> &'static str {
+        match self {
+            Phase::Fill => "plugins.saveSettings",
+            Phase::Enable => "plugins.enable",
+        }
+    }
+}
+
+/// The take-over's call due next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Due {
+    /// Its first: the fill, or the enable on an MC that already took the
+    /// fill (the controller need not send what the MC holds again).
+    Start,
+    /// The enable, after a fill was taken.
+    Enable,
+}
+
 /// What the controller should do, MC by MC.
 #[derive(Debug, Default)]
 struct Model {
@@ -57,8 +86,10 @@ struct Model {
     target: Option<usize>,
     charged: u32,
     armed: bool,
-    /// The MC with the take-over's call out.
-    out: Option<usize>,
+    /// The MC with the take-over's call out, and which call is due.
+    out: Option<(usize, Due)>,
+    /// The MC took the take-over's fill.
+    filled: [bool; 2],
     cleared: bool,
 }
 
@@ -76,8 +107,17 @@ impl Model {
         if self.cleared || self.out.is_some() || listed_on {
             return None;
         }
-        self.out = Some(cur);
+        self.out = Some((cur, Due::Start));
         Some(cur)
+    }
+
+    /// Whether `phase`, out on `env`, is the call the model has due there.
+    fn expects(&self, env: usize, phase: Phase) -> bool {
+        match (self.out, phase) {
+            (Some((on, Due::Start)), Phase::Fill) => on == env,
+            (Some((on, _)), Phase::Enable) => on == env && self.filled[env],
+            _ => false,
+        }
     }
 
     fn refused(&mut self) {
@@ -109,19 +149,18 @@ fn take_overs(hub: &Hub, environment: &str) -> usize {
     fills + sent_on(hub, environment, "plugins.enable")
 }
 
-/// The MC and method of the take-over call still out, if any.
-fn out(hub: &Hub) -> Option<(usize, &'static str)> {
-    let methods = ["plugins.saveSettings", "plugins.enable"];
+/// The MC and step of the take-over call still out, if any.
+fn out(hub: &Hub) -> Option<(usize, Phase)> {
     let mut found = None;
     for (env, name) in ENVS.iter().enumerate() {
-        for method in methods {
-            if let Some(index) = hub.mc.pending_on(name, method) {
+        for phase in [Phase::Fill, Phase::Enable] {
+            if hub.mc.pending_on(name, phase.method()).is_some() {
                 assert!(found.is_none(), "two take-over calls out");
-                found = Some((index, env, method));
+                found = Some((env, phase));
             }
         }
     }
-    found.map(|(_, env, method)| (env, method))
+    found
 }
 
 impl World {
@@ -177,20 +216,25 @@ impl World {
                 model.offer()
             }
             Op::Answer(ok) => {
-                let Some((env, method)) = out(hub) else {
+                let Some((env, phase)) = out(hub) else {
                     prop_assert_eq!(model.out, None);
                     return Ok(());
                 };
-                prop_assert_eq!(model.out, Some(env));
+                // The call due, not just one on the same MC: a second fill
+                // in place of the enable is the wrong call.
+                prop_assert!(model.expects(env, phase), "{:?} out: {:?}", phase, model);
                 model.out = None;
                 let result = if ok {
                     Ok(json!(null))
                 } else {
                     Err(hal_c2_shell::mc::McError::new("busy"))
                 };
-                hub.mc.answer_on(&hub.engine, ENVS[env], method, result);
-                if ok && method == "plugins.enable" {
-                    model.on[env] = true;
+                hub.mc
+                    .answer_on(&hub.engine, ENVS[env], phase.method(), result);
+                match phase {
+                    Phase::Fill if ok => model.filled[env] = true,
+                    Phase::Enable if ok => model.on[env] = true,
+                    _ => {}
                 }
                 if env != model.current {
                     // Left: nothing charged, offered where the device is.
@@ -199,8 +243,8 @@ impl World {
                     // Tried again by the timer, not at once.
                     model.refused();
                     None
-                } else if method == "plugins.saveSettings" {
-                    model.out = Some(env);
+                } else if phase == Phase::Fill {
+                    model.out = Some((env, Due::Enable));
                     Some(env)
                 } else {
                     model.cleared = true;
@@ -230,7 +274,22 @@ impl World {
                 model
             );
         }
-        prop_assert_eq!(out(hub).map(|(env, _)| env), model.out, "{:?}", model);
+        let now = out(hub);
+        prop_assert_eq!(
+            now.map(|(env, _)| env),
+            model.out.map(|(env, _)| env),
+            "{:?}",
+            model
+        );
+        if let Some((env, phase)) = now {
+            prop_assert!(
+                model.expects(env, phase),
+                "{:?} out after {:?}: {:?}",
+                phase,
+                op,
+                model
+            );
+        }
         prop_assert_eq!(
             setting(hub, "snapShotEnabled"),
             json!(!model.cleared),

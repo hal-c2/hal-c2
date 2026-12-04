@@ -176,14 +176,21 @@ struct Sut {
 
   // Waits until MC `i` has heard all the client sent after what it heard
   // from the MC so far: one round trip lets the client hear it out, the
-  // second carries whatever it sent in turn.
+  // second carries whatever it sent in turn. Each trip must be answered by
+  // the MC: a "not connected" or "disconnected" error never reached it.
   void heardOut(int i) {
     for (int trip = 0; trip < 2; ++trip) {
       bool back = false;
+      std::optional<QString> error;
       QObject context;
       native->client()->call(&context, mcs[i].environmentId, QStringLiteral("test.roundTrip"), QJsonObject(),
-                             [&back](const QJsonValue&, const std::optional<QString>&) { back = true; });
+                             [&back, &error](const QJsonValue&, const std::optional<QString>& failed) {
+                               back = true;
+                               error = failed;
+                             });
       RC_ASSERT(prop::until([&back] { return back; }));
+      RC_ASSERT(error.value_or(QString()) == QString());
+      RC_ASSERT(!error.has_value());
     }
   }
 };
@@ -207,9 +214,13 @@ struct Op : Command {
     }
     RC_ASSERT(sut.held[1 - next.current].isEmpty());
     RC_ASSERT(sut.held[next.current].size() == (next.out ? 1 : 0));
-    if (next.out)
-      RC_ASSERT(sut.held[next.current].first().method ==
-                (*next.out == Step::Save ? QLatin1String("plugins.saveSettings") : QLatin1String("plugins.enable")));
+    if (next.out) {
+      // The call out is the step the model expects, named for the MC that
+      // got it, not one meant for the MC the device left.
+      const FakeMc::Rpc& rpc = sut.held[next.current].first();
+      RC_ASSERT(rpc.method == (*next.out == Step::Save ? QLatin1String("plugins.saveSettings") : QLatin1String("plugins.enable")));
+      RC_ASSERT(rpc.environment == sut.mcs[next.current].environmentId);
+    }
     RC_ASSERT(sut.retry()->isActive() == next.armed);
     RC_ASSERT(sut.settings()->setting(QStringLiteral("snapShotEnabled")).toBool() == !next.cleared);
   }

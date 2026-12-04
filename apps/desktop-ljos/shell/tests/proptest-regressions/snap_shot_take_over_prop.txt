@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c00366c9d54c901f872a2f382d661adfdca67cb09668fb0ecabec4a073aa08f4 # shrinks to ops = [List, Answer(false), Fire, Answer(true), Answer(false), Fire]
+cc 1d32c8697b1d4bfcd4b5acf74afeca61ab6a5be72676d13172ce34fac82d4196 # shrinks to ops = [List, Switch(1), Answer(true), Switch(0)]
+cc b5ee981d4847cab18bceae2aa6cf2c449886661c41edcefe82cdbdea83d77e07 # shrinks to ops = [List, Answer(true), Answer(false), Fire]
+cc 56a647f253a37b2a109fcc1222efb555393f88cd38cfe31e04e1a59f9784a12d # shrinks to ops = [List, Answer(false), Fire, Answer(true), Answer(false), List]
