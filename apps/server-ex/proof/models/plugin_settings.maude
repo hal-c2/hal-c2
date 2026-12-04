@@ -1,0 +1,217 @@
+sload model-checker
+
+--- A plugin's settings (plugins.saveSettings), one key of them, saved from two clients
+--- that each show the MC's listing with their own saves laid over it, as the Snap Shot
+--- capture controller does (SnapShotPendingSettings in apps/mobile-qt, plugin_settings.rs
+--- in apps/desktop-ljos). The MC answers a save from the caller's request and lists the
+--- change to every client from its subscriptions, so a client hears the two in either
+--- order; listings reach a client in the order the MC sent them. Requests from the two
+--- clients reach the MC in any order.
+--- proof/hal_c2/plugin_settings_proof_test.exs maps it to the code and checks it.
+---
+--- A value is named by the settings revision of the save that wrote it, 0 for nothing
+--- saved, so a newer value is a larger number.
+
+mod PLUGIN-SETTINGS is
+  protecting NAT .
+
+  sorts Cid Kind Out Ov Lst Lsts Item Conf Sys .
+  subsort Lst < Lsts .
+  subsort Item < Conf .
+
+  ops c1 c2 : -> Cid [ctor] .
+  --- A user's save, and the one-time take-over of the device's old settings (fillMissing).
+  ops plain fill : -> Kind [ctor] .
+
+  --- The parts of the fix, each switched on: the MC drops a fill's keys it already holds;
+  --- a client settles an answered save only on a listing at or past the answer's
+  --- revision; and it keeps the newest listing heard while the save was unanswered.
+  op cfg : Bool Bool Bool -> Item [ctor] .
+
+  --- The MC: the plugin's settingsRevision and the key's value.
+  op mc : Nat Nat -> Item [ctor] .
+
+  --- A client: whether a save and a take-over fill are queued; the one save out, if any:
+  --- unanswered, with the newest listing revision heard since it was sent, or answered,
+  --- taken at a revision; what it shows over the listing: nothing, its own unanswered
+  --- value, or the value the answer says the MC holds; the last listing it heard, its
+  --- revision and value, and the listings still on their way to it; what its user and
+  --- its take-over have left to do.
+  op queued : Cid Bool Bool -> Item [ctor] .
+  op free : -> Out [ctor] .
+  op sent : Kind Nat -> Out [ctor] .
+  op took : Nat -> Out [ctor] .
+  op out : Cid Out -> Item [ctor] .
+  ops noOv mine : -> Ov [ctor] .
+  op tk : Nat -> Ov [ctor] .
+  op ov : Cid Ov -> Item [ctor] .
+  op ls : Cid Nat Nat -> Item [ctor] .
+  op l : Nat Nat -> Lst [ctor] .
+  op noL : -> Lsts [ctor] .
+  op _;_ : Lsts Lsts -> Lsts [ctor assoc id: noL] .
+  op lq : Cid Lsts -> Item [ctor] .
+  ops saves takes : Cid Nat -> Item [ctor] .
+
+  --- In flight: a save to the MC; its answer, taken (the revision, the value the MC
+  --- holds) or refused.
+  op req : Cid Kind -> Item [ctor] .
+  op ok : Cid Nat Nat -> Item [ctor] .
+  op no : Cid -> Item [ctor] .
+
+  --- Ghosts: the newest value a client heard the MC hold, from a listing or an answer;
+  --- a fill that wrote over a value the MC held when it took the fill.
+  op seen : Cid Nat -> Item [ctor] .
+  op clobbered : -> Item [ctor] .
+
+  op empty : -> Conf [ctor] .
+  op __ : Conf Conf -> Conf [ctor assoc comm id: empty] .
+  op {_} : Conf -> Sys [ctor] .
+
+  var C : Cid .
+  var K : Kind .
+  vars R R' T H S V V' N : Nat .
+  vars Q F FO RO HO : Bool .
+  var O : Ov .
+  vars L L' : Lsts .
+
+  --- settle(): the listing governs the key again, unless a later save of it is queued.
+  op settle : Bool Bool Ov -> Ov .
+  eq settle(Q, F, O) = if Q or F then O else noOv fi .
+
+  op clobberIf : Bool -> Conf .
+  eq clobberIf(true) = clobbered .
+  eq clobberIf(false) = empty .
+
+  --- save(): a user saves the key; it shows at once and goes with the next save.
+  rl [edit] : saves(C, s N) queued(C, Q, F) ov(C, O)
+    => saves(C, N) queued(C, true, F) ov(C, mine) .
+
+  --- takeOver(): having read that nothing is saved for the key, and showing nothing of
+  --- its own over the listing, the client queues the device's old value as a fill.
+  rl [takeOver] : takes(C, s N) mc(R, 0) ov(C, noOv) queued(C, Q, false)
+    => takes(C, N) mc(R, 0) ov(C, mine) queued(C, Q, true) .
+
+  --- nextSave(): one save out at a time, the take-over's fill before a save queued
+  --- after it.
+  rl [send] : out(C, free) queued(C, Q, true)
+    => out(C, sent(fill, 0)) queued(C, Q, false) req(C, fill) .
+  rl [send] : out(C, free) queued(C, true, false)
+    => out(C, sent(plain, 0)) queued(C, false, false) req(C, plain) .
+
+  --- The MC takes a save: writes the key (a fill only when the MC holds nothing for it),
+  --- moves settingsRevision on, answers with the plugin's entry and lists it to every
+  --- client.
+  rl [save] : req(C, plain) mc(R, V) lq(c1, L) lq(c2, L')
+    => mc(s R, s R) ok(C, s R, s R) lq(c1, L ; l(s R, s R)) lq(c2, L' ; l(s R, s R)) .
+  crl [save] : cfg(FO, RO, HO) req(C, fill) mc(R, V) lq(c1, L) lq(c2, L')
+    => cfg(FO, RO, HO) mc(s R, V') ok(C, s R, V') lq(c1, L ; l(s R, V')) lq(c2, L' ; l(s R, V'))
+       clobberIf(V =/= 0 and V' =/= V)
+    if V' := if FO and V =/= 0 then V else s R fi .
+
+  --- The MC refuses a save (a setting its plugin does not accept, a busy MC); nothing
+  --- changes.
+  rl [refuse] : req(C, K) => no(C) .
+
+  --- answered(): a taken save already listed (a listing at or past its revision was
+  --- heard first) settles at once; otherwise the client shows what the MC says it holds
+  --- until such a listing. A refused one settles.
+  crl [answer] : cfg(FO, RO, HO) ok(C, R, V) out(C, sent(K, H)) ov(C, O) queued(C, Q, F) seen(C, S)
+    => cfg(FO, RO, HO) out(C, free) ov(C, settle(Q, F, O)) queued(C, Q, F) seen(C, max(S, V))
+    if HO and H >= R .
+  crl [answer] : cfg(FO, RO, HO) ok(C, R, V) out(C, sent(K, H)) ov(C, O) queued(C, Q, F) seen(C, S)
+    => cfg(FO, RO, HO) out(C, took(R)) ov(C, if Q or F then O else tk(V) fi) queued(C, Q, F)
+       seen(C, max(S, V))
+    if not (HO and H >= R) .
+  rl [answer] : no(C) out(C, sent(K, H)) ov(C, O) queued(C, Q, F)
+    => out(C, free) ov(C, settle(Q, F, O)) queued(C, Q, F) .
+
+  --- listed(): the client takes the next listing; one heard while the save out is
+  --- unanswered is remembered, one at or past an answered save's revision settles it.
+  rl [listed] : lq(C, l(R, V) ; L) ls(C, R', V') out(C, free) seen(C, S)
+    => lq(C, L) ls(C, R, V) out(C, free) seen(C, max(S, V)) .
+  rl [listed] : cfg(FO, RO, HO) lq(C, l(R, V) ; L) ls(C, R', V') out(C, sent(K, H)) seen(C, S)
+    => cfg(FO, RO, HO) lq(C, L) ls(C, R, V) out(C, sent(K, if HO then max(H, R) else H fi))
+       seen(C, max(S, V)) .
+  crl [listed] : cfg(FO, RO, HO) lq(C, l(R, V) ; L) ls(C, R', V') out(C, took(T)) ov(C, O)
+      queued(C, Q, F) seen(C, S)
+    => cfg(FO, RO, HO) lq(C, L) ls(C, R, V) out(C, free) ov(C, settle(Q, F, O)) queued(C, Q, F)
+       seen(C, max(S, V))
+    if R >= T or not RO .
+  crl [listed] : cfg(FO, RO, HO) lq(C, l(R, V) ; L) ls(C, R', V') out(C, took(T)) seen(C, S)
+    => cfg(FO, RO, HO) lq(C, L) ls(C, R, V) out(C, took(T)) seen(C, max(S, V))
+    if not (R >= T or not RO) .
+
+  --- A client hears only the newer of two listings (a resubscribe has the plugin as it
+  --- is now).
+  rl [coalesce] : lq(C, l(R, V) ; l(R', V') ; L) => lq(C, l(R', V') ; L) .
+endm
+
+mod PLUGIN-SETTINGS-PROPS is
+  including PLUGIN-SETTINGS .
+  including MODEL-CHECKER .
+  subsort Sys < State .
+
+  var C : Cid .
+  var K : Kind .
+  vars R R' T H S V V' N M P : Nat .
+  vars Q F : Bool .
+  var O : Ov .
+  var L : Lsts .
+  var X : Conf .
+  var Sy : Sys .
+
+  --- Nothing saved yet: c1's user saves P times and its take-over runs M times, c2's
+  --- user saves N times, with the parts of the fix given.
+  op start : Nat Nat Nat Item -> Sys .
+  op client : Cid Nat Nat -> Conf .
+  eq client(C, P, M)
+    = saves(C, P) takes(C, M) queued(C, false, false) out(C, free) ov(C, noOv) ls(C, 0, 0)
+      lq(C, noL) seen(C, 0) .
+  var Cf : Item .
+  eq start(P, M, N, Cf) = { Cf mc(0, 0) client(c1, P, M) client(c2, N, 0) } .
+
+  --- The fix, and the fix with one part switched off (cfg/3).
+  ops fix fillOff revOff heardOff : -> Item .
+  eq fix = cfg(true, true, true) .
+  eq fillOff = cfg(false, true, true) .
+  eq revOff = cfg(true, false, true) .
+  eq heardOff = cfg(true, true, false) .
+
+  --- A client shows a value older than one it heard the MC hold. Its own unanswered
+  --- save is exempt: that is what its user (or its take-over) just chose.
+  op stale : Sys -> Bool .
+  ceq stale({ ov(C, tk(V)) seen(C, S) X }) = true if V < S .
+  ceq stale({ ov(C, noOv) ls(C, R, V) seen(C, S) X }) = true if V < S .
+  eq stale(Sy) = false [owise] .
+
+  --- A fill replaced a value the MC held when it took the fill.
+  op clobber : Sys -> Bool .
+  eq clobber({ clobbered X }) = true .
+  eq clobber(Sy) = false [owise] .
+
+  --- Nothing left for the code to do: no save queued, out or answered and unlisted, and
+  --- nothing in flight. Users and the take-over may still act.
+  op busy : Conf -> Bool .
+  eq busy(req(C, K) X) = true .
+  eq busy(ok(C, R, V) X) = true .
+  eq busy(no(C) X) = true .
+  eq busy(lq(C, l(R, V) ; L) X) = true .
+  eq busy(out(C, sent(K, H)) X) = true .
+  eq busy(out(C, took(T)) X) = true .
+  eq busy(queued(C, true, F) X) = true .
+  eq busy(queued(C, Q, true) X) = true .
+  eq busy(X) = false [owise] .
+
+  op done : Sys -> Bool .
+  eq done({ X }) = not busy(X) .
+
+  op settled : -> Prop [ctor] .
+  eq { X } |= settled = not busy(X) .
+
+  --- Quiet, but a client shows something other than what the MC holds.
+  op apart : Sys -> Bool .
+  ceq apart({ ov(C, O) X }) = true if O =/= noOv /\ not busy(ov(C, O) X) .
+  ceq apart({ mc(R, V) ls(C, R', V') X }) = true
+    if V =/= V' /\ not busy(mc(R, V) ls(C, R', V') X) .
+  eq apart(Sy) = false [owise] .
+endm
