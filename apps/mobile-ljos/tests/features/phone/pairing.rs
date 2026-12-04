@@ -9,7 +9,7 @@
 use hal_c2_mc::pairing::Outcome as Exchanged;
 
 use crate::expect;
-use crate::harness::{Outcome, Steps, at, show, text};
+use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::phone::{Phone, PhoneWorld, fake_exchange};
 use crate::world::World;
 
@@ -84,7 +84,118 @@ fn enter_pairing_link(world: &mut World, link: &str) -> Outcome {
     add_environment(world)
 }
 
+/// What the screen says, for a failure to show.
+fn screen_texts(world: &World) -> String {
+    world.texts().join(" | ")
+}
+
+/// mobile-qt's World's project and thread: the MC the phone pairs with
+/// has the shop project and its "Tax line" thread, as the scenarios that
+/// open a thread expect, beside whatever the scenario gave it already.
+fn seed_shop(world: &mut World) {
+    let at = |day: &str| format!("2026-09-{day}T09:00:00Z");
+    world.mc.projects.entry("shop".into()).or_insert_with(|| {
+        serde_json::json!({
+            "id": "shop", "title": "shop", "workspaceRoot": "/work/shop",
+            "scripts": [], "createdAt": at("01"), "updatedAt": at("01"),
+        })
+    });
+    world.mc.threads.entry("tax-line".into()).or_insert_with(|| {
+        serde_json::json!({
+            "id": "tax-line", "title": "Tax line", "projectId": "shop",
+            "createdAt": "2026-09-23T08:00:00Z", "updatedAt": "2026-09-23T08:00:00Z",
+        })
+    });
+}
+
+/// The thread list, home's on a phone, the sidebar on a tablet.
+pub fn thread_list(world: &mut World) -> Outcome<ljos::prelude::ObjectId> {
+    world.wait_until(
+        |world| world.find("homeScreen").is_some() || world.find("threadSidebar").is_some(),
+        |world| format!("the thread list; the screen says: {}", screen_texts(world)),
+    )?;
+    world.item("homeScreen").or_else(|_| world.item("threadSidebar"))
+}
+
+/// The phone pairs with the scenario's MC through its pairing screen and
+/// connects to it; then the thread list, when `to_thread_list`.
+pub fn pair_with_environment(world: &mut World, to_thread_list: bool) -> Outcome {
+    if world.is_open() && phase(world) == "paired" {
+        return Ok(());
+    }
+    seed_shop(world);
+    let token = "mc-token".to_owned();
+    let (label, environment_id) = (world.mc.label.clone(), world.mc.environment_id.clone());
+    world.set_exchange(fake_exchange(
+        Exchanged::Paired,
+        Some((label, environment_id, token.clone())),
+    ));
+    world.open()?;
+    let link = format!("{}/pair#token={token}", world.mc.origin());
+    enter_pairing_link(world, &link)?;
+    world.wait_until(
+        |world| phase(world) == "paired",
+        |world| format!("the phone to pair; it says: {}", screen_texts(world)),
+    )?;
+    world.wait_until(
+        |world| text(at(&world.state("connection"), "phase")) == "connected",
+        |world| format!("the connection; it is {}", show(&world.state("connection"))),
+    )?;
+    if to_thread_list {
+        thread_list(world)?;
+    }
+    Ok(())
+}
+
+/// From home, the user opens the environment in Settings, which names it.
+pub fn show_environment(world: &mut World, name: &str) -> Outcome {
+    if world.find("pairingSettings").is_none() {
+        // From a thread, back to where the environment is.
+        for _ in 0..3 {
+            if world.find("environment").is_some() {
+                break;
+            }
+            world.back()?;
+        }
+        world.touch("environment")?;
+    }
+    world.wait_until(
+        |world| world.find("pairingSettings").is_some(),
+        |world| format!("the environment's settings; the screen says: {}", screen_texts(world)),
+    )?;
+    world.wait_until(
+        |world| {
+            world
+                .find("environmentName")
+                .is_some_and(|item| world.text_of(item, "text") == name)
+        },
+        |world| format!("the settings to name {name}; the screen says: {}", screen_texts(world)),
+    )
+}
+
+/// And back out of Settings, a step at a time: its sections, then home.
+pub fn leave_environment(world: &mut World) -> Outcome {
+    world.back()?;
+    world.wait_until(
+        |world| world.find("settingsSections").is_some(),
+        |world| format!("the settings' sections; the screen says: {}", screen_texts(world)),
+    )?;
+    world.back()?;
+    world.wait_until(
+        |world| world.find("homeScreen").is_some(),
+        |world| format!("home; the screen says: {}", screen_texts(world)),
+    )
+}
+
 pub fn register(steps: &mut Steps) {
+    steps.step(&format!("the phone is paired with {Q}"), |world, captures, _| {
+        let name = captures[0].clone();
+        world.mc.label = name.clone();
+        pair_with_environment(world, true)?;
+        show_environment(world, &name)?;
+        leave_environment(world)
+    });
+
     steps.step("the app has never been paired", |world, _, _| {
         expect!(!world.is_open(), "the app is already open");
         expect!(
