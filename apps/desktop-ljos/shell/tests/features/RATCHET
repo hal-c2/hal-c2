@@ -2238,10 +2238,16 @@ settings/saving-settings.feature: Settings another client saves reach the deskto
 settings/saving-settings.feature: The MC's configuration reaches the desktop and follows its changes
 settings/saving-settings.feature: The desktop reads the MC's settings when it connects
 settings/scheduled-tasks.feature: A link to a task that is gone says so
+settings/scheduled-tasks.feature: A selection with no tasks says so
 settings/scheduled-tasks.feature: A slow save does not close a task opened after it
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a new worktree, a fresh worktree from the base]
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a specific checkout, the chosen checkout path]
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [the project checkout, the project root]
+settings/scheduled-tasks.feature: A task with no next run says it is not scheduled
+settings/scheduled-tasks.feature: A task's schedule is described in words [at 09:00 from Monday to Friday, Weekdays at 09:00]
+settings/scheduled-tasks.feature: A task's schedule is described in words [at 09:00 on every day, Daily at 09:00]
+settings/scheduled-tasks.feature: A task's schedule is described in words [every 15 minutes, Every 15 min]
+settings/scheduled-tasks.feature: A task's schedule is described in words [every 90 seconds, Every 90 sec]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [on an environment that is disconnected, Reconnect this environment before saving]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [that runs every 0 minutes, Invalid interval]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [that uses a specific checkout with no path, Checkout path is required]
@@ -2250,9 +2256,17 @@ settings/scheduled-tasks.feature: An open editor says when its task was deleted 
 settings/scheduled-tasks.feature: Each task shows when it runs next and how it last went
 settings/scheduled-tasks.feature: Editing a task with a sub-minute interval says saving raises it
 settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment offer to reconnect
+settings/scheduled-tasks.feature: Scheduled tasks that are closed are never shown again
 settings/scheduled-tasks.feature: The base branch is picked from the project's branches
 settings/scheduled-tasks.feature: The last weekday of a task cannot be turned off
 settings/scheduled-tasks.feature: The list follows the settings scope
+settings/scheduled-tasks.feature: The next run counts down while scheduled tasks stay open
+settings/scheduled-tasks.feature: The next run is said again when the system clock jumps
+settings/scheduled-tasks.feature: The next run is said relative to now [12 minutes away, in 12m]
+settings/scheduled-tasks.feature: The next run is said relative to now [2 days away, in 2d]
+settings/scheduled-tasks.feature: The next run is said relative to now [3 hours away, in 3h]
+settings/scheduled-tasks.feature: The next run is said relative to now [45 seconds away, in under a minute]
+settings/scheduled-tasks.feature: The next run turns at its moment with no tick in between
 settings/scheduled-tasks.feature: The user creates a task with the defaults
 settings/scheduled-tasks.feature: The user deletes a task
 settings/scopes-and-inheritance.feature: A device preference is saved on this device only

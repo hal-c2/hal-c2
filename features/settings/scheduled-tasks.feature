@@ -414,19 +414,24 @@ Feature: Scheduled tasks
       When the user opens scheduled tasks for "laptop"
       Then the user is offered to reconnect "laptop"
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: A task's schedule is described in words
       Given a task that runs <schedule>
       When the user opens scheduled tasks
       Then the task says "<label>"
 
       Examples:
-        | schedule                              | label                    |
-        | every 15 minutes                      | Every 15 min             |
-        | every 90 seconds                      | Every 90 sec             |
-        | at 09:00 on every day                 | Daily at 09:00           |
-        | at 09:00 from Monday to Friday        | Weekdays at 09:00        |
-        | at 18:30 on Saturday and Sunday       | Sat, Sun at 18:30        |
+        | schedule                       | label             |
+        | every 15 minutes               | Every 15 min      |
+        | every 90 seconds               | Every 90 sec      |
+        | at 09:00 on every day          | Daily at 09:00    |
+        | at 09:00 from Monday to Friday | Weekdays at 09:00 |
+
+      # The MC keeps weekdays sorted from Sunday, so the desktop says "Sun, Sat", as the web did.
+      @backlog
+      Examples:
+        | schedule                        | label             |
+        | at 18:30 on Saturday and Sunday | Sat, Sun at 18:30 |
 
     # Upstream #28104: a Once mode takes a date and a time in the user's own time zone.
     @backlog @desktop @mobile
@@ -443,7 +448,7 @@ Feature: Scheduled tasks
       When the user creates a task there
       Then running once is not offered
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: The next run is said relative to now
       Given an enabled task whose next run is <when>
       When the user opens scheduled tasks
@@ -458,7 +463,7 @@ Feature: Scheduled tasks
 
     # Upstream #21026: "next run" and other relative times move on with the clock instead of
     # keeping the text from when their row last changed.
-    @backlog @desktop
+    @desktop
     Scenario: The next run counts down while scheduled tasks stay open
       Given an enabled task whose next run is 12 minutes away
       And the user has scheduled tasks open
@@ -467,7 +472,7 @@ Feature: Scheduled tasks
 
     # The labels are shown again at the moment one reads otherwise instead of on a minute tick, so
     # an open section that nothing changes in wakes the app once per turn of a label.
-    @backlog @desktop
+    @desktop
     Scenario: The next run turns at its moment with no tick in between
       Given an enabled task whose next run is 12 minutes away
       And the user has scheduled tasks open
@@ -477,14 +482,14 @@ Feature: Scheduled tasks
 
     # The section's wake is on the app's steady clock, which a clock set by hand or by the network
     # does not move and sleep may stop.
-    @backlog @desktop
+    @desktop
     Scenario: The next run is said again when the system clock jumps
       Given an enabled task whose next run is 12 minutes away
       And the user has scheduled tasks open
       When the system clock is set 10 minutes ahead
       Then the task says "in 2m"
 
-    @backlog @desktop
+    @desktop
     Scenario: Scheduled tasks that are closed are never shown again
       Given an enabled task whose next run is 12 minutes away
       And the user has scheduled tasks open
@@ -492,13 +497,13 @@ Feature: Scheduled tasks
       And 30 minutes pass
       Then the labels were never shown again
 
-    @backlog @desktop
+    @desktop
     Scenario: A task with no next run says it is not scheduled
       Given an enabled task that has no next run
       When the user opens scheduled tasks
       Then the task says "Not scheduled"
 
-    @backlog @desktop
+    @desktop
     Scenario: A selection with no tasks says so
       Given the selected environment and project have no scheduled tasks
       When the user opens scheduled tasks
