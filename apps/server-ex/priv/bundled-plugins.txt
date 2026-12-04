@@ -6,3 +6,4 @@ web-push
 browser-import
 observability
 dictation
+snapshot
