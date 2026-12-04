@@ -67,6 +67,21 @@ describe("ServerSettings response streaming", () => {
   });
 });
 
+describe("ServerSettings observability (moved to the observability plugin)", () => {
+  it("decodes a document that still holds the old endpoints, dropping the key", () => {
+    const decoded = decodeServerSettings({
+      observability: { otlpTracesUrl: "http://localhost:4318/v1/traces" },
+    });
+    expect("observability" in decoded).toBe(false);
+    expect(
+      "observability" in
+        decodeServerSettingsPatch({
+          observability: { otlpTracesUrl: "http://localhost:4318/v1/traces" },
+        }),
+    ).toBe(false);
+  });
+});
+
 describe("ServerSettings native subagents", () => {
   it("keeps the provider's own subagents by default", () => {
     expect(decodeServerSettings({}).nativeSubagents).toBe("provider");
@@ -1071,9 +1086,6 @@ describe("ServerSettingsPatch string normalization", () => {
     const patch = decodeServerSettingsPatch({
       addProjectBaseDirectory: "  ~/Development  ",
       textGenerationModelSelection: { model: "  gpt-5.4-mini  " },
-      observability: {
-        otlpTracesUrl: "  http://localhost:4318/v1/traces  ",
-      },
       providers: {
         codex: {
           binaryPath: "  /opt/homebrew/bin/codex  ",
@@ -1092,7 +1104,6 @@ describe("ServerSettingsPatch string normalization", () => {
 
     expect(patch.addProjectBaseDirectory).toBe("~/Development");
     expect(patch.textGenerationModelSelection?.model).toBe("gpt-5.4-mini");
-    expect(patch.observability?.otlpTracesUrl).toBe("http://localhost:4318/v1/traces");
     expect(patch.providers?.codex?.binaryPath).toBe("/opt/homebrew/bin/codex");
     expect(patch.providers?.codex?.homePath).toBe("~/.codex");
     expect(patch.providers?.codex?.launchArgs).toBe("--strict-config --enable foo");

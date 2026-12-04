@@ -1140,6 +1140,51 @@ defmodule HalC2.Plugins.Host do
       (to == nil or to >= (run["startedAt"] || ""))
   end
 
+  # --- diagnostics --------------------------------------------------------------------
+
+  @doc """
+  The latest resource sample of everything this MC runs
+  (`ResourceTelemetrySnapshot` from `HalC2.Diagnostics`), or an empty one before
+  the first sample. Needs `diagnostics:read`.
+  """
+  def resource_snapshot(id) do
+    with :ok <- permit(id, "diagnostics:read"), do: {:ok, HalC2.Diagnostics.snapshot()}
+  end
+
+  @doc """
+  The MC's resource history over `window_ms` in buckets of `bucket_ms`
+  (`HalC2.Diagnostics.telemetry_history/1`, held to what the MC keeps). Needs
+  `diagnostics:read`.
+  """
+  def resource_history(id, window_ms, bucket_ms)
+      when is_integer(window_ms) and is_integer(bucket_ms) do
+    with :ok <- permit(id, "diagnostics:read"),
+         do:
+           HalC2.Diagnostics.telemetry_history(%{
+             "windowMs" => window_ms,
+             "bucketMs" => bucket_ms
+           })
+  end
+
+  def resource_history(_id, _window_ms, _bucket_ms),
+    do: {:error, "A resource history window and bucket are whole milliseconds."}
+
+  @doc """
+  Takes a resource sample now and answers it (`HalC2.Diagnostics.retry/1`).
+  Needs `diagnostics:read`.
+  """
+  def retry_resources(id) do
+    with :ok <- permit(id, "diagnostics:read"), do: HalC2.Diagnostics.retry()
+  end
+
+  @doc """
+  This MC's trace diagnostics over its local trace file
+  (`HalC2.Diagnostics.traces/1`). Needs `diagnostics:read`.
+  """
+  def trace_diagnostics(id) do
+    with :ok <- permit(id, "diagnostics:read"), do: HalC2.Diagnostics.traces()
+  end
+
   @doc "Whether plugin `id` was granted `permission`."
   def granted?(id, permission), do: permission in Plugins.granted(id)
 

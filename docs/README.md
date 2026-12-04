@@ -4,6 +4,7 @@
 
 - [Install HAL-C2](./user/install.md)
 - [Messages and context](./user/composer.md)
+- [Dictation](./user/dictation.md)
 - [Working with threads](./user/thread-sidebar.md)
 - [Permission modes](./user/permission-modes.md)
 - [Terminal history](./user/terminal.md)
@@ -22,7 +23,7 @@
 - [Devices](./user/devices.md)
 - [MCP connectors](./user/mcp-connectors.md)
 - [Usage and limits](./user/usage.md)
-- [Product usage data](./user/telemetry.md)
+- [Observability](./user/observability.md)
 - [Remote access](./user/remote-access.md)
 - [Running in the background](./user/background-service.md)
 - [Updating HAL-C2](./user/updating.md)

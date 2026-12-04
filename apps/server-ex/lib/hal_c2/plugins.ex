@@ -85,8 +85,11 @@ defmodule HalC2.Plugins do
     HalC2.Plugins.GitHost => "gitHost",
     HalC2.Plugins.NotificationChannel => "notificationChannel",
     HalC2.Plugins.TextGeneration => "textGeneration",
+    HalC2.Plugins.SpeechBackend => "speechBackend",
     HalC2.Plugins.Extension => "extension"
   }
+  # A plugin of several kinds declares each kind's `Own` behaviour (`HalC2.Plugins.Kind`).
+  @kinds Map.merge(@kinds, Map.new(@kinds, fn {kind, id} -> {Module.concat(kind, Own), id} end))
 
   # The heir starts first, and a restart of it takes this server with it.
   # So does the registry of the plugins' hooks (`HalC2.Plugins.Feed`).
@@ -544,6 +547,125 @@ defmodule HalC2.Plugins do
       nil ->
         {:error, "The text generation plugin #{id} is not running."}
     end
+  end
+
+  @doc """
+  The running speech backends (`HalC2.Plugins.SpeechBackend`), each
+  `%{"id", "languages", "streaming"}` with `"maxSeconds"` when the backend
+  names one: what a client lists before the user chooses where recordings go.
+  """
+  def speech_backends do
+    for {id, module, settings} <- running("speechBackend") do
+      caps =
+        if function_exported?(module, :speech_capabilities, 1) do
+          case safely(fn -> module.speech_capabilities(settings) end) do
+            %{} = caps -> json(caps)
+            _ -> %{}
+          end
+        else
+          %{}
+        end
+
+      %{
+        "id" => id,
+        "languages" => if(is_list(caps["languages"]), do: caps["languages"], else: []),
+        "streaming" => caps["streaming"] == true
+      }
+      |> then(fn entry ->
+        if is_number(caps["maxSeconds"]),
+          do: Map.put(entry, "maxSeconds", caps["maxSeconds"]),
+          else: entry
+      end)
+    end
+  end
+
+  @doc """
+  The transcript of `recording` from the speech backend `id`
+  (`HalC2.Plugins.SpeechBackend`): `{:ok, %{"text" => text}}` or an error.
+  The recording goes to that backend only; a backend that is not running, or
+  that fails, is an error rather than a try at another backend.
+  """
+  def transcribe(id, recording) when is_binary(id) and is_map(recording) do
+    case List.keyfind(running("speechBackend"), id, 0) do
+      {^id, module, settings} ->
+        case safely(fn -> module.transcribe(recording, settings) end) do
+          {:ok, %{} = out} -> {:ok, json(out)}
+          {:error, message} -> {:error, text(message)}
+          other -> {:error, "#{id} answered #{inspect(other, limit: 5)}, not a transcript."}
+        end
+
+      nil ->
+        {:error, "The speech backend #{id} is not running."}
+    end
+  end
+
+  def transcribe(_id, _recording), do: {:error, "A speech backend and a recording are needed."}
+
+  # --- observability export -----------------------------------------------------------
+
+  # The running extensions granted `observability:export` that take trace payloads.
+  defp trace_exporters do
+    for {id, module, settings} <- running("extension"),
+        "observability:export" in granted(id),
+        function_exported?(module, :export_traces, 2),
+        do: {id, module, settings}
+  end
+
+  @doc """
+  Hands a client trace payload (OTLP JSON, as `HalC2.Traces.accept/1` took it) to
+  every running trace exporter. `:ok` when none runs (the MC sends nothing
+  anywhere itself) or every exporter took it; `{:error, :export}` when one
+  refused it, so the client hears its export failed.
+  """
+  def export_traces(payload) do
+    results =
+      for {id, module, settings} <- trace_exporters() do
+        context = %{id: id, settings: settings}
+
+        case safely(fn -> module.export_traces(payload, context) end) do
+          :ok ->
+            :ok
+
+          {:error, message} ->
+            Logger.warning("plugin #{id} could not export client traces: #{text(message)}")
+            :error
+
+          other ->
+            Logger.warning(
+              "plugin #{id} answered #{inspect(other, limit: 5)} exporting client traces, not :ok"
+            )
+
+            :error
+        end
+      end
+
+    if :error in results, do: {:error, :export}, else: :ok
+  end
+
+  @doc """
+  How clients show this MC's trace, metric and log export (`ServerObservability`):
+  what the running trace exporters say of themselves, the first that says
+  anything, or no export at all when none runs.
+  """
+  def trace_export_status do
+    status =
+      Enum.find_value(trace_exporters(), fn {id, module, settings} ->
+        if function_exported?(module, :trace_export_status, 1) do
+          case safely(fn -> module.trace_export_status(%{id: id, settings: settings}) end) do
+            %{} = status -> status
+            _ -> nil
+          end
+        end
+      end)
+
+    %{
+      "tracesEnabled" => status["tracesEnabled"] == true,
+      "tracesUrl" => status["tracesUrl"],
+      "metricsEnabled" => status["metricsEnabled"] == true,
+      "metricsUrl" => status["metricsUrl"],
+      "logsEnabled" => status["logsEnabled"] == true,
+      "logsUrl" => status["logsUrl"]
+    }
   end
 
   @doc "The id of the running git host plugin that serves `host`, or nil."
@@ -1914,7 +2036,7 @@ defmodule HalC2.Plugins do
 
   defp kinds(module) do
     behaviours = Keyword.get_values(module.module_info(:attributes), :behaviour) |> List.flatten()
-    for behaviour <- behaviours, kind = @kinds[behaviour], do: kind
+    Enum.uniq(for behaviour <- behaviours, kind = @kinds[behaviour], do: kind)
   end
 
   defp plugin(module, kinds, file, hash) do

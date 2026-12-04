@@ -12,6 +12,13 @@ defmodule Mix.Tasks.HalC2.Bundle do
   bundle behind a shell script (`rel/hal-c2-mc.sh`) that unpacks it into the MC's
   data directory and starts it, for machines without Elixir or Erlang.
   Prints the bundle's path.
+
+  With `RELEASE_MINISIGN_KEY_FILE` set (a minisign secret key file), each
+  artifact is also signed to its `.minisig` beside it — the standard
+  prehashed minisign format MCs verify (`HalC2.Minisign`). A passwordless
+  key signs natively; a password-protected one is signed with the
+  `minisign` command, with `RELEASE_MINISIGN_PASSWORD` as its password.
+  Without the key file, nothing is signed, as before.
   """
 
   use Mix.Task
@@ -44,12 +51,79 @@ defmodule Mix.Tasks.HalC2.Bundle do
 
     :ok = HalC2.Upgrade.Source.pack(root, path)
     write_sum(path)
+    maybe_sign(path)
 
     single = String.replace_suffix(path, ".tar.gz", "")
     File.write!(single, [stub(root, version, erts), File.read!(path)])
     File.chmod!(single, 0o755)
     write_sum(single)
+    maybe_sign(single)
     path
+  end
+
+  # Signs `path` to `path.minisig` when a release key is provided (see the
+  # moduledoc); asking for a signature and not getting one is an error,
+  # never a silent unsigned release.
+  @doc false
+  def maybe_sign(path, env \\ System.get_env()) do
+    case env["RELEASE_MINISIGN_KEY_FILE"] do
+      nil -> :ok
+      "" -> :ok
+      key_file -> sign(path, key_file, env["RELEASE_MINISIGN_PASSWORD"])
+    end
+  end
+
+  defp sign(path, key_file, password) do
+    text =
+      case File.read(key_file) do
+        {:ok, text} -> text
+        {:error, reason} -> Mix.raise("Could not read #{key_file}: #{:file.format_error(reason)}")
+      end
+
+    case HalC2.Minisign.parse_secret_key(text) do
+      {:ok, key} ->
+        comment = "timestamp:#{System.os_time(:second)}\tfile:#{Path.basename(path)}"
+        File.write!(path <> ".minisig", HalC2.Minisign.sign_file(path, key, comment))
+        :ok
+
+      {:error, :password_protected} ->
+        sign_with_minisign(path, key_file, password)
+
+      {:error, reason} ->
+        Mix.raise("#{key_file}: #{reason}")
+    end
+  end
+
+  # A password-protected key's scrypt is libsodium's, so the `minisign`
+  # command signs with it. The password travels in the environment and on
+  # its stdin, never in an argument list.
+  defp sign_with_minisign(path, key_file, password) do
+    minisign =
+      System.find_executable("minisign") ||
+        Mix.raise(
+          "RELEASE_MINISIGN_KEY_FILE names a password-protected key, which this " <>
+            "task cannot unlock itself, and no `minisign` command is on PATH to sign with"
+        )
+
+    password =
+      password ||
+        Mix.raise(
+          "RELEASE_MINISIGN_KEY_FILE names a password-protected key: " <>
+            "set RELEASE_MINISIGN_PASSWORD to sign with it"
+        )
+
+    command =
+      ~s(printf '%s\n' "$RELEASE_MINISIGN_PASSWORD" | exec "$1" -S -H -s "$2" -m "$3" -x "$4")
+
+    case System.cmd(
+           "sh",
+           ["-c", command, "hal-c2-bundle", minisign, key_file, path, path <> ".minisig"],
+           env: [{"RELEASE_MINISIGN_PASSWORD", password}],
+           stderr_to_stdout: true
+         ) do
+      {_, 0} -> :ok
+      {output, status} -> Mix.raise("`minisign` failed (#{status}) signing #{path}: #{output}")
+    end
   end
 
   # The script the single-file MC starts with; the bundle follows its last line.
