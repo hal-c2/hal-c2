@@ -25,11 +25,19 @@
 //   was out could be taken back on.
 // - Setup finished on the answer to any save carrying a shortcut, so an
 //   earlier one's closed it and a refusal of setup's own went unseen.
+// - A save settled on any listing heard before its answer that happened to
+//   show its values, so an older listing after it showed through (#2049): a
+//   listing settles it only at the answer's settings revision or later.
+// - The take-over saved over what another client saved meanwhile; it now
+//   fills only what the MC holds nothing for (fillMissing).
+// - While the MC that listed the plugin was away, its plugins unknown, the
+//   device's old rows governed again and could turn capture back on.
 
 #include <QtTest>
 
 #include "FakeMc.h"
 #include "McClient.h"
+#include "McPluginController.h"
 #include "NativeShell.h"
 #include "NavigationController.h"
 #include "SettingsController.h"
@@ -59,11 +67,16 @@ public:
     shortcut.pending = !m_trigger.isEmpty();
     return shortcut;
   }
-  void bind(const QString& trigger) override { m_trigger = trigger; }
+  void bind(const QString& trigger) override {
+    m_trigger = trigger;
+    binds.append(trigger);
+  }
   QString m_trigger;
   // The flash cue capture was last given.
   void setCues(bool flash, bool) override { cueFlash = flash; }
   static inline bool cueFlash = true;
+  // Every trigger bound, in order.
+  static inline QStringList binds;
 };
 
 const QJsonObject kDefaults{{QStringLiteral("enabled"), false},
@@ -74,8 +87,9 @@ const QJsonObject kDefaults{{QStringLiteral("enabled"), false},
                             {QStringLiteral("flash"), true},
                             {QStringLiteral("animations"), true}};
 
-// The MC's listing of the plugin: `saved` over every default.
-QJsonObject entry(const QString& status, bool granted, const QJsonObject& saved) {
+// The MC's listing of the plugin: `saved` over every default, at settings
+// revision `revision` (none given: an MC that does not count them).
+QJsonObject entry(const QString& status, bool granted, const QJsonObject& saved, int revision = -1) {
   QJsonObject settings = kDefaults;
   for (auto it = saved.begin(); it != saved.end(); ++it) settings.insert(it.key(), it.value());
   QJsonArray schema;
@@ -84,7 +98,7 @@ QJsonObject entry(const QString& status, bool granted, const QJsonObject& saved)
   QJsonArray permissions;
   for (const char* id : {"globalShortcuts", "drafts:attach"})
     permissions.append(QJsonObject{{QStringLiteral("id"), QLatin1String(id)}, {QStringLiteral("granted"), granted}});
-  return {{QStringLiteral("id"), QStringLiteral("snapshot")},
+  QJsonObject entry{{QStringLiteral("id"), QStringLiteral("snapshot")},
           {QStringLiteral("name"), QStringLiteral("Snap Shot")},
           {QStringLiteral("status"), status},
           {QStringLiteral("enabled"), status == QLatin1String("running")},
@@ -93,6 +107,8 @@ QJsonObject entry(const QString& status, bool granted, const QJsonObject& saved)
           {QStringLiteral("settings"), settings},
           {QStringLiteral("settingsSchema"), schema},
           {QStringLiteral("permissions"), permissions}};
+  if (revision >= 0) entry.insert(QStringLiteral("settingsRevision"), revision);
+  return entry;
 }
 
 // A shell on a fake MC that lists the snapshot plugin as `listing` says.
@@ -210,6 +226,9 @@ private slots:
     rig.start({{QStringLiteral("snapShotEnabled"), true}, {QStringLiteral("snapShotShortcut"), kCustom}, {QStringLiteral("snapShotFlash"), false}});
 
     QTRY_COMPARE(rig.calls("plugins.enable").size(), 1);
+    // It fills only what the MC holds nothing for when it takes it, so a save
+    // from another client in between keeps its value.
+    QCOMPARE(rig.calls("plugins.saveSettings").first().payload.value(QLatin1String("fillMissing")).toBool(), true);
     const QJsonObject moved = rig.calls("plugins.saveSettings").first().payload.value(QLatin1String("settings")).toObject();
     QCOMPARE(moved.value(QLatin1String("enabled")).toBool(), true);
     QCOMPARE(moved.value(QLatin1String("shortcut")).toObject(), QJsonObject::fromVariantMap(kCustom));
@@ -369,6 +388,58 @@ private slots:
     // From that listing on, another client's change shows.
     rig.list(entry(QStringLiteral("running"), true, kAnimationsOff));
     QTRY_VERIFY(rig.flash());
+  }
+
+  void anOlderListingHeardBeforeTheAnswerDoesNotSettleTheSave() {
+    QJsonObject flashOn = kAnimationsOff;
+    flashOn.insert(QStringLiteral("flash"), true);
+    QJsonObject flashOff = kAnimationsOff;
+    flashOff.insert(QStringLiteral("flash"), false);
+    Rig rig{entry(QStringLiteral("running"), true, flashOn, 1)};
+    QList<FakeMc::Rpc> held;
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&held](const FakeMc::Rpc& rpc) { held.append(rpc); });
+    rig.start({});
+    rig.openPage();
+    rig.awaitListing();
+    QTRY_VERIFY(rig.flash());
+    rig.dispatch("set", {{QStringLiteral("key"), QStringLiteral("flash")}, {QStringLiteral("value"), false}});
+    QTRY_COMPARE(held.size(), 1);
+    // While the save is out, other clients' changes are listed: one that
+    // happens to show the flash off, then one that turns it back on.
+    rig.list(entry(QStringLiteral("running"), true, flashOff, 2));
+    rig.list(entry(QStringLiteral("running"), true, flashOn, 3));
+    // The MC takes the save after them, and answers before listing it.
+    rig.mc.reply(held.first(), entry(QStringLiteral("running"), true, flashOff, 4));
+    rig.heardOut();
+    QVERIFY(!rig.flash());
+    rig.list(entry(QStringLiteral("running"), true, flashOff, 4));
+    rig.heardOut();
+    QVERIFY(!rig.flash());
+    // From that listing on, another client's change shows.
+    rig.list(entry(QStringLiteral("running"), true, flashOn, 5));
+    QTRY_VERIFY(rig.flash());
+  }
+
+  void captureStaysOffWhileTheMcThatListedThePluginIsAway() {
+    // The device's old row has capture on; the plugin, which governs, has it
+    // off.
+    const QJsonObject saved{{QStringLiteral("enabled"), false}, {QStringLiteral("animations"), false}};
+    Rig rig{entry(QStringLiteral("running"), true, saved)};
+    rig.document(saved);
+    rig.start({{QStringLiteral("snapShotEnabled"), true}, {QStringLiteral("snapShotShortcut"), kCustom}});
+    rig.openPage();
+    rig.awaitListing();
+    QVERIFY(!rig.switchOn());
+    Portal::binds.clear();
+    // The MC goes away: its plugins are not known, but it did list the
+    // plugin, so the old row does not turn capture back on.
+    const QString env = rig.mc.environmentId;
+    rig.mc.setOnline(env, false);
+    QTRY_VERIFY(!rig.native.controller<McPluginController>()->pluginsKnown(env));
+    QVERIFY(!rig.switchOn());
+    QVERIFY(Portal::binds.isEmpty());
+    QVERIFY(rig.calls("plugins.saveSettings").isEmpty());
+    QVERIFY(rig.calls("plugins.enable").isEmpty());
   }
 
   void captureSwitchedOffWhileTheTakeOverIsOutStaysOff() {

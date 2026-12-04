@@ -1,12 +1,15 @@
 // The snapshot plugin's pending settings (src/native/SnapShotPluginSettings)
 // against two MCs that each take saves as they arrive, merge them over what
-// they hold, list every change and answer every save, as the desktop's
+// they hold (a take-over only for keys nothing was saved to), move the
+// settings revision on, list every change and answer every save, as the
+// desktop's
 // tests/snap_shot_plugin_settings_prop.rs does. A listing and an answer leave
 // the MC from different processes, so the client hears an MC's listings in
 // order and its answers in order, but the two in any interleaving.
 //
 // Whatever order saves, take-overs of the device's old rows, MC work,
-// deliveries, another client's changes and a change of MC come in: only one
+// deliveries, another client's changes, the plugin going unlisted and a
+// change of MC come in: only one
 // save is ever out; the save named as the one carrying a value carries it; and
 // once every save is answered and every listing heard, what the capture
 // controller reads is what its MC holds, with nothing left pending. So a save
@@ -40,7 +43,9 @@ const QStringList kKeys{QStringLiteral("enabled"), QStringLiteral("flash"), QStr
 // each key it has not saved.
 // Handle: the MC handles the save that reached it, taking it or not (`flag`).
 // Deliver: the client hears the MC's next answer (`flag`) or listing.
-enum Kind { Save, TakeOver, Handle, Deliver, Elsewhere, Switch };
+// Unlist: the MC's plugins are no longer known (it went away, or dropped the
+// plugin); a fresh listing follows.
+enum Kind { Save, TakeOver, Handle, Deliver, Elsewhere, Switch, Unlist };
 
 // One step: its kind, then the MC, the key, a value, a flag and two more rows,
 // as small numbers RapidCheck prints.
@@ -50,17 +55,30 @@ struct Mc {
   QJsonObject held{{QStringLiteral("enabled"), 0}, {QStringLiteral("flash"), 0}, {QStringLiteral("sound"), 0}};
   // What was ever saved to it: its settings document.
   QJsonObject document;
+  quint64 revision = 0;
   QQueue<SnapShotPendingSettings::Save> saves;
-  QQueue<QJsonObject> listings;
-  QQueue<std::pair<quint64, std::optional<QJsonObject>>> answers;
+  // Listings and answers sent and not yet heard, each at the revision it was
+  // sent at.
+  QQueue<std::pair<QJsonObject, quint64>> listings;
+  QQueue<std::pair<quint64, std::optional<std::pair<QJsonObject, quint64>>>> answers;
 
-  // Every change it takes is listed, as plugins.saveSettings does.
-  void take(const QJsonObject& settings) {
+  // Every change it takes moves the revision on and is listed, as
+  // plugins.saveSettings does; one that `fill`s takes only keys nothing was
+  // saved to.
+  void take(const QJsonObject& settings, bool fill) {
     for (auto it = settings.begin(); it != settings.end(); ++it) {
+      if (fill && document.contains(it.key())) continue;
       held.insert(it.key(), it.value());
       document.insert(it.key(), it.value());
     }
-    listings.enqueue(held);
+    ++revision;
+    listings.enqueue({held, revision});
+  }
+
+  // Followed again: the listings not yet heard give way to one of now.
+  void relist() {
+    listings.clear();
+    listings.enqueue({held, revision});
   }
 };
 
@@ -80,7 +98,7 @@ struct World {
   // What the controller sends after each change: the next save, if the one
   // out is settled.
   void flush() {
-    while (const auto save = pending.next()) mcs[kEnvs.indexOf(save->environment)].saves.enqueue(*save);
+    while (const auto save = pending.nextSave()) mcs[kEnvs.indexOf(save->environment)].saves.enqueue(*save);
   }
 
   // Saves out: not yet handled, or their answer not yet heard.
@@ -90,10 +108,8 @@ struct World {
     return count;
   }
 
-  // What `op` took over, by key.
-  QJsonObject apply(const Op& op) {
+  void apply(const Op& op) {
     const auto [kind, env, key, value, flag, row1, row2] = op;
-    QJsonObject moved;
     switch (kind) {
       case Save: {
         pending.save(kEnvs[current], kKeys[key], value);
@@ -106,14 +122,7 @@ struct World {
         const int rows[3]{value, row1, row2};
         QList<QPair<QString, QJsonValue>> legacy;
         for (int i = 0; i < 3; ++i) legacy.append({kKeys[i], rows[i]});
-        const QJsonObject settings = snapShotPlugin::takenOver(mcs[current].document, legacy);
-        QList<bool> before;
-        for (const QString& k : kKeys) before.append(pending.value(kEnvs[current], k).has_value());
-        if (pending.takeOver(kEnvs[current], settings)) {
-          for (int i = 0; i < 3; ++i) {
-            if (!before[i] && settings.contains(kKeys[i])) moved.insert(kKeys[i], settings.value(kKeys[i]));
-          }
-        }
+        pending.takeOver(kEnvs[current], snapShotPlugin::takenOver(mcs[current].document, legacy));
         break;
       }
       case Handle: {
@@ -122,10 +131,10 @@ struct World {
         for (auto it = carried.cbegin(); it != carried.cend(); ++it) {
           if (it.key().first == env && it->first == save.attempt) RC_ASSERT(save.settings.value(it.key().second) == it->second);
         }
-        std::optional<QJsonObject> taken;
+        std::optional<std::pair<QJsonObject, quint64>> taken;
         if (flag) {
-          mcs[env].take(save.settings);
-          taken = mcs[env].held;
+          mcs[env].take(save.settings, save.fill);
+          taken = std::pair{mcs[env].held, mcs[env].revision};
         }
         mcs[env].answers.enqueue({save.attempt, taken});
         break;
@@ -135,25 +144,30 @@ struct World {
           if (mcs[env].answers.isEmpty()) break;
           const auto [attempt, taken] = mcs[env].answers.dequeue();
           RC_ASSERT(pending.waiting(kEnvs[env], attempt));
-          pending.answered(kEnvs[env], attempt, taken);
+          if (taken) pending.answered(kEnvs[env], attempt, taken->first, taken->second);
+          else pending.answered(kEnvs[env], attempt, std::nullopt);
         } else {
           if (mcs[env].listings.isEmpty()) break;
-          heard[env] = mcs[env].listings.dequeue();
-          pending.listed(kEnvs[env], heard[env]);
+          const auto [listing, revision] = mcs[env].listings.dequeue();
+          pending.listed(kEnvs[env], revision);
+          heard[env] = listing;
         }
         break;
       case Elsewhere:
-        mcs[env].take({{kKeys[key], value}});
+        mcs[env].take({{kKeys[key], value}}, false);
         break;
       case Switch:
         current = env;
+        break;
+      case Unlist:
+        pending.unlisted(kEnvs[env]);
+        mcs[env].relist();
         break;
     }
     flush();
     // A value saved over on another MC is carried by nothing.
     for (auto it = carried.begin(); it != carried.end();)
       it = pending.waiting(kEnvs[it.key().first], it->first) ? std::next(it) : carried.erase(it);
-    return moved;
   }
 
   void drain(bool answersFirst) {
@@ -175,7 +189,7 @@ struct World {
 // Steps; without `refusals` every save is taken, and without `others` nothing
 // else changes the MC and the client stays on the first.
 rc::Gen<Op> genOp(bool refusals, bool others) {
-  const auto kind = others ? rc::gen::weightedElement<int>({{4, Save}, {1, TakeOver}, {4, Handle}, {6, Deliver}, {2, Elsewhere}, {1, Switch}})
+  const auto kind = others ? rc::gen::weightedElement<int>({{4, Save}, {1, TakeOver}, {4, Handle}, {6, Deliver}, {2, Elsewhere}, {1, Switch}, {1, Unlist}})
                            : rc::gen::weightedElement<int>({{4, Save}, {1, TakeOver}, {4, Handle}, {6, Deliver}});
   // The flag answers Deliver as well as Handle: refusals only bend Handle.
   return rc::gen::mapcat(kind, [refusals, others](int k) {
@@ -221,6 +235,9 @@ private slots:
         // A save not yet answered reads back as saved.
         if (std::get<0>(op) == Save) RC_ASSERT(world.read(kKeys[std::get<2>(op)]) == QJsonValue(std::get<3>(op)));
         RC_ASSERT(world.out() <= 1);
+        // Nothing saved shows over an MC that does not list the plugin.
+        if (std::get<0>(op) == Unlist)
+          for (const QString& key : kKeys) RC_ASSERT(!world.pending.value(kEnvs[std::get<1>(op)], key).has_value());
       }
       world.drain(answersFirst);
       for (const QString& key : kKeys) RC_ASSERT(world.read(key) == world.mcs[world.current].held.value(key));
@@ -243,12 +260,15 @@ private slots:
         }
       };
       for (const Op& op : ops) {
-        const QJsonObject moved = world.apply(op);
-        if (std::get<0>(op) == Save) saved.insert(kKeys[std::get<2>(op)], std::get<3>(op));
-        for (auto it = moved.begin(); it != moved.end(); ++it) {
-          // The take-over never writes over a key the user saved.
-          RC_ASSERT(!saved.contains(it.key()));
-          if (!taken.contains(it.key())) taken.insert(it.key(), it.value());
+        world.apply(op);
+        const auto [kind, env, key, value, flag, row1, row2] = op;
+        if (kind == Save) saved.insert(kKeys[key], value);
+        // Each key neither saved nor taken over before takes its row; the
+        // rest keep what they had.
+        if (kind == TakeOver) {
+          const int rows[3]{value, row1, row2};
+          for (int i = 0; i < 3; ++i)
+            if (!saved.contains(kKeys[i]) && !taken.contains(kKeys[i])) taken.insert(kKeys[i], rows[i]);
         }
         check();
       }

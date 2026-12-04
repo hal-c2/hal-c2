@@ -535,6 +535,9 @@ fn the_device_rows_move_to_a_fresh_plugin_once_the_mc_takes_them() {
     document(&hub, json!({}));
     let saves = sent(&hub, "plugins.saveSettings");
     assert_eq!(saves.len(), 1);
+    // It fills only what the MC holds nothing for when it takes it, so a
+    // save from another client in between keeps its value.
+    assert_eq!(saves[0]["fillMissing"], true);
     let moved = &saves[0]["settings"];
     assert_eq!(moved["enabled"], true);
     assert_eq!(moved["shortcut"], chord3());
@@ -595,17 +598,48 @@ fn a_refused_take_over_keeps_the_device_rows_and_is_offered_again() {
         Err(hal_c2_shell::mc::McError::new("Snap Shot cannot start")),
     );
     assert_eq!(setting(&hub, "snapShotEnabled"), json!(true));
-    // The next listing offers it again: the MC holds what it took, so
-    // what is left is turning the plugin on, and the rows stay till then.
+    // The next listing offers it again: the MC holds what it took, as its
+    // settings document now says, so what is left is turning the plugin
+    // on, and the rows stay till then.
+    document(&hub, saves[1]["settings"].clone());
     list(
         &hub,
         snapshot_entry("disabled", saves[1]["settings"].clone(), false),
     );
+    assert_eq!(sent(&hub, "plugins.saveSettings").len(), 2);
     assert_eq!(sent(&hub, "plugins.enable").len(), 2);
     assert_eq!(setting(&hub, "snapShotEnabled"), json!(true));
     hub.mc
         .answer(&hub.engine, "plugins.enable", Ok(json!(null)));
     assert_eq!(setting(&hub, "snapShotEnabled"), json!(false));
+}
+
+#[test]
+fn capture_stays_off_while_the_mc_that_listed_the_plugin_is_away() {
+    let (hub, desktop) = rig("listing-gap", portal("hyprland"));
+    // The device's old row has capture on; the plugin, which governs, has
+    // it off.
+    set(&hub, "snapShotShortcut", chord3());
+    set(&hub, "snapShotEnabled", json!(true));
+    document(&hub, json!({"enabled": false}));
+    list(
+        &hub,
+        snapshot_entry("running", json!({"enabled": false}), true),
+    );
+    assert!(desktop.borrow().bound.is_none());
+    // The MC goes away: its plugins are not known, but it did list the
+    // plugin, so the old row does not turn capture back on.
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell.mc", "mc": "a", "online": false}),
+    );
+    hub.advance(0);
+    hub.with_controller::<SnapShot, _>(|c, e| c.follow_now(e));
+    assert!(desktop.borrow().bound.is_none());
+    assert!(sent(&hub, "plugins.saveSettings").is_empty());
+    assert!(sent(&hub, "plugins.enable").is_empty());
 }
 
 #[test]

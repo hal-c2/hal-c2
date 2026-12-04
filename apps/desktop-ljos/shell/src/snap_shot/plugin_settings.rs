@@ -12,27 +12,37 @@ use crate::json::Json;
 /// until the listing shows it.
 ///
 /// The MC answers a save and lists the change from different processes, so
-/// either can come first. A save the MC took shows what its answer says the
-/// MC holds until a listing shows that too: the listing the save set off
-/// shows exactly that, and that one listing may have come before the answer,
-/// so what the listings showed while the save was out is kept. From that
-/// listing on the listing governs: a later change from another client is
-/// listed after it, so it is seen and never written back over. A refused
-/// save changed nothing, and its keys read the listing at once.
+/// either can come first. Every save the MC takes moves the plugin's
+/// `settingsRevision` on, and the answer and every listing carry it: the
+/// listing at the answer's revision or later shows the save, and an older
+/// one, however its values read, does not. A save the MC took shows what
+/// its answer says the MC holds until such a listing; from it on the
+/// listing governs, so a later change from another client is seen and
+/// never written back over. A refused save changed nothing, and its keys
+/// read the listing at once.
 ///
 /// One save is out at a time, carrying only the keys changed since the last
 /// one (the MC merges a save over what it holds): the MC handles requests
 /// concurrently, so two saves out at once could land in either order. The
 /// next waits for the listing of the one out too, so none of this device's
 /// older listings can follow it. That holds across MCs: a save on another MC
-/// waits for the one out.
+/// waits for the one out. The take-over of the device's old rows goes as a
+/// save of its own (`fillMissing`), which the MC takes only for keys it
+/// holds nothing for, so a save another client made since cannot be
+/// written over.
 #[derive(Debug, Default)]
 pub struct PendingSettings {
     environment: String,
     /// What the page reads in place of the listing.
     values: Map<String, Json>,
+    /// What the take-over fills in: a save of its own.
+    filling: Map<String, Json>,
     /// What changed since the save that is out was sent: the next save.
     queued: Map<String, Json>,
+    /// Whether [`filling`](Self::filling) goes before
+    /// [`queued`](Self::queued): whichever was started first, so the save
+    /// named as carrying a key stays the one that does.
+    fill_first: bool,
     sending: Option<Sending>,
     attempt: u64,
 }
@@ -43,39 +53,41 @@ struct Sending {
     environment: String,
     attempt: u64,
     sent: Map<String, Json>,
-    /// What the MC holds of the keys sent, once it answered taking them.
-    taken: Option<Map<String, Json>>,
-    /// What each listing heard before the answer showed of the keys sent.
-    heard: Vec<Map<String, Json>>,
+    /// The plugin's settings revision once the MC answered taking the save.
+    taken: Option<u64>,
+    /// The latest revision a listing showed before the answer.
+    heard: Option<u64>,
     /// The MC dropped the plugin while the save was out.
     dropped: bool,
 }
 
-impl Sending {
-    fn shown(&self, listed: &Map<String, Json>, taken: &Map<String, Json>) -> bool {
-        taken
-            .iter()
-            .all(|(key, value)| listed.get(key) == Some(value))
-    }
-
-    fn of(&self, settings: &Json) -> Map<String, Json> {
-        self.sent
-            .keys()
-            .map(|key| {
-                let value = settings.get(key).cloned().unwrap_or(Json::Null);
-                (key.clone(), value)
-            })
-            .collect()
-    }
-}
-
 /// A save to send to `environment` (`plugins.saveSettings` with
-/// `settings`), answered as `attempt`.
+/// `settings`, filling only missing keys when `fill`), answered as
+/// `attempt`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Save {
     pub environment: String,
     pub attempt: u64,
     pub settings: Json,
+    pub fill: bool,
+}
+
+/// What the MC holds after taking a save: the plugin's settings and their
+/// revision, as its answer (`PluginEntry`) gives them.
+pub fn taken(entry: &Json) -> (&Json, u64) {
+    (
+        entry.get("settings").unwrap_or(&Json::Null),
+        revision(entry),
+    )
+}
+
+/// The settings revision a listing (`PluginEntry`) shows; 0 from an MC that
+/// does not count them.
+pub fn revision(entry: &Json) -> u64 {
+    entry
+        .get("settingsRevision")
+        .and_then(Json::as_u64)
+        .unwrap_or(0)
 }
 
 impl PendingSettings {
@@ -88,13 +100,23 @@ impl PendingSettings {
 
     /// Whether nothing saved is waiting on the MC.
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty() && self.queued.is_empty() && self.sending.is_none()
+        self.values.is_empty()
+            && self.filling.is_empty()
+            && self.queued.is_empty()
+            && self.sending.is_none()
     }
 
     /// Notes a save of `key` on `environment`, to go with the next save
-    /// ([`next`](Self::next)).
+    /// ([`next_save`](Self::next_save)).
+    ///
+    /// A key the take-over is filling stays in its fill: the MC fills only
+    /// what it holds nothing for, so whichever lands first, what the user
+    /// saved wins.
     pub fn save(&mut self, environment: &str, key: &str, value: Json) {
         self.on(environment);
+        if self.queued.is_empty() {
+            self.fill_first = !self.filling.is_empty();
+        }
         self.values.insert(key.to_owned(), value.clone());
         self.queued.insert(key.to_owned(), value);
     }
@@ -106,15 +128,22 @@ impl PendingSettings {
     /// `None` when it carries nothing.
     pub fn take_over(&mut self, environment: &str, settings: &Json) -> Option<u64> {
         self.on(environment);
+        let started = self.filling.is_empty();
         let mut took = false;
         for (key, value) in settings.as_object().into_iter().flatten() {
             if !self.values.contains_key(key) {
                 self.values.insert(key.clone(), value.clone());
-                self.queued.insert(key.clone(), value.clone());
+                self.filling.insert(key.clone(), value.clone());
                 took = true;
             }
         }
-        took.then_some(self.attempt + 1)
+        if !took {
+            return None;
+        }
+        if started {
+            self.fill_first = self.queued.is_empty();
+        }
+        Some(self.attempt + 1 + u64::from(!self.fill_first && !self.queued.is_empty()))
     }
 
     /// The save that carries what was last saved of `key` on
@@ -124,7 +153,10 @@ impl PendingSettings {
             return None;
         }
         if self.queued.contains_key(key) {
-            return Some(self.attempt + 1);
+            return Some(self.attempt + 1 + u64::from(self.fill_first && !self.filling.is_empty()));
+        }
+        if self.filling.contains_key(key) {
+            return Some(self.attempt + 1 + u64::from(!self.fill_first && !self.queued.is_empty()));
         }
         self.sending
             .as_ref()
@@ -134,61 +166,52 @@ impl PendingSettings {
     }
 
     /// Whether save `attempt` on `environment` is still to be answered:
-    /// out, or queued to go next.
+    /// out, or queued to go.
     pub fn waiting(&self, environment: &str, attempt: u64) -> bool {
-        let queued = self.environment == environment
-            && !self.queued.is_empty()
-            && attempt == self.attempt + 1;
-        queued
+        let queued = u64::from(!self.filling.is_empty()) + u64::from(!self.queued.is_empty());
+        (self.environment == environment
+            && attempt > self.attempt
+            && attempt <= self.attempt + queued)
             || self.sending.as_ref().is_some_and(|s| {
                 (s.environment.as_str(), s.attempt) == (environment, attempt) && s.taken.is_none()
             })
     }
 
     /// The MC answered save `attempt` on `environment`: `taken` holds the
-    /// plugin's settings as the MC holds them after taking it, `None` when
-    /// it refused it.
-    pub fn answered(&mut self, environment: &str, attempt: u64, taken: Option<&Json>) {
+    /// plugin's settings as the MC holds them after taking it and their
+    /// revision ([`taken`]), `None` when it refused it.
+    pub fn answered(&mut self, environment: &str, attempt: u64, taken: Option<(&Json, u64)>) {
         let Some(mut sending) = self.sending.take_if(|s| {
             (s.environment.as_str(), s.attempt) == (environment, attempt) && s.taken.is_none()
         }) else {
             return;
         };
         let shows = !sending.dropped && self.environment == environment;
-        let Some(taken) = taken.filter(|_| shows) else {
+        let Some((settings, revision)) = taken.filter(|_| shows) else {
             if self.environment == environment {
                 self.settle(&sending.sent);
             }
             return;
         };
-        let taken: Map<String, Json> = sending
-            .sent
-            .iter()
-            .map(|(key, value)| (key.clone(), taken.get(key).unwrap_or(value).clone()))
-            .collect();
-        if sending
-            .heard
-            .iter()
-            .any(|heard| sending.shown(heard, &taken))
-        {
-            self.settle(&taken);
+        if sending.heard.is_some_and(|heard| heard >= revision) {
+            self.settle(&sending.sent);
             return;
         }
-        for (key, value) in &taken {
-            if !self.queued.contains_key(key) {
-                self.values.insert(key.clone(), value.clone());
+        for (key, value) in &sending.sent {
+            if !self.queued.contains_key(key) && !self.filling.contains_key(key) {
+                let held = settings.get(key).unwrap_or(value);
+                self.values.insert(key.clone(), held.clone());
             }
         }
-        sending.heard.clear();
-        sending.taken = Some(taken);
+        sending.taken = Some(revision);
         self.sending = Some(sending);
     }
 
-    /// `environment` listed the plugin with `settings`; told of every
-    /// listing, in the order the MC sent them. Whether it settled the save
-    /// out, so what reads the settings may have changed and the next save
-    /// may go.
-    pub fn listed(&mut self, environment: &str, settings: &Json) -> bool {
+    /// `environment` listed the plugin at settings revision `revision`;
+    /// told of every listing, in the order the MC sent them. Whether it
+    /// settled the save out, so what reads the settings may have changed
+    /// and the next save may go.
+    pub fn listed(&mut self, environment: &str, revision: u64) -> bool {
         let Some(sending) = self
             .sending
             .as_mut()
@@ -196,18 +219,15 @@ impl PendingSettings {
         else {
             return false;
         };
-        let listed = sending.of(settings);
-        match &sending.taken {
+        match sending.taken {
             None => {
-                if sending.heard.last() != Some(&listed) {
-                    sending.heard.push(listed);
-                }
+                sending.heard = sending.heard.max(Some(revision));
                 false
             }
-            Some(taken) if sending.shown(&listed, taken) => {
-                let keys = taken.clone();
+            Some(taken) if revision >= taken => {
+                let sent = std::mem::take(&mut sending.sent);
                 self.sending = None;
-                self.settle(&keys);
+                self.settle(&sent);
                 true
             }
             Some(_) => false,
@@ -219,6 +239,7 @@ impl PendingSettings {
     pub fn unlisted(&mut self, environment: &str) {
         if self.environment == environment {
             self.values.clear();
+            self.filling.clear();
             self.queued.clear();
         }
         if let Some(sending) = self.sending.as_mut()
@@ -232,26 +253,34 @@ impl PendingSettings {
         }
     }
 
-    /// The save to send now: what is queued, once the save out is answered
-    /// and listed.
-    pub fn next(&mut self) -> Option<Save> {
-        if self.sending.is_some() || self.queued.is_empty() {
+    /// The save to send now, once the save out is answered and listed: the
+    /// take-over's fill and what is queued, whichever was started first.
+    pub fn next_save(&mut self) -> Option<Save> {
+        if self.sending.is_some() {
             return None;
         }
+        let fill = !self.filling.is_empty() && (self.fill_first || self.queued.is_empty());
+        let sent = if fill {
+            std::mem::take(&mut self.filling)
+        } else if !self.queued.is_empty() {
+            std::mem::take(&mut self.queued)
+        } else {
+            return None;
+        };
         self.attempt += 1;
-        let sent = std::mem::take(&mut self.queued);
         self.sending = Some(Sending {
             environment: self.environment.clone(),
             attempt: self.attempt,
             sent: sent.clone(),
             taken: None,
-            heard: Vec::new(),
+            heard: None,
             dropped: false,
         });
         Some(Save {
             environment: self.environment.clone(),
             attempt: self.attempt,
             settings: Json::Object(sent),
+            fill,
         })
     }
 
@@ -263,6 +292,7 @@ impl PendingSettings {
         }
         self.environment = environment.to_owned();
         self.values.clear();
+        self.filling.clear();
         self.queued.clear();
         self.sending.take_if(|s| s.taken.is_some());
     }
@@ -270,7 +300,7 @@ impl PendingSettings {
     /// The keys of a save the listing governs again, unless saved since.
     fn settle(&mut self, keys: &Map<String, Json>) {
         for key in keys.keys() {
-            if !self.queued.contains_key(key) {
+            if !self.queued.contains_key(key) && !self.filling.contains_key(key) {
                 self.values.remove(key);
             }
         }
@@ -302,9 +332,9 @@ pub fn takes_over(entry: &Json, saved: &Json) -> bool {
 
 /// The settings the take-over saves: each old row's value (`legacy`, by the
 /// plugin's key) for a key nothing was saved to (`saved`, as [`takes_over`]
-/// reads it), and nothing else. The MC merges a save over what it holds, so
-/// a value saved on the plugin, its default included, stays as saved, and
-/// a listing older than the document cannot write over it.
+/// reads it), and nothing else. A value saved on the plugin, its default
+/// included, stays as saved; one saved after `saved` was read the MC keeps
+/// too, as the take-over fills only what it holds nothing for.
 pub fn taken_over(saved: &Json, legacy: &[(&str, Json)]) -> Json {
     let mut settings = Map::new();
     for (key, value) in legacy {
@@ -324,20 +354,18 @@ mod tests {
     fn a_save_reads_back_until_the_listing_shows_it() {
         let mut pending = PendingSettings::default();
         pending.save("a", "flash", json!(false));
-        let save = pending.next().unwrap();
+        let save = pending.next_save().unwrap();
         // Only the changed key goes: the MC keeps the rest as it holds them.
         assert_eq!(save.settings, json!({"flash": false}));
+        assert!(!save.fill);
         assert_eq!(pending.value("a", "flash"), Some(&json!(false)));
         // Answered first: what the MC holds shows until a listing does.
-        pending.answered(
-            "a",
-            save.attempt,
-            Some(&json!({"flash": false, "sound": "x"})),
-        );
+        let held = json!({"flash": false, "sound": "x"});
+        pending.answered("a", save.attempt, Some((&held, 4)));
         assert_eq!(pending.value("a", "flash"), Some(&json!(false)));
-        pending.listed("a", &json!({"flash": true}));
+        assert!(!pending.listed("a", 3));
         assert_eq!(pending.value("a", "flash"), Some(&json!(false)));
-        pending.listed("a", &json!({"flash": false}));
+        assert!(pending.listed("a", 4));
         assert_eq!(pending.value("a", "flash"), None);
         assert!(pending.is_empty());
     }
@@ -346,13 +374,31 @@ mod tests {
     fn a_listing_heard_before_the_answer_settles_the_save() {
         let mut pending = PendingSettings::default();
         pending.save("a", "flash", json!(false));
-        let save = pending.next().unwrap();
-        pending.listed("a", &json!({"flash": false}));
+        let save = pending.next_save().unwrap();
+        pending.listed("a", 1);
         // Another client's change, listed after this save's.
-        pending.listed("a", &json!({"flash": true}));
+        pending.listed("a", 2);
         assert_eq!(pending.value("a", "flash"), Some(&json!(false)));
-        pending.answered("a", save.attempt, Some(&json!({"flash": false})));
+        pending.answered("a", save.attempt, Some((&json!({"flash": false}), 1)));
         assert_eq!(pending.value("a", "flash"), None);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn an_older_listing_heard_before_the_answer_does_not_settle_the_save() {
+        // A listing from before the save, showing what the save sets, then
+        // an older one: neither is the save's own, so the answer keeps what
+        // the MC holds until that listing comes.
+        let mut pending = PendingSettings::default();
+        pending.save("a", "enabled", json!(true));
+        let save = pending.next_save().unwrap();
+        pending.listed("a", 6);
+        pending.listed("a", 5);
+        pending.answered("a", save.attempt, Some((&json!({"enabled": true}), 7)));
+        assert_eq!(pending.value("a", "enabled"), Some(&json!(true)));
+        assert!(!pending.listed("a", 6));
+        assert_eq!(pending.value("a", "enabled"), Some(&json!(true)));
+        assert!(pending.listed("a", 7));
         assert!(pending.is_empty());
     }
 
@@ -360,7 +406,7 @@ mod tests {
     fn a_refused_save_reads_the_listing_at_once() {
         let mut pending = PendingSettings::default();
         pending.save("a", "flash", json!(false));
-        let save = pending.next().unwrap();
+        let save = pending.next_save().unwrap();
         pending.answered("a", save.attempt, None);
         assert!(pending.is_empty());
     }
@@ -369,21 +415,21 @@ mod tests {
     fn one_save_is_out_at_a_time_and_the_next_carries_the_latest() {
         let mut pending = PendingSettings::default();
         pending.save("a", "animations", json!(false));
-        let first = pending.next().unwrap();
+        let first = pending.next_save().unwrap();
         pending.save("a", "animations", json!(true));
         pending.save("a", "flash", json!(false));
-        assert_eq!(pending.next(), None);
+        assert_eq!(pending.next_save(), None);
         assert_eq!(pending.value("a", "animations"), Some(&json!(true)));
         assert_eq!(pending.carrier("a", "animations"), Some(first.attempt + 1));
         // An answer that is not the one out settles nothing.
-        pending.answered("a", first.attempt + 1, Some(&json!({})));
-        assert_eq!(pending.next(), None);
-        pending.answered("a", first.attempt, Some(&json!({"animations": false})));
+        pending.answered("a", first.attempt + 1, Some((&json!({}), 9)));
+        assert_eq!(pending.next_save(), None);
+        pending.answered("a", first.attempt, Some((&json!({"animations": false}), 1)));
         // The next waits for the listing of the one answered.
-        assert_eq!(pending.next(), None);
+        assert_eq!(pending.next_save(), None);
         assert_eq!(pending.value("a", "animations"), Some(&json!(true)));
-        pending.listed("a", &json!({"animations": false, "flash": true}));
-        let next = pending.next().unwrap();
+        pending.listed("a", 1);
+        let next = pending.next_save().unwrap();
         assert_eq!(next.settings, json!({"animations": true, "flash": false}));
         assert_eq!(pending.value("a", "animations"), Some(&json!(true)));
         pending.answered("a", next.attempt, None);
@@ -394,57 +440,94 @@ mod tests {
     fn another_mc_starts_afresh_once_the_save_out_is_answered() {
         let mut pending = PendingSettings::default();
         pending.save("a", "flash", json!(false));
-        let first = pending.next().unwrap();
+        let first = pending.next_save().unwrap();
         pending.save("b", "flash", json!(true));
-        assert_eq!(pending.next(), None);
+        assert_eq!(pending.next_save(), None);
         assert_eq!(pending.value("a", "flash"), None);
         assert_eq!(pending.value("b", "flash"), Some(&json!(true)));
-        pending.answered("a", first.attempt, Some(&json!({"flash": false})));
-        let other = pending.next().unwrap();
+        pending.answered("a", first.attempt, Some((&json!({"flash": false}), 1)));
+        let other = pending.next_save().unwrap();
         assert_eq!(other.settings, json!({"flash": true}));
         assert_eq!(pending.value("b", "flash"), Some(&json!(true)));
-        pending.answered("b", other.attempt, Some(&json!({"flash": true})));
-        pending.listed("b", &json!({"flash": true}));
+        pending.answered("b", other.attempt, Some((&json!({"flash": true}), 3)));
+        pending.listed("b", 3);
         assert!(pending.is_empty());
     }
 
     #[test]
-    fn the_take_over_gives_way_to_what_the_user_saves() {
+    fn the_take_over_fills_first_and_gives_way_to_what_the_user_saves() {
         let mut pending = PendingSettings::default();
-        pending.save("a", "flash", json!(false));
         let carrier = pending.take_over("a", &json!({"enabled": true, "flash": true}));
-        let save = pending.next().unwrap();
-        assert_eq!(carrier, Some(save.attempt));
-        assert_eq!(save.settings, json!({"enabled": true, "flash": false}));
+        pending.save("a", "flash", json!(false));
+        assert_eq!(pending.value("a", "flash"), Some(&json!(false)));
+        // The take-over fills what the MC holds nothing for, on its own.
+        let fill = pending.next_save().unwrap();
+        assert_eq!(carrier, Some(fill.attempt));
+        assert!(fill.fill);
+        assert_eq!(fill.settings, json!({"enabled": true, "flash": true}));
+        assert_eq!(pending.carrier("a", "flash"), Some(fill.attempt + 1));
         // Capture switched off while the take-over is out goes after it.
         pending.save("a", "enabled", json!(false));
-        assert!(pending.waiting("a", save.attempt));
-        pending.answered(
-            "a",
-            save.attempt,
-            Some(&json!({"enabled": true, "flash": false})),
-        );
-        assert!(!pending.waiting("a", save.attempt));
+        assert!(pending.waiting("a", fill.attempt));
+        assert!(pending.waiting("a", fill.attempt + 1));
+        // Another client saved the switch on the MC first: the fill kept it.
+        pending.answered("a", fill.attempt, Some((&json!({"enabled": true}), 2)));
+        assert!(!pending.waiting("a", fill.attempt));
         assert_eq!(pending.value("a", "enabled"), Some(&json!(false)));
-        pending.listed("a", &json!({"enabled": true, "flash": false}));
-        assert_eq!(pending.next().unwrap().settings, json!({"enabled": false}));
+        pending.listed("a", 2);
+        let save = pending.next_save().unwrap();
+        assert!(!save.fill);
+        assert_eq!(save.settings, json!({"enabled": false, "flash": false}));
         // Nothing left to take: the carrier is none.
         assert_eq!(pending.take_over("a", &json!({"enabled": true})), None);
+    }
+
+    #[test]
+    fn the_fill_and_the_saves_go_in_the_order_they_were_started() {
+        let mut pending = PendingSettings::default();
+        pending.save("a", "sound", json!("x"));
+        let first = pending.next_save().unwrap();
+        // A fill started after a save goes after it.
+        pending.save("a", "animations", json!(false));
+        assert_eq!(
+            pending.take_over("a", &json!({"flash": false})),
+            Some(first.attempt + 2)
+        );
+        // A key saved over the fill goes in the save, after the fill.
+        pending.save("a", "flash", json!(true));
+        assert_eq!(pending.carrier("a", "flash"), Some(first.attempt + 1));
+        assert_eq!(pending.value("a", "flash"), Some(&json!(true)));
+        pending.answered("a", first.attempt, None);
+        let save = pending.next_save().unwrap();
+        assert!(!save.fill);
+        assert_eq!(save.settings, json!({"animations": false, "flash": true}));
+        pending.answered("a", save.attempt, None);
+        let fill = pending.next_save().unwrap();
+        assert!(fill.fill);
+        assert_eq!(fill.settings, json!({"flash": false}));
+        // A save started after the fill goes after it, and a key saved
+        // over the fill goes in that save.
+        pending.answered("a", fill.attempt, None);
+        pending.take_over("a", &json!({"flash": false}));
+        pending.save("a", "flash", json!(true));
+        assert_eq!(pending.carrier("a", "flash"), Some(fill.attempt + 2));
+        assert!(pending.next_save().unwrap().fill);
     }
 
     #[test]
     fn a_dropped_plugin_shows_nothing_its_save_left() {
         let mut pending = PendingSettings::default();
         pending.save("a", "flash", json!(false));
-        let save = pending.next().unwrap();
+        let save = pending.next_save().unwrap();
         pending.unlisted("a");
         assert_eq!(pending.value("a", "flash"), None);
         // Its answer is still awaited: nothing else goes before it.
         assert!(pending.waiting("a", save.attempt));
         pending.save("a", "sound", json!("x"));
-        assert_eq!(pending.next(), None);
+        pending.take_over("a", &json!({"flash": true}));
+        assert_eq!(pending.next_save(), None);
         pending.unlisted("a");
-        pending.answered("a", save.attempt, Some(&json!({"flash": false})));
+        pending.answered("a", save.attempt, Some((&json!({"flash": false}), 1)));
         assert!(pending.is_empty());
     }
 

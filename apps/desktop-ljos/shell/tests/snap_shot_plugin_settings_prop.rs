@@ -1,11 +1,13 @@
 //! The snapshot plugin's pending settings against two MCs that each take
-//! saves as they arrive, merge them over what they hold, list every change
-//! and answer every save. A listing and an answer leave the MC from
-//! different processes, so the client hears an MC's listings in order and
-//! its answers in order, but the two in any interleaving.
+//! saves as they arrive, merge them over what they hold (a take-over only
+//! for keys nothing was saved to), move the settings revision on, list
+//! every change and answer every save. A listing and an answer leave the MC
+//! from different processes, so the client hears an MC's listings in order
+//! and its answers in order, but the two in any interleaving.
 //!
 //! Whatever order saves, take-overs of the device's old rows, MC work,
-//! deliveries, another client's changes and a change of MC come in: only
+//! deliveries, another client's changes, the plugin going unlisted and a
+//! change of MC come in: only
 //! one save is ever out; the save named as the one carrying a value carries
 //! it; and once every save is answered and every listing heard, what the
 //! capture controller reads is what its MC holds, with nothing left
@@ -59,6 +61,11 @@ enum Op {
     Switch {
         env: usize,
     },
+    /// The MC's plugins are no longer known (it went away, or dropped the
+    /// plugin); a fresh listing follows.
+    Unlist {
+        env: usize,
+    },
 }
 
 fn op(refusals: bool, others: bool) -> impl Strategy<Value = Op> {
@@ -86,30 +93,47 @@ fn op(refusals: bool, others: bool) -> impl Strategy<Value = Op> {
             value
         }),
         1 => (0..ENVS.len()).prop_map(|env| Op::Switch { env }),
+        1 => (0..ENVS.len()).prop_map(|env| Op::Unlist { env }),
     ]
     .boxed()
 }
 
 /// One MC: what it holds, what was ever saved to it (its settings
-/// document), the saves that reached it, and the listings and answers it
-/// has sent that the client has yet to hear.
+/// document), its settings revision, the saves that reached it, and the
+/// listings and answers it has sent that the client has yet to hear, each
+/// with the revision it was sent at.
 #[derive(Default)]
 struct Mc {
     held: Map<String, Json>,
     document: Map<String, Json>,
+    revision: u64,
     saves: VecDeque<Save>,
-    listings: VecDeque<Json>,
-    answers: VecDeque<(u64, Option<Json>)>,
+    listings: VecDeque<(Json, u64)>,
+    answers: VecDeque<(u64, Option<(Json, u64)>)>,
 }
 
 impl Mc {
-    /// Every change it takes is listed, as `plugins.saveSettings` does.
-    fn take(&mut self, settings: &Map<String, Json>) {
+    /// Every save it takes moves the revision on and is listed, as
+    /// `plugins.saveSettings` does; one that `fill`s takes only keys
+    /// nothing was saved to.
+    fn take(&mut self, settings: &Map<String, Json>, fill: bool) {
         for (key, value) in settings {
+            if fill && self.document.contains_key(key) {
+                continue;
+            }
             self.held.insert(key.clone(), value.clone());
             self.document.insert(key.clone(), value.clone());
         }
-        self.listings.push_back(Json::Object(self.held.clone()));
+        self.revision += 1;
+        self.listings
+            .push_back((Json::Object(self.held.clone()), self.revision));
+    }
+
+    /// Followed again: the listings not yet heard give way to one of now.
+    fn relist(&mut self) {
+        self.listings.clear();
+        self.listings
+            .push_back((Json::Object(self.held.clone()), self.revision));
     }
 }
 
@@ -150,15 +174,13 @@ impl World {
     /// What the controller sends after each change: the next save, if the
     /// one out is settled.
     fn flush(&mut self) {
-        while let Some(save) = self.pending.next() {
+        while let Some(save) = self.pending.next_save() {
             let env = ENVS.iter().position(|e| *e == save.environment).unwrap();
             self.mcs[env].saves.push_back(save);
         }
     }
 
-    /// What `op` took over, by key.
-    fn apply(&mut self, op: &Op) -> Map<String, Json> {
-        let mut moved = Map::new();
+    fn apply(&mut self, op: &Op) {
         match *op {
             Op::Save { key, value } => {
                 let env = self.current;
@@ -176,21 +198,11 @@ impl World {
                     .collect();
                 let document = Json::Object(self.mcs[env].document.clone());
                 let settings = taken_over(&document, &legacy);
-                let before: Vec<Option<Json>> = KEYS
-                    .iter()
-                    .map(|key| self.pending.value(ENVS[env], key).cloned())
-                    .collect();
-                if self.pending.take_over(ENVS[env], &settings).is_some() {
-                    for (i, key) in KEYS.iter().enumerate() {
-                        if let Some(value) = settings.get(*key).filter(|_| before[i].is_none()) {
-                            moved.insert((*key).to_owned(), value.clone());
-                        }
-                    }
-                }
+                self.pending.take_over(ENVS[env], &settings);
             }
             Op::Handle { env, ok } => {
                 let Some(save) = self.mcs[env].saves.pop_front() else {
-                    return moved;
+                    return;
                 };
                 for ((on, key), (attempt, value)) in &self.carried {
                     if *on == env && *attempt == save.attempt {
@@ -198,36 +210,43 @@ impl World {
                     }
                 }
                 let taken = ok.then(|| {
-                    self.mcs[env].take(save.settings.as_object().unwrap());
-                    Json::Object(self.mcs[env].held.clone())
+                    let mc = &mut self.mcs[env];
+                    mc.take(save.settings.as_object().unwrap(), save.fill);
+                    (Json::Object(mc.held.clone()), mc.revision)
                 });
                 self.mcs[env].answers.push_back((save.attempt, taken));
             }
             Op::Deliver { env, answer: true } => {
                 if let Some((attempt, taken)) = self.mcs[env].answers.pop_front() {
                     assert!(self.pending.waiting(ENVS[env], attempt));
-                    self.pending.answered(ENVS[env], attempt, taken.as_ref());
+                    let taken = taken
+                        .as_ref()
+                        .map(|(settings, revision)| (settings, *revision));
+                    self.pending.answered(ENVS[env], attempt, taken);
                 }
             }
             Op::Deliver { env, answer: false } => {
-                if let Some(listing) = self.mcs[env].listings.pop_front() {
-                    self.pending.listed(ENVS[env], &listing);
+                if let Some((listing, revision)) = self.mcs[env].listings.pop_front() {
+                    self.pending.listed(ENVS[env], revision);
                     self.heard[env] = listing;
                 }
             }
             Op::Elsewhere { env, key, value } => {
                 let mut settings = Map::new();
                 settings.insert(KEYS[key].to_owned(), json!(value));
-                self.mcs[env].take(&settings);
+                self.mcs[env].take(&settings, false);
             }
             Op::Switch { env } => self.current = env,
+            Op::Unlist { env } => {
+                self.pending.unlisted(ENVS[env]);
+                self.mcs[env].relist();
+            }
         }
         self.flush();
         // A value saved over on another MC is carried by nothing.
         let pending = &self.pending;
         self.carried
             .retain(|(on, _), (attempt, _)| pending.waiting(ENVS[*on], *attempt));
-        moved
     }
 
     fn out(&self) -> usize {
@@ -274,6 +293,12 @@ proptest! {
                 prop_assert_eq!(world.read(KEYS[key]), json!(value));
             }
             prop_assert!(world.out() <= 1, "two saves out at once after {:?}", ops);
+            // Nothing saved shows over an MC that does not list the plugin.
+            if let Op::Unlist { env } = *op {
+                for key in KEYS {
+                    prop_assert_eq!(world.pending.value(ENVS[env], key), None, "{} after {:?}", key, ops);
+                }
+            }
         }
         world.drain(answers_first);
         let env = world.current;
@@ -309,13 +334,21 @@ proptest! {
             Ok(())
         };
         for op in &ops {
-            let moved = world.apply(op);
-            if let Op::Save { key, value } = *op {
-                saved.insert(KEYS[key].to_owned(), json!(value));
-            }
-            for (key, value) in moved {
-                prop_assert!(!saved.contains_key(&key), "the take-over wrote over {}", key);
-                taken.entry(key).or_insert(value);
+            world.apply(op);
+            match *op {
+                Op::Save { key, value } => {
+                    saved.insert(KEYS[key].to_owned(), json!(value));
+                }
+                // Each key neither saved nor taken over before takes its
+                // row; the rest keep what they had.
+                Op::TakeOver { rows } => {
+                    for (key, row) in KEYS.iter().zip(rows) {
+                        if !saved.contains_key(*key) && !taken.contains_key(*key) {
+                            taken.insert((*key).to_owned(), json!(row));
+                        }
+                    }
+                }
+                _ => {}
             }
             check(&world, &saved, &taken).map_err(|e| TestCaseError::fail(format!("{e} after {ops:?}")))?;
         }

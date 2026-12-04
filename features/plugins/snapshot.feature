@@ -88,8 +88,42 @@ Feature: Snap Shot as a bundled plugin
     And the MC refuses to save the snapshot plugin's settings
     When the app connects
     Then it tries the take-over again a few times, seconds apart, then stops
-    And the next listing of the plugin offers it again
-    And the app's own Snap Shot settings are kept until the MC takes them
+    And the app's own Snap Shot settings are kept
+
+  @desktop @mobile @backlog
+  Scenario: The next listing of the plugin offers a refused take-over again
+    Given Snap Shot was on in the app's own settings
+    And the app's take-over was refused until it stopped trying
+    When the MC lists the snapshot plugin again and takes the save
+    Then the plugin is turned on with the app's shortcut and cues
+    And the app's own Snap Shot settings are cleared
+
+  # The take-over fills only what the MC holds nothing for (fillMissing), so
+  # it never writes over a save made since the app read the settings.
+  @desktop @mobile @backlog
+  Scenario: The take-over keeps what another device saved meanwhile
+    Given Snap Shot was on in the app's own settings with the flash on
+    And the MC lists the snapshot plugin, never turned on
+    When another device saves the flash off before the take-over reaches the MC
+    Then the plugin is turned on with the flash off
+
+  # Every save the MC takes moves the plugin's settings revision on; a
+  # listing older than the save's answer does not show it.
+  @desktop @mobile @backlog
+  Scenario: A listing older than a save does not show through it
+    Given the snapshot plugin is running with the flash on
+    When the user turns the flash off
+    And listings from before the MC took that save arrive after its answer
+    Then the flash stays off
+    And a later change from another device shows
+
+  @desktop @mobile @backlog
+  Scenario: Capture stays off while the MC that listed the plugin is away
+    Given Snap Shot was on in the app's own settings
+    And the MC lists the snapshot plugin running with capture off
+    When the MC goes away
+    Then capture stays off
+    And nothing is saved to the plugin
 
   @desktop @mobile @backlog
   Scenario: A setting changed while the take-over is out keeps its new value

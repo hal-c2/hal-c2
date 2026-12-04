@@ -62,6 +62,8 @@ public:
   // is this client's to hold): empty while that environment's plugins are
   // not known, or when it has no such plugin.
   QJsonObject pluginEntry(const QString& environment, const QString& id) const;
+  // Whether `environment`'s plugins are known: it listed them, and is online.
+  bool pluginsKnown(const QString& environment) const { return m_plugins.contains(environment); }
 
   // Asks plugin `id` on `environment` (`plugins.call`); the answer comes as
   // `answered(request, result, error)`.

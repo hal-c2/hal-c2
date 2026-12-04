@@ -6,11 +6,13 @@
 // is there whenever it is online and the MC has known it since it was last
 // announced, and never while it is offline. Whoever follows the listing (Snap
 // Shot does) hears of each listing that arrives, a change to a plugin's
-// settings alone included, and of each section dropped.
+// settings alone included, and of each section dropped, each from the
+// environment it came from, and then reads the settings the MC last listed.
 
 #include "Prop.h"
 
 #include <memory>
+#include <optional>
 
 #include "FakeMc.h"
 #include "McClient.h"
@@ -38,6 +40,7 @@ struct Model {
   bool online = true;
   bool known = true;   // the MC answers the member's `plugins` shape
   bool listed = true;  // the member has a section
+  int flash = 0;       // the plugin's one setting, as the MC holds it
 };
 
 struct Sut {
@@ -52,6 +55,8 @@ struct Sut {
   int local = -1;
   // listingChanged, heard so far.
   int changed = 0;
+  // The environment of each `listed`, in the order heard.
+  QStringList listedFrom;
 
   Sut() {
     mc.join(kPeer);
@@ -79,6 +84,8 @@ struct Sut {
     bridge = std::make_unique<ShellBridge>();
     native = std::make_unique<NativeShell>(bridge.get());
     QObject::connect(native->controller<McPluginController>(), &McPluginController::listingChanged, [this] { ++changed; });
+    QObject::connect(native->controller<McPluginController>(), &McPluginController::listed,
+                     [this](const QString& environment) { listedFrom.append(environment); });
     native->setStoreDirs(home.filePath(QStringLiteral("state")), home.filePath(QStringLiteral("data")), home.filePath(QStringLiteral("cache")));
     native->restoreWindows();
     native->open(mc.origin(), QStringLiteral("mc-token"));
@@ -96,6 +103,12 @@ struct Sut {
     RC_ASSERT(prop::until([&done] { return done; }));
   }
 
+  // The plugin's setting as `environment` last listed it.
+  int flashOn(const QString& environment) const {
+    const QJsonObject entry = native->controller<McPluginController>()->pluginEntry(environment, QStringLiteral("planner"));
+    return entry.value(QLatin1String("settings")).toObject().value(QLatin1String("flash")).toInt(-1);
+  }
+
   bool listed(const QString& environment) const {
     const QVariantList environments = bridge->state()->value(QStringLiteral("mcPlugins")).toMap().value(QStringLiteral("environments")).toList();
     for (const QVariant& each : environments) {
@@ -108,15 +121,26 @@ struct Sut {
 
 using Command = rc::state::Command<Model, Sut>;
 
-// `heard`: listingChanged was heard since `before` (as many as it had then),
-// as a listing that arrived or a section dropped must be.
-void check(const Model& model, Sut& sut, int before = -1, bool heard = false) {
+// What was heard before a command: listingChanged so far, and `listed` so far.
+struct Heard {
+  int changed;
+  qsizetype listed;
+};
+Heard heardSoFar(const Sut& sut) { return {sut.changed, sut.listedFrom.size()}; }
+
+// `from`: an environment that sent a listing or had its section dropped
+// since `before`, which listingChanged and `listed` for it must have told.
+void check(const Model& model, Sut& sut, std::optional<Heard> before = {}, const QString& from = {}) {
   // Twice: what the shell asks on hearing the first round is answered before the second.
   sut.barrier();
   sut.barrier();
   RC_ASSERT(sut.listed(kLocal));
   RC_ASSERT(sut.listed(kPeer) == model.listed);
-  if (heard) RC_ASSERT(sut.changed > before);
+  RC_ASSERT(sut.flashOn(kLocal) == model.flash);
+  if (before && !from.isEmpty()) {
+    RC_ASSERT(sut.changed > before->changed);
+    RC_ASSERT(sut.listedFrom.mid(before->listed).contains(from));
+  }
 }
 
 // The MC no longer knows the member, as after it restarts; what it already
@@ -143,10 +167,10 @@ struct Learn : Command {
   void run(const Model& model, Sut& sut) const override {
     Model next = model;
     apply(next);
-    const int before = sut.changed;
+    const Heard before = heardSoFar(sut);
     sut.known = true;
     sut.mc.join(kPeer);
-    check(next, sut, before, next.listed && !model.listed);
+    check(next, sut, before, next.listed && !model.listed ? kPeer : QString());
   }
   void show(std::ostream& os) const override { os << "Learn"; }
 };
@@ -157,9 +181,9 @@ struct Announce : Command {
   void run(const Model& model, Sut& sut) const override {
     Model next = model;
     apply(next);
-    const int before = sut.changed;
+    const Heard before = heardSoFar(sut);
     sut.mc.join(kPeer);
-    check(next, sut, before, next.listed && !model.listed);
+    check(next, sut, before, next.listed && !model.listed ? kPeer : QString());
   }
   void show(std::ostream& os) const override { os << "Announce"; }
 };
@@ -173,9 +197,9 @@ struct Leave : Command {
   void run(const Model& model, Sut& sut) const override {
     Model next = model;
     apply(next);
-    const int before = sut.changed;
+    const Heard before = heardSoFar(sut);
     sut.mc.setOnline(kPeer, false);
-    check(next, sut, before, model.listed);
+    check(next, sut, before, model.listed ? kPeer : QString());
   }
   void show(std::ostream& os) const override { os << "Leave"; }
 };
@@ -189,9 +213,9 @@ struct Return : Command {
   void run(const Model& model, Sut& sut) const override {
     Model next = model;
     apply(next);
-    const int before = sut.changed;
+    const Heard before = heardSoFar(sut);
     sut.mc.setOnline(kPeer, true);
-    check(next, sut, before, next.listed);
+    check(next, sut, before, next.listed ? kPeer : QString());
   }
   void show(std::ostream& os) const override { os << "Return"; }
 };
@@ -199,14 +223,16 @@ struct Return : Command {
 // A plugin's setting changes on the MC, its status as it was: the MC lists it
 // again.
 struct Change : Command {
-  void apply(Model&) const override {}
+  void apply(Model& model) const override { ++model.flash; }
   void run(const Model& model, Sut& sut) const override {
-    const int before = sut.changed;
-    ++sut.flash;
+    Model next = model;
+    apply(next);
+    const Heard before = heardSoFar(sut);
+    sut.flash = next.flash;
     sut.mc.send({{QStringLiteral("t"), QStringLiteral("plugins")},
                  {QStringLiteral("id"), sut.local},
                  {QStringLiteral("plugins"), QJsonArray{plugin(sut.flash)}}});
-    check(model, sut, before, true);
+    check(next, sut, before, kLocal);
   }
   void show(std::ostream& os) const override { os << "Change"; }
 };

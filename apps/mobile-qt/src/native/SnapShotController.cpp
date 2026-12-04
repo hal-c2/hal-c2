@@ -226,7 +226,11 @@ QString SnapShotController::environment() const {
 QJsonObject SnapShotController::pluginEntry() const {
   const auto* plugins = NativeShell::of(this)->controller<McPluginController>();
   const QString env = environment();
-  return plugins && !env.isEmpty() ? plugins->pluginEntry(env, QStringLiteral("snapshot")) : QJsonObject();
+  if (!plugins || env.isEmpty()) return {};
+  if (const QJsonObject entry = plugins->pluginEntry(env, QStringLiteral("snapshot")); !entry.isEmpty()) return entry;
+  QJsonObject entry = m_pluginListed.value(env);
+  if (!entry.isEmpty()) entry.insert(QStringLiteral("status"), QStringLiteral("unlisted"));
+  return entry;
 }
 
 bool SnapShotController::pluginGoverns() const {
@@ -271,19 +275,26 @@ void SnapShotController::set(const QString& key, const QVariant& value) {
 
 void SnapShotController::sendPluginSaves() {
   if (!m_client) return;
-  const auto save = m_pluginPending.next();
+  const auto save = m_pluginPending.nextSave();
   if (!save) return;
-  m_client->call(this, save->environment, QStringLiteral("plugins.saveSettings"),
-                 QJsonObject{{QStringLiteral("id"), QStringLiteral("snapshot")}, {QStringLiteral("settings"), save->settings}},
+  QJsonObject input{{QStringLiteral("id"), QStringLiteral("snapshot")}, {QStringLiteral("settings"), save->settings}};
+  if (save->fill) input.insert(QStringLiteral("fillMissing"), true);
+  m_client->call(this, save->environment, QStringLiteral("plugins.saveSettings"), input,
                  [this, env = save->environment, attempt = save->attempt](const QJsonValue& result, const std::optional<QString>& error) {
-                   pluginSaved(env, attempt, error, result.toObject().value(QLatin1String("settings")).toObject());
+                   pluginSaved(env, attempt, error, result.toObject());
                  });
 }
 
 void SnapShotController::pluginSaved(const QString& environment, quint64 attempt, const std::optional<QString>& refused,
                                      const QJsonObject& taken) {
-  m_pluginPending.answered(environment, attempt, refused ? std::nullopt : std::optional<QJsonObject>(taken));
-  if (m_wizard && m_wizard->saving == QPair<QString, quint64>(environment, attempt)) shortcutSaved(refused);
+  m_pluginPending.answered(environment, attempt,
+                           refused ? std::nullopt : std::optional<QJsonObject>(taken.value(QLatin1String("settings")).toObject()),
+                           snapShotSettingsRevision(taken));
+  // Setup hears its save only from the MC it captures with now: one answered
+  // after a move to another MC leaves the shortcut to save there, as following
+  // lets setup go on once it is not waited on.
+  if (m_wizard && environment == this->environment() && m_wizard->saving == QPair<QString, quint64>(environment, attempt))
+    shortcutSaved(refused);
   std::optional<Migration> migration;
   if (m_pluginMigration && m_pluginMigration->environment == environment && m_pluginMigration->attempt == attempt)
     std::swap(migration, m_pluginMigration);
@@ -299,8 +310,13 @@ void SnapShotController::pluginSaved(const QString& environment, quint64 attempt
 void SnapShotController::pluginsListed(const QString& environment) {
   const auto* plugins = NativeShell::of(this)->controller<McPluginController>();
   const QJsonObject entry = plugins ? plugins->pluginEntry(environment, QStringLiteral("snapshot")) : QJsonObject();
-  if (entry.isEmpty()) m_pluginPending.unlisted(environment);
-  else if (!m_pluginPending.listed(environment, entry.value(QLatin1String("settings")).toObject())) return;
+  if (entry.isEmpty()) {
+    if (plugins && plugins->pluginsKnown(environment)) m_pluginListed.remove(environment);
+    m_pluginPending.unlisted(environment);
+  } else {
+    m_pluginListed.insert(environment, entry);
+    if (!m_pluginPending.listed(environment, snapShotSettingsRevision(entry))) return;
+  }
   // Settled: the next save may go; listingChanged follows.
   sendPluginSaves();
 }
@@ -341,6 +357,11 @@ void SnapShotController::migrateDeviceSettings() {
   auto* settings = NativeShell::of(this)->controller<SettingsController>();
   const QString env = environment();
   if (entry.isEmpty() || !settings || !m_client || env.isEmpty()) return;
+  if (m_pluginMigrationOn != env) {
+    m_pluginMigrationOn = env;
+    m_pluginMigrationRefused = 0;
+    m_migrationRetry.stop();
+  }
   if (!settings->setting(QStringLiteral("snapShotEnabled")).toBool() || m_pluginMigrationSent || !settings->ready())
     return;
   const QJsonObject saved = QJsonValue::fromVariant(settings->value(QStringLiteral("plugins.snapshot.settings"))).toObject();
@@ -354,8 +375,9 @@ void SnapShotController::migrateDeviceSettings() {
     legacy.append({pluginKey(key), value});
   }
   const QJsonObject moved = snapShotPlugin::takenOver(saved, legacy);
-  // It goes with the saves, after the one out: a key the user saves meanwhile
-  // is left out of it, or replaces it in the next.
+  // It goes with the saves, after the one out, filling only what the MC holds
+  // nothing for then: a key the user saves meanwhile is left out of it, or
+  // replaces it in the next.
   if (const auto attempt = m_pluginPending.takeOver(env, moved)) {
     m_pluginMigration = Migration{env, *attempt, rows};
     sendPluginSaves();
@@ -434,7 +456,8 @@ bool SnapShotController::panelOpen() const {
 void SnapShotController::follow() {
   if (!m_active || !m_backend) return;
   const QString env = environment();
-  if (pluginEntry().isEmpty()) m_pluginPending.unlisted(env);
+  const auto* plugins = NativeShell::of(this)->controller<McPluginController>();
+  if (!plugins || plugins->pluginEntry(env, QStringLiteral("snapshot")).isEmpty()) m_pluginPending.unlisted(env);
   // A save no longer waited on (another MC, the plugin gone): setup can be
   // finished or saved again, and the take-over offered again.
   if (m_wizard && m_wizard->saving && !m_pluginPending.waiting(m_wizard->saving->first, m_wizard->saving->second))

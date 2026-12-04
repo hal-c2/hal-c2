@@ -134,6 +134,9 @@ private:
   // the plugin leaves this device's old snapShot* rows governing.
   static QString pluginKey(const QString& key);
   QString environment() const;
+  // The snapshot plugin's listing on this device's MC. While the MC's plugins
+  // are not known, its last listing stands, as not running: capture stays off
+  // rather than going back to the device's old rows, and the take-over waits.
   QJsonObject pluginEntry() const;
   bool pluginGoverns() const;
   bool pluginRunning() const;
@@ -141,8 +144,9 @@ private:
   // listed.
   void sendPluginSaves();
   // The MC answered save `attempt` on `environment` (`refused`: why not;
-  // `taken`: the plugin's settings it holds after taking it): settles setup's
-  // shortcut or the take-over if that save carried them.
+  // `taken`: the plugin's listing after taking it, with its settings and their
+  // revision): settles setup's shortcut or the take-over if that save carried
+  // them.
   void pluginSaved(const QString& environment, quint64 attempt, const std::optional<QString>& refused, const QJsonObject& taken);
   // Each listing `environment` sent, or the plugin dropped from it, in order.
   void pluginsListed(const QString& environment);
@@ -232,9 +236,16 @@ private:
     QList<QPair<QString, QJsonValue>> rows;
   };
   std::optional<Migration> m_pluginMigration;
-  // Take-overs the MC refused in a row, each tried again by m_migrationRetry
+  // The MC the take-over last went to: each MC has its own retries.
+  QString m_pluginMigrationOn;
+  // Take-overs that MC refused in a row, each tried again by m_migrationRetry
   // up to three times; then a new listing offers it again.
   int m_pluginMigrationRefused = 0;
+  // Each MC's last listing of the snapshot plugin, which stands while that
+  // MC's plugins are not known (offline, or not listed again yet): only an MC
+  // that lists its plugins without it gives capture back to the device's old
+  // rows.
+  QHash<QString, QJsonObject> m_pluginListed;
   QTimer m_migrationRetry;
   static inline int s_migrationRetryMs = 5000;
   QPointer<SnapShotBackend> m_backend;
