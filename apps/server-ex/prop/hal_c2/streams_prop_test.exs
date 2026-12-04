@@ -264,7 +264,12 @@ defmodule HalC2.StreamsPropTest do
        {:delete, oneof(Enum.map(@items, &{"turn-item", &1}) ++ Enum.map(@notes, &{"note", &1}))}},
       {1, {:delete, oneof(Enum.map(@messages, &{"message", &1}))}},
       {1, {:note, oneof(@notes), oneof([nil, true, 1, "x"]), boolean()}},
-      {1, {:void, oneof(@items)}}
+      {1, {:void, oneof(@items)}},
+      # A fresh diff against what is already there: `Patch.diff/2`'s
+      # `:unchanged`, which the server drops (hal-c2/hal-c2#1956).
+      {1,
+       {:unchanged,
+        oneof(Enum.map(@notes, &{"note", &1}) ++ Enum.map(@items, &{"turn-item", &1}))}}
     ])
   end
 
@@ -308,6 +313,10 @@ defmodule HalC2.StreamsPropTest do
     case change(intent, st) do
       nil ->
         {[], st}
+
+      # Dropped by the server before it appends: the fold does not move.
+      {_, _, :unchanged} = change ->
+        {[change], st}
 
       {kind, id, patch} = change ->
         event = %{seq: st.seq, kind: kind, entity: id, patch: patch, at: 0}
@@ -397,6 +406,8 @@ defmodule HalC2.StreamsPropTest do
   end
 
   defp change({:void, id}, _st), do: {"turn-item", id, %{"s" => nil}}
+
+  defp change({:unchanged, {kind, id}}, _st), do: {kind, id, :unchanged}
 
   # Items are made after their run, so one whose run does not exist yet waits.
   defp with_run(entity, st) do
@@ -544,6 +555,12 @@ defmodule HalC2.StreamsPropTest do
   defp append(state, _id, []), do: state
 
   defp append(state, id, changes) do
+    # The server drops `:unchanged` patches before appending.
+    changes = Enum.reject(changes, &match?({_, _, :unchanged}, &1))
+    if changes == [], do: state, else: append_changes(state, id, changes)
+  end
+
+  defp append_changes(state, id, changes) do
     stream = Map.get(state.streams, id, %{events: [], fold: StreamState.new(), commits: []})
 
     {events, seq} =
@@ -613,9 +630,11 @@ defmodule HalC2.StreamsPropTest do
   # --- postconditions -------------------------------------------------------------
 
   def postcondition(state, {:call, _, :commit, [id, changes]}, result) do
-    case changes do
+    kept = Enum.reject(changes, &match?({_, _, :unchanged}, &1))
+
+    case kept do
       [] -> result == {:ok, fold(state, id).seq}
-      _ -> result == {:ok, state.seq + length(changes)}
+      _ -> result == {:ok, state.seq + length(kept)}
     end
   end
 
@@ -822,6 +841,8 @@ defmodule HalC2.StreamsPropTest do
   # Appends to the store, not through the stream, as an import does, then stops the
   # stream as the import then does.
   def write_behind(id, changes) do
+    # Written as the server would record them: `:unchanged` never reaches the log.
+    changes = Enum.reject(changes, &match?({_, _, :unchanged}, &1))
     if changes != [], do: {:ok, _} = Store.append([{:thread, id, changes}])
     Streams.stop(id)
   end

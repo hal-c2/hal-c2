@@ -425,6 +425,54 @@ defmodule HalC2.StreamsColdTest do
     assert held["r10-i1"] != nil
   end
 
+  test "commits during a legacy migration do not double demote_at", %{path: path} do
+    previous = Application.get_env(:hal_c2, :stream_max_legacy_bytes)
+    Application.put_env(:hal_c2, :stream_max_legacy_bytes, 1)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :stream_max_legacy_bytes, previous),
+        else: Application.delete_env(:hal_c2, :stream_max_legacy_bytes)
+    end)
+
+    start_supervised!(Streams.Migrations)
+    for i <- 1..8, do: run("th", i, 3)
+    seq = Streams.state("th").seq
+    for i <- 9..10, do: run("th", i, 3)
+    stop("th")
+
+    legacy = legacy(path, "th", seq)
+    sql!(path, "DELETE FROM hot_snapshots")
+    sql!(path, "DELETE FROM cold")
+    put_legacy(path, "th", legacy.seq, legacy)
+
+    test = self()
+
+    holder =
+      spawn_link(fn ->
+        :ok = Streams.Migrations.turn()
+        send(test, :holding)
+        receive do: (:release -> :ok)
+      end)
+
+    assert_receive :holding
+    pid = Streams.ensure("th")
+    assert is_pid(:sys.get_state(pid).migration)
+    demote_at = :sys.get_state(pid).demote_at
+
+    # Past `demote_at` hot items, while the migration still runs: nothing
+    # demotes yet, and the threshold is not doubled for it either. The
+    # commit touches an item already hot, so it does not wait on the
+    # migration's cold rows.
+    {:ok, _} =
+      Streams.commit("th", :thread, [{"turn-item", "r9-i1", %{"a" => %{"text" => "!"}}}])
+
+    assert :sys.get_state(pid).demote_at == demote_at
+
+    send(holder, :release)
+    :ok = Server.await_cold(pid)
+  end
+
   test "the transcript counts what a whole fold shows, cold items included", %{path: path} do
     for i <- 1..3, do: run("src", i, 3)
     {:ok, _} = Streams.commit("src", :thread, [{"thread", "src", %{"s" => %{"id" => "src"}}}])

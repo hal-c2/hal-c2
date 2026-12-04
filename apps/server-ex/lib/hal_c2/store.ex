@@ -192,7 +192,7 @@ defmodule HalC2.Store do
   nothing here knows its kind, so it cannot create one.
   """
   @spec put_snapshot(GenServer.server(), String.t(), non_neg_integer, term) ::
-          :ok | {:error, :unknown_stream}
+          :ok | {:error, :unknown_stream | String.t()}
   def put_snapshot(store \\ __MODULE__, stream_id, seq, state),
     do: put_snapshot(store, stream_id, seq, state, [])
 
@@ -205,7 +205,7 @@ defmodule HalC2.Store do
   Everything is encoded by the caller, so a large write costs the writer only SQL.
   """
   @spec put_snapshot(GenServer.server(), String.t(), non_neg_integer, term, keyword) ::
-          :ok | {:error, :unknown_stream}
+          :ok | {:error, :unknown_stream | String.t()}
   def put_snapshot(store, stream_id, seq, state, cold) do
     rows =
       for {kind, id, run, created, changed, entity} <- Keyword.get(cold, :put, []),
@@ -229,7 +229,7 @@ defmodule HalC2.Store do
   hot snapshot is written with them in mind.
   """
   @spec put_cold(GenServer.server(), String.t(), [cold_row], boolean) ::
-          :ok | {:error, :unknown_stream}
+          :ok | {:error, :unknown_stream | String.t()}
   def put_cold(store \\ __MODULE__, stream_id, rows, reset?) do
     rows =
       for {kind, id, run, created, changed, entity} <- rows,
@@ -339,7 +339,8 @@ defmodule HalC2.Store do
   and indexed messages, so its next load derives them again. Only for a stream no
   process has loaded (`HalC2.Projection.Check.rebuild/2`).
   """
-  @spec drop_projections(GenServer.server(), String.t()) :: :ok | {:error, :unknown_stream}
+  @spec drop_projections(GenServer.server(), String.t()) ::
+          :ok | {:error, :unknown_stream | String.t()}
   def drop_projections(store \\ __MODULE__, stream_id),
     do: write(store, {:drop_projections, stream_id})
 
@@ -1006,91 +1007,81 @@ defmodule HalC2.Store do
     result
   end
 
+  # `BEGIN IMMEDIATE` against a database another connection holds the write
+  # lock on, retried with a bound: each try already waited out the 5 s
+  # `busy_timeout` inside SQLite. Past the bound the caller is answered
+  # `{:error, "database is locked"}` instead of the match taking this process
+  # (and, for an append, its stream) down.
+  @begin_attempts 3
+  defp begin_immediate(db, attempts \\ @begin_attempts) do
+    case Sqlite3.execute(db, "BEGIN IMMEDIATE") do
+      :ok -> :ok
+      {:error, "database is locked"} when attempts > 1 -> begin_immediate(db, attempts - 1)
+      {:error, _} = error -> error
+    end
+  end
+
   @impl true
   def handle_call({:append, batches, at}, _from, state) do
-    :ok = Sqlite3.execute(state.db, "BEGIN IMMEDIATE")
-
-    try do
-      {last, state} =
-        Enum.reduce(batches, {nil, state}, fn {stream_kind, stream_id, changes}, {last, state} ->
-          {key, state} = stream_key(state, stream_kind, stream_id)
-
-          last =
-            Enum.reduce(changes, last, fn change, _ ->
-              hook(:append_change, stream_id)
-              {kind, entity, patch, change_at} = with_time(change, at)
-
-              [[seq]] =
-                run(state.db, state.stmts.insert_event, [
-                  key,
-                  kind,
-                  entity,
-                  encode_patch(patch),
-                  change_at
-                ])
-
-              seq
-            end)
-
-          {last, state}
-        end)
-
-      last = last || log_end(state.db)
-      :ok = Sqlite3.execute(state.db, "COMMIT")
-      {:reply, {:ok, last}, state}
-    rescue
-      error ->
-        Sqlite3.execute(state.db, "ROLLBACK")
-        # Keys created inside the failed transaction were rolled back too.
-        {:reply, {:error, error}, %{state | keys: %{}}}
+    case begin_immediate(state.db) do
+      :ok -> append_batches(state, batches, at)
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
   def handle_call({:put_cold, stream_id, rows, reset?}, _from, state) do
     with_existing_stream(state, stream_id, fn key ->
-      :ok = Sqlite3.execute(state.db, "BEGIN IMMEDIATE")
+      case begin_immediate(state.db) do
+        :ok ->
+          try do
+            if reset?, do: :ok = exec(state.db, "DELETE FROM cold WHERE stream = ?1", [key])
+            each(state.db, @put_cold, [key], rows)
+            :ok = Sqlite3.execute(state.db, "COMMIT")
+          rescue
+            error ->
+              Sqlite3.execute(state.db, "ROLLBACK")
+              {:error, error}
+          end
 
-      try do
-        if reset?, do: :ok = exec(state.db, "DELETE FROM cold WHERE stream = ?1", [key])
-        each(state.db, @put_cold, [key], rows)
-        :ok = Sqlite3.execute(state.db, "COMMIT")
-      rescue
-        error ->
-          Sqlite3.execute(state.db, "ROLLBACK")
-          {:error, error}
+        {:error, reason} ->
+          {:error, reason}
       end
     end)
   end
 
   def handle_call({:put_snapshot, stream_id, seq, blob, cold}, _from, state) do
     with_existing_stream(state, stream_id, fn key ->
-      :ok = Sqlite3.execute(state.db, "BEGIN IMMEDIATE")
+      case begin_immediate(state.db) do
+        :ok ->
+          try do
+            if cold.reset, do: :ok = exec(state.db, "DELETE FROM cold WHERE stream = ?1", [key])
 
-      try do
-        if cold.reset, do: :ok = exec(state.db, "DELETE FROM cold WHERE stream = ?1", [key])
+            each(
+              state.db,
+              "DELETE FROM cold WHERE stream = ?1 AND kind = ?2 AND id = ?3",
+              [key],
+              cold.delete
+            )
 
-        each(
-          state.db,
-          "DELETE FROM cold WHERE stream = ?1 AND kind = ?2 AND id = ?3",
-          [key],
-          cold.delete
-        )
+            each(state.db, @put_cold, [key], cold.put)
 
-        each(state.db, @put_cold, [key], cold.put)
+            :ok =
+              exec(
+                state.db,
+                "INSERT INTO hot_snapshots (stream, seq, state) VALUES (?1, ?2, ?3) ON CONFLICT(stream) DO UPDATE SET seq = excluded.seq, state = excluded.state",
+                [key, seq, blob]
+              )
 
-        :ok =
-          exec(
-            state.db,
-            "INSERT INTO hot_snapshots (stream, seq, state) VALUES (?1, ?2, ?3) ON CONFLICT(stream) DO UPDATE SET seq = excluded.seq, state = excluded.state",
-            [key, seq, blob]
-          )
+            :ok = exec(state.db, "DELETE FROM snapshots WHERE stream = ?1", [key])
+            :ok = Sqlite3.execute(state.db, "COMMIT")
+          rescue
+            error ->
+              Sqlite3.execute(state.db, "ROLLBACK")
+              {:error, error}
+          end
 
-        :ok = exec(state.db, "DELETE FROM snapshots WHERE stream = ?1", [key])
-        :ok = Sqlite3.execute(state.db, "COMMIT")
-      rescue
-        error ->
-          Sqlite3.execute(state.db, "ROLLBACK")
-          {:error, error}
+        {:error, reason} ->
+          {:error, reason}
       end
     end)
   end
@@ -1108,49 +1099,29 @@ defmodule HalC2.Store do
 
   def handle_call({:drop_projections, stream_id}, _from, state) do
     with_existing_stream(state, stream_id, fn key ->
-      :ok = Sqlite3.execute(state.db, "BEGIN IMMEDIATE")
+      case begin_immediate(state.db) do
+        :ok ->
+          try do
+            for table <- ~w(hot_snapshots cold shell messages),
+                do: :ok = exec(state.db, "DELETE FROM #{table} WHERE stream = ?1", [key])
 
-      try do
-        for table <- ~w(hot_snapshots cold shell messages),
-            do: :ok = exec(state.db, "DELETE FROM #{table} WHERE stream = ?1", [key])
+            :ok = Sqlite3.execute(state.db, "COMMIT")
+          rescue
+            error ->
+              Sqlite3.execute(state.db, "ROLLBACK")
+              reraise error, __STACKTRACE__
+          end
 
-        :ok = Sqlite3.execute(state.db, "COMMIT")
-      rescue
-        error ->
-          Sqlite3.execute(state.db, "ROLLBACK")
-          reraise error, __STACKTRACE__
+        {:error, reason} ->
+          {:error, reason}
       end
     end)
   end
 
   def handle_call({:compact, ops}, _from, state) do
-    :ok = Sqlite3.execute(state.db, "BEGIN IMMEDIATE")
-
-    try do
-      removed =
-        Enum.reduce(ops, 0, fn
-          {:rewrite, seq, kind, entity, patch}, removed ->
-            :ok =
-              exec(
-                state.db,
-                "UPDATE events SET patch = ?2 WHERE seq = ?1 AND kind = ?3 AND entity = ?4",
-                [seq, encode_patch(patch), kind, entity]
-              )
-
-            removed
-
-          {:delete, seq}, removed ->
-            :ok = exec(state.db, "DELETE FROM events WHERE seq = ?1", [seq])
-            {:ok, n} = Sqlite3.changes(state.db)
-            removed + n
-        end)
-
-      :ok = Sqlite3.execute(state.db, "COMMIT")
-      {:reply, {:ok, removed}, state}
-    rescue
-      error ->
-        Sqlite3.execute(state.db, "ROLLBACK")
-        {:reply, {:error, error}, state}
+    case begin_immediate(state.db) do
+      :ok -> compact_ops(state, ops)
+      {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
@@ -1187,6 +1158,72 @@ defmodule HalC2.Store do
     {:reply, :ok, state}
   end
 
+  defp append_batches(state, batches, at) do
+    try do
+      {last, state} =
+        Enum.reduce(batches, {nil, state}, fn {stream_kind, stream_id, changes}, {last, state} ->
+          {key, state} = stream_key(state, stream_kind, stream_id)
+
+          last =
+            Enum.reduce(changes, last, fn change, _ ->
+              hook(:append_change, stream_id)
+              {kind, entity, patch, change_at} = with_time(change, at)
+
+              [[seq]] =
+                run(state.db, state.stmts.insert_event, [
+                  key,
+                  kind,
+                  entity,
+                  encode_patch(patch),
+                  change_at
+                ])
+
+              seq
+            end)
+
+          {last, state}
+        end)
+
+      last = last || log_end(state.db)
+      :ok = Sqlite3.execute(state.db, "COMMIT")
+      {:reply, {:ok, last}, state}
+    rescue
+      error ->
+        Sqlite3.execute(state.db, "ROLLBACK")
+        # Keys created inside the failed transaction were rolled back too.
+        {:reply, {:error, error}, %{state | keys: %{}}}
+    end
+  end
+
+  defp compact_ops(state, ops) do
+    try do
+      removed =
+        Enum.reduce(ops, 0, fn
+          {:rewrite, seq, kind, entity, patch}, removed ->
+            :ok =
+              exec(
+                state.db,
+                "UPDATE events SET patch = ?2 WHERE seq = ?1 AND kind = ?3 AND entity = ?4",
+                [seq, encode_patch(patch), kind, entity]
+              )
+
+            removed
+
+          {:delete, seq}, removed ->
+            :ok = exec(state.db, "DELETE FROM events WHERE seq = ?1", [seq])
+            {:ok, n} = Sqlite3.changes(state.db)
+            removed + n
+        end)
+
+      :ok = Sqlite3.execute(state.db, "COMMIT")
+      {:reply, {:ok, removed}, state}
+    rescue
+      error ->
+        Sqlite3.execute(state.db, "ROLLBACK")
+        {:reply, {:error, error}, state}
+    end
+  end
+
   # Tests break a recording at a stage: `{module, function, args}`, called with
   # the stage and the stream id, inside the append transaction.
   defp hook(stage, stream_id) do
@@ -1201,16 +1238,20 @@ defmodule HalC2.Store do
     {:reply, result, state} =
       with_existing_stream(state, stream_id, fn key ->
         # One transaction, so a search sees a batch whole or not at all.
-        :ok = Sqlite3.execute(state.db, "BEGIN IMMEDIATE")
+        case begin_immediate(state.db) do
+          :ok ->
+            try do
+              for message <- messages, do: :ok = index_message(state.db, key, message)
 
-        try do
-          for message <- messages, do: :ok = index_message(state.db, key, message)
+              :ok = Sqlite3.execute(state.db, "COMMIT")
+            rescue
+              error ->
+                Sqlite3.execute(state.db, "ROLLBACK")
+                {:error, error}
+            end
 
-          :ok = Sqlite3.execute(state.db, "COMMIT")
-        rescue
-          error ->
-            Sqlite3.execute(state.db, "ROLLBACK")
-            {:error, error}
+          {:error, reason} ->
+            {:error, reason}
         end
       end)
 
