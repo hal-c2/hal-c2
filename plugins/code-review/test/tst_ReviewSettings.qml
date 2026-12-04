@@ -43,11 +43,14 @@ Item {
         property var environments: ["local"]
         property var saves: []
 
+        property var trustedWarnings: []
+
         function call(method, input, callback, environment) {
             callback({
                 settings: test.saved,
                 providers: test.providers,
-                repositories: []
+                repositories: [],
+                trustedWarnings: trustedWarnings
             }, null);
         }
 
@@ -73,6 +76,7 @@ Item {
 
         function init() {
             plugin.saves = [];
+            plugin.trustedWarnings = [];
             loader.source = "";
             loader.setSource(Qt.resolvedUrl("../ui/ReviewSettings.qml"), {
                 plugin: plugin
@@ -148,6 +152,20 @@ Item {
 
             loader.item.set("provider", "opencode");
             verify(!warning.visible);
+        }
+
+        // A trusted login another account holds now is named, so the user can take
+        // it off the list instead of wondering why its pull requests wait.
+        function test_a_trusted_login_in_other_hands_is_warned_of() {
+            plugin.trustedWarnings = [{
+                login: "hubot",
+                message: "Trusted login hubot is held by another account now, so its new holder is not trusted."
+            }];
+            loader.item.load();
+            tryVerify(() => loader.item.trustedWarnings.length === 1);
+            const warning = find("codeReviewTrustedWarning");
+            verify(warning !== null && warning.visible);
+            verify(warning.text.indexOf("another account") >= 0);
         }
 
         function test_discarding_shows_the_saved_logins_again() {

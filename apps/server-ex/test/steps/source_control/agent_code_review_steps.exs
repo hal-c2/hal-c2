@@ -85,16 +85,29 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     source = Path.join(Mc.tmp_dir(context.mc, "pr-source"), "repo")
     World.git!(Path.dirname(source), ["clone", "-q", bare, source])
 
+    # The account a login binds to when it is trusted, by the id the trust reads
+    # give it. First, as `api user` matches their calls too.
+    accounts =
+      for login <- ~w(stranger octocat hubot monalisa) do
+        %{
+          "args" => ["users/#{login}"],
+          "stdout" => %{"login" => login, "node_id" => "id-#{login}", "type" => "User"}
+        }
+      end
+
     context
-    |> World.cli_rules([
-      %{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}},
-      %{"args" => ["pr list"], "stdout" => []},
-      %{"args" => ["api graphql"], "stdin" => ["PullRequestList"], "pulls" => []},
-      Shared.permissions_rule("WRITE"),
-      %{"args" => ["--method POST", "pulls/"], "stdout" => "{}"},
-      # The pull request's reviews, read before a post: none yet.
-      activity_rule([])
-    ])
+    |> World.cli_rules(
+      accounts ++
+        [
+          %{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}},
+          %{"args" => ["pr list"], "stdout" => []},
+          %{"args" => ["api graphql"], "stdin" => ["PullRequestList"], "pulls" => []},
+          Shared.permissions_rule("WRITE"),
+          %{"args" => ["--method POST", "pulls/"], "stdout" => "{}"},
+          # The pull request's reviews, read before a post: none yet.
+          activity_rule([])
+        ]
+    )
     |> Map.merge(%{
       repository: repository,
       root: root,
@@ -302,6 +315,73 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
       "repositories" => [repo],
       "activation" => "automatic",
       "trustedLogins" => [login]
+    })
+  end
+
+  # As trusting a login, with the binding to its account read: a look binds it, so
+  # what follows is judged by the account, not the login.
+  step "{string} watches {string} automatically and trusts {string}, bound to the account holding it",
+       %{args: [@id, repo, login]} = context do
+    context =
+      context
+      |> save(%{
+        "repositories" => [repo],
+        "activation" => "automatic",
+        "trustedLogins" => [login]
+      })
+      |> refresh()
+
+    {{:ok, %{"trustedAccounts" => accounts}}, context} = plugin(context, "settings", %{})
+    assert Enum.any?(accounts, &(&1["entered"] == login and is_binary(&1["id"])))
+    context
+  end
+
+  step "\#{int} by {string}, an account that took the login since, is opened on {string}",
+       %{args: [number, author, _repo]} = context do
+    context
+    |> open(number, %{
+      "author" => %{"login" => author},
+      "authorAssociation" => "NONE",
+      "accountIds" => %{author => "id-recycled"}
+    })
+    |> refresh()
+  end
+
+  step "\#{int} by that account, renamed {string}, is opened on {string}",
+       %{args: [number, author, _repo]} = context do
+    context
+    |> open(number, %{
+      "author" => %{"login" => author},
+      "authorAssociation" => "NONE",
+      "accountIds" => %{author => "id-stranger"}
+    })
+    |> refresh()
+  end
+
+  step "the settings of {string} say the trusted login {string} is held by another account",
+       %{args: [@id, login]} = context do
+    {{:ok, %{"trustedWarnings" => warnings}}, context} = plugin(context, "settings", %{})
+
+    assert [%{"login" => ^login, "message" => message}] = warnings
+    assert message =~ "another account"
+    context
+  end
+
+  step "\#{int}, whose commits were supplied by {string}, is opened on {string}",
+       %{args: [number, supplier, _repo]} = context do
+    context
+    |> open(number, %{"committers" => [supplier]})
+    |> refresh()
+  end
+
+  # The pull request now merges into a branch of that name, off the same main.
+  step "\#{int} is retargeted to {string}", %{args: [number, base]} = context do
+    source = base_checkout(context)
+    World.git!(source, ["push", "-q", "origin", "HEAD:refs/heads/#{base}"])
+
+    open(context, number, %{
+      "baseRefName" => base,
+      "updatedAt" => "2026-09-05T00:00:00Z"
     })
   end
 
@@ -3505,31 +3585,47 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         }
 
     context
-    |> World.cli_rules([
-      listed,
-      detail_rule(pr),
-      trust_rule(pr, context[:comments][number] || [])
-    ])
+    |> World.cli_rules(
+      [listed, detail_rule(pr)] ++ trust_rules(context, pr, context[:comments][number] || [])
+    )
     |> Map.put(:prs, prs)
   end
 
-  # GitHub's answer when code review reads who stands behind pull request `pr`: its
+  # An account as GitHub names it in a trust read: its kind, login and immutable id,
+  # which `pr` may pin per login (`accountIds`) — a recycled login is another id.
+  defp account(pr, type, login),
+    do: %{
+      "__typename" => type,
+      "login" => login,
+      "id" => get_in(pr, ["accountIds", login]) || "id-#{login}"
+    }
+
+  # GitHub's answers when code review reads who stands behind pull request `pr`: its
   # author, a member unless `pr` says otherwise (`authorAssociation`), added each of
   # its labels (or `labeledBy` did, or `labelEvents` say who added which) and asked for
   # each of its reviews; its commits come from `headOwner`'s fork when it
-  # `isCrossRepository`; `comments` are its comments. A `timelineCut` timeline has
-  # older events than it gives.
-  defp trust_rule(pr, comments) do
-    author = %{"__typename" => "User", "login" => pr["author"]["login"]}
-    labeler = if by = pr["labeledBy"], do: %{"__typename" => "User", "login" => by}, else: author
+  # `isCrossRepository`, and were supplied by its author unless `committers` (logins)
+  # say who; `pusher` last force-pushed it when named; `comments` are its comments.
+  # A `timelineCut` timeline has older events than it gives. The compare of its base
+  # with its head answers with the merge-base the source repository computes, so it
+  # and the checkout agree; `mergeBase` overrules it, `baseRefName` its base.
+  defp trust_rules(context, pr, comments) do
+    author = account(pr, "User", pr["author"]["login"])
+    labeler = if by = pr["labeledBy"], do: account(pr, "User", by), else: author
     at = pr["updatedAt"]
+    base = pr["baseRefName"] || "main"
+    source = context.source
+    base_sha = World.git!(source, ["rev-parse", "origin/#{base}"])
+
+    merge_base =
+      pr["mergeBase"] || World.git!(source, ["merge-base", base_sha, pr["headRefOid"]])
 
     labeled =
       if events = pr["labelEvents"],
         do:
           Enum.map(
             events,
-            &{%{"name" => &1["label"]}, %{"__typename" => "User", "login" => &1["by"]}}
+            &{%{"name" => &1["label"]}, account(pr, "User", &1["by"])}
           ),
         else: Enum.map(pr["labels"], &{&1, labeler})
 
@@ -3548,31 +3644,55 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
             "actor" => author,
             "requestedReviewer" => &1
           }
+        ) ++
+        if(pr["pusher"],
+          do: [
+            %{
+              "__typename" => "HeadRefForcePushedEvent",
+              "createdAt" => at,
+              "actor" => account(pr, "User", pr["pusher"])
+            }
+          ],
+          else: []
         )
 
-    %{
-      "args" => ["api graphql"],
-      "stdin" => ["PullRequestTrust", ~s("number":#{pr["number"]},)],
-      "stdout" => %{
-        "data" => %{
-          "viewer" => %{"login" => "monalisa"},
-          "repository" => %{
-            "pullRequest" => %{
-              "author" => author,
-              "authorAssociation" => pr["authorAssociation"] || "MEMBER",
-              "isCrossRepository" => pr["isCrossRepository"] == true,
-              "headRefOid" => pr["headRefOid"],
-              "headRepositoryOwner" => %{"login" => pr["headOwner"] || "acme"},
-              "comments" => %{"nodes" => comments},
-              "timelineItems" => %{
-                "pageInfo" => %{"hasPreviousPage" => pr["timelineCut"] == true},
-                "nodes" => events
+    committers =
+      Enum.map(pr["committers"] || [pr["author"]["login"]], fn login ->
+        %{"commit" => %{"committer" => %{"user" => account(pr, "User", login)}}}
+      end)
+
+    [
+      %{
+        "args" => ["compare/", "...#{pr["headRefOid"]}"],
+        "stdout" => %{"merge_base_commit" => %{"sha" => merge_base}}
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestTrust", ~s("number":#{pr["number"]},)],
+        "stdout" => %{
+          "data" => %{
+            "viewer" => %{"login" => "monalisa", "id" => "id-monalisa"},
+            "repository" => %{
+              "pullRequest" => %{
+                "author" => author,
+                "authorAssociation" => pr["authorAssociation"] || "MEMBER",
+                "isCrossRepository" => pr["isCrossRepository"] == true,
+                "headRefOid" => pr["headRefOid"],
+                "baseRefName" => base,
+                "baseRef" => %{"target" => %{"oid" => base_sha}},
+                "headRepositoryOwner" => account(pr, "Organization", pr["headOwner"] || "acme"),
+                "commits" => %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => committers},
+                "comments" => %{"nodes" => comments},
+                "timelineItems" => %{
+                  "pageInfo" => %{"hasPreviousPage" => pr["timelineCut"] == true},
+                  "nodes" => events
+                }
               }
             }
           }
         }
       }
-    }
+    ]
   end
 
   # GitHub's answer when pull request `pr` (as `gh pr list --json` gives it) is read on its own.
@@ -3645,7 +3765,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # Hubot, with the `association` GitHub gives them, comments `body` on `number`.
   defp comment(context, number, body, association) do
     comment = %{
-      "author" => %{"__typename" => "User", "login" => "hubot"},
+      "author" => %{"__typename" => "User", "login" => "hubot", "id" => "id-hubot"},
       "authorAssociation" => association,
       "body" => body,
       "createdAt" => DateTime.utc_now() |> DateTime.to_iso8601()

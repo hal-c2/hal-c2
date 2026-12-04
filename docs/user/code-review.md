@@ -68,11 +68,20 @@ which of them the new commits address instead of raising them again.
 
 Only pull requests from people the repository trusts are reviewed on their own:
 its owners, members and collaborators, and the logins you list under **Trusted
-logins**. A pull request from anyone else, or one whose commits come from
+logins**. Each trusted login is bound to the account that holds it when HAL-C2
+first reads it: the account keeps the trust if it is renamed, and whoever later
+takes its old login does not. Until HAL-C2 has read which account holds it, a
+trusted login trusts nobody; each server binds it on its own, and switching the
+host binds every login afresh. The settings page says so when a trusted login is
+held by another account now, or by none. Who supplied the head counts too: a
+pull request whose commits were supplied, or last force-pushed, by someone the
+repository does not trust is treated like one from a stranger, whoever opened
+it. A pull request from anyone else, or one whose commits come from
 someone else's fork, waits on the **Reviews** page, which says why. **Approve
-and review** reviews it at the commit shown next to it; a later push needs another
-approval, even one that pushes back to the commit you approved, and **Withdraw
-approval** takes an approval back whenever it is shown. A
+and review** reviews it as shown next to it — that commit, into that base; a
+later push needs another approval, even one that pushes back to the commit you
+approved, and so does retargeting it to another base or rewriting that base
+under it. **Withdraw approval** takes an approval back whenever it is shown. A
 push while the page is open is shown there, and **Show the new commit** takes it
 in before you can approve it. Asks on GitHub count only from trusted people: a
 review request or a label counts when GitHub shows who made it, and not when

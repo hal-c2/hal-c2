@@ -56,7 +56,7 @@ Item {
                         author: "stranger",
                         status: "ready",
                         headSha: head,
-                        approved: limited ? head : null,
+                        approved: limited ? { headSha: head, baseBranch: "main" } : null,
                         limited: limited ?? null,
                         untrusted: "Opened by stranger, who is not a member or collaborator of the repository."
                     }]
@@ -401,8 +401,9 @@ Item {
         }
 
         // An approval kept of another commit than the head can still be taken back.
+        // It travels as the binding it vouches for: its head, base and merge-base.
         function test_an_approval_of_an_older_commit_can_be_withdrawn() {
-            plugin.publishApproved("queued", second, first);
+            plugin.publishApproved("queued", second, { headSha: first, baseBranch: "main", mergeBase: first });
             clickShown("codeReviewUnapprove");
             compare(asked("unapprove").length, 1);
             compare(asked("unapprove")[0].input.key, "acme/api#13");

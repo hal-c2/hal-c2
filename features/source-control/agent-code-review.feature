@@ -17,6 +17,9 @@
 #   apps/server-ex/lib/hal_c2/open_shell/route.ex (where a sandboxed agent's model requests go)
 #   https://github.com/hal-c2/hal-c2/issues/1774 (a sandboxed review is told it has no submodules)
 #   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and trusted comments alone)
+#   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
+#   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
+#   https://github.com/hal-c2/hal-c2/issues/1799 (an approval binds the base and merge-base as well as the head)
 #   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
 #   apps/server-ex/lib/hal_c2/open_shell/client.ex (write_file/5: a file put in a sandbox in pieces)
 #   apps/server-ex/lib/hal_c2/mcp.ex (a plugin's thread kept to that plugin's tools)
@@ -263,6 +266,27 @@ Feature: Agent code review
       Then a review of #12 starts
 
     @mc
+    Scenario: A login another account holds now does not inherit its trust
+      Given "code-review" watches "acme/api" automatically and trusts "stranger", bound to the account holding it
+      When #12 by "stranger", an account that took the login since, is opened on "acme/api"
+      Then no review starts
+      And #12 is listed as not reviewed, saying "Opened by stranger"
+      And the settings of "code-review" say the trusted login "stranger" is held by another account
+
+    @mc
+    Scenario: A trusted account keeps its trust under a new login
+      Given "code-review" watches "acme/api" automatically and trusts "stranger", bound to the account holding it
+      When #12 by that account, renamed "stranger-ng", is opened on "acme/api"
+      Then a review of #12 starts
+
+    @mc
+    Scenario: A pull request whose commits someone else supplied is not reviewed on its own
+      Given "code-review" watches "acme/api" automatically
+      When #12, whose commits were supplied by "stranger", is opened on "acme/api"
+      Then no review starts
+      And #12 is listed as not reviewed, saying "supplied by stranger"
+
+    @mc
     Scenario: A pull request whose commits come from someone else's fork is not reviewed on its own
       Given "code-review" watches "acme/api" automatically
       When #12, whose commits come from the fork of "stranger", is opened on "acme/api"
@@ -352,6 +376,17 @@ Feature: Agent code review
       Then the review of #12 is failed saying "has new commits since you approved it. Look at them, then approve it again."
       And no review sandbox was made
       And no checkout of #12 is left
+
+    @mc
+    Scenario: An approval does not carry over to a new base
+      Given "code-review" reviews new pushes
+      And review sandboxes can run on this MC
+      And the user approved #12 by "stranger", who is not a member or collaborator, and it was reviewed
+      When #12 is retargeted to "release"
+      And "code-review" looks at "acme/api" again
+      And the user asks to review #12 again
+      Then the user is told "Approve it on the Reviews page"
+      And no new review of #12 starts
 
     @mc
     Scenario: A pull request pushed back to the commit the user approved needs their approval again

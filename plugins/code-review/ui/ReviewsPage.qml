@@ -146,9 +146,15 @@ Item {
         }
     }
 
-    // A pull request nobody trusted is reviewed only at the commit the user approved.
+    // The commit the user's approval of `review` vouches for: an approval binds the
+    // head, its base and their merge-base, and travels as that binding.
+    function approvedHead(review) {
+        return review.approved?.headSha ?? review.approved ?? "";
+    }
+
+    // A pull request nobody trusted is reviewed only as the user approved it.
     function gated(review) {
-        return (review.untrusted ?? "").length > 0 && review.approved !== review.headSha && !["running", "queued", "publishing"].includes(review.status);
+        return (review.untrusted ?? "").length > 0 && page.approvedHead(review) !== review.headSha && !["running", "queued", "publishing"].includes(review.status);
     }
 
     // A review kept for a push that only rebased the change it reviewed.
@@ -826,7 +832,7 @@ Item {
                         // Any approval kept can be taken back, whichever commit it is of.
                         ShellButton {
                             objectName: "codeReviewUnapprove"
-                            visible: findings.review !== null && (findings.review.untrusted ?? "").length > 0 && (findings.review.approved ?? "").length > 0 && !["running", "publishing"].includes(findings.status)
+                            visible: findings.review !== null && (findings.review.untrusted ?? "").length > 0 && page.approvedHead(findings.review).length > 0 && !["running", "publishing"].includes(findings.status)
                             subtle: true
                             enabled: page.busy === 0
                             text: qsTr("Withdraw approval")

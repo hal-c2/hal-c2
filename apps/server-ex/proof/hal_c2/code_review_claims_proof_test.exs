@@ -177,6 +177,10 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:untake, _}" => @stop,
       "HalC2Plugins.CodeReview.untake/1" => @stop,
       "HalC2.Plugins.Host.pull_request_trust/2" => @trust,
+      "HalC2.Plugins.Host.pull_request_account/2" => @trust,
+      "HalC2Plugins.CodeReview handle_call :trusted" => @reads,
+      "HalC2Plugins.CodeReview state :bindings" => @trust,
+      "HalC2Plugins.CodeReview state :trusted_warnings" => @trust,
       "HalC2.Plugins.Host.pull_request_fetch/2" =>
         "where a Forgejo checkout fetches from and with what token; read before the checkout, it fails the run before any claim as a failed checkout does, which the model has",
       "HalC2.Plugins.Host.left_cluster?/2" =>
