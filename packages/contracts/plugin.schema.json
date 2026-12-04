@@ -101,7 +101,9 @@
               "textGeneration",
               "providers:configure",
               "push:deliver",
-              "browserProfiles:writeCookies"
+              "browserProfiles:writeCookies",
+              "observability:export",
+              "diagnostics:read"
             ]
           },
           "reason": {
@@ -533,7 +535,9 @@
                     "textGeneration",
                     "providers:configure",
                     "push:deliver",
-                    "browserProfiles:writeCookies"
+                    "browserProfiles:writeCookies",
+                    "observability:export",
+                    "diagnostics:read"
                   ]
                 }
               },
@@ -607,7 +611,9 @@
               "textGeneration",
               "providers:configure",
               "push:deliver",
-              "browserProfiles:writeCookies"
+              "browserProfiles:writeCookies",
+              "observability:export",
+              "diagnostics:read"
             ]
           }
         }

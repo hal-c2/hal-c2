@@ -741,6 +741,18 @@ pub fn register(steps: &mut Steps) {
             have_thread(world, json!({}))
         },
     );
+    steps.step(
+        &format!(
+            "a thread has started on the machine {Q} and the connected machine {Q} has none of its projects"
+        ),
+        |world, c, _| {
+            world.mc.label = c[0].clone();
+            world.mc.announce_environment();
+            world.mc.join_named(&c[1]);
+            world.sync()?;
+            have_thread(world, json!({}))
+        },
+    );
     steps.step("the user looks at the thread's composer", |world, _, _| {
         look_at_thread(world)
     });

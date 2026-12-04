@@ -4,7 +4,9 @@
 // `preview.close`, `preview.open`) until a step answers it, in any order, or
 // refuses it. A list is read when it is asked for, so one answered late is
 // older than the events sent since. The user switches threads, hides and shows
-// the tab, reloads, closes tabs and opens new ones; the MC can restart. t2 lives
+// the tab, reloads, closes tabs and opens new ones; the MC can restart, dropping
+// the connection or behind it (the thread's MC, reached through the connected
+// one, failing the calls it was running when they are answered). t2 lives
 // on another MC of the cluster, so a link the user opens for it (openAddress)
 // goes through a tab of its and the connected MC's forward (`preview.forward`,
 // held too), unless the connected MC is on another machine.
@@ -145,6 +147,8 @@ struct Sut {
     QJsonObject list;
     // A report: the view it came from (views, when made).
     int view = 0;
+    // Asked of an MC that restarted since: it fails, whenever it is answered.
+    bool lost = false;
   };
   // A link the user opened for a thread, not yet in the browser. One that
   // `forwards` was a loopback address of a thread on another MC while the
@@ -155,6 +159,9 @@ struct Sut {
     QString thread;
     QUrl url;
     bool forwards = false;
+    // A tab link whose thread the user left since: its answer may come while
+    // another thread shows, and then shows nothing, as for one not shown now.
+    bool left = false;
   };
   struct Forward {
     QString thread;
@@ -169,6 +176,9 @@ struct Sut {
   // The MC's tabs, oldest first, and every tab's thread ever.
   QList<QJsonObject> tabs;
   QHash<QString, QString> threadOf;
+  // The size of each tab an MC restarted behind the connection forgot, which
+  // the client may not have heard is gone yet.
+  QHash<QString, QJsonObject> forgotten;
   QString epoch = QStringLiteral("epoch-1");
   qint64 revision = 0;
   int stamps = 0;
@@ -428,6 +438,10 @@ struct Sut {
                                                    : call.rpc.environment != environmentOf(thread)) {
       misrouted.append(method + QLatin1Char(' ') + thread + QStringLiteral(" at ") + call.rpc.environment);
     }
+    if (call.lost) {
+      mc.refuse(call.rpc, QStringLiteral("MC unavailable: restarted"));
+      return;
+    }
     const int port = payload.value(QLatin1String("port")).toInt();
     // A page's report is taken while its tab is there.
     if (method == QLatin1String("preview.reportStatus")) {
@@ -513,9 +527,9 @@ struct Sut {
     RC_ASSERT(stray.isEmpty());
     RC_ASSERT(std::all_of(links.cbegin(), links.cend(), [](const Link& link) { return link.forwards; }));
     // Once nothing is held, every link opened or said why not; one opened as
-    // a tab of a thread no longer shown may do neither.
+    // a tab of a thread no longer shown, or left since, may do neither.
     if (held.isEmpty()) {
-      const auto shown = int(std::count_if(tabLinks.cbegin(), tabLinks.cend(), [&](const Link& link) { return link.thread == model.thread; }));
+      const auto shown = int(std::count_if(tabLinks.cbegin(), tabLinks.cend(), [&](const Link& link) { return link.thread == model.thread && !link.left; }));
       RC_ASSERT(int(links.size()) + shown <= linkErrors);
       RC_ASSERT(linkErrors <= int(links.size() + tabLinks.size()));
       links.clear();
@@ -573,13 +587,17 @@ struct Sut {
     // Away from the MC, nothing takes the page anywhere, and what it shows is
     // what the MC said last, not what it has now.
     // A size picked and unanswered is the one shown, whatever else was picked since.
-    // (or, another window having resized the tab since the pick landed, the size the MC has).
+    // (or, another window having resized the tab since the pick landed, the size the MC has,
+    // or had before a restart the client has not heard of). A page whose tab went shows
+    // the size still waiting on the MC, or fills.
     if (page->resizing()) {
+      const QJsonObject fill{{QStringLiteral("_tag"), QStringLiteral("fill")}};
       const int at = indexOf(page->tabId());
       QJsonObject size = at < 0 ? QJsonObject() : tabs.at(at).value(QLatin1String("viewport")).toObject();
-      if (size.isEmpty()) size = {{QStringLiteral("_tag"), QStringLiteral("fill")}};
+      if (size.isEmpty()) size = fill;
       const QJsonObject shown = QJsonObject::fromVariantMap(page->viewport());
-      RC_ASSERT(shown == lastPick || shown == size);
+      if (page->exists()) RC_ASSERT(shown == lastPick || shown == size || (at < 0 && shown == forgotten.value(page->tabId(), fill)));
+      else RC_ASSERT(shown == lastPick || shown == fill);
     }
     RC_ASSERT(pulledWhileDown.isEmpty());
     RC_ASSERT(pulledBack.isEmpty());
@@ -673,11 +691,17 @@ struct PageResize : Step {
       if (!sut.page->exists()) return;
     }
     // One size at a time: a pick while the MC has not answered the last is
-    // turned away, and the page keeps showing the one waiting.
+    // turned away, and the page keeps showing the one waiting (or, back on a
+    // tab whose pick is still out, the size the MC has: check() asks which).
     const bool turnedAway = sut.page->resizing();
+    const QJsonObject shown = QJsonObject::fromVariantMap(sut.page->viewport());
     sut.page->setViewport(viewport().toVariantMap());
-    if (!turnedAway) sut.lastPick = viewport();
     RC_ASSERT(sut.page->resizing());
+    if (turnedAway) {
+      RC_ASSERT(QJsonObject::fromVariantMap(sut.page->viewport()) == shown);
+      return;
+    }
+    sut.lastPick = viewport();
     RC_ASSERT(QJsonObject::fromVariantMap(sut.page->viewport()) == sut.lastPick);
   }
   void show(std::ostream& os) const override { os << "PageResize(" << QJsonDocument(viewport()).toJson(QJsonDocument::Compact).toStdString() << ")"; }
@@ -697,7 +721,10 @@ struct PageGo : Step {
 struct SetThread : Step {
   QString thread = pick(kThreads);
   void apply(Model& model) const override { model.thread = thread; }
-  void act(const Model&, Sut& sut) const override { sut.previews->setThread(environmentOf(thread), thread, mcOf(thread)); }
+  void act(const Model&, Sut& sut) const override {
+    for (Sut::Link& link : sut.tabLinks) link.left = link.left || link.thread != thread;
+    sut.previews->setThread(environmentOf(thread), thread, mcOf(thread));
+  }
   void show(std::ostream& os) const override { os << "SetThread(" << thread.toStdString() << ")"; }
 };
 
@@ -717,11 +744,19 @@ struct Reload : Step {
   void show(std::ostream& os) const override { os << "Reload"; }
 };
 
+// The user closes a tab: mostly one the list shows (the `row`th, wrapping), or any.
 struct UserClose : Step {
   QString tab = pick(kTabs);
+  int row = *rc::gen::inRange(-1, 3);
   void apply(Model&) const override {}
-  void act(const Model&, Sut& sut) const override { sut.previews->close(tab); }
-  void show(std::ostream& os) const override { os << "UserClose(" << tab.toStdString() << ")"; }
+  void act(const Model&, Sut& sut) const override {
+    const QList<Row> rows = sut.rows();
+    sut.previews->close(row < 0 || rows.isEmpty() ? tab : rows.at(row % rows.size()).tabId);
+  }
+  void show(std::ostream& os) const override {
+    if (row < 0) os << "UserClose(" << tab.toStdString() << ")";
+    else os << "UserClose(row " << row << ")";
+  }
 };
 
 struct UserNewTab : Step {
@@ -775,16 +810,18 @@ struct Answer : Step {
   void show(std::ostream& os) const override { os << "Answer(" << at << (ok ? "" : ", refused") << ")"; }
 };
 
-// The MC answers everything it holds, and what those answers make the client ask.
+// The MC answers everything it holds, and what those answers make the client ask:
+// oldest first, or (`newest`) the last asked first.
 struct AnswerAll : Step {
+  bool newest = *rc::gen::arbitrary<bool>();
   void apply(Model&) const override {}
   void act(const Model&, Sut& sut) const override {
     for (int round = 0; round < 8 && !sut.held.isEmpty(); ++round) {
-      while (!sut.held.isEmpty()) sut.answer(0, true);
+      while (!sut.held.isEmpty()) sut.answer(newest ? int(sut.held.size()) - 1 : 0, true);
       sut.barrier();
     }
   }
-  void show(std::ostream& os) const override { os << "AnswerAll"; }
+  void show(std::ostream& os) const override { os << (newest ? "AnswerAll(newest first)" : "AnswerAll"); }
 };
 
 // An agent opens a tab in a thread.
@@ -885,6 +922,32 @@ struct McRestart : Step {
   void show(std::ostream& os) const override { os << "McRestart(" << (keep ? "tabs kept" : "tabs gone") << ")"; }
 };
 
+// The thread's MC starts again behind the connected one, the connection
+// staying up: what it was running fails when answered, its revisions start
+// again in a new epoch, its browser's tabs gone (or, `keep`, some still
+// open), and the client hears of it from the next event, an agent opening a
+// tab in the thread shown.
+struct McRestartBehind : Step {
+  bool keep = *rc::gen::arbitrary<bool>();
+  QString url = pick(kUrls);
+  void apply(Model&) const override {}
+  void act(const Model& model, Sut& sut) const override {
+    if (sut.down || model.thread.isEmpty()) return;
+    for (Sut::Held& call : sut.held) call.lost = true;
+    sut.epoch = QStringLiteral("epoch-%1").arg(sut.epoch.mid(6).toInt() + 1);
+    sut.revision = 0;
+    if (!keep) {
+      for (const QJsonObject& tab : std::as_const(sut.tabs)) {
+        const QJsonObject size = tab.value(QLatin1String("viewport")).toObject();
+        sut.forgotten.insert(tab.value(QLatin1String("tabId")).toString(), size.isEmpty() ? QJsonObject{{QStringLiteral("_tag"), QStringLiteral("fill")}} : size);
+      }
+      sut.tabs.clear();
+    }
+    if (sut.tabs.size() < kMaxTabs) sut.newTab(model.thread, url);
+  }
+  void show(std::ostream& os) const override { os << "McRestartBehind(" << (keep ? "tabs kept" : "tabs gone") << ", " << url.toStdString() << ")"; }
+};
+
 // The connection goes down (a LAN or Tailscale blip) with what the MC held
 // unanswered, and stays down, the MC taking no new one, until McUp. The MC
 // may have taken the first `taken` of the page's reports it held: the drop
@@ -942,9 +1005,10 @@ private slots:
       sut.previews->setEmbedded(model.embedded);
       sut.previews->setActive(model.active);
       rc::state::check(model, sut,
-                       rc::state::gen::execOneOfWithArgs<SetThread, SetActive, SetPage, PageGo, PageResize, PageResize, Reload, UserClose, UserNewTab,
-                                                         OpenLink, OpenLink, SetHere, Answer, Answer, AnswerAll, McOpen, McOpen,
-                                                         McNavigate, McNavigate, McResize, McResize, McFail, McClose, McRestart, McDown, McDown, McUp, McUp>());
+                       rc::state::gen::execOneOfWithArgs<SetThread, SetActive, SetPage, PageGo, PageResize, PageResize, Reload, UserClose, UserClose, UserNewTab,
+                                                         OpenLink, OpenLink, SetHere, Answer, Answer, AnswerAll, AnswerAll, McOpen, McOpen,
+                                                         McNavigate, McNavigate, McResize, McResize, McFail, McClose, McRestart,
+                                                         McRestartBehind, McRestartBehind, McRestartBehind, McDown, McDown, McUp, McUp>());
     }));
   }
 };

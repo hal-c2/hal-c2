@@ -161,3 +161,13 @@ and pass `mise run release:smoke` there — tracked in
 [#1568](https://github.com/hal-c2/hal-c2/issues/1568) and
 [#1079](https://github.com/hal-c2/hal-c2/issues/1079) — plus the Windows signing decision above
 and a `"desktop"` packaging kind for its row.
+
+## Pinned runtimes
+
+A release build stages only the Node `mise.toml` pins and the CEF archive `Cargo.lock`'s `cef`
+crate downloads, byte for byte against the reviewed digests in
+`apps/desktop-ljos/scripts/runtime-digests.json`; anything else fails the build. When bumping
+Node in `mise.toml` or the `cef` crate, download the new official archives (Node from
+nodejs.org, CEF from the CEF builds index), verify them against Node's `SHASUMS256.txt` or the
+index's sha1, and record the new sha256 values in that file — for Node, `binNodeSha256` is the
+sha256 of `bin/node` inside the verified tarball.
