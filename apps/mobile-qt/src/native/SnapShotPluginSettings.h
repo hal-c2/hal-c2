@@ -5,44 +5,65 @@
 #include <QList>
 #include <QPair>
 #include <QString>
+#include <QStringList>
 #include <optional>
 
 // The snapshot plugin's settings as the capture controller reads them: the
 // MC's listing of the plugin (PluginEntry), with what this device has saved
-// but not yet seen listed laid over it, and the one-time take-over of the
+// but not yet heard answered laid over it, and the one-time take-over of the
 // device's old snapShot* rows. The desktop's is
 // apps/desktop-ljos/shell/src/snap_shot/plugin_settings.rs.
 
-// Settings saved to the plugin whose listing has yet to show them, on one MC.
-// A save is a round trip and the page reads what it just wrote; once the MC
-// answers, the listing governs again, so a later change from another client
-// is seen and is never written back over.
+// Settings saved to the plugin whose save has yet to be answered, on one MC.
+// A save is a round trip and the page reads what it just wrote until the MC
+// answers; the MC lists a change before it answers the save that made it, so
+// from the answer on the listing governs, and a later change from another
+// client is seen and never written back over.
+//
+// One save is out at a time, carrying only the keys changed since the last one
+// (the MC merges a save over what it holds): the MC handles requests
+// concurrently, so two saves out at once could land in either order. That
+// holds across MCs too: a save on another MC waits for the one out.
 class SnapShotPendingSettings {
 public:
+  // A save to send to `environment` (plugins.saveSettings with `settings`),
+  // answered as `attempt`.
+  struct Save {
+    QString environment;
+    quint64 attempt = 0;
+    QJsonObject settings;
+  };
+
   // What `key` reads on `environment` while a save of it is out.
   std::optional<QJsonValue> value(const QString& environment, const QString& key) const;
   bool isEmpty() const { return m_values.isEmpty(); }
-  // Notes a save of `key` on `environment`, whose listing's settings are
-  // `listed`: the attempt to answer, and the whole settings to send.
-  QPair<quint64, QJsonObject> save(const QString& environment, const QString& key, const QJsonValue& value,
-                                   const QJsonObject& listed);
-  // The MC answered save `attempt` on `environment`, whose listing's settings
-  // are now `listed` (none: not listed). A refusal hands back to the listing
-  // at once; an older attempt's answer says nothing the newest will not.
-  void answered(const QString& environment, quint64 attempt, bool ok, const std::optional<QJsonObject>& listed);
-  // `environment`'s listing now says `listed` (none: the plugin is not listed there).
-  void listed(const QString& environment, const std::optional<QJsonObject>& listed);
+  // Notes a save of `key` on `environment`: the save to send now, unless one
+  // is out, when it goes with the next.
+  std::optional<Save> save(const QString& environment, const QString& key, const QJsonValue& value);
+  // The MC answered save `attempt` on `environment`, taking it or not: its
+  // keys read the listing again, unless changed since. The save to send next
+  // (on the MC saved to now), if anything changed meanwhile.
+  std::optional<Save> answered(const QString& environment, quint64 attempt);
+  // `environment` no longer lists the plugin: nothing saved there shows, and
+  // nothing queued is sent.
+  void unlisted(const QString& environment);
 
 private:
-  void settle(const std::optional<QJsonObject>& listed);
+  std::optional<Save> next();
 
   QString m_environment;
-  // The newest save; only its answer counts, as it carries every value.
-  quint64 m_attempt = 0;
+  // Every value saved and not yet answered: what the page reads.
   QJsonObject m_values;
-  // The listed settings when the newest save was confirmed: a listing that
-  // differs from them is one from after the save.
-  std::optional<QJsonObject> m_confirmed;
+  // What changed since the save that is out was sent: the next save.
+  QJsonObject m_queued;
+  // The save that is out: its MC, attempt and the keys it carries.
+  struct Sending {
+    QString environment;
+    quint64 attempt = 0;
+    QStringList keys;
+  };
+  std::optional<Sending> m_sending;
+  quint64 m_attempt = 0;
 };
 
 namespace snapShotPlugin {
@@ -58,9 +79,10 @@ namespace snapShotPlugin {
 // defaults the listing fills in, so a saved default is told from none.
 bool takesOver(const QJsonObject& entry, const QJsonObject& saved);
 
-// The settings the take-over saves: the listed ones, with each old row's value
-// (`legacy`, by the plugin's key) for a key nothing was saved to (`saved`, as
-// takesOver reads it). A value saved on the plugin wins, its default included.
-QJsonObject takenOver(const QJsonObject& entry, const QJsonObject& saved, const QList<QPair<QString, QJsonValue>>& legacy);
+// The settings the take-over saves: each old row's value (`legacy`, by the
+// plugin's key) for a key nothing was saved to (`saved`, as takesOver reads
+// it). The MC merges them over what it holds, so a value saved on the plugin,
+// its default included, stays as it is whatever an older listing shows.
+QJsonObject takenOver(const QJsonObject& saved, const QList<QPair<QString, QJsonValue>>& legacy);
 
 }  // namespace snapShotPlugin

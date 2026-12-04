@@ -4,7 +4,9 @@
 // cluster learns the member again and announces it. Whatever the order of
 // that and of the member going offline and coming back, the member's section
 // is there whenever it is online and the MC has known it since it was last
-// announced, and never while it is offline.
+// announced, and never while it is offline. Whoever follows the listing (Snap
+// Shot does) hears of each listing that arrives, a change to a plugin's
+// settings alone included, and of each section dropped.
 
 #include "Prop.h"
 
@@ -12,6 +14,7 @@
 
 #include "FakeMc.h"
 #include "McClient.h"
+#include "McPluginController.h"
 #include "NativeShell.h"
 #include "ShellBridge.h"
 #include "ShellStore.h"
@@ -23,11 +26,12 @@ namespace {
 const QString kLocal = QStringLiteral("env-a");
 const QString kPeer = QStringLiteral("b");
 
-QJsonObject plugin() {
+QJsonObject plugin(int flash) {
   return {{QStringLiteral("id"), QStringLiteral("planner")},
           {QStringLiteral("name"), QStringLiteral("Planner")},
           {QStringLiteral("status"), QStringLiteral("running")},
-          {QStringLiteral("revision"), QStringLiteral("r1")}};
+          {QStringLiteral("revision"), QStringLiteral("r1")},
+          {QStringLiteral("settings"), QJsonObject{{QStringLiteral("flash"), flash}}}};
 }
 
 struct Model {
@@ -42,6 +46,12 @@ struct Sut {
   std::unique_ptr<ShellBridge> bridge;
   std::unique_ptr<NativeShell> native;
   bool known = true;
+  // The plugin's one setting, which only Change changes.
+  int flash = 0;
+  // The local section's `plugins` shape.
+  int local = -1;
+  // listingChanged, heard so far.
+  int changed = 0;
 
   Sut() {
     mc.join(kPeer);
@@ -51,7 +61,8 @@ struct Sut {
         mc.forget(id);
         return;
       }
-      mc.send({{QStringLiteral("t"), QStringLiteral("plugins")}, {QStringLiteral("id"), id}, {QStringLiteral("plugins"), QJsonArray{plugin()}}});
+      if (shape.value(QLatin1String("environment")).toString() == kLocal) local = id;
+      mc.send({{QStringLiteral("t"), QStringLiteral("plugins")}, {QStringLiteral("id"), id}, {QStringLiteral("plugins"), QJsonArray{plugin(flash)}}});
     });
     mc.onRpc(QStringLiteral("plugins.file"), [this](const FakeMc::Rpc& rpc) { mc.refuse(rpc, QStringLiteral("no files")); });
     mc.onRpc(QStringLiteral("test.barrier"), [this](const FakeMc::Rpc& rpc) { mc.reply(rpc, QJsonValue::Null); });
@@ -63,9 +74,11 @@ struct Sut {
     bridge.reset();
     QDir(home.path()).removeRecursively();
     known = true;
+    flash = 0;
     mc.setOnline(kPeer, true);
     bridge = std::make_unique<ShellBridge>();
     native = std::make_unique<NativeShell>(bridge.get());
+    QObject::connect(native->controller<McPluginController>(), &McPluginController::listingChanged, [this] { ++changed; });
     native->setStoreDirs(home.filePath(QStringLiteral("state")), home.filePath(QStringLiteral("data")), home.filePath(QStringLiteral("cache")));
     native->restoreWindows();
     native->open(mc.origin(), QStringLiteral("mc-token"));
@@ -95,12 +108,15 @@ struct Sut {
 
 using Command = rc::state::Command<Model, Sut>;
 
-void check(const Model& model, Sut& sut) {
+// `heard`: listingChanged was heard since `before` (as many as it had then),
+// as a listing that arrived or a section dropped must be.
+void check(const Model& model, Sut& sut, int before = -1, bool heard = false) {
   // Twice: what the shell asks on hearing the first round is answered before the second.
   sut.barrier();
   sut.barrier();
   RC_ASSERT(sut.listed(kLocal));
   RC_ASSERT(sut.listed(kPeer) == model.listed);
+  if (heard) RC_ASSERT(sut.changed > before);
 }
 
 // The MC no longer knows the member, as after it restarts; what it already
@@ -127,9 +143,10 @@ struct Learn : Command {
   void run(const Model& model, Sut& sut) const override {
     Model next = model;
     apply(next);
+    const int before = sut.changed;
     sut.known = true;
     sut.mc.join(kPeer);
-    check(next, sut);
+    check(next, sut, before, next.listed && !model.listed);
   }
   void show(std::ostream& os) const override { os << "Learn"; }
 };
@@ -140,8 +157,9 @@ struct Announce : Command {
   void run(const Model& model, Sut& sut) const override {
     Model next = model;
     apply(next);
+    const int before = sut.changed;
     sut.mc.join(kPeer);
-    check(next, sut);
+    check(next, sut, before, next.listed && !model.listed);
   }
   void show(std::ostream& os) const override { os << "Announce"; }
 };
@@ -155,8 +173,9 @@ struct Leave : Command {
   void run(const Model& model, Sut& sut) const override {
     Model next = model;
     apply(next);
+    const int before = sut.changed;
     sut.mc.setOnline(kPeer, false);
-    check(next, sut);
+    check(next, sut, before, model.listed);
   }
   void show(std::ostream& os) const override { os << "Leave"; }
 };
@@ -170,10 +189,26 @@ struct Return : Command {
   void run(const Model& model, Sut& sut) const override {
     Model next = model;
     apply(next);
+    const int before = sut.changed;
     sut.mc.setOnline(kPeer, true);
-    check(next, sut);
+    check(next, sut, before, next.listed);
   }
   void show(std::ostream& os) const override { os << "Return"; }
+};
+
+// A plugin's setting changes on the MC, its status as it was: the MC lists it
+// again.
+struct Change : Command {
+  void apply(Model&) const override {}
+  void run(const Model& model, Sut& sut) const override {
+    const int before = sut.changed;
+    ++sut.flash;
+    sut.mc.send({{QStringLiteral("t"), QStringLiteral("plugins")},
+                 {QStringLiteral("id"), sut.local},
+                 {QStringLiteral("plugins"), QJsonArray{plugin(sut.flash)}}});
+    check(model, sut, before, true);
+  }
+  void show(std::ostream& os) const override { os << "Change"; }
 };
 
 }  // namespace
@@ -186,7 +221,7 @@ private slots:
     Sut sut;
     QVERIFY(rc::check("a member's section is there while it is online and known since its last announcement", [&sut] {
       sut.reset();
-      rc::state::check(Model{}, sut, rc::state::gen::execOneOfWithArgs<Forget, Learn, Announce, Leave, Return>());
+      rc::state::check(Model{}, sut, rc::state::gen::execOneOfWithArgs<Forget, Learn, Announce, Leave, Return, Change>());
     }));
   }
 };

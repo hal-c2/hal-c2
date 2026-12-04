@@ -80,6 +80,29 @@ Feature: Snap Shot as a bundled plugin
     And the MC lists the snapshot plugin, never turned on, with the flash saved on
     When the app connects
     Then the plugin is turned on with the flash on
+    And an older listing with the flash off does not turn it off
+
+  @desktop @mobile @backlog
+  Scenario: A take-over the MC refuses is tried again a few times
+    Given Snap Shot was on in the app's own settings
+    And the MC refuses to save the snapshot plugin's settings
+    When the app connects
+    Then it tries the take-over again a few times, seconds apart, then stops
+    And the next listing of the plugin offers it again
+    And the app's own Snap Shot settings are kept until the MC takes them
+
+  @desktop @mobile @backlog
+  Scenario: A setting changed while the take-over is out keeps its new value
+    Given Snap Shot is moving into the plugin
+    When the user changes the shortcut before the MC answers
+    Then the app keeps the new shortcut in its own settings
+
+  @desktop @mobile @backlog
+  Scenario: Setup finishes only once the MC keeps the shortcut
+    Given the snapshot plugin is running
+    When the user finishes setup with a new shortcut
+    Then setup stays open until the MC answers
+    And if the MC refuses, setup says it couldn't save the shortcut and keeps it to try again
 
   @desktop @mobile @backlog
   Scenario: Capture saved off on the plugin stays off

@@ -11,6 +11,14 @@
 //   default, so a setting saved on the plugin as its default (flash on) was
 //   overwritten by the device's row, and capture saved off on the plugin was
 //   turned on. The MC's settings document says what was saved.
+// - The take-over then sent the listing's values for what was saved, so a
+//   listing older than the document wrote a stale value back; it now sends
+//   only what was never saved, which the MC merges.
+// - Each change sent every setting, and saves went out side by side, so the
+//   MC could take an older one last; one goes at a time now, with only what
+//   changed.
+// - A refused take-over waited for the next listing; a late one cleared rows
+//   the user had changed since; setup closed before the MC took its shortcut.
 
 #include <QtTest>
 
@@ -39,6 +47,14 @@ public:
     return session;
   }
   void play(const QString&) override {}
+  // The desktop's permission prompt for whatever is bound stays open.
+  Shortcut shortcut() const override {
+    Shortcut shortcut;
+    shortcut.pending = !m_trigger.isEmpty();
+    return shortcut;
+  }
+  void bind(const QString& trigger) override { m_trigger = trigger; }
+  QString m_trigger;
   // The flash cue capture was last given.
   void setCues(bool flash, bool) override { cueFlash = flash; }
   static inline bool cueFlash = true;
@@ -137,6 +153,10 @@ struct Rig {
     return bridge.state()->value(QStringLiteral("snapShot")).toMap().value(toggle).toMap().value(QStringLiteral("checked")).toBool();
   }
   bool flash() const { return checked(QStringLiteral("flash")); }
+  QVariantMap wizard() const { return bridge.state()->value(QStringLiteral("snapShot")).toMap().value(QStringLiteral("wizard")).toMap(); }
+  void dispatch(const char* action, const QVariantMap& payload = {}) {
+    bridge.dispatch(QStringLiteral("snapShot.") + QString::fromLatin1(action), payload);
+  }
   // The page reads the plugin's listing (here animations off, not the
   // device's default), so a change is saved to the plugin.
   void awaitListing() { QTRY_VERIFY(!checked(QStringLiteral("animations"))); }
@@ -193,9 +213,115 @@ private slots:
 
     QTRY_COMPARE(rig.calls("plugins.saveSettings").size(), 1);
     const QJsonObject moved = rig.calls("plugins.saveSettings").first().payload.value(QLatin1String("settings")).toObject();
-    QCOMPARE(moved.value(QLatin1String("flash")).toBool(), true);
+    // Only what was never saved moves: the MC keeps the rest as it is.
+    QVERIFY(!moved.contains(QLatin1String("flash")));
     QCOMPARE(moved.value(QLatin1String("enabled")).toBool(), true);
     QCOMPARE(moved.value(QLatin1String("shortcut")).toObject(), QJsonObject::fromVariantMap(kCustom));
+  }
+
+  void theTakeOverKeepsWhatWasSavedWhenTheListingIsOlder() {
+    // The document says the flash was saved on; a listing from before that
+    // save still shows it off. Neither it nor the device row overwrites it.
+    Rig rig{entry(QStringLiteral("disabled"), false, {{QStringLiteral("flash"), false}})};
+    rig.document({{QStringLiteral("flash"), true}});
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&rig](const FakeMc::Rpc& rpc) { rig.mc.reply(rpc, QJsonObject()); });
+    rig.start({{QStringLiteral("snapShotEnabled"), true}, {QStringLiteral("snapShotShortcut"), kCustom}, {QStringLiteral("snapShotFlash"), false}});
+
+    QTRY_COMPARE(rig.calls("plugins.saveSettings").size(), 1);
+    const QJsonObject moved = rig.calls("plugins.saveSettings").first().payload.value(QLatin1String("settings")).toObject();
+    QVERIFY(!moved.contains(QLatin1String("flash")));
+    QCOMPARE(moved.value(QLatin1String("shortcut")).toObject(), QJsonObject::fromVariantMap(kCustom));
+  }
+
+  void aRefusedTakeOverIsTriedAgainAFewTimes() {
+    SnapShotController::setMigrationRetryMs(10);
+    Rig rig{entry(QStringLiteral("disabled"), false, {})};
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&rig](const FakeMc::Rpc& rpc) { rig.mc.refuse(rpc, QStringLiteral("busy")); });
+    rig.start({{QStringLiteral("snapShotEnabled"), true}});
+    // The first, then three more unasked.
+    QTRY_COMPARE(rig.calls("plugins.saveSettings").size(), 4);
+    // Then it waits for the next listing: many retry periods pass unheard.
+    QTest::qWait(200);
+    QCOMPARE(rig.calls("plugins.saveSettings").size(), 4);
+    QVERIFY(rig.settings()->setting(QStringLiteral("snapShotEnabled")).toBool());
+    rig.list(entry(QStringLiteral("disabled"), false, {}));
+    QTRY_COMPARE(rig.calls("plugins.saveSettings").size(), 5);
+    SnapShotController::setMigrationRetryMs(5000);
+  }
+
+  void aRowChangedWhileTheTakeOverWasOutKeepsItsValue() {
+    Rig rig{entry(QStringLiteral("disabled"), false, {})};
+    QList<FakeMc::Rpc> enables;
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&rig](const FakeMc::Rpc& rpc) { rig.mc.reply(rpc, QJsonObject()); });
+    rig.mc.onRpc(QStringLiteral("plugins.enable"), [&enables](const FakeMc::Rpc& rpc) { enables.append(rpc); });
+    rig.start({{QStringLiteral("snapShotEnabled"), true}, {QStringLiteral("snapShotShortcut"), kCustom}});
+    QTRY_COMPARE(enables.size(), 1);
+    // The shortcut changes on the device before the MC turns the plugin on.
+    const QVariantMap other{{QStringLiteral("key"), QStringLiteral("f8")}, {QStringLiteral("modifiers"), QStringList{QStringLiteral("control")}}};
+    rig.settings()->set(QStringLiteral("snapShotShortcut"), other);
+    rig.mc.reply(enables.first(), QJsonObject());
+    QTRY_VERIFY(!rig.settings()->setting(QStringLiteral("snapShotEnabled")).toBool());
+    QCOMPARE(QJsonObject::fromVariantMap(rig.settings()->setting(QStringLiteral("snapShotShortcut")).toMap()), QJsonObject::fromVariantMap(other));
+  }
+
+  void savesGoOneAtATimeAndTheNextCarriesTheLatest() {
+    Rig rig{entry(QStringLiteral("running"), true, kAnimationsOff)};
+    QList<FakeMc::Rpc> held;
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&held](const FakeMc::Rpc& rpc) { held.append(rpc); });
+    rig.start({});
+    rig.openPage();
+    rig.awaitListing();
+    const auto toggle = [&rig](const char* key, bool value) {
+      rig.dispatch("set", {{QStringLiteral("key"), QLatin1String(key)}, {QStringLiteral("value"), value}});
+    };
+    toggle("flash", false);
+    toggle("animations", true);
+    toggle("flash", true);
+    // One save is out; what changed meanwhile waits for its answer, and reads
+    // back as the latest.
+    QTRY_COMPARE(held.size(), 1);
+    QCOMPARE(held.first().payload.value(QLatin1String("settings")).toObject(), (QJsonObject{{QStringLiteral("flash"), false}}));
+    QTRY_VERIFY(rig.flash());
+    QVERIFY(rig.checked(QStringLiteral("animations")));
+    rig.mc.reply(held.first(), QJsonObject());
+    QTRY_COMPARE(held.size(), 2);
+    QCOMPARE(held.last().payload.value(QLatin1String("settings")).toObject(),
+             (QJsonObject{{QStringLiteral("animations"), true}, {QStringLiteral("flash"), true}}));
+    // An answer to the older save does not undo the newer value.
+    QVERIFY(rig.flash());
+  }
+
+  void setupFinishesOnceTheMcTakesTheShortcut() {
+    Rig rig{entry(QStringLiteral("running"), true, {{QStringLiteral("enabled"), true}, {QStringLiteral("animations"), false}})};
+    QList<FakeMc::Rpc> held;
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&held](const FakeMc::Rpc& rpc) { held.append(rpc); });
+    rig.start({});
+    rig.openPage();
+    rig.awaitListing();
+    rig.dispatch("enable", {{QStringLiteral("on"), true}});
+    QTRY_VERIFY(!rig.wizard().isEmpty());
+    rig.dispatch("record.start");
+    rig.dispatch("record.key", {{QStringLiteral("key"), int(Qt::Key_F9)}, {QStringLiteral("modifiers"), int(Qt::ControlModifier | Qt::AltModifier)}});
+    QTRY_VERIFY(rig.wizard().value(QStringLiteral("doneEnabled")).toBool());
+    rig.dispatch("setup.done");
+    // Setup stays open, and cannot be finished twice, until the MC answers.
+    QTRY_COMPARE(held.size(), 1);
+    QVERIFY(!rig.wizard().isEmpty());
+    QVERIFY(!rig.wizard().value(QStringLiteral("doneEnabled")).toBool());
+    rig.mc.refuse(held.first(), QStringLiteral("settings.json cannot be written"));
+    // Refused: setup says so and keeps the shortcut to save again.
+    QTRY_COMPARE(rig.wizard().value(QStringLiteral("details")).toString(),
+                 QStringLiteral("Couldn't save the shortcut. settings.json cannot be written"));
+    QVERIFY(rig.wizard().value(QStringLiteral("doneEnabled")).toBool());
+    rig.dispatch("setup.done");
+    QTRY_COMPARE(held.size(), 2);
+    const QJsonObject shortcut = held.last().payload.value(QLatin1String("settings")).toObject().value(QLatin1String("shortcut")).toObject();
+    QCOMPARE(shortcut.value(QLatin1String("key")).toString(), QStringLiteral("f9"));
+    // The MC lists what it saved before it answers.
+    rig.list(entry(QStringLiteral("running"), true,
+                   {{QStringLiteral("enabled"), true}, {QStringLiteral("animations"), false}, {QStringLiteral("shortcut"), shortcut}}));
+    rig.mc.reply(held.last(), QJsonObject());
+    QTRY_VERIFY(rig.wizard().isEmpty());
   }
 
   void captureSavedOffOnThePluginIsNotTakenOver() {
@@ -249,8 +375,11 @@ private slots:
     // Read, and capture cued, as saved while the MC has yet to answer.
     QTRY_VERIFY(!rig.flash());
     QVERIFY(!Portal::cueFlash);
+    // The MC lists what it saved before it answers.
+    QJsonObject listed = kAnimationsOff;
+    listed.insert(QStringLiteral("flash"), false);
+    rig.list(entry(QStringLiteral("running"), true, listed));
     rig.mc.reply(save, QJsonObject());
-    rig.list(entry(QStringLiteral("running"), true, save.payload.value(QLatin1String("settings")).toObject()));
     QTRY_VERIFY(!rig.flash());
     // Another client turns it back on: the listing is read.
     rig.list(entry(QStringLiteral("running"), true, {{QStringLiteral("flash"), true}, {QStringLiteral("animations"), false}}));

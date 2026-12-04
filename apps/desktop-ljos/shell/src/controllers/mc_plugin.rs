@@ -120,9 +120,9 @@ pub fn plugin_entry(engine: &Engine, environment: &str, id: &str) -> Option<Json
     .flatten()
 }
 
-/// Saves plugin `id`'s whole settings on `environment`
-/// (`plugins.saveSettings`), as its settings page does; `done` hears the
-/// MC's answer.
+/// Saves plugin `id`'s `settings` on `environment` (`plugins.saveSettings`),
+/// which the MC merges over what it holds, as its settings page does;
+/// `done` hears the MC's answer.
 pub fn save_plugin_settings(
     engine: &Engine,
     environment: &str,

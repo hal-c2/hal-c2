@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QSet>
+#include <QTimer>
 #include <QVariantMap>
 
 #include <functional>
@@ -80,6 +81,8 @@ public:
   // The largest image a capture attaches (PROVIDER_SEND_TURN_MAX_IMAGE_BYTES).
   void setMaxImageBytes(qint64 bytes) { m_maxImageBytes = bytes; }
   void setClock(std::function<QDateTime()> now) { m_now = std::move(now); }
+  // How long after a refused take-over it is tried again (5 s; tests shorten it).
+  static void setMigrationRetryMs(int ms) { s_migrationRetryMs = ms; }
 
   // Tests stand in for `niri` and `hyprctl`.
   static void setConfigTools(const std::optional<CaptureShortcutConfig::Tools>& tools);
@@ -100,6 +103,9 @@ private:
     bool checked = false;
     // What went wrong in setup, shown in it.
     QString error;
+    // The shortcut it saves is with the plugin's MC: setup finishes once the
+    // MC takes it, and says so if it does not.
+    bool saving = false;
   };
 
   // The compositor config change under review, and how the last one went.
@@ -130,9 +136,19 @@ private:
   QJsonObject pluginEntry() const;
   bool pluginGoverns() const;
   bool pluginRunning() const;
+  // Sends `save` to the plugin on its MC; its answer sends what changed
+  // meanwhile, and settles a shortcut setup is saving.
+  void sendPluginSave(const SnapShotPendingSettings::Save& save);
+  // The MC answered the save of setup's shortcut (`refused`: why not): setup
+  // finishes, or keeps the shortcut to save again and says why.
+  void shortcutSaved(const std::optional<QString>& refused);
   void migrateDeviceSettings();
-  // The old rows back to their defaults: the plugin holds them now.
-  void clearDeviceSettings();
+  // The MC refused the take-over: the rows stay, and it is tried again a
+  // little later, as a new listing would, a few times in a row.
+  void migrationRefused();
+  // The old rows back to their defaults, the plugin holding them now: each one
+  // still as it was moved (`rows`), so one changed since keeps its value.
+  void clearDeviceSettings(const QList<QPair<QString, QJsonValue>>& rows);
   bool enabled() const;
   QJsonObject savedShortcut() const;
   bool mac() const;
@@ -194,10 +210,15 @@ private:
   ShellBridge* m_bridge;
   McClient* m_client;
   ShellStore* m_store;
-  // Plugin settings saved but not yet read back from the MC's listing.
+  // Plugin settings saved but not yet answered by the MC.
   SnapShotPendingSettings m_pluginPending;
   // A take-over of the old rows is out.
   bool m_pluginMigrationSent = false;
+  // Take-overs the MC refused in a row, each tried again by m_migrationRetry
+  // up to three times; then a new listing offers it again.
+  int m_pluginMigrationRefused = 0;
+  QTimer m_migrationRetry;
+  static inline int s_migrationRetryMs = 5000;
   QPointer<SnapShotBackend> m_backend;
   bool m_active = false;
   std::function<QDateTime()> m_now;
