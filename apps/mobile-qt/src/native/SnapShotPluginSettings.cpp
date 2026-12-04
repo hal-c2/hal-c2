@@ -7,36 +7,82 @@ std::optional<QJsonValue> SnapShotPendingSettings::value(const QString& environm
   return m_values.value(key);
 }
 
-std::optional<SnapShotPendingSettings::Save> SnapShotPendingSettings::save(const QString& environment,
-                                                                          const QString& key,
-                                                                          const QJsonValue& value) {
-  if (environment != m_environment) {
-    m_environment = environment;
-    m_values = {};
-    m_queued = {};
-  }
+void SnapShotPendingSettings::save(const QString& environment, const QString& key, const QJsonValue& value) {
+  on(environment);
   m_values.insert(key, value);
   m_queued.insert(key, value);
-  return next();
 }
 
-std::optional<SnapShotPendingSettings::Save> SnapShotPendingSettings::answered(const QString& environment,
-                                                                              quint64 attempt) {
-  if (!m_sending || m_sending->environment != environment || m_sending->attempt != attempt) return std::nullopt;
-  const QStringList keys = m_sending->keys;
-  m_sending.reset();
-  if (environment == m_environment) {
-    for (const QString& key : keys) {
-      if (!m_queued.contains(key)) m_values.remove(key);
-    }
+std::optional<quint64> SnapShotPendingSettings::takeOver(const QString& environment, const QJsonObject& settings) {
+  on(environment);
+  bool took = false;
+  for (auto it = settings.begin(); it != settings.end(); ++it) {
+    if (m_values.contains(it.key())) continue;
+    m_values.insert(it.key(), it.value());
+    m_queued.insert(it.key(), it.value());
+    took = true;
   }
-  return next();
+  if (!took) return std::nullopt;
+  return m_attempt + 1;
+}
+
+std::optional<quint64> SnapShotPendingSettings::carrier(const QString& environment, const QString& key) const {
+  if (environment != m_environment) return std::nullopt;
+  if (m_queued.contains(key)) return m_attempt + 1;
+  if (m_sending && m_sending->environment == environment && !m_sending->taken && m_sending->sent.contains(key))
+    return m_sending->attempt;
+  return std::nullopt;
+}
+
+bool SnapShotPendingSettings::waiting(const QString& environment, quint64 attempt) const {
+  if (environment == m_environment && !m_queued.isEmpty() && attempt == m_attempt + 1) return true;
+  return m_sending && m_sending->environment == environment && m_sending->attempt == attempt && !m_sending->taken;
+}
+
+void SnapShotPendingSettings::answered(const QString& environment, quint64 attempt, const std::optional<QJsonObject>& taken) {
+  if (!m_sending || m_sending->environment != environment || m_sending->attempt != attempt || m_sending->taken) return;
+  Sending sending = std::move(*m_sending);
+  m_sending.reset();
+  if (!taken || sending.dropped || environment != m_environment) {
+    if (environment == m_environment) settle(sending.sent);
+    return;
+  }
+  QJsonObject held;
+  for (auto it = sending.sent.begin(); it != sending.sent.end(); ++it)
+    held.insert(it.key(), taken->contains(it.key()) ? taken->value(it.key()) : it.value());
+  for (const QJsonObject& heard : sending.heard) {
+    if (Sending::shown(heard, held)) return settle(held);
+  }
+  for (auto it = held.begin(); it != held.end(); ++it) {
+    if (!m_queued.contains(it.key())) m_values.insert(it.key(), it.value());
+  }
+  sending.heard.clear();
+  sending.taken = held;
+  m_sending = std::move(sending);
+}
+
+bool SnapShotPendingSettings::listed(const QString& environment, const QJsonObject& settings) {
+  if (!m_sending || m_sending->environment != environment) return false;
+  const QJsonObject listing = m_sending->of(settings);
+  if (!m_sending->taken) {
+    if (m_sending->heard.isEmpty() || m_sending->heard.last() != listing) m_sending->heard.append(listing);
+    return false;
+  }
+  if (!Sending::shown(listing, *m_sending->taken)) return false;
+  const QJsonObject keys = *m_sending->taken;
+  m_sending.reset();
+  settle(keys);
+  return true;
 }
 
 void SnapShotPendingSettings::unlisted(const QString& environment) {
-  if (environment != m_environment) return;
-  m_values = {};
-  m_queued = {};
+  if (environment == m_environment) {
+    m_values = {};
+    m_queued = {};
+  }
+  if (!m_sending || m_sending->environment != environment) return;
+  if (m_sending->taken) m_sending.reset();
+  else m_sending->dropped = true;
 }
 
 std::optional<SnapShotPendingSettings::Save> SnapShotPendingSettings::next() {
@@ -44,8 +90,42 @@ std::optional<SnapShotPendingSettings::Save> SnapShotPendingSettings::next() {
   ++m_attempt;
   QJsonObject settings;
   std::swap(settings, m_queued);
-  m_sending = Sending{m_environment, m_attempt, settings.keys()};
+  m_sending = Sending{m_environment, m_attempt, settings, std::nullopt, {}, false};
   return Save{m_environment, m_attempt, settings};
+}
+
+std::optional<QString> SnapShotPendingSettings::sendingTo() const {
+  if (!m_sending) return std::nullopt;
+  return m_sending->environment;
+}
+
+void SnapShotPendingSettings::on(const QString& environment) {
+  if (environment == m_environment) return;
+  m_environment = environment;
+  m_values = {};
+  m_queued = {};
+  if (m_sending && m_sending->taken) m_sending.reset();
+}
+
+void SnapShotPendingSettings::settle(const QJsonObject& keys) {
+  for (auto it = keys.begin(); it != keys.end(); ++it) {
+    if (!m_queued.contains(it.key())) m_values.remove(it.key());
+  }
+}
+
+QJsonObject SnapShotPendingSettings::Sending::of(const QJsonObject& settings) const {
+  QJsonObject listed;
+  // A key the listing lacks reads null, as QJsonObject drops an undefined one.
+  for (auto it = sent.begin(); it != sent.end(); ++it)
+    listed.insert(it.key(), settings.contains(it.key()) ? settings.value(it.key()) : QJsonValue(QJsonValue::Null));
+  return listed;
+}
+
+bool SnapShotPendingSettings::Sending::shown(const QJsonObject& listed, const QJsonObject& taken) {
+  for (auto it = taken.begin(); it != taken.end(); ++it) {
+    if (listed.value(it.key()) != it.value()) return false;
+  }
+  return true;
 }
 
 namespace snapShotPlugin {

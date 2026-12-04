@@ -82,6 +82,9 @@ signals:
   // An environment's listing came or went: what pluginEntry answers may have
   // changed.
   void listingChanged();
+  // `environment` sent a listing, or its plugins were dropped: emitted for
+  // each, in the order the MC sent them, before listingChanged.
+  void listed(const QString& environment);
   void answered(int request, const QVariant& result, const QString& error);
   void published(int watch, const QVariant& value);
 

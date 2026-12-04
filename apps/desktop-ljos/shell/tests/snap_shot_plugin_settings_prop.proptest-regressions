@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 962d79fdcb3b6695531cbd8dddc79a8546558259f1fefa861b4737b61fd46050 # shrinks to ops = [Save { key: 0, value: 1 }, Handle { env: 0, ok: true }, Deliver { env: 0, answer: true }], answers_first = false
+cc aa1f6231096844bb18bdff10a1172db2a1c691e906794c601e23c5ace69eab8c # shrinks to ops = [Save { key: 0, value: 0 }, Handle { env: 0, ok: true }, Deliver { env: 0, answer: false }], answers_first = false

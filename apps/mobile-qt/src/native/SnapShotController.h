@@ -103,9 +103,10 @@ private:
     bool checked = false;
     // What went wrong in setup, shown in it.
     QString error;
-    // The shortcut it saves is with the plugin's MC: setup finishes once the
-    // MC takes it, and says so if it does not.
-    bool saving = false;
+    // The save carrying the shortcut it saves to the plugin (its MC and
+    // attempt): setup finishes once the MC takes that save, and says so if it
+    // does not.
+    std::optional<QPair<QString, quint64>> saving;
   };
 
   // The compositor config change under review, and how the last one went.
@@ -136,13 +137,22 @@ private:
   QJsonObject pluginEntry() const;
   bool pluginGoverns() const;
   bool pluginRunning() const;
-  // Sends `save` to the plugin on its MC; its answer sends what changed
-  // meanwhile, and settles a shortcut setup is saving.
-  void sendPluginSave(const SnapShotPendingSettings::Save& save);
+  // Sends what is queued for the plugin, once the save out is answered and
+  // listed.
+  void sendPluginSaves();
+  // The MC answered save `attempt` on `environment` (`refused`: why not;
+  // `taken`: the plugin's settings it holds after taking it): settles setup's
+  // shortcut or the take-over if that save carried them.
+  void pluginSaved(const QString& environment, quint64 attempt, const std::optional<QString>& refused, const QJsonObject& taken);
+  // Each listing `environment` sent, or the plugin dropped from it, in order.
+  void pluginsListed(const QString& environment);
   // The MC answered the save of setup's shortcut (`refused`: why not): setup
   // finishes, or keeps the shortcut to save again and says why.
   void shortcutSaved(const std::optional<QString>& refused);
   void migrateDeviceSettings();
+  // The MC took the take-over's save (`rows`: the old rows as moved): the
+  // plugin is turned on, then the rows cleared.
+  void turnOnTakenOver(const QString& environment, const QList<QPair<QString, QJsonValue>>& rows);
   // The MC refused the take-over: the rows stay, and it is tried again a
   // little later, as a new listing would, a few times in a row.
   void migrationRefused();
@@ -214,6 +224,14 @@ private:
   SnapShotPendingSettings m_pluginPending;
   // A take-over of the old rows is out.
   bool m_pluginMigrationSent = false;
+  // The take-over's save while it is unanswered: its MC, attempt and the old
+  // rows as moved.
+  struct Migration {
+    QString environment;
+    quint64 attempt = 0;
+    QList<QPair<QString, QJsonValue>> rows;
+  };
+  std::optional<Migration> m_pluginMigration;
   // Take-overs the MC refused in a row, each tried again by m_migrationRetry
   // up to three times; then a new listing offers it again.
   int m_pluginMigrationRefused = 0;

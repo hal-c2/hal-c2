@@ -585,7 +585,8 @@ fn a_refused_take_over_keeps_the_device_rows_and_is_offered_again() {
     assert_eq!(setting(&hub, "snapShotShortcut"), chord3());
     // The next listing offers them again; a refused enable keeps them too.
     list(&hub, snapshot_entry("disabled", json!({}), false));
-    assert_eq!(sent(&hub, "plugins.saveSettings").len(), 2);
+    let saves = sent(&hub, "plugins.saveSettings");
+    assert_eq!(saves.len(), 2);
     hub.mc
         .answer(&hub.engine, "plugins.saveSettings", Ok(json!(null)));
     hub.mc.answer(
@@ -594,8 +595,17 @@ fn a_refused_take_over_keeps_the_device_rows_and_is_offered_again() {
         Err(hal_c2_shell::mc::McError::new("Snap Shot cannot start")),
     );
     assert_eq!(setting(&hub, "snapShotEnabled"), json!(true));
-    list(&hub, snapshot_entry("disabled", json!({}), false));
-    assert_eq!(sent(&hub, "plugins.saveSettings").len(), 3);
+    // The next listing offers it again: the MC holds what it took, so
+    // what is left is turning the plugin on, and the rows stay till then.
+    list(
+        &hub,
+        snapshot_entry("disabled", saves[1]["settings"].clone(), false),
+    );
+    assert_eq!(sent(&hub, "plugins.enable").len(), 2);
+    assert_eq!(setting(&hub, "snapShotEnabled"), json!(true));
+    hub.mc
+        .answer(&hub.engine, "plugins.enable", Ok(json!(null)));
+    assert_eq!(setting(&hub, "snapShotEnabled"), json!(false));
 }
 
 #[test]
@@ -726,6 +736,34 @@ fn a_saved_setting_gives_way_to_the_listing_once_the_mc_has_it() {
 }
 
 #[test]
+fn a_save_answered_before_its_listing_keeps_its_value() {
+    let (hub, _) = rig(
+        "pending-answer-first",
+        Session {
+            feedback_available: true,
+            ..portal("hyprland")
+        },
+    );
+    list_snapshot(&hub, "running");
+    hub.dispatch("snapShot.set", json!({"key": "flash", "value": false}));
+    // The answer comes before the listing of the change: the listing in
+    // hand is older than the save, and does not show through.
+    let taken = snapshot_entry(
+        "running",
+        json!({"enabled": true, "shortcut": chord3(), "flash": false}),
+        true,
+    );
+    hub.mc
+        .answer(&hub.engine, "plugins.saveSettings", Ok(taken.clone()));
+    assert_eq!(page(&hub)["flash"]["checked"], false);
+    list(&hub, taken);
+    assert_eq!(page(&hub)["flash"]["checked"], false);
+    // From that listing on, another client's change shows.
+    list_snapshot(&hub, "running");
+    assert_eq!(page(&hub)["flash"]["checked"], true);
+}
+
+#[test]
 fn saves_go_one_at_a_time_and_the_next_carries_the_latest() {
     let (hub, _) = rig(
         "pending-queued",
@@ -748,7 +786,18 @@ fn saves_go_one_at_a_time_and_the_next_carries_the_latest() {
     assert_eq!(page(&hub)["animations"]["checked"], false);
     hub.mc
         .answer(&hub.engine, "plugins.saveSettings", Ok(json!(null)));
-    // An answer to the older save does not undo the newer value.
+    // An answer to the older save does not undo the newer value, and the
+    // next waits for the older one's listing.
+    assert_eq!(page(&hub)["flash"]["checked"], true);
+    assert_eq!(sent(&hub, "plugins.saveSettings").len(), 1);
+    list(
+        &hub,
+        snapshot_entry(
+            "running",
+            json!({"enabled": true, "shortcut": chord3(), "flash": false}),
+            true,
+        ),
+    );
     assert_eq!(page(&hub)["flash"]["checked"], true);
     let saves = sent(&hub, "plugins.saveSettings");
     assert_eq!(saves.len(), 2);
@@ -803,6 +852,105 @@ fn a_row_changed_while_the_take_over_was_out_keeps_its_value() {
         .answer(&hub.engine, "plugins.enable", Ok(json!(null)));
     assert_eq!(setting(&hub, "snapShotShortcut"), chord());
     assert_eq!(setting(&hub, "snapShotEnabled"), json!(false));
+}
+
+#[test]
+fn capture_switched_off_while_the_take_over_is_out_stays_off() {
+    let (hub, desktop) = rig("take-over-then-off", portal("hyprland"));
+    set(&hub, "snapShotShortcut", chord3());
+    set(&hub, "snapShotEnabled", json!(true));
+    document(&hub, json!({}));
+    list(&hub, snapshot_entry("disabled", json!({}), false));
+    let saves = sent(&hub, "plugins.saveSettings");
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0]["settings"]["enabled"], true);
+    // The user switches capture off while the take-over is out: the switch
+    // waits for it, and goes after it.
+    hub.dispatch("snapShot.enable", json!({"on": false}));
+    assert_eq!(page(&hub)["switchOn"], false);
+    assert_eq!(sent(&hub, "plugins.saveSettings").len(), 1);
+    hub.mc
+        .answer(&hub.engine, "plugins.saveSettings", Ok(json!(null)));
+    assert_eq!(page(&hub)["switchOn"], false);
+    list(
+        &hub,
+        snapshot_entry("disabled", saves[0]["settings"].clone(), false),
+    );
+    assert_eq!(page(&hub)["switchOn"], false);
+    let saves = sent(&hub, "plugins.saveSettings");
+    assert_eq!(
+        saves.last().unwrap(),
+        &json!({"id": "snapshot", "settings": {"enabled": false}})
+    );
+    hub.mc
+        .answer(&hub.engine, "plugins.enable", Ok(json!(null)));
+    hub.mc
+        .answer(&hub.engine, "plugins.saveSettings", Ok(json!(null)));
+    list(
+        &hub,
+        snapshot_entry(
+            "running",
+            json!({"enabled": false, "shortcut": chord3()}),
+            true,
+        ),
+    );
+    assert_eq!(page(&hub)["switchOn"], false);
+    assert!(desktop.borrow().bound.is_none());
+}
+
+#[test]
+fn setup_waits_for_the_save_that_carries_its_shortcut() {
+    let (hub, _) = rig("record-plugin-queued", portal("gnome"));
+    list_snapshot(&hub, "running");
+    // A shortcut saved from the page is out when setup saves another.
+    hub.dispatch("snapShot.record.start", json!({}));
+    hub.dispatch(
+        "snapShot.record.key",
+        json!({"key": 0x34, "modifiers": 0x0400_0000 | 0x0200_0000}),
+    );
+    hub.dispatch("snapShot.shortcut.save", json!({}));
+    assert_eq!(sent(&hub, "plugins.saveSettings").len(), 1);
+    hub.dispatch("snapShot.setup.open", json!({"step": "shortcut"}));
+    hub.dispatch("snapShot.record.start", json!({}));
+    hub.dispatch(
+        "snapShot.record.key",
+        json!({"key": 0x32, "modifiers": 0x0400_0000 | 0x0200_0000}),
+    );
+    hub.dispatch("snapShot.setup.done", json!({}));
+    assert_eq!(page(&hub)["wizard"]["doneEnabled"], false);
+    assert_eq!(sent(&hub, "plugins.saveSettings").len(), 1);
+    // The earlier save is taken: setup's is still to go.
+    let earlier = sent(&hub, "plugins.saveSettings")[0]["settings"]["shortcut"].clone();
+    hub.mc
+        .answer(&hub.engine, "plugins.saveSettings", Ok(json!(null)));
+    assert!(!page(&hub)["wizard"].is_null());
+    assert_eq!(page(&hub)["wizard"]["doneEnabled"], false);
+    list(
+        &hub,
+        snapshot_entry(
+            "running",
+            json!({"enabled": true, "shortcut": earlier}),
+            true,
+        ),
+    );
+    let saves = sent(&hub, "plugins.saveSettings");
+    assert_eq!(saves.len(), 2);
+    assert_eq!(saves[1]["settings"]["shortcut"], chord());
+    hub.mc.answer(
+        &hub.engine,
+        "plugins.saveSettings",
+        Err(hal_c2_shell::mc::McError::new(
+            "settings.json cannot be written",
+        )),
+    );
+    // Refused: setup stays open, says so, and keeps its shortcut.
+    let wizard = page(&hub)["wizard"].clone();
+    assert_eq!(
+        wizard["details"],
+        "Couldn't save the shortcut. settings.json cannot be written"
+    );
+    assert_eq!(wizard["doneEnabled"], true);
+    assert_eq!(page(&hub)["shortcut"]["keys"], "Ctrl+Shift+2");
 }
 
 #[test]

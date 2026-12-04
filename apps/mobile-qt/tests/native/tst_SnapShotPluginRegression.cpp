@@ -19,6 +19,12 @@
 //   changed.
 // - A refused take-over waited for the next listing; a late one cleared rows
 //   the user had changed since; setup closed before the MC took its shortcut.
+// - The MC answers a save and lists the change from different processes, so
+//   an answer heard before its listing showed the older listing in hand.
+// - The take-over went out beside the saves, so capture switched off while it
+//   was out could be taken back on.
+// - Setup finished on the answer to any save carrying a shortcut, so an
+//   earlier one's closed it and a refusal of setup's own went unseen.
 
 #include <QtTest>
 
@@ -153,6 +159,17 @@ struct Rig {
     return bridge.state()->value(QStringLiteral("snapShot")).toMap().value(toggle).toMap().value(QStringLiteral("checked")).toBool();
   }
   bool flash() const { return checked(QStringLiteral("flash")); }
+  bool switchOn() const { return bridge.state()->value(QStringLiteral("snapShot")).toMap().value(QStringLiteral("switchOn")).toBool(); }
+  // Waits until the client has heard all the MC sent so far: a round trip
+  // on the same socket is answered after it.
+  void heardOut() {
+    mc.onRpc(QStringLiteral("test.roundTrip"), [this](const FakeMc::Rpc& rpc) { mc.reply(rpc, QJsonObject()); });
+    bool back = false;
+    QObject context;
+    native.client()->call(&context, native.client()->environment(), QStringLiteral("test.roundTrip"), QJsonObject(),
+                          [&back](const QJsonValue&, const std::optional<QString>&) { back = true; });
+    QTRY_VERIFY(back);
+  }
   QVariantMap wizard() const { return bridge.state()->value(QStringLiteral("snapShot")).toMap().value(QStringLiteral("wizard")).toMap(); }
   void dispatch(const char* action, const QVariantMap& payload = {}) {
     bridge.dispatch(QStringLiteral("snapShot.") + QString::fromLatin1(action), payload);
@@ -284,6 +301,10 @@ private slots:
     QTRY_VERIFY(rig.flash());
     QVERIFY(rig.checked(QStringLiteral("animations")));
     rig.mc.reply(held.first(), QJsonObject());
+    // The next waits for the listing of the one out as well.
+    rig.heardOut();
+    QCOMPARE(held.size(), 1);
+    rig.list(entry(QStringLiteral("running"), true, {{QStringLiteral("animations"), false}, {QStringLiteral("flash"), false}}));
     QTRY_COMPARE(held.size(), 2);
     QCOMPARE(held.last().payload.value(QLatin1String("settings")).toObject(),
              (QJsonObject{{QStringLiteral("animations"), true}, {QStringLiteral("flash"), true}}));
@@ -322,6 +343,109 @@ private slots:
                    {{QStringLiteral("enabled"), true}, {QStringLiteral("animations"), false}, {QStringLiteral("shortcut"), shortcut}}));
     rig.mc.reply(held.last(), QJsonObject());
     QTRY_VERIFY(rig.wizard().isEmpty());
+  }
+
+  void aSaveAnsweredBeforeItsListingKeepsItsValue() {
+    Rig rig{entry(QStringLiteral("running"), true, kAnimationsOff)};
+    QList<FakeMc::Rpc> held;
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&held](const FakeMc::Rpc& rpc) { held.append(rpc); });
+    rig.start({});
+    rig.openPage();
+    rig.awaitListing();
+    QTRY_VERIFY(rig.flash());
+    rig.dispatch("set", {{QStringLiteral("key"), QStringLiteral("flash")}, {QStringLiteral("value"), false}});
+    QTRY_COMPARE(held.size(), 1);
+    // The answer comes before the listing of the change: the listing in hand
+    // is older than the save, and does not show through.
+    QJsonObject listed = kAnimationsOff;
+    listed.insert(QStringLiteral("flash"), false);
+    const QJsonObject taken = entry(QStringLiteral("running"), true, listed);
+    rig.mc.reply(held.first(), taken);
+    rig.heardOut();
+    QVERIFY(!rig.flash());
+    rig.list(taken);
+    rig.heardOut();
+    QVERIFY(!rig.flash());
+    // From that listing on, another client's change shows.
+    rig.list(entry(QStringLiteral("running"), true, kAnimationsOff));
+    QTRY_VERIFY(rig.flash());
+  }
+
+  void captureSwitchedOffWhileTheTakeOverIsOutStaysOff() {
+    Rig rig{entry(QStringLiteral("disabled"), false, {})};
+    rig.document({});
+    QList<FakeMc::Rpc> held;
+    QList<FakeMc::Rpc> enables;
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&held](const FakeMc::Rpc& rpc) { held.append(rpc); });
+    rig.mc.onRpc(QStringLiteral("plugins.enable"), [&enables](const FakeMc::Rpc& rpc) { enables.append(rpc); });
+    rig.start({{QStringLiteral("snapShotEnabled"), true}, {QStringLiteral("snapShotShortcut"), kCustom}});
+    QTRY_COMPARE(held.size(), 1);
+    const QJsonObject moved = held.first().payload.value(QLatin1String("settings")).toObject();
+    QCOMPARE(moved.value(QLatin1String("enabled")).toBool(), true);
+    // The user switches capture off while the take-over is out: the switch
+    // waits for it, and goes after it.
+    rig.dispatch("enable", {{QStringLiteral("on"), false}});
+    QVERIFY(!rig.switchOn());
+    rig.mc.reply(held.first(), QJsonObject());
+    QTRY_COMPARE(enables.size(), 1);
+    QCOMPARE(held.size(), 1);
+    QVERIFY(!rig.switchOn());
+    rig.list(entry(QStringLiteral("disabled"), false, moved));
+    QTRY_COMPARE(held.size(), 2);
+    QCOMPARE(held.last().payload.value(QLatin1String("settings")).toObject(), (QJsonObject{{QStringLiteral("enabled"), false}}));
+    rig.mc.reply(enables.first(), QJsonObject());
+    rig.mc.reply(held.last(), QJsonObject());
+    QJsonObject now = moved;
+    now.insert(QStringLiteral("enabled"), false);
+    rig.list(entry(QStringLiteral("running"), true, now));
+    // The rows are cleared, the plugin holding them, and capture stays off.
+    QTRY_VERIFY(!rig.settings()->setting(QStringLiteral("snapShotEnabled")).toBool());
+    rig.heardOut();
+    QVERIFY(!rig.switchOn());
+    QCOMPARE(rig.calls("plugins.saveSettings").size(), 2);
+  }
+
+  void setupWaitsForTheSaveThatCarriesItsShortcut() {
+    Rig rig{entry(QStringLiteral("running"), true, {{QStringLiteral("enabled"), true}, {QStringLiteral("animations"), false}})};
+    QList<FakeMc::Rpc> held;
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&held](const FakeMc::Rpc& rpc) { held.append(rpc); });
+    rig.start({});
+    rig.openPage();
+    rig.awaitListing();
+    const auto shortcut = [&rig] {
+      return rig.bridge.state()->value(QStringLiteral("snapShot")).toMap().value(QStringLiteral("shortcut")).toMap();
+    };
+    // A shortcut saved from the page is out when setup saves another.
+    rig.dispatch("record.start");
+    rig.dispatch("record.key", {{QStringLiteral("key"), int(Qt::Key_F8)}, {QStringLiteral("modifiers"), int(Qt::ControlModifier | Qt::AltModifier)}});
+    QTRY_VERIFY(shortcut().value(QStringLiteral("canSave")).toBool());
+    rig.dispatch("shortcut.save");
+    QTRY_COMPARE(held.size(), 1);
+    const QJsonObject earlier = held.first().payload.value(QLatin1String("settings")).toObject().value(QLatin1String("shortcut")).toObject();
+    QCOMPARE(earlier.value(QLatin1String("key")).toString(), QStringLiteral("f8"));
+    rig.dispatch("setup.open", {{QStringLiteral("step"), QStringLiteral("shortcut")}});
+    QTRY_VERIFY(!rig.wizard().isEmpty());
+    rig.dispatch("record.start");
+    rig.dispatch("record.key", {{QStringLiteral("key"), int(Qt::Key_F9)}, {QStringLiteral("modifiers"), int(Qt::ControlModifier | Qt::AltModifier)}});
+    QTRY_VERIFY(rig.wizard().value(QStringLiteral("doneEnabled")).toBool());
+    rig.dispatch("setup.done");
+    QVERIFY(!rig.wizard().value(QStringLiteral("doneEnabled")).toBool());
+    // The earlier save is taken: setup's is still to go.
+    rig.mc.reply(held.first(), QJsonObject());
+    rig.heardOut();
+    QCOMPARE(held.size(), 1);
+    QVERIFY(!rig.wizard().isEmpty());
+    QVERIFY(!rig.wizard().value(QStringLiteral("doneEnabled")).toBool());
+    rig.list(entry(QStringLiteral("running"), true,
+                   {{QStringLiteral("enabled"), true}, {QStringLiteral("animations"), false}, {QStringLiteral("shortcut"), earlier}}));
+    QTRY_COMPARE(held.size(), 2);
+    const QJsonObject setups = held.last().payload.value(QLatin1String("settings")).toObject().value(QLatin1String("shortcut")).toObject();
+    QCOMPARE(setups.value(QLatin1String("key")).toString(), QStringLiteral("f9"));
+    rig.mc.refuse(held.last(), QStringLiteral("settings.json cannot be written"));
+    // Refused: setup stays open, says so, and keeps its shortcut.
+    QTRY_COMPARE(rig.wizard().value(QStringLiteral("details")).toString(),
+                 QStringLiteral("Couldn't save the shortcut. settings.json cannot be written"));
+    QVERIFY(rig.wizard().value(QStringLiteral("doneEnabled")).toBool());
   }
 
   void captureSavedOffOnThePluginIsNotTakenOver() {

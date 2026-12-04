@@ -52,10 +52,14 @@ const KEY: &str = "mcPlugins";
 /// What is told when something the controller keeps has changed.
 type Listener = Rc<dyn Fn(&Engine)>;
 
+/// What is told of each listing an environment sends.
+type ListedListener = Rc<dyn Fn(&Engine, &str, &[Json])>;
+
 #[derive(Default)]
 struct Listeners {
     pages: RefCell<Vec<Listener>>,
     running: RefCell<Vec<Listener>>,
+    listed: RefCell<Vec<ListedListener>>,
 }
 
 #[derive(Default)]
@@ -84,6 +88,18 @@ pub fn on_running_changed(engine: &Engine, f: impl Fn(&Engine) + 'static) {
     engine
         .extension::<Listeners>()
         .running
+        .borrow_mut()
+        .push(Rc::new(f));
+}
+
+/// Runs `f` with each listing of an environment's plugins, in the order the
+/// MC sent them, and with none once the environment's plugins are dropped:
+/// what one listing showed is not lost to the next, as it can be to a
+/// handler that reads [`plugin_entry`] later.
+pub fn on_listed(engine: &Engine, f: impl Fn(&Engine, &str, &[Json]) + 'static) {
+    engine
+        .extension::<Listeners>()
+        .listed
         .borrow_mut()
         .push(Rc::new(f));
 }
@@ -173,6 +189,16 @@ fn ask_mc(
                 done(engine, Err(McError::new("not connected")));
             });
         }
+    }
+}
+
+fn listed(engine: &Engine, environment: &str, plugins: &[Json]) {
+    let listeners = engine.extension::<Listeners>().listed.borrow().clone();
+    for listener in listeners {
+        let (environment, plugins) = (environment.to_owned(), plugins.to_vec());
+        Bridge::of(engine).defer(engine, move |engine| {
+            listener(engine, &environment, &plugins)
+        });
     }
 }
 
@@ -710,6 +736,7 @@ impl McPlugin {
         for (environment, id) in gone {
             self.mc.unsubscribe(id);
             self.plugins.remove(&environment);
+            listed(engine, &environment, &[]);
             // What could not be fetched from it is asked for again once it
             // is back.
             let prefix = format!("{environment}/");
@@ -741,6 +768,7 @@ impl McPlugin {
                     me.run_after(engine, move |c, engine| {
                         // Recorded first, as the publish the files set off reads it.
                         c.plugins.insert(followed.clone(), plugins.clone());
+                        listed(engine, &followed, &plugins);
                         for entry in &plugins {
                             c.fetch(&followed, entry);
                         }
