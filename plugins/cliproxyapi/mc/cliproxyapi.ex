@@ -29,8 +29,9 @@ defmodule HalC2Plugins.CliProxyApi do
   """
 
   use GenServer
-  @behaviour HalC2.Plugins.Extension
-  @behaviour HalC2.Plugins.UsageLimitSource
+  @behaviour HalC2.Plugins.Kind
+  @behaviour HalC2.Plugins.Extension.Own
+  @behaviour HalC2.Plugins.UsageLimitSource.Own
 
   alias HalC2.Plugins.Host
   alias HalC2Plugins.CliProxyApi.{Api, Hubs, Instances, Proxy, Release, Usage, UsageLimits}

@@ -1,0 +1,8 @@
+{
+  "name": "@hal-c2/cursor-acp-release",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cursor/sdk": "1.2.0"
+  }
+}

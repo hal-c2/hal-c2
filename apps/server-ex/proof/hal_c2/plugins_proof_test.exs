@@ -83,6 +83,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.export_traces/1" =>
         "hands a client trace payload to the running exporters in the caller's process",
       "HalC2.Plugins.trace_export_status/0" => @reads,
+      "HalC2.Plugins.speech_backends/0" => @reads,
+      "HalC2.Plugins.transcribe/2" => "runs a plugin's speech backend in the caller's process",
       "HalC2.Plugins.pull_requests/2" => "asks a plugin's git host in the caller's process",
       "HalC2.Plugins.usage_limit_sources/0" =>
         "asks each running usage-limit-source plugin in the caller's process; changes nothing the model keeps",

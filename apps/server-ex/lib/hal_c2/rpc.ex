@@ -278,6 +278,23 @@ defmodule HalC2.Rpc do
   def handle("review.getDiffFileContents", input), do: HalC2.Review.file_contents(input)
   def handle("pullRequests." <> method, input), do: HalC2.PullRequests.handle(method, input)
   def handle("plugins." <> method, input), do: HalC2.Plugins.handle(method, input)
+
+  # A speech backend is a plugin kind (`HalC2.Plugins.SpeechBackend`): the
+  # composer lists this environment's running backends and sends a finished
+  # recording to the one the user chose on that device. With none running the
+  # list is empty and the composer offers no dictation here.
+  def handle("speech.backends", _input),
+    do: {:ok, %{"backends" => HalC2.Plugins.speech_backends()}}
+
+  def handle("speech.transcribe", %{"backend" => backend} = input)
+      when is_binary(backend) do
+    recording = Map.take(input, ~w(audio format language))
+    HalC2.Plugins.transcribe(backend, recording)
+  end
+
+  def handle("speech.transcribe", _input),
+    do: {:error, "speech.transcribe needs the backend the recording goes to."}
+
   def handle("git.resolvePullRequest", input), do: HalC2.PullRequests.Checkout.resolve(input)
 
   def handle("git.preparePullRequestThread", input),
@@ -483,7 +500,7 @@ defmodule HalC2.Rpc do
     assets.createUrl mcpApps.toolInfo mcpApps.readResource vcs.refreshStatus vcs.listRefs preview.list device.list device.detail
     slack.status slack.manifest integrations.aws.status space.list space.files.list space.page.exportMarkdown space.page.history
     space.page.version space.image.providers mermaid.render
-    flow.nodeTypes flow.run.value flow.mermaid
+    flow.nodeTypes flow.run.value flow.mermaid speech.backends
   )
   @pull_request_writes ~w(
     runAction update comment updateComment submitReview replyToThread setThreadResolution

@@ -272,6 +272,7 @@ defmodule HalC2.Steps.Plugins.Fixtures do
     "ntfy" => "NotificationChannel",
     "broken" => "NotificationChannel",
     "local-llama" => "TextGeneration",
+    "parrot" => "SpeechBackend",
     "acme-limits" => "UsageLimitSource",
     "other-limits" => "UsageLimitSource",
     "broken-limits" => "UsageLimitSource"
@@ -285,6 +286,7 @@ defmodule HalC2.Steps.Plugins.Fixtures do
   def kind("git host"), do: "gitHost"
   def kind("notification channel"), do: "notificationChannel"
   def kind("text-generation backend"), do: "textGeneration"
+  def kind("speech backend"), do: "speechBackend"
   def kind("usage limit source"), do: "usageLimitSource"
 
   @doc "The fixture's plugin module."
@@ -487,6 +489,23 @@ defmodule HalC2.Steps.Plugins.Fixtures do
       def notify(notification, settings) do
         if probe = Process.whereis(:hal_c2_plugin_probe), do: send(probe, {:notified, "ntfy", notification, settings})
         :ok
+      end
+    """
+  end
+
+  defp callbacks("parrot") do
+    ~S"""
+      def speech_capabilities(_settings),
+        do: %{"languages" => ["en", "de"], "streaming" => false, "maxSeconds" => 300}
+
+      def transcribe(%{"language" => "xx"}, _settings),
+        do: {:error, "Parrot cannot transcribe xx."}
+
+      def transcribe(recording, _settings) do
+        if probe = Process.whereis(:hal_c2_plugin_probe),
+          do: send(probe, {:transcribed, "parrot", recording})
+
+        {:ok, %{"text" => "run the tests", "language" => recording["language"] || "en"}}
       end
     """
   end
