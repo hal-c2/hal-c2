@@ -15,7 +15,7 @@ Feature: An idle desktop does no work
 
     # Left alone starts once the desktop has done what it was asked: offering to reconnect when no
     # MC answered, writing down what the user opened.
-    @backlog @desktop
+    @desktop
     Scenario: A desktop with no MC wakes zero times
       Given the desktop is open with no MC to connect to
       And the desktop has done what it was asked
@@ -26,7 +26,7 @@ Feature: An idle desktop does no work
     # The lease tells the MC a desktop is still here; the update check looks for a new version.
     # They are the only work a connected desktop schedules for itself. A thread last active weeks
     # ago reads "3w ago" all hour, so no label of it turns.
-    @backlog @desktop
+    @desktop
     Scenario: A connected desktop wakes only to renew its lease and check for updates
       Given the desktop is connected to its MC and shows a thread last active 3 weeks ago
       And the desktop has done what it was asked
@@ -36,7 +36,7 @@ Feature: An idle desktop does no work
   Rule: What the desktop calls off never happens
 
     # A notice that goes by itself schedules its going; dismissing it first calls that off.
-    @backlog @desktop
+    @desktop
     Scenario: Work the desktop scheduled and then called off never runs
       Given the desktop shows a notice "Copied" that goes by itself in 5 seconds
       When the user dismisses the toast "Copied"

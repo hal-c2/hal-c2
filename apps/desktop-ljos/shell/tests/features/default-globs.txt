@@ -7,6 +7,7 @@
 # held-outside-the-default-scope check; RATCHET is the proof.
 desktop/native-*.feature
 desktop/stage.feature
+desktop/idle.feature
 connections/cluster.feature
 timeline/streaming.feature
 timeline/tool-calls.feature

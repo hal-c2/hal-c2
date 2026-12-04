@@ -553,6 +553,9 @@ connections/local-cache.feature: The thread list and the open thread show before
 connections/local-cache.feature: What a client kept of one MC is not shown for another
 connections/pairing.feature: A new pairing link can only be copied while its page is open
 connections/pairing.feature: Pairing again with a fresh link replaces a lost session
+desktop/idle.feature: A connected desktop wakes only to renew its lease and check for updates
+desktop/idle.feature: A desktop with no MC wakes zero times
+desktop/idle.feature: Work the desktop scheduled and then called off never runs
 desktop/native-centre.feature: A reply whose turn failed but left a ready checkpoint cannot be reverted to
 desktop/native-centre.feature: A reply whose turn left no checkpoint cannot be reverted to
 desktop/native-composer.feature: /plan and /default switch the mode without sending
