@@ -16,6 +16,22 @@ defmodule HalC2.Auth.Dpop do
   def table, do: @proofs
 
   @doc """
+  Records that this VM booted at `now_seconds`: proofs made before it are refused
+  from here on. The replay table dies with the VM while DPoP sessions live in
+  SQLite, so without a cutoff a proof captured before a restart could be replayed
+  once after it, inside its five-minute window (#1034). `HalC2.Auth` calls this
+  when it creates the table fresh; a table the heir kept across an Auth crash
+  still holds its claims and needs no cutoff. A proof made in the boot second
+  itself is still judged by the table alone.
+  """
+  def note_boot(now_seconds),
+    do: :persistent_term.put({__MODULE__, :boot_cutoff}, now_seconds)
+
+  # The boot second of this VM, or 0 when none was noted (a table the heir kept,
+  # or code taken in place over a running MC).
+  defp boot_cutoff, do: :persistent_term.get({__MODULE__, :boot_cutoff}, 0)
+
+  @doc """
   Verifies and claims `proof` for a request; returns `{:ok, thumbprint}` or
   `{:error, reason}`. Options: `thumbprint` (the key the proof must use), `access_token`
   (for `ath`).
@@ -47,7 +63,11 @@ defmodule HalC2.Auth.Dpop do
          :ok <- check(htu == htu(url), :request_mismatch),
          :ok <- check(ath_ok?(claims, opts[:access_token]), :token_mismatch),
          :ok <- check(signed?("#{h}.#{p}", sig, x, y), :invalid_proof),
-         :ok <- check(iat <= now + 5 and now - iat <= @max_age, :time_window) do
+         :ok <-
+           check(
+             iat <= now + 5 and now - iat <= @max_age and iat >= boot_cutoff(),
+             :time_window
+           ) do
       {:ok, %{thumbprint: thumbprint, jti: jti, iat: iat}}
     else
       {:error, reason} when is_atom(reason) -> {:error, reason}

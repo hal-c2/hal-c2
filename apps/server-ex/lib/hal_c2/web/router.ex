@@ -161,7 +161,22 @@ defmodule HalC2.Web.Router do
   # `DPoP` proof for a token bound to the client's key. `scope` asks for fewer scopes.
   # A credential minted for one device key needs that key's proof.
   post "/oauth/token" do
+    # Failed exchanges are limited per client (#1037): at the limit the attempt
+    # is not even looked at, so it costs no proof verification or lookup.
+    case HalC2.Auth.ExchangeLimit.check(conn.remote_ip) do
+      :ok ->
+        token_exchange(conn)
+
+      {:error, retry_after} ->
+        conn
+        |> put_resp_header("retry-after", Integer.to_string(retry_after))
+        |> json(429, %{"error" => "temporarily_unavailable"})
+    end
+  end
+
+  defp token_exchange(conn) do
     params = conn.body_params
+    ip = conn.remote_ip
 
     with "urn:ietf:params:oauth:grant-type:token-exchange" <- params["grant_type"],
          "urn:hal-c2:params:oauth:token-type:environment-bootstrap" <-
@@ -179,6 +194,8 @@ defmodule HalC2.Web.Router do
              proof_jkt: proof[:thumbprint],
              proof: proof
            }) do
+      HalC2.Auth.ExchangeLimit.succeeded(ip)
+
       json(conn, 200, %{
         "access_token" => access,
         "issued_token_type" => "urn:ietf:params:oauth:token-type:access_token",
@@ -194,11 +211,14 @@ defmodule HalC2.Web.Router do
         json(conn, 400, %{"error" => "invalid_scope"})
 
       {:error, :dpop, reason} ->
+        HalC2.Auth.ExchangeLimit.failed(ip)
+
         conn
         |> put_resp_header("www-authenticate", "DPoP")
         |> json(401, auth_invalid("invalid_credential", reason))
 
       _ ->
+        HalC2.Auth.ExchangeLimit.failed(ip)
         json(conn, 400, %{"error" => "invalid_grant"})
     end
   end

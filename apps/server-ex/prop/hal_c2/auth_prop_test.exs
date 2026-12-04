@@ -7,7 +7,8 @@ defmodule HalC2.AuthPropTest do
   lifetime, never earlier; a WebSocket ticket opens one socket for a session that is still
   there; what expired is rejected, and `prune/0` drops it. Time is a fixed clock the
   commands advance. Restarting `HalC2.Auth` must keep every pairing token and session,
-  and forgets tickets and proof records (they live in ETS).
+  and forgets tickets and proof records (they live in ETS); a restarted Auth
+  refuses proofs made before it booted, since nothing remembers claiming them.
 
   A handle (an integer) names each token, session, ticket and proof, so a shrunk
   counterexample reads `exchange(3, 4, nil, nil)`. `HalC2.Prop.Auth` maps handles to
@@ -42,8 +43,10 @@ defmodule HalC2.AuthPropTest do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
         HalC2.Prop.scratch_home("auth")
-        HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
+        # The clock first: Auth notes its boot second from it, and proofs made
+        # before that second are refused (#1034).
         Reg.setup()
+        HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
         {history, state, result} = run_commands(__MODULE__, cmds)
         stop_sockets()
         Reg.teardown()
@@ -104,6 +107,9 @@ defmodule HalC2.AuthPropTest do
   def initial_state do
     %{
       clock: Reg.t0(),
+      # The boot second of the running Auth: proofs made before it are refused,
+      # since a fresh VM's replay table remembers nothing (#1034).
+      boot: div(Reg.t0(), 1000),
       next: 1,
       links: %{},
       links_seen: [],
@@ -265,12 +271,10 @@ defmodule HalC2.AuthPropTest do
   def precondition(state, {:call, _, :make_proof, [_, h, _, _, _]}),
     do: h in state.sessions_seen
 
-  # A proof an earlier run of Auth accepted is not sent again: the replay record died with
-  # that process (see the report on where the tables should live).
+  # A proof an earlier run of Auth accepted may be sent again: the boot cutoff
+  # refuses one made before this run booted, and `proof_outcome/3` says which.
   def precondition(state, {:call, _, :send_proof, [p, h]}),
-    do:
-      state.proofs[p] != nil and state.proofs[p].accepted != :forgotten and
-        h in state.sessions_seen
+    do: state.proofs[p] != nil and h in state.sessions_seen
 
   def precondition(state, {:call, _, :disconnect, [h]}), do: Map.get(state.sockets, h, 0) > 0
 
@@ -395,8 +399,10 @@ defmodule HalC2.AuthPropTest do
   def next_state(state, _r, {:call, _, :advance, [ms]}), do: %{state | clock: state.clock + ms}
 
   # A DPoP session's RPC or legacy ticket is bound for socket redemption; media is not.
+  # The token form buys a ticket only for a valid bearer session: a DPoP-bound
+  # token without its proof gets nothing (#1040).
   def next_state(state, _r, {:call, _, :issue_ticket, [t, via, h, use]}) do
-    if via == :token and not valid?(state, h) do
+    if via == :token and (not valid?(state, h) or state.sessions[h].key != nil) do
       state
     else
       expires = min(state.clock + @ticket_ttl, state.sessions[h].expires)
@@ -453,9 +459,19 @@ defmodule HalC2.AuthPropTest do
   end
 
   def next_state(state, _r, {:call, _, :restart, []}) do
-    # Tickets, proof records and socket registrations lived in the process.
+    # Tickets, proof records and socket registrations lived in the process. The
+    # new run's boot second refuses proofs made before it (#1034); one made in
+    # that very second is judged by the fresh table alone.
     proofs = Map.new(state.proofs, fn {p, proof} -> {p, %{proof | accepted: :forgotten}} end)
-    %{state | tickets: %{}, proofs: proofs, ticket_proofs: [], sockets: %{}}
+
+    %{
+      state
+      | tickets: %{},
+        proofs: proofs,
+        ticket_proofs: [],
+        sockets: %{},
+        boot: div(state.clock, 1000)
+    }
   end
 
   def next_state(state, _r, _call), do: state
@@ -515,7 +531,7 @@ defmodule HalC2.AuthPropTest do
       proof.variant in [:wrong_method, :wrong_url] -> :request_mismatch
       proof.variant == :wrong_ath or proof.h != as -> :token_mismatch
       proof.variant == :forged -> :invalid_proof
-      proof.iat > now + 5 or now - proof.iat > 300 -> :time_window
+      proof.iat > now + 5 or now - proof.iat > 300 or proof.iat < state.boot -> :time_window
       proof.accepted == true -> :replay
       true -> :ok
     end
@@ -617,7 +633,7 @@ defmodule HalC2.AuthPropTest do
   end
 
   def postcondition(state, {:call, _, :issue_ticket, [_t, via, h, _use]}, result) do
-    if via == :token and not valid?(state, h),
+    if via == :token and (not valid?(state, h) or state.sessions[h].key != nil),
       do: result == :error,
       else: result == {:ok, min(state.clock + @ticket_ttl, state.sessions[h].expires)}
   end
@@ -1085,8 +1101,10 @@ defmodule HalC2.AuthConcurrentPropTest do
     forall cmds <- parallel_commands(__MODULE__) do
       trap_exit do
         HalC2.Prop.scratch_home("auth-concurrent")
-        HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
+        # The clock first: Auth notes its boot second from it, and proofs made
+        # before that second are refused (#1034).
         Reg.setup()
+        HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
         seed()
         {history, state, result} = run_parallel_commands(__MODULE__, cmds)
         Reg.teardown()

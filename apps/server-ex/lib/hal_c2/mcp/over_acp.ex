@@ -56,6 +56,15 @@ defmodule HalC2.Mcp.OverAcp do
   @impl true
   def init(state), do: {:ok, state}
 
+  # What a crash report or `:sys.get_status/1` shows, the credential left out.
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, %{authorization: _} = state} -> {:state, %{state | authorization: :redacted}}
+      other -> other
+    end)
+  end
+
   @impl true
   def handle_call({:connect, server_id}, _from, state) do
     cond do

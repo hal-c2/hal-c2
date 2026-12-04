@@ -24,6 +24,25 @@ defmodule HalC2.McpBridgeTest do
     {bridge, fn -> Agent.get(lines, &Enum.reverse/1) end}
   end
 
+  # #1040: a crash report or `:sys.get_status/1` must not carry the bearer either
+  # MCP carrier holds in its state.
+  test "the bridge and the ACP carrier keep their credential out of their status" do
+    post = fn _e, _h, _b, _emit -> {:ok, 200, %{}} end
+    {bridge, _lines} = collect_bridge(post)
+    refute inspect(:sys.get_status(bridge)) =~ "Bearer"
+
+    {:ok, carrier} =
+      HalC2.Mcp.OverAcp.start_link(
+        endpoint: "http://mc.invalid/mcp",
+        authorization: "Bearer t0ken",
+        post: post,
+        delete: fn _e, _h -> :ok end
+      )
+
+    on_exit(fn -> if Process.alive?(carrier), do: GenServer.stop(carrier) end)
+    refute inspect(:sys.get_status(carrier)) =~ "Bearer"
+  end
+
   test "the bridge replays the session and protocol version the MC gave it" do
     {:ok, seen} = Agent.start_link(fn -> [] end)
 
