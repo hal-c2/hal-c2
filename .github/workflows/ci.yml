@@ -7,34 +7,38 @@ name: CI
 # until mc_check has passed, so a formatting slip costs a minute, not every runner the
 # repository may use at once. A job that fails can be re-run alone.
 #
-# A push to a pull request runs only the quick tier (mc_check, unit tests, the TUI): pushes
-# come often and each cancels the last, so a slow job there mostly runs on a commit no one
-# will merge. Properties, proofs and scenarios run once, in the merge queue, on the commit
-# that lands. A merge to main runs only mc_check, to save its build for pull requests.
+# A pull request runs only the quick tier (mc_check, unit tests, the TUI), and its
+# `CI result` is the one check main's ruleset requires. A merge to main runs only mc_check,
+# to save its build for pull requests.
 #
-# `CI result` is the one check main's ruleset requires, on the PR and again in GitHub's
-# merge queue (merge_group), which tests each entry on top of the entries ahead of it.
+# Properties, proofs and scenarios run on main instead, in the main check: every few hours
+# on what changed since `verified`, the last main commit that passed it, and nightly on
+# everything. A pass moves `verified` to the commit it checked; a failure opens an issue
+# labelled `main-check` (or comments on the open one) naming the failed jobs and the
+# commits since `verified` (main-check.sh).
 
 on:
   pull_request:
-  merge_group:
   push:
     branches:
       - main
-  # Every job, proofs included, whatever changed: what no commit changes (the runner image,
-  # a flake in a proof) still gets looked at. Not Maude's latest release, which `mix proof`
-  # installs only if the build it restored has none.
+  # The nightly run is every job, proofs included, whatever changed: what no commit changes
+  # (the runner image, a flake in a proof) still gets looked at. Not Maude's latest release,
+  # which `mix proof` installs only if the build it restored has none. A dispatch is the
+  # same. The other schedule is the main check of what changed since `verified`.
   schedule:
     - cron: "17 3 * * *"
+    - cron: "47 */3 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # The event is in the group because main's push run has the commit of the queue entry
-  # that merged, whose own run may not have ended yet.
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  # Main checks run one at a time, and a waiting one gives way to the next. Otherwise the
+  # event is in the group because main's push run has the commit of the pull request's run,
+  # which may not have ended yet.
+  group: ${{ contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && 'ci-main-check' || format('ci-{0}-{1}', github.event_name, github.event.pull_request.number || github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -50,6 +54,10 @@ jobs:
       scenarios: ${{ steps.changes.outputs.scenarios }}
       named: ${{ steps.changes.outputs.named }}
       proofs: ${{ steps.changes.outputs.proofs }}
+      skip: ${{ steps.since.outputs.mode == 'skip' }}
+    permissions:
+      actions: read # whether a main check already ran on this commit
+      contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -58,16 +66,18 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
-      # A queue entry's HEAD^1 is the entry ahead's commit past the first entry, and so is
-      # its base_sha: diff against main, so the entry tests every change ahead of it too.
-      - if: github.event_name == 'merge_group'
-        run: git fetch --no-tags --depth=1 --filter=blob:none origin refs/heads/main && echo "CI_BASE=$(git rev-parse FETCH_HEAD)" >>"$GITHUB_ENV"
+      - id: since
+        if: github.event_name == 'schedule' && github.event.schedule != '17 3 * * *'
+        shell: bash
+        run: .github/scripts/main-check-base.sh | tee -a "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - id: changes
         # Naming the shell turns on pipefail. Without it a failed script is tee's success:
         # no outputs, every job skipped, and a run that tested nothing looks clean.
         shell: bash
-        run: .github/scripts/ci-changes.sh ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'merge_group' && 'queue' || github.event_name == 'push' && 'merged' || 'all' }} | tee -a "$GITHUB_OUTPUT"
+        run: .github/scripts/ci-changes.sh ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'merged' || steps.since.outputs.mode || 'all' }} | tee -a "$GITHUB_OUTPUT"
 
   pr_assets:
     name: PR assets
@@ -285,8 +295,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
-      # In the queue one failure decides the entry; on a pull request, see them all.
-      fail-fast: ${{ github.event_name == 'merge_group' && true || false }}
+      fail-fast: false
       matrix:
         shard: [1, 2, 3, planner]
     env:
@@ -362,8 +371,7 @@ jobs:
     # tags some checks as a shard (ci-changes.sh), which runs in a job of its own.
     timeout-minutes: 60
     strategy:
-      # In the queue one failure decides the entry; on a pull request, see them all.
-      fail-fast: ${{ github.event_name == 'merge_group' && true || false }}
+      fail-fast: false
       matrix:
         proof: ${{ fromJSON(needs.changes.outputs.proofs) }}
     env:
@@ -402,8 +410,7 @@ jobs:
     # The mc/orchestration shard runs about 1,650 scenarios in about 23 minutes; split it in .github/scripts/ci-changes.sh before this limit is reached.
     timeout-minutes: 40
     strategy:
-      # In the queue one failure decides the entry; on a pull request, see them all.
-      fail-fast: ${{ github.event_name == 'merge_group' && true || false }}
+      fail-fast: false
       matrix:
         dirs: ${{ fromJSON(needs.changes.outputs.scenarios) }}
     env:
@@ -549,89 +556,6 @@ jobs:
           MISE_CONFIG_ROOT: ${{ github.workspace }}
         run: ../../mise-tasks/features/tui/all
 
-  # In the queue the first failure decides the entry: these stop the rest of the run so the
-  # queue drops it now, not when the slowest proof ends. A job that ran into its timeout
-  # ends cancelled, which `failure()` does not see, so they read its result instead; after
-  # their own cancel `cancelled()` holds and the rest stay quiet. They hold the run's only write
-  # permission, as they run no project code and no third-party action: every other job
-  # does, and setup-beam takes the token by default. One per job, since `needs` waits for
-  # every job it lists.
-  stop_assets:
-    name: Stop the queue run (PR assets)
-    needs: pr_assets
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && contains(fromJSON('["failure","cancelled"]'), needs.pr_assets.result) }}
-    permissions: &stop-permissions
-      actions: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: &stop-steps
-      - run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-  stop_ledger:
-    name: Stop the queue run (Ledger check)
-    needs: ledger
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && contains(fromJSON('["failure","cancelled"]'), needs.ledger.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_audit:
-    name: Stop the queue run (MC audit)
-    needs: mc_audit
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && contains(fromJSON('["failure","cancelled"]'), needs.mc_audit.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_tui:
-    name: Stop the queue run (TUI)
-    needs: tui
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && contains(fromJSON('["failure","cancelled"]'), needs.tui.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_mc:
-    name: Stop the queue run (MC tests)
-    needs: mc
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && contains(fromJSON('["failure","cancelled"]'), needs.mc.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_props:
-    name: Stop the queue run (MC properties)
-    needs: mc_props
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && contains(fromJSON('["failure","cancelled"]'), needs.mc_props.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_proofs:
-    name: Stop the queue run (MC proofs)
-    needs: mc_proofs
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && contains(fromJSON('["failure","cancelled"]'), needs.mc_proofs.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_scenarios:
-    name: Stop the queue run (MC scenarios)
-    needs: mc_scenarios
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && contains(fromJSON('["failure","cancelled"]'), needs.mc_scenarios.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
   # What the run says as one check: a skipped job passes; a failed or cancelled one does
   # not, and the check's annotations name it. Main's ruleset requires it.
   result:
@@ -649,8 +573,7 @@ jobs:
         mc_scenarios,
         tui,
       ]
-    # Also after a cancel in the queue, which the stop jobs cause: the queue needs an answer.
-    if: ${{ always() && (github.event_name == 'merge_group' || !cancelled()) }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -662,3 +585,27 @@ jobs:
       - run: .github/scripts/ci-result.sh
         env:
           NEEDS: ${{ toJSON(needs) }}
+
+  # The main check's answer: a pass moves `verified`, a failure files the issue. Its own job,
+  # so the write token never reaches a pull request's code.
+  report:
+    name: Main check report
+    needs: [changes, result]
+    if: ${{ !cancelled() && contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' && needs.changes.outputs.skip != 'true' }}
+    permissions:
+      actions: read # the failed jobs
+      contents: write # moving `verified`
+      issues: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - run: .github/scripts/main-check.sh "${{ needs.result.result }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
