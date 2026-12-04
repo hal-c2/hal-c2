@@ -8,13 +8,25 @@
 // or duplicated as new never takes the standard look's id or an id already
 // stored, and a copy of the standard look draws the standard colors whatever is
 // saved.
+//
+// The editor and the import dialog against the Theme editor plugin they belong
+// to (followEditorPlugin), on a fake MC that starts and stops it: whatever the
+// user had open, an import that failed or waits on a conflict included, is
+// closed and forgotten once the plugin stops, and starting it again opens
+// nothing.
 
 #include "Prop.h"
 
 #include <QJsonDocument>
 #include <QTemporaryDir>
 
+#include <memory>
+
+#include "FakeMc.h"
+#include "McClient.h"
+#include "McPluginController.h"
 #include "NativeShell.h"
+#include "ShellStore.h"
 #include "SettingsController.h"
 #include "ShellBridge.h"
 #include "ThemeController.h"
@@ -342,6 +354,204 @@ struct HideEditor : EditorCommand {
   void show(std::ostream& os) const override { os << "HideEditor"; }
 };
 
+// --- The Theme editor plugin starting and stopping ---------------------------------------
+
+const QString kPlugin = QStringLiteral("theme-editor");
+
+struct PluginModel {
+  bool running = true;
+  bool editor = false;     // the editor is open
+  bool dialog = false;     // the import dialog is open
+  bool error = false;      // an import stopped, saying why
+  bool conflict = false;   // an import waits on a theme already installed
+  bool installed = false;  // the theme file the user imports has been added
+};
+
+// The app's theme controller in a shell on a fake MC whose Theme editor plugin
+// the commands start and stop.
+struct PluginSut {
+  QTemporaryDir home;
+  FakeMc mc;
+  std::unique_ptr<ShellBridge> bridge;
+  std::unique_ptr<NativeShell> native;
+  QSet<int> shapes;  // the `plugins` shapes the shell follows
+  bool running = true;
+
+  PluginSut() {
+    mc.onShape(QStringLiteral("plugins"), [this](int id, const QJsonObject&) {
+      shapes.insert(id);
+      announce(id);
+    });
+    mc.onRpc(QStringLiteral("plugins.file"), [this](const FakeMc::Rpc& rpc) { mc.refuse(rpc, QStringLiteral("no files")); });
+  }
+
+  void announce(int id) {
+    const QJsonObject plugin{{QStringLiteral("id"), kPlugin},
+                             {QStringLiteral("name"), QStringLiteral("Theme editor")},
+                             {QStringLiteral("status"), running ? QStringLiteral("running") : QStringLiteral("stopped")},
+                             {QStringLiteral("revision"), QStringLiteral("r1")}};
+    mc.send({{QStringLiteral("t"), QStringLiteral("plugins")}, {QStringLiteral("id"), id}, {QStringLiteral("plugins"), QJsonArray{plugin}}});
+  }
+
+  // A fresh shell on a fresh home, the plugin running.
+  void reset() {
+    native.reset();
+    bridge.reset();
+    QDir(home.path()).removeRecursively();
+    shapes.clear();
+    running = true;
+    bridge = std::make_unique<ShellBridge>();
+    native = std::make_unique<NativeShell>(bridge.get());
+    native->setStoreDirs(home.filePath(QStringLiteral("state")), home.filePath(QStringLiteral("data")), home.filePath(QStringLiteral("cache")));
+    settings()->setDevicePath(home.filePath(QStringLiteral("preferences.json")));
+    native->restoreWindows();
+    native->open(mc.origin(), QStringLiteral("mc-token"));
+    if (!prop::until([this] { return native->isActive() && native->store()->synchronized(); })) qFatal("the shell did not start");
+    if (!prop::until([this] { return plugins()->isRunning(kPlugin); })) qFatal("the plugin did not start");
+  }
+
+  // The MC says the plugin started or stopped, and the shell has heard it.
+  void setRunning(bool on) {
+    running = on;
+    for (const int id : std::as_const(shapes)) announce(id);
+    RC_ASSERT(prop::until([this, on] { return plugins()->isRunning(kPlugin) == on; }));
+  }
+
+  SettingsController* settings() { return native->controller<SettingsController>(); }
+  ThemeController* themes() { return native->controller<ThemeController>(); }
+  McPluginController* plugins() { return native->controller<McPluginController>(); }
+};
+
+using PluginCommand = rc::state::Command<PluginModel, PluginSut>;
+
+void verifyPlugin(const PluginModel& m, PluginSut& sut) {
+  ThemeController* themes = sut.themes();
+  RC_ASSERT(sut.plugins()->isRunning(kPlugin) == m.running);
+  RC_ASSERT(themes->editorOpen() == m.editor);
+  RC_ASSERT(themes->importOpen() == m.dialog);
+  RC_ASSERT(themes->importError().isEmpty() == !m.error);
+  RC_ASSERT(themes->importConflicts().isEmpty() == !m.conflict);
+  // What the plugin's parts showed went with it.
+  if (!m.running) {
+    RC_ASSERT(!themes->editorOpen());
+    RC_ASSERT(!themes->importOpen());
+    RC_ASSERT(themes->importError().isEmpty());
+    RC_ASSERT(themes->importConflicts().isEmpty());
+  }
+}
+
+// Runs `act` on the shell, then checks it against the model `command` makes of `m0`.
+template <typename C, typename Act>
+void step(const C& command, const PluginModel& m0, PluginSut& sut, Act act) {
+  act();
+  PluginModel expected = m0;
+  command.apply(expected);
+  verifyPlugin(expected, sut);
+}
+
+struct StopPlugin : PluginCommand {
+  void checkPreconditions(const PluginModel& m) const override { RC_PRE(m.running); }
+  void apply(PluginModel& m) const override {
+    m.running = m.editor = m.dialog = m.error = m.conflict = false;
+  }
+  void run(const PluginModel& m0, PluginSut& sut) const override { step(*this, m0, sut, [&] { sut.setRunning(false); }); }
+  void show(std::ostream& os) const override { os << "StopPlugin"; }
+};
+
+struct StartPlugin : PluginCommand {
+  void checkPreconditions(const PluginModel& m) const override { RC_PRE(!m.running); }
+  void apply(PluginModel& m) const override { m.running = true; }
+  void run(const PluginModel& m0, PluginSut& sut) const override { step(*this, m0, sut, [&] { sut.setRunning(true); }); }
+  void show(std::ostream& os) const override { os << "StartPlugin"; }
+};
+
+// The editor's toggle, offered only while the plugin runs.
+struct TogglePluginEditor : PluginCommand {
+  void checkPreconditions(const PluginModel& m) const override { RC_PRE(m.running); }
+  void apply(PluginModel& m) const override { m.editor = !m.editor; }
+  void run(const PluginModel& m0, PluginSut& sut) const override {
+    step(*this, m0, sut, [&] { sut.themes()->setEditorOpen(!m0.editor); });
+  }
+  void show(std::ostream& os) const override { os << "ToggleEditor"; }
+};
+
+// Appearance's Import theme, shown only while the plugin runs.
+struct OpenImport : PluginCommand {
+  void checkPreconditions(const PluginModel& m) const override { RC_PRE(m.running); }
+  void apply(PluginModel& m) const override {
+    m.dialog = true;
+    m.error = m.conflict = false;
+  }
+  void run(const PluginModel& m0, PluginSut& sut) const override {
+    step(*this, m0, sut, [&] {
+      sut.themes()->clearImport();
+      sut.themes()->setImportOpen(true);
+    });
+  }
+  void show(std::ostream& os) const override { os << "OpenImport"; }
+};
+
+// The dialog closed by the user: a conflict still waiting is cancelled.
+struct CloseImport : PluginCommand {
+  void checkPreconditions(const PluginModel& m) const override { RC_PRE(m.running && m.dialog); }
+  void apply(PluginModel& m) const override {
+    m.dialog = false;
+    if (m.conflict) m.error = m.conflict = false;
+  }
+  void run(const PluginModel& m0, PluginSut& sut) const override {
+    step(*this, m0, sut, [&] {
+      sut.themes()->setImportOpen(false);
+      if (!sut.themes()->importConflicts().isEmpty()) sut.themes()->resolveImport(QStringLiteral("cancel"));
+    });
+  }
+  void show(std::ostream& os) const override { os << "CloseImport"; }
+};
+
+// Something pasted into the dialog that is no theme file.
+struct ImportBroken : PluginCommand {
+  void checkPreconditions(const PluginModel& m) const override { RC_PRE(m.running && m.dialog); }
+  void apply(PluginModel& m) const override {
+    m.error = true;
+    m.conflict = false;
+  }
+  void run(const PluginModel& m0, PluginSut& sut) const override {
+    step(*this, m0, sut, [&] { RC_ASSERT(!sut.themes()->importText(QStringLiteral("{ not a theme"))); });
+  }
+  void show(std::ostream& os) const override { os << "ImportBroken"; }
+};
+
+// One theme file pasted into the dialog: added the first time, a conflict after.
+struct ImportTheme : PluginCommand {
+  void checkPreconditions(const PluginModel& m) const override { RC_PRE(m.running && m.dialog); }
+  void apply(PluginModel& m) const override {
+    m.error = false;
+    m.conflict = m.installed;
+    m.installed = true;
+  }
+  void run(const PluginModel& m0, PluginSut& sut) const override {
+    step(*this, m0, sut, [&] {
+      const QJsonObject file{{QStringLiteral("version"), 1},
+                             {QStringLiteral("id"), QStringLiteral("mine")},
+                             {QStringLiteral("name"), QStringLiteral("Mine")},
+                             {QStringLiteral("appearance"), QStringLiteral("dark")},
+                             {QStringLiteral("colors"), QJsonObject{{QStringLiteral("canvas"), QStringLiteral("#101010")}}}};
+      RC_ASSERT(sut.themes()->importText(QString::fromUtf8(QJsonDocument(file).toJson())) == !m0.installed);
+    });
+  }
+  void show(std::ostream& os) const override { os << "ImportTheme"; }
+};
+
+// The conflict answered: update, copy or cancel.
+struct ResolveImport : PluginCommand {
+  QString choice = *rc::gen::element(QStringLiteral("update"), QStringLiteral("copy"), QStringLiteral("cancel"));
+  void checkPreconditions(const PluginModel& m) const override { RC_PRE(m.running && m.dialog && m.conflict); }
+  void apply(PluginModel& m) const override { m.error = m.conflict = false; }
+  void run(const PluginModel& m0, PluginSut& sut) const override {
+    step(*this, m0, sut, [&] { sut.themes()->resolveImport(choice); });
+  }
+  void show(std::ostream& os) const override { os << "ResolveImport(" << choice.toStdString() << ")"; }
+};
+
 }  // namespace
 
 class ThemeLibraryProp : public QObject {
@@ -362,6 +572,16 @@ private slots:
       Sut sut;
       EditorModel model;
       rc::state::check(model, sut, rc::state::gen::execOneOfWithArgs<ToggleEditor, ToggleEditor, OpenOn, Change, Change, HideEditor>());
+    }));
+  }
+
+  void plugin() {
+    PluginSut sut;
+    QVERIFY(rc::check("what the Theme editor plugin showed closes when it stops, and stays closed when it starts", [&sut] {
+      sut.reset();
+      rc::state::check(PluginModel{}, sut,
+                       rc::state::gen::execOneOfWithArgs<StopPlugin, StartPlugin, TogglePluginEditor, OpenImport, OpenImport, CloseImport,
+                                                         ImportBroken, ImportTheme, ImportTheme, ResolveImport>());
     }));
   }
 };

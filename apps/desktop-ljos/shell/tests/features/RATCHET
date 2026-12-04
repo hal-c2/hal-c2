@@ -1056,7 +1056,6 @@ navigation/command-palette.feature: Every palette action does its job [action:pr
 navigation/command-palette.feature: Every palette action does its job [action:pull-requests, Open pull requests, the pull request list opens]
 navigation/command-palette.feature: Every palette action does its job [action:search-project-contents, Search project contents, the palette is in project search mode]
 navigation/command-palette.feature: Every palette action does its job [action:settings, Open settings, settings open]
-navigation/command-palette.feature: Every palette action does its job [action:theme-editor, Toggle theme editor, the theme editor opens]
 navigation/command-palette.feature: Every palette action does its job [action:usage, Open usage, the usage page opens]
 navigation/command-palette.feature: Exact matches rank above prefix matches, and prefix above substring
 navigation/command-palette.feature: Linked pull requests are unavailable when the thread has none
@@ -1236,7 +1235,6 @@ navigation/keybindings.feature: A default binding runs its command [terminal.spl
 navigation/keybindings.feature: A default binding runs its command [terminal.splitVertical, mod+shift+d, in a terminal, aligned]
 navigation/keybindings.feature: A default binding runs its command [terminal.toggle, mod+j, anywhere, aligned]
 navigation/keybindings.feature: A default binding runs its command [theme.select, mod+alt+a, outside a terminal, aligned]
-navigation/keybindings.feature: A default binding runs its command [themeEditor.toggle, mod+alt+shift+t, anywhere, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.copyReference, mod+shift+c, outside a terminal, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.editQueuedMessage, alt+arrowup, in the composer, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.jump.1, mod+1, anywhere, aligned]
@@ -1595,6 +1593,11 @@ plugins/plugin-contributions.feature: The same plugin on two environments is one
 plugins/plugin-contributions.feature: The settings of a plugin that did not load say why
 plugins/plugin-contributions.feature: There are no tabs while no plugin adds a page
 plugins/plugin-contributions.feature: UI parts that watch the same topic share it
+plugins/theme-editor.feature: A part in the window overlays slot covers the window
+plugins/theme-editor.feature: Stopping the plugin closes the theme import dialog for good
+plugins/theme-editor.feature: The editor is offered once its part has loaded, not while the plugin only runs
+plugins/theme-editor.feature: Turning the plugin on brings the editor back with the user's themes
+plugins/theme-editor.feature: Without the plugin, themes are still picked and drawn, but not edited
 plugins/token-economizer-history-import.feature: The person sees a project's import and forgets what it learned from the plugin's page
 plugins/token-economizer-micro-skills.feature: A project that learns its first fact while the plugin's page is open shows up there
 plugins/token-economizer-micro-skills.feature: The person sees a project's learned facts and drops one from the plugin's page

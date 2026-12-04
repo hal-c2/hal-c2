@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use hal_c2_shell::Launch;
+use hal_c2_shell::commands::Commands;
 use hal_c2_shell::controllers::mc_plugin::{
-    McPluginsObject, keeps_unlisted, on_pages_changed, on_running_changed, pages,
+    McPluginsObject, keeps_unlisted, on_pages_changed, on_running_changed, pages, slot_ready,
 };
 use hal_c2_shell::json::{self, Json};
 use hal_c2_shell::mc::McError;
@@ -307,6 +308,63 @@ fn a_file_that_cannot_be_fetched_says_why_and_stays_failed_until_the_plugin_chan
         "the list's other news does not retry it"
     );
     assert_eq!(state(&hub)["pages"][0]["error"], "No such file");
+}
+
+/// The Theme editor as the MC lists it: running, its editor in the window's
+/// overlays slot.
+fn theme_editor() -> Json {
+    json!({
+        "id": "theme-editor", "name": "Theme editor", "revision": "r1", "status": "running",
+        "contributes": {"slots": [{"slot": "window.overlays", "qml": "ui/ThemeEditorOverlay.qml"}]},
+    })
+}
+
+/// Whether the palette lists and runs the theme editor's toggle.
+fn editor_offered(hub: &Hub) -> bool {
+    hub.advance(0);
+    Commands::of(&hub.engine)
+        .rows()
+        .into_iter()
+        .find(|row| row.command == "themeEditor.toggle")
+        .is_some_and(|row| row.listed && row.enabled)
+}
+
+#[test]
+fn a_running_plugin_whose_part_did_not_load_says_why_and_a_restart_asks_again() {
+    let (hub, _) = hub("restart-retries");
+    plugins(&hub, "env-1", vec![theme_editor()]);
+    let index = hub.mc.pending(FILE).unwrap();
+    hub.mc
+        .reply(&hub.engine, index, Err(McError::new("No such file")));
+    assert!(!slot_ready(&hub.engine, "theme-editor", "window.overlays"));
+    assert!(
+        !editor_offered(&hub),
+        "running is not enough: the editor is its part"
+    );
+    let shown = &state(&hub)["environments"][0]["plugins"][0];
+    assert_eq!(shown["id"], "theme-editor");
+    assert_eq!(shown["filesError"], "No such file");
+
+    let asks = count(&hub, FILE);
+    hub.dispatch(
+        "mcPlugins.restart",
+        json!({"environment": "env-1", "id": "theme-editor"}),
+    );
+    assert_eq!(last(&hub, "plugins.restart").1["id"], "theme-editor");
+    assert_eq!(count(&hub, FILE), asks + 1, "the restart asks again");
+    assert!(serve(
+        &hub,
+        "env-1",
+        "ui/ThemeEditorOverlay.qml",
+        "r1",
+        "Item {}"
+    ));
+    assert!(slot_ready(&hub.engine, "theme-editor", "window.overlays"));
+    assert!(editor_offered(&hub));
+    assert_eq!(
+        state(&hub)["environments"][0]["plugins"][0]["filesError"],
+        ""
+    );
 }
 
 #[test]

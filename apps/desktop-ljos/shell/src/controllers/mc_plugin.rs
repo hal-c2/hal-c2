@@ -7,7 +7,9 @@
 //! its own files and an unchanged one is not fetched again.
 //!
 //! Publishes `mcPlugins`: {environments [{id, label, plugins [PluginEntry +
-//! {environment, iconUrl, screenshotUrls [{url, caption}], settingsPageUrl}]}],
+//! {environment, iconUrl, screenshotUrls [{url, caption}], settingsPageUrl,
+//! checking, filesError (why one of its files could not be fetched; a
+//! restart asks again)}]}],
 //! pages [{key ("<plugin>/<page>@<revision>"), pluginId, pageId, pluginName,
 //! title, icon, url, error, environments [ids]}], one per page whatever runs
 //! it, threadKinds {"<environment>/<plugin>/<kind>": {label, rowMark,
@@ -59,6 +61,7 @@ type ListedListener = Rc<dyn Fn(&Engine, &str, Option<&[Json]>)>;
 struct Listeners {
     pages: RefCell<Vec<Listener>>,
     running: RefCell<Vec<Listener>>,
+    slots: RefCell<Vec<Listener>>,
     listed: RefCell<Vec<ListedListener>>,
 }
 
@@ -92,6 +95,16 @@ pub fn on_running_changed(engine: &Engine, f: impl Fn(&Engine) + 'static) {
         .push(Rc::new(f));
 }
 
+/// Runs `f` whenever the published slot parts have changed: what
+/// [`slot_ready`] answers may have.
+pub fn on_slots_changed(engine: &Engine, f: impl Fn(&Engine) + 'static) {
+    engine
+        .extension::<Listeners>()
+        .slots
+        .borrow_mut()
+        .push(Rc::new(f));
+}
+
 /// Runs `f` with each listing of an environment's plugins, in the order the
 /// MC sent them, and with `None` once the environment's plugins are dropped
 /// (it went offline): what one listing showed is not lost to the next, as
@@ -112,6 +125,25 @@ pub fn on_listed(engine: &Engine, f: impl Fn(&Engine, &str, Option<&[Json]>) + '
 pub fn keeps_unlisted(engine: &Engine, environment: &str, id: &str) -> bool {
     controller::with::<McPlugin, _>(engine, |c, _| c.keeps_unlisted(environment, id))
         .unwrap_or(true)
+}
+
+/// Whether plugin `id` runs on any environment: what a core entry point the
+/// plugin owns (a command, a settings row) follows. False while no
+/// environment's plugins are known, and when the controller is absent.
+pub fn is_running(engine: &Engine, id: &str) -> bool {
+    controller::with::<McPlugin, _>(engine, |c, _| c.is_running(id)).unwrap_or(false)
+}
+
+/// Whether plugin `id`'s part for `slot` is loaded on any environment: what
+/// a core entry point that opens that part follows, as a plugin can run
+/// while its part could not be fetched. False when the controller is absent.
+pub fn slot_ready(engine: &Engine, id: &str, slot: &str) -> bool {
+    controller::with::<McPlugin, _>(engine, |c, _| {
+        c.slots
+            .iter()
+            .any(|part| text(part, "pluginId") == id && text(part, "slot") == slot)
+    })
+    .unwrap_or(false)
 }
 
 /// The published pages, for the window's tabs.
@@ -621,6 +653,8 @@ pub struct McPlugin {
     /// "<environment>/<id>" → files.
     files: HashMap<String, Files>,
     pages: Vec<Json>,
+    /// The published slot parts.
+    slots: Vec<Json>,
     /// Page key → the url its tab shows.
     page_urls: HashMap<String, String>,
     /// "<environment>/<id>" of the packages whose code is being checked.
@@ -647,6 +681,7 @@ impl Controller for McPlugin {
             running: HashMap::new(),
             files: HashMap::new(),
             pages: Vec::new(),
+            slots: Vec::new(),
             page_urls: HashMap::new(),
             checking: HashSet::new(),
         }
@@ -694,12 +729,15 @@ impl Controller for McPlugin {
                 input,
                 "The plugin could not be disabled",
             ),
-            "mcPlugins.restart" => self.request(
-                environment,
-                "plugins.restart",
-                input,
-                "The plugin could not be restarted",
-            ),
+            "mcPlugins.restart" => {
+                self.retry(engine, environment, id);
+                self.request(
+                    environment,
+                    "plugins.restart",
+                    input,
+                    "The plugin could not be restarted",
+                );
+            }
             "mcPlugins.compile" => self.compile(engine, environment, id),
             _ => return false,
         }
@@ -804,6 +842,10 @@ impl McPlugin {
         }
     }
 
+    pub fn is_running(&self, id: &str) -> bool {
+        self.running.values().any(|ids| ids.contains(id))
+    }
+
     pub fn keeps_unlisted(&self, environment: &str, id: &str) -> bool {
         self.running
             .get(environment)
@@ -869,8 +911,8 @@ impl McPlugin {
             .get(&key)
             .is_none_or(|files| files.revision != revision || files.runs != runs);
         // What failed stays failed until the plugin starts, stops or changes
-        // version, so the list's other news does not take a failed page back
-        // to loading.
+        // version, or the user restarts it (`retry`), so the list's other
+        // news does not take a failed page back to loading.
         if stale {
             self.files.insert(
                 key.clone(),
@@ -933,6 +975,29 @@ impl McPlugin {
                 }),
             );
         }
+    }
+
+    /// Asks again for the files of plugin `id` on `environment` that could
+    /// not be fetched: a restart is the way out its failure offers, and the
+    /// MC lists a restarted plugin as it was.
+    fn retry(&mut self, engine: &Engine, environment: &str, id: &str) {
+        let key = format!("{environment}/{id}");
+        let Some(files) = self.files.get_mut(&key) else {
+            return;
+        };
+        if files.errors.is_empty() {
+            return;
+        }
+        files.errors.clear();
+        let entry = self
+            .plugins
+            .get(environment)
+            .and_then(|entries| entries.iter().find(|e| text(e, "id") == id))
+            .cloned();
+        if let Some(entry) = entry {
+            self.fetch(environment, &entry);
+        }
+        self.publish(engine);
     }
 
     /// `plugins.file` answered for `path` of the plugin at `revision`.
@@ -1043,6 +1108,15 @@ impl McPlugin {
                 );
                 let key = format!("{environment}/{}", text(entry, "id"));
                 shown.insert("checking".into(), self.checking.contains(&key).into());
+                // Why a part of it could not be fetched, the first by path: a
+                // running plugin can be missing a part this client draws.
+                let files_error = files
+                    .errors
+                    .iter()
+                    .min_by(|a, b| a.0.cmp(b.0))
+                    .map(|(path, _)| failed(path))
+                    .unwrap_or_default();
+                shown.insert("filesError".into(), files_error.into());
                 shown_plugins.push(Json::Object(shown));
                 if !running(entry) {
                     continue;
@@ -1165,6 +1239,11 @@ impl McPlugin {
                 "slots": slot_parts,
             }),
         );
+        if slot_parts != self.slots {
+            self.slots = slot_parts;
+            let listeners = engine.extension::<Listeners>().slots.borrow().clone();
+            notify(engine, listeners);
+        }
         if pages != self.pages {
             self.pages = pages;
             let listeners = engine.extension::<Listeners>().pages.borrow().clone();

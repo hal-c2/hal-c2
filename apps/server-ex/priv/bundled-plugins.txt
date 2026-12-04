@@ -9,3 +9,4 @@ dictation
 snapshot
 github
 forgejo
+theme-editor

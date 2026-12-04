@@ -157,6 +157,7 @@ pub mod terminal_menu;
 pub mod terminal_room;
 pub mod terminal_session;
 pub mod theme;
+pub mod theme_editor;
 pub mod theme_library;
 pub mod thread_create;
 pub mod thread_fork;
@@ -336,6 +337,7 @@ pub fn register(steps: &mut Steps) {
     terminal_errors::register(steps);
     terminal_session::register(steps);
     theme::register(steps);
+    theme_editor::register(steps);
     theme_library::register(steps);
     thread_create::register(steps);
     thread_fork::register(steps);

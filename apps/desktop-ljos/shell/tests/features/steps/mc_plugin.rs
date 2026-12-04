@@ -467,7 +467,7 @@ fn announce(world: &mut World) {
 /// Changes plugin `id` on every MC that runs it, and tells the client. A
 /// new revision is waited for: the client keys a plugin's tabs by it, so a
 /// step that read a key before the list arrived would read the old one.
-fn change(world: &mut World, id: &str, edit: impl Fn(&mut Json)) -> Outcome {
+pub fn change(world: &mut World, id: &str, edit: impl Fn(&mut Json)) -> Outcome {
     let mut found = false;
     let mut revisions = Vec::new();
     for (environment, plugins) in fake(world).plugins.iter_mut() {
@@ -555,7 +555,7 @@ pub fn describe(world: &World) -> String {
     )
 }
 
-fn wait_status(world: &mut World, id: &str, status: &str) -> Outcome {
+pub fn wait_status(world: &mut World, id: &str, status: &str) -> Outcome {
     world.wait_for_with(
         |w| listed(w, id, "")["status"] == json!(status),
         |w| format!("{id} to be {status}; {}", describe(w)),
@@ -1859,6 +1859,22 @@ pub fn register(steps: &mut Steps) {
             |w| brick.text_of(w, failure, "text"),
         )
     });
+    steps.step(
+        "the settings say a part of it did not load",
+        |world, _, _| {
+            let failure = wait_named(world, "pluginSettingsFailure")?;
+            let brick = shell(world)?;
+            world.wait_for_with(
+                |w| {
+                    brick.flag(w, failure, "visible")
+                        && brick
+                            .text_of(w, failure, "text")
+                            .starts_with("Part of it did not load: ")
+                },
+                |w| brick.text_of(w, failure, "text"),
+            )
+        },
+    );
     steps.step("the MC runs no plugins", |world, _, _| {
         let environment = world.mc.environment_id.clone();
         fake(world).plugins.entry(environment).or_default().clear();
@@ -2191,6 +2207,22 @@ pub fn register(steps: &mut Steps) {
 
 // What PluginSteps and the steps files of the plugins' own features share
 // (Plugins.h).
+
+/// `run_fake_plugin` without showing the shell window: the client lists the
+/// plugin running (so what follows it — a command's listing, a settings
+/// page's rows — follows), for scenarios that draw their own bricks.
+pub fn run_fake_plugin_headless(world: &mut World, entry: Json, part: FakePluginPart) -> Outcome {
+    let id = text(&entry["id"]);
+    fake(world).parts.insert(id.clone(), part);
+    let environment = world.mc.environment_id.clone();
+    publish_plugin(world, &environment, entry);
+    if world.shell_subscriptions() == 0 {
+        world.connect()?;
+        world.sync()?;
+    }
+    announce(world);
+    wait_status(world, &id, "running")
+}
 
 /// The scenario's MC runs the plugin `entry` (as `plugins` lists it) with
 /// `part` as its MC part, and the client lists it running.
