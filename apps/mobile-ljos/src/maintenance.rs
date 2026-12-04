@@ -50,7 +50,7 @@ const KEY: &str = "maintenance";
 const OPERATE: &str = "orchestration:operate";
 const RELEASE_INDEX: &str =
     "https://api.github.com/repos/hal-c2/hal-c2/releases?per_page=100&page=";
-const TAG_PREFIX: &str = "mc-v";
+const TAG_PREFIX: &str = "v";
 const PAGE_SIZE: usize = 100;
 const RECONNECT_DEADLINE_MS: u64 = 180_000;
 
@@ -124,13 +124,22 @@ pub fn channel_of(version: &str) -> &'static str {
 }
 
 /// The newest release of the index page on `channel` (tags
-/// `mc-v<version>`, drafts skipped), or nothing when the page has none.
+/// `v<version>`, drafts skipped, and release candidates, which GitHub
+/// marks prereleases, skipped on stable), or nothing when the page has none.
 pub fn newest_on(releases: &[Json], channel: &str) -> Option<String> {
     for release in releases {
         if release
             .get("draft")
             .and_then(Json::as_bool)
             .unwrap_or(false)
+        {
+            continue;
+        }
+        if channel == "stable"
+            && release
+                .get("prerelease")
+                .and_then(Json::as_bool)
+                .unwrap_or(false)
         {
             continue;
         }
@@ -1537,10 +1546,11 @@ mod tests {
         assert_eq!(channel_of("0.5.0-nightly"), "stable");
         assert_eq!(channel_of("0.5.0-rc.1-nightly.20260901.3"), "stable");
         let releases = vec![
-            json!({"tag_name": "mc-v0.6.0-nightly.20260902.1", "draft": true}),
-            json!({"tag_name": "v0.6.0", "draft": false}),
-            json!({"tag_name": "mc-v0.5.1", "draft": false}),
-            json!({"tag_name": "mc-v0.5.0", "draft": false}),
+            json!({"tag_name": "v0.6.0-nightly.20260902.1", "draft": true}),
+            json!({"tag_name": "mc-v0.6.0", "draft": false}),
+            json!({"tag_name": "v0.6.0-rc.1", "draft": false, "prerelease": true}),
+            json!({"tag_name": "v0.5.1", "draft": false}),
+            json!({"tag_name": "v0.5.0", "draft": false}),
         ];
         assert_eq!(newest_on(&releases, "stable").as_deref(), Some("0.5.1"));
         assert_eq!(newest_on(&releases, "nightly"), None);

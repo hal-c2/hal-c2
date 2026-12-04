@@ -22,7 +22,7 @@ namespace {
 const QString kKey = QStringLiteral("maintenance");
 const QString kOperate = QStringLiteral("orchestration:operate");
 const QString kReleaseIndex = QStringLiteral("https://api.github.com/repos/hal-c2/hal-c2/releases?per_page=100&page=%1");
-const QString kTagPrefix = QStringLiteral("mc-v");
+const QString kTagPrefix = QStringLiteral("v");
 constexpr int kPageSize = 100;
 
 QString text(const QJsonObject& object, QLatin1StringView path) {
@@ -90,6 +90,8 @@ std::optional<QString> newestOn(const QJsonArray& releases, const QString& chann
   for (const QJsonValue& value : releases) {
     const QJsonObject release = value.toObject();
     if (release.value(QLatin1String("draft")).toBool()) continue;
+    // Release candidates are GitHub prereleases; a stable server never takes one.
+    if (channel == QLatin1String("stable") && release.value(QLatin1String("prerelease")).toBool()) continue;
     const QString tag = release.value(QLatin1String("tag_name")).toString();
     if (!tag.startsWith(kTagPrefix)) continue;
     const QString version = tag.mid(kTagPrefix.size());

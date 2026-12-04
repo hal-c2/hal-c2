@@ -11,10 +11,13 @@ mise run release:mc            # release/hal-c2-mc-<version>-<platform>: the sin
 mise run release:linux         # the same, plus release/hal-c2-ljos-<version>-linux-<arch>/, laid out as it is installed
 mise run release:macos         # the same, plus release/hal-c2-ljos-<version>-darwin-<arch>/, holding HAL-C2 Ljós.app
 mise run release:desktop-ljos  # the same task the two above run, for either platform
+mise run release:package       # the desktop as published: an AppImage (Linux) or a zip of the .app (macOS)
+mise run release:smoke         # the built MC and packaged desktop, run and checked (what CI runs)
 ```
 
-The macOS apps are signed ad hoc, not with a Developer ID: they run on the Mac that built them, and
-Gatekeeper refuses them on a Mac that downloaded them.
+A local macOS build is signed ad hoc, not with a Developer ID: it runs on the Mac that built it, and
+Gatekeeper refuses it on a Mac that downloaded it. A published one is Developer ID signed and
+notarized by the release workflow (below).
 
 The Ljós desktop's QML is compiled into `hal-c2-ljos`. It is built with `HAL_C2_RELEASE` set, which
 gives its window the app id `hal-c2-ljos`, so it does not take desktop-qt's `hal-c2` entry, and
@@ -84,20 +87,81 @@ container has no T3 Code or older HAL-C2 install to read. `status`, `logs`, `res
 `uninstall` manage the container; uninstall leaves the volume, which `podman volume rm hal-c2-mc`
 deletes. Cluster traffic is not published, so a containerised MC does not cluster yet.
 
-## MC
+## Publishing a release
 
-`.github/workflows/release-mc.yml` publishes the bundles MCs update from (`HalC2.Upgrade`):
-`hal-c2-mc-<version>-<platform>.tar.gz` and its `.sha256` for `darwin-arm64`, `linux-x64` and
-`linux-arm64`, on an `mc-v<version>` prerelease, until the tag-driven release workflow replaces it.
-MCs fetch from the `v<version>` release unless `HAL_C2_UPGRADE_URL` names another host, and install
-only a bundle whose `.minisig` verifies against `release/minisign.pub` (a `-local.` build is
-exempt); they pass bundles and signatures on to their cluster peers. See the
-[MC README](../../apps/server-ex/README.md#upgrades) for building and sending one by hand.
+One release for everything: `.github/workflows/release.yml`, driven by a `v<version>` tag — there
+is no version input. It builds the enabled rows of `.github/release-platforms.json`
+(`linux-x64`, `linux-arm64`, `darwin-arm64`), smoke-tests each (the single-file MC on a scratch
+home, upgraded from the previous release's when there is one; `hal-c2-ljos --check` from the
+packaged desktop), signs every asset with minisign and attests its provenance, and stops at one
+draft release `v<version>`: each platform's `hal-c2-mc-<version>-<platform>.tar.gz` and
+single-file MC (each with `.sha256` and `.minisig`), the Linux
+`hal-c2-ljos-<version>-linux-<arch>.AppImage` and the macOS
+`hal-c2-ljos-<version>-macos-arm64.zip` (Developer ID signed, notarized, stapled). MCs and
+desktops update from that release and verify the signature, not only the checksum. A weekly run
+(and a dispatch, which takes no inputs) builds and smokes every platform row, disabled ones
+included, and uploads nothing.
 
-## Desktop
+To cut one:
 
-`.github/workflows/desktop-ljos.yml` builds and tests the Ljós desktop on every change to
-`main` and every pull request that touches it. Nothing publishes a desktop build yet.
+1. Land a version-bump PR: `apps/server-ex/VERSION` to the new `X.Y.Z` (or `X.Y.Z-rc.N`), and the
+   matching `## <version>` section in `CHANGELOG.md` — it becomes the release notes.
+2. Make sure the exact commit to tag passed `ci.yml`'s main check and `desktop-ljos.yml`. A push
+   to main runs only `MC check`; the rest of `ci.yml` waits for the main check, which runs every
+   three hours on main's head, so preflight requires a scheduled or dispatched `ci.yml` run on that
+   SHA, and every one of them green. With the commit still main's head, start one with
+   `gh workflow run ci.yml --ref main` rather than wait. `desktop-ljos.yml` only runs when its
+   paths change, so dispatch it the same way when it skipped the commit. If a required check
+   ever has to be forced, run `MIX_ENV=proof mise exec -- mix proof --only "test:test the model
+   covers the code"` by hand first and say so in the PR.
+3. Tag the commit on `main` and push: `git tag -s -a vX.Y.Z -m "HAL-C2 vX.Y.Z"` then
+   `git push origin vX.Y.Z` (`-rc.N` versions become GitHub prereleases).
+4. Approve the `release` environment when the signing jobs ask.
+5. Check the draft it leaves (assets, notes, signatures), then publish it by hand. A bad draft is
+   deleted and the next version cut; the workflow never overwrites an existing release or asset.
+   On a Mac, open the draft's `hal-c2-ljos-<version>-macos-arm64.zip` app and check what the
+   signing job cannot: a browser tab loads a page that runs JavaScript (CEF's helpers under the
+   hardened runtime), and the bundled MC starts (`beam.smp` and Node, signed with
+   `apps/desktop-ljos/shell/macos/entitlements.plist`). The job checks the seal, Gatekeeper and
+   `hal-c2-ljos --check` on the signed app; a JIT entitlement missing shows only at run time.
+
+### One-time maintainer setup
+
+The workflow assumes these; until they exist its preflight or signing jobs fail closed.
+
+- **The minisign key.** `minisign -G` (with a password) once, somewhere safe. Commit the public
+  key over `release/minisign.pub` (the placeholder there fails preflight, and built MCs and
+  desktops refuse updates while it stands). The secret key file's contents go to the `release`
+  environment as `RELEASE_MINISIGN_KEY`, its password as `RELEASE_MINISIGN_PASSWORD`. Nothing else
+  ever holds them; nobody signs by hand.
+- **The `release` environment** (Settings → Environments) with required reviewers — the people
+  allowed to let a tag at the keys — holding the minisign secrets above and the Apple ones below.
+- **A tag ruleset for `v*`**: creation restricted to release maintainers, no updates, no
+  deletions.
+- **Immutable releases** turned on (Settings → General → Releases).
+- **Apple secrets**, in the same environment: `APPLE_CERTIFICATE` (the Developer ID Application
+  `.p12`, base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (the identity's name,
+  e.g. `Developer ID Application: … (TEAMID)`), `APPLE_ID`, `APPLE_APP_PASSWORD` (an app-specific
+  password for notarytool).
+- **The repository variable `HAL_C2_APPLE_TEAM_ID`** (Settings → Secrets and variables → Actions →
+  Variables): the Developer ID Team ID. The macOS build compiles it in, and the desktop's updater
+  refuses any update not signed by that team, so a macOS release build without it never updates
+  itself; a tag fails without it, and the signing job checks the certificate's team matches.
+- **Windows signing** is undecided (Authenticode/EV vs a signing service); decide it with the
+  Windows rows below. Until then unsigned Windows builds would face SmartScreen, one more reason
+  they stay disabled.
+
+### Windows
+
+`windows-x64` and `windows-arm64` sit in `.github/release-platforms.json` with `"enabled": false`:
+the weekly run builds and smokes them (failure allowed) so the gaps stay visible, and a tag never
+waits on them. Enabling one is flipping its row to `true` once the MC bundle and desktop build
+and pass `mise run release:smoke` there — tracked in
+[#1243](https://github.com/hal-c2/hal-c2/issues/1243),
+[#1484](https://github.com/hal-c2/hal-c2/issues/1484),
+[#1568](https://github.com/hal-c2/hal-c2/issues/1568) and
+[#1079](https://github.com/hal-c2/hal-c2/issues/1079) — plus the Windows signing decision above
+and a `"desktop"` packaging kind for its row.
 
 ## Pinned runtimes
 
