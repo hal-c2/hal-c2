@@ -79,6 +79,13 @@ defmodule HalC2.ProviderLog do
     at = DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
     path = path(thread_id)
     File.mkdir_p!(Path.dirname(path))
+
+    # Provider logs hold terminal content: a log this MC creates is its owner's alone.
+    unless File.exists?(path) do
+      File.write!(path, "")
+      File.chmod(path, 0o600)
+    end
+
     line = ["[", at, "] NTIVE: ", payload, ?\n]
 
     HalC2.Diagnostics.Attribution.write(

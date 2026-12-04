@@ -32,6 +32,9 @@ defmodule HalC2.TracesTest do
     assert_receive {:hal_c2_span, "provider.turn", %{"run.id" => "r1"}}
     refute_received {:hal_c2_span, "other", _}
     assert File.read!(HalC2.Traces.path()) =~ ~s("name":"provider.turn")
+
+    # #1035: the trace log holds thread content and is its owner's alone.
+    assert Bitwise.band(File.stat!(HalC2.Traces.path()).mode, 0o777) == 0o600
   end
 
   test "a span that could not be written sends no receipt", %{tmp_dir: home} do

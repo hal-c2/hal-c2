@@ -849,6 +849,11 @@ defmodule HalC2.Store do
 
     :ok = Sqlite3.execute(db, hd(@schema))
 
+    # The store and its WAL hold every thread: readable by their owner alone,
+    # including files an earlier, wider home left (`HalC2.Paths.ensure!/0` makes
+    # the directories 0700; this holds even if a directory is widened by hand).
+    for file <- [path, path <> "-wal", path <> "-shm"], do: File.chmod(file, 0o600)
+
     case stored_version(db) do
       found when found > @schema_version ->
         Sqlite3.close(db)

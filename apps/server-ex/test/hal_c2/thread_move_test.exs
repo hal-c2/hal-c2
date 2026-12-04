@@ -13,6 +13,17 @@ defmodule HalC2.ThreadMoveTest do
     {:ok, context: %{mc: Mc.start(dir), clients: %{}, projects: %{}, threads: %{}}}
   end
 
+  # #1039: `read/3` serves only what a move in flight carries, so a cluster
+  # member cannot turn it into a read of any file on this machine.
+  test "a file no move in flight carries cannot be read through a move", %{tmp_dir: dir} do
+    Mc.ensure(HalC2.ThreadMove)
+    secret = Path.join(dir, "secret.txt")
+    File.write!(secret, "s3cret")
+
+    assert_raise ArgumentError, fn -> HalC2.ThreadMove.read(secret, 0, 6) end
+    assert_raise ArgumentError, fn -> HalC2.ThreadMove.read("/etc/hostname", 0, 4) end
+  end
+
   # A restart of `HalC2.ThreadMove` alone used to empty incoming-moves and the archive
   # scratch, taking the files of moves still staging or sending.
   test "a restart of ThreadMove keeps the files of moves in flight" do
