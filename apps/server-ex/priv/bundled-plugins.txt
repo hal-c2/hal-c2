@@ -6,4 +6,5 @@ web-push
 browser-import
 observability
 dictation
+snapshot
 grok
