@@ -3880,6 +3880,7 @@ timeline/markdown.feature: A reply's right-click menu cannot change the reply
 timeline/markdown.feature: A reply's selected text is copied from its right-click menu
 timeline/markdown.feature: A table right under a line of text is shown as a table [at the top level]
 timeline/markdown.feature: A table right under a line of text is shown as a table [inside a list item]
+timeline/markdown.feature: A table right under a line of text is shown as a table [inside a quote]
 timeline/markdown.feature: A table's rows grow to fit their wrapped cells
 timeline/markdown.feature: A user message keeps its line breaks
 timeline/markdown.feature: Code follows the theme without being read again
@@ -4066,6 +4067,8 @@ timeline/runs-and-queue.feature: A reply that finished before a steer stays the 
 timeline/runs-and-queue.feature: A reply that stopped without a steer is not folded as cut off
 timeline/runs-and-queue.feature: A sent attachment of a kind this client does not know is listed by name only
 timeline/runs-and-queue.feature: A sent file shows its name, kind and size
+timeline/runs-and-queue.feature: A sent message is marked only when it steered the agent [queued and later promoted to a steer, marked "Originally queued, then promoted to steer the active turn"]
+timeline/runs-and-queue.feature: A sent message is marked only when it steered the agent [sent as a steer, marked "Steered the active turn"]
 timeline/runs-and-queue.feature: A sent message says how it reached the agent [queued and later promoted to a steer, Originally queued, then promoted to steer the active turn]
 timeline/runs-and-queue.feature: A sent message says how it reached the agent [queued behind the active turn, Queued behind the active turn]
 timeline/runs-and-queue.feature: A sent message says how it reached the agent [sent as a steer, Steered the active turn]
