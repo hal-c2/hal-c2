@@ -189,7 +189,6 @@ struct Sut {
                                error = failed;
                              });
       RC_ASSERT(prop::until([&back] { return back; }));
-      RC_ASSERT(error.value_or(QString()) == QString());
       RC_ASSERT(!error.has_value());
     }
   }
