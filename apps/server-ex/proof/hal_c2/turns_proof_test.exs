@@ -195,6 +195,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWatch.start_link/1" =>
         "starts the process TurnWatch's rules run in",
       "HalC2.Orchestration.IdleSessions.start_link/1" => "starts the timer the idle rules run on",
+      "HalC2.Orchestration.IdleSessions.settle_quiet_tasks/0" =>
+        "the periodic check's settling of delegated tasks, public for the delegation property; it ends no run and releases no session, and proof/models/delegation.maude has it as sweep",
       "HalC2.Orchestration.Recovery.leaving/1" =>
         "stands in for :init stopping in a test; stopping?/0 is abstracted",
       "HalC2.Orchestration.Recovery.start_reattach/0" =>
