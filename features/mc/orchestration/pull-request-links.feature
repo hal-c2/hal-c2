@@ -179,6 +179,18 @@ Feature: Pull requests linked to a thread
     Then the host is asked about "feature/x" once
     And both "t1" and "t2" record the pull request it answered
 
+  # A sweep reads the repository's open pull requests once and matches every branch
+  # and head commit against them; a branch is asked about alone only when it shows
+  # no open pull request.
+  @mc
+  Scenario: Threads in different worktrees of one repository share one read of it
+    Given thread "t2" exists in "demo" on branch "feature/y" in a worktree of its own
+    And "feature/y" has the open pull request "acme/app#8"
+    When the MC looks for branch pull requests
+    Then the open pull requests of "acme/app" are read once
+    And neither "feature/x" nor "feature/y" is asked about on its own
+    And "t1" records "acme/app#7" and "t2" records "acme/app#8" as their branch pull requests
+
   # Settled threads are otherwise left alone: threads/pull-request-links.feature.
   @mc
   Scenario: A settled thread with no branch pull request is looked up when the MC starts

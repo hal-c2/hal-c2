@@ -514,6 +514,45 @@ export type PluginFileResult = typeof PluginFileResult.Type;
 
 export const PluginsListResult = Schema.Struct({ plugins: Schema.Array(PluginEntry) });
 
+/**
+ * Speech backends are a plugin kind (`HalC2.Plugins.SpeechBackend`): the
+ * composer asks an environment for "a speech backend" and sends a finished
+ * recording to the one the user chose on that device. Any plugin can provide
+ * one; with none running, `speech.backends` is empty and the composer offers
+ * no dictation to that environment. Like the plugin methods above, these are
+ * the MC's own and sit outside `WS_METHODS`.
+ */
+export const SPEECH_METHODS = {
+  backends: "speech.backends",
+  transcribe: "speech.transcribe",
+} as const;
+
+/** One running speech backend, as `speech.backends` lists it. */
+export const SpeechBackendEntry = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  /** BCP 47 tags the backend names; empty when it names none. */
+  languages: Schema.Array(Schema.String),
+  streaming: Schema.Boolean,
+  maxSeconds: Schema.optionalKey(Schema.Finite),
+});
+export type SpeechBackendEntry = typeof SpeechBackendEntry.Type;
+
+export const SpeechBackendsResult = Schema.Struct({ backends: Schema.Array(SpeechBackendEntry) });
+
+/** A finished recording for `speech.transcribe`: the audio itself, base64. */
+export const SpeechTranscribeInput = Schema.Struct({
+  backend: TrimmedNonEmptyString,
+  audio: Schema.String,
+  format: Schema.String,
+  language: Schema.optionalKey(Schema.String),
+});
+
+export const SpeechTranscribeResult = Schema.Struct({
+  text: Schema.String,
+  language: Schema.optionalKey(Schema.String),
+});
+export type SpeechTranscribeResult = typeof SpeechTranscribeResult.Type;
+
 export const PluginError = Schema.Struct({
   _tag: Schema.Literals([
     "PluginNotFound",

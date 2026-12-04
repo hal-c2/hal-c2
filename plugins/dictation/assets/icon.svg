@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#7c3aed"/>
+  <!-- A microphone: capsule, arc and stem. -->
+  <rect x="26" y="10" width="12" height="24" rx="6" fill="#fff"/>
+  <path d="M18 28a14 14 0 0 0 28 0" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <path d="M32 42v8M24 54h16" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+</svg>

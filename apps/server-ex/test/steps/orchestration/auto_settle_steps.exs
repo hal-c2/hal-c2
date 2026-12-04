@@ -408,7 +408,11 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
 
   step "the pull request is looked up from the folder of {string}",
        %{args: [project]} = context do
-    calls = World.cli_calls(context, "pr list")
+    calls =
+      for call <- World.cli_calls(context),
+          Enum.join(call["args"], " ") =~ "pr list" or call["stdin"] =~ "PullRequestListOpen",
+          do: call
+
     assert [_ | _] = calls
     assert Enum.all?(calls, &(&1["cwd"] == World.project(context, project).root))
     context
@@ -516,7 +520,8 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     context
   end
 
-  # The demo project as a GitHub checkout of "acme/app", with branch lookups held fresh.
+  # The demo project as a GitHub checkout of "acme/app" with no open pull requests, with
+  # branch lookups held fresh.
   defp github(context) do
     if context[:gh_remote] do
       context
@@ -524,24 +529,33 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
       World.github_remote(context, World.project(context, "demo").root, "acme/app")
 
       context
-      |> World.cli_rules(%{"args" => ["stacks?pull_request="], "stdout" => []})
+      |> World.cli_rules([
+        %{"args" => ["stacks?pull_request="], "stdout" => []},
+        %{"repository" => "acme/app", "stdin" => ["PullRequestListOpen"], "pulls" => []}
+      ])
       |> Map.put(:gh_remote, true)
     end
   end
 
+  # The branch's latest pull request, and the repository's only open one when open.
   defp branch_answer(context, branch, number, state, at) do
-    World.cli_rules(context, %{
-      "args" => ["pr list", "--head #{branch}"],
-      "stdout" => [
-        %{
-          "number" => number,
-          "url" => "https://github.com/acme/app/pull/#{number}",
-          "state" => state,
-          "mergedAt" => if(state == "MERGED", do: at),
-          "closedAt" => if(state in ~w(MERGED CLOSED), do: at)
-        }
-      ]
-    })
+    entry = %{
+      "number" => number,
+      "url" => "https://github.com/acme/app/pull/#{number}",
+      "state" => state,
+      "headRefName" => branch,
+      "mergedAt" => if(state == "MERGED", do: at),
+      "closedAt" => if(state in ~w(MERGED CLOSED), do: at)
+    }
+
+    World.cli_rules(context, [
+      %{"args" => ["pr list", "--head #{branch}"], "stdout" => [entry]},
+      %{
+        "repository" => "acme/app",
+        "stdin" => ["PullRequestListOpen"],
+        "pulls" => if(state == "OPEN", do: [entry], else: [])
+      }
+    ])
   end
 
   defp recorded_branch_pull_request(context, thread, branch, number) do
