@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+#MISE description="Smoke-test built release artifacts: the single-file MC on a scratch home (upgrading a previous one first when PREV_MC names it) and the packaged desktop's --check. Env: RELEASE_DIR (default release), SMOKE_VERSION, SMOKE_PLATFORM, PREV_MC, PREV_VERSION, DESKTOP_CHECK"
+#MISE dir="{{config_root}}"
+set -euo pipefail
+
+dir="${RELEASE_DIR:-release}"
+# The version release:mc built (a local build's is `<VERSION>-local.…`), as
+# release:package reads it, unless the caller names one.
+read -r _ built <apps/server-ex/_build/prod/rel/hal_c2/releases/start_erl.data 2>/dev/null || true # no trailing newline
+version="${SMOKE_VERSION:-${HAL_C2_MC_VERSION:-${built:-}}}"
+[[ -n $version ]] || { echo "release:smoke: no version (run release:mc first, or set SMOKE_VERSION)" >&2; exit 1; }
+arch="$(uname -m)"
+arch="${arch/x86_64/x64}"
+arch="${arch/aarch64/arm64}"
+case "$(uname -s)" in
+  Linux) default_platform="linux-$arch" ;;
+  Darwin) default_platform="darwin-$arch" ;;
+  *) echo "release:smoke runs on Linux and macOS only (Windows: #1243, #1484, #1568, #1079)." >&2; exit 1 ;;
+esac
+platform="${SMOKE_PLATFORM:-$default_platform}"
+mc="$dir/hal-c2-mc-$version-$platform"
+[[ -x $mc ]] || { echo "release:smoke: no single-file MC at $mc" >&2; exit 1; }
+
+scratch="$(mktemp -d)"
+pid=""
+stop_mc() {
+  [[ -n $pid ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  for _ in $(seq 1 30); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  pid=""
+}
+trap 'stop_mc; rm -rf "$scratch"' EXIT
+
+# A port nothing holds: bind one, read its number, let it go for the MC.
+port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+home="$scratch/home"
+mkdir -p "$home"
+
+# Starts one single-file MC on the scratch home, waits for its environment
+# descriptor (the unauthenticated health of HalC2.Web.Router), and checks
+# the version it reports. The file execs its service script, so $! is the
+# process to stop (which forwards the signal to the MC).
+run_mc() {
+  local file="$1" want="$2" log="$scratch/mc-$2.log"
+  echo "release:smoke: starting $file on port $port (home $home)"
+  HAL_C2_MC_HOME="$home" HAL_C2_MC_PORT="$port" "$file" >"$log" 2>&1 &
+  pid=$!
+  local body=""
+  for _ in $(seq 1 90); do
+    kill -0 "$pid" 2>/dev/null || { echo "release:smoke: the MC exited; its log:" >&2; cat "$log" >&2; exit 1; }
+    body="$(curl -fsS --max-time 2 "http://127.0.0.1:$port/.well-known/hal-c2/environment" 2>/dev/null || true)"
+    [[ -z $body ]] || break
+    sleep 2
+  done
+  [[ -n $body ]] || { echo "release:smoke: no answer from the MC in 180s; its log:" >&2; cat "$log" >&2; exit 1; }
+  local reported
+  reported="$(printf '%s' "$body" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("serverVersion", ""))')"
+  [[ "$reported" == "$want" ]] || { echo "release:smoke: the MC reports '$reported', want '$want'" >&2; exit 1; }
+  echo "release:smoke: the MC answers and reports $reported"
+  stop_mc
+}
+
+# Upgrade first when a previous bundle is at hand: it installs and runs on
+# the home, then this one installs over it and must run on the same home.
+if [[ -n "${PREV_MC:-}" ]]; then
+  [[ -x $PREV_MC && -n "${PREV_VERSION:-}" ]] || { echo "release:smoke: PREV_MC must be an executable single-file MC and PREV_VERSION its version" >&2; exit 1; }
+  run_mc "$PREV_MC" "$PREV_VERSION"
+  echo "release:smoke: upgrading that home to $version"
+fi
+run_mc "$mc" "$version"
+
+# The packaged desktop checks its compiled-in QML. By default that is the
+# AppImage or zip release:package made, and a missing one fails: a staged
+# directory left behind is not what ships. DESKTOP_CHECK names the executable
+# (or .app) to run instead.
+desktop_check() { echo "release:smoke: $* --check"; "$@" --check; }
+if [[ -n "${DESKTOP_CHECK:-}" ]]; then
+  if [[ $DESKTOP_CHECK == *.app ]]; then
+    desktop_check "$DESKTOP_CHECK/Contents/MacOS/hal-c2-ljos"
+  else
+    desktop_check "$DESKTOP_CHECK"
+  fi
+elif [[ $platform == linux-* ]]; then
+  appimage="$dir/hal-c2-ljos-$version-linux-$arch.AppImage"
+  [[ -f $appimage ]] || { echo "release:smoke: no packaged desktop at $appimage (mise run release:package, or set DESKTOP_CHECK)" >&2; exit 1; }
+  APPIMAGE_EXTRACT_AND_RUN=1 desktop_check "$appimage"
+else
+  zip="$dir/hal-c2-ljos-$version-macos-$arch.zip"
+  [[ -f $zip ]] || { echo "release:smoke: no packaged desktop at $zip (mise run release:package, or set DESKTOP_CHECK)" >&2; exit 1; }
+  mkdir -p "$scratch/app"
+  ditto -x -k "$zip" "$scratch/app"
+  desktop_check "$scratch/app/HAL-C2 Ljós.app/Contents/MacOS/hal-c2-ljos"
+fi
+
+echo "release:smoke: ok ($version, $platform)"

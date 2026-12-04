@@ -1,7 +1,7 @@
 # The MC in a container, built from a checkout by `mise run mc:container`, which
 # stages the build context (the tracked and new files release:mc reads) and passes
 # HAL_C2_MC_VERSION. Ubuntu 24.04, as the published linux bundles are built on
-# (release-mc.yml), so the MC can still move to a published release from inside it.
+# (release.yml), so the MC can still move to a published release from inside it.
 
 FROM docker.io/library/ubuntu:24.04 AS build
 ARG TARGETARCH
