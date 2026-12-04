@@ -107,8 +107,11 @@ def reviews(out, spec):
 cmd = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 stdin = sys.stdin.read() if "-" in args else ""
-with open(os.environ["FAKE_GH_LOG"], "a") as log:
-    log.write(json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd()}) + "\n")
+# One write per line on an appending descriptor, so calls running at once never interleave
+# their lines: a buffered file splits a long line into several writes.
+log = os.open(os.environ["FAKE_GH_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+os.write(log, (json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd()}) + "\n").encode())
+os.close(log)
 
 joined = " ".join(args)
 with open(os.environ["FAKE_GH_RULES"]) as f:
