@@ -14,7 +14,7 @@ fi
 
 say() { echo "mobile-ljos:android: $*" >&2; }
 need() { # need <what it is> <its directory> <a file it must have> <the variable that names the directory>
-  [[ -e $2/$3 ]] || { say "$1 was not found at ${2:-(nowhere)}; set $4."; exit 1; }
+  [[ -n $2 && -e $2/$3 ]] || { say "$1 was not found at ${2:-(nowhere)}; set $4."; exit 1; }
 }
 need "the Android SDK" "$sdk" platform-tools/adb ANDROID_SDK_ROOT
 compgen -G "$sdk/ndk/*/toolchains/llvm" >/dev/null || [[ -d ${ANDROID_NDK_HOME:-/nonexistent}/toolchains/llvm ]] ||
@@ -27,7 +27,9 @@ export GRADLE=$gradle
 # rustup's cargo and rustc first: a system Rust ahead of it on PATH has no
 # Android standard library ("can't find crate for core").
 command -v rustup >/dev/null || { say "rustup was not found; Android's Rust targets come from it (https://rustup.rs)."; exit 1; }
-PATH="$(dirname "$(mise exec -- rustup which rustc)"):$(mise where zig 2>/dev/null || true):$PATH"
+# zig only when mise manages it: an empty PATH entry would put this directory first.
+zig=$(mise where zig 2>/dev/null || true)
+PATH="$(dirname "$(mise exec -- rustup which rustc)")${zig:+:$zig}:$PATH"
 export PATH
 installed=$(rustup target list --installed)
 for target in aarch64-linux-android x86_64-linux-android; do
