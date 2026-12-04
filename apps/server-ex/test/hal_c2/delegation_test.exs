@@ -832,7 +832,7 @@ defmodule HalC2.Orchestration.DelegationTest do
   describe "a task whose child ends a turn with background work running (hal-c2/hal-c2#508)" do
     test "waits for the work and the turn after it, and settles once with the last answer" do
       delegate("completed")
-      answered("m1", "cr", "Started the monitor.")
+      answered("m1", "cr", "Started the build.")
       background("running")
 
       Delegation.finished("c", "cr", "completed")
@@ -1079,6 +1079,110 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert task()["status"] == "completed"
     end
   end
+
+  # Called by `TurnWriter.abandon/5` when an end of the same run holds its lock.
+  def busy(_run_id), do: exit(:busy)
+
+  describe "the periodic check meeting a thread whose abandoned run cannot be ended (hal-c2#541)" do
+    test "ends the other threads' runs and settles their quiet tasks" do
+      Application.put_env(:hal_c2, :idle_session_check_ms, nil)
+      Application.put_env(:hal_c2, :abandon_hook, {__MODULE__, :busy, []})
+
+      on_exit(fn ->
+        Application.delete_env(:hal_c2, :idle_session_check_ms)
+        Application.delete_env(:hal_c2, :abandon_hook)
+      end)
+
+      start_supervised!(HalC2.Orchestration.TurnWatch)
+      delegate("completed")
+      # The caller's own turn is driven: it waits on the task.
+      HalC2.Orchestration.TurnWatch.claim("p", "pr")
+
+      for id <- ~w(a b) do
+        {:ok, _} =
+          HalC2.Streams.commit(id, :thread, [
+            thread(id),
+            run(id <> "r", 1, "running", %{"rootNodeId" => "node:root:" <> id})
+          ])
+      end
+
+      for id <- ~w(p c a b),
+          do: id |> HalC2.Streams.ensure() |> HalC2.Streams.Server.flush_shell()
+
+      # Another end of "ar" holds it: this one waits, and the wait exits.
+      holder = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(holder, :kill) end)
+
+      true =
+        :global.set_lock({{HalC2.Orchestration.TurnWriter, :abandon, "ar"}, holder}, [node()])
+
+      pid = start_supervised!(HalC2.Orchestration.IdleSessions)
+
+      assert HalC2.Orchestration.IdleSessions.check() == []
+      assert Process.whereis(HalC2.Orchestration.IdleSessions) == pid
+      assert run_status("a", "ar") == "running"
+      assert run_status("b", "br") == "failed"
+      assert task()["status"] == "completed"
+    end
+  end
+
+  describe "the periodic check meeting a subagent whose process went with background work open (hal-c2#525)" do
+    test "ends the work and settles the task interrupted" do
+      Application.put_env(:hal_c2, :idle_session_check_ms, nil)
+      on_exit(fn -> Application.delete_env(:hal_c2, :idle_session_check_ms) end)
+
+      delegate("completed")
+      answered("m1", "cr", "Started the build.")
+      background("running")
+      Delegation.finished("c", "cr", "completed")
+      assert task()["status"] == "running"
+
+      for id <- ~w(p c), do: id |> HalC2.Streams.ensure() |> HalC2.Streams.Server.flush_shell()
+      start_supervised!(HalC2.Orchestration.IdleSessions)
+      HalC2.Orchestration.IdleSessions.check()
+
+      assert %{"status" => "interrupted", "result" => "Started the build."} = task()
+
+      assert %{"status" => "interrupted"} =
+               "c"
+               |> HalC2.Streams.state()
+               |> StreamState.get("turn-item")
+               |> Map.get("turn-item:bg")
+    end
+
+    test "leaves the work of a subagent whose process is still up" do
+      Application.put_env(:hal_c2, :idle_session_check_ms, nil)
+      on_exit(fn -> Application.delete_env(:hal_c2, :idle_session_check_ms) end)
+
+      # Not idle long enough to release: the check only looks at it.
+      Application.put_env(:hal_c2, :session_max_pin_ms, :timer.hours(24 * 3650))
+      on_exit(fn -> Application.delete_env(:hal_c2, :session_max_pin_ms) end)
+
+      delegate("completed")
+      background("running")
+      {:ok, _} = Registry.register(HalC2.Codex.Registry, "c", nil)
+
+      for id <- ~w(p c), do: id |> HalC2.Streams.ensure() |> HalC2.Streams.Server.flush_shell()
+      start_supervised!(HalC2.Orchestration.IdleSessions)
+      HalC2.Orchestration.IdleSessions.check()
+
+      assert task()["status"] == "running"
+
+      assert %{"status" => "running"} =
+               "c"
+               |> HalC2.Streams.state()
+               |> StreamState.get("turn-item")
+               |> Map.get("turn-item:bg")
+    end
+  end
+
+  defp run_status(thread_id, run_id),
+    do:
+      thread_id
+      |> HalC2.Streams.state()
+      |> StreamState.get("run")
+      |> Map.get(run_id)
+      |> Map.get("status")
 
   describe "a task whose result is delivered" do
     test "is never recorded as delivered before its result message, so a crash cannot part them" do

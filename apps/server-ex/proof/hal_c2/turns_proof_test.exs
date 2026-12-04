@@ -216,6 +216,8 @@ defmodule HalC2.TurnsProofTest do
         "a runtime stopping with the MC leaves its turn to Recovery, as restart's wipe does",
       "HalC2.Orchestration.Recovery.cut_off?/1" =>
         "reads whether a restart ended an item; changes nothing, and no run's status turns on it",
+      "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>
+        "ends the background items a finished run left marked running once no provider process is left to run them; no run's status changes",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>
         "checks a continuation is still wanted when its effect runs; one sent is a message as dispatch/1 has it, one not wanted sends nothing"
     },

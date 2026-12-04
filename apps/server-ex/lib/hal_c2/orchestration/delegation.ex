@@ -719,11 +719,11 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
-  Whether a child's stream `child` is quiet: no run active or queued, and no background
-  work owed, which is when its task ends. Persistent monitors never finish, so they
+  Whether a child's stream `child` is quiet: no run active or queued (a wake held for
+  the user aside), and no background work owed, which is when its task ends. Persistent monitors never finish, so they
   are not owed (`BackgroundWork`).
   """
-  def quiet?(child), do: not working?(StreamState.list(child, "run")) and owed(child) == []
+  def quiet?(child), do: not working?(owed_runs(child)) and owed(child) == []
 
   @doc """
   As `quiet?/1`, except that a queued run held for the user to resume the queue
@@ -756,20 +756,47 @@ defmodule HalC2.Orchestration.Delegation do
         runs: runs
       )
 
-    pending ++ Enum.reject(background, &monitor_not_awaited?/1)
+    pending ++ Enum.filter(background, &owed_work?/1)
   end
 
-  # A monitor runs until it is stopped, so one the child did not mark as work it
-  # waits on (`hal_c2_background_wait`) is not owed: it would keep the task from
-  # ever finishing (upstream #27468). A command is still owed unmarked, since the
-  # child's answer may wait on its exit (`settle_if_quiet/1`).
-  defp monitor_not_awaited?(task) do
-    task["awaited"] != true and
-      (task["taskType"] == "monitor" or
-         (task["taskType"] == "dynamic_tool" and task["description"] == "Monitor"))
+  @doc """
+  Whether a child's background task (`HalC2.Projection.BackgroundWork`) is work its
+  delegated task waits on. A monitor runs until it is stopped, so one the child did
+  not mark as work it waits on (`hal_c2_background_wait`) is not: it would keep the
+  task from ever finishing (upstream #27468). A command is owed unmarked, since the
+  child's answer may wait on its exit (`settle_if_quiet/1`).
+  """
+  def owed_work?(task) do
+    task["awaited"] == true or
+      not (task["taskType"] == "monitor" or
+             (task["taskType"] == "dynamic_tool" and task["description"] == "Monitor"))
   end
 
   defp working?(runs), do: Enum.any?(runs, &(&1["status"] in @active or &1["status"] == "queued"))
+
+  # The child's runs, less the wakes held for the user: a wake the MC queued for the
+  # child (a notification such as a pull request's news, a delegated result, its
+  # provider's own wake) that a stop, a failure or a restart held waits for the user
+  # to resume or discard it, so it is not work the task owes (upstream #17028). It
+  # stays queued; the task ends from the run before it. A held message someone wrote
+  # still is: the caller hears of it (`held_queue/1`).
+  defp owed_runs(child) do
+    messages = StreamState.get(child, "message")
+    child |> StreamState.list("run") |> Enum.reject(&held_wake?(messages, &1))
+  end
+
+  defp held_wake?(messages, %{"status" => "queued", "queueHeld" => true} = run) do
+    case messages[run["userMessageId"]] do
+      %{} = message ->
+        message["notification"] != nil or message["delegatedCompletion"] != nil or
+          message["providerWake"] == true
+
+      _ ->
+        false
+    end
+  end
+
+  defp held_wake?(_messages, _run), do: false
 
   defp cut_off?(child, run),
     do:
@@ -1649,7 +1676,7 @@ defmodule HalC2.Orchestration.Delegation do
       runs = StreamState.list(child, "run") |> Enum.sort_by(&(&1["ordinal"] || 0))
       # Live, not recorded with the task: the branch is renamed after the worktree exists.
       thread = StreamState.get(child, "thread")[task["childThreadId"]] || %{}
-      pending = working?(runs)
+      pending = working?(owed_runs(child))
 
       work_state =
         cond do

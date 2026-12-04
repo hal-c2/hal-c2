@@ -554,6 +554,14 @@ Feature: Delegating tasks to subagents
     When the subagent completes, and the user rolls back its turn and asks again before the caller hears it
     Then the task, its node and its turn item are "running"
 
+  # Hal-c2#524: a rollback is a reason to check the task, as a run's end is. The work the
+  # rolled-back turn left running is no longer the task's.
+  @mc
+  Scenario: Rolling back the turn a task waited on settles it
+    Given the agent in "parent" delegated a task whose subagent left a command running in the background
+    When the user rewinds the subagent to before its turn, keeping its files
+    Then the task, its node and its turn item are "cancelled"
+
   # Its turn is interrupted at boot and continued; it reports when the continued turn ends.
   @mc
   Scenario: A task still working when the MC stopped ends with the turn that continues it
@@ -606,7 +614,8 @@ Feature: Delegating tasks to subagents
     Then the work state is "result_available"
 
   # Upstream #17028: a wake held for the user only the user can resume, so it is not work the task owes.
-  @backlog @mc
+  # The user's stop ends a subagent's turn interrupted, as everywhere else here.
+  @mc
   Scenario Outline: A task whose subagent's queued wakes are held for the user settles
     Given the agent in "parent" delegated a task whose subagent has a pull request wake queued
     When <event>
@@ -616,11 +625,12 @@ Feature: Delegating tasks to subagents
     And the held wake stays for the user to resume or discard
 
     Examples:
-      | event                                   | status    |
-      | the user stops the subagent             | cancelled |
-      | the subagent's provider fails its turn  | failed    |
+      | event                                   | status      |
+      | the user stops the subagent             | interrupted |
+      | the subagent's provider fails its turn  | failed      |
 
-  @backlog @mc
+  # Hal-c2#1757: a restart held a subagent's delegated-result wake and its task ran on for days.
+  @mc
   Scenario: A task left running behind a held wake settles when the MC starts
     Given a task whose subagent's turn ended and whose only queued wake is held for the user
     And the task is still "running"
