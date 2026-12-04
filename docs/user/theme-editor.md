@@ -12,6 +12,11 @@ to the themes that ship with HAL-C2 and [the ones an environment
 publishes](appearance.md#environment-themes). Only creating and changing them
 goes.
 
+The editor is drawn from the plugin's files, which the app fetches from the
+MC. If they could not be fetched, the editor is not offered even though the
+plugin runs: **Settings → Plugins** says which part did not load, and
+**Restart** there fetches it again.
+
 ## Make a theme
 
 In **Settings → Appearance**, choose **New theme**, or duplicate any theme to

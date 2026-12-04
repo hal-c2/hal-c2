@@ -1859,6 +1859,22 @@ pub fn register(steps: &mut Steps) {
             |w| brick.text_of(w, failure, "text"),
         )
     });
+    steps.step(
+        "the settings say a part of it did not load",
+        |world, _, _| {
+            let failure = wait_named(world, "pluginSettingsFailure")?;
+            let brick = shell(world)?;
+            world.wait_for_with(
+                |w| {
+                    brick.flag(w, failure, "visible")
+                        && brick
+                            .text_of(w, failure, "text")
+                            .starts_with("Part of it did not load: ")
+                },
+                |w| brick.text_of(w, failure, "text"),
+            )
+        },
+    );
     steps.step("the MC runs no plugins", |world, _, _| {
         let environment = world.mc.environment_id.clone();
         fake(world).plugins.entry(environment).or_default().clear();

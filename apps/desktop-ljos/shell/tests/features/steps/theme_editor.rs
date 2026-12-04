@@ -6,13 +6,14 @@
 //! whose Background runs the plugin headlessly here.
 
 use hal_c2_shell::commands::Commands;
+use hal_c2_shell::controllers::mc_plugin;
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::controllers::theme::Themes;
 use ljos::prelude::Engine;
 use serde_json::{Value, json};
 
 use super::mc_plugin::{
-    FakePluginPart, change, entry_of, manifest, named, package, run_fake_plugin,
+    FakePluginPart, change, entry_of, fake_plugin_part, manifest, named, package, run_fake_plugin,
     run_fake_plugin_headless, wait_status,
 };
 use super::plugin::shell;
@@ -32,10 +33,16 @@ fn run_plugin(world: &mut World, headless: bool) -> Outcome {
     };
     let entry = entry_of(ID, &read, &json!({}));
     if headless {
-        run_fake_plugin_headless(world, entry, part)
+        run_fake_plugin_headless(world, entry, part)?;
     } else {
-        run_fake_plugin(world, entry, part)
+        run_fake_plugin(world, entry, part)?;
     }
+    // The editor is offered once its part has come, not when the plugin
+    // is listed running.
+    world.wait_for_with(
+        |w| mc_plugin::slot_ready(w.engine(), ID, "window.overlays"),
+        |_| "the Theme editor's window part to load".to_owned(),
+    )
 }
 
 fn themes<R>(world: &World, f: impl FnOnce(&mut Themes, &Engine) -> R) -> Outcome<R> {
@@ -95,6 +102,30 @@ pub fn register(steps: &mut Steps) {
     steps.step("the Theme editor plugin starts running", |world, _, _| {
         run_plugin(world, false)
     });
+    // Every file of the package refused, the window part's among them.
+    steps.step(
+        "the Theme editor plugin runs but the MC cannot give its window part",
+        |world, _, _| {
+            let package = package(ID);
+            let read = manifest(&package)?;
+            let part = FakePluginPart {
+                package: format!("{package}/not-there"),
+                ..FakePluginPart::default()
+            };
+            run_fake_plugin(world, entry_of(ID, &read, &json!({})), part)?;
+            world.wait_for_with(
+                |w| !text(&super::mc_plugin::listed(w, ID, "")["filesError"]).is_empty(),
+                |_| "the Theme editor to say its part did not load".to_owned(),
+            )
+        },
+    );
+    steps.step(
+        "the MC can give the Theme editor's window part again",
+        |world, _, _| {
+            fake_plugin_part(&mut world.mc, ID)?.package = package(ID);
+            Ok(())
+        },
+    );
     // Nothing to fake: no environment in these steps runs it until one does.
     steps.step("the Theme editor plugin is not running", |world, _, _| {
         shell(world).map(|_| ())

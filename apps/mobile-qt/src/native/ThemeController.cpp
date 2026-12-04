@@ -384,22 +384,27 @@ void ThemeController::activate() {
   commands->add(editor, tr("Toggle theme editor"), [this] { setEditorOpen(!m_editorOpen); });
   commands->setTerms(editor, {QStringLiteral("theme"), QStringLiteral("appearance"), QStringLiteral("colors"),
                               QStringLiteral("palette"), QStringLiteral("customize")});
-  // The editor is the Theme editor plugin's; picking themes above is core's own.
-  if (auto* plugins = NativeShell::of(this)->controller<McPluginController>())
+  // The editor is the Theme editor plugin's part over the window: its toggle is
+  // offered while that part is loaded (a plugin can run with its part not
+  // fetched). Picking themes above is core's own.
+  if (auto* plugins = NativeShell::of(this)->controller<McPluginController>()) {
     connect(plugins, &McPluginController::runningChanged, this, &ThemeController::followEditorPlugin);
+    connect(plugins, &McPluginController::slotsChanged, this, &ThemeController::followEditorPlugin);
+  }
   followEditorPlugin();
 }
 
 void ThemeController::followEditorPlugin() {
   const auto* plugins = NativeShell::of(this)->controller<McPluginController>();
-  const bool running = plugins && plugins->isRunning(QStringLiteral("theme-editor"));
+  const bool ready = plugins && plugins->slotReady(QStringLiteral("theme-editor"), QStringLiteral("window.overlays"));
   if (auto* keybindings = NativeShell::of(this)->controller<KeybindingController>()) {
     auto* commands = keybindings->commands();
     const QString editor = QStringLiteral("themeEditor.toggle");
-    commands->setListed(editor, running);
-    commands->setEnabled(editor, running);
+    commands->setListed(editor, ready);
+    commands->setEnabled(editor, ready);
   }
-  if (running) return;
+  // A new version of the part loading leaves what it shows open; only a stop closes it.
+  if (plugins && plugins->isRunning(QStringLiteral("theme-editor"))) return;
   if (m_editorOpen) setEditorOpen(false);
   // The import dialog's part goes with the plugin without closing it: forget
   // it was open, and what waited on it, or a restart would reopen it.

@@ -87,6 +87,9 @@ SettingsPage {
         readonly property bool off: plugin.status === "disabled" || plugin.status === "awaitingConsent"
         // Why a package did not load, else why its MC part last stopped.
         readonly property string reason: plugin.error || plugin.lastError || ""
+        // Running, but a part of it this client draws could not be fetched:
+        // Restart asks for it again.
+        readonly property string partMissing: running ? (plugin.filesError ?? "") : ""
 
         objectName: "mcPlugin:" + plugin.environment + "/" + plugin.id
         Layout.fillWidth: true
@@ -177,7 +180,7 @@ SettingsPage {
             text: {
                 switch (card.plugin.status) {
                 case "running":
-                    return qsTr("Running");
+                    return card.partMissing.length > 0 ? qsTr("Running, but part of it did not load: %1").arg(card.partMissing) : qsTr("Running");
                 case "disabled":
                     return qsTr("Disabled");
                 case "awaitingConsent":
@@ -188,7 +191,7 @@ SettingsPage {
                     return qsTr("Failed: %1").arg(card.reason);
                 }
             }
-            color: card.failed || card.plugin.status === "incompatible" ? page.errorColor : page.muted
+            color: card.failed || card.plugin.status === "incompatible" || card.partMissing.length > 0 ? page.errorColor : page.muted
             wrapMode: Text.Wrap
             font.pixelSize: Theme.type.meta.size
         }

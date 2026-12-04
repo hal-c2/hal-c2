@@ -1864,10 +1864,12 @@ impl Controller for Themes {
         );
 
         // The editor is the Theme editor plugin's: its toggle is listed and
-        // runs only while the plugin runs on an environment, and an open
-        // editor or import dialog closes when it stops (its part goes without
-        // closing them, so a restart would reopen them). Picking themes above
-        // is core's own.
+        // runs only while the plugin's window part is loaded on an
+        // environment (a plugin can run with its part not fetched), and an
+        // open editor or import dialog closes when it stops (its part goes
+        // without closing them, so a restart would reopen them; a new version
+        // of the part loading leaves them open). Picking themes above is
+        // core's own.
         let editor = "themeEditor.toggle";
         commands.add(
             engine,
@@ -1880,11 +1882,11 @@ impl Controller for Themes {
             &["theme", "appearance", "colors", "palette", "customize"],
         );
         let follow_editor = |engine: &Engine, view: &View| {
-            let running = mc_plugin::is_running(engine, "theme-editor");
+            let ready = mc_plugin::slot_ready(engine, "theme-editor", "window.overlays");
             let commands = Commands::of(engine);
-            commands.set_listed(engine, editor, running);
-            commands.set_enabled(engine, editor, running);
-            if !running {
+            commands.set_listed(engine, editor, ready);
+            commands.set_enabled(engine, editor, ready);
+            if !mc_plugin::is_running(engine, "theme-editor") {
                 if view.editor_open.get() {
                     view.set_editor_open(engine, false);
                 }
@@ -1892,12 +1894,16 @@ impl Controller for Themes {
             }
         };
         follow_editor(engine, &self.view);
-        let weak = Rc::downgrade(&self.view);
-        mc_plugin::on_running_changed(engine, move |engine| {
-            if let Some(view) = weak.upgrade() {
-                view.bridge.if_open(engine, || follow_editor(engine, &view));
+        let follow = |view: &Rc<View>| {
+            let weak = Rc::downgrade(view);
+            move |engine: &Engine| {
+                if let Some(view) = weak.upgrade() {
+                    view.bridge.if_open(engine, || follow_editor(engine, &view));
+                }
             }
-        });
+        };
+        mc_plugin::on_running_changed(engine, follow(&self.view));
+        mc_plugin::on_slots_changed(engine, follow(&self.view));
     }
 
     fn handle(&mut self, engine: &Engine, action: &str, payload: &Json) -> bool {
