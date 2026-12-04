@@ -520,6 +520,40 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert_gone(g)
   end
 
+  # #1800: the bundle a sandbox gets is written on this machine, bounded as the
+  # rest of a review's host-side git is.
+  test "a bundle that writes past its bound is given up and leaves nothing behind", %{
+    gateway: g,
+    repo: repo,
+    tmp_dir: dir
+  } do
+    fake_git!(
+      dir,
+      ~S|for a in "$@"; do case "$a" in *review.bundle) f="$a";; esac; done; head -c 2097152 /dev/zero > "$f"; exec tail -f /dev/null|
+    )
+
+    previous = Application.fetch_env(:hal_c2, :code_review_bundle_bytes)
+    Application.put_env(:hal_c2, :code_review_bundle_bytes, 1_048_576)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :code_review_bundle_bytes, value)
+        :error -> Application.delete_env(:hal_c2, :code_review_bundle_bytes)
+      end
+    end)
+
+    left = fn -> Path.wildcard(Path.join(System.tmp_dir!(), "hal-c2-review-*")) end
+    before = left.()
+
+    assert {:error, message} = Review.open(spec(repo))
+
+    assert message =~ "The review's checkout could not be bundled: git bundle to "
+    assert String.ends_with?(message, "wrote more than 1048576 bytes")
+
+    assert left.() -- before == []
+    assert_gone(g)
+  end
+
   test "an agent whose sandbox is no longer this MC's does not start", %{gateway: g, repo: repo} do
     {:ok, %{sandbox: name}} = Review.open(spec(repo))
     FakeOpenShell.put_sandbox(g, name, %{})
