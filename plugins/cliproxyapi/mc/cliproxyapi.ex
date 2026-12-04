@@ -47,7 +47,7 @@ defmodule HalC2Plugins.CliProxyApi do
 
   @settings Module.concat(__MODULE__, Settings)
 
-  @impl HalC2.Plugins.Extension
+  @impl HalC2.Plugins.Kind
   def start_link(settings) do
     Supervisor.start_link(
       [
@@ -61,13 +61,13 @@ defmodule HalC2Plugins.CliProxyApi do
 
   # The host calls this from its own server: hand the settings over and return. The
   # Agent keeps them for this server started again after a crash.
-  @impl HalC2.Plugins.Extension
+  @impl HalC2.Plugins.Kind
   def settings_changed(_pid, settings, _old) do
     Agent.update(@settings, fn _ -> settings end)
     GenServer.cast(__MODULE__, {:settings, settings})
   end
 
-  @impl HalC2.Plugins.Extension
+  @impl HalC2.Plugins.Kind
   def validate_settings(settings) do
     port = settings["port"]
     url = String.trim(settings["url"] || "")
@@ -99,21 +99,21 @@ defmodule HalC2Plugins.CliProxyApi do
     end
   end
 
-  @impl HalC2.Plugins.Extension
+  @impl HalC2.Plugins.Extension.Own
   def call(method, input, _context),
     do: GenServer.call(__MODULE__, {:call, method, input || %{}}, 30_000)
 
   # The hubs' pooled accounts, read from the plugin's own ledger each time:
   # the aggregator calls this in its process, not through this server, and
   # may ask before this server first ran, so legacy hubs are adopted here too.
-  @impl HalC2.Plugins.UsageLimitSource
+  @impl HalC2.Plugins.UsageLimitSource.Own
   def usage_limit_sources(settings) do
     dir = Host.data_dir(@id)
     Hubs.migrate_legacy(dir, settings)
     {:ok, UsageLimits.sources(dir)}
   end
 
-  @impl HalC2.Plugins.UsageLimitSource
+  @impl HalC2.Plugins.UsageLimitSource.Own
   def consume_reset_credit(source_id, account_id, credit_id, settings) do
     dir = Host.data_dir(@id)
     Hubs.migrate_legacy(dir, settings)
@@ -403,13 +403,6 @@ defmodule HalC2Plugins.CliProxyApi do
     {:ok, view(state), state}
   end
 
-  # The ledger is the state; Limits reads it again now rather than at the
-  # next health check.
-  defp hubs_changed(state) do
-    Host.usage_limit_sources_changed(@id)
-    %{state | hubs: Hubs.list(state.dir)}
-  end
-
   defp handle("clearLogs", _input, state) do
     with {:ok, conn} <- usable(state),
          {:ok, _, _} <- api(state, Api.delete(conn, "/observability/logs")) do
@@ -419,6 +412,13 @@ defmodule HalC2Plugins.CliProxyApi do
 
   defp handle(method, _input, state),
     do: {:error, "CLIProxyAPI has no method #{method} taking that input.", state}
+
+  # The ledger is the state; Limits reads it again now rather than at the
+  # next health check.
+  defp hubs_changed(state) do
+    Host.usage_limit_sources_changed(@id)
+    %{state | hubs: Hubs.list(state.dir)}
+  end
 
   # --- the proxy ---
 
