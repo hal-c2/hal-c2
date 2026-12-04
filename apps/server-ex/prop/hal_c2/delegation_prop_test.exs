@@ -115,6 +115,7 @@ defmodule HalC2.DelegationPropTest do
         {1, {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, :delegate_blank, [blank_task()]}},
         {1, {:call, __MODULE__, :check, []}},
+        {1, {:call, __MODULE__, :sweep, []}},
         {2, {:call, __MODULE__, :hand_over, []}},
         {1, {:call, __MODULE__, :cancel, []}},
         {1, {:call, __MODULE__, :interrupt_caller, []}}
@@ -317,6 +318,7 @@ defmodule HalC2.DelegationPropTest do
   def next_state(state, _result, {:call, _, :restart, []}), do: state
 
   def next_state(state, _result, {:call, _, :check, []}), do: state
+  def next_state(state, _result, {:call, _, :sweep, []}), do: state
 
   def next_state(state, _result, {:call, _, :hand_over, []}), do: state
 
@@ -540,6 +542,8 @@ defmodule HalC2.DelegationPropTest do
 
     cond do
       settled?(before) -> true
+      # The periodic check looks only at the children of a caller still waiting.
+      call == :sweep -> settled?(task) == (runs(child) != [] and quiet and caller_waiting?())
       checks -> settled?(task) == (runs(child) != [] and quiet)
       true -> not settled?(task)
     end
@@ -875,6 +879,19 @@ defmodule HalC2.DelegationPropTest do
 
   # The periodic check for a child no provider process drives.
   def check, do: observe(fn -> Delegation.settle_if_quiet(@child) end)
+
+  # The periodic check as `HalC2.Orchestration.IdleSessions` runs it, from the rows: it
+  # reads the caller's open tasks once and checks only their children.
+  def sweep do
+    observe(fn ->
+      for id <- [@parent, @child], do: HalC2.Streams.flush_shell(id)
+      row = HalC2.Projection.Shell.thread_shell(stream(@parent))
+      Process.put(:caller_waiting, row["activeRunId"] != nil)
+      HalC2.Orchestration.IdleSessions.settle_quiet_tasks()
+    end)
+  end
+
+  defp caller_waiting?, do: Process.delete(:caller_waiting) == true
 
   # PR news for the child (`HalC2.PullRequests.Wakes`): a quiet child's links are
   # handed to its caller then, settle or not, which tombstones the child's link.

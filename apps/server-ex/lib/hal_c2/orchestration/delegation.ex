@@ -400,6 +400,18 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
+  The children of the tasks `parent_id` delegated that have not ended: the ones
+  `settle_if_quiet/1` may still settle.
+  """
+  def open_tasks(parent_id) do
+    for %{"childThreadId" => child_id, "status" => status} <-
+          StreamState.list(stream(parent_id), "subagent"),
+        is_binary(child_id) and status not in @terminal,
+        into: MapSet.new(),
+        do: child_id
+  end
+
+  @doc """
   Settles the task `thread_id` works on, once the child is quiet: no run active or
   queued, and no background work still running (`BackgroundWork.derive/1`: all of
   it, not only what holds the sidebar's Working, since a child's answer may wait on
