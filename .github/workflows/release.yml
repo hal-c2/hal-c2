@@ -1,0 +1,612 @@
+name: Release
+
+# The one release HAL-C2 publishes: a protected annotated tag `v<version>` on
+# main builds the MC bundles and the packaged Ljós desktops of
+# .github/release-platforms.json's enabled rows, smokes them, signs them in
+# the `release` environment, and leaves ONE draft release `v<version>` for a
+# maintainer to check and publish by hand (docs/operations/release.md).
+# Nothing here publishes on its own, and no input names a version: the tag
+# does, and preflight holds it to apps/server-ex/VERSION.
+#
+# Off a tag push (weekly, or a dispatch with no inputs, even one run on a
+# tag) the same build and smoke run for every platform row, disabled Windows
+# included, and upload nothing, so neither the Windows rows nor the release
+# path rot in the dark. Preflight's `release` output is the one switch
+# between the two; every release-only step and job reads it.
+
+on:
+  push:
+    tags:
+      - "v*"
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+# Jobs widen this only where they must (sign, publish); checkouts never keep
+# the token, and no build reads a cache: a release is built from the tag's
+# tree and the lockfiles, not from whatever an earlier run left behind.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Every gate a tag must pass before a runner spends an hour building it,
+  # and the platform matrix the rest of the workflow runs. Off a tag only
+  # the matrix and the version's shape are checked: the weekly run proves
+  # the build, not a release.
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # ci.yml's main check runs
+      contents: read
+      checks: read
+    outputs:
+      release: ${{ steps.gates.outputs.release }}
+      version: ${{ steps.gates.outputs.version }}
+      prerelease: ${{ steps.gates.outputs.prerelease }}
+      sha: ${{ steps.gates.outputs.sha }}
+      matrix: ${{ steps.gates.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Gates and platform matrix
+        id: gates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          platforms=.github/release-platforms.json
+          jq empty "$platforms"
+          file_version="$(tr -d '[:space:]' <apps/server-ex/VERSION)"
+
+          # A release is a pushed v* tag and nothing else: a dispatch run
+          # on a tag only verifies, as the weekly run does.
+          release=false
+          [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF_TYPE" != tag ] || release=true
+
+          if [ "$release" != true ]; then
+            version="$file_version"
+            sha="$GITHUB_SHA"
+            matrix="$(jq -c '{include: .}' "$platforms")"
+          else
+            # An annotated tag only (docs cut it with `git tag -s -a`), on a
+            # commit main already contains: no release of a side branch.
+            # Fetched again by name: checkout can leave a pushed tag as a
+            # lightweight ref, which would read as "not annotated".
+            git fetch --force --no-tags origin "+$GITHUB_REF:$GITHUB_REF"
+            [ "$(git cat-file -t "$GITHUB_REF")" = tag ] || { echo "$GITHUB_REF_NAME is not an annotated tag" >&2; exit 1; }
+            sha="$(git rev-parse "$GITHUB_REF^{commit}")"
+            git fetch --no-tags origin refs/heads/main
+            git merge-base --is-ancestor "$sha" FETCH_HEAD || { echo "$sha is not an ancestor of origin/main" >&2; exit 1; }
+
+            version="${GITHUB_REF_NAME#v}"
+            [ "$version" = "$file_version" ] || { echo "tag names $version, apps/server-ex/VERSION names $file_version" >&2; exit 1; }
+
+            # ci.yml's main check and desktop-ljos.yml green on this exact
+            # commit. The proof-coverage gate (MIX_ENV=proof `mix proof
+            # --only "test:test the model covers the code"`) is one of
+            # ci.yml's mc_check steps, which the main check runs, so it is
+            # covered here rather than run a second time; release.md names
+            # it as the manual gate when a required check has to be forced.
+            .github/scripts/release-required-checks.sh "$sha"
+
+            # No real key, no release: updaters refuse what they cannot
+            # verify, so a tag with nothing real to sign with fails here,
+            # before an hour of builds, instead of at the last check. A
+            # minisign public key line is base64 of "Ed", the 8-byte key id
+            # and the 32-byte Ed25519 key (42 bytes, 56 characters); the
+            # sign job's check still catches a real key that is the wrong one.
+            pub=release/minisign.pub
+            [ -f "$pub" ] || { echo "$pub is missing" >&2; exit 1; }
+            key="$(sed -n 2p "$pub")"
+            [ "$key" != PLACEHOLDER ] || { echo "$pub is still the placeholder" >&2; exit 1; }
+            [[ "$(sed -n 1p "$pub")" == "untrusted comment: "* && "$key" =~ ^[A-Za-z0-9+/]{56}$ ]] &&
+              [ "$(printf '%s' "$key" | base64 -d | head -c 2)" = Ed ] ||
+              { echo "$pub is not a minisign Ed25519 public key (an untrusted comment line, then the key)" >&2; exit 1; }
+
+            .github/scripts/release-notes.sh "$version" >/dev/null
+            matrix="$(jq -c '{include: map(select(.enabled))}' "$platforms")"
+          fi
+
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "not a release version: $version" >&2; exit 1; }
+          prerelease=false
+          case "$version" in *-rc.*) prerelease=true ;; esac
+
+          {
+            echo "release=$release"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "sha=$sha"
+            echo "matrix=$matrix"
+          } >>"$GITHUB_OUTPUT"
+
+  # One leg per platform row: the MC (mise run release:mc: `mix release`,
+  # then `mix hal_c2.bundle`), the packaged desktop (mise run
+  # release:package), and the smoke of both (mise run release:smoke), so
+  # what CI proves is what a maintainer can run by hand. Secrets never reach
+  # this job: the macOS app it uploads is unsigned but for the ad-hoc seal a
+  # local build carries, and sign-macos does the rest.
+  build:
+    name: Build and smoke
+    needs: preflight
+    runs-on: ${{ matrix.runner }}
+    # The Windows rows are expected to fail until the MC and desktop build
+    # there (hal-c2/hal-c2#1243, hal-c2/hal-c2#1484, hal-c2/hal-c2#1568,
+    # hal-c2/hal-c2#1079); they run weekly so that work has a target. They
+    # are disabled in release-platforms.json, so a tag never waits on them.
+    continue-on-error: ${{ matrix.os == 'windows' }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.preflight.outputs.matrix) }}
+    env:
+      HAL_C2_MC_VERSION: ${{ needs.preflight.outputs.version }}
+      # The macOS desktop compiles in the Developer ID Team ID its updater
+      # requires of an update's signature; without it a release build
+      # refuses every self-update. Not secret, so a repository variable.
+      HAL_C2_APPLE_TEAM_ID: ${{ matrix.os == 'darwin' && vars.HAL_C2_APPLE_TEAM_ID || '' }}
+    steps:
+      - name: Require the Apple Team ID (macOS release)
+        if: needs.preflight.outputs.release == 'true' && matrix.os == 'darwin'
+        shell: bash
+        run: '[ -n "$HAL_C2_APPLE_TEAM_ID" ] || { echo "repository variable HAL_C2_APPLE_TEAM_ID is unset (docs/operations/release.md)" >&2; exit 1; }'
+
+      - name: Checkout the release commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup mise (the pinned tools, no cache)
+        uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2
+        with:
+          cache: false
+
+      # release:mc installs the JS workspace with vp (mise-tasks/install/js).
+      - name: Setup Vite+ (no cache, installs nothing itself)
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      # As desktop-ljos.yml's jobs: fontconfig and ALSA to link, a font for
+      # the packaged desktop's --check to lay out against.
+      - name: Install system packages (Linux)
+        if: matrix.os == 'linux'
+        timeout-minutes: 10
+        shell: bash
+        run: .github/scripts/apt-install.sh pkg-config libfontconfig1-dev libasound2-dev fonts-dejavu-core
+
+      # The desktop's own mise.toml pins its Rust and Zig (newer than the
+      # root's); `mise exec` inside it does not install on its own.
+      - name: Install the desktop's tools
+        if: matrix.desktop != 'none'
+        shell: bash
+        working-directory: apps/desktop-ljos
+        run: mise install
+
+      # release:package depends on release:desktop-ljos, which depends on
+      # release:mc, so a row with a desktop builds the MC there, once.
+      - name: Build the MC release and bundle
+        if: matrix.desktop == 'none'
+        shell: bash
+        run: mise run release:mc
+
+      - name: Build the MC, then build and package the desktop
+        if: matrix.desktop != 'none'
+        shell: bash
+        run: mise run release:package
+
+      # The upgrade half of the smoke: the single-file MC for this platform
+      # of the highest published v* release below this version (by version,
+      # not by date, so a patch cut for an older line still upgrades),
+      # verified against its own .sha256. The first release has none, and
+      # says so instead of failing.
+      - name: Fetch the previous release's MC
+        if: needs.preflight.outputs.release == 'true' && matrix.os != 'windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          MC_PLATFORM: ${{ matrix.mc_platform }}
+        run: |
+          set -euo pipefail
+          # The highest published version below this one, in SemVer order
+          # (X.Y.Z-rc.N below X.Y.Z). Python, not sort -V: the macOS leg's BSD
+          # sort orders pre-releases differently from GNU's.
+          prev_version="$(
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft | not) | .tag_name | select(startswith("v")) | ltrimstr("v")' |
+              python3 -c '
+          import re, sys
+          def key(v):
+              m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", v)
+              if m:
+                  x, y, z, rc = m.groups()
+                  return (int(x), int(y), int(z), int(rc) if rc else float("inf"))
+          this = key(sys.argv[1])
+          below = [v for v in sys.stdin.read().split() if key(v) and key(v) < this]
+          print(max(below, key=key, default=""))
+          ' "$VERSION"
+          )"
+          if [ -z "$prev_version" ]; then
+            echo "::notice::no published v* release below $VERSION; the smoke skips its upgrade half"
+            exit 0
+          fi
+          prev_tag="v$prev_version"
+          asset="hal-c2-mc-$prev_version-$MC_PLATFORM"
+          mkdir -p "$RUNNER_TEMP/prev"
+          gh release download "$prev_tag" --pattern "$asset" --pattern "$asset.sha256" --dir "$RUNNER_TEMP/prev"
+          python3 - "$RUNNER_TEMP/prev/$asset" "$RUNNER_TEMP/prev/$asset.sha256" <<'PY'
+          import hashlib, sys
+          path, sums = sys.argv[1], sys.argv[2]
+          want = open(sums).read().split()[0]
+          got = hashlib.sha256(open(path, "rb").read()).hexdigest()
+          assert got == want, f"{path}: sha256 {got} != {want}"
+          PY
+          chmod +x "$RUNNER_TEMP/prev/$asset"
+          {
+            echo "PREV_MC=$RUNNER_TEMP/prev/$asset"
+            echo "PREV_VERSION=$prev_version"
+          } >>"$GITHUB_ENV"
+
+      # On the Windows rows this fails today (release:smoke says why); the
+      # weekly run keeps it there as the target the issues above work to.
+      - name: Smoke the built artifacts
+        shell: bash
+        env:
+          SMOKE_VERSION: ${{ needs.preflight.outputs.version }}
+          SMOKE_PLATFORM: ${{ matrix.mc_platform }}
+        run: mise run release:smoke
+
+      # What a tag uploads for the signing jobs. The macOS app crosses as a
+      # tar of its staged directory (the .app is symlinks and a seal; an
+      # artifact's zip of loose files is neither kind to them nor needed).
+      - name: Pack the unsigned macOS app
+        if: needs.preflight.outputs.release == 'true' && matrix.os == 'darwin'
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: tar -cf "release/hal-c2-ljos-$VERSION-darwin-arm64-unsigned.tar" -C "release/hal-c2-ljos-$VERSION-darwin-arm64" .
+
+      - name: Upload the MC bundles
+        if: needs.preflight.outputs.release == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-${{ matrix.id }}
+          if-no-files-found: error
+          path: |
+            release/hal-c2-mc-${{ needs.preflight.outputs.version }}-${{ matrix.mc_platform }}.tar.gz
+            release/hal-c2-mc-${{ needs.preflight.outputs.version }}-${{ matrix.mc_platform }}.tar.gz.sha256
+            release/hal-c2-mc-${{ needs.preflight.outputs.version }}-${{ matrix.mc_platform }}
+            release/hal-c2-mc-${{ needs.preflight.outputs.version }}-${{ matrix.mc_platform }}.sha256
+
+      - name: Upload the Linux desktop
+        if: needs.preflight.outputs.release == 'true' && matrix.desktop == 'appimage'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-${{ matrix.id }}-desktop
+          if-no-files-found: error
+          path: release/hal-c2-ljos-${{ needs.preflight.outputs.version }}-linux-${{ matrix.arch }}.AppImage
+
+      - name: Upload the unsigned macOS app
+        if: needs.preflight.outputs.release == 'true' && matrix.os == 'darwin'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-darwin-arm64-desktop
+          if-no-files-found: error
+          path: release/hal-c2-ljos-${{ needs.preflight.outputs.version }}-darwin-arm64-unsigned.tar
+
+  # Developer ID signing, notarization and stapling, in the `release`
+  # environment (the APPLE_* secrets live there and nowhere else): the build
+  # job never holds them, so an hour of compilation runs before a reviewer
+  # lets this job at the certificate. Untested until the maintainer creates
+  # the secrets (release.md lists them); a failure here fails the release,
+  # never degrades it to the ad-hoc seal.
+  sign-macos:
+    name: Sign and notarize the macOS app
+    if: needs.preflight.outputs.release == 'true'
+    needs: [preflight, build]
+    # The same runner as the darwin-arm64 row of release-platforms.json.
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (the entitlements)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          path: src
+          sparse-checkout: apps/desktop-ljos/shell/macos/entitlements.plist
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download the unsigned app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-darwin-arm64-desktop
+          path: unsigned
+
+      - name: Sign, notarize, staple, zip
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.HAL_C2_APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for secret in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_APP_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!secret:-}" ] || { echo "missing $secret (docs/operations/release.md)" >&2; exit 1; }
+          done
+
+          mkdir -p staged
+          tar -xf "unsigned/hal-c2-ljos-$VERSION-darwin-arm64-unsigned.tar" -C staged
+          app="staged/HAL-C2 Ljós.app"
+          [ -d "$app" ] || { echo "no app in the unsigned artifact" >&2; exit 1; }
+
+          # A throwaway keychain for the Developer ID certificate, gone with
+          # the runner; its password never leaves this step.
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -base64 24)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security list-keychain -d user -s "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+
+          # Hardened runtime and a timestamp on every piece of code, as
+          # notarization requires, signed inside out and never with --deep:
+          # --deep neither reaches the Mach-O files staged under
+          # Resources/hal-c2 (Node, the MC's ERTS and NIFs) nor hands nested
+          # code its entitlements. Executables (the app, CEF's helper apps,
+          # Node, the MC's ERTS with beam.smp) get entitlements.plist, which
+          # lets the JIT runtimes among them map JIT pages; libraries take
+          # no entitlements.
+          entitlements="$PWD/src/apps/desktop-ljos/shell/macos/entitlements.plist"
+          sign() { codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$@"; }
+          # 1. Every Mach-O file on its own; their order does not matter, as
+          #    no bundle is sealed until step 2 (a bundle's own executable is
+          #    signed again with its bundle there).
+          find "$app/Contents" -type f -print0 |
+            while IFS= read -r -d '' file; do
+              case "$(file -b "$file")" in
+                *Mach-O*executable*) sign --entitlements "$entitlements" "$file" ;;
+                *Mach-O*) sign "$file" ;;
+              esac
+            done
+          # 2. CEF's framework, then its helper apps, then the app itself.
+          for framework in "$app"/Contents/Frameworks/*.framework; do sign "$framework"; done
+          for helper in "$app"/Contents/Frameworks/*.app; do sign --entitlements "$entitlements" "$helper"; done
+          sign --entitlements "$entitlements" "$app"
+          # The seal checked the way the updater checks it, and each staged
+          # Mach-O on its own (the seal records those as resources only).
+          codesign --verify --deep --strict "$app"
+          find "$app/Contents/Resources" -type f -print0 |
+            while IFS= read -r -d '' file; do
+              case "$(file -b "$file")" in *Mach-O*) codesign --verify --strict "$file" ;; esac
+            done
+          # The Team ID the desktop was built to require of its updates.
+          team="$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+          [ "$team" = "$APPLE_TEAM_ID" ] || { echo "signed with Team ID '$team', the build requires '$APPLE_TEAM_ID'" >&2; exit 1; }
+
+          zip="$PWD/hal-c2-ljos-$VERSION-macos-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+          xcrun notarytool submit "$zip" --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$app"
+          spctl -a -t exec -vv "$app"
+          # The signed app still starts under the hardened runtime. This
+          # checks the main executable only, not a page's JavaScript in a
+          # helper or the bundled MC: release.md has the maintainer check
+          # those on the draft's zip before publishing.
+          "$app/Contents/MacOS/hal-c2-ljos" --check
+          # The stapled ticket rides inside the app, so the zip is made again.
+          rm -f "$zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+
+          security delete-keychain "$keychain"
+
+      - name: Upload the notarized app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-macos
+          if-no-files-found: error
+          path: hal-c2-ljos-${{ needs.preflight.outputs.version }}-macos-arm64.zip
+
+  # The only job that holds the minisign key. It signs what the build jobs
+  # made (never rebuilds), checks the bundles' own .sha256 first, and
+  # attests every asset's provenance. Prehashed (`minisign -S -H`), as the
+  # MC and desktop verifiers read it.
+  sign:
+    name: Sign and attest
+    if: needs.preflight.outputs.release == 'true'
+    needs: [preflight, build, sign-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout (the apt script and the release key)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          sparse-checkout: |
+            .github
+            release/minisign.pub
+          persist-credentials: false
+
+      - name: Download every unsigned artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: unsigned-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download the notarized macOS app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed-macos
+          path: dist
+
+      - name: Install minisign
+        timeout-minutes: 10
+        shell: bash
+        run: .github/scripts/apt-install.sh minisign
+
+      - name: Check sums and sign every asset
+        shell: bash
+        env:
+          RELEASE_MINISIGN_KEY: ${{ secrets.RELEASE_MINISIGN_KEY }}
+          RELEASE_MINISIGN_PASSWORD: ${{ secrets.RELEASE_MINISIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # The intermediate tar of the unsigned app is not an asset.
+          rm -f dist/*-unsigned.tar
+          (cd dist && for sum in *.sha256; do sha256sum -c "$sum"; done)
+
+          key="$RUNNER_TEMP/minisign.key"
+          (umask 077 && printf '%s' "$RELEASE_MINISIGN_KEY" >"$key")
+          # The password on stdin: with no terminal, minisign reads it there.
+          # `-W` keys (no password) never get here: the docs make the key
+          # with one, and an empty password then fails the signing. The
+          # trusted comment is minisign's own (timestamp, the file's name,
+          # hashed): the verifiers check the name it binds.
+          for asset in dist/*; do
+            [ -f "$asset" ] || continue
+            case "$asset" in *.sha256 | *.minisig) continue ;; esac
+            printf '%s\n' "$RELEASE_MINISIGN_PASSWORD" |
+              minisign -S -H -s "$key" -m "$asset" -x "$asset.minisig"
+          done
+          rm -f "$key"
+          ls -la dist
+
+      # What the updaters require of every signature: it verifies against
+      # the committed key, and its trusted comment (which the signature
+      # covers) names the file it signs, under the name it is published as,
+      # so a signature cannot be moved onto another asset.
+      - name: Check every signature names its file
+        shell: bash
+        run: |
+          set -euo pipefail
+          for sig in dist/*.minisig; do
+            asset="${sig%.minisig}"
+            base="$(basename "$asset")"
+            [ -f "$asset" ] || { echo "$sig signs nothing in dist" >&2; exit 1; }
+            minisign -V -q -p release/minisign.pub -m "$asset" -x "$sig"
+            comment="$(sed -n 's/^trusted comment: //p' "$sig")"
+            printf '%s\n' "$comment" | tr '\t' '\n' | grep -qxF "file:$base" ||
+              { echo "$sig: trusted comment '$comment' does not name file:$base" >&2; exit 1; }
+          done
+          for asset in dist/*; do
+            case "$asset" in *.sha256 | *.minisig) continue ;; esac
+            [ -f "$asset.minisig" ] || { echo "$asset has no signature" >&2; exit 1; }
+          done
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.AppImage
+            dist/*.zip
+            dist/hal-c2-mc-*
+
+      - name: Upload the signed assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed
+          if-no-files-found: error
+          path: dist/*
+
+  # The draft only. It fails rather than touch a release that already
+  # exists, and never overwrites an asset: a bad run is deleted by hand and
+  # the tag cut again as the next version, never repaired in place.
+  publish:
+    name: Draft the release
+    if: needs.preflight.outputs.release == 'true' && github.actor != 'github-actions[bot]'
+    needs: [preflight, build, sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the release commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the signed assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed
+          path: dist
+
+      - name: Create the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+          SHA: ${{ needs.preflight.outputs.sha }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+
+          # Every enabled platform's full set, or nothing is drafted.
+          while IFS=$'\t' read -r mc_platform desktop arch; do
+            expected=(
+              "hal-c2-mc-$VERSION-$mc_platform.tar.gz"
+              "hal-c2-mc-$VERSION-$mc_platform.tar.gz.sha256"
+              "hal-c2-mc-$VERSION-$mc_platform.tar.gz.minisig"
+              "hal-c2-mc-$VERSION-$mc_platform"
+              "hal-c2-mc-$VERSION-$mc_platform.sha256"
+              "hal-c2-mc-$VERSION-$mc_platform.minisig"
+            )
+            case "$desktop" in
+              appimage) expected+=("hal-c2-ljos-$VERSION-linux-$arch.AppImage" "hal-c2-ljos-$VERSION-linux-$arch.AppImage.minisig") ;;
+              zip) expected+=("hal-c2-ljos-$VERSION-macos-$arch.zip" "hal-c2-ljos-$VERSION-macos-$arch.zip.minisig") ;;
+            esac
+            for file in "${expected[@]}"; do
+              [ -f "dist/$file" ] || { echo "missing asset dist/$file" >&2; exit 1; }
+            done
+          done < <(jq -r '.[] | select(.enabled) | [.mc_platform, .desktop, .arch] | @tsv' .github/release-platforms.json)
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag already exists; delete it by hand or cut the next version" >&2
+            exit 1
+          fi
+
+          .github/scripts/release-notes.sh "$VERSION" >"$RUNNER_TEMP/notes.md"
+          args=(--draft --verify-tag --target "$SHA" --title "HAL-C2 $tag" --notes-file "$RUNNER_TEMP/notes.md")
+          [ "$PRERELEASE" != true ] || args+=(--prerelease)
+          gh release create "$tag" "${args[@]}" dist/*
+          echo "::notice::draft release $tag created; a maintainer checks it and publishes it by hand"
