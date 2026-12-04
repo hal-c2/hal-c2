@@ -1641,8 +1641,12 @@ plugins/ui-plugins.feature: Re-enabling a plugin restores its contributions
 plugins/ui-plugins.feature: The desktop shell exposes the same slots as the TUI where the surfaces match
 plugins/ui-plugins.feature: The same plugin file works on every surface
 preview/automation.feature: A dev-server port wins over an address given with it
+preview/automation.feature: A page condition is looked at as soon as the page changes
+preview/automation.feature: A page condition met with no change the page reports is still seen
+preview/automation.feature: A page condition that never comes times out at its deadline
 preview/automation.feature: A queued browser action whose caller gave up is not started
 preview/automation.feature: A real page says when a script changes its document
+preview/automation.feature: A short wait met with no change the page reports is seen at its deadline
 preview/automation.feature: A snapshot never shows what a password field holds
 preview/automation.feature: A snapshot of a page that changes while it is read fails instead of leaking
 preview/automation.feature: A wait on a real page ends when a script adds what it waits for

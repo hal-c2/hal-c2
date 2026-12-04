@@ -958,7 +958,7 @@ Feature: Agents drive the preview browser
     # its size, a transition or animation ending, input reaching it), and gives up at one
     # deadline. What no event reports (a script setting a box's checked, say) is seen at a
     # look every half second, only while a wait runs: a page nobody waits on is never looked at.
-    @backlog @desktop
+    @desktop
     Scenario: A page condition is looked at as soon as the page changes
       Given an agent waits up to 10 seconds for "#ready" on a page that does not show it
       When 5 seconds pass and nothing on the page changes
@@ -966,20 +966,20 @@ Feature: Agents drive the preview browser
       When the page changes and now shows "#ready"
       Then the wait succeeds before its deadline
 
-    @backlog @desktop
+    @desktop
     Scenario: A page condition met with no change the page reports is still seen
       Given an agent waits up to 10 seconds for "#ready" on a page that does not show it
       When the page shows "#ready" without saying it changed
       Then the wait succeeds within half a second
 
     # A wait shorter than the backstop is looked at a last time when its deadline comes.
-    @backlog @desktop
+    @desktop
     Scenario: A short wait met with no change the page reports is seen at its deadline
       Given an agent waits up to 200 milliseconds for "#ready" on a page that does not show it
       When the page shows "#ready" without saying it changed, before the deadline
       Then the wait succeeds at its deadline
 
-    @backlog @desktop
+    @desktop
     Scenario: A page condition that never comes times out at its deadline
       Given an agent waits up to 2 seconds for "#ready" on a page that does not show it
       When 2 seconds pass and nothing on the page changes
