@@ -420,7 +420,7 @@ fn the_shortcut_is_bound_only_while_capture_is_on() {
 
 /// The capture shortcut chord ctrl+shift+3: not the Hyprland fallback
 /// (ctrl+shift+2), so a binding of it is the saved shortcut's.
-fn chord3() -> Json {
+pub fn chord3() -> Json {
     json!({"key": "3", "metaKey": false, "ctrlKey": false, "shiftKey": true, "altKey": false,
         "modKey": true})
 }
@@ -428,7 +428,7 @@ fn chord3() -> Json {
 /// The snapshot plugin's listing on env-1 as its MC publishes it: every
 /// declared default merged under what was saved (`saved`), and whether
 /// its permissions were ever granted.
-fn snapshot_entry(status: &str, saved: Json, granted: bool) -> Json {
+pub fn snapshot_entry(status: &str, saved: Json, granted: bool) -> Json {
     let mut settings = json!({
         "enabled": false, "includeAccessibility": true,
         "shortcut": {"kind": "both-shift-keys"}, "playSound": true,
@@ -465,7 +465,7 @@ fn list(hub: &Hub, entry: Json) {
 }
 
 /// `environment`'s MC lists the snapshot plugin as `entry`.
-fn list_on(hub: &Hub, environment: &str, entry: Json) {
+pub fn list_on(hub: &Hub, environment: &str, entry: Json) {
     hub.mc.frame(
         &hub.engine,
         "plugins",
@@ -489,7 +489,7 @@ fn document(hub: &Hub, saved: Json) {
 }
 
 /// The settings document of `environment`'s MC, as `document` gives env-1's.
-fn document_on(hub: &Hub, environment: &str, saved: Json) {
+pub fn document_on(hub: &Hub, environment: &str, saved: Json) {
     let settings = json!({"plugins": {"snapshot": {"settings": saved}}});
     hub.mc.frame(
         &hub.engine,
@@ -882,7 +882,7 @@ fn a_refused_take_over_is_tried_again_a_few_times() {
 }
 
 /// The calls to `method` made on `environment`.
-fn sent_on(hub: &Hub, environment: &str, method: &str) -> usize {
+pub fn sent_on(hub: &Hub, environment: &str, method: &str) -> usize {
     hub.mc
         .calls
         .borrow()
@@ -954,6 +954,59 @@ fn a_take_over_refused_to_the_cap_is_tried_again_on_the_next_mc() {
     assert_eq!(setting(&hub, "snapShotEnabled"), json!(true));
     list_on(&hub, "env-2", snapshot_entry("disabled", json!({}), false));
     assert_eq!(sent_on(&hub, "env-2", "plugins.saveSettings"), 5);
+}
+
+#[test]
+fn a_late_refusal_from_the_mc_left_is_not_charged_to_the_next() {
+    let (hub, _) = rig("take-over-late-refusal", portal("hyprland"));
+    set(&hub, "snapShotShortcut", chord3());
+    set(&hub, "snapShotEnabled", json!(true));
+    document(&hub, json!({}));
+    list(&hub, snapshot_entry("disabled", json!({}), false));
+    assert_eq!(sent_on(&hub, "env-1", "plugins.saveSettings"), 1);
+
+    // The device moves to MC B while A has the take-over: B waits for it.
+    *hub.mc.environment.borrow_mut() = Some("env-2".into());
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell", "mcs": [
+            {"mc": "a", "online": true, "epoch": "e", "rev": 1,
+             "environment": {"environmentId": "env-1"}},
+            {"mc": "b", "online": true, "epoch": "e", "rev": 1,
+             "environment": {"environmentId": "env-2"}},
+        ], "rows": []}),
+    );
+    hub.mc.set_ready(&hub.engine, false);
+    hub.mc.set_ready(&hub.engine, true);
+    hub.advance(0);
+    document_on(&hub, "env-2", json!({}));
+    list_on(&hub, "env-2", snapshot_entry("disabled", json!({}), false));
+    assert_eq!(sent_on(&hub, "env-2", "plugins.saveSettings"), 0);
+
+    // A refuses it late: B is charged nothing and offered it at once.
+    let refuse = |hub: &Hub, environment: &str| {
+        hub.mc.answer_on(
+            &hub.engine,
+            environment,
+            "plugins.saveSettings",
+            Err(hal_c2_shell::mc::McError::new("busy")),
+        )
+    };
+    refuse(&hub, "env-1");
+    assert_eq!(sent_on(&hub, "env-2", "plugins.saveSettings"), 1);
+    // B's own refusals get all three retries, and none goes to A.
+    refuse(&hub, "env-2");
+    for tries in 2..=4 {
+        hub.advance(5_000);
+        assert_eq!(sent_on(&hub, "env-2", "plugins.saveSettings"), tries);
+        refuse(&hub, "env-2");
+    }
+    hub.advance(60_000);
+    assert_eq!(sent_on(&hub, "env-2", "plugins.saveSettings"), 4);
+    assert_eq!(sent_on(&hub, "env-1", "plugins.saveSettings"), 1);
+    assert_eq!(setting(&hub, "snapShotEnabled"), json!(true));
 }
 
 #[test]

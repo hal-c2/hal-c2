@@ -137,14 +137,22 @@ impl Mc {
     }
 }
 
+struct Carried {
+    attempt: u64,
+    value: Json,
+    waiting: bool,
+}
+
 struct World {
     pending: PendingSettings,
     mcs: [Mc; 2],
     /// The listing the client last heard from each MC.
     heard: [Json; 2],
     current: usize,
-    /// The save each key's last saved value goes with, and that value.
-    carried: HashMap<(usize, String), (u64, Json)>,
+    /// Each key's values saved or taken over, oldest first: the save each
+    /// goes with, the value, and whether that save is still to be answered
+    /// (a refused one is struck off).
+    carried: HashMap<(usize, String), Vec<Carried>>,
 }
 
 impl World {
@@ -185,9 +193,14 @@ impl World {
             Op::Save { key, value } => {
                 let env = self.current;
                 self.pending.save(ENVS[env], KEYS[key], json!(value));
-                let carrier = self.pending.carrier(ENVS[env], KEYS[key]).unwrap();
-                self.carried
-                    .insert((env, KEYS[key].to_owned()), (carrier, json!(value)));
+                let attempt = self.pending.carrier(ENVS[env], KEYS[key]).unwrap();
+                let carried = self.carried.entry((env, KEYS[key].to_owned())).or_default();
+                carried.retain(|c| !c.waiting || c.attempt != attempt);
+                carried.push(Carried {
+                    attempt,
+                    value: json!(value),
+                    waiting: true,
+                });
             }
             Op::TakeOver { rows } => {
                 let env = self.current;
@@ -198,15 +211,31 @@ impl World {
                     .collect();
                 let document = Json::Object(self.mcs[env].document.clone());
                 let settings = taken_over(&document, &legacy);
-                self.pending.take_over(ENVS[env], &settings);
+                let attempt = self.pending.take_over(ENVS[env], &settings);
+                for (key, value) in settings.as_object().unwrap() {
+                    let Some(attempt) = attempt else { break };
+                    if self.pending.carrier(ENVS[env], key) != Some(attempt) {
+                        continue;
+                    }
+                    let carried = self.carried.entry((env, key.clone())).or_default();
+                    if !carried.iter().any(|c| c.waiting && c.attempt == attempt) {
+                        carried.push(Carried {
+                            attempt,
+                            value: value.clone(),
+                            waiting: true,
+                        });
+                    }
+                }
             }
             Op::Handle { env, ok } => {
                 let Some(save) = self.mcs[env].saves.pop_front() else {
                     return;
                 };
-                for ((on, key), (attempt, value)) in &self.carried {
-                    if *on == env && *attempt == save.attempt {
-                        assert_eq!(save.settings.get(key), Some(value), "{key} not carried");
+                for ((on, key), carried) in &self.carried {
+                    for c in carried {
+                        if *on == env && c.waiting && c.attempt == save.attempt {
+                            assert_eq!(save.settings.get(key), Some(&c.value), "{key} not carried");
+                        }
                     }
                 }
                 let taken = ok.then(|| {
@@ -219,6 +248,13 @@ impl World {
             Op::Deliver { env, answer: true } => {
                 if let Some((attempt, taken)) = self.mcs[env].answers.pop_front() {
                     assert!(self.pending.waiting(ENVS[env], attempt));
+                    if taken.is_none() {
+                        for ((on, _), carried) in self.carried.iter_mut() {
+                            if *on == env {
+                                carried.retain(|c| !c.waiting || c.attempt != attempt);
+                            }
+                        }
+                    }
                     let taken = taken
                         .as_ref()
                         .map(|(settings, revision)| (settings, *revision));
@@ -245,8 +281,29 @@ impl World {
         self.flush();
         // A value saved over on another MC is carried by nothing.
         let pending = &self.pending;
-        self.carried
-            .retain(|(on, _), (attempt, _)| pending.waiting(ENVS[*on], *attempt));
+        for ((on, _), carried) in self.carried.iter_mut() {
+            for c in carried.iter_mut() {
+                c.waiting &= pending.waiting(ENVS[*on], c.attempt);
+            }
+        }
+    }
+
+    /// With only this device saving to one MC: a key whose newest value is
+    /// still to be answered reads it, so a refused save never shows over a
+    /// fill that carries its key, nor over a newer save.
+    fn reads_what_is_pending(&self) -> Result<(), String> {
+        for key in KEYS {
+            let newest = self
+                .carried
+                .get(&(self.current, key.to_owned()))
+                .and_then(|carried| carried.last());
+            if let Some(c) = newest.filter(|c| c.waiting)
+                && self.read(key) != c.value
+            {
+                return Err(format!("{key} reads {} for {}", self.read(key), c.value));
+            }
+        }
+        Ok(())
     }
 
     fn out(&self) -> usize {
@@ -313,6 +370,20 @@ proptest! {
             );
         }
         prop_assert!(world.pending.is_empty(), "left pending after {:?}", ops);
+    }
+
+    #[test]
+    fn a_refused_save_gives_way_to_what_is_still_pending(
+        ops in proptest::collection::vec(op(true, false), 0..48),
+        answers_first in any::<bool>(),
+    ) {
+        let mut world = World::new();
+        for op in &ops {
+            world.apply(op);
+            world.reads_what_is_pending().map_err(|e| TestCaseError::fail(format!("{e} after {ops:?}")))?;
+        }
+        world.drain(answers_first);
+        prop_assert!(world.pending.is_empty());
     }
 
     #[test]

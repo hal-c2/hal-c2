@@ -28,6 +28,8 @@
 
 #include <QQueue>
 
+#include <algorithm>
+
 #include <optional>
 #include <tuple>
 #include <vector>
@@ -82,13 +84,21 @@ struct Mc {
   }
 };
 
+// A value saved or taken over: the save it goes with, and whether that save
+// is still to be answered (a refused one is struck off).
+struct Carried {
+  quint64 attempt;
+  QJsonValue value;
+  bool waiting;
+};
+
 struct World {
   SnapShotPendingSettings pending;
   Mc mcs[2];
   QJsonObject heard[2]{mcs[0].held, mcs[1].held};
   int current = 0;
-  // The save each key's last saved value goes with, and that value, by MC.
-  QHash<QPair<int, QString>, std::pair<quint64, QJsonValue>> carried;
+  // Each key's values saved or taken over, oldest first, by MC.
+  QHash<QPair<int, QString>, QList<Carried>> carried;
 
   QJsonValue read(const QString& key) const {
     if (const auto value = pending.value(kEnvs[current], key)) return *value;
@@ -115,21 +125,31 @@ struct World {
         pending.save(kEnvs[current], kKeys[key], value);
         const auto carrier = pending.carrier(kEnvs[current], kKeys[key]);
         RC_ASSERT(carrier.has_value());
-        carried.insert({current, kKeys[key]}, {*carrier, QJsonValue(value)});
+        QList<Carried>& values = carried[{current, kKeys[key]}];
+        values.removeIf([&](const Carried& c) { return c.waiting && c.attempt == *carrier; });
+        values.append({*carrier, QJsonValue(value), true});
         break;
       }
       case TakeOver: {
         const int rows[3]{value, row1, row2};
         QList<QPair<QString, QJsonValue>> legacy;
         for (int i = 0; i < 3; ++i) legacy.append({kKeys[i], rows[i]});
-        pending.takeOver(kEnvs[current], snapShotPlugin::takenOver(mcs[current].document, legacy));
+        const QJsonObject moved = snapShotPlugin::takenOver(mcs[current].document, legacy);
+        const auto attempt = pending.takeOver(kEnvs[current], moved);
+        for (auto it = moved.begin(); attempt && it != moved.end(); ++it) {
+          if (pending.carrier(kEnvs[current], it.key()) != attempt) continue;
+          QList<Carried>& values = carried[{current, it.key()}];
+          if (std::none_of(values.begin(), values.end(), [&](const Carried& c) { return c.waiting && c.attempt == *attempt; }))
+            values.append({*attempt, it.value(), true});
+        }
         break;
       }
       case Handle: {
         if (mcs[env].saves.isEmpty()) break;
         const auto save = mcs[env].saves.dequeue();
         for (auto it = carried.cbegin(); it != carried.cend(); ++it) {
-          if (it.key().first == env && it->first == save.attempt) RC_ASSERT(save.settings.value(it.key().second) == it->second);
+          for (const Carried& c : *it)
+            if (it.key().first == env && c.waiting && c.attempt == save.attempt) RC_ASSERT(save.settings.value(it.key().second) == c.value);
         }
         std::optional<std::pair<QJsonObject, quint64>> taken;
         if (flag) {
@@ -144,6 +164,9 @@ struct World {
           if (mcs[env].answers.isEmpty()) break;
           const auto [attempt, taken] = mcs[env].answers.dequeue();
           RC_ASSERT(pending.waiting(kEnvs[env], attempt));
+          if (!taken)
+            for (auto it = carried.begin(); it != carried.end(); ++it)
+              if (it.key().first == env) it->removeIf([&](const Carried& c) { return c.waiting && c.attempt == attempt; });
           if (taken) pending.answered(kEnvs[env], attempt, taken->first, taken->second);
           else pending.answered(kEnvs[env], attempt, std::nullopt);
         } else {
@@ -166,8 +189,18 @@ struct World {
     }
     flush();
     // A value saved over on another MC is carried by nothing.
-    for (auto it = carried.begin(); it != carried.end();)
-      it = pending.waiting(kEnvs[it.key().first], it->first) ? std::next(it) : carried.erase(it);
+    for (auto it = carried.begin(); it != carried.end(); ++it)
+      for (Carried& c : *it) c.waiting = c.waiting && pending.waiting(kEnvs[it.key().first], c.attempt);
+  }
+
+  // With only this device saving to one MC: a key whose newest value is still
+  // to be answered reads it, so a refused save never shows over a fill that
+  // carries its key, nor over a newer save.
+  void readsWhatIsPending() const {
+    for (const QString& key : kKeys) {
+      const QList<Carried> values = carried.value({current, key});
+      if (!values.isEmpty() && values.last().waiting) RC_ASSERT(read(key) == values.last().value);
+    }
   }
 
   void drain(bool answersFirst) {
@@ -241,6 +274,20 @@ private slots:
       }
       world.drain(answersFirst);
       for (const QString& key : kKeys) RC_ASSERT(world.read(key) == world.mcs[world.current].held.value(key));
+      RC_ASSERT(world.pending.isEmpty());
+    }));
+  }
+
+  void aRefusedSaveGivesWayToWhatIsStillPending() {
+    QVERIFY(rc::check("a refused save shows neither over a fill that carries its key nor over a newer save", [] {
+      const auto ops = *rc::gen::resize(48, rc::gen::container<std::vector<Op>>(genOp(true, false)));
+      const bool answersFirst = *rc::gen::arbitrary<bool>();
+      World world;
+      for (const Op& op : ops) {
+        world.apply(op);
+        world.readsWhatIsPending();
+      }
+      world.drain(answersFirst);
       RC_ASSERT(world.pending.isEmpty());
     }));
   }

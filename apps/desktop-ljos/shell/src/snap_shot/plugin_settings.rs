@@ -187,14 +187,15 @@ impl PendingSettings {
             return;
         };
         let shows = !sending.dropped && self.environment == environment;
+        let refused = taken.is_none();
         let Some((settings, revision)) = taken.filter(|_| shows) else {
             if self.environment == environment {
-                self.settle(&sending.sent);
+                self.settle(&sending.sent, refused);
             }
             return;
         };
         if sending.heard.is_some_and(|heard| heard >= revision) {
-            self.settle(&sending.sent);
+            self.settle(&sending.sent, false);
             return;
         }
         for (key, value) in &sending.sent {
@@ -227,7 +228,7 @@ impl PendingSettings {
             Some(taken) if revision >= taken => {
                 let sent = std::mem::take(&mut sending.sent);
                 self.sending = None;
-                self.settle(&sent);
+                self.settle(&sent, false);
                 true
             }
             Some(_) => false,
@@ -297,11 +298,23 @@ impl PendingSettings {
         self.sending.take_if(|s| s.taken.is_some());
     }
 
-    /// The keys of a save the listing governs again, unless saved since.
-    fn settle(&mut self, keys: &Map<String, Json>) {
+    /// The keys of a save the listing governs again, unless saved since: a
+    /// key queued reads as queued; one only the take-over's fill carries
+    /// reads the fill's value once the save is `refused`, as nothing the MC
+    /// took stands in front of it.
+    fn settle(&mut self, keys: &Map<String, Json>, refused: bool) {
         for key in keys.keys() {
-            if !self.queued.contains_key(key) && !self.filling.contains_key(key) {
-                self.values.remove(key);
+            if self.queued.contains_key(key) {
+                continue;
+            }
+            match self.filling.get(key) {
+                Some(value) if refused => {
+                    self.values.insert(key.clone(), value.clone());
+                }
+                Some(_) => {}
+                None => {
+                    self.values.remove(key);
+                }
             }
         }
     }
@@ -512,6 +525,30 @@ mod tests {
         pending.save("a", "flash", json!(true));
         assert_eq!(pending.carrier("a", "flash"), Some(fill.attempt + 2));
         assert!(pending.next_save().unwrap().fill);
+    }
+
+    #[test]
+    fn a_refused_save_gives_way_to_the_fill_that_carries_its_key() {
+        let mut pending = PendingSettings::default();
+        pending.save("a", "sound", json!("x"));
+        let first = pending.next_save().unwrap();
+        // A save queued behind the one out, then a fill, then the user's
+        // flash added to the save that goes first.
+        pending.save("a", "animations", json!(false));
+        pending.take_over("a", &json!({"flash": true}));
+        pending.save("a", "flash", json!(false));
+        pending.answered("a", first.attempt, None);
+        let save = pending.next_save().unwrap();
+        assert_eq!(save.settings, json!({"animations": false, "flash": false}));
+        // The MC refuses it: flash reads what the fill still carries, and
+        // a key nothing carries reads the listing.
+        pending.answered("a", save.attempt, None);
+        assert_eq!(pending.value("a", "flash"), Some(&json!(true)));
+        assert_eq!(pending.value("a", "animations"), None);
+        let fill = pending.next_save().unwrap();
+        assert!(fill.fill);
+        pending.answered("a", fill.attempt, None);
+        assert!(pending.is_empty());
     }
 
     #[test]

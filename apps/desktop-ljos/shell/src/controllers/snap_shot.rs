@@ -572,6 +572,9 @@ impl SnapShot {
         // After following, which offers the take-over again only once it is
         // no longer out: a refused one is offered again a little later.
         if let Some((_, _, rows)) = migration {
+            if Self::environment(engine).as_deref() != Some(environment) {
+                return self.migration_left(engine);
+            }
             match refused {
                 None => self.turn_on_taken_over(engine, environment, rows),
                 Some(refused) => {
@@ -654,8 +657,8 @@ impl SnapShot {
     /// exercised, as the MC's own migration does for settings it held. A
     /// value already saved on the plugin is kept, so it waits for the MC's
     /// settings document, which says what was saved. The rows are cleared
-    /// once the MC has saved the settings and turned the plugin on; a
-    /// refusal of either leaves them, to be offered again.
+    /// once the MC the device is still on has saved the settings and turned
+    /// the plugin on; a refusal of either leaves them, to be offered again.
     fn migrate_device_settings(&mut self, engine: &Engine) {
         let (Some(entry), Some(environment)) = (self.plugin(engine), Self::environment(engine))
         else {
@@ -712,6 +715,7 @@ impl SnapShot {
         rows: Vec<(&'static str, Json)>,
     ) {
         let me = self.me.clone();
+        let on = environment.to_owned();
         mc_plugin::enable_plugin(
             engine,
             environment,
@@ -719,6 +723,9 @@ impl SnapShot {
             &["globalShortcuts", "drafts:attach"],
             move |engine, enabled| {
                 later(engine, &me, move |c, e| match enabled {
+                    _ if Self::environment(e).as_deref() != Some(on.as_str()) => {
+                        c.migration_left(e);
+                    }
                     Ok(_) => {
                         c.plugin_migration_sent = false;
                         c.plugin_migration_refused = 0;
@@ -731,6 +738,14 @@ impl SnapShot {
                 });
             },
         );
+    }
+
+    /// The take-over was answered by an MC the device has since left: the
+    /// rows stay for the MC it is on now, which is charged nothing for it
+    /// and is offered the take-over at once, with all its retries.
+    fn migration_left(&mut self, engine: &Engine) {
+        self.plugin_migration_sent = false;
+        self.migrate_device_settings(engine);
     }
 
     /// The MC refused the take-over: the rows stay, and it is tried again a

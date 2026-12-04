@@ -86,8 +86,11 @@ private:
   // Saves on another MC start afresh there. The save out, unanswered, still
   // holds the next back; answered, nothing waits on its listing.
   void on(const QString& environment);
-  // The keys of a save the listing governs again, unless saved since.
-  void settle(const QJsonObject& keys);
+  // The keys of a save the listing governs again, unless saved since: a key
+  // queued reads as queued; one only the take-over's fill carries reads the
+  // fill's value once the save is refused, as nothing the MC took stands in
+  // front of it.
+  void settle(const QJsonObject& keys, bool refused);
 
   QString m_environment;
   // What the page reads in place of the listing.

@@ -160,6 +160,7 @@ private:
   // The MC refused the take-over: the rows stay, and it is tried again a
   // little later, as a new listing would, a few times in a row.
   void migrationRefused();
+  void migrationLeft();
   // The old rows back to their defaults, the plugin holding them now: each one
   // still as it was moved (`rows`), so one changed since keeps its value.
   void clearDeviceSettings(const QList<QPair<QString, QJsonValue>>& rows);
@@ -246,7 +247,7 @@ private:
   // that lists its plugins without it gives capture back to the device's old
   // rows.
   QHash<QString, QJsonObject> m_pluginListed;
-  QTimer m_migrationRetry;
+  QTimer m_migrationRetry{this};
   static inline int s_migrationRetryMs = 5000;
   QPointer<SnapShotBackend> m_backend;
   bool m_active = false;

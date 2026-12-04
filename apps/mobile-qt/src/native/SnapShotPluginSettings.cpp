@@ -52,10 +52,10 @@ void SnapShotPendingSettings::answered(const QString& environment, quint64 attem
   Sending sending = std::move(*m_sending);
   m_sending.reset();
   if (!taken || sending.dropped || environment != m_environment) {
-    if (environment == m_environment) settle(sending.sent);
+    if (environment == m_environment) settle(sending.sent, !taken);
     return;
   }
-  if (sending.heard && *sending.heard >= revision) return settle(sending.sent);
+  if (sending.heard && *sending.heard >= revision) return settle(sending.sent, false);
   for (auto it = sending.sent.begin(); it != sending.sent.end(); ++it) {
     if (m_queued.contains(it.key()) || m_filling.contains(it.key())) continue;
     m_values.insert(it.key(), taken->contains(it.key()) ? taken->value(it.key()) : it.value());
@@ -73,7 +73,7 @@ bool SnapShotPendingSettings::listed(const QString& environment, quint64 revisio
   if (revision < *m_sending->taken) return false;
   const QJsonObject keys = m_sending->sent;
   m_sending.reset();
-  settle(keys);
+  settle(keys, false);
   return true;
 }
 
@@ -109,9 +109,11 @@ void SnapShotPendingSettings::on(const QString& environment) {
   if (m_sending && m_sending->taken) m_sending.reset();
 }
 
-void SnapShotPendingSettings::settle(const QJsonObject& keys) {
+void SnapShotPendingSettings::settle(const QJsonObject& keys, bool refused) {
   for (auto it = keys.begin(); it != keys.end(); ++it) {
-    if (!m_queued.contains(it.key()) && !m_filling.contains(it.key())) m_values.remove(it.key());
+    if (m_queued.contains(it.key())) continue;
+    if (!m_filling.contains(it.key())) m_values.remove(it.key());
+    else if (refused) m_values.insert(it.key(), m_filling.value(it.key()));
   }
 }
 

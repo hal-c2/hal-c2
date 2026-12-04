@@ -141,6 +141,7 @@ QString desktopName(const QString& desktop) {
 
 SnapShotController::SnapShotController(ShellBridge* bridge, McClient* client, ShellStore* store, QObject* parent)
     : QObject(parent), m_bridge(bridge), m_client(client), m_store(store), m_now([] { return QDateTime::currentDateTimeUtc(); }) {
+  m_migrationRetry.setObjectName(QStringLiteral("snapShotMigrationRetry"));
   m_migrationRetry.setSingleShot(true);
   connect(&m_migrationRetry, &QTimer::timeout, this, &SnapShotController::migrateDeviceSettings);
 }
@@ -302,6 +303,7 @@ void SnapShotController::pluginSaved(const QString& environment, quint64 attempt
   follow();
   // After following, so a refusal is tried again by the timer, not at once.
   if (!migration) return;
+  if (environment != this->environment()) return migrationLeft();
   if (!refused) return turnOnTakenOver(environment, migration->rows);
   qWarning("Snap Shot's settings did not move to its plugin: %s", qPrintable(*refused));
   migrationRefused();
@@ -350,8 +352,8 @@ const QStringList kLegacy{QStringLiteral("snapShotEnabled"), QStringLiteral("sna
 // is turned on with exactly the two permissions the core feature exercised.
 // A value already saved on the plugin is kept, so it waits for the MC's
 // settings document, which says what was saved. The rows are cleared once
-// the MC has saved the settings and turned the plugin on; a refusal of
-// either leaves them, to be offered again.
+// the MC the device is still on has saved the settings and turned the plugin
+// on; a refusal of either leaves them, to be offered again.
 void SnapShotController::migrateDeviceSettings() {
   const QJsonObject entry = pluginEntry();
   auto* settings = NativeShell::of(this)->controller<SettingsController>();
@@ -392,7 +394,8 @@ void SnapShotController::turnOnTakenOver(const QString& environment, const QList
                  QJsonObject{{QStringLiteral("id"), QStringLiteral("snapshot")},
                              {QStringLiteral("acceptPermissions"),
                               QJsonArray{QStringLiteral("globalShortcuts"), QStringLiteral("drafts:attach")}}},
-                 [this, rows](const QJsonValue&, const std::optional<QString>& error) {
+                 [this, environment, rows](const QJsonValue&, const std::optional<QString>& error) {
+                   if (environment != this->environment()) return migrationLeft();
                    if (error) {
                      qWarning("Snap Shot's plugin was not turned on: %s", qPrintable(*error));
                      migrationRefused();
@@ -402,6 +405,14 @@ void SnapShotController::turnOnTakenOver(const QString& environment, const QList
                    m_pluginMigrationRefused = 0;
                    clearDeviceSettings(rows);
                  });
+}
+
+// The take-over was answered by an MC the device has since left: the rows stay
+// for the MC it is on now, which is charged nothing for it and is offered the
+// take-over at once, with all its retries.
+void SnapShotController::migrationLeft() {
+  m_pluginMigrationSent = false;
+  migrateDeviceSettings();
 }
 
 void SnapShotController::migrationRefused() {
