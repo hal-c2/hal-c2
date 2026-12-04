@@ -8,8 +8,11 @@
 #   https://github.com/pingdotgg/t3code/pull/32035
 #   mobile/voice-input.feature (dictating on the phone itself, and to a cloud provider)
 # #30625 builds on #14882 by UtkarshUsername (native inference and model discovery).
+# Dictation is the dictation plugin's (@plugin-dictation): an environment
+# transcribes through a speech backend plugin (features/plugins/speech-backends.feature);
+# the core works with no backend running and offers no dictation then.
 
-@priority-low
+@priority-low @plugin-dictation
 Feature: Dictating to an environment
   An environment can transcribe speech on its own machine. A device sends it audio only after the
   user chose that environment on that device; pairing, a microphone permission or a saved model
