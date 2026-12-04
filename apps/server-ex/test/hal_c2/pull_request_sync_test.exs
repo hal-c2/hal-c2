@@ -392,15 +392,15 @@ defmodule HalC2.PullRequestSyncTest do
     pid = start_supervised!({Sync, interval: 60_000})
 
     # The first tick (sent at start) and another: neither sweeps.
-    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid, 60_000)
     send(pid, :tick)
-    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid, 60_000)
     assert [%{"number" => 5}] = pull_requests(id)
     assert graphql_calls(dir, "PullRequestSummaries") == []
 
     Application.delete_env(:hal_c2, :auto_actions)
     send(pid, :tick)
-    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid, 60_000)
     assert [%{"snapshot" => %{"state" => "open"}} | _] = pull_requests(id)
   end
 
