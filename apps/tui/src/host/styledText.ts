@@ -557,16 +557,29 @@ export function markdownBlockLines(
     mermaid = false;
   };
   let quoteOpen = false;
+  // The table being read sits inside a quote: it is boxed behind the quote's bar.
+  let tableQuoted = false;
   const flushTable = () => {
     if (table.length === 0) return;
-    separate();
+    // A quoted table needs no blank line of its own: the bar sets it off.
+    if (!tableQuoted) separate();
     const parsed = parseMarkdownTable(table);
     const block = { index: tableCount, table: parsed };
-    for (const text of tableLines(parsed, width, palette, collapsedTables(tableCount))) {
-      lines.push({ text, table: block });
+    const boxed = tableLines(
+      parsed,
+      tableQuoted ? Math.max(8, width - 2) : width,
+      palette,
+      collapsedTables(tableCount),
+    );
+    for (const text of boxed) {
+      lines.push({
+        text: tableQuoted ? styled(chunk("│ ", { fg: palette.faint }), ...text.chunks) : text,
+        table: block,
+      });
     }
     tableCount += 1;
     table = [];
+    tableQuoted = false;
     afterBlock = true;
   };
   for (const raw of markdown.replace(/\r\n?/g, "\n").split("\n")) {
@@ -588,8 +601,11 @@ export function markdownBlockLines(
     const quoted = raw.match(QUOTE);
     const startsQuote = quoted !== null && !quoteOpen;
     quoteOpen = quoted !== null;
-    if (TABLE_ROW.test(raw)) {
-      table.push(raw);
+    const quotedRow = quoted !== null && TABLE_ROW.test(quoted[1] ?? "");
+    if (TABLE_ROW.test(raw) || quotedRow) {
+      if (table.length > 0 && tableQuoted !== quotedRow) flushTable();
+      tableQuoted = quotedRow;
+      table.push(quotedRow ? quoted![1]! : raw);
       continue;
     }
     flushTable();

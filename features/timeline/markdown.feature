@@ -187,7 +187,7 @@ Feature: Formatted messages
       | at the top level   |
       | inside a list item |
 
-    @backlog
+    @backlog-desktop @backlog-mobile
     Examples:
       | where          |
       | inside a quote |
