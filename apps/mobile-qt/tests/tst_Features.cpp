@@ -44,6 +44,8 @@ const QStringList kDefaultGlobs{
     QStringLiteral("composer/model-and-mode.feature:A new thread says which permissions*"),
     QStringLiteral("composer/model-and-mode.feature:The phone's back leaves the permissions menu*"),
     QStringLiteral("files/adding-projects.feature"),
+    QStringLiteral("flows/mobile.feature"),
+    QStringLiteral("flows/editor.feature"),
     QStringLiteral("files/file-viewer-and-editing.feature"),
     QStringLiteral("mobile/pairing-and-environments.feature"),
     QStringLiteral("connections/connection-health.feature:An app that starts with its environment*"),

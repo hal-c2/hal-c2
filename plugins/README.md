@@ -17,6 +17,10 @@ folder to install it, or start your own from one of them.
 | [cliproxyapi](cliproxyapi/)           | Runs CLIProxyAPI and routes Claude and Codex through it: several subscriptions taking turns, or your own API keys.                           | provider instances                                            |
 | [browser-import](browser-import/)     | Imports cookies from a browser already installed on the machine into a HAL-C2 browser profile.                                               | browser profiles                                              |
 | [observability](observability/)       | Monitor your own HAL-C2: a resource monitor page, and OTLP export of client trace spans to a collector of yours.                             | trace spans, resource samples                                 |
+| [dictation](dictation/)               | Voice input: a microphone beside the composer, and this machine transcribing recordings devices send it, with a program you name.            | speech backend, composer                                      |
+| [snapshot](snapshot/)                 | Snap Shot, bundled with every MC: a global shortcut captures the window in front into your draft. The desktop app does the capturing.        | global shortcuts, drafts                                      |
+| [github](github/)                     | GitHub hosting: pull request list, review, checks, stacks, actions and thread wakes (bundled, on by default).                                | git host                                                      |
+| [forgejo](forgejo/)                   | Forgejo hosting: pull request list, review and thread wakes (bundled, on by default).                                                        | git host                                                      |
 
 ## Writing one
 

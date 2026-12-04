@@ -1028,6 +1028,56 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert task()["status"] == "running"
       assert task("p", "task2")["status"] == "completed"
     end
+
+    test "leaves alone a child whose task ended and that has no pull requests to hand over" do
+      Application.put_env(:hal_c2, :idle_session_check_ms, nil)
+      on_exit(fn -> Application.delete_env(:hal_c2, :idle_session_check_ms) end)
+
+      delegate("completed")
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"subagent", "task2",
+           %{
+             "s" => %{
+               "id" => "task2",
+               "origin" => "app_owned",
+               "childThreadId" => "c2",
+               "completionDelivery" => %{"state" => "delivered", "observedByRunId" => nil},
+               "status" => "completed",
+               "runId" => "pr",
+               "startedAt" => @at,
+               "completedAt" => @at
+             }
+           }}
+        ])
+
+      {:ok, _} =
+        HalC2.Streams.commit("c2", :thread, [
+          thread("c2", %{
+            "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "p"}
+          }),
+          run("c2r", 1, "completed", %{"completedAt" => @at})
+        ])
+
+      for id <- ~w(p c c2), do: id |> HalC2.Streams.ensure() |> HalC2.Streams.Server.flush_shell()
+      {:ok, checked} = Agent.start_link(fn -> [] end)
+
+      hook_with(fn
+        :settling, id -> Agent.update(checked, &[id | &1])
+        _, _ -> :ok
+      end)
+
+      start_supervised!(HalC2.Orchestration.IdleSessions)
+      HalC2.Orchestration.IdleSessions.check()
+
+      # Checking an ended task's child read it every check, keeping it loaded for as
+      # long as its caller waited.
+      checked = Agent.get(checked, & &1)
+      assert "c" in checked
+      refute "c2" in checked
+      assert task()["status"] == "completed"
+    end
   end
 
   describe "a task whose result is delivered" do

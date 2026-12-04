@@ -119,6 +119,15 @@ defmodule HalC2.Plugins.PackageFlowsTest do
     assert {:error, _, _} = Package.read(write(tmp, %{"nodeTypes" => [type, type]}))
   end
 
+  test "a global shortcut declared twice is refused, as the contract refuses it", %{tmp_dir: tmp} do
+    shortcut = %{"id" => "capture", "label" => "Capture", "action" => "capture"}
+
+    assert {:error, message, _} =
+             Package.read(write(tmp, %{"globalShortcuts" => [shortcut, shortcut]}))
+
+    assert message =~ "contributes.globalShortcuts[1].id must differ from the others"
+  end
+
   test "a node type needing a permission the plugin does not ask for is refused", %{tmp_dir: tmp} do
     type = %{"type" => "post", "label" => "Post", "permissions" => ["slack:write"]}
     assert {:error, message, _} = Package.read(write(tmp, %{"nodeTypes" => [type]}))

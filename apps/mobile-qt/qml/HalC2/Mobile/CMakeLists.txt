@@ -3,6 +3,7 @@
 # compiled into the binary and as a disk import path for hot reload.
 set(hal_c2_mobile_qml_files
     AddProjectDialog.qml
+    FlowsScreen.qml
     HomeScreen.qml
     MobileBar.qml
     MobileButton.qml

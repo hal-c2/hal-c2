@@ -66,6 +66,7 @@ mod simple_pages;
 mod slack;
 mod snap_shot;
 mod snap_shot_prop;
+mod snap_shot_take_over_prop;
 mod source_control;
 mod terminals;
 mod theme;

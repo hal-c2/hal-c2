@@ -9,19 +9,25 @@ defmodule HalC2.PluginsTest do
 
   @marker "••••••"
 
+  # The host starts with no bundled modules or packages, so each test sees only
+  # the plugins it makes.
+  @bundled [:bundled_plugins, :bundled_packages]
+
   setup %{tmp_dir: dir} do
-    bundled = Application.fetch_env(:hal_c2, :bundled_plugins)
+    saved = Map.new(@bundled, &{&1, Application.fetch_env(:hal_c2, &1)})
 
     on_exit(fn ->
-      case bundled do
-        {:ok, value} -> Application.put_env(:hal_c2, :bundled_plugins, value)
-        :error -> Application.delete_env(:hal_c2, :bundled_plugins)
+      for {key, value} <- saved do
+        case value do
+          {:ok, value} -> Application.put_env(:hal_c2, key, value)
+          :error -> Application.delete_env(:hal_c2, key)
+        end
       end
     end)
 
     Application.put_env(:hal_c2, :home, dir)
     Application.put_env(:hal_c2, :settings_check_ms, nil)
-    Application.put_env(:hal_c2, :bundled_plugins, [])
+    for key <- @bundled, do: Application.put_env(:hal_c2, key, [])
     start_supervised!(HalC2.Settings)
     start_supervised!(Plugins)
     :ok
@@ -852,6 +858,37 @@ defmodule HalC2.PluginsTest do
 
     assert {:ok, %{"ok" => false, "error" => "mc/ has more than one plugin module" <> _}} =
              compile("two")
+  end
+
+  # Two kinds' behaviours both declare the shared callbacks, so a plugin of two kinds
+  # declares the shared ones once (`HalC2.Plugins.Kind`) and each kind's `Own`.
+  test "a plugin of two kinds compiles without warnings and loads as both" do
+    code_package("both", "1", [
+      {"a.ex",
+       """
+       defmodule HalC2PluginsTest.Both do
+         @behaviour HalC2.Plugins.Kind
+         @behaviour HalC2.Plugins.SpeechBackend.Own
+         @behaviour HalC2.Plugins.Extension.Own
+
+         @impl HalC2.Plugins.Kind
+         def validate_settings(_settings), do: :ok
+
+         @impl HalC2.Plugins.SpeechBackend.Own
+         def transcribe(_recording, _settings), do: {:ok, %{"text" => ""}}
+
+         @impl HalC2.Plugins.Extension.Own
+         def call(method, _input, _context), do: {:error, "no method " <> method}
+       end
+       """}
+    ])
+
+    Plugins.handle("rescan", %{})
+
+    assert {:ok, %{"ok" => true, "diagnostics" => []}} = compile("both")
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "both", "acceptPermissions" => []})
+    assert %{"kinds" => kinds} = listed("both")
+    assert Enum.sort(kinds) == ["extension", "speechBackend"]
   end
 
   test "only installed plugin packages are checked" do

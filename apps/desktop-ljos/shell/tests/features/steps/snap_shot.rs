@@ -644,7 +644,7 @@ pub(crate) fn toast_saying(world: &World, description: &str) -> Option<Value> {
 pub fn register(steps: &mut Steps) {
     // settings/snap-shot.feature
     steps.step(
-        "the user opens Settings, SnapShots in the desktop app",
+        "the user opens Snap Shot's settings in the desktop app",
         |world, _, _| {
             reset_desktop(world, "", false)?;
             open_panel(world)
