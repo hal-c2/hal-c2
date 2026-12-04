@@ -14,6 +14,7 @@
 #   apps/server/src/sourceControl/GitHubCli.ts (targetsVerifiedHost, executeRaw)
 #   packages/client-runtime/src/state/pullRequestRouting.ts (which environment answers, fallback, refresh after an action)
 
+@plugin-github
 Feature: Sharing GitHub access between environments
   A client connected to several environments can read or act on pull requests through
   whichever environment is signed in to GitHub, once the user allows it for that environment.

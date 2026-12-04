@@ -89,8 +89,8 @@ Some plugins do work on a machine rather than in one app, such as
 [office](office.md), [memory](memory.md), [observability](observability.md),
 [CLIProxyAPI](#cliproxyapi), [browser import](browser-import.md),
 [dictation](dictation.md), [web push](web-push.md), which carries the MC's
-alerts to your phones, and [SnapShots](snapshot.md) (the bundled Snap Shot
-plugin). They are
+alerts to your phones, [SnapShots](snapshot.md) (the bundled Snap Shot
+plugin), and [GitHub](github.md) and [Forgejo](forgejo.md) hosting. They are
 folders with a `plugin.json`, and each MC runs its own: put the folder in
 `plugins` under the MC's data directory
 (`~/.local/share/hal-c2/elixir/plugins/` on Linux). **Settings → Plugins** lists

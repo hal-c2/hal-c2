@@ -7,3 +7,5 @@ browser-import
 observability
 dictation
 snapshot
+github
+forgejo
