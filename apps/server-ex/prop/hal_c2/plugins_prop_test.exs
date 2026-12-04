@@ -10,7 +10,8 @@ defmodule HalC2.PluginsPropTest do
   install one while a process is parked in the code now loaded (an update the host
   refuses must leave that version loaded), install one the cache cannot copy (a later
   scan must load it), enable with whatever a client sends as accepted permissions, disable, restart, save
-  settings (version 2 of a package takes them live, so its process stays; version 1
+  settings, or fill them (`fillMissing`: only the keys nothing is saved for; every
+  accepted save moves the plugin's `settingsRevision` on) (version 2 of a package takes them live, so its process stays; version 1
   is restarted with them), call the running plugin (whose process must run with the
   settings saved last, after a crash too), read its files, follow, publish and drop topics,
   kill a client (what a plugin published is forgotten once it does not run, held or
@@ -177,6 +178,7 @@ defmodule HalC2.PluginsPropTest do
         {2, {:call, __MODULE__, :disable, [held]}},
         {1, {:call, __MODULE__, :restart, [held]}},
         {3, {:call, __MODULE__, :save_settings, [held, settings_input()]}},
+        {1, {:call, __MODULE__, :fill_settings, [held, settings_input()]}},
         {2, {:call, __MODULE__, :client_write, [held, client_edit()]}},
         {3, {:call, __MODULE__, :call_plugin, [held]}},
         {3, {:call, __MODULE__, :compile, [held]}},
@@ -210,6 +212,7 @@ defmodule HalC2.PluginsPropTest do
             {2, {:call, __MODULE__, :crash, [oneof(workers)]}},
             {1, {:call, __MODULE__, :crash_hard, [oneof(workers)]}},
             {3, {:call, __MODULE__, :save_settings, [oneof(workers), accepted_settings()]}},
+            {1, {:call, __MODULE__, :fill_settings, [oneof(workers), accepted_settings()]}},
             {3, {:call, __MODULE__, :call_plugin, [oneof(workers)]}},
             {2, {:call, __MODULE__, :kill_feed, [oneof(workers)]}}
           ]
@@ -401,7 +404,8 @@ defmodule HalC2.PluginsPropTest do
 
   # A save a running plugin takes live keeps its process, and one it cannot take
   # replaces it; either way, as after a crash, the process runs with what was saved.
-  defp worker_problems(s, next, {:call, _, :save_settings, [id, _]}, :ok, observed) do
+  defp worker_problems(s, next, {:call, _, save, [id, _]}, :ok, observed)
+       when save in [:save_settings, :fill_settings] do
     %{worker: {before, now}, worker_settings: settings} = observed
 
     case s.held[id] do
@@ -613,10 +617,10 @@ defmodule HalC2.PluginsPropTest do
     end
   end
 
-  defp act(s, {:call, _, :save_settings, [id, input]}) do
+  defp act(s, {:call, _, save, [id, input]}) when save in [:save_settings, :fill_settings] do
     case s.held[id] do
       nil -> {s, {:tag, "PluginNotFound"}}
-      e -> save(s, id, e, input)
+      e -> save(s, id, e, input, save == :fill_settings)
     end
   end
 
@@ -756,7 +760,7 @@ defmodule HalC2.PluginsPropTest do
   defp version(%{desc: {_, version, _}}), do: version
 
   defp conf(s, id),
-    do: Map.get(s.config, id, %{enabled: nil, granted: [], stored: %{}, secret: nil})
+    do: Map.get(s.config, id, %{enabled: nil, granted: [], stored: %{}, secret: nil, revision: 0})
 
   defp put_conf(s, id, fun), do: put_in(s.config[id], fun.(conf(s, id)))
 
@@ -849,10 +853,13 @@ defmodule HalC2.PluginsPropTest do
     put_in(s.held[id], %{e | running: true, failed: false, crashes: 0, run: s.runs})
   end
 
-  defp save(s, id, e, input) do
+  # A fill saves only the keys nothing is stored for yet. Every accepted save moves the
+  # settings revision on, whether or not it changed anything.
+  defp save(s, id, e, input, fill?) do
     c = conf(s, id)
     keys = if e.st == :error_manifest, do: [], else: ["count", "mode", "token", "tags"]
     input = Map.take(input, keys)
+    input = if fill?, do: Map.drop(input, Map.keys(c.stored)), else: input
 
     # The marker in a secret field keeps what the store holds.
     input =
@@ -885,7 +892,8 @@ defmodule HalC2.PluginsPropTest do
               {Map.delete(next, "token"), nil}
           end
 
-        s = put_conf(s, id, &%{&1 | stored: stored, secret: secret})
+        s =
+          put_conf(s, id, &%{&1 | stored: stored, secret: secret, revision: &1.revision + 1})
 
         # Version 2 takes them live, and a package of UI parts only reads them per call:
         # neither stops. Version 1 starts again with them.
@@ -1022,6 +1030,7 @@ defmodule HalC2.PluginsPropTest do
         "permissions" => for(p <- perms(e), do: {p, p in c.granted}),
         "settings" =>
           if(e.st == :error_manifest, do: c.stored, else: Map.merge(@defaults, c.stored)),
+        "settingsRevision" => c.revision,
         "restarts" => e.restarts,
         "compileCheck" => e.check,
         "kinds" => if(status == "running", do: kinds(e.desc))
@@ -1037,7 +1046,8 @@ defmodule HalC2.PluginsPropTest do
     end
   end
 
-  defp model_config(s, id), do: Map.take(conf(s, id), [:enabled, :granted, :stored, :secret])
+  defp model_config(s, id),
+    do: Map.take(conf(s, id), [:enabled, :granted, :stored, :secret, :revision])
 
   # The version whose code is loaded matters only for a compiled package with code;
   # its process runs exactly while it does; no refused version's modules stay loaded.
@@ -1192,6 +1202,21 @@ defmodule HalC2.PluginsPropTest do
   def save_settings(id, input) do
     before = Process.whereis(plugin_module(id))
     reply = Plugins.handle("saveSettings", %{"id" => id, "settings" => input})
+    now = Process.whereis(plugin_module(id))
+
+    observed =
+      Map.merge(observe(), %{worker: {before, now}, worker_settings: running_settings(id)})
+
+    {reply, observed}
+  end
+
+  # A one-time take-over of older settings: only what nothing is saved for yet.
+  def fill_settings(id, input) do
+    before = Process.whereis(plugin_module(id))
+
+    reply =
+      Plugins.handle("saveSettings", %{"id" => id, "settings" => input, "fillMissing" => true})
+
     now = Process.whereis(plugin_module(id))
 
     observed =
@@ -1611,6 +1636,7 @@ defmodule HalC2.PluginsPropTest do
       "reloadError" => entry["reloadError"] != nil,
       "permissions" => for(p <- entry["permissions"], do: {p["id"], p["granted"]}),
       "settings" => entry["settings"],
+      "settingsRevision" => entry["settingsRevision"],
       "restarts" => entry["restarts"],
       "compileCheck" => entry["compileCheck"] && entry["compileCheck"]["ok"],
       "kinds" => if(entry["status"] == "running", do: Enum.sort(entry["kinds"]))
@@ -1630,7 +1656,8 @@ defmodule HalC2.PluginsPropTest do
       enabled: c["enabled"],
       granted: c["granted"] || [],
       stored: c["settings"] || %{},
-      secret: secret
+      secret: secret,
+      revision: c["settingsRevision"] || 0
     }
   end
 

@@ -372,6 +372,7 @@ static COMMANDS: LazyLock<Vec<String>> = LazyLock::new(|| {
             "thread.undo",
             "space.open",
             "space.agent.focus",
+            "flows.open",
         ]
         .map(str::to_owned),
     );
@@ -496,6 +497,7 @@ static DEFAULTS: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ("mod+shift+s", "thread.settle", not_terminal),
         ("mod+shift+p", "thread.pin", not_terminal),
         ("mod+alt+p", "space.open", not_terminal),
+        ("mod+alt+n", "flows.open", not_terminal),
         ("mod+z", "thread.undo", "!terminalFocus && !editableFocus"),
     ]
     .iter()
@@ -851,6 +853,7 @@ pub fn command_label(command: &str) -> String {
         "thread.copyReference" => "Pull Request: Copy Link or Thread ID",
         "space.open" => "Space: Open",
         "space.agent.focus" => "Space: Ask an Agent About the Page",
+        "flows.open" => "Flows: Open",
         "stage.moveTab" => "Stage: Move Tab to Centre or Side Panel",
         "stage.toggleFocus" => "Stage: Hide or Show the Timeline",
         "stage.nextPane" => "Stage: Focus Next Pane",

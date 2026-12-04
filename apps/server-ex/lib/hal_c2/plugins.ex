@@ -151,8 +151,15 @@ defmodule HalC2.Plugins do
   def handle("restart", %{"id" => id}, _scopes),
     do: GenServer.call(__MODULE__, {:restart, id}, @compiles)
 
-  def handle("saveSettings", %{"id" => id, "settings" => %{} = settings}, scopes),
-    do: GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)}, @compiles)
+  # `fillMissing` saves only the keys the plugin has nothing saved for, as the MC holds
+  # them when it takes the save: a one-time take-over of older settings that must not
+  # replace what a client saved since it read the document.
+  def handle("saveSettings", %{"id" => id, "settings" => %{} = settings} = input, scopes) do
+    settings =
+      if input["fillMissing"] == true, do: {:fill_missing, settings}, else: settings
+
+    GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)}, @compiles)
+  end
 
   # Plugin code runs in the caller, so a slow plugin holds up only its own request.
   def handle("call", %{"id" => id, "method" => method} = input, scopes) do
@@ -1418,8 +1425,15 @@ defmodule HalC2.Plugins do
     case state.plugins[id] do
       %{module: module, package: package} = plugin when module != nil or package != nil ->
         fields = fields(plugin)
-        input = Map.take(input, Enum.map(fields, & &1["key"]))
         current = config(id)["settings"] || %{}
+
+        input =
+          case input do
+            {:fill_missing, input} -> Map.drop(input, Map.keys(current))
+            input -> input
+          end
+
+        input = Map.take(input, Enum.map(fields, & &1["key"]))
 
         # The marker a secret field shows keeps what is stored for it, if anything.
         input =
@@ -1435,7 +1449,7 @@ defmodule HalC2.Plugins do
              :ok <- validate(module, Map.merge(defaults(fields), reveal(id, fields, next))),
              old = settings(plugin),
              {sealed, store_secrets} = seal(id, fields, next),
-             {:saved, :ok} <- {:saved, update_config(id, &Map.put(&1, "settings", sealed))} do
+             {:saved, :ok} <- {:saved, update_config(id, &put_settings(&1, sealed))} do
           store_secrets.()
           state = state |> apply_settings(plugin, old) |> push()
           {:reply, {:ok, entry(state.plugins[id])}, state}
@@ -2657,6 +2671,12 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # Each accepted save moves the plugin's `settingsRevision` on, kept with its settings
+  # so it survives restarts: a client tells the listing a save set off, or a later one,
+  # from an older listing that arrives after the save's answer.
+  defp put_settings(config, sealed),
+    do: config |> Map.put("settings", sealed) |> Map.update("settingsRevision", 1, &(&1 + 1))
+
   defp fields(plugin) do
     for field <- plugin.manifest[:settings] || [] do
       %{
@@ -2833,6 +2853,7 @@ defmodule HalC2.Plugins do
       "restarts" => plugin.restarts,
       "settingsSchema" => fields(plugin),
       "settings" => Map.merge(defaults(fields(plugin)), config["settings"] || %{}),
+      "settingsRevision" => config["settingsRevision"] || 0,
       "permissions" =>
         for(
           permission <- permissions(plugin),
