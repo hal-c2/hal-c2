@@ -854,6 +854,37 @@ defmodule HalC2.PluginsTest do
              compile("two")
   end
 
+  # Two kinds' behaviours both declare the shared callbacks, so a plugin of two kinds
+  # declares the shared ones once (`HalC2.Plugins.Kind`) and each kind's `Own`.
+  test "a plugin of two kinds compiles without warnings and loads as both" do
+    code_package("both", "1", [
+      {"a.ex",
+       """
+       defmodule HalC2PluginsTest.Both do
+         @behaviour HalC2.Plugins.Kind
+         @behaviour HalC2.Plugins.SpeechBackend.Own
+         @behaviour HalC2.Plugins.Extension.Own
+
+         @impl HalC2.Plugins.Kind
+         def validate_settings(_settings), do: :ok
+
+         @impl HalC2.Plugins.SpeechBackend.Own
+         def transcribe(_recording, _settings), do: {:ok, %{"text" => ""}}
+
+         @impl HalC2.Plugins.Extension.Own
+         def call(method, _input, _context), do: {:error, "no method " <> method}
+       end
+       """}
+    ])
+
+    Plugins.handle("rescan", %{})
+
+    assert {:ok, %{"ok" => true, "diagnostics" => []}} = compile("both")
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "both", "acceptPermissions" => []})
+    assert %{"kinds" => kinds} = listed("both")
+    assert Enum.sort(kinds) == ["extension", "speechBackend"]
+  end
+
   test "only installed plugin packages are checked" do
     assert {:error, %{"_tag" => "PluginNotFound"}} = compile("nothing")
 
