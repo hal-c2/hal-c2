@@ -39,6 +39,9 @@ struct FakeFiles {
   // The file each signed address serves, by its token; the paths downloaded.
   QHash<QString, QString> signedFiles;
   QStringList downloaded;
+  // Files a name search finds whatever its query, as the MC's fuzzy matching
+  // (files/search.feature) may.
+  QSet<QString> found;
   // The name searches (projects.searchEntries) the MC has received.
   int searches = 0;
   // A file larger than the MC reads whole, by its full size in bytes.

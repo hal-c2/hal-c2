@@ -105,6 +105,7 @@ const QStringList kDefaultGlobs{
     QStringLiteral("mobile/notifications.feature"),
     QStringLiteral("mobile/spaces.feature"),
     QStringLiteral("mobile/terminal.feature"),
+    QStringLiteral("mobile/files.feature"),
     QStringLiteral("terminal/*.feature"),
     QStringLiteral("space/pages.feature"),
     QStringLiteral("timeline/plans-and-subagents.feature"),
