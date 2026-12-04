@@ -329,6 +329,16 @@ defmodule HalC2.Steps.Settings.HotCodeUpgrade do
     context = World.put_client(context, World.client(context))
     {context, archive} = bundle(context, version, :hot)
     peer = start_peer(context, "peer")
+
+    # Downloaded as a release bundle is: signed, under a key both MCs
+    # trust for the scenario, the signature kept beside the archive.
+    key = HalC2.Minisign.generate_key()
+    public = HalC2.Minisign.public_key_file(key)
+    World.put_app_env(:minisign_public_key, public)
+    :ok = :erpc.call(peer, Application, :put_env, [:hal_c2, :minisign_public_key, public])
+    comment = "timestamp:#{System.os_time(:second)}\tfile:#{Path.basename(archive)}"
+    File.write!(archive <> ".minisig", HalC2.Minisign.sign_file(archive, key, comment))
+
     :ok = :erpc.call(peer, Source, :put, [version, Upgrade.platform(), archive])
     World.put_env("HAL_C2_UPGRADE_URL", @unreachable)
     Map.merge(context, %{peers: [peer], build: archive})
@@ -354,6 +364,12 @@ defmodule HalC2.Steps.Settings.HotCodeUpgrade do
        %{args: [version]} = context do
     {context, archive} = bundle(context, version, :hot)
     File.write!(archive <> ".sha256", String.duplicate("0", 64))
+
+    # Signed, as a release download is; only its checksum is wrong.
+    key = HalC2.Minisign.generate_key()
+    World.put_app_env(:minisign_public_key, HalC2.Minisign.public_key_file(key))
+    comment = "timestamp:#{System.os_time(:second)}\tfile:#{Path.basename(archive)}"
+    File.write!(archive <> ".minisig", HalC2.Minisign.sign_file(archive, key, comment))
 
     {:ok, {_ip, port}} =
       ThousandIsland.listener_info(
@@ -429,7 +445,7 @@ defmodule HalC2.Steps.Settings.HotCodeUpgrade do
   end
 
   step "the developer upgrades the cluster to a new build", context do
-    {context, archive} = bundle(context, "1.3.1", :hot)
+    {context, archive} = bundle(context, "1.3.1-local.dev", :hot)
     shell = Mix.shell()
     Mix.shell(Mix.Shell.Process)
     ExUnit.Callbacks.on_exit(fn -> Mix.shell(shell) end)
@@ -439,10 +455,10 @@ defmodule HalC2.Steps.Settings.HotCodeUpgrade do
 
   step "the first MC receives the build", context do
     assert_received {:mix_shell, :info, [line]}
-    assert line == "#{node()}: hot-upgrade to 1.3.1"
-    assert cached_sha256("1.3.1") == sha256(context.build)
-    assert Upgrade.version() == "1.3.1"
-    assert apply(@probe, :version, []) == "1.3.1"
+    assert line == "#{node()}: hot-upgrade to 1.3.1-local.dev"
+    assert cached_sha256("1.3.1-local.dev") == sha256(context.build)
+    assert Upgrade.version() == "1.3.1-local.dev"
+    assert apply(@probe, :version, []) == "1.3.1-local.dev"
     context
   end
 
@@ -452,14 +468,19 @@ defmodule HalC2.Steps.Settings.HotCodeUpgrade do
 
     for peer <- context.peers do
       assert_received {:mix_shell, :info, [line]}
-      assert line == "#{peer}: hot-upgrade to 1.3.1"
+      assert line == "#{peer}: hot-upgrade to 1.3.1-local.dev"
       assert :erpc.call(peer, Elixir.Node, :list, []) == [node()]
-      assert :erpc.call(peer, Upgrade, :version, []) == "1.3.1"
-      assert :erpc.call(peer, @probe, :version, []) == "1.3.1"
+      assert :erpc.call(peer, Upgrade, :version, []) == "1.3.1-local.dev"
+      assert :erpc.call(peer, @probe, :version, []) == "1.3.1-local.dev"
       home = :erpc.call(peer, Application, :fetch_env!, [:hal_c2, :home])
 
       archive =
-        Path.join([home, "upgrades", "1.3.1", Source.file_name("1.3.1", Upgrade.platform())])
+        Path.join([
+          home,
+          "upgrades",
+          "1.3.1-local.dev",
+          Source.file_name("1.3.1-local.dev", Upgrade.platform())
+        ])
 
       assert sha256(archive) == sum
     end
@@ -472,10 +493,10 @@ defmodule HalC2.Steps.Settings.HotCodeUpgrade do
     # Connected first: once the peers are up this process also hears of their MCs,
     # which the client's upgrade handshake cannot tell from socket messages.
     context = World.put_client(context, World.client(context))
-    context = cached_bundle(context, "1.3.1", :hot) |> update_to("1.3.1")
+    context = cached_bundle(context, "1.3.1-local.dev", :hot) |> update_to("1.3.1-local.dev")
     assert {:ok, _} = context.reply
     # As an MC installed without its bundle, or started from a desktop app's release.
-    File.rm_rf!(Source.cache_dir("1.3.1"))
+    File.rm_rf!(Source.cache_dir("1.3.1-local.dev"))
     peers = for name <- ["b", "c"], do: start_peer(context, name)
     # Peers reach this MC's HTTP port for the build.
     World.put_app_env(:port, context.mc.port)
@@ -489,15 +510,20 @@ defmodule HalC2.Steps.Settings.HotCodeUpgrade do
 
   # Each peer knows only the first MC, and the release download is unreachable.
   step "the other MCs fetch it from the first and run it", context do
-    sum = cached_sha256("1.3.1")
+    sum = cached_sha256("1.3.1-local.dev")
 
     for peer <- context.peers do
-      assert :erpc.call(peer, Upgrade, :version, []) == "1.3.1"
-      assert :erpc.call(peer, @probe, :version, []) == "1.3.1"
+      assert :erpc.call(peer, Upgrade, :version, []) == "1.3.1-local.dev"
+      assert :erpc.call(peer, @probe, :version, []) == "1.3.1-local.dev"
       home = :erpc.call(peer, Application, :fetch_env!, [:hal_c2, :home])
 
       archive =
-        Path.join([home, "upgrades", "1.3.1", Source.file_name("1.3.1", Upgrade.platform())])
+        Path.join([
+          home,
+          "upgrades",
+          "1.3.1-local.dev",
+          Source.file_name("1.3.1-local.dev", Upgrade.platform())
+        ])
 
       assert sha256(archive) == sum
     end
@@ -506,7 +532,7 @@ defmodule HalC2.Steps.Settings.HotCodeUpgrade do
   end
 
   step "the client is told each of them updated from {string}", %{args: [from]} = context do
-    assert {:ok, %{"version" => "1.3.1", "members" => members}} = context.reply
+    assert {:ok, %{"version" => "1.3.1-local.dev", "members" => members}} = context.reply
 
     assert Enum.sort(for m <- members, do: m["label"]) ==
              Enum.sort(Enum.map(context.peers, &to_string/1))

@@ -405,6 +405,17 @@ defmodule HalC2.Plugins.Extension do
       `"<pluginId>.action"` while the plugin runs (`HalC2.Plugins.node_types/0`). Only
       the types its `plugin.json` declares under `contributes.nodeTypes` count, with
       the permissions declared there at most.
+    * `export_traces(payload, context)`: with `observability:export`, the OTLP JSON
+      trace payloads clients post to this MC (`HalC2.Traces.accept/1` keeps them in
+      the local trace file first), to send on to a collector of the user's. It
+      answers `:ok` or `{:error, message}`; an error makes the MC answer the client
+      that its export failed, as a refusing collector did when the MC exported
+      itself. It runs in the caller's process, so it answers promptly.
+    * `trace_export_status(context)`: with `observability:export`, how clients show
+      this MC's export (`ServerObservability`): `%{"tracesEnabled" => boolean,
+      "tracesUrl" => redacted | nil, "metricsEnabled" => boolean, "metricsUrl" =>
+      redacted | nil, "logsEnabled" => boolean, "logsUrl" => redacted | nil}` —
+      URLs with no credentials in them, or nil when it has nothing to say.
 
   What else it may do goes through `HalC2.Plugins.Host`, checked against the
   permissions the user granted.
@@ -420,10 +431,14 @@ defmodule HalC2.Plugins.Extension do
   @callback observe(event :: map, context :: map) :: any
   @callback shape_run(run :: map, context :: map) :: map | nil
   @callback node_types() :: [module]
+  @callback export_traces(payload :: map, context :: map) :: :ok | {:error, String.t()}
+  @callback trace_export_status(context :: map) :: map | nil
   @optional_callbacks handle_event: 2,
                       agent_tools: 1,
                       call_agent_tool: 3,
                       observe: 2,
                       shape_run: 2,
-                      node_types: 0
+                      node_types: 0,
+                      export_traces: 2,
+                      trace_export_status: 1
 end
