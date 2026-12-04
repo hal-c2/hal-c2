@@ -323,6 +323,26 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert again["limitRecovery"] == recovery["limitRecovery"]
   end
 
+  # Reading every limited thread's stream each sweep kept all of them loaded for as long
+  # as the MC ran, though most needed nothing.
+  test "the recovery sweep leaves unloaded a limited thread that needs nothing",
+       %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1", "usage limit m1", "start_immediately")
+    await_statuses(thread_id, ["failed"])
+
+    for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, thread_id),
+        do: :ok = DynamicSupervisor.terminate_child(HalC2.Codex.Supervisor, pid)
+
+    HalC2.Streams.flush_shell(thread_id)
+    :sys.get_state(HalC2.Shell)
+    assert {"thread", %{"lastErrorClass" => "usage_limit"}} = HalC2.Shell.row(node(), thread_id)
+    HalC2.Streams.stop(thread_id)
+
+    # Nobody chose to resume it, nor turned automatic resumes on.
+    assert HalC2.Orchestration.LimitRecovery.sweep() == []
+    assert Registry.lookup(HalC2.Streams.Registry, thread_id) == []
+  end
+
   test "a deleted thread refuses messages, updates and queue commands", %{thread_id: thread_id} do
     {:ok, _} = Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => thread_id})
     deleted = "Thread #{thread_id} is deleted."
