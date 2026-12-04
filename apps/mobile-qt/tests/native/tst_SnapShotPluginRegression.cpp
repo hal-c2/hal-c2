@@ -32,7 +32,10 @@
 //   fills only what the MC holds nothing for (fillMissing).
 // - While the MC that listed the plugin was away, its plugins unknown, the
 //   device's old rows governed again and could turn capture back on.
+// - A take-over's refusals were counted across MCs, so one refused to the
+//   cap on one MC was not tried again when refused on the next.
 
+#include <QScopeGuard>
 #include <QtTest>
 
 #include "FakeMc.h"
@@ -271,6 +274,8 @@ private slots:
 
   void aRefusedTakeOverIsTriedAgainAFewTimes() {
     SnapShotController::setMigrationRetryMs(10);
+    // Back to its default even when a check fails, for the tests after it.
+    const auto restore = qScopeGuard([] { SnapShotController::setMigrationRetryMs(5000); });
     Rig rig{entry(QStringLiteral("disabled"), false, {})};
     rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&rig](const FakeMc::Rpc& rpc) { rig.mc.refuse(rpc, QStringLiteral("busy")); });
     rig.start({{QStringLiteral("snapShotEnabled"), true}});
@@ -282,7 +287,60 @@ private slots:
     QVERIFY(rig.settings()->setting(QStringLiteral("snapShotEnabled")).toBool());
     rig.list(entry(QStringLiteral("disabled"), false, {}));
     QTRY_COMPARE(rig.calls("plugins.saveSettings").size(), 5);
-    SnapShotController::setMigrationRetryMs(5000);
+  }
+
+  void aTakeOverRefusedToTheCapIsTriedAgainOnTheNextMc() {
+    SnapShotController::setMigrationRetryMs(10);
+    // Back to its default even when a check fails, for the tests after it.
+    const auto restore = qScopeGuard([] { SnapShotController::setMigrationRetryMs(5000); });
+    Rig rig{entry(QStringLiteral("disabled"), false, {})};
+    rig.mc.onRpc(QStringLiteral("plugins.saveSettings"), [&rig](const FakeMc::Rpc& rpc) { rig.mc.refuse(rpc, QStringLiteral("busy")); });
+    rig.start({{QStringLiteral("snapShotEnabled"), true}});
+    // MC A refuses the first and its three retries: its budget is spent.
+    QTRY_COMPARE(rig.calls("plugins.saveSettings").size(), 4);
+
+    // The device moves to MC B, which lists the plugin never turned on and
+    // refuses the take-over too.
+    FakeMc other;
+    other.name = QStringLiteral("mc-b");
+    other.environmentId = QStringLiteral("env-b");
+    other.onShape(QStringLiteral("config"), [&other](int id, const QJsonObject&) {
+      other.send({{QStringLiteral("t"), QStringLiteral("config")},
+                  {QStringLiteral("id"), id},
+                  {QStringLiteral("mc"), other.name},
+                  {QStringLiteral("config"), QJsonObject{{QStringLiteral("settings"), QJsonObject()}}}});
+    });
+    QList<int> otherSubscribers;
+    other.onShape(QStringLiteral("plugins"), [&other, &otherSubscribers](int id, const QJsonObject&) {
+      otherSubscribers.append(id);
+      other.send({{QStringLiteral("t"), QStringLiteral("plugins")},
+                  {QStringLiteral("id"), id},
+                  {QStringLiteral("plugins"), QJsonArray{entry(QStringLiteral("disabled"), false, {})}}});
+    });
+    QList<FakeMc::Rpc> refusedOnB;
+    other.onRpc(QStringLiteral("plugins.saveSettings"), [&other, &refusedOnB](const FakeMc::Rpc& rpc) {
+      refusedOnB.append(rpc);
+      other.refuse(rpc, QStringLiteral("busy"));
+    });
+    rig.native.open(other.origin(), QStringLiteral("mc-token"));
+    QTRY_COMPARE(rig.native.client()->environment(), other.environmentId);
+
+    // B has its own budget: A's spent one does not stop its retries, so the
+    // first and three more go to B, and only to B.
+    QTRY_COMPARE(refusedOnB.size(), 4);
+    for (const FakeMc::Rpc& rpc : std::as_const(refusedOnB))
+      QCOMPARE(rpc.payload.value(QLatin1String("settings")).toObject().value(QLatin1String("enabled")).toBool(), true);
+    QCOMPARE(rig.calls("plugins.saveSettings").size(), 4);
+    // Then B too waits for its next listing, which offers it once more: one
+    // save, not a fifth retry run up alongside it.
+    QVERIFY(!otherSubscribers.isEmpty());
+    for (int id : std::as_const(otherSubscribers))
+      other.send({{QStringLiteral("t"), QStringLiteral("plugins")},
+                  {QStringLiteral("id"), id},
+                  {QStringLiteral("plugins"), QJsonArray{entry(QStringLiteral("disabled"), false, {})}}});
+    QTRY_COMPARE(refusedOnB.size(), 5);
+    QVERIFY(rig.settings()->setting(QStringLiteral("snapShotEnabled")).toBool());
+    QVERIFY(rig.calls("plugins.enable").isEmpty());
   }
 
   void aRowChangedWhileTheTakeOverWasOutKeepsItsValue() {
