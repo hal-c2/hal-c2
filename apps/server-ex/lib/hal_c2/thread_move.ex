@@ -1073,10 +1073,12 @@ defmodule HalC2.ThreadMove do
     {:noreply, settled(state, state.asked)}
   end
 
-  # The process moving a thread died.
+  # The process moving a thread died. Its transfer's `after` did not run when it was
+  # killed, so the files it offered are taken back here.
   def handle_info({:DOWN, ref, :process, _, _}, %{movers: movers} = state)
       when is_map_key(movers, ref) do
     {{id, move}, movers} = Map.pop(movers, ref)
+    unoffer(move)
     settle_cut_off(id, move, %{state | movers: movers})
   end
 

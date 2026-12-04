@@ -248,10 +248,7 @@ defmodule HalC2.Traces do
 
     # Traces hold thread and terminal content: a log this MC creates is its
     # owner's alone (a rotated log keeps the mode it was created with).
-    unless File.exists?(path) do
-      File.write!(path, "")
-      File.chmod(path, 0o600)
-    end
+    HalC2.Paths.create_private!(path)
 
     line = [JSON.encode!(record), ?\n]
 
