@@ -42,6 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read # ci.yml's main check runs
       contents: read
       checks: read
     outputs:
@@ -91,12 +92,12 @@ jobs:
             version="${GITHUB_REF_NAME#v}"
             [ "$version" = "$file_version" ] || { echo "tag names $version, apps/server-ex/VERSION names $file_version" >&2; exit 1; }
 
-            # ci.yml and desktop-ljos.yml green on this exact commit. The
-            # proof-coverage gate (MIX_ENV=proof `mix proof --only
-            # "test:test the model covers the code"`) is one of ci.yml's
-            # mc_check steps, which `CI result` waits on, so it is covered
-            # here rather than run a second time; release.md names it as
-            # the manual gate when a required check has to be forced.
+            # ci.yml's main check and desktop-ljos.yml green on this exact
+            # commit. The proof-coverage gate (MIX_ENV=proof `mix proof
+            # --only "test:test the model covers the code"`) is one of
+            # ci.yml's mc_check steps, which the main check runs, so it is
+            # covered here rather than run a second time; release.md names
+            # it as the manual gate when a required check has to be forced.
             .github/scripts/release-required-checks.sh "$sha"
 
             # No real key, no release: updaters refuse what they cannot

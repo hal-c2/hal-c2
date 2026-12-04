@@ -106,11 +106,12 @@ To cut one:
 
 1. Land a version-bump PR: `apps/server-ex/VERSION` to the new `X.Y.Z` (or `X.Y.Z-rc.N`), and the
    matching `## <version>` section in `CHANGELOG.md` — it becomes the release notes.
-2. Make sure `ci.yml` and `desktop-ljos.yml` are green on the exact commit to tag — preflight
-   requires their checks on that SHA, `MC check` (with its proof-coverage check) included. Each
-   only runs what a commit's paths need, so dispatch the one that skipped on that commit:
-   `gh workflow run desktop-ljos.yml --ref main`, and `gh workflow run ci.yml --ref main` when the
-   commit touched only docs (the version bump itself always runs `MC check`). If a required check
+2. Make sure the exact commit to tag passed `ci.yml`'s main check and `desktop-ljos.yml`. A push
+   to main runs only `MC check`; the rest of `ci.yml` waits for the main check, which runs every
+   three hours on main's head, so preflight requires a scheduled or dispatched `ci.yml` run on that
+   SHA, and every one of them green. With the commit still main's head, start one with
+   `gh workflow run ci.yml --ref main` rather than wait. `desktop-ljos.yml` only runs when its
+   paths change, so dispatch it the same way when it skipped the commit. If a required check
    ever has to be forced, run `MIX_ENV=proof mise exec -- mix proof --only "test:test the model
    covers the code"` by hand first and say so in the PR.
 3. Tag the commit on `main` and push: `git tag -s -a vX.Y.Z -m "HAL-C2 vX.Y.Z"` then
