@@ -367,7 +367,7 @@ Feature: Keybindings
       Then no shortcut is shown for it
       And "chat.new" shows mod+shift+y
 
-    @backlog @desktop @priority-low
+    @desktop
     Scenario Outline: Shortcuts are written the way the platform writes them
       Given the user is on <platform>
       When a shortcut for <chord> is displayed

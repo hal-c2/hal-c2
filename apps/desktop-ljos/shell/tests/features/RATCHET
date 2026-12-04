@@ -1305,6 +1305,11 @@ navigation/keybindings.feature: Consecutive sidebar actions of the same kind und
 navigation/keybindings.feature: Ctrl stays Ctrl on macOS
 navigation/keybindings.feature: Keys without a modifier are never taken by the window
 navigation/keybindings.feature: Opening a thread after going back leaves nothing to go forward to
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Linux, mod+esc, Ctrl+Esc]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Linux, mod+shift+k, Ctrl+Shift+K]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Windows, ctrl+alt+shift+meta+space, Ctrl+Alt+Shift+Meta+Space]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, ctrl+alt+up, ⌃⌥Up]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+shift+k, ⇧⌘K]
 navigation/keybindings.feature: Steering the first queued message
 navigation/keybindings.feature: Terminal shortcuts act on the focused terminal [mod+d, a second terminal opens side by side]
 navigation/keybindings.feature: Terminal shortcuts act on the focused terminal [mod+n, a new terminal opens instead of a new thread]
@@ -1402,6 +1407,7 @@ navigation/palette-add-project.feature: Failures while adding a project are repo
 navigation/palette-add-project.feature: Failures while adding a project are reported [the clone, Clone failed]
 navigation/palette-add-project.feature: Failures while adding a project are reported [the repository lookup, Repository lookup failed]
 navigation/palette-add-project.feature: Relative paths need a current project
+navigation/palette-add-project.feature: The environment's repository sources are listed after searching for it
 navigation/palette-add-project.feature: The folder browser names what Enter does
 navigation/palette-add-project.feature: The user chooses which environment receives the project
 navigation/palette-add-project.feature: mod+Enter adds the highlighted folder

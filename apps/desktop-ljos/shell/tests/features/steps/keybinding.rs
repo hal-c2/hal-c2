@@ -79,6 +79,10 @@ struct Elsewhere(HashMap<String, Vec<Value>>);
 
 const PATH: &str = "/home/sam/.config/hal-c2/keybindings.json";
 
+/// A shortcut as the keybinding rows display it, which "it reads" checks.
+#[derive(Default)]
+pub struct DisplayedShortcut(pub Option<String>);
+
 fn keymap_of(world: &World) -> Keymap {
     Keymap::of(world.engine())
 }
@@ -806,6 +810,11 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step("the user is on (macOS|Linux|Windows)", |world, c, _| {
         set_mac(world, c[0] == "macOS")
+    });
+    steps.step("a shortcut for (\\S+) is displayed", |world, c, _| {
+        let label = keymap_of(world).key_label(&c[0]);
+        world.part::<DisplayedShortcut>().0 = Some(label);
+        Ok(())
     });
 
     // Threads of their own for the scenarios with no Background.

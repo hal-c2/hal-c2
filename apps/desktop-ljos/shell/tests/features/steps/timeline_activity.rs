@@ -539,6 +539,13 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(&format!("it reads {Q}"), |world, c, _| {
+        if let Some(read) = world
+            .peek_part::<super::keybinding::DisplayedShortcut>()
+            .and_then(|shown| shown.0.clone())
+        {
+            expect!(read == c[0], "the shortcut reads \"{read}\"");
+            return Ok(());
+        }
         if world.mc.part::<super::stream::ShownDuration>().shown {
             let read = world.mc.part::<super::stream::ShownDuration>().text.clone();
             expect!(read == c[0], "the duration reads \"{read}\"");

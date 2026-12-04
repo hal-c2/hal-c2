@@ -635,6 +635,7 @@ files/adding-projects.feature
 navigation/palette-add-project.feature:A project can come from*
 navigation/palette-add-project.feature:A repository source that is not set up*
 navigation/palette-add-project.feature:Cloning asks*
+navigation/palette-add-project.feature:The environment's repository sources are listed*
 navigation/palette-add-project.feature:Browsing starts in the home folder
 navigation/palette-add-project.feature:A clone's destination starts*
 navigation/palette-add-project.feature:Failures while adding*
