@@ -58,6 +58,8 @@ export const PluginPermissionId = Schema.Literals([
   "providers:configure",
   "push:deliver",
   "browserProfiles:writeCookies",
+  "observability:export",
+  "diagnostics:read",
 ]);
 export type PluginPermissionId = typeof PluginPermissionId.Type;
 
@@ -246,8 +248,10 @@ export type PluginContributions = typeof PluginContributions.Type;
  * are. `moveSettings` maps an old top-level key to one of the plugin's own
  * settings keys; `grantPermissions` are granted then without a consent prompt,
  * exactly what the core feature already exercised. Every old settings key named
- * here leaves the settings document. Only a bundled package's migration runs:
- * a package installed by hand cannot take settings over.
+ * here leaves the settings document. An old key may name a setting nested in a
+ * map, written with dots (`observability.otlpTracesUrl`): the value at that
+ * path moves and leaves, with a map it empties. Only a bundled package's
+ * migration runs: a package installed by hand cannot take settings over.
  */
 export const PluginMigration = Schema.Struct({
   fromSettingsKeys: Schema.optionalKey(Schema.Array(NonEmpty)),
@@ -459,6 +463,45 @@ export const PluginFileResult = Schema.Struct({
 export type PluginFileResult = typeof PluginFileResult.Type;
 
 export const PluginsListResult = Schema.Struct({ plugins: Schema.Array(PluginEntry) });
+
+/**
+ * Speech backends are a plugin kind (`HalC2.Plugins.SpeechBackend`): the
+ * composer asks an environment for "a speech backend" and sends a finished
+ * recording to the one the user chose on that device. Any plugin can provide
+ * one; with none running, `speech.backends` is empty and the composer offers
+ * no dictation to that environment. Like the plugin methods above, these are
+ * the MC's own and sit outside `WS_METHODS`.
+ */
+export const SPEECH_METHODS = {
+  backends: "speech.backends",
+  transcribe: "speech.transcribe",
+} as const;
+
+/** One running speech backend, as `speech.backends` lists it. */
+export const SpeechBackendEntry = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  /** BCP 47 tags the backend names; empty when it names none. */
+  languages: Schema.Array(Schema.String),
+  streaming: Schema.Boolean,
+  maxSeconds: Schema.optionalKey(Schema.Finite),
+});
+export type SpeechBackendEntry = typeof SpeechBackendEntry.Type;
+
+export const SpeechBackendsResult = Schema.Struct({ backends: Schema.Array(SpeechBackendEntry) });
+
+/** A finished recording for `speech.transcribe`: the audio itself, base64. */
+export const SpeechTranscribeInput = Schema.Struct({
+  backend: TrimmedNonEmptyString,
+  audio: Schema.String,
+  format: Schema.String,
+  language: Schema.optionalKey(Schema.String),
+});
+
+export const SpeechTranscribeResult = Schema.Struct({
+  text: Schema.String,
+  language: Schema.optionalKey(Schema.String),
+});
+export type SpeechTranscribeResult = typeof SpeechTranscribeResult.Type;
 
 export const PluginError = Schema.Struct({
   _tag: Schema.Literals([

@@ -151,6 +151,83 @@ defmodule HalC2.PluginMigrationPropTest do
       )
     end
   end
+
+  # An old key may name a setting nested in a map, written with dots
+  # (`observability.otlpTracesUrl`): the same laws over the value at that path.
+  @nested ~w(otlpTracesUrl otlpMetricsUrl otlpLogsUrl)
+  @dotted %{
+    from_settings_keys: Enum.map(@nested, &"observability.#{&1}"),
+    move_settings: Map.new(@nested, &{"observability.#{&1}", &1}),
+    grant_permissions: ["p1"]
+  }
+
+  defp nested_document do
+    let {leaves, extra, own, keep} <-
+          {list({elements(@nested), value()}), oneof([:absent, {"unrelated", "stays"}]),
+           list({elements(@nested), value()}), value()} do
+      observability =
+        Map.new(leaves)
+        |> then(fn map ->
+          if extra == :absent, do: map, else: Map.put(map, "unrelated", "stays")
+        end)
+
+      %{
+        "observability" => observability,
+        "keep" => keep,
+        "plugins" => %{@id => %{"granted" => [], "settings" => Map.new(own)}}
+      }
+    end
+  end
+
+  property "a dotted migration moves the nested values and prunes only what it empties",
+    numtests: HalC2.Prop.numtests(200) do
+    forall doc <- nested_document() do
+      {result, next} = Migration.apply(doc, @id, @dotted, ["p1", "p2"])
+      {again, same} = Migration.apply(next, @id, @dotted, ["p1", "p2"])
+
+      leaves = doc["observability"] || %{}
+      own = get_in(doc, ["plugins", @id, "settings"]) || %{}
+      present = Enum.filter(@nested, &(leaves[&1] != nil))
+      ran = result == :migrated and present != []
+      used = Enum.any?(@nested, &(leaves[&1] not in [nil, false, "", [], %{}]))
+      turned_off = not used and Enum.any?(@nested, &(leaves[&1] == false))
+
+      expected_enabled =
+        cond do
+          ran and used -> true
+          ran and turned_off -> false
+          true -> nil
+        end
+
+      moved_ok =
+        Enum.all?(@nested, fn field ->
+          expected = if Map.has_key?(own, field), do: own[field], else: leaves[field]
+
+          not ran or expected == nil or
+            get_in(next, ["plugins", @id, "settings", field]) == expected
+        end)
+
+      left_ok =
+        not ran or
+          case next["observability"] do
+            nil -> not Map.has_key?(leaves, "unrelated")
+            rest -> rest == %{"unrelated" => "stays"}
+          end
+
+      (result in [:migrated, :noop] and again == :noop and same == next and
+         (result != :noop or next == doc) and next["keep"] == doc["keep"] and
+         moved_ok and left_ok and
+         get_in(next, ["plugins", @id, "enabled"]) == expected_enabled and
+         (get_in(next, ["plugins", @id, "granted"]) || []) ==
+           if(ran and used, do: ["p1"], else: []))
+      |> when_fail(
+        IO.puts("""
+        document: #{inspect(doc)}
+        result: #{inspect(result)} next: #{inspect(next)}
+        """)
+      )
+    end
+  end
 end
 
 defmodule HalC2.PluginMigrationHeldPropTest do

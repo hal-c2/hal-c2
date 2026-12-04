@@ -151,20 +151,11 @@ On desktop, turn on **Vim keys in the composer** in Settings → General. `Esc` 
 mode; `h`, `j`, `k`, `l`, `w`, `b`, `0` and `$` move, `x` deletes, `u` undoes, and `i`, `a`, `I`
 and `A` insert again. `Enter` sends only in insert mode.
 
-## Voice input on iPhone
+## Voice input
 
-On supported iPhones with iOS 26 or later, use the composer's microphone to record,
-then confirm to transcribe. Text is inserted where your selection was when
-recording started, ready for you to review and edit before sending.
-
-The first use may download Apple's speech model and needs a network connection.
-Later transcription works offline for that language. Recordings can be up to five
-minutes long. Canceling, leaving the screen, or an audio interruption discards the
-recording and preserves your existing draft. While recording, the screen stays
-awake; it can sleep normally once recording stops.
-
-Transcription runs on your device. HAL-C2 deletes the temporary audio after
-transcription or cancellation; only the message text is sent when you submit.
+Speaking instead of typing is the [Dictation](dictation.md) plugin's: it adds
+the composer's microphone, and dictated words land in your draft where your
+cursor was, ready for you to review and edit before sending.
 
 ## Queued messages
 

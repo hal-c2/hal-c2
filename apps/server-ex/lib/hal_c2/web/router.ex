@@ -452,8 +452,8 @@ defmodule HalC2.Web.Router do
     end)
   end
 
-  # Client spans (OTLP JSON), kept in the MC's trace file and forwarded to its
-  # collector (`HalC2.Traces.accept/1`).
+  # Client spans (OTLP JSON), kept in the MC's trace file and handed to the
+  # running trace exporters (`HalC2.Traces.accept/1`).
   post "/api/observability/v1/traces" do
     with_scope(conn, "orchestration:operate", fn _session ->
       with {:ok, payload} <- json_body(conn) do

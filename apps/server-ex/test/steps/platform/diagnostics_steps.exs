@@ -119,20 +119,6 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     Map.put(context, :access_token, access)
   end
 
-  defmodule Collector do
-    @moduledoc false
-    use Plug.Router
-    plug(:match)
-    plug(:dispatch)
-
-    post "/v1/traces" do
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      [test] = Application.fetch_env!(:hal_c2, :test_collector)
-      send(test, {:collected, body, Plug.Conn.get_req_header(conn, "x-team")})
-      send_resp(conn, 200, "{}")
-    end
-  end
-
   # A provider process speaking JSON-RPC, scripted in Python, logged for `thread`.
   defp scripted_provider(context, script) do
     path = Path.join(Mc.tmp_dir(context.mc, "provider"), "provider.py")
@@ -770,28 +756,8 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     context
   end
 
-  step "an OTLP collector is configured on the MC", context do
-    {:ok, server} = Bandit.start_link(plug: Collector, port: 0, ip: :loopback, startup_log: false)
-    {:ok, {_, port}} = ThousandIsland.listener_info(server)
-    put_env(:test_collector, [self()])
-    put_env(:otlp_traces_url, "http://127.0.0.1:#{port}/v1/traces")
-    put_env(:otlp_headers, %{"x-team" => "hal_c2"})
-    paired(context)
-  end
-
-  step "client spans arrive", context do
-    post_spans(context, "composer.submit")
-  end
-
-  step "the MC forwards them to the collector", context do
-    assert {204, _, _} = context.response
-    assert_receive {:collected, body, ["hal_c2"]}, 5_000
-    assert %{"resourceSpans" => [%{"scopeSpans" => [%{"spans" => [span]}]}]} = JSON.decode!(body)
-    assert span["name"] == "composer.submit"
-    {config, _} = server_config(context)
-    assert config["observability"]["otlpTracesEnabled"] == true
-    context
-  end
+  # Forwarding client spans to a collector is the observability plugin's:
+  # test/steps/plugins/observability_steps.exs.
 
   # --- provider event logs ---------------------------------------------------------
 

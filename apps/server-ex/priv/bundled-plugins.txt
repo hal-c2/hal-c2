@@ -4,3 +4,5 @@
 # adds its package's line here.
 web-push
 browser-import
+observability
+dictation

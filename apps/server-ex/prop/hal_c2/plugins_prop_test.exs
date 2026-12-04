@@ -5,7 +5,7 @@ defmodule HalC2.PluginsPropTest do
   runs, the settings document's `plugins.<id>` (enabled, granted, settings) and the
   secret store, and the topics clients follow.
 
-  Commands write packages (good ones, new versions, ones whose manifest is broken or
+  Commands write packages (good ones, ones of two kinds, new versions, ones whose manifest is broken or
   whose code does not compile, updates that ask for more or fewer permissions), rescan,
   install one while a process is parked in the code now loaded (an update the host
   refuses must leave that version loaded), install one the cache cannot copy (a later
@@ -53,7 +53,9 @@ defmodule HalC2.PluginsPropTest do
   @code_ids ["alpha", "beta"]
   @marker "••••••"
   @defaults %{"count" => 1, "mode" => "a", "tags" => []}
-  @valid [:ok, :ui, :compile_error, :two_modules, :second_broken]
+  @valid [:ok, :two_kinds, :ui, :compile_error, :two_modules, :second_broken]
+  # The packages whose code compiles to a plugin module with a process.
+  @working [:ok, :two_kinds]
   @hooks ["turns:observe", "runs:shape"]
 
   setup do
@@ -158,7 +160,9 @@ defmodule HalC2.PluginsPropTest do
 
   def command(state) do
     workers =
-      for {id, %{running: true, desc: {:ok, _, _}, st: :compiled}} <- state.held, do: id
+      for {id, %{running: true, desc: {variant, _, _}, st: :compiled}} <- state.held,
+          variant in @working,
+          do: id
 
     held = held_id(state)
 
@@ -249,6 +253,7 @@ defmodule HalC2.PluginsPropTest do
       variant <-
         frequency([
           {8, :ok},
+          {2, :two_kinds},
           {2, :ui},
           {1, :bad_json},
           {1, :wrong_shape},
@@ -335,7 +340,8 @@ defmodule HalC2.PluginsPropTest do
   # A feed killed counts toward its supervisor's restarts as the worker's crashes do.
   def precondition(state, {:call, _, op, [id]}) when op in [:crash, :crash_hard, :kill_feed] do
     case state.held[id] do
-      %{running: true, st: :compiled, desc: {:ok, _, _}, crashes: crashes} ->
+      %{running: true, st: :compiled, desc: {variant, _, _}, crashes: crashes}
+      when variant in @working ->
         op == :crash_hard or crashes < 3
 
       _ ->
@@ -399,10 +405,12 @@ defmodule HalC2.PluginsPropTest do
     %{worker: {before, now}, worker_settings: settings} = observed
 
     case s.held[id] do
-      %{running: true, st: :compiled, desc: {:ok, "2", _}} when before == nil or before != now ->
+      %{running: true, st: :compiled, desc: {variant, "2", _}}
+      when variant in @working and (before == nil or before != now) ->
         [{:worker_replaced, id, before, now}]
 
-      %{running: true, st: :compiled, desc: {:ok, "1", _}} when now == nil or before == now ->
+      %{running: true, st: :compiled, desc: {variant, "1", _}}
+      when variant in @working and (now == nil or before == now) ->
         [{:worker_not_restarted, id, before, now}]
 
       _ ->
@@ -422,8 +430,11 @@ defmodule HalC2.PluginsPropTest do
 
   defp worker_settings(s, id, settings) do
     expected =
-      if match?(%{running: true, st: :compiled, desc: {:ok, _, _}}, s.held[id]),
-        do: effective(conf(s, id))
+      if match?(
+           %{running: true, st: :compiled, desc: {variant, _, _}} when variant in @working,
+           s.held[id]
+         ),
+         do: effective(conf(s, id))
 
     if settings == expected, do: [], else: [{:worker_settings, id, settings, expected}]
   end
@@ -432,14 +443,16 @@ defmodule HalC2.PluginsPropTest do
 
   # `{id, run}` of the plugins that hear Slack events.
   defp hearing(s) do
-    for {id, %{running: true, st: :compiled, desc: {:ok, _, _}, run: run}} <- s.held,
+    for {id, %{running: true, st: :compiled, desc: {variant, _, _}, run: run}} <- s.held,
+        variant in @working,
         "slack:read" in conf(s, id).granted,
         do: {id, run}
   end
 
   # The running plugins whose code loaded: each hears turns, version 2 shapes runs too.
   defp hooked(s) do
-    for {id, %{running: true, st: :compiled, desc: {:ok, version, _}}} <- s.held,
+    for {id, %{running: true, st: :compiled, desc: {variant, version, _}}} <- s.held,
+        variant in @working,
         hook <- if(version == "2", do: [:observe, :shape], else: [:observe]),
         do: {hook, id}
   end
@@ -730,7 +743,12 @@ defmodule HalC2.PluginsPropTest do
 
   defp valid?(id, {variant, _, _}), do: id != "Gamma" and variant in @valid
   defp code?({variant, _, _}), do: variant != :ui
-  defp compiles?({variant, _, _}), do: variant in [:ok, :ui]
+  defp compiles?({variant, _, _}), do: variant in [:ok, :two_kinds, :ui]
+
+  # What the listing says a running plugin is (a package of UI parts only has no kind).
+  defp kinds({:ui, _, _}), do: []
+  defp kinds({:two_kinds, _, _}), do: ["extension", "speechBackend"]
+  defp kinds(_desc), do: ["extension"]
 
   defp perms(%{st: :error_manifest}), do: []
   defp perms(%{desc: {_, _, permissions}}), do: permissions
@@ -872,7 +890,7 @@ defmodule HalC2.PluginsPropTest do
         # Version 2 takes them live, and a package of UI parts only reads them per call:
         # neither stops. Version 1 starts again with them.
         s =
-          if e.running and match?({:ok, "1", _}, e.desc),
+          if e.running and match?({variant, "1", _} when variant in @working, e.desc),
             do: s |> put_in([:held, id], %{e | running: false, crashes: 0}) |> reconcile(),
             else: s
 
@@ -1005,7 +1023,8 @@ defmodule HalC2.PluginsPropTest do
         "settings" =>
           if(e.st == :error_manifest, do: c.stored, else: Map.merge(@defaults, c.stored)),
         "restarts" => e.restarts,
-        "compileCheck" => e.check
+        "compileCheck" => e.check,
+        "kinds" => if(status == "running", do: kinds(e.desc))
       }
     end
   end
@@ -1024,7 +1043,7 @@ defmodule HalC2.PluginsPropTest do
   # its process runs exactly while it does; no refused version's modules stay loaded.
   defp model_code(s, id, observed) do
     e = s.held[id]
-    compiled? = match?(%{st: :compiled, desc: {:ok, _, _}}, e)
+    compiled? = match?(%{st: :compiled, desc: {variant, _, _}} when variant in @working, e)
 
     %{
       loaded: if(compiled?, do: version(e), else: observed.loaded),
@@ -1593,7 +1612,8 @@ defmodule HalC2.PluginsPropTest do
       "permissions" => for(p <- entry["permissions"], do: {p["id"], p["granted"]}),
       "settings" => entry["settings"],
       "restarts" => entry["restarts"],
-      "compileCheck" => entry["compileCheck"] && entry["compileCheck"]["ok"]
+      "compileCheck" => entry["compileCheck"] && entry["compileCheck"]["ok"],
+      "kinds" => if(entry["status"] == "running", do: Enum.sort(entry["kinds"]))
     }
   end
 
@@ -1818,6 +1838,24 @@ defmodule HalC2.PluginsPropTest do
         {"a.ex", plugin(id, version, marks)},
         {"b.ex", broken(Module.concat(plugin_module(id), Broken))}
       ]
+
+    # A plugin of two kinds declares the callbacks they share once (`HalC2.Plugins.Kind`).
+    defp sources(id, :two_kinds, version, marks) do
+      source =
+        String.replace(
+          plugin(id, version, marks),
+          "  @behaviour HalC2.Plugins.Extension\n",
+          """
+            @behaviour HalC2.Plugins.Kind
+            @behaviour HalC2.Plugins.SpeechBackend.Own
+            @behaviour HalC2.Plugins.Extension.Own
+
+            def transcribe(_recording, _settings), do: {:error, "no speech here"}
+          """
+        )
+
+      [{"a.ex", source}]
+    end
 
     defp sources(id, _variant, version, marks), do: [{"a.ex", plugin(id, version, marks)}]
 
