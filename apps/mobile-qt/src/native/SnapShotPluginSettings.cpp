@@ -57,7 +57,7 @@ void SnapShotPendingSettings::answered(const QString& environment, quint64 attem
   }
   if (sending.heard && *sending.heard >= revision) return settle(sending.sent, false);
   for (auto it = sending.sent.begin(); it != sending.sent.end(); ++it) {
-    if (m_queued.contains(it.key()) || m_filling.contains(it.key())) continue;
+    if (m_queued.contains(it.key())) continue;
     m_values.insert(it.key(), taken->contains(it.key()) ? taken->value(it.key()) : it.value());
   }
   sending.taken = revision;
@@ -112,8 +112,8 @@ void SnapShotPendingSettings::on(const QString& environment) {
 void SnapShotPendingSettings::settle(const QJsonObject& keys, bool refused) {
   for (auto it = keys.begin(); it != keys.end(); ++it) {
     if (m_queued.contains(it.key())) continue;
-    if (!m_filling.contains(it.key())) m_values.remove(it.key());
-    else if (refused) m_values.insert(it.key(), m_filling.value(it.key()));
+    if (refused && m_filling.contains(it.key())) m_values.insert(it.key(), m_filling.value(it.key()));
+    else m_values.remove(it.key());
   }
 }
 

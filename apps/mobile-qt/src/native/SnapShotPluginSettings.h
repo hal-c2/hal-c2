@@ -87,9 +87,10 @@ private:
   // holds the next back; answered, nothing waits on its listing.
   void on(const QString& environment);
   // The keys of a save the listing governs again, unless saved since: a key
-  // queued reads as queued; one only the take-over's fill carries reads the
-  // fill's value once the save is refused, as nothing the MC took stands in
-  // front of it.
+  // queued reads as queued; one the take-over's fill carries reads the fill's
+  // value once the save is refused, as nothing the MC took stands in front of
+  // it. A taken save's key goes to the listing even while the fill carries
+  // it: the MC holds the key, so the fill will not write it.
   void settle(const QJsonObject& keys, bool refused);
 
   QString m_environment;

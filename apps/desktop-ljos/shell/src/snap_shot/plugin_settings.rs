@@ -199,7 +199,7 @@ impl PendingSettings {
             return;
         }
         for (key, value) in &sending.sent {
-            if !self.queued.contains_key(key) && !self.filling.contains_key(key) {
+            if !self.queued.contains_key(key) {
                 let held = settings.get(key).unwrap_or(value);
                 self.values.insert(key.clone(), held.clone());
             }
@@ -299,9 +299,11 @@ impl PendingSettings {
     }
 
     /// The keys of a save the listing governs again, unless saved since: a
-    /// key queued reads as queued; one only the take-over's fill carries
-    /// reads the fill's value once the save is `refused`, as nothing the MC
-    /// took stands in front of it.
+    /// key queued reads as queued; one the take-over's fill carries reads
+    /// the fill's value once the save is `refused`, as nothing the MC took
+    /// stands in front of it. A taken save's key goes to the listing even
+    /// while the fill carries it: the MC holds the key, so the fill will
+    /// not write it.
     fn settle(&mut self, keys: &Map<String, Json>, refused: bool) {
         for key in keys.keys() {
             if self.queued.contains_key(key) {
@@ -311,8 +313,7 @@ impl PendingSettings {
                 Some(value) if refused => {
                     self.values.insert(key.clone(), value.clone());
                 }
-                Some(_) => {}
-                None => {
+                _ => {
                     self.values.remove(key);
                 }
             }
@@ -549,6 +550,32 @@ mod tests {
         assert!(fill.fill);
         pending.answered("a", fill.attempt, None);
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_taken_save_gives_its_key_to_the_listing_while_the_fill_carries_it() {
+        let mut pending = PendingSettings::default();
+        pending.save("a", "sound", json!("x"));
+        let first = pending.next_save().unwrap();
+        // A save queued before the take-over starts goes first, with the
+        // user's flash added to it.
+        pending.save("a", "animations", json!(false));
+        pending.take_over("a", &json!({"flash": true}));
+        pending.save("a", "flash", json!(false));
+        pending.answered("a", first.attempt, None);
+        let save = pending.next_save().unwrap();
+        assert!(!save.fill);
+        // The MC takes it at revision 1: flash reads what the MC holds,
+        // then the listing, which shows another device's flash at 2.
+        let held = json!({"animations": false, "flash": false});
+        pending.answered("a", save.attempt, Some((&held, 1)));
+        assert_eq!(pending.value("a", "flash"), Some(&json!(false)));
+        assert!(pending.listed("a", 1));
+        assert_eq!(pending.value("a", "flash"), None);
+        let fill = pending.next_save().unwrap();
+        assert!(fill.fill);
+        pending.listed("a", 2);
+        assert_eq!(pending.value("a", "flash"), None);
     }
 
     #[test]
