@@ -130,6 +130,7 @@ composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [
 composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [one image and no text, (1 image)]
 composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [one image, one file and no text, (2 attachments)]
 composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [two images and no text, (2 images)]
+composer/editors-and-keys.feature: An empty stash says how to fill it
 composer/editors-and-keys.feature: Composing an accented letter adds no quotes
 composer/editors-and-keys.feature: Copied text is pasted where the draft is selected [mod+v]
 composer/editors-and-keys.feature: Copied text is pasted where the draft is selected [shift+insert]
@@ -152,6 +153,11 @@ composer/editors-and-keys.feature: Enter on an empty list item leaves the list
 composer/editors-and-keys.feature: Enter sends in a narrow window
 composer/editors-and-keys.feature: Escape enters normal mode when Vim keys are on
 composer/editors-and-keys.feature: Inserted text replaces the selection without sending
+composer/editors-and-keys.feature: Markers inside code are part of the code
+composer/editors-and-keys.feature: Markers that do not make a style are left as typed [**never closed]
+composer/editors-and-keys.feature: Markers that do not make a style are left as typed [2 * 3 * 4]
+composer/editors-and-keys.feature: Markers that do not make a style are left as typed [\*not bold\*]
+composer/editors-and-keys.feature: Markers that do not make a style are left as typed [snake_case_name]
 composer/editors-and-keys.feature: Messages the user did not type are not recalled [a scheduled task's message an older MC marked by its id]
 composer/editors-and-keys.feature: Messages the user did not type are not recalled [an image with no text]
 composer/editors-and-keys.feature: Messages the user did not type are not recalled [the request to implement a proposed plan]
@@ -213,6 +219,7 @@ composer/model-and-mode.feature: A machine is named the way its owner would know
 composer/model-and-mode.feature: A model that cannot be used says why and cannot be chosen
 composer/model-and-mode.feature: A model the provider has just added is marked as new
 composer/model-and-mode.feature: A new thread can run on a machine that has other projects
+composer/model-and-mode.feature: A new thread on another machine shows that machine's defaults
 composer/model-and-mode.feature: A new thread says which permissions its first message uses
 composer/model-and-mode.feature: A pick reaches the thread on an MC that keeps no selection revision
 composer/model-and-mode.feature: A project that is not a Git repository starts its thread in its folder

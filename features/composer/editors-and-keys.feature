@@ -720,7 +720,7 @@ Feature: Editing the draft
       | plaintext |
       | txt       |
 
-  @backlog @desktop
+  @desktop
   Scenario Outline: Markers that do not make a style are left as typed
     Given rich text editing is on
     When the user types "<typed>"
@@ -733,7 +733,7 @@ Feature: Editing the draft
       | \*not bold\*     |
       | **never closed   |
 
-  @backlog @desktop
+  @desktop
   Scenario: Markers inside code are part of the code
     Given rich text editing is on
     When the user types "`**kwargs`"
@@ -981,7 +981,7 @@ Feature: Editing the draft
     Then nothing is stashed or restored
     And the dialog keeps the keypress
 
-  @backlog @desktop @priority-low
+  @desktop
   Scenario: An empty stash says how to fill it
     Given nothing is stashed
     When the user opens the stash

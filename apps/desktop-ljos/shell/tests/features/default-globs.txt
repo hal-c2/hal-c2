@@ -190,6 +190,7 @@ composer/drafting-and-sending.feature:Switching threads before*
 composer/qt-scenarios.feature
 composer/drafting-and-sending.feature:One prompt starts a thread*
 composer/model-and-mode.feature:A new thread can run on a machine*
+composer/model-and-mode.feature:A new thread on another machine shows*
 composer/qt-shell-backlog.feature
 composer/model-and-mode.feature:Ultrathink*
 composer/model-and-mode.feature:The last model used*

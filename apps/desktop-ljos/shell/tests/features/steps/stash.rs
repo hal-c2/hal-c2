@@ -169,6 +169,20 @@ pub fn register(steps: &mut Steps) {
             stashed
         },
     );
+    // What the open stash shows when it is empty, on the composer.
+    steps.step(&format!("the stash says {Q}"), |world, c, _| {
+        let brick = composer_brick(world)?;
+        let told = c[0].clone();
+        world.wait_for_with(
+            |w| brick.shows(w, &told).unwrap_or(false),
+            |w| {
+                format!(
+                    "the stash to say \"{told}\"; it is {}",
+                    show(&w.state("composerStash"))
+                )
+            },
+        )
+    });
     steps.step("the user opens the stash", |world, _, _| {
         world.dispatch("composer.stash.menu", json!({"open": true}))?;
         world.sync()

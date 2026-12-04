@@ -371,7 +371,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # The desktop and phone take the model of the thread they show into a new thread unless the
   # project sets one of its own, so the open thread's model wins over the project row's (#1525).
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario: A new thread on another machine shows that machine's defaults
     Given this machine starts new threads on "gpt-5" with full access
     And the project's machine starts new threads there on "claude-opus" with Supervised access
