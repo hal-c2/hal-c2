@@ -820,7 +820,8 @@ defmodule HalC2.Plugins do
   @doc """
   The `ServerProvider` snapshots of the running provider plugins, and an
   unavailable one for each configured instance whose plugin is gone (its settings
-  stay in the settings document); nil when plugins are not running.
+  stay in the settings document); nil when plugins are not running, or have not
+  finished their first scan yet (the built-in providers answer until then).
   """
   def providers do
     case rows() do
@@ -1236,15 +1237,20 @@ defmodule HalC2.Plugins do
   @impl true
   def init(nil) do
     {:ok, supervisor} = DynamicSupervisor.start_link(strategy: :one_for_one)
-    :ets.new(@providers, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@stays, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@node_types, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@flows, [:named_table, :protected, :set, read_concurrency: true])
     :ok = HalC2.Settings.watch(self())
     dir = Path.join(HalC2.Paths.data_dir(), "plugins")
 
-    # Watchers of the last run stay registered.
-    if HalC2.Heir.claim(@heir, [@watchers]) == [],
+    # Watchers of the last run stay registered, and its providers stay the answer
+    # until this run's first scan replaces them. The providers table is made in
+    # `sync/1`, not here: its being there is what says the host has scanned
+    # (`rows/0`), and an empty one made at start read as having no agents, so a
+    # thread move to this MC was refused while the host came back.
+    claimed = HalC2.Heir.claim(@heir, [@watchers, @providers])
+
+    if @watchers not in claimed,
       do: :ets.new(@watchers, [:named_table, :protected, :set] ++ HalC2.Heir.option(@heir))
 
     # A topic's last value has no watcher (`nil` filters it out) and stays as it was.
@@ -2438,6 +2444,14 @@ defmodule HalC2.Plugins do
            rank: Enum.find_index(bundled, &(&1.manifest().id == id)) || length(bundled)
          }}
       end
+
+    # Made here, once a scan says which providers run (`init/1`).
+    if :ets.whereis(@providers) == :undefined,
+      do:
+        :ets.new(
+          @providers,
+          [:named_table, :protected, :set, read_concurrency: true] ++ HalC2.Heir.option(@heir)
+        )
 
     keys = MapSet.new(rows, &elem(&1, 0))
     for {key, _} <- :ets.tab2list(@providers), key not in keys, do: :ets.delete(@providers, key)
