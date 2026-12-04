@@ -339,7 +339,9 @@ fn parse() -> Result<Options, String> {
     if o.audit.on && (o.render.is_some() || o.screenshot.is_some()) {
         return Err("--audit reads the scene --render would draw; it takes no picture".into());
     }
-    if o.audit.load && (!o.audit.on || o.launch.mc_origin.is_some() || o.pair.is_some()) {
+    if o.audit.load
+        && (!o.audit.on || o.launch.mc_origin.is_some() || o.pair.is_some() || o.url.is_some())
+    {
         return Err("--load is the audit's own MC: give it --audit and no other MC".into());
     }
     // The checks that act run the shell's handlers, which write settings and
