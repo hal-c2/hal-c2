@@ -1,8 +1,11 @@
-//! mobile-qt's Gherkin scenarios (features/) against this shell: the
-//! scenarios mobile-qt's runner runs (apps/mobile-qt/tests/
-//! tst_Features.cpp's kDefaultGlobs), their steps ported from
-//! mobile-qt's (tests/features/*Steps.cpp) to `steps/`, each scenario
-//! on a phone of its own (`world.rs`) against an exchange it sets.
+//! The phone's Gherkin scenarios (features/, `@mobile`) against this
+//! shell: the ones `default-globs.txt` beside this file names (taken from
+//! mobile-qt's tst_Features.cpp when this runner became the phone's proof,
+//! #2072), each on an app of its own. The World, the fake MC and every
+//! step the desktop has are desktop-ljos's, included where they live
+//! (apps/desktop-ljos/shell/tests/features); `surface.rs` makes the app
+//! they start the phone's, and `phone/` holds what only the phone does,
+//! its steps ported from mobile-qt's (tests/features/*Steps.cpp).
 //!
 //! ```text
 //! cargo test -p hal_c2_mobile --test features -- [globs] [--backlog] [--raise] [--list]
@@ -20,20 +23,28 @@
 //! RATCHET holds the ids (`<file>: <name>`) of the scenarios that pass:
 //! the run fails when one of them does not, and `--raise` adds the ones
 //! that newly pass (only while none of the held ones fails). The ledger
-//! counts this RATCHET as the mobile surface's proof beside mobile-qt's
-//! globs (mise-tasks/features/check), as it counts desktop-ljos's.
-//!
-//! The Gherkin reader is desktop-ljos's, included where it lives so
-//! both runs name and pick the same scenarios.
+//! counts this RATCHET as the mobile surface's proof
+//! (mise-tasks/features/check), as it counts desktop-ljos's.
 
 // The helpers are a vocabulary for every domain's steps; a domain not
 // ported yet leaves some unused.
 #![allow(dead_code)]
 
+#[path = "../../../desktop-ljos/shell/tests/features/brick.rs"]
+mod brick;
+#[path = "../../../desktop-ljos/shell/tests/features/fake_mc.rs"]
+mod fake_mc;
 #[path = "../../../desktop-ljos/shell/tests/features/gherkin.rs"]
 mod gherkin;
+#[path = "../../../desktop-ljos/shell/tests/features/harness.rs"]
 mod harness;
+mod phone;
+#[path = "../../../desktop-ljos/shell/tests/features/steps/mod.rs"]
 mod steps;
+mod surface;
+#[path = "../../../desktop-ljos/shell/tests/features/user_shell.rs"]
+mod user_shell;
+#[path = "../../../desktop-ljos/shell/tests/features/world.rs"]
 mod world;
 
 use std::cell::RefCell;
@@ -104,21 +115,16 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// What mobile-qt runs: tst_Features.cpp's kDefaultGlobs.
-fn default_globs(repo: &Path) -> Vec<String> {
-    let native = repo.join("apps/mobile-qt/tests/tst_Features.cpp");
-    let source = std::fs::read_to_string(&native)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", native.display()));
-    let start = source
-        .find("kDefaultGlobs{")
-        .expect("tst_Features.cpp names kDefaultGlobs");
-    let block = &source[start..start + source[start..].find("};").expect("its end")];
-    let literal =
-        fancy_regex::Regex::new(r#"QStringLiteral\("((?:[^"\\]|\\.)*)"\)"#).expect("a pattern");
-    literal
-        .captures_iter(block)
-        .flatten()
-        .map(|captures| captures[1].replace("\\\"", "\""))
+/// This runner's default scope: `default-globs.txt` beside this file
+/// (one glob per line; `#` lines are comments).
+fn default_globs() -> Vec<String> {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/features/default-globs.txt");
+    std::fs::read_to_string(&file)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display()))
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -156,9 +162,10 @@ fn run(steps: &Steps, scenario: &Scenario) -> Verdict {
     let mut at = (0, String::new());
     PANICS.with(|p| p.borrow_mut().clear());
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), Failure> {
-        let mut world = World::new();
+        let mut world = World::new(&steps.extensions);
         for (step, (index, captures)) in scenario.steps.iter().zip(&found) {
             at = (step.line, step.text.clone());
+            world.checking = step.outcome;
             steps.run(*index, &mut world, captures, &step.table)?;
             world.pump()?;
         }
@@ -252,6 +259,17 @@ fn main() -> ExitCode {
     // SAFETY: nothing else runs yet.
     unsafe { std::env::set_var("TZ", "UTC") };
     let _runtime = own_runtime_dir();
+    // Chromium draws off screen, with a clipboard of its own (desktop-ljos's
+    // main.rs says why).
+    if std::env::var_os("LJOS_WEBENGINE_CHROMIUM_FLAGS").is_none() {
+        // SAFETY: nothing else runs yet.
+        unsafe {
+            std::env::set_var(
+                "LJOS_WEBENGINE_CHROMIUM_FLAGS",
+                "--ozone-platform=headless --use-fake-device-for-media-stream --proxy-server=127.0.0.1:9",
+            )
+        };
+    }
     std::panic::set_hook(Box::new(|info| {
         PANICS.with(|p| p.borrow_mut().push(info.to_string()));
     }));
@@ -267,7 +285,7 @@ fn main() -> ExitCode {
     } else if let Some(globs) = &from_env {
         globs.split_whitespace().map(str::to_owned).collect()
     } else {
-        default_globs(&repo)
+        default_globs()
     };
     let scenarios = gherkin::collect(
         &features,
@@ -299,6 +317,7 @@ fn main() -> ExitCode {
     }
     let mut steps = Steps::default();
     steps::register(&mut steps);
+    phone::register(&mut steps);
     let ratchet_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/features/RATCHET");
     // Said here: a panic would only be kept by the hook, never printed.
     let held = match read_ratchet(&ratchet_path) {
@@ -354,7 +373,7 @@ fn main() -> ExitCode {
     }
 
     println!(
-        "\ncoverage of the scenarios mobile-qt runs, by domain (passing / failing / undefined / total):"
+        "\ncoverage of the scenarios, by domain (passing / failing / undefined / total):"
     );
     for (domain, [p, f, u]) in &domains {
         println!("  {domain:<16} {p:>5} {f:>5} {u:>5} {:>6}", p + f + u);

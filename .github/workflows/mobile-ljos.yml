@@ -13,14 +13,13 @@ on:
       - main
     paths: &paths
       - "apps/mobile-ljos/**"
-      # The shell, controllers and MC client the phone runs on, the bricks
-      # and the phone's QML it compiles, and the scenarios its RATCHET holds.
+      # The shell, controllers and MC client the phone runs on (and the
+      # features World and steps its runner shares), the bricks and the
+      # phone's QML it compiles, and the scenarios its RATCHET holds.
       - "apps/desktop-ljos/**"
       - "packages/qml/**"
       - "apps/mobile-qt/qml/**"
-      - "features/mobile/**"
-      # The default globs the features runner reads (kDefaultGlobs).
-      - "apps/mobile-qt/tests/tst_Features.cpp"
+      - "features/**"
       - ".github/workflows/mobile-ljos.yml"
   pull_request:
     paths: *paths

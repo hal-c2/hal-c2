@@ -83,7 +83,7 @@ impl GnomeShell for FakeShell {
 }
 
 fn bundle() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../native/gnome-snap-shot")
+    Path::new(crate::surface::SHELL_DIR).join("../../../native/gnome-snap-shot")
 }
 
 fn data_home() -> PathBuf {

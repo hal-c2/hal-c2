@@ -17,7 +17,7 @@ use crate::{expect, fail};
 const SIZE: (f64, f64) = (1200.0, 800.0);
 
 fn examples() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples")
+    PathBuf::from(crate::surface::SHELL_DIR).join("../examples")
 }
 
 /// `shell` ("default", or an example's name) as the window: the example's

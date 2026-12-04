@@ -1,0 +1,65 @@
+//! The phone as the scenarios' app: the engine main.rs builds, with the
+//! phone's controllers beside the shell's, for desktop-ljos's World
+//! (apps/desktop-ljos/shell/tests/features/world.rs), which this runner
+//! shares with the desktop's steps. What only the phone has (its root,
+//! pairing, its touches) is `phone/`.
+
+use std::rc::Rc;
+
+use hal_c2_shell::Launch;
+use hal_c2_shell::bridge::Bridge;
+use hal_c2_shell::mc::Mc;
+use ljos::App;
+use ljos::prelude::Engine;
+
+use crate::phone::{self, Phone};
+use crate::world::World;
+
+/// This surface's name in features/ (`@mobile`, `@backlog-mobile`).
+pub const NAME: &str = "mobile";
+
+/// The desktop shell's crate (apps/desktop-ljos/shell), which the shared
+/// steps find the checkout's files from.
+pub const SHELL_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../desktop-ljos/shell");
+
+/// The desktop app's binary: none is built beside the phone, so a step
+/// that runs it fails here.
+pub const DESKTOP_BIN: &str = "hal-c2-ljos-is-not-built-for-the-phone";
+
+/// A phone's window until a step gives it another size.
+pub const WINDOW: (f64, f64) = phone::PHONE;
+
+/// The engine as the phone's main.rs builds it.
+pub fn engine() -> Engine {
+    App::new("features-mobile")
+        .locale("en_US")
+        .register(hal_c2_mobile::register)
+        .build_engine()
+}
+
+/// The phone runs no MC of its own: what it shows comes from the
+/// environments it paired with, and no local folder is its to open.
+pub fn launch(launch: &mut Launch) {
+    launch.mc_origin = None;
+    launch.allow_local_folder_import = false;
+    launch.browser_storage = Some("hal-c2-mobile-features".into());
+}
+
+/// Starts the shell with the phone's controllers, as main.rs does
+/// (`hal_c2_mobile::install`, `start_with`, `hal_c2_mobile::start`), with
+/// the scenario's pairing exchange and where its session goes.
+pub fn start(world: &World, engine: &Engine, launch: &Launch, connection: Rc<dyn Mc>) {
+    hal_c2_mobile::install(engine, launch.data_dir.clone(), launch.config_dir.clone());
+    let phone = world.peek_part::<Phone>();
+    let exchange = phone
+        .and_then(|p| p.exchange.clone())
+        .unwrap_or_else(phone::default_exchange);
+    hal_c2_mobile::pairing::set_exchange(engine, exchange);
+    if let Some(path) = phone.and_then(|p| p.pairing_path.clone()) {
+        hal_c2_mobile::pairing::set_path(engine, Some(path));
+    }
+    hal_c2_shell::start_with(engine, launch, connection, hal_c2_mobile::registrations());
+    Bridge::of(engine).set_local_folder_import_enabled(engine, false);
+    hal_c2_mobile::start(engine);
+    hal_c2_shell::theme::set_application_font(engine);
+}

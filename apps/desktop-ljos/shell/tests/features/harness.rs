@@ -80,6 +80,9 @@ struct Definition {
     pattern: Regex,
     source: String,
     run: StepFn,
+    /// The surface's own (Steps::surface_step): it wins over a shared
+    /// definition matching the same step.
+    own: bool,
 }
 
 /// Every step definition, and the MC extensions the steps files bring.
@@ -98,6 +101,26 @@ impl Steps {
         pattern: &str,
         run: impl Fn(&mut World, &Captures, &Table) -> Outcome + 'static,
     ) {
+        self.define(pattern, false, run);
+    }
+
+    /// A step only this surface's runner defines, where the user does it
+    /// another way than the shared steps say (the phone's single column,
+    /// its back): it takes a step a shared definition matches too.
+    pub fn surface_step(
+        &mut self,
+        pattern: &str,
+        run: impl Fn(&mut World, &Captures, &Table) -> Outcome + 'static,
+    ) {
+        self.define(pattern, true, run);
+    }
+
+    fn define(
+        &mut self,
+        pattern: &str,
+        own: bool,
+        run: impl Fn(&mut World, &Captures, &Table) -> Outcome + 'static,
+    ) {
         let anchored = format!("^(?:{pattern})$");
         let regex = Regex::new(&anchored)
             .unwrap_or_else(|e| panic!("the step pattern {pattern:?} is not valid: {e}"));
@@ -105,6 +128,7 @@ impl Steps {
             pattern: regex,
             source: pattern.to_owned(),
             run: Box::new(run),
+            own,
         });
     }
 
@@ -113,19 +137,14 @@ impl Steps {
         self.extensions.push(extend);
     }
 
-    /// The one definition `step` matches and what it captured.
+    /// The one definition `step` matches and what it captured: the
+    /// surface's own when one of its own matches (Steps::surface_step).
     pub fn find(&self, step: &Step) -> Result<(usize, Captures), Failure> {
-        let mut found: Option<(usize, Captures)> = None;
+        let mut matched: Vec<(usize, Captures)> = Vec::new();
         for (index, definition) in self.definitions.iter().enumerate() {
             let Ok(Some(captures)) = definition.pattern.captures(&step.text) else {
                 continue;
             };
-            if let Some((other, _)) = &found {
-                return Err(Failure(format!(
-                    "ambiguous step: {} (/{}/ and /{}/)",
-                    step.text, self.definitions[*other].source, definition.source
-                )));
-            }
             let captured = (1..captures.len())
                 .map(|i| {
                     captures
@@ -134,9 +153,21 @@ impl Steps {
                         .unwrap_or_default()
                 })
                 .collect();
-            found = Some((index, captured));
+            matched.push((index, captured));
         }
-        found.ok_or_else(|| Failure(format!("undefined step: {}", step.text)))
+        if matched.iter().any(|(i, _)| self.definitions[*i].own) {
+            matched.retain(|(i, _)| self.definitions[*i].own);
+        }
+        match matched.len() {
+            0 => Err(Failure(format!("undefined step: {}", step.text))),
+            1 => Ok(matched.remove(0)),
+            _ => Err(Failure(format!(
+                "ambiguous step: {} (/{}/ and /{}/)",
+                step.text,
+                self.definitions[matched[0].0].source,
+                self.definitions[matched[1].0].source
+            ))),
+        }
     }
 
     pub fn run(

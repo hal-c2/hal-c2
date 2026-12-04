@@ -27,7 +27,7 @@ use crate::world::World;
 
 /// Where the scenarios' scratch files go: the build's own, never /tmp.
 pub(crate) fn scratch_root() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/tmp/snap-gnome-home");
+    let root = Path::new(crate::surface::SHELL_DIR).join("../target/tmp/snap-gnome-home");
     let _ = fs::create_dir_all(&root);
     root
 }

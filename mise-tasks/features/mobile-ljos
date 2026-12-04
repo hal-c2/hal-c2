@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Run mobile-qt's feature scenarios against mobile-ljos with a coverage report: [globs relative to features/] [--backlog] [--raise] [--list]"
+#MISE description="Run the phone's feature scenarios against mobile-ljos with a coverage report: [globs relative to features/] [--backlog] [--raise] [--list]"
 #MISE dir="{{config_root}}/apps/mobile-ljos"
-# No globs runs what mobile-qt runs. A glob may name scenarios after a colon
+# No globs runs tests/features/default-globs.txt. A glob may name scenarios after a colon
 # (mobile/pairing-and-environments.feature:First launch*). --backlog runs the
 # @backlog and @backlog-mobile scenarios instead; --raise adds the scenarios
 # that newly pass to tests/features/RATCHET; --list names the scenarios and

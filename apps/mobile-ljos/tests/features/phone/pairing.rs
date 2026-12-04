@@ -10,7 +10,16 @@ use hal_c2_mc::pairing::Outcome as Exchanged;
 
 use crate::expect;
 use crate::harness::{Outcome, Steps, at, show, text};
-use crate::world::{World, fake_exchange};
+use crate::phone::{Phone, PhoneWorld, fake_exchange};
+use crate::world::World;
+
+/// The link the scenario is about.
+fn link(world: &World) -> String {
+    world
+        .peek_part::<Phone>()
+        .map(|p| p.link.clone())
+        .unwrap_or_default()
+}
 
 fn phase(world: &World) -> String {
     text(at(&world.state("pairing"), "phase"))
@@ -62,7 +71,7 @@ fn add_environment(world: &mut World) -> Outcome {
         .map_err(|e| crate::harness::Failure(format!("contentY: {e:?}")))?;
     world.pump()?;
     world.touch("pairingPair")?;
-    world.wait_for(
+    world.wait_until(
         |world| phase(world) != "pairing",
         |_| "an answer to the pairing link".into(),
     )
@@ -85,7 +94,7 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step("the user opens the app", |world, _, _| world.open());
+    steps.surface_step("the user opens the app", |world, _, _| world.open());
 
     steps.step(
         "the user is told no environments are connected",
@@ -127,10 +136,10 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the user enters a pairing link that carries a token",
         |world, _, _| {
-            if world.link.is_empty() {
-                world.link = "http://mc.example:3780/pair#token=abc".into();
+            if link(world).is_empty() {
+                world.phone().link = "http://mc.example:3780/pair#token=abc".into();
             }
-            let link = world.link.clone();
+            let link = link(world);
             type_pairing_link(world, &link)
         },
     );
@@ -142,7 +151,7 @@ pub fn register(steps: &mut Steps) {
     steps.step("the pairing token has already been used", |world, _, _| {
         // Another device spent it: this one's exchange is refused.
         world.set_exchange(fake_exchange(Exchanged::Refused, None));
-        world.link = "http://mc.example:3780/pair#token=spent".into();
+        world.phone().link = "http://mc.example:3780/pair#token=spent".into();
         Ok(())
     });
 
@@ -150,7 +159,7 @@ pub fn register(steps: &mut Steps) {
         "the environment at the pairing address is offline",
         |world, _, _| {
             world.set_exchange(fake_exchange(Exchanged::Unreachable, None));
-            world.link = "http://127.0.0.1:9/pair#token=abc".into();
+            world.phone().link = "http://127.0.0.1:9/pair#token=abc".into();
             Ok(())
         },
     );
@@ -162,7 +171,7 @@ pub fn register(steps: &mut Steps) {
     });
 
     steps.step("the user tries to pair with it", |world, _, _| {
-        let link = world.link.clone();
+        let link = link(world);
         if !world.is_open() {
             world.open()?;
         }
@@ -208,7 +217,7 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| {
             let field = world.item("pairingLink")?;
             expect!(
-                world.text_of(field, "text") == world.link,
+                world.text_of(field, "text") == link(world),
                 "the field reads {}",
                 world.text_of(field, "text")
             );
@@ -234,13 +243,13 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the user follows a pairing link from outside the app",
         |world, _, _| {
-            world.link = "http://mc.example:3780/pair#token=offered".into();
+            world.phone().link = "http://mc.example:3780/pair#token=offered".into();
             if !world.is_open() {
                 world.open()?;
             }
-            let link = world.link.clone();
+            let link = link(world);
             world.follow_link(&app_link_to(&link))?;
-            world.wait_for(
+            world.wait_until(
                 |world| world.find("pairingOffer").is_some(),
                 |world| {
                     format!(
@@ -254,7 +263,7 @@ pub fn register(steps: &mut Steps) {
 
     steps.step("the pairing form holds the link", |world, _, _| {
         expect!(
-            shown_text(world, "pairingLink")? == world.link,
+            shown_text(world, "pairingLink")? == link(world),
             "the field reads {}",
             shown_text(world, "pairingLink")?
         );
@@ -278,9 +287,9 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the user followed a pairing link from outside the app",
         |world, _, _| {
-            world.link = "http://mc.example:3780/pair#token=offered".into();
+            world.phone().link = "http://mc.example:3780/pair#token=offered".into();
             world.open()?;
-            let link = world.link.clone();
+            let link = link(world);
             world.follow_link(&app_link_to(&link))
         },
     );
@@ -312,7 +321,7 @@ pub fn register(steps: &mut Steps) {
         // (the fake pairable MC); until the harness has one, what
         // proves the pairing is the phase, the kept session, and home
         // in the pairing screen's place.
-        world.wait_for(
+        world.wait_until(
             |world| phase(world) == "paired",
             |world| format!("the phone to pair; it is {}", show(&world.state("pairing"))),
         )?;
@@ -322,7 +331,7 @@ pub fn register(steps: &mut Steps) {
             hal_c2_mobile::pairing::load(&world.pairing_file()).is_some(),
             "the phone keeps no session it can open"
         );
-        world.wait_for(
+        world.wait_until(
             |world| world.find("homeScreen").is_some(),
             |_| "the home screen".into(),
         )
