@@ -8,6 +8,7 @@
 //!               [--render PNG [--size WxH] [--settle MS]]
 //!               [--screenshot PNG [--size WxH]] [FOLDER | HOST-ARGUMENT]...
 //!   hal-c2-ljos --check [--qml-dir DIR]
+//!   hal-c2-ljos --version
 //!   hal-c2-ljos --audit [--matrix M] [--rules A,B] [--touch] [--act BOOL]
 //!               [--json] [--allow FILE] [--render options]...
 //!
@@ -107,9 +108,8 @@ const ROOT: &str = hal_c2_shell::runtime::MAIN;
 const APP_ID: &str = "hal-c2-ljos";
 /// A development shell's (main.cpp).
 const DEV_APP_ID: &str = "hal-c2-dev";
-/// A packaged build sets HAL_C2_RELEASE as it builds, as CMake's Release
-/// configuration is desktop-qt's; any other build is a development shell.
-const RELEASE: bool = option_env!("HAL_C2_RELEASE").is_some();
+/// A packaged build (`hal_c2_shell::RELEASE`).
+const RELEASE: bool = hal_c2_shell::RELEASE;
 /// How long a render waits for the MC's first snapshot before it shows what
 /// the cache kept.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -345,6 +345,12 @@ fn parse() -> Result<Options, String> {
 }
 
 fn main() -> ExitCode {
+    // The release's version (APP_VERSION), what the updater compares against
+    // the feed; the release task checks it against the assets' names.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("{}", hal_c2_shell::APP_VERSION);
+        return ExitCode::SUCCESS;
+    }
     let mut options = match parse() {
         Ok(o) => o,
         Err(e) => {

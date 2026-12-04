@@ -541,6 +541,8 @@ Feature: Updating the server, the desktop app and providers
         | the app runs from a development or unpacked build | Automatic updates are only available in packaged production builds.      |
         | automatic updates were turned off for this run    | Automatic updates are disabled by the HAL_C2_DISABLE_AUTO_UPDATE setting. |
         | the app on Linux is not the AppImage build        | Automatic updates on Linux require running the AppImage build.            |
+        | this build has no release signing key             | Automatic updates are not available because this build has no release signing key. |
+        | the macOS build names no Apple team               | Automatic updates are not available because this build does not name the Apple team that signs its updates. |
 
     # Upstream #18404: a disabled update control only said "Check for updates"; the sidebar
     # tooltip and Settings About now give the reason.
@@ -852,26 +854,65 @@ Feature: Updating the server, the desktop app and providers
       When the install fails and the connection comes back
       Then the MC hears that request failed with the install's reason
 
+    # The release contract (docs/operations/release.md): a v<version> release carries
+    # hal-c2-ljos-<version>-linux-<arch>.AppImage and hal-c2-ljos-<version>-macos-arm64.zip,
+    # each with a minisign .minisig the app checks against the key it was built with.
     @desktop
-    Scenario Outline: Only a download the app can verify is offered
+    Scenario Outline: Only this machine's signed build is offered
       Given the update feed lists a release whose asset <asset>
       Then that release is <offered>
 
       Examples:
-        | asset                                 | offered     |
-        | is https with a sha256 digest         | offered     |
-        | is https with no digest               | not offered |
-        | is plain http with a sha256 digest    | not offered |
+        | asset                                              | offered     |
+        | is this machine's build with its signature         | offered     |
+        | is this machine's build with no signature          | not offered |
+        | is this machine's build over plain http            | not offered |
+        | is another architecture's build with its signature | not offered |
 
     @desktop
-    Scenario Outline: A download is checked against its published digest
-      Given a download whose bytes <match> the release's digest
+    Scenario Outline: A download is staged only when the release key signed it
+      Given a download <signed>
+      Then the app <verdict> it
+      And nothing it refuses is staged
+
+      Examples:
+        | signed                                                  | verdict |
+        | signed by the release key                               | accepts |
+        | signed by the release key whose bytes changed           | refuses |
+        | signed by another key                                   | refuses |
+        | with no signature                                       | refuses |
+        | signed by the release key but not matching its digest   | refuses |
+        | signed by the release key without naming its file       | refuses |
+
+    # The signature's trusted comment names the asset it signed (file:<name>), so a
+    # compromised feed cannot serve an older, genuinely signed build as a newer version.
+    # The install checks the staged file's signature for that name again before it runs.
+    @desktop
+    Scenario: An older signed build offered as a newer version is refused
+      Given a download of "1.4.0" signed by the release key as "hal-c2-ljos-1.3.0-linux-x64.AppImage"
+      Then the app refuses it
+      And nothing it refuses is staged
+
+    @desktop
+    Scenario: A build without a release key refuses every published update
+      Given this build has no release signing key
+      And a download signed by the release key
+      Then the app refuses it
+      And nothing it refuses is staged
+
+    # On the Mac the staged app must also pass `codesign --verify --deep --strict` and
+    # `spctl -a -t exec`; the runner checks the team, which needs no Mac.
+    @desktop
+    Scenario Outline: A macOS update installs only when the build's Apple team signed it
+      Given this build trusts Apple team "ABCDE12345"
+      And the downloaded app <signed>
       Then the app <verdict> it
 
       Examples:
-        | match        | verdict |
-        | match        | accepts |
-        | do not match | refuses |
+        | signed                          | verdict |
+        | is signed by team "ABCDE12345"  | accepts |
+        | is signed by team "ZZZZZ99999"  | refuses |
+        | is signed ad hoc                | refuses |
 
     @desktop
     Scenario: Confirming an update joins an install that is already running
