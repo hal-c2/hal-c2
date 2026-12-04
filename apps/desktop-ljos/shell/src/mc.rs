@@ -74,6 +74,7 @@ pub type OnFrame = Box<dyn FnMut(&Engine, &Frame)>;
 pub type Resume = Box<dyn FnMut() -> Frame>;
 pub type OnReady = Box<dyn FnMut(&Engine, bool)>;
 pub type OnStatus = Box<dyn FnMut(&Engine, &Status)>;
+pub type OnRenewed = Box<dyn FnMut(&Engine, DateTime<Utc>)>;
 /// A call went out or was settled ([`Mc::on_call`]).
 pub type OnCall = Box<dyn FnMut(&Engine, &CallEvent)>;
 
@@ -182,10 +183,18 @@ pub trait Mc {
     fn credential_expiry(&self) -> Option<DateTime<Utc>> {
         None
     }
+    /// Runs `f` with the new expiry when a renewal completes, while
+    /// the connection stays ready (McClient::credentialRenewed).
+    fn on_credential_renewed(&self, _f: OnRenewed) {}
     /// Opens as [`Mc::open`], at an MC that must say it serves
     /// `environment` (a saved environment's).
     fn open_expecting(&self, origin: &str, token: &str, _environment: &str) -> Result<(), String> {
         self.open(origin, token)
+    }
+    /// The environment it is open for, said hello or not; empty from
+    /// [`Mc::close`] on.
+    fn open_for(&self) -> String {
+        self.environment()
     }
     /// Closes the socket for good: no retry follows.
     fn close(&self) {}
@@ -520,7 +529,7 @@ impl Connection {
     }
 
     /// Connects to the MC at `origin` (`http://127.0.0.1:3773`) with the
-    /// token host/main.ts would hand over.
+    /// token the desktop host would hand over.
     pub fn open(&self, origin: &str, token: &str) -> Result<(), String> {
         let origin = url::Url::parse(origin).map_err(|e| format!("{origin}: {e}"))?;
         self.client.open(origin, token);
@@ -761,10 +770,19 @@ impl Mc for Connection {
         self.client.credential_expiry()
     }
 
+    fn on_credential_renewed(&self, mut f: OnRenewed) {
+        self.client
+            .on_credential_renewed(move |at| with_delivering(|engine| f(engine, at)));
+    }
+
     fn open_expecting(&self, origin: &str, token: &str, environment: &str) -> Result<(), String> {
         let origin = url::Url::parse(origin).map_err(|e| format!("{origin}: {e}"))?;
         self.client.open_expecting(origin, token, environment);
         Ok(())
+    }
+
+    fn open_for(&self) -> String {
+        self.client.open_for()
     }
 
     fn close(&self) {
@@ -982,12 +1000,58 @@ mod reroute_tests {
         ];
         for frame in frames {
             let frame = frame.as_object().cloned().unwrap();
-            let sent = sides.events.send((own.id, McEvent::Frame { id, frame }));
+            let sent = sides.events.send((
+                own.id,
+                McEvent::Frame {
+                    id,
+                    frame,
+                    switched: 0,
+                },
+            ));
             assert!(sent.is_ok());
         }
         heard.borrow_mut().clear();
         assert!(pump.pump(&engine) >= 3);
         assert_eq!(*heard.borrow(), [("first", 3), ("second", 3)]);
+    }
+
+    /// A frame the connection handed over before it was closed is for what
+    /// the close left: it does not refill the emptied store, reopened for
+    /// another or not.
+    #[test]
+    fn a_frame_queued_before_a_close_does_not_refill_the_store() {
+        for reopened in [false, true] {
+            let engine = ljos::App::new("test")
+                .register(crate::register)
+                .build_engine();
+            let mut pump = Pump::new(|| {});
+            let sides = McStreams::new(&mut pump);
+            let own = Connection::spawn(&sides);
+            let id = own.client().handle().next_id() + 1;
+            let mc: Rc<dyn Mc> = own.clone();
+            crate::store::install(&engine, &mc, None);
+            let frame = json!({
+                "t": "shell",
+                "mcs": [{"mc": "mc-a", "environment": {"environmentId": "env-a", "label": "env-a"},
+                         "online": true, "epoch": "e1", "rev": 4}],
+                "rows": [["mc-a", "t1", "thread", {"id": "t1", "title": "t1"}]],
+            });
+            let frame = frame.as_object().cloned().unwrap();
+            let event = McEvent::Frame {
+                id,
+                frame,
+                switched: 0,
+            };
+            assert!(sides.events.send((own.id, event)).is_ok());
+            mc.close();
+            crate::store::clear(&engine, |_, _| {});
+            if reopened {
+                mc.open("http://127.0.0.1:9", "token").unwrap();
+            }
+            pump.pump(&engine);
+            let listed = crate::store::with(&engine, |s| s.threads().len());
+            assert_eq!(listed, 0, "reopened: {reopened}");
+        }
     }
 
     #[test]

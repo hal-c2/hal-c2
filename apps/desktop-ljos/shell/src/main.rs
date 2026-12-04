@@ -2,21 +2,23 @@
 //!
 //!   hal-c2-ljos [--url LINK | --mc-origin URL --mc-token TOKEN | --pair LINK]
 //!               [--home-dir DIR] [--dev] [--app-id ID] [--config-dir DIR]
-//!               [--qml-dir DIR] [--host-entry FILE] [--node PATH]
+//!               [--qml-dir DIR] [--node PATH]
 //!               [--allow-local-folder-import]
 //!               [--action NAME[=JSON]]... [--key CHORD]...
 //!               [--render PNG [--size WxH] [--settle MS]]
 //!               [--screenshot PNG [--size WxH]] [FOLDER | HOST-ARGUMENT]...
 //!   hal-c2-ljos --check [--qml-dir DIR]
+//!   hal-c2-ljos --version
 //!   hal-c2-ljos --audit [--matrix M] [--rules A,B] [--touch] [--act BOOL] [--load]
 //!               [--json] [--allow FILE] [--render options]...
 //!
-//! As desktop-qt's main.cpp, the shell runs the desktop host
-//! (`apps/desktop-qt/host/main.ts`, `--host-entry`, under `--node`, else
-//! HAL_C2_NODE_BIN, else `node`), which finds or starts the MC on this
-//! machine and names it once it answers (src/desktop_host.rs). `--url`
-//! has the host pair with the MC a pairing link names instead. What the
-//! command line passes that is not a folder goes to the host.
+//! As desktop-qt's main.cpp, the shell runs the desktop host, which
+//! finds or starts the MC on this machine and names it once it answers
+//! (src/desktop_host.rs, in process: no Node host; `--node`, else
+//! HAL_C2_NODE_BIN, else `node`, is only what the MC runs its
+//! JavaScript sidecars on). `--url` has the host pair with the MC a
+//! pairing link names instead. What the command line passes that is
+//! not a folder goes to the host.
 //!
 //! `--mc-origin` and `--mc-token` (HAL_C2_MC_ORIGIN, HAL_C2_MC_TOKEN)
 //! connect to an MC without a host, and `--pair` spends a pairing link on
@@ -93,7 +95,7 @@ use hal_c2_shell::notifications::NativeNotifications;
 #[cfg(feature = "dev-qml")]
 use hal_c2_shell::qml::{self, Roots};
 use hal_c2_shell::scripted_run::{self, Step};
-use hal_c2_shell::session::Session;
+use hal_c2_shell::session::{Session, expires_text};
 use hal_c2_shell::storage::{Profile, StoragePaths};
 use hal_c2_shell::streams::Pump;
 use hal_c2_shell::{Launch, desktop_host, single_instance, store};
@@ -111,9 +113,8 @@ const ROOT: &str = hal_c2_shell::runtime::MAIN;
 const APP_ID: &str = "hal-c2-ljos";
 /// A development shell's (main.cpp).
 const DEV_APP_ID: &str = "hal-c2-dev";
-/// A packaged build sets HAL_C2_RELEASE as it builds, as CMake's Release
-/// configuration is desktop-qt's; any other build is a development shell.
-const RELEASE: bool = option_env!("HAL_C2_RELEASE").is_some();
+/// A packaged build (`hal_c2_shell::RELEASE`).
+const RELEASE: bool = hal_c2_shell::RELEASE;
 /// How long a render waits for the MC's first snapshot before it shows what
 /// the cache kept.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -121,6 +122,9 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 struct Options {
     launch: Launch,
     mc_token: String,
+    /// When a `--pair`ed credential runs out; none for one supplied
+    /// by hand, whose expiry is unknown.
+    mc_expires_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Where a `dev-qml` build compiles the QML from.
     #[cfg(feature = "dev-qml")]
     roots: Roots,
@@ -140,7 +144,7 @@ struct Options {
     url: Option<String>,
     app_id: Option<String>,
     host: desktop_host::Options,
-    /// `--licenses`, which the manifest beside the host does not replace.
+    /// `--licenses`, which this app's own default manifest does not replace.
     licenses_given: bool,
     /// The folders the launch names, as absolute paths.
     folders: Vec<String>,
@@ -152,7 +156,7 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage: hal-c2-ljos [--url LINK | --mc-origin URL --mc-token TOKEN | --pair LINK]\n\
          \x20                  [--home-dir DIR] [--dev] [--app-id ID] [--config-dir DIR]\n\
-         \x20                  [--qml-dir DIR] [--host-entry FILE] [--node PATH] [--licenses MANIFEST]\n\
+         \x20                  [--qml-dir DIR] [--node PATH] [--licenses MANIFEST]\n\
          \x20                  [--allow-local-folder-import] [--action NAME[=JSON]]... [--key CHORD]...\n\
          \x20                  [--render PNG [--size WxH] [--settle MS]]\n\
          \x20                  [--screenshot PNG [--size WxH]] [FOLDER | HOST-ARGUMENT]...\n\
@@ -176,6 +180,7 @@ fn parse() -> Result<Options, String> {
             ..Launch::default()
         },
         mc_token: std::env::var("HAL_C2_MC_TOKEN").unwrap_or_default(),
+        mc_expires_at: None,
         #[cfg(feature = "dev-qml")]
         roots: Roots::checkout(),
         steps: Vec::new(),
@@ -199,7 +204,6 @@ fn parse() -> Result<Options, String> {
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
         .unwrap_or_default();
-    let mut host_entry = None;
     let mut node = None;
     let mut positional = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -226,7 +230,6 @@ fn parse() -> Result<Options, String> {
         match name.as_str() {
             "--url" => o.url = Some(value()?),
             "--app-id" => o.app_id = Some(value()?).filter(|id| !id.trim().is_empty()),
-            "--host-entry" => host_entry = Some(PathBuf::from(value()?)),
             "--node" => node = Some(PathBuf::from(value()?)),
             "--mc-origin" => o.launch.mc_origin = Some(value()?),
             "--mc-token" => o.mc_token = value()?,
@@ -312,16 +315,19 @@ fn parse() -> Result<Options, String> {
             "--url has the host attach to an MC; --pair and --mc-origin name one without it".into(),
         );
     }
-    o.host.entry =
-        host_entry.unwrap_or_else(|| desktop_host::default_entry(&executable_dir, RELEASE));
-    o.host.node = node.unwrap_or_else(|| {
+    let node = node.unwrap_or_else(|| {
         let from_env = std::env::var("HAL_C2_NODE_BIN").ok();
         desktop_host::default_node(&executable_dir, RELEASE, from_env.as_deref())
     });
-    // Staged beside the host (scripts/stage-runtime.mjs), or `vp run
-    // licenses`'s apps/desktop-qt/licenses/ in a checkout.
+    o.host.live = Some(hal_c2_shell::mc_launcher::Live::process(
+        desktop_host::bundled_mc(&executable_dir),
+        desktop_host::source_mc(),
+        node,
+    ));
+    // This app's own manifest (desktop_host::default_licenses), staged by
+    // its own licenses script, not desktop-qt's beside the host.
     if !o.licenses_given {
-        o.launch.licenses_manifest = Some(desktop_host::licenses_beside(&o.host.entry));
+        o.launch.licenses_manifest = Some(desktop_host::default_licenses(&executable_dir, RELEASE));
     }
     // The folders are the shell's own; the rest is the host's (connect_to).
     let (folders, rest) = hal_c2_shell::launch_folders(&positional);
@@ -348,6 +354,12 @@ fn parse() -> Result<Options, String> {
 }
 
 fn main() -> ExitCode {
+    // The release's version (APP_VERSION), what the updater compares against
+    // the feed; the release task checks it against the assets' names.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("{}", hal_c2_shell::APP_VERSION);
+        return ExitCode::SUCCESS;
+    }
     let mut options = match parse() {
         Ok(o) => o,
         Err(e) => {
@@ -606,6 +618,7 @@ fn connect_to(options: &mut Options) -> Result<(), Vec<String>> {
 fn attach(options: &mut Options) -> Result<(), String> {
     if let Some(link) = &options.pair {
         let kept = pair(link)?;
+        options.mc_expires_at = kept.expiry();
         options.launch.mc_origin = Some(kept.origin);
         options.mc_token = kept.token;
     }
@@ -666,6 +679,7 @@ fn pair(link: &str) -> Result<Session, String> {
         token: result.token.clone(),
         label: said("label"),
         environment_id: said("environmentId"),
+        expires_at: expires_text(result.expires_at),
     };
     eprintln!("hal-c2-ljos: paired with {} at {}", kept.label, kept.origin);
     Ok(kept)
@@ -889,6 +903,7 @@ fn settle_and_output(
     let connection = match (&launch.mc_origin, &capture.failure) {
         (Some(origin), None) => {
             let connection = Connection::spawn(&wired.mc);
+            connection.set_credential_expiry(options.mc_expires_at);
             match connection.open(origin, &options.mc_token) {
                 Ok(()) => Some(connection),
                 Err(e) if capture.play_after_snapshot => {
@@ -1232,6 +1247,7 @@ fn run(app: App, options: Options) -> Result<(), String> {
         // (hal_c2_shell::open).
         let connection = Connection::spawn(&wired.mc);
         if let Some(origin) = &options.launch.mc_origin {
+            connection.set_credential_expiry(options.mc_expires_at);
             connection.open(origin, &options.mc_token)?;
         }
         let mc: Rc<dyn Mc> = connection.clone();
@@ -1403,6 +1419,7 @@ fn hosted_said(engine: &Engine, event: desktop_host::Event) {
                 token,
                 label: String::new(),
                 environment_id: String::new(),
+                expires_at: String::new(),
             };
             hal_c2_shell::open(engine, &session).err()
         }
@@ -1440,7 +1457,7 @@ fn install_dev_desktop_entry() {
 mod tests {
     use super::{Allowed, offscreen};
 
-    const LAYOUT: &str = "file:///ci/apps/desktop-qt/qml/HalC2/Bricks/DefaultLayout.qml:144:21";
+    const LAYOUT: &str = "file:///ci/packages/qml/HalC2/Bricks/DefaultLayout.qml:144:21";
 
     #[test]
     fn allow_reads_rule_and_path_skipping_comments() {
@@ -1496,7 +1513,7 @@ mod tests {
         let allowed = Allowed::parse("layout-occluded Bricks/ShellWindow.qml:115").unwrap();
         let by = |line: u32| {
             format!(
-                "the button is covered by the item (file:///ci/apps/desktop-qt/qml/HalC2/Bricks/ShellWindow.qml:{line}:5)"
+                "the button is covered by the item (file:///ci/packages/qml/HalC2/Bricks/ShellWindow.qml:{line}:5)"
             )
         };
         assert_eq!(

@@ -58,22 +58,22 @@ defmodule HalC2.Orchestration.Settlement do
   end
 
   @impl true
-  def handle_call(:sweep, _from, state), do: {:reply, :ok, sweep(state, nil)}
+  def handle_call(:sweep, _from, state), do: {:reply, :ok, sweep(state, nil), :hibernate}
 
   @impl true
   def handle_info(:tick, state) do
     state = sweep(state, nil)
     Process.send_after(self(), :tick, state.interval)
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   def handle_info(:run, state),
-    do: {:noreply, sweep(%{state | pending: MapSet.new()}, state.pending)}
+    do: {:noreply, sweep(%{state | pending: MapSet.new()}, state.pending), :hibernate}
 
   def handle_info({:hal_c2_settings, _mc, settings}, state) do
     case settings_key(settings) do
       same when same == state.settings -> {:noreply, state}
-      key -> {:noreply, sweep(%{state | settings: key}, nil)}
+      key -> {:noreply, sweep(%{state | settings: key}, nil), :hibernate}
     end
   end
 
@@ -86,7 +86,9 @@ defmodule HalC2.Orchestration.Settlement do
       end
 
     if changed != [] and MapSet.size(state.pending) == 0, do: send(self(), :run)
-    {:noreply, %{state | seen: seen, pending: MapSet.union(state.pending, MapSet.new(changed))}}
+
+    {:noreply, %{state | seen: seen, pending: MapSet.union(state.pending, MapSet.new(changed))},
+     :hibernate}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
@@ -103,8 +105,8 @@ defmodule HalC2.Orchestration.Settlement do
        )}
 
   defp threads do
-    for {{mc, _}, {"thread", row}} <- HalC2.Shell.rows(),
-        mc == node() and row["deletedAt"] == nil,
+    for {{_mc, _}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
+        row["deletedAt"] == nil,
         do: row
   end
 
@@ -381,24 +383,21 @@ defmodule HalC2.Orchestration.Settlement do
     end
   end
 
-  # A snoozed thread that woke early, on an error or finished work of a run that began
-  # after the snooze, may settle; one still parked until its wake time may not. A run
-  # that began before the snooze ending later (a late failure) does not wake it, nor one
-  # that was interrupted or cancelled: that is the user stopping it, not news for them.
+  # A snoozed thread that woke early, on an error of a run that began after the
+  # snooze, may settle; one still parked until its wake time may not. A run that
+  # began before the snooze ending later (a late failure) does not wake it, nor
+  # one that finished, was interrupted or cancelled: the work ending is the
+  # agent working on, not news for the user (upstream #22202), and a stop is the
+  # user's own doing.
   defp awake?(row, now) do
     until = epoch_ms(row["snoozedUntil"])
     snoozed_at = epoch_ms(row["snoozedAt"])
     completed = epoch_ms(row["latestRunCompletedAt"])
     began = epoch_ms(row["latestRunStartedAt"] || row["latestRunRequestedAt"])
 
-    # A wake the MC sent for the agent finishing is the agent working on, not news for the
-    # user; only its failure wakes the thread.
-    quiet_wake? = row["latestRunAutomatic"] == true and row["status"] != "failed"
-
     woke_after_snooze? =
       snoozed_at != nil and completed != nil and completed > snoozed_at and
-        (began == nil or began > snoozed_at) and not quiet_wake? and
-        row["status"] not in ~w(interrupted cancelled)
+        (began == nil or began > snoozed_at) and row["status"] == "failed"
 
     until == nil or until <= now or woke_after_snooze? or
       (row["status"] == "failed" and snoozed_at == nil)

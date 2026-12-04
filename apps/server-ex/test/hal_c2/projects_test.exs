@@ -54,6 +54,208 @@ defmodule HalC2.ProjectsTest do
                    1_000
   end
 
+  # A delete that tombstones the project and then drops its settings overrides can
+  # stop between the two, leaving the entry behind. A repeated delete is refused as
+  # unknown, but it must still drop that leftover entry.
+  test "a repeated delete of a deleted project drops its leftover settings overrides", %{
+    tmp_dir: dir
+  } do
+    previous_home = Application.fetch_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, Path.join(dir, "mc-home"))
+
+    on_exit(fn ->
+      case previous_home do
+        {:ok, home} -> Application.put_env(:hal_c2, :home, home)
+        :error -> Application.delete_env(:hal_c2, :home)
+      end
+    end)
+
+    start_supervised!(HalC2.Settings)
+    root = Path.join(dir, "app")
+    File.mkdir_p!(root)
+
+    assert {:ok, _} =
+             Projects.mutate(%{
+               "type" => "project.create",
+               "projectId" => "p1",
+               "workspaceRoot" => root
+             })
+
+    put_override = fn ->
+      {:ok, _} =
+        HalC2.Settings.update(fn settings ->
+          overrides =
+            (settings["projectSettingsOverrides"] || %{})
+            |> Map.put("p1", %{"defaultAutoPull" => true})
+            |> Map.put("p2", %{"defaultAutoPull" => false})
+
+          Map.put(settings, "projectSettingsOverrides", overrides)
+        end)
+    end
+
+    put_override.()
+
+    assert {:ok, %{"deletedAt" => deleted}} =
+             Projects.mutate(%{"type" => "project.delete", "projectId" => "p1"})
+
+    assert deleted
+    refute Map.has_key?(HalC2.Settings.settings()["projectSettingsOverrides"] || %{}, "p1")
+
+    # The crash window: tombstoned, with its overrides entry still present.
+    put_override.()
+    assert Map.has_key?(HalC2.Settings.settings()["projectSettingsOverrides"], "p1")
+
+    # An update of the deleted project is still refused and drops nothing.
+    assert {:error, "unknown project p1"} =
+             Projects.mutate(%{
+               "type" => "project.update",
+               "projectId" => "p1",
+               "title" => "Renamed"
+             })
+
+    assert Map.has_key?(HalC2.Settings.settings()["projectSettingsOverrides"], "p1")
+
+    # The repeated delete keeps the same refusal, and the leftover entry goes.
+    assert {:error, "unknown project p1"} =
+             Projects.mutate(%{"type" => "project.delete", "projectId" => "p1"})
+
+    overrides = HalC2.Settings.settings()["projectSettingsOverrides"] || %{}
+    refute Map.has_key?(overrides, "p1")
+    assert overrides["p2"] == %{"defaultAutoPull" => false}
+  end
+
+  test "a monogram over two characters and a new script id that cannot be a shortcut are refused",
+       %{tmp_dir: dir} do
+    assert {:ok, _} =
+             Projects.mutate(%{
+               "type" => "project.create",
+               "projectId" => "p1",
+               "workspaceRoot" => dir
+             })
+
+    update = %{"type" => "project.update", "projectId" => "p1"}
+
+    assert {:error, "Project monograms must contain at most two characters."} =
+             Projects.mutate(
+               Map.put(update, "projectIcon", %{
+                 "kind" => "monogram",
+                 "text" => "ABC",
+                 "color" => "violet"
+               })
+             )
+
+    # Two graphemes, one of them with a combining mark, are fine.
+    assert {:ok, _} =
+             Projects.mutate(
+               Map.put(update, "projectIcon", %{
+                 "kind" => "monogram",
+                 "text" => "e\u0301x",
+                 "color" => "violet"
+               })
+             )
+
+    script = %{
+      "name" => "Build",
+      "command" => "make",
+      "icon" => "build",
+      "runOnWorktreeCreate" => false
+    }
+
+    for id <- [
+          "Build",
+          "-build",
+          "build_all",
+          String.duplicate("a", 25),
+          "build\n",
+          String.duplicate("a", 24) <> "\n"
+        ] do
+      assert {:error, message} =
+               Projects.mutate(Map.put(update, "scripts", [Map.put(script, "id", id)]))
+
+      assert message ==
+               "Script ID '#{id}' must be 1-24 lowercase letters, digits or hyphens, " <>
+                 "starting with a letter or digit."
+    end
+
+    assert {:ok, _} =
+             Projects.mutate(Map.put(update, "scripts", [Map.put(script, "id", "build-2")]))
+
+    # An id that is not a string at all is not one either.
+    assert {:error, message} =
+             Projects.mutate(Map.put(update, "scripts", [Map.put(script, "id", 42)]))
+
+    assert message ==
+             "Script ID '42' must be 1-24 lowercase letters, digits or hyphens, " <>
+               "starting with a letter or digit."
+  end
+
+  # Scripts saved before an update checked their shape are no shape at all;
+  # repairing such a project by clearing its scripts must not crash.
+  test "a project whose saved scripts are not maps can still be updated", %{tmp_dir: dir} do
+    assert {:ok, _} =
+             Projects.mutate(%{
+               "type" => "project.create",
+               "projectId" => "p1",
+               "workspaceRoot" => dir,
+               "scripts" => ["build"]
+             })
+
+    assert {:ok, _} =
+             Projects.mutate(%{"type" => "project.update", "projectId" => "p1", "scripts" => []})
+  end
+
+  test "new projects are untrusted and trust can be reversed", %{tmp_dir: dir} do
+    assert {:ok, %{"trusted" => false}} =
+             Projects.mutate(%{
+               "type" => "project.create",
+               "projectId" => "p1",
+               "workspaceRoot" => dir
+             })
+
+    assert {:ok, %{"trusted" => true}} =
+             Projects.mutate(%{
+               "type" => "project.update",
+               "projectId" => "p1",
+               "trusted" => true
+             })
+
+    assert Projects.trusted?("p1")
+
+    assert {:ok, %{"trusted" => false}} =
+             Projects.mutate(%{
+               "type" => "project.update",
+               "projectId" => "p1",
+               "trusted" => false
+             })
+
+    refute Projects.trusted?("p1")
+    # Event-log records from before workspace trust have no flag.
+    assert Projects.trusted?(%{"id" => "legacy"})
+  end
+
+  # Regression (#1922 review): the gate failed open on a lookup it could not make.
+  test "trust fails closed when the project cannot be read or found" do
+    # An id naming no project is untrusted; no project at all has nothing to defer.
+    refute Projects.trusted?("missing")
+    assert Projects.trusted?(nil)
+
+    # A store that cannot be read is untrusted for an id and a record alike, even a
+    # record that would be trusted by its own flag.
+    stop_supervised!(HalC2.Store)
+    refute Projects.trusted?("p1")
+    refute Projects.trusted?(%{"id" => "p1", "trusted" => true})
+  end
+
+  # Regression (#1922 merge queue): a read that raised, rather than exited, crashed the
+  # provider runtime asking mid-turn instead of failing closed.
+  test "trust fails closed when the store's file cannot be opened", %{tmp_dir: dir} do
+    trusted = %{"id" => "p1", "trusted" => true}
+    File.rm!(Path.join(dir, "hal-c2.sqlite"))
+
+    refute Projects.trusted?("p1")
+    refute Projects.trusted?(trusted)
+  end
+
   test "browse lists matching folders, hiding dot-folders unless asked", %{tmp_dir: dir} do
     for name <- ~w(alpha alps beta .hidden), do: File.mkdir_p!(Path.join(dir, name))
     File.write!(Path.join(dir, "alpine.txt"), "")

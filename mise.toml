@@ -8,3 +8,9 @@ node = "24.21.0" # package.json engines ^24.13.1
 bun = "1.4.2" # apps/tui engines >=1.3.0
 rust = "1.98.1" # native/syntax; pinned so the clients never build on whatever rustup's `stable` is
 zig = "0.15.2" # libghostty-vt; Ghostty's build.zig takes 0.15.x only
+
+[env]
+# Where the cef crate's build script downloads CEF (about 335 MB, 1.5 GB unpacked) the
+# first time desktop-ljos or mobile-ljos builds, and finds it after: once for every
+# target directory and checkout, not again in each one's OUT_DIR. One set already wins.
+CEF_PATH = "{{ get_env(name=\"CEF_PATH\", default=xdg_cache_home ~ \"/cef\") }}"

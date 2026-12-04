@@ -47,7 +47,9 @@ using its project, model, and workspace settings. Fixed-time schedules use that
 environment's time zone, which may differ from your phone's.
 
 You can edit, pause, resume, run immediately, or delete a task from the list.
-Leaving an edited form asks before discarding unsaved changes.
+Leaving an edited form asks before discarding unsaved changes. Each task is
+stored once on its environment, so every surface that shows it edits the
+same task.
 
 ## Defaults and inheritance
 
@@ -56,15 +58,40 @@ access. Source Control contains automatic pull, the default pull request merge m
 generation. The same rows edit environment defaults or project overrides depending on the
 project crumb.
 
-The Project category, shown while a project is selected, holds the project's name, icon, actions,
-checkouts and removal. Actions belong to a project: editing them creates the project's own list
+The Project category, shown while a project is selected, holds the project's name, icon, workspace
+trust, actions, checkouts and removal. Actions belong to a project: editing them creates the
+project's own list
 on each selected environment, and reset returns to the environment's shared list. A project's
 `hal-c2.json` actions can be imported there.
 
-A new worktree runs the saved action marked to run on worktree creation. If only the checkout's
+In a trusted project, a new worktree runs the saved action marked to run on worktree creation. If only the checkout's
 `hal-c2.json` marks a setup action, HAL-C2 still creates the worktree and starts the agent, but
 skips the script and explains why in the setup details. Import or save the setup action under
 **Settings → Project → Actions** to run it in later worktrees.
+
+### Workspace trust
+
+Projects added from a folder or cloned from a repository start **untrusted**. Projects that were
+already registered before workspace trust was introduced stay trusted, as do projects imported
+from an older installation, so their existing setup keeps working.
+
+While a project is untrusted, HAL-C2 defers its setup script and does not run `mise` or `direnv`
+configuration for agent sessions. Running a project action first asks you to trust the project;
+the command does not run before that confirmation. The worktree setup details and the thread's
+project actions also offer **Trust project**. From project settings, the choice applies to every
+selected checkout of the project.
+
+To decide, inspect the checkout and the commands in **Settings → Project → Actions**. Choose
+**Trust project** under **Settings → Project → Workspace trust** only if you are comfortable with
+the repository supplying commands that run with your account's permissions. Choose **Mark
+untrusted** there to reverse it. In the terminal client, use **Settings → Projects → Workspace
+trust**, or the command palette's trust command.
+
+Trust does not bypass an agent's normal tool permissions or mise's and direnv's own trust checks.
+Providers with per-session workspace controls also receive HAL-C2's trust choice: Claude, Codex,
+OpenCode, Cursor, and Pi defer supported repository-local settings, hooks, extensions, or MCP
+configuration while untrusted. Other providers rely on the MC's setup and environment gates; their
+adapters do not yet expose an equivalent project-config switch.
 
 Settings a repository can also declare in `hal-c2.json`, such as the workspace for new threads,
 resolve in one order: a project override, then the environment setting, then `hal-c2.json`, then the

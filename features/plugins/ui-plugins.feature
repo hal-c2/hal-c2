@@ -2,12 +2,12 @@
 #   /home/olafura/dev/opentui-qml src/plugins (Plugin, Contribution, Slot, registerPlugin, unregisterPlugin, listPlugins, loadQmlPlugin, loadPluginsFromDir)
 #   /home/olafura/dev/opentui-qml src/cli.ts (--plugins, --plugin, --context, exit codes)
 #   /home/olafura/dev/opentui-qml test/plugins.test.ts
-#   apps/desktop-qt/examples/dashboard/shell.qml (plugin slots example)
-#   apps/desktop-qt/qml/HalC2/Bricks/Composer.qml, SidebarThreadRow.qml (plugin mentions)
+#   apps/desktop-ljos/examples/dashboard/shell.qml (plugin slots example)
+#   packages/qml/HalC2/Bricks/Composer.qml, SidebarThreadRow.qml (plugin mentions)
 #   apps/tui/src/commands.ts (command palette entries)
 #   docs/user/plugins.md
 #   apps/desktop-qt/src/native/PluginController.cpp (plugin files, disable and enable, URL installs)
-#   apps/desktop-qt/qml/HalC2/Bricks/PluginRegistry.qml, PluginSlot.qml, PluginsSettings.qml, Format.qml
+#   packages/qml/HalC2/Bricks/PluginRegistry.qml, PluginSlot.qml, PluginsSettings.qml, Format.qml
 #   apps/desktop-qt/tests/native/features/PluginSteps.cpp
 
 Feature: UI plugins

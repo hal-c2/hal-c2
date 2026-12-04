@@ -102,6 +102,16 @@ Feature: The hal-c2.json project file
     Then "Install" runs in the new worktree
 
   @mc
+  Scenario: An untrusted project defers its saved setup script until trusted
+    Given "shop" is marked untrusted
+    And "shop" has the saved action "Install" marked to run on new worktrees
+    When a thread starts in a new worktree of "shop"
+    Then the new worktree skips the setup script because the project is untrusted
+    When the user trusts "shop"
+    And a thread starts in a new worktree of "shop"
+    Then "Install" runs in the new worktree
+
+  @mc
   Scenario: The first setup script imported from hal-c2.json is the one that runs
     Given the checkout's hal-c2.json marks "Setup" and then "Setup (Windows)" to run on new worktrees
     And "shop" imports its setup actions from hal-c2.json

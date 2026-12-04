@@ -20,6 +20,11 @@ defmodule HalC2.PullRequests.GitHub do
   @list_fields "number,title,url,author,headRefName,headRefOid,baseRefName,state,isDraft,mergeable,reviewDecision,additions,deletions,createdAt,updatedAt,mergedAt,reviewRequests,latestReviews,labels,statusCheckRollup"
   @list_page 50
   @list_least_page 10
+  # The most pull requests one `--head` look-up of a branch reads, so the repository's
+  # own is found past forks' branches of the same name (`branch_pull_request/2`).
+  @head_most 10
+  # The most open pull requests one read of a repository takes in (`open_pull_requests/3`).
+  @open_most 2_000
   @list_states %{"open" => ["OPEN"], "closed" => ["CLOSED"], "merged" => ["MERGED"]}
   @search_states %{
     "open" => ["is:open"],
@@ -143,6 +148,19 @@ defmodule HalC2.PullRequests.GitHub do
   }
   """
 
+  # A repository's open pull requests, as little of each as matching a branch or a
+  # commit to one needs (`open_pull_requests/3`).
+  @list_open_query """
+  query PullRequestListOpen($owner: String!, $name: String!, $first: Int!, $after: String) {
+    repository(owner: $owner, name: $name) {
+      pullRequests(states: [OPEN], first: $first, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
+        pageInfo { hasNextPage endCursor }
+        nodes { number title url state isDraft headRefName headRefOid baseRefName updatedAt isCrossRepository }
+      }
+    }
+  }
+  """
+
   @preview_query """
   query($owner: String!, $name: String!, $number: Int!) {
     repository(owner: $owner, name: $name) {
@@ -166,7 +184,7 @@ defmodule HalC2.PullRequests.GitHub do
             comments(first: 10) {
               totalCount
               pageInfo { hasNextPage endCursor }
-              nodes { id author { __typename login avatarUrl } body createdAt url #{@reaction_groups} }
+              nodes { id author { __typename login avatarUrl } authorAssociation body createdAt url #{@reaction_groups} }
             }
           }
         }
@@ -203,7 +221,7 @@ defmodule HalC2.PullRequests.GitHub do
         pullRequest { id }
         comments(first: #{@page}, after: $cursor) {
           pageInfo { hasNextPage endCursor }
-          nodes { id author { __typename login avatarUrl } body createdAt url #{@reaction_groups} }
+          nodes { id author { __typename login avatarUrl } authorAssociation body createdAt url #{@reaction_groups} }
         }
       }
     }
@@ -471,7 +489,7 @@ defmodule HalC2.PullRequests.GitHub do
         {:ok, %{"id" => Integer.to_string(id), "login" => login}}
 
       {:ok, _} ->
-        decoded(:error)
+        {:error, {:failed, "The signed-in account could not be verified."}}
 
       error ->
         error
@@ -939,14 +957,16 @@ defmodule HalC2.PullRequests.GitHub do
 
   # `comments` and `reviews` are the marker `HalC2.PullRequests.Wakes` reads news from:
   # the last few of each, enough to find the newest from a trusted author (`activity/2`).
-  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } comments(last: 10) { nodes { createdAt authorAssociation author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { state submittedAt authorAssociation author { __typename login } } }"
+  # The rollup's contexts ride the same read so a wake can name the checks
+  # that failed (`failed_checks/1`); no extra host call is made for them.
+  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { createdAt lastEditedAt authorAssociation author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { state submittedAt authorAssociation author { __typename login } } }"
   # Kept apart: an Enterprise host whose schema has no merge queue rejects the whole
   # document over these, so a chunk that fails for them is read again without them
   # (`summaries_chunk/2`).
   @summary_queue_selection " mergeQueueEntry { state position } mergeQueueRemoval: timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } } }"
 
   # Review bots whose reviews and comments count as a member's (logins without `[bot]`).
-  @trusted_bots ~w(copilot-pull-request-reviewer copilot chatgpt-codex-connector)
+  @trusted_bots ~w(copilot-pull-request-reviewer copilot chatgpt-codex-connector coderabbitai)
   @trusted_associations ~w(OWNER MEMBER COLLABORATOR)
 
   # A host that proved to have no merge queue in its schema is asked without the
@@ -1035,12 +1055,42 @@ defmodule HalC2.PullRequests.GitHub do
             "mergeQueue" => merge_queue(pr["mergeQueueEntry"]),
             "mergeQueueRemoval" => merge_queue_removal(pr["mergeQueueRemoval"])
           }
+          |> then(fn summary ->
+            case failed_checks(pr) do
+              [] -> summary
+              failed -> Map.put(summary, "failedChecks", failed)
+            end
+          end)
           |> Map.merge(activity(pr, viewer))}
        end}
     else
       false -> {:ok, %{}}
       error -> error
     end
+  end
+
+  # The checks that failed on the head, named with their links, from this same
+  # read's rollup contexts (`checks/1`, as the detail reads them): what a wake
+  # names so the agent need not ask the host which broke. Only the first
+  # hundred contexts are read, and at most ten failures are named.
+  defp failed_checks(pr) do
+    contexts =
+      for node <- get_in(pr, ["commits", "nodes"]) || [],
+          context <-
+            get_in(node || %{}, ["commit", "statusCheckRollup", "contexts", "nodes"]) || [],
+          is_map(context),
+          do:
+            Map.put(
+              context,
+              "workflowName",
+              get_in(context, ["checkSuite", "workflowRun", "workflow", "name"])
+            )
+
+    contexts
+    |> checks()
+    |> Enum.filter(&(&1["status"] in ~w(failure cancelled)))
+    |> Enum.take(10)
+    |> Enum.map(&Map.take(&1, ~w(name url)))
   end
 
   # The newest published review or comment by the repository's owner, a member or a
@@ -1052,10 +1102,13 @@ defmodule HalC2.PullRequests.GitHub do
   defp activity(pr, viewer) do
     viewer = String.downcase(viewer || "")
 
+    # A comment's news is when it was last edited: an edit is news once, as a
+    # new comment is (upstream #18120). `lastEditedAt`, not `updatedAt`,
+    # which other changes (a minimize) also bump.
     comments =
       for node <- get_in(pr, ["comments", "nodes"]) || [],
           is_map(node),
-          do: {node, node["createdAt"], "comment", nil}
+          do: {node, latest(node["createdAt"], node["lastEditedAt"]), "comment", nil}
 
     reviews =
       for node <- get_in(pr, ["reviews", "nodes"]) || [],
@@ -1073,8 +1126,17 @@ defmodule HalC2.PullRequests.GitHub do
       "activity" => newest(trusted),
       "ownActivity" => newest(own),
       "activities" => newest_of_each_kind(trusted),
-      "ownActivities" => newest_of_each_kind(own)
+      "ownActivities" => newest_of_each_kind(own),
+      # Comment times here are edit times; a snapshot without this was synced
+      # under the creation-time stamp (`Wakes.advance_activity/3`).
+      "commentStamp" => "edited"
     }
+  end
+
+  defp latest(a, b) do
+    Enum.max_by([a, b] |> Enum.reject(&is_nil/1), &(HalC2.Projection.JS.epoch_ms(&1) || 0), fn ->
+      nil
+    end)
   end
 
   defp newest_of_each_kind(activities) do
@@ -1111,61 +1173,77 @@ defmodule HalC2.PullRequests.GitHub do
   @doc """
   The newest pull request whose head is `branch`, in whichever repository `gh` reads
   the checkout at `cwd` against: `%{"number", "url", "state", "title", "baseRef",
-  "headRef", "headSha", "isDraft", "updatedAt", "mergedAt", "closedAt"}`, or nil. Every reader of
-  this answer asks it through `HalC2.PullRequests.Branches`.
+  "headRef", "headSha", "isDraft", "updatedAt", "mergedAt", "closedAt",
+  "crossRepository"}`, or nil. `--head` matches a fork's branch of the same name too, so
+  one from the repository itself is preferred and `crossRepository` says when it is a
+  fork's. Every reader of this answer asks it through `HalC2.PullRequests.Branches`.
   """
   def branch_pull_request(cwd, branch) do
     args =
-      ~w(pr list --state all --limit 1 --json number,title,url,baseRefName,headRefName,headRefOid,state,isDraft,updatedAt,mergedAt,closedAt --head) ++
+      ~w(pr list --state all --limit #{@head_most} --json number,title,url,baseRefName,headRefName,headRefOid,state,isDraft,updatedAt,mergedAt,closedAt,isCrossRepository --head) ++
         [branch]
 
     # A status read waits on it, so a hung `gh` gives up sooner than the 30 s default.
-    case gh_json(cwd, args, timeout: 10_000) do
-      {:ok, [%{"number" => number, "url" => url} = pr | _]}
-      when is_integer(number) and is_binary(url) ->
-        {:ok,
-         %{
-           "number" => number,
-           "url" => url,
-           "state" => state(pr),
-           "title" => pr["title"],
-           "baseRef" => pr["baseRefName"],
-           "headRef" => pr["headRefName"],
-           "headSha" => trimmed(pr["headRefOid"]),
-           "isDraft" => pr["isDraft"] == true,
-           "updatedAt" => pr["updatedAt"],
-           "mergedAt" => trimmed(pr["mergedAt"]),
-           "closedAt" => trimmed(pr["closedAt"])
-         }}
-
-      {:ok, _} ->
-        {:ok, nil}
-
-      error ->
-        error
+    with {:ok, prs} when is_list(prs) <- gh_json(cwd, args, timeout: 10_000),
+         valid = Enum.filter(prs, &(is_integer(&1["number"]) and is_binary(&1["url"]))),
+         %{"number" => number, "url" => url} = pr <-
+           Enum.find(valid, &(&1["isCrossRepository"] != true)) || List.first(valid) do
+      {:ok,
+       %{
+         "number" => number,
+         "url" => url,
+         "state" => state(pr),
+         "title" => pr["title"],
+         "baseRef" => pr["baseRefName"],
+         "headRef" => pr["headRefName"],
+         "headSha" => trimmed(pr["headRefOid"]),
+         "isDraft" => pr["isDraft"] == true,
+         "updatedAt" => pr["updatedAt"],
+         "mergedAt" => trimmed(pr["mergedAt"]),
+         "closedAt" => trimmed(pr["closedAt"]),
+         "crossRepository" => pr["isCrossRepository"] == true
+       }}
+    else
+      {:ok, _} -> {:ok, nil}
+      nil -> {:ok, nil}
+      error -> error
     end
   end
 
   @doc """
-  The open pull requests whose head is commit `sha`, under any branch name, in whichever
-  repository `gh` reads the checkout at `cwd` against: `[%{"number", "url", "state"}]`.
-  A commit GitHub has not seen has none.
+  The open pull requests of `repository` on `host`, read from checkout `cwd` a page at
+  a time, each as `branch_pull_request/2` gives one: `{:ok, %{pulls: [pull request],
+  complete: boolean}}`, where `complete` is false when there were more than were read.
+  One read answers every branch and commit of the repository; every reader asks it
+  through `HalC2.PullRequests.Branches`.
   """
-  def head_pull_requests(cwd, sha) do
-    case gh_json(cwd, ["api", "repos/{owner}/{repo}/commits/#{sha}/pulls"]) do
-      {:ok, prs} when is_list(prs) ->
-        {:ok,
-         for(
-           %{"number" => number, "html_url" => url, "state" => "open", "head" => head} <- prs,
-           is_integer(number) and is_binary(url) and head["sha"] == sha,
-           do: %{"number" => number, "url" => url, "state" => "open"}
-         )}
+  def open_pull_requests(cwd, host, repository) do
+    {owner, name} = split(repository)
+    ctx = %{cwd: cwd, host: host, repository: repository}
+    variables = %{"owner" => owner, "name" => name}
+    path = ["repository", "pullRequests"]
 
-      {:ok, _} ->
-        decoded(:error)
+    with {:ok, nodes, more, _page} <-
+           list_pages(ctx, %{}, @list_open_query, variables, path, @open_most) do
+      pulls =
+        for %{"number" => number, "url" => url} = pr <- nodes,
+            is_integer(number) and is_binary(url) and state(pr) == "open",
+            do: %{
+              "number" => number,
+              "url" => url,
+              "state" => state(pr),
+              "title" => pr["title"],
+              "baseRef" => pr["baseRefName"],
+              "headRef" => pr["headRefName"],
+              "headSha" => trimmed(pr["headRefOid"]),
+              "isDraft" => pr["isDraft"] == true,
+              "updatedAt" => pr["updatedAt"],
+              "mergedAt" => nil,
+              "closedAt" => nil,
+              "crossRepository" => pr["isCrossRepository"] == true
+            }
 
-      {:error, {_, detail}} = error ->
-        if detail =~ ~r/no commit found/i, do: {:ok, []}, else: error
+      {:ok, %{pulls: pulls, complete: not more}}
     end
   end
 
@@ -1870,10 +1948,19 @@ defmodule HalC2.PullRequests.GitHub do
 
   defp nodes(pr, path, key), do: for(n <- get_in(pr, path) || [], n, do: n[key])
 
+  # The author carries the facts the code review plugin trusts a comment by (`trust/2`'s
+  # `isUser` and `association`).
   defp thread_comment(c, viewer),
     do: %{
       "id" => c["id"],
-      "author" => actor(c["author"]),
+      "author" =>
+        with(
+          %{} = author <- actor(c["author"]),
+          do:
+            author
+            |> put_present("isUser", if(c["author"]["__typename"] == "User", do: true))
+            |> put_present("association", up(c["authorAssociation"]))
+        ),
       "body" => c["body"] || "",
       "createdAt" => c["createdAt"],
       "url" => trimmed(c["url"]),
@@ -2328,6 +2415,12 @@ defmodule HalC2.PullRequests.GitHub do
          do: done(graphql(ctx, @comment_mutations[kind], %{"commentId" => id, "body" => body}))
   end
 
+  # GitHub keeps one pending review per account per pull request, and refuses a new
+  # one while a draft started on GitHub is unsubmitted. The draft is the user's: it is
+  # named, never submitted or discarded for them.
+  @pending_review "This account has an unsubmitted draft review on this pull request on GitHub. " <>
+                    "Submit or discard it there, then publish again."
+
   @doc """
   Submits a whole review, its line comments with it, of `commit_id` when given (else
   of the head GitHub has then).
@@ -2354,7 +2447,16 @@ defmodule HalC2.PullRequests.GitHub do
     }
 
     review = if is_binary(commit_id), do: Map.put(review, "commit_id", commit_id), else: review
-    done(rest(ctx, "pulls/#{ctx.number}/reviews", method: "POST", input: JSON.encode!(review)))
+
+    case rest(ctx, "pulls/#{ctx.number}/reviews", method: "POST", input: JSON.encode!(review)) do
+      {:error, {reason, detail}} = error when is_binary(detail) ->
+        if String.contains?(String.downcase(detail), "one pending review"),
+          do: {:error, {reason, @pending_review}},
+          else: error
+
+      answer ->
+        done(answer)
+    end
   end
 
   def reply(ctx, thread_id, body),

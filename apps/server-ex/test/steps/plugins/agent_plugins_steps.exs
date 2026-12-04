@@ -271,7 +271,8 @@ defmodule HalC2.Steps.Plugins.Fixtures do
     "old-host" => "GitHost",
     "ntfy" => "NotificationChannel",
     "broken" => "NotificationChannel",
-    "local-llama" => "TextGeneration"
+    "local-llama" => "TextGeneration",
+    "parrot" => "SpeechBackend"
   }
 
   @api %{"old-host" => 0, "future-tools" => 2}
@@ -282,6 +283,7 @@ defmodule HalC2.Steps.Plugins.Fixtures do
   def kind("git host"), do: "gitHost"
   def kind("notification channel"), do: "notificationChannel"
   def kind("text-generation backend"), do: "textGeneration"
+  def kind("speech backend"), do: "speechBackend"
 
   @doc "The fixture's plugin module."
   def module(id),
@@ -290,10 +292,13 @@ defmodule HalC2.Steps.Plugins.Fixtures do
   @doc "Starts settings and plugins; the plugins directory is scanned as they start."
   def ensure(context) do
     Mc.ensure(HalC2.Settings)
+    # A plugin with pure node types starts its sandbox under this name.
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Plugins.Sandbox.Registry})
     Mc.ensure(HalC2.Plugins)
     # The first scan runs after Plugins starts; reads like `provider/1` skip the
-    # server, so wait for it to finish.
-    :sys.get_state(HalC2.Plugins)
+    # server, so wait for it to finish. A scan can compile packages, which under
+    # load outlasts the default deadline.
+    :sys.get_state(HalC2.Plugins, 60_000)
     Mc.ensure(HalC2.Orchestration.TurnWatch)
     context
   end
@@ -430,6 +435,17 @@ defmodule HalC2.Steps.Plugins.Fixtures do
         ]
       end
 
+      def call_tool("jira_search", %{"query" => "?"}, _settings),
+        do: {:error, %{code: "invalid_input", message: "Ask about something.", details: %{field: "query"}}}
+
+      def call_tool("jira_search", %{"query" => "everything"}, _settings),
+        do: {:error, ~s({"code":"rate_limited","message":"Jira asks to wait a minute.","details":{"retryAfter":60}})}
+
+      def call_tool("jira_search", %{"query" => "offline"}, _settings),
+        do: {:error, "Jira is unreachable."}
+
+      def call_tool("jira_search", %{"query" => "boom"}, _settings), do: raise("lost the connection")
+
       def call_tool("jira_search", _arguments, settings),
         do: {:ok, %{site: settings["siteUrl"], issues: [%{key: "SHOP-1", summary: "Checkout fails"}]}}
     """
@@ -469,6 +485,23 @@ defmodule HalC2.Steps.Plugins.Fixtures do
       def notify(notification, settings) do
         if probe = Process.whereis(:hal_c2_plugin_probe), do: send(probe, {:notified, "ntfy", notification, settings})
         :ok
+      end
+    """
+  end
+
+  defp callbacks("parrot") do
+    ~S"""
+      def speech_capabilities(_settings),
+        do: %{"languages" => ["en", "de"], "streaming" => false, "maxSeconds" => 300}
+
+      def transcribe(%{"language" => "xx"}, _settings),
+        do: {:error, "Parrot cannot transcribe xx."}
+
+      def transcribe(recording, _settings) do
+        if probe = Process.whereis(:hal_c2_plugin_probe),
+          do: send(probe, {:transcribed, "parrot", recording})
+
+        {:ok, %{"text" => "run the tests", "language" => recording["language"] || "en"}}
       end
     """
   end

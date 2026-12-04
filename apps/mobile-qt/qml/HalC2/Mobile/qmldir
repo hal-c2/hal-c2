@@ -1,5 +1,6 @@
 module HalC2.Mobile
 AddProjectDialog 1.0 AddProjectDialog.qml
+FlowsScreen 1.0 FlowsScreen.qml
 HomeScreen 1.0 HomeScreen.qml
 MobileBar 1.0 MobileBar.qml
 MobileButton 1.0 MobileButton.qml
@@ -15,6 +16,7 @@ SpaceBlockRow 1.0 SpaceBlockRow.qml
 SpaceCommentsView 1.0 SpaceCommentsView.qml
 SpaceDeckView 1.0 SpaceDeckView.qml
 SpaceHistoryView 1.0 SpaceHistoryView.qml
+SpaceLinksView 1.0 SpaceLinksView.qml
 SpaceListRow 1.0 SpaceListRow.qml
 SpacePageView 1.0 SpacePageView.qml
 SpaceImagesView 1.0 SpaceImagesView.qml

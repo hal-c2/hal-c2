@@ -1,7 +1,7 @@
 // Runs the phone's scenarios (the @mobile and @shared ones in the files
 // kDefaultGlobs names) against a fake MC: the Gherkin reader and step
-// definitions the desktop's runner shares (apps/desktop-qt/tests/native/
-// features/Runner.h), the steps the files in features/ register (Harness.h),
+// definitions the shared harness has (tests/native/features/Runner.h, the
+// retired desktop runner's), the steps the files in features/ register (Harness.h),
 // and one QTest row per scenario. Each scenario gets a phone of its own
 // (features/World.h): the app as main.cpp builds it, with its real root.
 // HAL_C2_FEATURES narrows the run to other globs under features/ (space
@@ -44,6 +44,8 @@ const QStringList kDefaultGlobs{
     QStringLiteral("composer/model-and-mode.feature:A new thread says which permissions*"),
     QStringLiteral("composer/model-and-mode.feature:The phone's back leaves the permissions menu*"),
     QStringLiteral("files/adding-projects.feature"),
+    QStringLiteral("flows/mobile.feature"),
+    QStringLiteral("flows/editor.feature"),
     QStringLiteral("files/file-viewer-and-editing.feature"),
     QStringLiteral("mobile/pairing-and-environments.feature"),
     QStringLiteral("connections/connection-health.feature:An app that starts with its environment*"),

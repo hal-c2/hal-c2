@@ -15,7 +15,25 @@ defmodule HalC2.PullRequests.Wakes do
   `HalC2.PullRequests.Sync` that differs from it in a way worth acting on is news
   (`changes/2`). A link's first snapshot is its baseline. A settled or archived thread
   hears nothing, and what it heard stays as it was, so bringing it back tells it what
-  changed meanwhile in one message. Unlinking drops the link and what it heard.
+  changed meanwhile in one message. The user can turn the wakes off for the whole MC
+  (the `pullRequestWakesEnabled` setting, read for every thread checked
+  through `HalC2.Settings.try_get/0`): while off, a check hears as a settled
+  thread's does — a new link's baseline only, the news itself not marked
+  heard — so turning them back on delivers what changed in one message (this
+  process watches settings and sweeps then). While the settings process is
+  between restarts, its table gone, the read reports `:unavailable` and this
+  process holds what it last heard and wakes nothing until it watches again,
+  for the same reason: watching again sweeps if they are on, so nothing is
+  lost. Each link's host plugin (`HalC2.PullRequests.host_plugin_on?/1`) gates
+  it the same way, link by link: while that host's bundled plugin is off, the
+  link's news — news recorded before it was turned off included — wakes nothing
+  and is not marked heard, so turning the plugin back on tells it at the next
+  check; the link and its subscription stay. Sync is not gated by the wakes
+  switch: links stay fresh for the UI, and a delegated child's handover still
+  runs. A host whose plugin is off answers no summaries, so its links are not
+  synced then (`HalC2.PullRequests.summaries/1`); this gate is what stops the
+  news synced before it went off.
+  Unlinking drops the link and what it heard.
   A link's `notify` (`subscribed/1`) names the kinds of news that wake its thread;
   news of another kind is heard without telling, so subscribing again later does
   not bring it back.
@@ -50,38 +68,140 @@ defmodule HalC2.PullRequests.Wakes do
   @impl true
   def init(_opts) do
     :ok = HalC2.Shell.subscribe(self())
-    {:ok, nil, {:continue, :sweep}}
+    settings = watch_settings()
+    # What the wakes were last known to be, so a settings change sweeps only
+    # for an off-to-on turn (or from not knowing, when one may have been
+    # missed), never for an unrelated write while they are on.
+    enabled = if settings != nil, do: known_wakes()
+    {:ok, %{settings: settings, wakes_enabled: enabled}, {:continue, :sweep}}
   end
+
+  # Before the settings watch was restored, the state held nothing. Settings
+  # may be suspended for the same upgrade, so the call waits for the next
+  # message (`HalC2.ProviderUsageLimits.code_change/3`).
+  @impl true
+  def code_change(_old_vsn, nil, _extra) do
+    send(self(), :watch_settings)
+    {:ok, %{settings: nil, wakes_enabled: nil}}
+  end
+
+  # A state from before `wakes_enabled` was kept does not know what the wakes
+  # were: nil, so the next settings change that finds them on sweeps once.
+  def code_change(_old_vsn, state, _extra),
+    do: {:ok, Map.put_new(state, :wakes_enabled, nil)}
 
   @impl true
   def handle_continue(:sweep, state) do
-    check_all()
-    {:noreply, state}
+    check_all(state[:wakes_enabled])
+    {:noreply, state, :hibernate}
   end
 
   @impl true
   def handle_call(:sweep, _from, state) do
-    check_all()
-    {:reply, :ok, state}
+    check_all(state[:wakes_enabled])
+    {:reply, :ok, state, :hibernate}
   end
 
   @impl true
+  def handle_info({:hal_c2_settings, mc, settings}, state) when mc == node() do
+    # Wakes turned (back) on: what changed while they were off was not marked
+    # heard, and no row changes to say so, so sweep now and tell it in one
+    # message per thread. Only that turn sweeps (from not knowing counts,
+    # once): an unrelated settings write while the wakes are on has no news
+    # a row change would not bring, and must not walk every thread.
+    enabled = settings["pullRequestWakesEnabled"] != false
+    if enabled and state[:wakes_enabled] != true, do: check_all(enabled)
+    {:noreply, Map.put(state, :wakes_enabled, enabled), :hibernate}
+  end
+
   def handle_info({:hal_c2_shell, {:rows, mc, rows}}, state) when mc == node() do
-    for {id, {"thread", row}} <- rows, due?(row), do: safe_check(id)
-    {:noreply, state}
+    known = state[:wakes_enabled]
+
+    for {id, {"thread", row}} <- rows do
+      if due?(row, gate(known)), do: safe_check(id, known)
+    end
+
+    {:noreply, state, :hibernate}
+  end
+
+  # Settings restarted (`one_for_one`, so this process survived): its watchers
+  # started empty, so watch again, then sweep for an enable not heard of —
+  # still only while the wakes are on, as `due?/2` and `decide/4` also hold.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{settings: ref} = state) do
+    {:noreply, rewatch(state), :hibernate}
+  end
+
+  def handle_info(:watch_settings, %{settings: nil} = state) do
+    {:noreply, rewatch(state), :hibernate}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  defp check_all do
-    for {{mc, id}, {"thread", row}} <- HalC2.Shell.rows(),
-        mc == node(),
-        due?(row),
-        do: safe_check(id)
+  # Watching again after the watch was lost sweeps as before — an off-to-on
+  # turn may have gone unheard meanwhile — and what the wakes are now is
+  # known again. While Settings is still down, what was last heard is kept:
+  # forgetting it would read as never having heard, whose defaults are on.
+  defp rewatch(state) do
+    case watch_settings() do
+      nil ->
+        Map.put(state, :settings, nil)
+
+      ref ->
+        enabled = known_wakes()
+        if enabled, do: check_all(enabled)
+        state |> Map.put(:settings, ref) |> Map.put(:wakes_enabled, enabled)
+    end
   end
 
-  defp safe_check(id) do
-    check(id)
+  # The settings process's monitor, having told it to tell of every change, or
+  # nil (and a retry due) while it is between restarts. Watching by name may
+  # land on the replacement when the monitored one has just gone; its `:DOWN`
+  # then watches the replacement again, which a watcher holds once either way.
+  defp watch_settings do
+    case Process.whereis(HalC2.Settings) do
+      nil ->
+        Process.send_after(self(), :watch_settings, 100)
+        nil
+
+      pid ->
+        ref = Process.monitor(pid)
+        HalC2.Settings.watch(self())
+        ref
+    end
+  end
+
+  # Whether a thread may be woken now, read again for every thread: what this
+  # process last heard of the user's switch (`known`, its `wakes_enabled`)
+  # with the settings' word now. A last-known off holds outright until the
+  # settings say otherwise to this process, whose hearing it sweeps. Anything
+  # else takes the settings' word now, so turning the wakes off while a sweep
+  # or a batch of rows is under way stops it at the next thread, whose news
+  # then waits unheard. While the settings cannot say (their process between
+  # restarts, their table gone) the gate is off, never their defaults, which
+  # read as on: the settings message or the rewatch behind any rows handled
+  # meanwhile then sweeps, so news kept unheard is not lost.
+  defp gate(false), do: false
+  defp gate(_known), do: wakes_on?()
+
+  # What the settings say the wakes are now, or nil while they cannot say.
+  defp known_wakes do
+    case HalC2.Settings.try_get() do
+      {:ok, {settings, _version}} -> settings["pullRequestWakesEnabled"] != false
+      :unavailable -> nil
+    end
+  end
+
+  defp wakes_on?, do: known_wakes() == true
+
+  defp check_all(known) do
+    for {{_mc, id}, {"thread", row}} <-
+          HalC2.Shell.query(mc: :local, kind: "thread", present: "pullRequests") do
+      if due?(row, gate(known)), do: safe_check(id, known)
+    end
+  end
+
+  defp safe_check(id, known) do
+    check(id, known)
   rescue
     error ->
       Logger.warning("pull request wake check for #{id} failed: #{Exception.message(error)}")
@@ -92,13 +212,21 @@ defmodule HalC2.PullRequests.Wakes do
   # row again. A delegated child put away with links left has a handover to finish,
   # whatever it heard: an archived one hears no news. Its row seldom changes; an
   # active child's news completes the handover too.
-  defp due?(row) do
+  defp due?(row, enabled?) do
     away? = row["archivedAt"] != nil or row["settledAt"] != nil
     waiting? = away? or row["activityRunStatus"] != nil
     handing_over? = away? and row["activityRunStatus"] == nil and delegated?(row)
+    # While the user has wakes off (or the settings cannot say), news is
+    # never due (a new link's baseline and a handover still are): it
+    # waits, unheard, for them to come back on. A link whose host plugin
+    # is off is due the same way, for its host to come back on.
+    links = Links.visible(row["pullRequests"] || [])
+    gates = host_gates_of(links)
 
     row["deletedAt"] == nil and
-      Enum.any?(Links.visible(row["pullRequests"] || []), fn link ->
+      Enum.any?(links, fn link ->
+        host_off? = not host_on?(gates, link)
+
         case {link["heard"], link["snapshot"]} do
           {_, nil} ->
             false
@@ -109,7 +237,7 @@ defmodule HalC2.PullRequests.Wakes do
           _ when handing_over? ->
             true
 
-          _ when waiting? ->
+          _ when waiting? or not enabled? or host_off? ->
             false
 
           {heard, snapshot} ->
@@ -121,13 +249,25 @@ defmodule HalC2.PullRequests.Wakes do
   @doc """
   Marks what thread `thread_id` hears of its links' snapshots, and wakes it when that
   is news. Returns `:woken`, `:quiet` (nothing to tell) or `{:error, reason}` when the
-  wake was refused; what needed no telling is marked heard either way.
+  wake was refused; what needed no telling is marked heard either way. The user's
+  switch is read for this check (`gate/1`): a caller without the wakes process
+  takes the settings' word now, the wakes process itself checks with what it
+  last heard, and while the settings cannot say either way nothing is woken,
+  so a settings restart cannot briefly turn the wakes on. Each link's host
+  plugin gate is read for this check too (`host_gates/1`).
   """
-  def check(thread_id) do
+  def check(thread_id), do: check(thread_id, nil)
+
+  defp check(thread_id, known) do
+    # Read inside this thread's check, not once for the sweep or batch it came
+    # with: a switch turned off meanwhile applies from this thread on.
+    enabled? = gate(known)
+    gates = host_gates(thread_id)
+
     HalC2.Streams.transact(thread_id, :thread, fn state ->
       case StreamState.get(state, "thread")[thread_id] do
         nil -> {[], :quiet}
-        thread -> decide(state, thread_id, thread)
+        thread -> decide(state, thread_id, thread, enabled?, gates)
       end
     end)
     |> case do
@@ -142,12 +282,58 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
-  defp decide(state, thread_id, thread) do
+  # The host plugin gate for each served kind among a thread's links, read
+  # before its transact as the user's switch is (`gate/1`), so the decision
+  # itself stays pure. The peek only names the kinds to ask for: a link added
+  # after it is absent from the map and heard as on (`host_on?/2`), and its
+  # first snapshot is only a baseline, so no news of it can be told until a
+  # later check reads the gate with the link there.
+  defp host_gates(thread_id) do
+    HalC2.Streams.read(thread_id, fn state ->
+      case StreamState.get(state, "thread")[thread_id] do
+        nil -> %{}
+        thread -> host_gates_of(Links.of(thread))
+      end
+    end)
+  end
+
+  defp host_gates_of(links),
+    do: HalC2.PullRequests.host_plugin_gates(Enum.map(links, &%{kind: link_kind(&1)}))
+
+  # A kind absent from a `host_plugin_gates/1` map has no plugin serving
+  # it, so it stays always-on.
+  defp host_on?(gates, link), do: Map.get(gates, link_kind(link), true)
+
+  # The host kind a link's gate is asked for: its host's kind, with a Forgejo
+  # server `host_kind/1` cannot name from the hostname alone read off the
+  # link's `/pulls/` URL, as `forgejo?/2` has it. A link that names no host
+  # (an old stored one) takes it from its URL; one that names neither is
+  # no package's, and always on.
+  defp link_kind(link) do
+    host = link_host(link)
+    if forgejo?(host, link["url"]), do: "forgejo", else: HalC2.PullRequests.host_kind(host)
+  end
+
+  defp link_host(%{"host" => host}) when is_binary(host) and host != "", do: host
+
+  defp link_host(link) do
+    case Links.parse_change_request_url(link["url"]) do
+      %{host: host} -> host
+      _ -> link["host"]
+    end
+  end
+
+  defp decide(state, thread_id, thread, enabled?, gates) do
     links = Links.of(thread)
     runs = StreamState.list(state, "run")
     idle? = not Enum.any?(runs, &(&1["status"] in @busy))
-    away? = away?(thread) or (delegated?(thread) and Delegation.quiet?(state))
-    {quiet, told, news} = hear(links, away?, idle?, runs)
+    # Wakes off (or unknown) hears as a settled thread's check does:
+    # baselines only, the news itself left unheard for when they come back on.
+    away? =
+      away?(thread) or not enabled? or
+        (delegated?(thread) and Delegation.quiet?(state))
+
+    {quiet, told, news} = hear_links(links, away?, idle?, runs, gates)
 
     cond do
       news == [] ->
@@ -181,13 +367,17 @@ defmodule HalC2.PullRequests.Wakes do
   What a thread hears of `links`: `{quiet, told, news}`, the links as they are with
   everything heard that needs no telling, as they are once the news is told too, and
   the news as `[{link, changes}]`. Away (settled or archived), a thread hears nothing
-  but a new link's baseline; busy, news waits. `runs` are the thread's, for
-  `changes/3`.
+  but a new link's baseline; busy, news waits; a link whose host plugin is off
+  hears nothing but its baseline either, its news left unheard for when the
+  plugin is on again. `runs` are the thread's, for `changes/3`.
   """
-  def hear(links, away?, idle?, runs \\ []) do
+  def hear(links, away?, idle?, runs \\ []),
+    do: hear_links(links, away?, idle?, runs, host_gates_of(links))
+
+  defp hear_links(links, away?, idle?, runs, gates) do
     {quiet, told, news} =
       Enum.reduce(links, {[], [], []}, fn link, {quiet, told, news} ->
-        case hear_link(link, away?, idle?, runs) do
+        case hear_link(link, away?, idle?, runs, gates) do
           {link, []} -> {[link | quiet], [link | told], news}
           {next, changes} -> {[link | quiet], [next | told], [{link, changes} | news]}
         end
@@ -196,7 +386,7 @@ defmodule HalC2.PullRequests.Wakes do
     {Enum.reverse(quiet), Enum.reverse(told), Enum.reverse(news)}
   end
 
-  defp hear_link(link, away?, idle?, runs) do
+  defp hear_link(link, away?, idle?, runs, gates) do
     heard = link["heard"]
     snapshot = link["snapshot"]
 
@@ -207,11 +397,22 @@ defmodule HalC2.PullRequests.Wakes do
       heard == nil ->
         {Map.put(link, "heard", baseline(snapshot)), []}
 
-      away? ->
+      away? or not host_on?(gates, link) ->
         {link, []}
 
       true ->
-        changes = changes(heard, snapshot, runs)
+        # Comment activity is stamped when it last changed, so an edit counts.
+        # A link heard under the creation-time stamp has no `commentEditAt`:
+        # its first read of an edit-stamped snapshot only re-baselines comment
+        # news, so edits from before it are not woken for.
+        changes =
+          heard
+          |> changes(snapshot, runs)
+          |> then(fn changes ->
+            if Map.has_key?(heard, "commentEditAt") or snapshot["commentStamp"] != "edited",
+              do: changes,
+              else: Enum.reject(changes, &(event(&1) == "comments"))
+          end)
 
         # News of a kind the thread is not subscribed to is heard without telling.
         case Enum.filter(changes, &(event(&1) in subscribed(link))) do
@@ -275,6 +476,18 @@ defmodule HalC2.PullRequests.Wakes do
         |> Map.new(&{&1, held(heard, &1)})
 
       next = heard |> advance(snapshot, consumed) |> Map.merge(kept)
+
+      # Restoring a pending comment's marker on a link heard before comment
+      # edits were stamped must not stamp it from that edit: the marker goes
+      # with the baselined comment time, or the historical edit wakes later.
+      next =
+        if not Map.has_key?(heard, "commentEditAt") and
+             Map.has_key?(kept, "commentActivityAt") do
+          Map.delete(next, "commentEditAt")
+        else
+          next
+        end
+
       Map.put(link, "heard", next)
     else
       link
@@ -351,25 +564,45 @@ defmodule HalC2.PullRequests.Wakes do
   # `activityAt` is the newest review or comment heard; `reviewActivityAt` and
   # `commentActivityAt` the newest of each kind, so news of one kind heard without
   # telling (a subscription to the other) never hides the other's. A link heard
-  # before the kinds were kept apart starts both at `activityAt`.
+  # before the kinds were kept apart starts both at `activityAt`. `commentEditAt`
+  # only marks that the comment marker was written under the edit-time stamp:
+  # present (a time or nil) once a snapshot carrying that stamp (its
+  # `commentStamp`) advanced it. A snapshot synced before the stamp existed
+  # still holds creation times, so advancing over it writes no mark: a boot
+  # check over stored rows must not re-baseline before the first new sync.
   defp advance_activity(next, heard, snapshot) do
     cond do
       Map.has_key?(snapshot, "activity") or Map.has_key?(snapshot, "activities") ->
         all = activities(snapshot)
         newest = fn activities, from -> Enum.reduce(activities, from, &latest(&2, &1["at"])) end
 
-        Enum.reduce(
-          ~w(review comment),
-          Map.put(next, "activityAt", newest.(all, heard["activityAt"])),
-          fn kind, next ->
-            key = kind_key(kind)
-            of_kind = Enum.filter(all, &(kind_key(&1) == key))
-            Map.put(next, key, newest.(of_kind, Map.get(heard, key, heard["activityAt"])))
-          end
-        )
+        advanced =
+          Enum.reduce(
+            ~w(review comment),
+            Map.put(next, "activityAt", newest.(all, heard["activityAt"])),
+            fn kind, next ->
+              key = kind_key(kind)
+              of_kind = Enum.filter(all, &(kind_key(&1) == key))
+              Map.put(next, key, newest.(of_kind, Map.get(heard, key, heard["activityAt"])))
+            end
+          )
+
+        cond do
+          snapshot["commentStamp"] == "edited" ->
+            Map.put(advanced, "commentEditAt", advanced["commentActivityAt"])
+
+          Map.has_key?(heard, "commentEditAt") ->
+            Map.put(advanced, "commentEditAt", heard["commentEditAt"])
+
+          true ->
+            advanced
+        end
 
       Map.has_key?(heard, "activityAt") ->
-        Map.merge(next, Map.take(heard, ~w(activityAt reviewActivityAt commentActivityAt)))
+        Map.merge(
+          next,
+          Map.take(heard, ~w(activityAt reviewActivityAt commentActivityAt commentEditAt))
+        )
 
       true ->
         next
@@ -532,19 +765,32 @@ defmodule HalC2.PullRequests.Wakes do
 
     lines =
       Enum.map(changes, fn
-        :checks_failing -> "- Checks are failing. See which with `gh pr checks #{url}`."
-        :checks_passing -> "- Checks pass again."
-        :conflicting -> "- It conflicts with its base branch."
-        :merged -> "- It was merged."
-        :closed -> "- It was closed without merging."
-        {:left_merge_queue, reason} -> "- " <> left_merge_queue(link, repository, number, reason)
-        {:activity, activity} -> "- " <> said(activity)
+        :checks_failing ->
+          "- Checks are failing. #{failing_checks(link)}See which with `gh pr checks #{url}`."
+
+        :checks_passing ->
+          "- Checks pass again."
+
+        :conflicting ->
+          "- It conflicts with its base branch."
+
+        :merged ->
+          "- It was merged."
+
+        :closed ->
+          "- It was closed without merging."
+
+        {:left_merge_queue, reason} ->
+          "- " <> left_merge_queue(link, repository, number, reason)
+
+        {:activity, activity} ->
+          "- " <> said(activity)
       end)
 
     """
     Pull request #{name(link)} #{url} needs your attention:
     #{Enum.join(lines, "\n")}
-    Read its reviews and comments with `#{api} repos/#{repository}/pulls/#{number}/reviews`, \
+    #{review_state(link)}Read its reviews and comments with `#{api} repos/#{repository}/pulls/#{number}/reviews`, \
     `#{api} repos/#{repository}/pulls/#{number}/comments` and \
     `#{api} repos/#{repository}/issues/#{number}/comments`, and its checks with \
     `gh pr checks #{url}`.\
@@ -563,7 +809,7 @@ defmodule HalC2.PullRequests.Wakes do
     lines =
       Enum.map(changes, fn
         :checks_failing ->
-          "- Checks are failing. Each failing status's `target_url` links its job's log."
+          "- Checks are failing. #{failing_checks(link)}Each failing status's `target_url` links its job's log."
 
         :checks_passing ->
           "- Checks pass again."
@@ -587,7 +833,7 @@ defmodule HalC2.PullRequests.Wakes do
     """
     Pull request #{name(link)} #{link["url"]} needs your attention:
     #{Enum.join(lines, "\n")}
-    Its page #{link["url"]} shows them. Over its API, with the token `fj` signs in \
+    #{review_state(link)}Its page #{link["url"]} shows them. Over its API, with the token `fj` signs in \
     to #{host} with as `Authorization: token <token>`, read its reviews at \
     `#{api}/#{pull}/reviews` (a review's inline comments at \
     `#{api}/#{pull}/reviews/<id>/comments`), its comments at \
@@ -614,6 +860,36 @@ defmodule HalC2.PullRequests.Wakes do
   end
 
   defp left_merge_queue(_link, _repository, _number, _reason), do: "It left the merge queue."
+
+  # The checks that failed, named with their links when the snapshot carries
+  # them (the sync's summary read names them), so the wake itself says what
+  # broke instead of sending the agent to ask the host. Ends with a space for
+  # the sentence that follows it; empty when the snapshot does not name them.
+  defp failing_checks(link) do
+    case get_in(link, ["snapshot", "failedChecks"]) do
+      checks when is_list(checks) and checks != [] ->
+        named =
+          Enum.map_join(checks, ", ", fn check ->
+            if check["url"], do: "#{check["name"]} (#{check["url"]})", else: check["name"]
+          end)
+
+        "Failing checks: #{named}. "
+
+      _ ->
+        ""
+    end
+  end
+
+  # Where its reviews stand overall, as the snapshot's summary read reported
+  # it; its own line, or nothing when the snapshot does not say.
+  defp review_state(link) do
+    case get_in(link, ["snapshot", "reviewDecision"]) do
+      "approved" -> "Review: approved.\n"
+      "changes-requested" -> "Review: changes requested.\n"
+      "review-required" -> "Review: review required.\n"
+      _ -> ""
+    end
+  end
 
   defp said(%{"kind" => "review"} = activity) do
     state = activity["state"] && String.replace(activity["state"], "_", " ")

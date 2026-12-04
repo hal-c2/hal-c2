@@ -21,9 +21,9 @@ API: copy the folder into an MC's `plugins` folder to install it.
 - `mc/`: the MC part.
   - `cliproxyapi.ex` runs or connects, drains the proxy's management API on one
     timer into the topics, and answers the page's calls.
-  - `proxy.ex` runs `cli-proxy-api` through a Port: restarts it after a backoff,
-    stops it by the OS pid it started (and one a dead MC left behind, by its
-    pidfile), never by name.
+  - `proxy.ex` runs `cli-proxy-api` through a Port: restarts it after a backoff
+    (but not on a port another program holds), stops it by the OS pid it started
+    (and one a dead MC left behind, by its pidfile), never by name.
   - `release.ex` is the pinned release, 8.0.79: its download for this machine,
     checked against the release's checksums. A newer release is announced on the
     page, never installed.
@@ -39,11 +39,23 @@ API: copy the folder into an MC's `plugins` folder to install it.
 
 All of it is in the plugin's data folder, never `~/.cli-proxy-api`:
 `management.key` and `client.key`, `config.yaml` (bound to 127.0.0.1,
-`allow-remote: false`, the auth dir below), `auths/` (the accounts),
+`allow-remote: false`, the auth dir below), `port` (the port it picked when the
+settings name none), `auths/` (the accounts),
 `upstream-keys.json` (the proxy's upstream keys, for its next start), `claude/` (the
 Claude home its instance runs with), the downloaded release, `usage.json`, and
 `providers.json`, the ledger of the instances it added. The keys, config and
 ledgers are written `0600`.
+
+## The port
+
+Each MC on a machine runs a proxy of its own, so two MCs (a release and a dev one,
+say) must not share a port. Without a port in the settings, the plugin picks one
+that is free on 127.0.0.1 the first time it runs, keeps it in `port` and uses it from
+then on; an install whose proxy already ran keeps the port in its `config.yaml`. If
+another program takes that port later, the proxy fails to bind once and the plugin
+picks a new one, and the instances move with it. A port set in the settings is the
+user's: if it is taken, the page says so and the proxy is not started again until
+the port or the settings change, or the user retries.
 
 ## The provider instances
 

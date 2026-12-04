@@ -38,13 +38,16 @@ defmodule HalC2.WorktreeSetupTest do
     %{repo: repo}
   end
 
-  defp project(repo, scripts) do
+  defp project(repo, scripts, trusted \\ true) do
     {:ok, _} =
-      HalC2.Projects.mutate(%{
-        "type" => "project.create",
-        "projectId" => "p1",
-        "workspaceRoot" => repo
-      })
+      HalC2.Projects.mutate(
+        %{
+          "type" => "project.create",
+          "projectId" => "p1",
+          "workspaceRoot" => repo
+        },
+        trusted: trusted
+      )
 
     assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
 
@@ -117,6 +120,83 @@ defmodule HalC2.WorktreeSetupTest do
     assert %{"worktreePath" => ^path} = StreamState.get(state, "thread")[thread_id]
     assert [%{"status" => "completed"}] = StreamState.list(state, "run")
     assert [%{"cwd" => ^path}] = StreamState.list(state, "checkpoint-scope")
+  end
+
+  # Exile stops its process with `:kill_timeout` when git is gone but its exit status
+  # never arrives; the fetch is tried again rather than starting from the old ref.
+  test "a fetch whose git never reports its exit is tried again", %{repo: repo, tmp_dir: dir} do
+    %{newer: newer, fetched: fetched, git: git} = hanging_fetches(repo, dir, 1)
+
+    project(repo, [])
+    thread_id = launch("list the files", %{"startFromOrigin" => true})
+    stop_hanging_fetch(dir)
+
+    %{"worktreePath" => path} = await_phase(thread_id, "done")
+    assert File.read!(fetched) == "fetch\nfetch\n"
+    assert {^newer, 0} = git.(~w(rev-parse HEAD), path)
+  end
+
+  test "a fetch whose git twice never reports its exit fails the setup",
+       %{repo: repo, tmp_dir: dir} do
+    %{fetched: fetched} = hanging_fetches(repo, dir, 2)
+
+    project(repo, [])
+    thread_id = launch("list the files", %{"startFromOrigin" => true})
+    stop_hanging_fetch(dir)
+    stop_hanging_fetch(dir)
+
+    assert %{"error" => "Could not fetch \"main\" from \"origin\"" <> _} =
+             await_phase(thread_id, "failed")
+
+    assert File.read!(fetched) == "fetch\nfetch\n"
+  end
+
+  # A repository whose origin has a commit it has not fetched, and a git whose first
+  # `hangs` fetches hang until `stop_hanging_fetch/1` stops their Exile process.
+  defp hanging_fetches(repo, dir, hangs) do
+    upstream = Path.join(dir, "upstream")
+    git = &System.cmd("git", &1, cd: &2, stderr_to_stdout: true)
+    commit = ~w(-c user.email=t@t -c user.name=t commit -q --allow-empty -m)
+    {_, 0} = git.(["clone", "-q", repo, upstream], dir)
+    {_, 0} = git.(~w(remote add origin) ++ [upstream], repo)
+    {_, 0} = git.(~w(fetch -q origin), repo)
+    {_, 0} = git.(commit ++ ["newer"], upstream)
+    {newer, 0} = git.(~w(rev-parse HEAD), upstream)
+
+    [started, fetched] = for name <- ~w(started fetched), do: Path.join(dir, name)
+    {_, 0} = System.cmd("mkfifo", [started])
+    stub = Path.join(dir, "git-hangs")
+
+    File.write!(stub, """
+    #!/bin/sh
+    case "$*" in *" fetch "*)
+      echo fetch >> "#{fetched}"
+      if [ "$(wc -l < "#{fetched}")" -le #{hangs} ]; then echo > "#{started}"; exec sleep 60; fi;;
+    esac
+    exec git "$@"
+    """)
+
+    File.chmod!(stub, 0o755)
+    Application.put_env(:hal_c2, :git_command, stub)
+    on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+    %{newer: newer, fetched: fetched, git: &git.(&1, &2)}
+  end
+
+  # What `:kill_timeout` does to the fetch: its Exile process stops.
+  defp stop_hanging_fetch(dir) do
+    {_, 0} = System.cmd("cat", [Path.join(dir, "started")])
+
+    for pid <- Process.list(),
+        match?({:dictionary, %{"$initial_call": {Exile.Process, _, _}}}, dictionary(pid)),
+        "fetch" in Enum.map(:sys.get_state(pid).args.cmd_with_args, &to_string/1),
+        do: Process.exit(pid, :kill)
+  end
+
+  defp dictionary(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dictionary} -> {:dictionary, Map.new(dictionary)}
+      nil -> nil
+    end
   end
 
   test "a launch retried after a reconnect while its worktree is prepared sends one message",
@@ -199,6 +279,46 @@ defmodule HalC2.WorktreeSetupTest do
 
     path = snapshot["worktreePath"]
     assert File.read!(Path.join(path, "setup.txt")) == "#{repo} #{path}\n"
+  end
+
+  test "an untrusted project defers even a saved setup script", %{repo: repo} do
+    project(
+      repo,
+      [
+        %{
+          "id" => "setup",
+          "name" => "Setup",
+          "command" => "echo ran > setup.txt",
+          "icon" => "configure",
+          "runOnWorktreeCreate" => true,
+          "async" => false
+        }
+      ],
+      false
+    )
+
+    snapshot = launch("list the files") |> await_phase("done")
+
+    assert %{"status" => "skipped", "detail" => detail} =
+             Enum.find(snapshot["stages"], &(&1["id"] == "setup-script"))
+
+    assert detail =~ "project is not trusted"
+    refute File.exists?(Path.join(snapshot["worktreePath"], "setup.txt"))
+  end
+
+  # Regression (#1922 merge queue, WorktreeSetupScriptPropTest): a trusted record with
+  # an id was skipped. Its id is looked up first: a record not stored yet goes by its
+  # own flag, and only a store that cannot be read defers it.
+  test "a trusted record's saved setup script runs unless its store cannot be read",
+       %{repo: repo} do
+    script = %{"command" => "echo a", "name" => "a", "runOnWorktreeCreate" => true}
+    record = %{"id" => "not-stored", "scripts" => [script], "trusted" => true}
+
+    assert HalC2.WorktreeSetup.setup_script(record, repo, repo) == {:run, script}
+
+    stop_supervised!(HalC2.Store)
+    assert {:skip, detail} = HalC2.WorktreeSetup.setup_script(record, repo, repo)
+    assert detail =~ "project is not trusted"
   end
 
   # The repository's own hal-c2.json lists a PowerShell variant after the POSIX one.

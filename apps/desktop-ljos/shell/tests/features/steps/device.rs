@@ -6,7 +6,7 @@
 //! on one socket). The pictures are the committed fixture, a solid red 72x160
 //! H.264 clip, decoded by Ljós's decoder.
 //!
-//! The tab is the desktop's own DevicePanel (qml/HalC2/Bricks), loaded over
+//! The tab is the desktop's own DevicePanel (packages/qml/HalC2/Bricks), loaded over
 //! the right panel's ThreadDevices once the user looks at the thread: the
 //! user's clicks, drags and keys are events on the window, and a step reads
 //! the picture back from what the window painted for DeviceScreen.
@@ -3601,16 +3601,21 @@ fn register_tools(steps: &mut Steps) {
             for feed in feeds(world, "/appstate") {
                 let _ = feed.shutdown(Shutdown::Both);
             }
-            world.sync()?;
-            // The feed is followed again after a wait.
-            for _ in 0..20 {
-                if fake_hub(world).feed_requests > before {
-                    return Ok(());
-                }
-                world.advance(500)?;
-                world.sync()?;
-            }
-            fail!("the feed was not followed again; {}", describe_tools(world))
+            // The shell saw the end once it reads the app in front again,
+            // and its retry is armed from then.
+            let wanted = c[0].clone();
+            world.wait_for_with(|w| tools_view(w)["foreground"] == *wanted, describe_tools)?;
+            // The retry waits 2s on the shell's clock; the request it then
+            // makes reaches the hub on threads of their own, in real time,
+            // so that is waited for, not counted in turns of the clock.
+            world.advance(2000)?;
+            world.wait_for_with(
+                |w| {
+                    w.mc.peek::<FakeHub>()
+                        .is_some_and(|hub| hub.feed_requests > before)
+                },
+                |w| format!("the feed was not followed again; {}", describe_tools(w)),
+            )
         },
     );
     steps.step("\"Foreground\" reads the other app's id", |world, _, _| {

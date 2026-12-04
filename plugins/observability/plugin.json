@@ -1,0 +1,78 @@
+{
+  "id": "observability",
+  "name": "Observability",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Monitor your own HAL-C2: a resource monitor page with live CPU and memory for everything the MC runs, grouped by what it is for, and OTLP export of the trace spans clients send the MC to a collector of your own. HAL-C2 sends no product telemetry to its maintainers; with this plugin your traces go only where you point them, and with it off or absent nothing is sent anywhere (the MC still records spans in its local trace file for Diagnostics).",
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/observability",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "permissions": [
+    {
+      "id": "observability:export",
+      "reason": "To receive the trace spans clients send this MC and export them to the OTLP collector addresses in this plugin's settings, and no other address. Left empty, nothing is exported."
+    },
+    {
+      "id": "diagnostics:read",
+      "reason": "To show the resource monitor: the processes this MC runs with their CPU and memory, its resource history, and whether traces are being recorded. Nothing of it is kept or sent anywhere."
+    }
+  ],
+  "settings": [
+    {
+      "key": "otlpTracesUrl",
+      "label": "OTLP traces endpoint",
+      "type": "text",
+      "default": "",
+      "description": "Where client trace spans are exported as OTLP JSON, such as http://localhost:4318/v1/traces. Left empty, traces are only recorded in the MC's local trace file."
+    },
+    {
+      "key": "otlpMetricsUrl",
+      "label": "OTLP metrics endpoint",
+      "type": "text",
+      "default": "",
+      "description": "Kept for the metrics export the MC does not produce yet; setting it records where metrics will go and the page shows it as configured."
+    },
+    {
+      "key": "otlpLogsUrl",
+      "label": "OTLP logs endpoint",
+      "type": "text",
+      "default": "",
+      "description": "Kept for the log export the MC does not produce yet; setting it records where logs will go and the page shows it as configured."
+    },
+    {
+      "key": "otlpHeaders",
+      "label": "Export headers",
+      "type": "secret",
+      "default": "",
+      "description": "Headers sent with every export, as name=value pairs joined by commas (values URL-decoded), such as a collector's API key. Sent only to the endpoints above."
+    }
+  ],
+  "defaultEnabled": true,
+  "migration": {
+    "fromSettingsKeys": [
+      "observability.otlpTracesUrl",
+      "observability.otlpMetricsUrl",
+      "observability.otlpLogsUrl"
+    ],
+    "moveSettings": {
+      "observability.otlpTracesUrl": "otlpTracesUrl",
+      "observability.otlpMetricsUrl": "otlpMetricsUrl",
+      "observability.otlpLogsUrl": "otlpLogsUrl"
+    },
+    "grantPermissions": ["observability:export", "diagnostics:read"]
+  },
+  "contributes": {
+    "pages": [
+      { "id": "observability", "title": "Resource monitor", "qml": "ui/ResourceMonitorPage.qml" }
+    ],
+    "nodeTypes": [
+      {
+        "type": "exportTraces",
+        "label": "Export traces (OTLP)",
+        "description": "Posts a trace payload as OTLP JSON to a collector of yours.",
+        "permissions": ["observability:export"]
+      }
+    ]
+  }
+}

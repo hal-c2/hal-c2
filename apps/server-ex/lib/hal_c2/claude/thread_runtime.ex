@@ -38,7 +38,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent}
   alias HalC2.StreamState
 
-  @state_version 12
+  @state_version 13
 
   # Claude 5's task tools (`task_tools/2`).
   @task_tools ["TaskCreate", "TaskUpdate", "TaskList"]
@@ -130,6 +130,13 @@ defmodule HalC2.Claude.ThreadRuntime do
   # has no HAL-C2 workers to hand work to, so it keeps its own subagent tool.
   defp mcp(_state, %{sandbox: true} = turn), do: HalC2.OpenShell.Review.mcp(turn)
   defp mcp(state, turn), do: HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
+
+  # The user's own MCP connectors (`HalC2.Mcp.Connectors`), read at launch like
+  # HAL-C2's server: an edit restarts the CLI with the next turn. A sandboxed
+  # review's agent gets none. The launch keeps only their fingerprint, since this
+  # state is snapshotted to disk; the CLI is handed the values as it starts.
+  defp mcp_connectors(_state, %{sandbox: true}), do: []
+  defp mcp_connectors(state, _turn), do: HalC2.Mcp.Connectors.for_thread(state.thread_id)
 
   defp workers_only?(%{sandbox: true}, _mcp), do: false
   defp workers_only?(_turn, mcp), do: HalC2.Mcp.workers_only?(mcp)
@@ -259,7 +266,10 @@ defmodule HalC2.Claude.ThreadRuntime do
   def start_link(thread_id),
     do:
       GenServer.start_link(__MODULE__, thread_id,
-        name: {:via, Registry, {HalC2.Claude.Registry, thread_id}}
+        name: {:via, Registry, {HalC2.Claude.Registry, thread_id}},
+        # A turn's large provider messages would otherwise sit on the heap of a
+        # runtime idle between turns, which never GCs on its own.
+        hibernate_after: 15_000
       )
 
   defp ensure(thread_id) do
@@ -426,16 +436,19 @@ defmodule HalC2.Claude.ThreadRuntime do
     ids = Map.put(turn.ids, :provider_turn, "provider-turn:claudeAgent:#{turn.ids.run}")
     # The CLI also takes its MCP server at launch: a credential renewed since (the old
     # one lapsed, or the project's agent access changed) needs a new process to reach it.
-    # So does another instance of Claude, which runs with its own variables and home.
+    # So does another instance of Claude, which runs with its own variables and home,
+    # and a change of the project's trust, which sets the setting sources it loads.
     launch =
       turn.model
       |> Provider.launch(Map.get(turn, :options, %{}), Entities.instance(ids))
       |> auto_compact(Entities.instance(ids))
       |> with_launch_args(turn, Entities.instance(ids))
       |> Map.put(:mcp, mcp(state, turn))
+      |> Map.put(:mcp_connectors, HalC2.Mcp.Connectors.fingerprint(mcp_connectors(state, turn)))
       |> then(&Map.put(&1, :workers_only, workers_only?(turn, &1.mcp)))
       |> then(&Map.put(&1, :disallowed_tools, disallowed_tools(&1.workers_only, turn)))
       |> Map.put(:instance, Entities.instance(ids))
+      |> Map.put(:trusted, HalC2.Projects.trusted?(turn.project_id))
 
     # Where the turn resumes the conversation, until Claude writes (`kept_head/3`).
     turn =
@@ -1218,11 +1231,32 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:task_list, nil)
        |> Map.put_new(:task_calls, %{})
        |> Map.put_new(:sandbox_spent, nil)
-       |> Map.update!(:launch, &upgrade_launch(&1, state))
+       |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
        |> Map.update!(:requests, &upgrade_requests/1)
+       |> upgrade_turn(Map.get(state, :v, 0))
+       |> fingerprint_turn()
        |> Map.put(:v, @state_version)}
 
-  # A session started before launches recorded their MCP server has the thread's own.
+  # A turn from before v13 did not record whether Claude answered in it, so it may
+  # have: its run keeps room for an answer (`answerless?/1`).
+  defp upgrade_turn(%{turn: %{}} = state, v) when v < 13, do: answered(state)
+  defp upgrade_turn(state, _v), do: state
+
+  # A launch that recorded its connectors' values (before they were fingerprinted)
+  # keeps only their fingerprint, the session's and the running turn's copy alike:
+  # either would be snapshotted again. Connectors are read afresh at session start.
+  defp fingerprinted(%{mcp_connectors: connectors} = launch),
+    do: %{launch | mcp_connectors: HalC2.Mcp.Connectors.fingerprint(connectors)}
+
+  defp fingerprinted(launch), do: launch
+
+  defp fingerprint_turn(%{turn: %{launch: %{} = launch} = turn} = state),
+    do: %{state | turn: %{turn | launch: fingerprinted(launch)}}
+
+  defp fingerprint_turn(state), do: state
+
+  # A session started before launches recorded their MCP server has the thread's own,
+  # and one from before they recorded connectors was started without any.
   # One from before they recorded their instance cannot be told from the latest
   # turn's ids: a start that failed on another instance left those naming it while
   # this CLI still runs on the earlier one (restoring them now cannot repair a
@@ -1231,10 +1265,13 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp upgrade_launch(%{} = launch, %{last_ids: %{} = ids, thread_id: thread_id}) do
     launch
     |> Map.put_new_lazy(:mcp, fn -> HalC2.Mcp.for_agent(thread_id, Entities.instance(ids)) end)
+    |> Map.put_new(:mcp_connectors, [])
     |> Map.put_new(:disallowed_tools, [])
     |> then(&Map.put_new(&1, :workers_only, kept_to_workers?(&1.disallowed_tools)))
     |> Map.put_new(:context_window, 200_000)
     |> Map.put_new(:instance, :unknown)
+    # A session started before workspace trust was started trusted.
+    |> Map.put_new(:trusted, true)
   end
 
   defp upgrade_launch(launch, _state), do: launch
@@ -1929,11 +1966,20 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp new_conversation(turn), do: %{turn | native_thread_id: nil} |> Map.delete(:head)
 
   defp start_session(state, turn) do
+    connectors = mcp_connectors(state, turn)
+    trusted = HalC2.Projects.trusted?(turn.project_id)
+
+    launch =
+      turn.launch
+      |> Map.put(:mcp_connectors, HalC2.Mcp.Connectors.fingerprint(connectors))
+      |> Map.put(:trusted, trusted)
+
     opts = [
       handler: self(),
       model: turn.launch.model,
       effort: turn.launch.effort,
       settings: turn.launch.settings,
+      trusted: trusted,
       permission_mode: permission_mode(turn),
       resume: fork_or(turn, :thread, turn.native_thread_id),
       resume_at: fork_or(turn, :turn, Map.get(turn, :head)),
@@ -1942,6 +1988,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       thinking_display: Map.get(turn.launch, :thinking_summaries, false),
       tools: if(Map.get(turn, :read_only), do: ["Read", "Glob", "Grep"]),
       mcp: turn.launch.mcp,
+      mcp_connectors: connectors,
       mcp_allowed:
         if(Map.get(turn, :read_only) and turn.launch.mcp,
           do: HalC2.Mcp.Tools.read_only_allowed()
@@ -1962,7 +2009,7 @@ defmodule HalC2.Claude.ThreadRuntime do
          state
          | session: session,
            permission_mode: permission_mode(turn),
-           launch: turn.launch,
+           launch: launch,
            sandbox_spent: spent
        }}
     end
@@ -1984,7 +2031,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        Keyword.merge(opts,
          add_dirs: [],
          sandbox: sandbox,
-         command: HalC2.OpenShell.Review.command("claudeAgent")
+         command: HalC2.OpenShell.Review.command(turn, "claudeAgent")
        )}
     end
   end
@@ -2100,7 +2147,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     case state.turn do
       %{prompt: %{} = prompt} ->
-        if echoes_prompt?(result, prompt), do: message(result, state), else: state
+        if echoes_prompt?(result, prompt), do: message(result, state), else: answered(state)
 
       _ ->
         state
@@ -2115,7 +2162,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        when not state.interrupted do
     if other_turn?(result, prompt) do
       Logger.info("claude result for a turn of its own: #{inspect(result["origin"])}")
-      state
+      answered(state)
     else
       message(result, state)
     end
@@ -2282,8 +2329,11 @@ defmodule HalC2.Claude.ThreadRuntime do
           state,
           "failed",
           "Claude acknowledged the message but never started a turn for it.",
-          # The process and the work it runs in the background are untouched.
-          keep_background: true
+          # The process and the work it runs in the background are untouched. With
+          # nothing else in the run answered, no answer is coming, which the run
+          # records (`Handoff.room/3`).
+          keep_background: true,
+          never_started: answerless?(state)
         )
 
       _ ->
@@ -2408,8 +2458,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     %{state | session_id: session_id}
   end
 
+  # An answer is under way from its first partial message: should the prompt end
+  # unstarted first, its size is still never reported (`answerless?/1`).
   defp claude_message(%{"type" => "stream_event", "event" => event}, state),
-    do: stream_event(event, state)
+    do: stream_event(event, answered(state))
 
   defp claude_message(
          %{"type" => "assistant", "message" => %{"id" => id, "content" => content}} = message,
@@ -2417,6 +2469,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        ) do
     # The last assistant message is where a rollback to this turn resumes. Once Claude
     # writes, the turn no longer sits where it resumed the conversation (`kept_head/3`).
+    state = answered(state)
+
     state =
       if uuid = message["uuid"],
         do: update_in(state.turn, &(&1 |> Map.put(:head, uuid) |> Map.delete(:resumed_at))),
@@ -2470,7 +2524,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp claude_message(%{"type" => "user", "message" => %{"content" => content}} = message, state)
        when is_list(content) do
     state =
-      Enum.reduce(content, state, fn
+      Enum.reduce(content, moved_to_background(state, content, message["tool_use_result"]), fn
         %{"type" => "tool_result", "tool_use_id" => tool_id} = result, state ->
           tool_result(state, tool_id, result)
 
@@ -2618,6 +2672,33 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp claude_message(_message, state), do: state
+
+  # A foreground command that outlived its timeout goes on in the background: its result
+  # names the task it became (`tool_use_result.backgroundTaskId`), and the command is
+  # background work from then on, as a `run_in_background` launch is (#1507). Claude's
+  # `task_updated` for the move names only the task, which a foreground command's start
+  # left unmapped, and may come either side of the result.
+  defp moved_to_background(state, [%{"type" => "tool_result", "tool_use_id" => tool}], %{
+         "backgroundTaskId" => task_id
+       })
+       when is_binary(task_id) and task_id != "" do
+    cond do
+      state.work[tool] ->
+        %{state | tasks: Map.put(state.tasks, task_id, tool)}
+
+      match?(%{kind: :command}, state.items[tool]) ->
+        %{
+          state
+          | work: Map.put(state.work, tool, %{sub: nil, item: nil, background: true}),
+            tasks: Map.put(state.tasks, task_id, tool)
+        }
+
+      true ->
+        state
+    end
+  end
+
+  defp moved_to_background(state, _content, _result), do: state
 
   # --- the goal (`/goal`) ---------------------------------------------------------------
   # In SDK mode Claude reports its goal only in the transcript: a synthetic answer to
@@ -3373,7 +3454,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     structured = @terminal_errors[reason]
 
     gateway_reset = gateway_reset(result, api_status)
-    limits = if gateway_reset, do: %{gateway: gateway_reset}, else: limits
+    limits = if gateway_reset, do: Map.put(limits, :gateway, gateway_reset), else: limits
 
     # Claude ends a turn on a full context window as a `blocking_limit` too: that is a
     # usage limit only with rate-limit evidence (Upstream #19848).
@@ -3419,16 +3500,17 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # A gateway (9router and the like) wraps Claude's 429 as a 503 `rate_limit_error` that
-  # names its cooldown, "(reset after 1h 2m 3s)". The reset is that long from now; a cooldown of zero or one that cannot be
-  # read is no usage limit.
-  defp gateway_reset(result, 503) do
+  # names its cooldown, "(reset after 1h 2m 3s)", or reports the 429 directly with the
+  # same words. The reset is that long from now; a cooldown of zero or one that cannot be
+  # read is no usage limit. A 503 must name the rate limit, or it is a provider error.
+  defp gateway_reset(result, status) when status in [429, 503] do
     text =
       Enum.join(
         [result["result"] | List.wrap(result["errors"])] |> Enum.filter(&is_binary/1),
         " "
       )
 
-    with true <- text =~ "rate_limit_error",
+    with true <- status == 429 or text =~ "rate_limit_error",
          [_, cooldown] <- Regex.run(~r/\(reset after ((?:\d+[hms] ?)+)\)/, text),
          seconds when seconds > 0 <- cooldown_seconds(cooldown) do
       reset_at(System.system_time(:second) + seconds)
@@ -4183,6 +4265,17 @@ defmodule HalC2.Claude.ThreadRuntime do
     end)
   end
 
+  # Whether nothing in the turn could have been answered, its prompt unstarted: Claude
+  # neither wrote nor began a message in it, ended no turn of its own, runs no wake,
+  # and was sent no steer. An answer's size is otherwise never reported, as only the
+  # result that ends the user's turn reports one (`record_usage/2`).
+  defp answerless?(%{turn: turn, wake: wake}) do
+    not Map.get(turn, :answered, false) and not match?(%{open: true}, wake) and
+      Map.get(turn.prompt, :steers, []) == []
+  end
+
+  defp answered(state), do: put_in(state.turn[:answered], true)
+
   defp end_turn(state, status, failure, opts \\ []) do
     state = flush(state)
 
@@ -4208,6 +4301,22 @@ defmodule HalC2.Claude.ThreadRuntime do
             &Map.put(&1, "nativeTurnRef", Entities.provider_ref(head, "claudeAgent"))
           ),
           kept_head(state.turn, status, stream)
+        ]
+      end)
+    end
+
+    # Claude's own word that it never started a turn for the prompt, recorded on the
+    # run before it ends: no answer or usage report follows, so the handoff's room
+    # keeps no reserve for one (`HalC2.Orchestration.Handoff.room/3`).
+    if opts[:never_started] do
+      commit(state, fn stream ->
+        [
+          Orchestration.upsert(
+            stream,
+            "run",
+            state.turn.ids.run,
+            &Map.put(&1, "turnNeverStarted", true)
+          )
         ]
       end)
     end

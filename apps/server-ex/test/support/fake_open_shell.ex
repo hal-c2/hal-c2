@@ -31,7 +31,10 @@ defmodule HalC2.Test.FakeOpenShell do
   `:unspecified`, `{:accepted, n}` (the sandbox goes after `n` more GetSandbox
   calls, or never for `:never`) or `:replaced` (another sandbox takes its name), and
   `:delete_provider`: how DeleteProvider answers, `:completed` (the default),
-  `:accepted` (the provider stays) or `:unspecified`.
+  `:accepted` (the provider stays) or `:unspecified`, and `:max_input`: a number of
+  bytes past which a command's stdin ends it with exit status 74 and no output, as
+  0.1.7's supervisor does once more input arrives than it queues (4 MiB) for a
+  command that has read none of it (none by default).
 
   As 0.1.7's, it starts with no provider profiles (`:profiles`, a list of
   `%ProviderProfile{}`, puts some there as if imported), and CreateProvider refuses
@@ -217,6 +220,10 @@ defmodule HalC2.Test.FakeOpenShell do
 
   def sandboxes(%{store: store}), do: Agent.get(store, & &1.sandboxes)
 
+  @doc "Takes a sandbox out of the fake's store as if its review had ended."
+  def delete_sandbox(%{store: store}, name),
+    do: Agent.update(store, &update_in(&1.sandboxes, fn all -> Map.delete(all, name) end))
+
   @doc "Puts a provider in the fake's store as if someone had created it."
   def put_provider(%{store: store}, name, labels) do
     entry = %{type: "openai", credentials: %{}, labels: labels}
@@ -233,6 +240,14 @@ defmodule HalC2.Test.FakeOpenShell do
   """
   def failing(%{store: store}, methods),
     do: Agent.update(store, &Map.put(&1, :failing, methods))
+
+  @doc """
+  Makes the next calls of `methods` (gRPC names, one call per entry) do their work
+  and answer DEADLINE_EXCEEDED, as a gateway whose answer came after the caller's
+  deadline; `[]` heals it.
+  """
+  def lose(%{store: store}, methods),
+    do: Agent.update(store, &Map.put(&1, :lost, methods))
 
   @doc "The providers in the fake's store, by name: `%{type, credentials, labels}`."
   def providers(%{store: store}), do: Agent.get(store, & &1.providers)
@@ -407,11 +422,33 @@ defmodule HalC2.Test.FakeOpenShell do
         true ->
           {:ok, body, conn} = read_body(conn)
           [message] = frames(body) |> elem(0)
-          unary(conn, method, message, config)
+          unary(lost(conn, method, config), method, message, config)
       end
     end
 
     def call(conn, _config), do: send_resp(conn, 404, "")
+
+    # A call `FakeOpenShell.lose/2` named answers DEADLINE_EXCEEDED, whatever it did.
+    defp lost(conn, method, config) do
+      lost =
+        Agent.get_and_update(config.store, fn store ->
+          methods = store[:lost] || []
+
+          if method in methods,
+            do: {true, Map.put(store, :lost, List.delete(methods, method))},
+            else: {false, store}
+        end)
+
+      if lost do
+        register_before_send(conn, fn conn ->
+          %{conn | resp_body: ""}
+          |> put_resp_header("grpc-status", "4")
+          |> put_resp_header("grpc-message", "Deadline expired before operation could complete")
+        end)
+      else
+        conn
+      end
+    end
 
     defp unary(conn, "Health", _body, config),
       do:
@@ -463,8 +500,7 @@ defmodule HalC2.Test.FakeOpenShell do
       request = Pb.CreateSandboxRequest.decode(body)
       notify(config, "CreateSandbox", request)
       # How long the caller waits: 0.1.7 answers once the sandbox's images are pulled.
-      if pid = Map.get(config, :notify),
-        do: send(pid, {:openshell_timeout, "CreateSandbox", get_req_header(conn, "grpc-timeout")})
+      waits(conn, config, "CreateSandbox")
 
       sandbox = FakeOpenShell.sandbox(request.name, request.labels)
       policy = request.spec && request.spec.policy
@@ -534,6 +570,7 @@ defmodule HalC2.Test.FakeOpenShell do
     defp unary(conn, "CreateProvider", body, config) do
       %{provider: provider} = request = Pb.CreateProviderRequest.decode(body)
       notify(config, "CreateProvider", request)
+      waits(conn, config, "CreateProvider")
 
       entry = %{
         type: provider.type,
@@ -582,6 +619,7 @@ defmodule HalC2.Test.FakeOpenShell do
     defp unary(conn, "ImportProviderProfiles", body, config) do
       request = Pb.ImportProviderProfilesRequest.decode(body)
       notify(config, "ImportProviderProfiles", request)
+      waits(conn, config, "ImportProviderProfiles")
       profiles = Enum.map(request.profiles, & &1.profile)
       taken = Agent.get(config.store, & &1.profiles)
 
@@ -612,6 +650,7 @@ defmodule HalC2.Test.FakeOpenShell do
 
     defp unary(conn, "ListProviders", body, config) do
       request = Pb.ListProvidersRequest.decode(body)
+      notify(config, "ListProviders", request)
 
       wanted =
         for pair <- String.split(request.label_selector, ",", trim: true), into: %{} do
@@ -863,16 +902,29 @@ defmodule HalC2.Test.FakeOpenShell do
             |> put_resp_header("content-type", "application/grpc")
             |> send_chunked(200)
 
-          io = %{conn: conn, buffer: buffer, pending: rest, eof: false}
+          io = %{
+            conn: conn,
+            buffer: buffer,
+            pending: rest,
+            eof: false,
+            taken: 0,
+            max_input: config[:max_input]
+          }
+
           Process.put(:fake_io, io)
           # The sandbox's policy, for the proxy `HalC2.Test.FakeSandbox` puts in front of
           # what its agents send.
           Process.put(:fake_policy, Agent.get(config.store, & &1.policies[start.sandbox]))
           # A handler of three arguments also gets the start request (its workdir and
           # environment).
-          case Map.get(config, :exec, &echo/2) do
-            run when is_function(run, 3) -> run.(start.command, io_funs(), start)
-            run -> run.(start.command, io_funs())
+          try do
+            case Map.get(config, :exec, &echo/2) do
+              run when is_function(run, 3) -> run.(start.command, io_funs(), start)
+              run -> run.(start.command, io_funs())
+            end
+          catch
+            # More input than `:max_input`: the command was ended with 74.
+            :throw, :input_refused -> :ok
           end
 
           Process.get(:fake_io).conn
@@ -917,7 +969,7 @@ defmodule HalC2.Test.FakeOpenShell do
         %{pending: [next | rest]} ->
           Process.put(:fake_io, %{io | pending: rest})
           %Pb.ExecSandboxInput{payload: payload} = Pb.ExecSandboxInput.decode(next)
-          payload
+          taken(payload)
 
         %{eof: true} ->
           :eof
@@ -935,6 +987,23 @@ defmodule HalC2.Test.FakeOpenShell do
           end
       end
     end
+
+    # Counts the command's stdin against `:max_input`; past it, the command ends with
+    # exit status 74 and nothing on stderr, and its handler runs no further.
+    defp taken({:stdin, data} = payload) do
+      io = Process.get(:fake_io)
+      io = %{io | taken: io.taken + byte_size(data)}
+      Process.put(:fake_io, io)
+
+      if io.max_input && io.taken > io.max_input do
+        event(%Pb.ExecSandboxEvent{payload: {:exit, %Pb.ExecSandboxExit{exit_code: 74}}})
+        throw(:input_refused)
+      end
+
+      payload
+    end
+
+    defp taken(payload), do: payload
 
     defp event(event) do
       io = Process.get(:fake_io)
@@ -992,6 +1061,12 @@ defmodule HalC2.Test.FakeOpenShell do
       |> put_resp_header("grpc-status", Integer.to_string(status))
       |> put_resp_header("grpc-message", message)
       |> send_resp(200, "")
+    end
+
+    # How long the caller of a call it may wait long for waits, by its gRPC header.
+    defp waits(conn, config, method) do
+      if pid = Map.get(config, :notify),
+        do: send(pid, {:openshell_timeout, method, get_req_header(conn, "grpc-timeout")})
     end
 
     defp notify(config, method, request) do

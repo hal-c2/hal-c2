@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Build the desktop-ljos release into release/: hal-c2-ljos (its QML compiled in) with the desktop host, Node and MC (release:mc) it runs, laid out as it is installed"
+#MISE description="Build the desktop-ljos release into release/: hal-c2-ljos (its QML compiled in) with Node and the MC (release:mc) it runs, laid out as it is installed"
 #MISE dir="{{config_root}}"
 #MISE depends=["release:mc"]
 set -euo pipefail
@@ -23,20 +23,95 @@ if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
 fi
 target="${CARGO_TARGET_DIR:-$PWD/apps/desktop-ljos/target}/release"
 
+read -r _ version <apps/server-ex/_build/prod/rel/hal_c2/releases/start_erl.data || true # no trailing newline
+[[ -n ${version:-} ]] || { echo "release:desktop-ljos: no MC release version in start_erl.data" >&2; exit 1; }
+
 # HAL_C2_RELEASE makes it the installed app (src/main.rs): its own app id, and
 # the host and Node read from beside the executable instead of this checkout. The
 # QML is compiled into it (build.rs's pack), so the release ships none.
-(cd apps/desktop-ljos && HAL_C2_RELEASE=1 mise exec -- cargo build --locked --release -q -p hal_c2_shell --bins)
+# HAL_C2_VERSION is the version the app reports and its updater compares
+# against: the release's, which its asset names carry, not the crate's.
+# HAL_C2_UPDATE_FEED is the releases list its updater reads (src/desktop_update.rs);
+# without one a release never offers an update.
+feed="${HAL_C2_UPDATE_FEED:-https://api.github.com/repos/${GITHUB_REPOSITORY:-hal-c2/hal-c2}/releases}"
+(cd apps/desktop-ljos && HAL_C2_RELEASE=1 HAL_C2_VERSION="$version" HAL_C2_UPDATE_FEED="$feed" \
+  mise exec -- cargo build --locked --release -q -p hal_c2_shell --bins)
+# What the updater compares against the feed must be the version the assets
+# are named for, or a release would offer itself (or nothing) as an update.
+reported="$("$target/hal-c2-ljos" --version)"
+[[ $reported == "$version" ]] || { echo "release:desktop-ljos: the build reports '$reported', want '$version'" >&2; exit 1; }
 
-read -r _ version <apps/server-ex/_build/prod/rel/hal_c2/releases/start_erl.data || true # no trailing newline
+# The CEF the build used, held to the reviewed digest before anything is
+# staged. The cef crate's build script (the download-cef crate) downloads
+# CEF's distribution archive into $CEF_PATH/<version> and unpacks it there;
+# a release ships only the archive apps/desktop-ljos/scripts/runtime-digests.json
+# names for this platform, byte for byte. No other CEF_PATH layout is
+# accepted: an archive or distribution placed there by hand fails here.
+[[ -n ${CEF_PATH:-} ]] || { echo "release:desktop-ljos: CEF_PATH is not set" >&2; exit 1; }
+cef_version="$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}' apps/desktop-ljos/Cargo.lock)"
+[[ -n $cef_version ]] || { echo "release:desktop-ljos: no cef version in apps/desktop-ljos/Cargo.lock" >&2; exit 1; }
+cef_digest_version="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).cef.version' apps/desktop-ljos/scripts/runtime-digests.json)"
+[[ $cef_digest_version == "$cef_version" ]] || {
+  echo "release:desktop-ljos: runtime-digests.json records CEF $cef_digest_version, Cargo.lock pins $cef_version; record the new archive's digest (docs/operations/release.md)" >&2
+  exit 1
+}
+cef_archive="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).cef.platforms[process.argv[2]]?.archive ?? ""' apps/desktop-ljos/scripts/runtime-digests.json "$platform")"
+cef_sha256="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).cef.platforms[process.argv[2]]?.sha256 ?? ""' apps/desktop-ljos/scripts/runtime-digests.json "$platform")"
+[[ -n $cef_archive && -n $cef_sha256 ]] || { echo "release:desktop-ljos: runtime-digests.json has no CEF digest for $platform" >&2; exit 1; }
+cef_file="$CEF_PATH/$cef_version/$cef_archive"
+[[ -f $cef_file ]] || { echo "release:desktop-ljos: no CEF archive at $cef_file" >&2; exit 1; }
+if command -v sha256sum >/dev/null; then
+  cef_actual="$(sha256sum "$cef_file" | cut -d' ' -f1)"
+else
+  cef_actual="$(shasum -a 256 "$cef_file" | cut -d' ' -f1)"
+fi
+[[ $cef_actual == "$cef_sha256" ]] || {
+  echo "release:desktop-ljos: $cef_file has sha256 $cef_actual, runtime-digests.json records $cef_sha256" >&2
+  exit 1
+}
+case "$platform" in
+  linux-x64) cef_dist_name=cef_linux_x86_64 ;;
+  linux-arm64) cef_dist_name=cef_linux_aarch64 ;;
+  darwin-arm64) cef_dist_name=cef_macos_aarch64 ;;
+  darwin-x64) cef_dist_name=cef_macos_x86_64 ;;
+esac
+[[ -z ${cef_dist_name:-} || -d $CEF_PATH/$cef_version/$cef_dist_name ]] || {
+  echo "release:desktop-ljos: no CEF distribution at $CEF_PATH/$cef_version/$cef_dist_name" >&2
+  exit 1
+}
+
 out="release/hal-c2-ljos-$version-$platform"
 rm -rf "$out"
 if [[ $os == Darwin ]]; then
-  # Its own bundle beside desktop-qt's HAL-C2.app, as the Dock names an app by its bundle.
+  # On macOS CEF is a framework inside the app's bundle and starts its other
+  # processes from helper apps of their own: Ljós's ljos-webengine-bundle
+  # makes that bundle around the executable (plain files; the tool itself
+  # needs no CEF), with CEF's framework from where the cef crate's build
+  # downloaded it ($CEF_PATH, which mise.toml sets). Its own bundle beside
+  # desktop-qt's HAL-C2.app, as the Dock names an app by its bundle.
+  #
+  # Keep this in step with how `mise run desktop-ljos` runs on macOS
+  # (mise-tasks/desktop-ljos), which will need the same bundle before a dev
+  # shell's browser tabs can load there.
+  (cd apps/desktop-ljos && mise exec -- cargo build --locked --release -q -p ljos_webengine --bin ljos-webengine-bundle)
+  # The framework of the CEF the binary was built against: exactly the
+  # distribution the cef crate's build script unpacked below CEF_PATH for
+  # Cargo.lock's version, verified above against runtime-digests.json. A
+  # distribution named directly by CEF_PATH is not accepted in a release.
+  cef_arch="$(uname -m)"
+  [[ $cef_arch != arm64 ]] || cef_arch=aarch64
+  cef_dist="$CEF_PATH/$cef_version/cef_macos_$cef_arch"
+  framework="$cef_dist/Chromium Embedded Framework.framework"
+  [[ -d $framework ]] || { echo "release:desktop-ljos: no CEF framework at $framework" >&2; exit 1; }
+  mkdir -p "$out"
+  "$target/ljos-webengine-bundle" --id io.github.halc2.desktop-ljos --framework "$framework" --out "$out" "$target/hal-c2-ljos" >/dev/null
+  mv "$out/hal-c2-ljos.app" "$out/HAL-C2 Ljós.app"
   app="$out/HAL-C2 Ljós.app/Contents"
   bin="$app/MacOS"
   share="$app/Resources/hal-c2"
-  mkdir -p "$bin" "$app/Resources"
+  mkdir -p "$app/Resources"
+  # The app's own name, identifier and icon over the bundle tool's plist;
+  # the helper apps keep theirs (<id>.helper…).
   cp apps/desktop-ljos/shell/macos/Info.plist "$app/Info.plist"
   plutil -replace CFBundleName -string "HAL-C2 Ljós" "$app/Info.plist"
   plutil -replace CFBundleDisplayName -string "HAL-C2 Ljós" "$app/Info.plist"
@@ -48,9 +123,6 @@ if [[ $os == Darwin ]]; then
   done
   iconutil -c icns "$set" -o "$app/Resources/AppIcon.icns"
   rm -r "$(dirname "$set")"
-  # CEF loads from a bundle Ljós's ljos-webengine-bundle makes, which this does not
-  # make yet, so browser tabs show no pages (apps/desktop-ljos/README.md).
-  cp "$target/hal-c2-ljos" "$bin/"
 else
   bin="$out/bin"
   share="$out/share/hal-c2"
@@ -65,10 +137,19 @@ else
     "$target/chrome-sandbox" "$target/CREDITS.html" "$bin/"
   shopt -u nullglob
   cp -R "$target/locales" "$bin/"
+  # CEF ships them unstripped: libcef.so is 1.48 GB, about 1 GB of it debug
+  # info, and 278 MB stripped. The originals under CEF_PATH keep their symbols,
+  # with the same build id, for symbolising a crash.
+  for lib in libcef.so libvk_swiftshader.so libvulkan.so.1; do
+    [[ ! -f $bin/$lib ]] || strip --strip-unneeded "$bin/$lib"
+  done
 fi
 
-# The host, Node, the MC and the licenses, as desktop-qt's packages stage them.
-node apps/desktop-qt/scripts/stage-runtime.mjs "$share"
+# Node and the MC beside the binary (no Node host: the shell launches the
+# MC itself), staged by this app's own script.
+HAL_C2_RELEASE=1 node apps/desktop-ljos/scripts/stage-runtime.mjs "$share"
+# This app's license manifest, from its Cargo.lock and CEF.
+node apps/desktop-ljos/scripts/third-party-licenses.ts "$share/licenses/third-party-licenses.json"
 if [[ $os == Linux ]]; then
   # Snap Shot: GNOME's extension and the KDE Plasma and Hyprland capture helpers,
   # where src/snap_shot finds them beside bin/.
@@ -80,8 +161,11 @@ if [[ $os == Linux ]]; then
     cp "${CARGO_TARGET_DIR:-native/$helper-snap-shot/target}/release/hal-c2-$helper-snap-shot" "$share/$helper-capture/"
   done
 else
-  # Apple silicon runs only signed code; the bundle changed after the linker signed the binary.
+  # Apple silicon runs only signed code; the bundle changed after the linker
+  # signed the binary, so sign the whole bundle as staged (the CEF framework
+  # and its helper apps with it) and check the seal holds.
   codesign --force --deep --sign - "$out/HAL-C2 Ljós.app"
+  codesign --verify --deep --strict "$out/HAL-C2 Ljós.app"
 fi
 
 # Fails when a QML file of the checkout is missing from the pack the binary carries.

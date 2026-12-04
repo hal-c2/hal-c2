@@ -59,6 +59,8 @@ export type ScheduledTasksShape = { readonly type: "scheduledTasks"; readonly mc
 /** Pairing links and clients of the MC the socket is connected to. */
 export type AuthAccessShape = { readonly type: "authAccess" };
 export type ProjectClonesShape = { readonly type: "projectClones"; readonly mc: string };
+/** The OpenShell operation Settings runs (`HalC2.OpenShell.Operations`), at once and on every step. */
+export type OpenShellShape = { readonly type: "openShell"; readonly mc: string };
 export type PreviewShape = { readonly type: "preview"; readonly mc: string };
 export type ResourceTelemetryShape = { readonly type: "resourceTelemetry"; readonly mc: string };
 export type LocalServersShape = { readonly type: "localServers"; readonly mc: string };
@@ -66,6 +68,8 @@ export type LocalServersShape = { readonly type: "localServers"; readonly mc: st
 export type DevicesShape = { readonly type: "devices"; readonly mc: string };
 /** An MC's Slack connection (`SlackStatus`), at once and on every change. */
 export type SlackShape = { readonly type: "slack"; readonly mc: string };
+/** An MC's AWS connections (`AwsStatus`), at once and on every change. */
+export type AwsShape = { readonly type: "aws"; readonly mc: string };
 /** Who else is on an open page of a Space: being subscribed is being on the page. */
 export type SpacePresenceShape = {
   readonly type: "spacePresence";
@@ -104,11 +108,13 @@ export type Shape =
   | ScheduledTasksShape
   | AuthAccessShape
   | ProjectClonesShape
+  | OpenShellShape
   | PreviewShape
   | ResourceTelemetryShape
   | LocalServersShape
   | DevicesShape
   | SlackShape
+  | AwsShape
   | SpacePresenceShape
   | PreviewAutomationShape
   | PullRequestRefreshesShape

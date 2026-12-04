@@ -5,7 +5,7 @@
 #   apps/server-ex/lib/hal_c2/project_environment.ex (loaders, precedence, the notice)
 #   apps/server-ex/lib/hal_c2/settings.ex (projectEnvironment and projectEnvironmentFile are project-scoped)
 #   packages/contracts/src/settings.ts (projectEnvironment, projectEnvironmentFile)
-#   apps/desktop-qt/src/native/ProjectSettingsController.cpp, apps/desktop-qt/qml/HalC2/Bricks/ProjectSettings.qml
+#   apps/desktop-qt/src/native/ProjectSettingsController.cpp, packages/qml/HalC2/Bricks/ProjectSettings.qml
 #   apps/tui/src/host/sections/projects.ts
 #   Decisions:
 #   - Off by default: loading runs the checkout's own configuration, so it is trusted per project.
@@ -69,6 +69,17 @@ Feature: Loading a project's environment into agent sessions
     When a Codex thread in "shop" runs a turn
     Then the session starts anyway and the turn completes
     And the thread shows the project environment was not loaded and to run "direnv allow"
+
+  # Each client draws the notice as any system notice in its timeline; no client runner
+  # drives a provider turn in an untrusted project yet.
+  @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  Scenario: An untrusted project does not run mise or direnv for a provider session
+    Given "shop" is marked untrusted
+    And "shop" loads its environment from mise and direnv
+    And the checkout of "shop" has an .envrc direnv has not allowed
+    When a Codex thread in "shop" runs a turn
+    Then the session starts anyway and the turn completes
+    And the thread shows the project environment was deferred because the project is untrusted
 
   @mc
   Scenario: The project's environment cannot replace a variable HAL-C2 sets for the session

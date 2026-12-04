@@ -54,13 +54,20 @@ export interface SectionHost {
   readonly client: TuiClient;
   /** Rebuild the page from `page()` (after data arrived or the user changed something). */
   readonly refresh: () => void;
-  /** Ask for one line of text; `submit` gets it trimmed. */
+  /** Ask for one line of text; `submit` gets it trimmed unless `trim` is false. */
   readonly ask: (
-    field: { readonly label: string; readonly value?: string; readonly placeholder?: string },
+    field: {
+      readonly label: string;
+      readonly value?: string;
+      readonly placeholder?: string;
+      readonly trim?: boolean;
+    },
     submit: (text: string) => void,
   ) => void;
   /** Ask a yes / no question before doing something that cannot be undone. */
   readonly confirm: (question: string, yes: () => void, no?: () => void) => void;
+  /** Withdraw the open field or question: what it was about is gone. */
+  readonly dismiss: () => void;
   /** Keep `settled()` waiting on a call this section started. */
   readonly track: <T>(promise: Promise<T>) => Promise<T>;
   /** The status row's message. */
@@ -267,6 +274,7 @@ export function createSettingsSections(ctx: {
     value: string;
     placeholder: string;
     seq: number;
+    trim: boolean;
     submit: (text: string) => void;
   } | null = null;
   let question: { text: string; yes: () => void; no: (() => void) | undefined } | null = null;
@@ -347,6 +355,7 @@ export function createSettingsSections(ctx: {
         value: input.value ?? "",
         placeholder: input.placeholder ?? "",
         seq: ++inputSeq,
+        trim: input.trim !== false,
         submit,
       };
       syncMode();
@@ -355,6 +364,13 @@ export function createSettingsSections(ctx: {
     confirm: (text, yes, no) => {
       if (current?.id !== id) return;
       question = { text, yes, no };
+      syncMode();
+      publish();
+    },
+    dismiss: () => {
+      if (current?.id !== id || (!field && !question)) return;
+      field = null;
+      question = null;
       syncMode();
       publish();
     },
@@ -468,7 +484,8 @@ export function createSettingsSections(ctx: {
           field = null;
           syncMode();
           const text = field$(payload, "text");
-          asked.submit(typeof text === "string" ? text.trim() : "");
+          const typed = typeof text === "string" ? text : "";
+          asked.submit(asked.trim ? typed.trim() : typed);
           publish();
           return true;
         }

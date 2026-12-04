@@ -41,8 +41,13 @@ defmodule HalC2.Web.Protocol do
       open device sessions (`DeviceServiceState`), then the whole state on every change
     * `{"type": "slack", "mc": n}`: that MC's Slack connection (`SlackStatus`), then
       again on every change
+    * `{"type": "aws", "mc": n}`: that MC's AWS connections (`AwsStatus`), then
+      again on every change
     * `{"type": "projectClones", "mc": n}`: that MC's project clones in
       progress (`ProjectCloneSnapshot[]`), then the whole list on every change
+    * `{"type": "openShell", "mc": n}`: the OpenShell operation that MC's Settings
+      runs, or ran last (`OpenShellOperationState`, `HalC2.OpenShell.Operations`),
+      then again on every step and its outcome
     * `{"type": "scheduledTasks", "mc": n}`: that MC's scheduled tasks, then
       the whole list again whenever one changes
     * `{"type": "backgroundPolicy", "mc": n}`: that MC's background policy
@@ -141,6 +146,7 @@ defmodule HalC2.Web.Protocol do
       {"t": "scheduledTasks", "id", "tasks"} (ScheduledTask[])
       {"t": "backgroundPolicy", "id", "policy"} (BackgroundPolicySnapshot)
       {"t": "projectClones", "id", "clones"} (ProjectCloneSnapshot[])
+      {"t": "openShell", "id", "operation"} (OpenShellOperationState)
       {"t": "preview", "id", "event"} (PreviewEvent)
       {"t": "previewAutomation", "id", "event"} (PreviewAutomationStreamEvent)
       {"t": "end", "id"}   (the shape is over; unsubscribed)
@@ -149,6 +155,7 @@ defmodule HalC2.Web.Protocol do
       {"t": "localServers", "id", "list"} (DiscoveredLocalServerList)
       {"t": "devices", "id", "state"} (DeviceServiceState)
       {"t": "slack", "id", "status"} (SlackStatus)
+      {"t": "aws", "id", "status"} (AwsStatus)
       {"t": "pullRequestRefreshes", "id", "revision"} (non-negative integer)
       {"t": "plugins", "id", "plugins"} (PluginEntry[])
       {"t": "plugin", "id", "topic", "value"} (what the plugin published)
@@ -206,13 +213,14 @@ defmodule HalC2.Web.Protocol do
 
   # The shapes a client may name by environment. The rest are about the MC a client
   # talks to (shell, authAccess) or administer one MC's host (serverUpdate,
-  # desktopUpdateControl, resourceTelemetry, localServers, devices, slack, preview,
+  # desktopUpdateControl, resourceTelemetry, localServers, devices, slack, aws, preview,
   # previewAutomation, scheduledTasks, backgroundPolicy, providerInstall),
   # and are asked of that MC by name. projectClones is routed because a client
-  # starts a clone on any environment with a routed rpc and follows it there. A
+  # starts a clone on any environment with a routed rpc and follows it there, and
+  # openShell for the same reason: Settings runs an operation on its environment. A
   # plugin's UI parts follow the environment the plugin is installed on.
   @routed ~w(stream terminal terminals config vcs gitAction worktreeSetup providerAuth
-             pullRequestRefreshes projectClones plugins plugin spacePresence)
+             pullRequestRefreshes projectClones openShell plugins plugin spacePresence)
 
   @doc "The shape types a client may name by environment rather than MC."
   def routed, do: @routed
@@ -352,8 +360,16 @@ defmodule HalC2.Web.Protocol do
     with {:ok, mc} <- known_mc(mc, mcs), do: {:ok, {:slack, mc}}
   end
 
+  defp decode_shape(%{"type" => "aws", "mc" => mc}, mcs) do
+    with {:ok, mc} <- known_mc(mc, mcs), do: {:ok, {:aws, mc}}
+  end
+
   defp decode_shape(%{"type" => "projectClones", "mc" => mc}, mcs) do
     with {:ok, mc} <- known_mc(mc, mcs), do: {:ok, {:project_clones, mc}}
+  end
+
+  defp decode_shape(%{"type" => "openShell", "mc" => mc}, mcs) do
+    with {:ok, mc} <- known_mc(mc, mcs), do: {:ok, {:openshell, mc}}
   end
 
   defp decode_shape(%{"type" => "scheduledTasks", "mc" => mc}, mcs) do

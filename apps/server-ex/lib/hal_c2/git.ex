@@ -29,27 +29,55 @@ defmodule HalC2.Git do
     # A checkout's own `core.fsmonitor` names a program `git status` would run:
     # repository configuration never picks a program for the MC to execute.
     # `env -u` execs git in its place, so a pid or group taken for git stays git's.
-    unset = Enum.flat_map(opts[:unset] || [], &["-u", &1])
+    unset_names = opts[:unset] || []
+    unset = Enum.flat_map(unset_names, &["-u", &1])
+
+    # A port leaves out a variable whose value is empty, so `env` sets those: git
+    # refuses a `GIT_CONFIG_KEY_<n>` whose `GIT_CONFIG_VALUE_<n>` is missing, and an
+    # empty value (`credential.helper =`, which drops the helpers before it) is real.
+    # The last value of a name is the one it gets, and a name unset stays unset.
+    {empty, env} =
+      [{"GIT_OPTIONAL_LOCKS", "0"} | opts[:env] || []]
+      |> Enum.reverse()
+      |> Enum.uniq_by(&elem(&1, 0))
+      |> Enum.reverse()
+      |> Enum.split_with(&match?({_, ""}, &1))
+
+    prefix =
+      unset ++
+        for {name, ""} <- empty, name not in unset_names, do: name <> "="
 
     argv =
-      if(unset == [], do: [], else: ["env" | unset]) ++
+      if(prefix == [], do: [], else: ["env" | prefix]) ++
         [
           Application.get_env(:hal_c2, :git_command, "git"),
           "-c",
           "safe.bareRepository=explicit",
           "-c",
-          "core.fsmonitor=false" | args
+          "core.fsmonitor=false",
+          # The MC reads git's output (and shows some of it to the writer model), so a
+          # checkout's colour setting must never colour it. `color.ui` alone does
+          # not win over the per-command settings, so those are switched off too.
+          "-c",
+          "color.ui=false",
+          "-c",
+          "color.diff=false",
+          "-c",
+          "color.status=false",
+          "-c",
+          "color.branch=false",
+          "-c",
+          "color.grep=false" | args
         ]
 
-    opts =
-      Keyword.update(
-        opts,
-        :env,
-        [{"GIT_OPTIONAL_LOCKS", "0"}],
-        &[{"GIT_OPTIONAL_LOCKS", "0"} | &1]
-      )
+    opts = Keyword.put(opts, :env, env)
 
-    run = fn argv -> within(opts[:timeout], fn -> stream("git", argv, cwd, opts) end) end
+    # Always in a task, also without a timeout: Exile's process is linked to the one
+    # streaming, and when it stops abnormally (`:kill_timeout`, git gone but its exit
+    # status never delivered) that link would take the caller down with it.
+    run = fn argv ->
+      within(opts[:timeout] || :infinity, fn -> stream("git", argv, cwd, opts) end)
+    end
 
     key = opts[:stop_children]
 
@@ -66,7 +94,16 @@ defmodule HalC2.Git do
   # and says it where `stop_children/1` can find it when the caller was killed instead.
   defp stopping_children(key, argv, run) do
     File.mkdir_p!(Path.dirname(children_file(key)))
-    result = run.(["sh", "-c", ~s(echo $$ > "$0"; exec "$@"), children_file(key) | argv])
+
+    result =
+      try do
+        run.(["sh", "-c", ~s(echo $$ > "$0"; exec "$@"), children_file(key) | argv])
+      catch
+        # The caller is stopping (`within/2`): what git started goes first.
+        :exit, reason ->
+          stop_children(key)
+          exit(reason)
+      end
 
     if match?({:ok, {:ok, _}}, result),
       do: File.rm(children_file(key)),
@@ -110,8 +147,11 @@ defmodule HalC2.Git do
 
   # Killing the task takes the program with it: Exile stops a process its owner
   # left, and the task stays linked so killing the caller takes both. Exits are
-  # trapped around the yield, so a task that exits abnormally reports
-  # `{:exit, reason}` here instead of taking the caller with it.
+  # trapped around the wait, so a task that exits abnormally reports
+  # `{:exit, reason}` here instead of taking the caller with it. A caller that did
+  # not trap exits itself still stops on another process's exit signal (its
+  # supervisor's `:shutdown`, a linked owner's crash) as it would have, taking the
+  # task with it, rather than carrying on once the task is done.
   @doc """
   Runs `fun` in a task given `ms` to finish (`nil` runs it in place):
   `{:ok, result}`, `{:exit, reason}` or `:timeout`.
@@ -123,11 +163,7 @@ defmodule HalC2.Git do
     task = Task.async(fun)
 
     try do
-      case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
-        {:ok, result} -> {:ok, result}
-        {:exit, reason} -> {:exit, reason}
-        nil -> :timeout
-      end
+      await(task, ms, trap)
     after
       receive do
         {:EXIT, pid, _reason} when pid == task.pid -> :ok
@@ -136,6 +172,38 @@ defmodule HalC2.Git do
       end
 
       Process.flag(:trap_exit, trap)
+
+      # An exit signal that came after the task's result is a message now; a caller
+      # that did not trap exits stops on it as it would have.
+      unless trap do
+        receive do
+          {:EXIT, from, reason} when from != task.pid and reason != :normal -> exit(reason)
+        after
+          0 -> :ok
+        end
+      end
+    end
+  end
+
+  defp await(%Task{ref: ref, pid: pid} = task, ms, trap) do
+    receive do
+      {^ref, result} ->
+        Process.demonitor(ref, [:flush])
+        {:ok, result}
+
+      {:DOWN, ^ref, _, _, reason} ->
+        {:exit, reason}
+
+      {:EXIT, from, reason} when from != pid and not trap and reason != :normal ->
+        Task.shutdown(task, :brutal_kill)
+        exit(reason)
+    after
+      ms ->
+        case Task.shutdown(task, :brutal_kill) do
+          {:ok, result} -> {:ok, result}
+          {:exit, reason} -> {:exit, reason}
+          nil -> :timeout
+        end
     end
   end
 
@@ -208,6 +276,42 @@ defmodule HalC2.Git do
     :exit, reason -> {:error, "#{name} did not exit: #{inspect(reason)}"}
   end
 
+  # Tracing is off, as a trace of a fetch can carry its credentials into an error.
+  @untraced ~w(GIT_TRACE GIT_TRACE_CURL GIT_TRACE_CURL_NO_DATA GIT_CURL_VERBOSE
+               GIT_TRACE_PACKET GIT_TRACE_PACKFILE GIT_TRACE_SETUP GIT_TRACE2
+               GIT_TRACE2_EVENT GIT_TRACE2_PERF)
+
+  @doc """
+  `run/3`'s `:env` and `:unset` for git in a repository the MC keeps for itself, such
+  as the code review plugin's clones: the user's git config is left out (its
+  `insteadOf` can turn an HTTPS address into SSH, and its hooks have no business
+  there), git never prompts, an inherited `GIT_SSL_NO_VERIFY` does not turn off a
+  server's certificate check, nor `GIT_CONFIG` point `git config` at another file
+  than the one a fetch reads, and tracing is off.
+
+  `repository` is the directory git runs in, or nil (`git init`). One with no `.git` in
+  it is a bare repository and is named to git (`GIT_DIR`), as `run/3` has git look
+  for none on its own.
+  """
+  def isolated(repository) do
+    bare =
+      if repository && not File.exists?(Path.join(repository, ".git")),
+        do: [{"GIT_DIR", repository}],
+        else: []
+
+    [
+      env:
+        bare ++
+          [
+            {"GIT_TERMINAL_PROMPT", "0"},
+            {"GIT_CONFIG_GLOBAL", "/dev/null"},
+            {"GIT_CONFIG_NOSYSTEM", "1"},
+            {"GIT_TRACE_REDACT", "1"}
+          ],
+      unset: ["GIT_CONFIG", "GIT_SSL_NO_VERIFY" | @untraced]
+    ]
+  end
+
   @doc "Runs git and returns its stdout when it exits 0."
   @spec ok(Path.t(), [String.t()], keyword) :: {:ok, binary} | {:error, term}
   def ok(cwd, args, opts \\ []) do
@@ -231,8 +335,9 @@ defmodule HalC2.Git do
   end
 
   @doc """
-  The branch this one merges into: its gh-merge-base, the remote's default
-  branch, then main or master; remote-tracking refs preferred.
+  The branch this one merges into: its gh-merge-base, the branch it tracks when
+  that is another branch (it was cut from it), the remote's default branch,
+  then main or master; remote-tracking refs preferred.
   """
   def base_branch(root, branch) do
     configured = git_line(root, ["config", "--get", "branch.#{branch}.gh-merge-base"])
@@ -252,7 +357,25 @@ defmodule HalC2.Git do
           _ -> nil
         end
 
-    [configured, default, "main", "master"]
+    # A branch tracking another branch was cut from it, so that branch is its
+    # base; tracking its own name (or itself under a remote's prefix) says nothing.
+    # The tracked ref keeps its remote ("upstream/develop"), so the candidate loop
+    # cannot substitute the primary remote's branch of the same name.
+    tracked =
+      case upstream(root, branch) do
+        %{remote: nil, ref: name} ->
+          if same_branch?(root, branch, name), do: nil, else: name
+
+        %{remote: remote, ref: ref} ->
+          if same_branch?(root, branch, String.replace_prefix(ref, "#{remote}/", "")),
+            do: nil,
+            else: ref
+
+        _ ->
+          nil
+      end
+
+    [configured, tracked, default, "main", "master"]
     |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.map(fn candidate ->
       candidate
@@ -267,6 +390,8 @@ defmodule HalC2.Git do
     |> Enum.reject(&(&1 == "" or &1 == branch))
     |> Enum.find_value(fn candidate ->
       cond do
+        # A candidate that already names its remote ("upstream/develop") is that ref.
+        ref?(root, "refs/remotes/#{candidate}") -> candidate
         remote && ref?(root, "refs/remotes/#{remote}/#{candidate}") -> "#{remote}/#{candidate}"
         ref?(root, "refs/heads/#{candidate}") -> candidate
         true -> nil
@@ -295,14 +420,25 @@ defmodule HalC2.Git do
 
   @doc "`origin` when it exists, else the first remote, or nil."
   def primary_remote(root) do
-    case ok(root, ["remote"]) do
-      {:ok, out} ->
-        remotes = String.split(out, "\n", trim: true)
-        if "origin" in remotes, do: "origin", else: List.first(remotes)
+    remotes = remotes(root)
+    if "origin" in remotes, do: "origin", else: List.first(remotes)
+  end
 
-      _ ->
-        nil
+  @doc "The repository's remote names, or [] when it has none or git fails."
+  def remotes(root) do
+    case ok(root, ["remote"]) do
+      {:ok, out} -> String.split(out, "\n", trim: true)
+      _ -> []
     end
+  end
+
+  @doc """
+  Whether the local `branch` is the branch `name` itself: named `name`, or `name` under
+  a remote's prefix ("upstream/effect-atom" for "effect-atom" when "upstream" is a
+  remote). Any other prefix ("fix/main" for "main") names a branch of its own.
+  """
+  def same_branch?(root, branch, name) do
+    branch == name or Enum.any?(remotes(root), &(branch == "#{&1}/#{name}"))
   end
 
   @doc """

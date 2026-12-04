@@ -1,8 +1,8 @@
 name: desktop-ljos
 
-# The Ljós desktop (apps/desktop-ljos): a Rust shell that loads desktop-qt's
-# QML bricks unchanged. It builds and tests from its own Cargo workspace; the
-# Qt desktop builds in desktop-qt.yml.
+# The Ljós desktop (apps/desktop-ljos): a Rust shell that loads the shared
+# QML bricks (packages/qml) unchanged. It builds and tests from its own
+# Cargo workspace.
 
 on:
   push:
@@ -10,15 +10,10 @@ on:
       - main
     paths: &paths
       - "apps/desktop-ljos/**"
-      # What the shell loads or embeds at build and test time: the bricks, the
-      # sounds and themes (src/native), the MC's version, the plugins' files,
-      # the code colouring crate (native/syntax), and the two files the
-      # features runner reads to learn desktop-qt's scenario list
-      # (tst_Features.cpp, tst_Scenarios.qml).
-      - "apps/desktop-qt/qml/**"
-      - "apps/desktop-qt/src/native/**"
-      - "apps/desktop-qt/tests/native/tst_Features.cpp"
-      - "apps/desktop-qt/tests/tst_Scenarios.qml"
+      # What the shell loads or embeds at build and test time: the bricks and
+      # themes (packages/qml), the MC's version, the plugins' files, and the
+      # code colouring crate (native/syntax).
+      - "packages/qml/**"
       - "apps/server-ex/VERSION"
       - "features/**"
       - "plugins/**"
@@ -57,7 +52,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           # The shell's code colouring is a path dependency there.
           sparse-checkout: |
@@ -80,7 +75,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - &checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           sparse-checkout: |
             /*
@@ -113,7 +108,7 @@ jobs:
       # Rust cache covers the lock) fetches them from codeberg.org, which
       # sometimes refuses.
       - &zig-packages
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/zig/p
           key: zig-packages-${{ steps.zig.outputs.ghostty }}
@@ -133,7 +128,7 @@ jobs:
       - &cef
         name: Restore CEF
         id: cef
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/cef
           key: cef-${{ steps.cef-version.outputs.version }}
@@ -147,7 +142,7 @@ jobs:
 
       # A cache here is 1 to 2 GB and a new Cargo.lock makes a new set of them,
       # against the repo's 10 GB: only main saves, and the rest restore from it.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop-ljos
           shared-key: clippy
@@ -170,7 +165,7 @@ jobs:
       - &cef-save
         name: Save CEF
         if: always() && steps.cef-strip.outputs.fetched == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/cef
           key: ${{ steps.cef.outputs.cache-primary-key }}
@@ -188,7 +183,7 @@ jobs:
       - *cef
       - *packages
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop-ljos
           shared-key: release
@@ -214,7 +209,7 @@ jobs:
             fi
           done
 
-      # Compiles desktop-qt's bricks and the shell's own QML against the
+      # Compiles the bricks and the shell's own QML against the
       # shell's native types; fails when a file does not compile.
       - run: cargo run --release -q -p hal_c2_shell -- --check
 
@@ -248,7 +243,7 @@ jobs:
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh dbus mesa-vulkan-drivers fonts-dejavu-core fonts-liberation'
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop-ljos
           shared-key: test
@@ -276,7 +271,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        # desktop-qt's scenarios, by domain (features/), about 400 to 550
+        # The desktop scenarios, by domain (features/), about 400 to 550
         # scenarios a shard. Each shard runs its globs and fails when a
         # scenario RATCHET holds in them stops passing. A domain in none of
         # them is never run: add it here when features/ gains one.
@@ -288,7 +283,7 @@ jobs:
           - name: threads
             globs: "threads/* preview/* providers/* space/*"
           - name: composer
-            globs: "composer/* files/* mc/* plugins/*"
+            globs: "composer/* files/* mc/* plugins/* flows/*"
           - name: timeline
             globs: "timeline/* source-control/* terminal/* planning/*"
     steps:
@@ -304,7 +299,7 @@ jobs:
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh dbus mesa-vulkan-drivers fonts-dejavu-core'
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop-ljos
           shared-key: test

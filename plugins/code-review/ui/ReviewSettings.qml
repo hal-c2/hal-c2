@@ -387,6 +387,12 @@ ColumnLayout {
             description: qsTr("Review a pull request again when its head changes after a review.")
         }
 
+        Toggle {
+            key: "reviewRebases"
+            title: qsTr("Review rebases")
+            description: qsTr("Review a new push again even when it only rebases the change already reviewed.")
+        }
+
         SettingsField {
             title: qsTr("Trusted logins")
             description: qsTr("Logins, separated by commas. Besides the repository's members and collaborators, these may have their pull requests reviewed and ask for reviews. Approve anyone else's pull request on the Reviews page.")
@@ -516,10 +522,38 @@ ColumnLayout {
             }
         }
 
+        // Reviews run in a sandbox, and fail rather than run here when they cannot:
+        // an agent that cannot run in one fails every review it would sandbox.
+        Label {
+            objectName: "codeReviewSandboxAgent"
+            Layout.fillWidth: true
+            visible: settings.provider !== null && settings.provider.sandboxable === false
+            text: settings.values.reviewTrustedOnThisMachine === true
+                ? qsTr("%1 cannot run in a sandbox yet, so reviews of pull requests HAL-C2 does not trust fail. Pick Claude or Codex to review them.").arg(settings.provider?.name ?? "")
+                : qsTr("Every review runs in a sandbox, which %1 cannot run in yet, so its reviews fail. Pick Claude or Codex.").arg(settings.provider?.name ?? "")
+            color: settings.errorColor
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.type.body.size
+        }
+
+        // An agent that can run in a sandbox may still have no way to its model there,
+        // a sign-in with no API key above all; the MC says why, and what to pick instead.
+        Label {
+            objectName: "codeReviewSandboxRoute"
+            Layout.fillWidth: true
+            visible: settings.provider !== null && settings.provider.sandboxable !== false && !!settings.provider.sandboxRefusal
+            text: settings.values.reviewTrustedOnThisMachine === true
+                ? qsTr("Reviews of pull requests HAL-C2 does not trust run in a sandbox, where %1 fails: %2").arg(settings.provider?.name ?? "").arg(settings.provider?.sandboxRefusal ?? "")
+                : qsTr("Every review runs in a sandbox, where %1 fails: %2").arg(settings.provider?.name ?? "").arg(settings.provider?.sandboxRefusal ?? "")
+            color: settings.errorColor
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.type.body.size
+        }
+
         Toggle {
-            key: "sandboxEveryReview"
-            title: qsTr("Sandbox every review")
-            description: qsTr("Run every review in an OpenShell sandbox. Off, only reviews of pull requests HAL-C2 does not trust run in one: those opened by someone who is not a member, collaborator or trusted login, or whose commits come from someone else's fork. Needs OpenShell on this MC, and Claude or Codex with an API key.")
+            key: "reviewTrustedOnThisMachine"
+            title: qsTr("Review trusted pull requests on this machine")
+            description: qsTr("Off, every review runs in an OpenShell sandbox, with Claude or Codex and an API key; Settings → Review sandboxes shows whether this MC can make one. On, reviews of pull requests HAL-C2 trusts run here, with their tool to report and none of HAL-C2's others: the pull request's code and text then reach this machine, its files and its credentials. A pull request opened by someone who is not a member, collaborator or trusted login, or whose commits come from someone else's fork, is reviewed in a sandbox either way.")
         }
 
         // Side by side where they fit, one under the other on a narrow screen.
@@ -672,6 +706,20 @@ ColumnLayout {
                     value: (settings.values.publishingByRepository ?? {})[publishing.modelData] ?? ""
                     onPicked: value => settings.setFor("publishingByRepository", publishing.modelData, value === "" ? undefined : value)
                 }
+            }
+        }
+
+        SettingsField {
+            title: qsTr("Review heading")
+            description: qsTr("The first line of every posted review. Leave empty for none.")
+
+            ShellTextField {
+                objectName: "codeReviewSetting:heading"
+                Accessible.name: qsTr("Review heading")
+                Accessible.description: qsTr("The first line of every posted review. Leave empty for none.")
+                implicitWidth: 240
+                text: settings.values.heading ?? ""
+                onTextEdited: settings.set("heading", text)
             }
         }
 

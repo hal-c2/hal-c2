@@ -1,0 +1,455 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import HalC2.Shell
+
+// Settings → Project, natively (ProjectSettingsController's `projectSettings`):
+// the picked project's name, icon, checkouts and removal, then how new threads
+// start there, or with no project picked, on the selected environments.
+SettingsPage {
+    id: page
+
+    readonly property var settings: Shell.state.projectSettings ?? null
+    readonly property bool ready: settings?.status === "ready"
+    readonly property bool editable: Shell.state.settingsScope?.editable ?? false
+    readonly property bool projectScope: (Shell.state.settingsScope?.kind ?? "all") === "project"
+    readonly property color muted: Theme.palette.color("inkTertiary", "#a1a1aa")
+    readonly property color warning: Theme.palette.color("warningForeground", "#fbbf24")
+
+    function send(name, payload) {
+        Shell.dispatch("projectSettings." + name, payload ?? {});
+    }
+
+    objectName: "projectSettings"
+    title: projectScope ? qsTr("Project") : qsTr("New threads")
+
+    // Inline components cannot see `page`; the ones that need it are handed it.
+    component Heading: SettingsHeading {}
+
+    component Caption: Label {
+        Layout.fillWidth: true
+        color: Theme.palette.color("inkTertiary", "#a1a1aa")
+        font.pixelSize: Theme.type.meta.size
+        wrapMode: Text.Wrap
+    }
+
+    // A row: its title, what it does, and its control on the right.
+    component Row: RowLayout {
+        id: row
+
+        required property ProjectSettings project
+        property string title
+        property string description
+        property bool mixed: false
+        property string resetKey: ""
+        property bool resettable: false
+        default property alias control: controls.data
+        // What explains the row further, under its description.
+        property alias details: details.data
+
+        Layout.fillWidth: true
+        spacing: Theme.space.md
+
+        ColumnLayout {
+            id: words
+
+            Layout.fillWidth: true
+            spacing: Theme.space.xxs
+
+            RowLayout {
+                id: heading
+
+                spacing: Theme.space.sm
+
+                Label {
+                    text: row.title
+                    color: row.project.foreground
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
+                }
+
+                ShellButton {
+                    objectName: "reset"
+                    visible: row.resetKey.length > 0 && row.resettable && row.project.editable
+                    subtle: true
+                    text: row.project.projectScope ? qsTr("Inherit") : qsTr("Reset")
+                    onClicked: row.project.send("reset", { key: row.resetKey })
+                }
+            }
+
+            Label {
+                objectName: "mixed"
+                visible: row.mixed
+                text: qsTr("Mixed across selected machines")
+                color: row.project.warning
+                font.pixelSize: Theme.type.meta.size
+            }
+
+            Caption {
+                id: describing
+
+                objectName: "description"
+                visible: text.length > 0
+                text: row.description
+            }
+
+            ColumnLayout {
+                id: details
+
+                Layout.fillWidth: true
+                visible: children.length > 0
+                spacing: Theme.space.xs
+            }
+        }
+
+        // Centred on the title and description, not on the details under them.
+        RowLayout {
+            id: controls
+
+            Layout.alignment: details.visible ? Qt.AlignTop : Qt.AlignVCenter
+            Layout.topMargin: details.visible ? Math.max(0, Math.round((heading.implicitHeight + (describing.visible ? words.spacing + describing.implicitHeight : 0) - implicitHeight) / 2)) : 0
+            spacing: Theme.space.sm
+        }
+    }
+
+    // How new threads start: one of a default's options.
+    component Choice: Row {
+        id: choice
+
+        property string name
+        readonly property var entry: choice.project.settings?.[choice.name] ?? null
+
+        objectName: choice.name
+        mixed: choice.entry?.mixed ?? false
+        resetKey: choice.name
+        resettable: choice.entry?.resettable ?? false
+
+        ShellComboBox {
+            objectName: "control"
+            enabled: choice.project.editable
+            outline: true
+            implicitWidth: 200
+            model: (choice.entry?.options ?? []).map(option => option.label)
+            currentIndex: (choice.entry?.options ?? []).findIndex(option => option.value === choice.entry?.value)
+            displayText: choice.entry?.label ?? ""
+            Accessible.name: choice.title
+            onActivated: index => choice.project.send(choice.name, { value: choice.entry.options[index].value })
+        }
+    }
+
+    SettingsScopeSentence {}
+
+    Caption {
+        objectName: "message"
+        visible: text.length > 0
+        text: page.settings?.message ?? ""
+    }
+
+    ColumnLayout {
+        objectName: "identity"
+        visible: page.ready
+        Layout.fillWidth: true
+        spacing: Theme.space.md
+
+        Heading { text: qsTr("Project") }
+
+        Row {
+            project: page
+            objectName: "name"
+            title: qsTr("Name")
+            description: qsTr("How the project shows in the sidebar, on every checkout in this scope.")
+
+            TextField {
+                id: nameField
+
+                objectName: "control"
+                implicitWidth: 240
+                enabled: page.editable
+                text: page.settings?.name ?? ""
+                selectByMouse: true
+                Accessible.name: qsTr("Project name")
+                onEditingFinished: {
+                    if (text.trim() !== (page.settings?.name ?? "")) page.send("rename", { title: text });
+                    else text = Qt.binding(() => page.settings?.name ?? "");
+                }
+            }
+        }
+
+        Row {
+            project: page
+            objectName: "trust"
+            title: qsTr("Workspace trust")
+            description: page.settings?.trusted === false
+                         ? qsTr("Untrusted. Setup scripts, project actions and repository environment commands are deferred.")
+                         : qsTr("Trusted. Repository-supplied setup scripts, actions and environment commands may run.")
+
+            ShellButton {
+                objectName: "control"
+                enabled: page.editable
+                text: page.settings?.trusted === false ? qsTr("Trust project") : qsTr("Mark untrusted")
+                onClicked: page.send("trust", { value: page.settings?.trusted === false })
+            }
+        }
+
+        Row {
+            project: page
+            objectName: "icon"
+            title: qsTr("Icon")
+            description: page.settings?.icon?.custom ? qsTr("Current: %1").arg(page.settings.icon.label)
+                                                  : qsTr("Automatic, from the project's favicon when it has one.")
+
+            ProjectIcon {
+                objectName: "preview"
+                size: 20
+                icon: Shell.state.projectIcons?.[page.settings?.checkouts?.[0]?.key ?? ""] ?? null
+            }
+
+            ShellButton {
+                objectName: "choose"
+                enabled: page.editable
+                subtle: true
+                text: qsTr("Choose…")
+                onClicked: Shell.dispatch("projectIcon.open", {
+                    projectKey: page.settings?.checkouts?.[0]?.key ?? "",
+                    name: page.settings?.name ?? ""
+                })
+            }
+
+            TextField {
+                objectName: "emoji"
+                implicitWidth: 64
+                enabled: page.editable
+                text: page.settings?.icon?.emoji ?? ""
+                placeholderText: qsTr("Emoji")
+                Accessible.name: qsTr("Project icon emoji")
+                onEditingFinished: {
+                    if (text.trim().length > 0 && text.trim() !== (page.settings?.icon?.emoji ?? "")) page.send("icon", { emoji: text.trim() });
+                }
+            }
+
+            ShellButton {
+                objectName: "automatic"
+                visible: page.settings?.icon?.custom ?? false
+                enabled: page.editable
+                subtle: true
+                text: qsTr("Use automatic")
+                onClicked: page.send("icon", {})
+            }
+        }
+
+        ColumnLayout {
+            objectName: "checkouts"
+            visible: (page.settings?.checkouts ?? []).length > 1
+            Layout.fillWidth: true
+            spacing: Theme.space.sm
+
+            Heading { text: qsTr("Checkouts") }
+
+            Repeater {
+                model: page.settings?.checkouts ?? []
+
+                delegate: RowLayout {
+                    id: checkout
+
+                    required property var modelData
+                    objectName: "checkout:" + modelData.key
+                    Layout.fillWidth: true
+                    spacing: Theme.space.sm
+
+                    Label {
+                        text: checkout.modelData.environment
+                        color: page.foreground
+                        font.pixelSize: Theme.type.body.size
+                        font.weight: Font.Medium
+                    }
+
+                    Caption {
+                        text: checkout.modelData.path
+                        font.family: "monospace"
+                        elide: Text.ElideMiddle
+                        wrapMode: Text.NoWrap
+                    }
+
+                    ShellButton {
+                        objectName: "remove"
+                        enabled: page.editable
+                        subtle: true
+                        text: qsTr("Remove")
+                        Accessible.name: qsTr("Remove the checkout on %1").arg(checkout.modelData.environment)
+                        onClicked: page.send("remove", { key: checkout.modelData.key })
+                    }
+                }
+            }
+        }
+
+        Row {
+            project: page
+            objectName: "removal"
+            title: page.settings?.removal?.title ?? ""
+            description: page.settings?.removal?.description ?? ""
+
+            ShellButton {
+                objectName: "control"
+                enabled: page.editable
+                tint: Theme.palette.color("errorForeground", "#ef4444")
+                text: page.settings?.removal?.button ?? ""
+                onClicked: page.send("remove")
+            }
+        }
+    }
+
+    Heading { text: qsTr("New threads") }
+
+    Caption {
+        visible: !(page.settings?.available ?? false)
+        text: qsTr("Connect an environment in this scope to change how its threads start.")
+    }
+
+    Row {
+        project: page
+        objectName: "model"
+        title: qsTr("Default model")
+        description: page.settings?.model?.none ? qsTr("No provider is ready on this environment.")
+                                             : qsTr("Automatic uses the provider's own default.")
+        mixed: page.settings?.model?.mixed ?? false
+        resetKey: "model"
+        resettable: page.settings?.model?.resettable ?? false
+
+        ShellComboBox {
+            objectName: "control"
+            enabled: page.editable && (page.settings?.available ?? false)
+            outline: true
+            implicitWidth: 260
+            readonly property var models: page.settings?.model?.models ?? []
+            model: [qsTr("Automatic")].concat(models.map(model => model.label))
+            currentIndex: page.settings?.model?.automatic ? 0 : models.findIndex(model => model.key === page.settings?.model?.value) + 1
+            displayText: page.settings?.model?.label ?? ""
+            Accessible.name: qsTr("Default model")
+            onActivated: index => page.send("model", { key: index === 0 ? "" : models[index - 1].key })
+        }
+
+        // Where the default model comes from: the layers it resolves through, and
+        // from an environment's view the projects that override it.
+        details: ColumnLayout {
+            id: sources
+
+            readonly property var inheritance: page.settings?.model?.inheritance ?? null
+
+            objectName: "modelSources"
+            Layout.fillWidth: true
+            spacing: Theme.space.xs
+
+            // A link under the description of what it explains, flush with its words.
+            ShellButton {
+                objectName: "inspect"
+                subtle: true
+                implicitHeight: Theme.control.sm
+                leftPadding: 0
+                rightPadding: 0
+                hoverFill: "transparent"
+                font.pixelSize: Theme.type.meta.size
+                font.weight: Font.Normal
+                font.underline: hovered
+                tint: Theme.palette.color("inkSecondary", "#b8bdc7")
+                text: sources.inheritance === null ? qsTr("Where this comes from") : qsTr("Hide where this comes from")
+                onClicked: page.send("inspect", { key: sources.inheritance === null ? "model" : "" })
+            }
+
+            Repeater {
+                model: sources.inheritance?.layers ?? []
+
+                delegate: Caption {
+                    required property var modelData
+
+                    objectName: "layer:" + modelData.key
+                    color: modelData.effective ? page.foreground : page.muted
+                    font.weight: modelData.effective ? Font.DemiBold : Font.Normal
+                    text: modelData.effective ? qsTr("%1: %2 (in effect)").arg(modelData.label).arg(modelData.value) : qsTr("%1: %2").arg(modelData.label).arg(modelData.value)
+                }
+            }
+
+            Repeater {
+                model: sources.inheritance?.overridingProjects ?? []
+
+                delegate: RowLayout {
+                    id: overriding
+
+                    required property var modelData
+
+                    Layout.fillWidth: true
+                    spacing: Theme.space.sm
+
+                    Caption {
+                        text: qsTr("%1 overrides it with %2.").arg(overriding.modelData.title).arg(overriding.modelData.value)
+                    }
+
+                    ShellButton {
+                        objectName: "clear:" + overriding.modelData.projectId
+                        subtle: true
+                        enabled: page.editable
+                        text: qsTr("Reset")
+                        Accessible.name: qsTr("Reset the override of %1").arg(overriding.modelData.title)
+                        onClicked: page.send("clearOverride", { environmentId: overriding.modelData.environmentId, projectId: overriding.modelData.projectId })
+                    }
+                }
+            }
+        }
+    }
+
+    Choice {
+        project: page
+        name: "permissions"
+        title: qsTr("Permissions")
+        description: qsTr("What agents may do before asking.")
+    }
+
+    Choice {
+        project: page
+        name: "workspace"
+        title: qsTr("Workspace")
+        description: qsTr("Where new threads work: the checkout itself or a fresh worktree.")
+    }
+
+    Choice {
+        project: page
+        name: "submodules"
+        title: qsTr("Worktree submodules")
+        description: qsTr("Which submodules a new worktree checks out.")
+    }
+
+    // Loading runs the checkout's own configuration, which the row says before
+    // anyone turns it on.
+    Choice {
+        id: environment
+
+        project: page
+        name: "environment"
+        title: qsTr("Project environment")
+        description: qsTr("Gives agents the variables a terminal in the thread's checkout would have. Loading runs the checkout's own mise, direnv or dotenv configuration, so turn it on only for a checkout you trust.")
+
+        TextField {
+            objectName: "file"
+            visible: environment.entry?.value === "dotenv"
+            implicitWidth: 120
+            enabled: page.editable
+            text: environment.entry?.file ?? ""
+            placeholderText: ".env"
+            selectByMouse: true
+            Accessible.name: qsTr("Dotenv file")
+            onEditingFinished: {
+                if (text.trim() !== (environment.entry?.file ?? "")) page.send("environmentFile", { file: text });
+                else text = Qt.binding(() => environment.entry?.file ?? "");
+            }
+        }
+    }
+
+    ProjectActionsSettings {}
+
+    Caption {
+        objectName: "note"
+        visible: text.length > 0
+        text: page.settings?.note ?? ""
+    }
+}

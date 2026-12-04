@@ -35,7 +35,7 @@
 #   apps/server-ex/lib/hal_c2/web/socket.ex (config.providers)
 #   apps/tui/src/features.backlog.test.ts (editable-settings, provider maintenance)
 #   apps/web/src/components/settings/ProviderAuthenticationSection.tsx
-#   apps/desktop-qt/src/native/ProviderSettingsController.cpp, apps/desktop-qt/qml/HalC2/Bricks/ProvidersSettings.qml
+#   apps/desktop-qt/src/native/ProviderSettingsController.cpp, packages/qml/HalC2/Bricks/ProvidersSettings.qml
 #   apps/desktop-qt/tests/tst_ProvidersSettings.qml (the account email stays hidden until asked)
 #   https://github.com/pingdotgg/t3code/pull/14678
 #   https://github.com/pingdotgg/t3code/pull/25753
@@ -300,7 +300,7 @@ Feature: Providers settings panel
       And opening "Show more" shows registry results without waiting for a new search
 
     # Upstream #25753: the registry list leaves out agents HAL-C2 carries as its own providers.
-    @backlog @mc @desktop @plugin-acp-registry @priority-low
+    @mc @desktop @backlog-desktop @plugin-acp-registry @priority-low
     Scenario Outline: The ACP Registry does not offer a twin of HAL-C2's own provider
       When the user searches the ACP Registry for "<search>"
       Then "<twin>" is not listed

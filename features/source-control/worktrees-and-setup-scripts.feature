@@ -32,7 +32,7 @@
 #   apps/web/src/components/BranchToolbar.logic.ts (Previous worktree, worktree submodules)
 #   apps/web/src/components/WorktreeBaseBranchPicker.tsx
 #   apps/web/src/components/chat/WorktreeSetupCard.tsx
-#   apps/desktop-qt/qml/HalC2/Bricks/Composer.qml (checkout mode)
+#   packages/qml/HalC2/Bricks/Composer.qml (checkout mode)
 #   packages/contracts/src/shell.ts (workspace.envMode.set)
 #   apps/desktop-qt/src/native/WorkspaceController.cpp (a new thread's checkout, the previous worktree)
 #   apps/server/src/vcs/GitVcsDriverCore.ts (renameBranch, resolveAvailableBranchName)
@@ -814,6 +814,19 @@ Feature: Worktrees and setup scripts
     And the project's default workspace is a new worktree
     When the user opens a new thread in "shop"
     Then that thread's worktree starts from origin
+
+  # A new worktree from origin starts on the default branch, not on whatever branch the project
+  # folder has checked out, and that branch's pull request is not the new thread's.
+  @desktop
+  Scenario: A new worktree started from origin is based on the default branch
+    Given the project is a Git repository
+    And "Start new worktrees from origin" is on in the settings
+    And the project's default workspace is a new worktree
+    When the user opens a new thread in "shop"
+    And the checkout's pull request is "https://example.test/shop/pull/7"
+    Then the new thread's base reads "main" and no pull request is shown
+    And the first turn works in a new worktree based on "main"
+    And that thread's worktree starts from origin
 
   @mc @priority-low
   Scenario: A new worktree honors the submodule setting

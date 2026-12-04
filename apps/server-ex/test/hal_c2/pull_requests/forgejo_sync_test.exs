@@ -71,6 +71,9 @@ defmodule HalC2.PullRequests.ForgejoSyncTest do
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
     start_supervised!(HalC2.Shell)
+    # A wake check reads the user's switch from the settings, and wakes
+    # nothing while they cannot say.
+    start_supervised!(HalC2.Settings)
     :ok = HalC2.Shell.subscribe(self())
 
     root = Path.join(dir, "shop")
@@ -251,7 +254,6 @@ defmodule HalC2.PullRequests.ForgejoSyncTest do
   end
 
   test "a plugin is handed fj's token only when it may write to pull requests" do
-    start_supervised!(HalC2.Settings)
     {settings, version} = HalC2.Settings.get()
 
     plugins = %{
@@ -259,7 +261,7 @@ defmodule HalC2.PullRequests.ForgejoSyncTest do
       "writer" => %{"enabled" => true, "granted" => ["pullRequests:read", "pullRequests:write"]}
     }
 
-    {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version)
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
     ref = %{"projectId" => "p1", "repository" => "acme/shop", "number" => 7}
 
     assert {:error, refusal} = HalC2.Plugins.Host.pull_request_fetch("reader", ref)

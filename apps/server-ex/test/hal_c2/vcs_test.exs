@@ -82,6 +82,14 @@ defmodule HalC2.VcsTest do
     assert %{"isRepo" => false} = Vcs.local_status(plain)
   end
 
+  # A new worktree started from origin bases on the default branch, wherever the checkout is.
+  test "local status names the default branch from another branch", %{repo: repo} do
+    git!(repo, ~w(switch -q -c feature/tax))
+
+    assert %{"refName" => "feature/tax", "isDefaultRef" => false, "defaultRefName" => "main"} =
+             Vcs.local_status(repo)
+  end
+
   test "a locked index leaves the checkout a repository, and the watcher's first snapshot too",
        %{repo: repo} do
     File.write!(Path.join(repo, ".git/index.lock"), "")
@@ -350,6 +358,72 @@ defmodule HalC2.VcsTest do
     assert git!(repo, ~w(branch --list kept)) =~ "kept"
   end
 
+  # Git's auto maintenance after another thread's fetch pruned the entry `git worktree add`
+  # had made and not yet locked, or another add's entry was not yet written when this add
+  # read it; the add failed where a second one goes through.
+  for {race, message} <- [
+        pruned:
+          "fatal: could not open '.git/worktrees/x/locked' for writing: No such file or directory",
+        unwritten: "fatal: failed to read .git/worktrees/hal-c2-008893f5/commondir: Success"
+      ] do
+    test "a worktree add that lost the #{race} entry race is added again", %{
+      repo: repo,
+      tmp_dir: dir
+    } do
+      add_after_race(repo, dir, unquote(message))
+    end
+  end
+
+  defp add_after_race(repo, dir, message) do
+    git = Path.join(dir, "git-pruned")
+
+    # The first add fails as git does then: its branch made, its entry gone.
+    File.write!(git, """
+    #!/bin/sh
+    case "$*" in *"worktree add"*)
+      if [ ! -e "$0.failed" ]; then
+        touch "$0.failed"
+        for arg; do shift; [ "$arg" = "-b" ] && break; done
+        git branch "$1" "$3"
+        echo "#{message}" >&2
+        exit 128
+      fi;;
+    esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    Application.put_env(:hal_c2, :git_command, git)
+    on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+
+    assert {:ok, %{"worktree" => %{"path" => path, "refName" => "pruned"}}} =
+             Vcs.create_worktree(%{
+               "cwd" => repo,
+               "refName" => "main",
+               "newRefName" => "pruned",
+               "path" => Path.join(dir, "pruned")
+             })
+
+    assert File.exists?(git <> ".failed")
+    assert git!(path, ~w(branch --show-current)) == "pruned\n"
+
+    # Into a folder that was there already, the branch the failed add made goes too.
+    File.rm!(git <> ".failed")
+    existing = Path.join(dir, "existing")
+    File.mkdir_p!(existing)
+
+    assert {:ok, %{"worktree" => %{"path" => ^existing}}} =
+             Vcs.create_worktree(%{
+               "cwd" => repo,
+               "refName" => "main",
+               "newRefName" => "pruned-again",
+               "path" => existing
+             })
+
+    assert File.exists?(git <> ".failed")
+    assert git!(existing, ~w(branch --show-current)) == "pruned-again\n"
+  end
+
   test "refs answer for a primary remote that is not called origin", %{repo: repo} do
     git!(repo, ~w(remote rename origin github))
 
@@ -362,6 +436,87 @@ defmodule HalC2.VcsTest do
 
     assert %{"remoteName" => "github", "isDefault" => true} =
              Enum.find(refs, &(&1["name"] == "github/main"))
+  end
+
+  # A fresh branch look-up that sees its pull request open asks the sync sweep
+  # to read it again only where a link to it has left the sweep, and names the
+  # repository the host named (here `acme/app`, not the `alice/app` origin).
+  test "a branch look-up revives only a linked pull request that left the sweep",
+       %{repo: repo, tmp_dir: dir} do
+    git!(repo, ~w(remote set-url origin https://github.com/alice/app.git))
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(HalC2.Shell)
+
+    test = self()
+    sync = spawn(fn -> sync_dummy(test) end)
+    Process.register(sync, HalC2.PullRequests.Sync)
+    on_exit(fn -> if Process.alive?(sync), do: Process.exit(sync, :kill) end)
+
+    fetch = fn _cwd, _branch ->
+      {:ok,
+       %{
+         "number" => 12,
+         "state" => "open",
+         "url" => "https://github.com/acme/app/pull/12"
+       }}
+    end
+
+    start_supervised!({HalC2.PullRequests.Branches, fetch: fetch})
+
+    link = %{
+      "host" => "github.com",
+      "repository" => "acme/app",
+      "number" => 12,
+      "url" => "https://github.com/acme/app/pull/12",
+      "source" => "manual"
+    }
+
+    put_thread = fn snapshot, extra ->
+      row =
+        Map.merge(
+          %{"id" => "t1", "pullRequests" => [Map.put(link, "snapshot", snapshot)]},
+          extra
+        )
+
+      HalC2.Shell.put_row("t1", {"thread", row})
+      :ok = HalC2.Shell.sync()
+      :ok = HalC2.PullRequests.Branches.forget(repo)
+    end
+
+    put_thread.(%{"state" => "closed", "closedAt" => "2026-08-24T00:00:00Z"}, %{})
+    assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
+
+    assert_receive {:sync_cast, {:request, ref}}
+    assert ref["repository"] == "acme/app"
+    assert ref["number"] == 12
+
+    put_thread.(%{"state" => "open"}, %{})
+    assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
+    refute_receive {:sync_cast, _}, 100
+
+    # An open snapshot on a settled thread would stay revivable forever:
+    # asking again on every fresh look-up repeats a host read, and a settled
+    # thread hears nothing anyway.
+    put_thread.(%{"state" => "open"}, %{"settledOverride" => "settled"})
+    assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
+    refute_receive {:sync_cast, _}, 100
+
+    # Settled by override or on its own, a closed snapshot still revives.
+    put_thread.(
+      %{"state" => "closed", "closedAt" => "2026-08-24T00:00:00Z"},
+      %{"settledAt" => "2026-09-01T00:00:00Z"}
+    )
+
+    assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/x")
+    assert_receive {:sync_cast, {:request, _ref}}
+  end
+
+  defp sync_dummy(test) do
+    receive do
+      {:"$gen_cast", message} -> send(test, {:sync_cast, message})
+    end
+
+    sync_dummy(test)
   end
 
   defp commit!(repo, message),

@@ -155,6 +155,10 @@ export const EnvironmentIdentificationMode = Schema.Literals(["artwork", "pill",
 export type EnvironmentIdentificationMode = typeof EnvironmentIdentificationMode.Type;
 export const DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE: EnvironmentIdentificationMode = "artwork";
 
+// The shape of a Snap Shot shortcut and its capture sounds. The bundled
+// snapshot plugin keeps these as its own settings (its `shortcut` and
+// `sound` keys); the contracts keep the shapes so every client reads a
+// plugin-contributed global shortcut the same way.
 export const SnapShotKeyChord = KeybindingShortcut.check(
   Schema.makeFilter(
     (shortcut) =>
@@ -178,7 +182,7 @@ export const SnapShotShortcut = Schema.Union([
 export type SnapShotShortcut = typeof SnapShotShortcut.Type;
 export const SnapShotSound = Schema.Literals(["soft-pop", "camera-shutter"]);
 export type SnapShotSound = typeof SnapShotSound.Type;
-const DEFAULT_SNAP_SHOT_SOUND: SnapShotSound = "soft-pop";
+export const DEFAULT_SNAP_SHOT_SOUND: SnapShotSound = "soft-pop";
 
 export type SnapShotModifierPairShortcut = Extract<SnapShotShortcut, { readonly kind: string }>;
 
@@ -211,7 +215,7 @@ export function snapShotModifierPairLabel(modifier: SnapShotModifier, apple: boo
   const label = (apple ? APPLE_MODIFIER_LABELS : OTHER_MODIFIER_LABELS)[modifier];
   return `${label} + ${label}`;
 }
-const DEFAULT_SNAP_SHOT_SHORTCUT: SnapShotShortcut = {
+export const DEFAULT_SNAP_SHOT_SHORTCUT: SnapShotShortcut = {
   kind: "both-shift-keys",
 };
 
@@ -483,19 +487,9 @@ export const ClientSettingsSchema = Schema.Struct({
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
   ),
-  snapShotEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  snapShotIncludeAccessibility: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(Effect.succeed(true)),
-  ),
-  snapShotShortcut: SnapShotShortcut.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNAP_SHOT_SHORTCUT)),
-  ),
-  snapShotPlaySound: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  snapShotSound: SnapShotSound.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNAP_SHOT_SOUND)),
-  ),
-  snapShotFlash: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  snapShotAnimations: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // Snap Shot's settings (snapShotEnabled and friends) moved to the bundled
+  // snapshot plugin's own settings; a document that still holds them decodes
+  // without them (the plugin's migration takes them over on the MC).
   wordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 });
 export type ClientSettings = typeof ClientSettingsSchema.Type;
@@ -1007,13 +1001,6 @@ export const UsageLimitSourceConfig = Schema.Struct({
 });
 export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;
 
-export const ObservabilitySettings = Schema.Struct({
-  otlpTracesUrl: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  otlpMetricsUrl: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  otlpLogsUrl: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-});
-export type ObservabilitySettings = typeof ObservabilitySettings.Type;
-
 export const SourceControlWritingStyleMode = Schema.Literals([
   "repo_conventions",
   "conventional_commits",
@@ -1094,7 +1081,7 @@ export type NativeSubagents = typeof NativeSubagents.Type;
 
 /**
  * Server settings a project may override. Every other server setting is
- * environment-wide: providers, keybindings, observability, device hosts,
+ * environment-wide: providers, keybindings, device hosts,
  * background activity, theme. UI, search and the write planner derive
  * eligibility from this list, so adding a key here is the whole opt-in.
  */
@@ -1147,6 +1134,44 @@ export type WorktreeCleanup = typeof WorktreeCleanup.Type;
 export const ProjectEnvironmentSource = Schema.Literals(["off", "auto", "dotenv"]);
 export type ProjectEnvironmentSource = typeof ProjectEnvironmentSource.Type;
 
+/**
+ * One env variable (stdio) or header (HTTP) of an MCP connector. A `sensitive`
+ * value lives in the MC's secret store: the document a client reads carries
+ * `valueRedacted` and an empty `value`, and sending a redacted entry back
+ * means "keep what is stored" — the same rule as a provider instance's
+ * sensitive environment variables.
+ */
+export const McpConnectorVariable = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  value: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  sensitive: Schema.optionalKey(Schema.Boolean),
+  valueRedacted: Schema.optionalKey(Schema.Boolean),
+});
+export type McpConnectorVariable = typeof McpConnectorVariable.Type;
+
+/**
+ * One MCP server the user configured once on an MC and every agent session
+ * gets beside HAL-C2's own `hal-c2` server: a stdio command or an HTTP
+ * endpoint. `id` is the stable key a project's `disabledMcpConnectors`
+ * override names; `name` is the server name agents see (`hal-c2` is
+ * reserved). Server-authoritative: sessions are prepared on the MC, so the
+ * answer must not differ between clients of the same environment.
+ */
+export const McpConnector = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  enabled: Schema.optionalKey(Schema.Boolean),
+  transport: Schema.Literals(["stdio", "http"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("stdio" as const)),
+  ),
+  command: Schema.optionalKey(Schema.String),
+  args: Schema.optionalKey(Schema.Array(Schema.String)),
+  env: Schema.optionalKey(Schema.Array(McpConnectorVariable)),
+  url: Schema.optionalKey(Schema.String),
+  headers: Schema.optionalKey(Schema.Array(McpConnectorVariable)),
+});
+export type McpConnector = typeof McpConnector.Type;
+
 export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "worktreeCleanup",
   "defaultModelSelection",
@@ -1169,6 +1194,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "responseStreamingMode",
   "projectEnvironment",
   "projectEnvironmentFile",
+  "disabledMcpConnectors",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1199,6 +1225,8 @@ export const ProjectSettingsOverrides = Schema.Struct({
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   projectEnvironment: ForwardCompatibleOptional(ProjectEnvironmentSource),
   projectEnvironmentFile: Schema.optionalKey(TrimmedString),
+  /** Ids of environment MCP connectors turned off for this project's agents. */
+  disabledMcpConnectors: Schema.optionalKey(Schema.Array(Schema.String)),
 } satisfies Record<ProjectScopedServerSettingKey, unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1272,6 +1300,12 @@ export const ServerSettings = Schema.Struct({
    * between a desktop window and a phone attached to the same server.
    */
   enableAgentBrowserAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** MCP servers configured once here and given to every agent session (`McpConnector`). */
+  mcpConnectors: Schema.Array(McpConnector).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Connector ids withheld from every agent; a project override replaces this list. */
+  disabledMcpConnectors: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   projectAgentBrowserAccessOverrides: Schema.Record(ProjectId, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -1430,6 +1464,15 @@ export const ServerSettings = Schema.Struct({
   pullRequestMergeMethod: Schema.NullOr(PullRequestMergeMethod).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /**
+   * Whether a thread's agent is woken when a pull request it links has news
+   * (reviews, comments, checks, conflicts, the merge queue, a merge or a
+   * close), so agents never poll the host themselves. Server-authoritative:
+   * the MC does the waking. While off, links still sync for the UI and the
+   * news is not marked heard, so turning it back on delivers what changed
+   * in one message, as a settled thread brought back hears it.
+   */
+  pullRequestWakesEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 
   // Legacy single-instance-per-driver settings. Continues to be the source
   // of truth until `providerInstances` (below) lands per-driver migration
@@ -1455,7 +1498,6 @@ export const ServerSettings = Schema.Struct({
   providerInstances: Schema.Record(ProviderInstanceId, ProviderInstanceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
-  observability: ObservabilitySettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   // Keyed by a user-chosen id so a source keeps its rows across edits. Entries
   // this build cannot decode round-trip untouched, as provider instances do.
   usageLimitSources: Schema.Record(UsageLimitSourceId, UsageLimitSourceConfig).pipe(
@@ -1673,6 +1715,8 @@ export const ServerSettingsPatch = Schema.Struct({
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
+  mcpConnectors: Schema.optionalKey(Schema.Array(McpConnector)),
+  disabledMcpConnectors: Schema.optionalKey(Schema.Array(Schema.String)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),
@@ -1734,13 +1778,7 @@ export const ServerSettingsPatch = Schema.Struct({
   threadTitleInstructions: Schema.optionalKey(TrimmedString),
   sourceControlWriterModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   pullRequestMergeMethod: Schema.optionalKey(Schema.NullOr(PullRequestMergeMethod)),
-  observability: Schema.optionalKey(
-    Schema.Struct({
-      otlpTracesUrl: Schema.optionalKey(TrimmedString),
-      otlpMetricsUrl: Schema.optionalKey(TrimmedString),
-      otlpLogsUrl: Schema.optionalKey(TrimmedString),
-    }),
-  ),
+  pullRequestWakesEnabled: Schema.optionalKey(Schema.Boolean),
   providers: Schema.optionalKey(
     Schema.Struct({
       codex: Schema.optionalKey(CodexSettingsPatch),
@@ -1865,13 +1903,6 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
   sidebarThreadPreviewCount: Schema.optionalKey(SidebarThreadPreviewCount),
   timestampFormat: Schema.optionalKey(TimestampFormat),
-  snapShotEnabled: Schema.optionalKey(Schema.Boolean),
-  snapShotIncludeAccessibility: Schema.optionalKey(Schema.Boolean),
-  snapShotShortcut: Schema.optionalKey(SnapShotShortcut),
-  snapShotPlaySound: Schema.optionalKey(Schema.Boolean),
-  snapShotSound: Schema.optionalKey(SnapShotSound),
-  snapShotFlash: Schema.optionalKey(Schema.Boolean),
-  snapShotAnimations: Schema.optionalKey(Schema.Boolean),
   wordWrap: Schema.optionalKey(Schema.Boolean),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;

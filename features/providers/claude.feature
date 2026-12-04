@@ -162,6 +162,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29220
 #   https://github.com/pingdotgg/t3code/pull/30511
 #   https://github.com/pingdotgg/t3code/pull/29803
+#   https://github.com/hal-c2/hal-c2/issues/1507 (a command moved to the background on its timeout was closed)
 
 @plugin-claude @mc
 Feature: Claude
@@ -927,6 +928,16 @@ Feature: Claude
     Then the thread shows the command and its output
     And no child thread or subagent is created for it
 
+  # hal-c2#1507: a foreground command that hit its timeout went on in the background, but
+  # the MC closed it with the tool result, so marking it awaited matched nothing and a
+  # delegated child settled while the command still ran.
+  @mc
+  Scenario: A command that outlives its timeout goes on as background work
+    Given Claude's command outlives its timeout and goes on in the background
+    Then the command still runs after the turn, as background work Claude can wait on
+    When Claude reports the moved command ended
+    Then the command ends with what Claude reported
+
   # Upstream #28643: after the task's output file was rewritten, half a character left from the
   # last read turned the new output's first character into "�".
   @backlog @mc @priority-low
@@ -1415,7 +1426,7 @@ Feature: Claude
 
   # Upstream #25438: a gateway's 429 that Claude reports directly, not wrapped in a 503, lost
   # the "(reset after …)" it carried, so the banner said "Reset time unavailable".
-  @backlog @priority-low
+  @priority-low
   Scenario Outline: A gateway's direct 429 is a usage limit that resets when it says
     When a Claude turn ends at 13:00 with a direct 429 API error saying "<text>"
     Then the thread is marked as limited <reset>
@@ -1425,6 +1436,14 @@ Feature: Claude
       | (reset after 1h2m3s)                                      | with a reset time of 14:02:03 |
       | (reset after 4m 6s) (last error: all credentials cooling) | with a reset time of 13:04:06 |
       | All credentials are cooling down                          | without a reset time       |
+
+  Scenario: A gateway cooldown does not move a later window's reset earlier
+    When Claude ends a turn refused by a limit resetting in five hours and then by a gateway 429
+    Then the thread's reset time is the later window's
+
+  Scenario: A gateway cooldown does not give an unknown window a reset time
+    When Claude ends a turn refused by a limit with no reset time and then by a gateway 429
+    Then the thread is marked as limited without a reset time
 
   # Upstream #25061: a gateway's relative cooldown was counted from when the waiting wake result was
   # replayed, so the reset moved later by however long it waited.
@@ -2394,6 +2413,32 @@ Feature: Claude
     And Claude refuses the message after that because of that work too
     When the user sends another message
     Then it reads all three messages it missed, in order, before the new one
+
+  # #1735: a prompt Claude never starts a turn for has no answer, so it keeps no room
+  # in the conversation for one; three of them must not refuse the next handoff.
+  @mc @plugin-claude
+  Scenario: Messages Claude never started leave room for the next handoff
+    Given a Claude thread whose background subagent is still working
+    And Claude never starts a turn for the next two messages
+    And Claude refuses the message after those because of that work
+    And Claude never starts a turn for the message after that either
+    When the user sends another message
+    Then Claude resumes the same session
+    And it reads the messages it missed before the new one
+
+  # #1735: only an answer that is not coming gives up its room.
+  @mc @plugin-claude
+  Scenario: A message Claude never started keeps room for what Claude said meanwhile
+    Given a resumed Claude thread whose previous process left a background task
+    When the user sends a message Claude never starts a turn for
+    Then that message's run keeps room for what Claude said in it
+
+  # #1736: a turn already running when the MC learnt to record answers may have one.
+  @mc @plugin-claude
+  Scenario: A message running while the MC updates keeps room for an answer
+    Given Claude has a message from before the MC recorded answers, not started yet
+    When the MC updates and Claude then ends that message without starting it
+    Then that message's run keeps room for an answer
 
   # Upstream #16897: Claude reported a prompt done that it never started a turn for.
   @mc @plugin-claude @priority-high

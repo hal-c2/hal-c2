@@ -1,6 +1,6 @@
 //! The HAL-C2 desktop shell on Ljós: desktop-qt's native `HalC2.Shell`
 //! module (`Shell`, `Theme`, `Runtime`) and the controllers behind it, for
-//! the bricks in apps/desktop-qt/qml.
+//! the bricks in packages/qml.
 
 pub mod assets;
 pub mod attachment_files;
@@ -26,6 +26,7 @@ pub mod local_transcriber;
 #[cfg(target_os = "macos")]
 pub mod macos_window;
 pub mod mc;
+pub mod mc_launcher;
 pub mod project;
 pub mod provider;
 pub mod provider_updates;
@@ -66,6 +67,24 @@ use ljos::prelude::{Engine, Version};
 
 /// The module's import name.
 pub const MODULE: &str = "HalC2.Shell";
+
+/// A packaged build: the release task sets HAL_C2_RELEASE as it builds
+/// (mise-tasks/release/desktop-ljos), as CMake's Release configuration is
+/// desktop-qt's; any other build is a development shell.
+pub const RELEASE: bool = option_env!("HAL_C2_RELEASE").is_some();
+
+/// The version this app reports and its updater compares against the feed:
+/// the release's, HAL_C2_VERSION (the MC's VERSION, which names the release
+/// and its assets), as the release task builds it; a development build's is
+/// the crate's. A release never reports the crate's: building one without
+/// HAL_C2_VERSION fails.
+pub const APP_VERSION: &str = match option_env!("HAL_C2_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ if RELEASE => {
+        panic!("a release build (HAL_C2_RELEASE) needs HAL_C2_VERSION, the release's version")
+    }
+    _ => env!("CARGO_PKG_VERSION"),
+};
 
 /// The shell's QML as build.rs compiled it, with its sources: what the app
 /// runs (`App::source`), and what the user's files in the config dir are
@@ -194,8 +213,8 @@ pub(crate) const WINDOW_SINGLETONS: &[fn(&Engine, bridge::Bridge, ljos::prelude:
 ];
 
 /// What the shell is launched with: main.cpp's options, and the MC
-/// host/main.ts hands over (`{origin, token}`; the token stays with the
-/// connection).
+/// the desktop host hands over (`{origin, token}`; the token stays
+/// with the connection).
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
     /// Where `theme.json` and the user's shell are; none reads nothing.
@@ -272,6 +291,9 @@ pub fn on_opened(engine: &Engine, f: impl Fn(&Engine, &session::Session) + 'stat
 /// store's listeners hear of the change once no controller is running.
 pub fn open(engine: &Engine, session: &session::Session) -> Result<(), String> {
     let mc = controller::mc(engine).ok_or("the shell is not started")?;
+    // The client renews the credential before it runs out
+    // (Pairing::start's setCredentialExpiry).
+    mc.set_credential_expiry(session.expiry());
     // A session that names its environment opens at an MC that must serve
     // it (mobile-qt's Pairing::start): whichever answers at the address now
     // is not taken for the one paired with.
@@ -308,6 +330,23 @@ pub fn open(engine: &Engine, session: &session::Session) -> Result<(), String> {
         listener(engine, session);
     }
     Ok(())
+}
+
+/// Leaves the MC, as NativeShell::close does: the connection closes, and
+/// what was held and kept of it goes, its threads and the drafts. `done`
+/// hears false when the cache could not be emptied (see [`store::clear`]).
+pub fn close(engine: &Engine, done: impl FnOnce(&Engine, bool) + 'static) {
+    if let Some(mc) = controller::mc(engine) {
+        mc.close();
+    }
+    // Every draft is one of its machines', listed or not. They go after its
+    // rows, so a window that showed either lands on neither.
+    let drafts = controllers::drafts::all(engine);
+    store::clear(engine, done);
+    for draft in drafts {
+        controllers::drafts::remove(engine, &draft.id);
+    }
+    bridge::Bridge::of(engine).set_mc_origin(engine, "");
 }
 
 /// NativeShell::setStoreDirs: the environments paired beside the shell's MC

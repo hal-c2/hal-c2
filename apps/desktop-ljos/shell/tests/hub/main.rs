@@ -7,6 +7,7 @@ mod common;
 
 mod alerts;
 mod archived_threads;
+mod aws;
 mod background_activity;
 mod client_activity;
 mod client_activity_prop;
@@ -65,6 +66,7 @@ mod simple_pages;
 mod slack;
 mod snap_shot;
 mod snap_shot_prop;
+mod snap_shot_take_over_prop;
 mod source_control;
 mod terminals;
 mod theme;

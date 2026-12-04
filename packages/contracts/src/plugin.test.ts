@@ -53,6 +53,22 @@ describe("PluginManifest", () => {
     expect(() => decodeManifest({ ...minimal, contributes: { pages } })).toThrow();
   });
 
+  it("takes a default and the settings a bundled package takes over", () => {
+    const manifest = {
+      ...minimal,
+      defaultEnabled: true,
+      migration: {
+        fromSettingsKeys: ["clockEnabled"],
+        moveSettings: { clockColor: "color" },
+        grantPermissions: ["threads:read"],
+      },
+    };
+    expect(decodeManifest(manifest)).toEqual(manifest);
+    expect(() =>
+      decodeManifest({ ...minimal, migration: { grantPermissions: ["root"] } }),
+    ).toThrow();
+  });
+
   it("refuses permissions the MC does not know", () => {
     expect(() =>
       decodeManifest({ ...minimal, permissions: [{ id: "root", reason: "Because" }] }),
@@ -150,6 +166,17 @@ describe("PluginEntry", () => {
   it("takes an entry from an MC older than the compile check", () => {
     expect(decode(entry)).toEqual(entry);
     expect(decode({ ...entry, compileCheck: null }).compileCheck).toBeNull();
+  });
+
+  it("takes a bundled entry, and one from an MC older than bundled packages", () => {
+    expect(decode({ ...entry, source: "bundled", bundled: true }).bundled).toBe(true);
+    expect(decode(entry).bundled).toBeUndefined();
+  });
+
+  it("takes the settings revision, and an entry from an MC older than it", () => {
+    expect(decode({ ...entry, settingsRevision: 3 }).settingsRevision).toBe(3);
+    expect(decode(entry).settingsRevision).toBeUndefined();
+    expect(() => decode({ ...entry, settingsRevision: -1 })).toThrow();
   });
 });
 

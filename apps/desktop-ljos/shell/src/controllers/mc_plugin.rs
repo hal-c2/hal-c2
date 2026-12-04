@@ -44,7 +44,7 @@ use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::menus::Menus;
 use crate::controllers::toasts::Toasts;
 use crate::json::Json;
-use crate::mc::{Mc, SubId};
+use crate::mc::{Mc, McError, SubId};
 use crate::store;
 
 const KEY: &str = "mcPlugins";
@@ -52,10 +52,14 @@ const KEY: &str = "mcPlugins";
 /// What is told when something the controller keeps has changed.
 type Listener = Rc<dyn Fn(&Engine)>;
 
+/// What is told of each listing an environment sends.
+type ListedListener = Rc<dyn Fn(&Engine, &str, Option<&[Json]>)>;
+
 #[derive(Default)]
 struct Listeners {
     pages: RefCell<Vec<Listener>>,
     running: RefCell<Vec<Listener>>,
+    listed: RefCell<Vec<ListedListener>>,
 }
 
 #[derive(Default)]
@@ -88,6 +92,18 @@ pub fn on_running_changed(engine: &Engine, f: impl Fn(&Engine) + 'static) {
         .push(Rc::new(f));
 }
 
+/// Runs `f` with each listing of an environment's plugins, in the order the
+/// MC sent them, and with `None` once the environment's plugins are dropped
+/// (it went offline): what one listing showed is not lost to the next, as
+/// it can be to a handler that reads [`plugin_entry`] later.
+pub fn on_listed(engine: &Engine, f: impl Fn(&Engine, &str, Option<&[Json]>) + 'static) {
+    engine
+        .extension::<Listeners>()
+        .listed
+        .borrow_mut()
+        .push(Rc::new(f));
+}
+
 /// Whether the threads plugin `id` keeps out of the sidebar stay out: while
 /// it runs on `environment`, or until that environment's plugins are known.
 /// Once the plugin stops or goes, its threads are listed like any other.
@@ -101,6 +117,89 @@ pub fn keeps_unlisted(engine: &Engine, environment: &str, id: &str) -> bool {
 /// The published pages, for the window's tabs.
 pub fn pages(engine: &Engine) -> Vec<Json> {
     controller::with::<McPlugin, _>(engine, |c, _| c.pages.clone()).unwrap_or_default()
+}
+
+/// One environment's listing of plugin `id` (`PluginEntry`), for a native
+/// handler of a plugin contribution (the snapshot plugin's global
+/// shortcut is the desktop's to hold): whether it runs, what it was
+/// granted and its settings are what such a handler follows. `None` while
+/// that environment's plugins are not known, or when it has no such
+/// plugin (an MC from before it, in a cluster mid-upgrade).
+pub fn plugin_entry(engine: &Engine, environment: &str, id: &str) -> Option<Json> {
+    controller::with::<McPlugin, _>(engine, |c, _| {
+        c.plugins
+            .get(environment)?
+            .iter()
+            .find(|entry| text(entry, "id") == id)
+            .cloned()
+    })
+    .flatten()
+}
+
+/// Saves plugin `id`'s `settings` on `environment` (`plugins.saveSettings`),
+/// which the MC merges over what it holds, as its settings page does, or
+/// with `fill` only for the keys it holds nothing for; `done` hears the
+/// MC's answer.
+pub fn save_plugin_settings(
+    engine: &Engine,
+    environment: &str,
+    id: &str,
+    settings: Json,
+    fill: bool,
+    done: impl FnOnce(&Engine, Result<Json, McError>) + 'static,
+) {
+    let mut input = json!({"id": id, "settings": settings});
+    if fill {
+        input["fillMissing"] = json!(true);
+    }
+    ask_mc(engine, environment, "plugins.saveSettings", input, done);
+}
+
+/// Turns plugin `id` on on `environment`, accepting the permissions named
+/// (`plugins.enable`); `done` hears the MC's answer. For an upgrade
+/// migration only: the permissions it names are ones the feature it
+/// replaced already exercised.
+pub fn enable_plugin(
+    engine: &Engine,
+    environment: &str,
+    id: &str,
+    accept: &[&str],
+    done: impl FnOnce(&Engine, Result<Json, McError>) + 'static,
+) {
+    ask_mc(
+        engine,
+        environment,
+        "plugins.enable",
+        json!({"id": id, "acceptPermissions": accept}),
+        done,
+    );
+}
+
+fn ask_mc(
+    engine: &Engine,
+    environment: &str,
+    method: &str,
+    input: Json,
+    done: impl FnOnce(&Engine, Result<Json, McError>) + 'static,
+) {
+    match controller::mc(engine) {
+        Some(mc) => mc.call(environment, method, input, Box::new(done)),
+        None => {
+            engine.call_at(engine.now(), move |engine| {
+                done(engine, Err(McError::new("not connected")));
+            });
+        }
+    }
+}
+
+fn listed(engine: &Engine, environment: &str, plugins: Option<&[Json]>) {
+    let listeners = engine.extension::<Listeners>().listed.borrow().clone();
+    for listener in listeners {
+        let (environment, plugins) = (environment.to_owned(), plugins.map(<[Json]>::to_vec));
+        Bridge::of(engine).defer(engine, move |engine| {
+            listener(engine, &environment, plugins.as_deref())
+        });
+    }
 }
 
 fn notify(engine: &Engine, listeners: Vec<Listener>) {
@@ -488,14 +587,17 @@ impl<Id: Copy> Follows<Id> {
         self.asked.insert(environment, (id, roster, ask));
     }
 
+    /// Whether `environment` is still followed by the shape asked as `ask`.
+    fn current(&self, environment: &str, ask: u64) -> bool {
+        self.asked
+            .get(environment)
+            .is_some_and(|(_, _, asked)| *asked == ask)
+    }
+
     /// The MC refused the shape asked as `ask`: the shape to drop, unless a
     /// later one has replaced it.
     fn refuse(&mut self, environment: &str, ask: u64) -> Option<Id> {
-        if self
-            .asked
-            .get(environment)
-            .is_none_or(|(_, _, asked)| *asked != ask)
-        {
+        if !self.current(environment, ask) {
             return None;
         }
         let (id, roster, _) = self.asked.remove(environment)?;
@@ -637,6 +739,7 @@ impl McPlugin {
         for (environment, id) in gone {
             self.mc.unsubscribe(id);
             self.plugins.remove(&environment);
+            listed(engine, &environment, None);
             // What could not be fetched from it is asked for again once it
             // is back.
             let prefix = format!("{environment}/");
@@ -666,8 +769,14 @@ impl McPlugin {
                     };
                     let followed = followed.clone();
                     me.run_after(engine, move |c, engine| {
+                        // A listing run after its environment was dropped
+                        // (gone offline, or asked again) is not news.
+                        if !c.follows.current(&followed, ask) {
+                            return;
+                        }
                         // Recorded first, as the publish the files set off reads it.
                         c.plugins.insert(followed.clone(), plugins.clone());
+                        listed(engine, &followed, Some(&plugins));
                         for entry in &plugins {
                             c.fetch(&followed, entry);
                         }
@@ -1090,12 +1199,23 @@ impl McPlugin {
                 self.label(engine, environment)
             ));
         }
+        if entry["sandboxed"].as_bool().unwrap_or(false) {
+            lines.push(format!(
+                "Its nodes run in a sandbox on {}, with no network, home folder or environment.",
+                self.label(engine, environment)
+            ));
+        }
         let input = json!({"id": id, "acceptPermissions": accepted});
         let failed = "The plugin could not be enabled";
         if lines.is_empty() {
             self.request(environment, "plugins.enable", input, failed);
             return;
         }
+        let description = if accepted.is_empty() {
+            lines.join("\n")
+        } else {
+            format!("It asks to:\n{}", lines.join("\n"))
+        };
         let name = text(&entry, "name");
         let title = format!("Enable \"{}\"?", if name.is_empty() { id } else { name });
         let me = self.me.clone();
@@ -1110,7 +1230,7 @@ impl McPlugin {
             menus.confirm(
                 engine,
                 &title,
-                &format!("It asks to:\n{}", lines.join("\n")),
+                &description,
                 "Enable",
                 false,
                 Some(accepted),
@@ -1208,6 +1328,7 @@ mod follows_prop {
         online: &[String],
         roster: u64,
         dropped: &mut BTreeSet<u64>,
+        issued: &mut Vec<(String, u64)>,
     ) -> Vec<String> {
         for (_, id) in follows.leave(online) {
             dropped.insert(id);
@@ -1215,6 +1336,7 @@ mod follows_prop {
         let wanted = follows.wanted(online, roster);
         for environment in wanted.clone() {
             let ask = follows.next_ask();
+            issued.push((environment.clone(), ask));
             follows.ask(environment, ask, roster, ask);
         }
         wanted
@@ -1233,7 +1355,9 @@ mod follows_prop {
             let mut online: Vec<String> = POOL.iter().map(|e| (*e).to_owned()).collect();
             let mut roster = 0u64;
             let mut dropped: BTreeSet<u64> = BTreeSet::new();
-            step(&mut follows, &online, roster, &mut dropped);
+            let mut issued: Vec<(String, u64)> = Vec::new();
+            let mut refused: BTreeSet<u64> = BTreeSet::new();
+            step(&mut follows, &online, roster, &mut dropped, &mut issued);
             for op in ops {
                 let before: Vec<(String, u64)> = follows
                     .asked
@@ -1261,6 +1385,7 @@ mod follows_prop {
                         if let Some(ask) = ask {
                             let id = follows.refuse(POOL[i], ask);
                             prop_assert_eq!(id, Some(ask));
+                            refused.insert(ask);
                             changed = true;
                         }
                     }
@@ -1275,7 +1400,7 @@ mod follows_prop {
                         prop_assert_eq!(&after, &before);
                     }
                 }
-                let wanted = step(&mut follows, &online, roster, &mut dropped);
+                let wanted = step(&mut follows, &online, roster, &mut dropped, &mut issued);
                 if !changed {
                     prop_assert!(wanted.is_empty(), "asked again with nothing new: {:?}", wanted);
                 }
@@ -1296,6 +1421,16 @@ mod follows_prop {
                 // What is followed now was never dropped.
                 for (id, _, _) in follows.asked.values() {
                     prop_assert!(!dropped.contains(id));
+                }
+                // A listing heard on a shape dropped or refused is not news;
+                // one on the shape followed now is.
+                for (environment, ask) in &issued {
+                    let gone = dropped.contains(ask) || refused.contains(ask);
+                    prop_assert_eq!(
+                        follows.current(environment, *ask),
+                        !gone,
+                        "{} asked as {}", environment, ask
+                    );
                 }
             }
         }

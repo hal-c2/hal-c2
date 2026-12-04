@@ -247,6 +247,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        # Whether the native thread was started kept to HAL-C2's workers
        # (`HalC2.Mcp.workers_only?/1`): its features and every turn's instructions follow it.
        workers_only: false,
+       # Whether the native thread was opened for a trusted project: Codex reads the
+       # working directory's trust level when it opens one (`config/2`).
+       trusted: nil,
        # The `additionalContext` Codex's history holds (`context/2`): put back
        # after Codex compacts the thread.
        context: nil,
@@ -951,6 +954,8 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put_new(:background, %{})
      |> Map.put_new(:last_run, nil)
      |> Map.put_new(:workers_only, false)
+     # A thread opened before workspace trust was opened trusted.
+     |> Map.put_new(:trusted, true)
      |> Map.put_new(:context, nil)
      |> Map.put_new(:memory_threads, %{})
      |> Map.put_new(:final_first, nil)
@@ -1390,7 +1395,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     with {:ok, sandbox} <- HalC2.OpenShell.Review.for_turn(turn),
          {:ok, conn} <-
            Connection.start_link(
-             cmd: HalC2.OpenShell.Review.command("codex"),
+             cmd: HalC2.OpenShell.Review.command(turn, "codex"),
              sandbox: sandbox,
              handler: self(),
              log: ids.thread,
@@ -1620,14 +1625,16 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # A live native thread keeps its session while its MCP credential still
-  # matches the access settings; a flip resumes it with fresh config below,
-  # so its tool calls never carry a rotated-away token.
+  # matches the access settings and its project's trust is the one it was opened
+  # with; a flip resumes it with fresh config below, so its tool calls never carry
+  # a rotated-away token and a revoked project's configuration is not kept.
   # A sandboxed review's broker token lasts its sandbox, which its thread outlives.
   defp ensure_native_thread(%{native_thread_id: id} = state, %{sandbox: true}) when is_binary(id),
     do: {:ok, state}
 
   defp ensure_native_thread(%{native_thread_id: id} = state, turn) when is_binary(id) do
-    if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) do
+    if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
+         state.trusted == HalC2.Projects.trusted?(turn.project_id) do
       {:ok, state}
     else
       ensure_native_thread(%{state | native_thread_id: nil}, turn)
@@ -1646,7 +1653,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # fails saying so. Only the copy is ever cut; the source conversation
   # keeps every turn.
   defp ensure_native_thread(state, %{fork: %{thread: source, turn: last} = fork} = turn) do
-    state = workers_only(state, turn)
+    state = state |> workers_only(turn) |> trusted(turn)
 
     params =
       thread_params(state, turn)
@@ -1661,7 +1668,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp ensure_native_thread(state, turn) do
-    state = workers_only(state, turn)
+    state = state |> workers_only(turn) |> trusted(turn)
     params = thread_params(state, turn)
 
     resume = fn ->
@@ -1834,31 +1841,39 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
-  # Codex's own config for the thread: HAL-C2's MCP server when allowed, and its
-  # subagent tools off when the user keeps agents to HAL-C2's workers (`nativeSubagents`).
+  # Codex's own config for the thread: HAL-C2's MCP server when allowed, the
+  # user's own connectors (`HalC2.Mcp.Connectors`) beside it, and its subagent
+  # tools off when the user keeps agents to HAL-C2's workers (`nativeSubagents`).
   defp config(state, turn) do
-    mcp =
+    hal_c2 =
       case mcp(state, turn) do
         nil ->
           %{}
 
         mcp ->
           %{
-            "mcp_servers" => %{
-              "hal-c2" => %{
-                "url" => mcp.url,
-                "tool_timeout_sec" => div(HalC2.Mcp.tool_timeout_ms(), 1000),
-                "http_headers" => %{"Authorization" => mcp.authorization}
-              }
+            "hal-c2" => %{
+              "url" => mcp.url,
+              "tool_timeout_sec" => div(HalC2.Mcp.tool_timeout_ms(), 1000),
+              "http_headers" => %{"Authorization" => mcp.authorization}
             }
           }
       end
+
+    servers = Map.merge(HalC2.Mcp.Connectors.codex(mcp_connectors(state, turn)), hal_c2)
+    mcp = if servers == %{}, do: %{}, else: %{"mcp_servers" => servers}
 
     features =
       if state.workers_only, do: %{"multi_agent" => false, "multi_agent_v2" => false}, else: %{}
 
     {features, toggles} = capabilities_off(features, Map.get(turn, :denied_tools, []))
-    config = Map.merge(mcp, toggles)
+
+    trust =
+      if state.trusted,
+        do: %{},
+        else: %{"projects" => %{turn.cwd => %{"trust_level" => "untrusted"}}}
+
+    config = mcp |> Map.merge(toggles) |> Map.merge(trust)
     if features == %{}, do: config, else: Map.put(config, "features", features)
   end
 
@@ -1888,9 +1903,18 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp workers_only(state, turn),
     do: %{state | workers_only: HalC2.Mcp.workers_only?(mcp(state, turn))}
 
+  # Codex reads the working directory's trust level when a native thread opens, so it
+  # is read then and kept for the thread's turns (`ensure_native_thread/2`).
+  defp trusted(state, turn), do: %{state | trusted: HalC2.Projects.trusted?(turn.project_id)}
+
   # A sandboxed review's agent gets the report broker, never HAL-C2's MCP server.
   defp mcp(_state, %{sandbox: true} = turn), do: HalC2.OpenShell.Review.mcp(turn)
   defp mcp(state, turn), do: HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
+
+  # Nor the user's own connectors (`HalC2.Mcp.Connectors`): a sandboxed review's
+  # agent reaches nothing but its broker.
+  defp mcp_connectors(_state, %{sandbox: true}), do: []
+  defp mcp_connectors(state, _turn), do: HalC2.Mcp.Connectors.for_thread(state.thread_id)
 
   defp start_native_turn(state, turn) do
     {approval, reviewer, sandbox} =
@@ -1949,7 +1973,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp context(state, turn) do
     instance = Entities.instance(turn.ids)
 
-    if HalC2.Mcp.current(state.thread_id, instance) do
+    server = HalC2.Mcp.current(state.thread_id, instance)
+
+    # Nor has one kept to its plugin's tools (`HalC2.Mcp.kept_to/1`).
+    if server && not Map.has_key?(server, :report) do
       HalC2.Mcp.Instructions.codex_context(
         # The sections follow what this thread's credential may reach, as an
         # ACP session's do, never tools it lacks.

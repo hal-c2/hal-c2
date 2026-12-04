@@ -11,6 +11,8 @@
 //! checkout's pull request in the browser, `workspace.previousWorktree`
 //! points a draft at the worktree `previousWorktree` ({label} or null)
 //! offers. `workspace.titleMenu` is the thread menu's, which sees it first.
+//! `workspace.runScript` runs an action only in a trusted project; otherwise it
+//! and `workspace.trustProject` ask before updating the project's trust.
 //!
 //! A draft's checkout (mode, start from origin, branch, worktree, the machine
 //! it runs on) lives here, keyed by draft id, and [`launch`] turns it into
@@ -35,6 +37,7 @@ use crate::bridge::Bridge;
 use crate::commands::Commands;
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::drafts;
+use crate::controllers::menus::Menus;
 use crate::controllers::navigation::{self, Route};
 use crate::controllers::saved_environments::SavedEnvironments;
 use crate::controllers::settings::Settings;
@@ -121,6 +124,8 @@ pub struct Place {
     pub root: String,
     /// Empty without a worktree.
     pub worktree_path: String,
+    /// None from an older MC means trusted.
+    pub trusted: Option<bool>,
     pub scripts: Vec<Json>,
 }
 
@@ -680,10 +685,15 @@ pub fn launch(engine: &Engine, draft_id: &str) -> Launch {
     } else {
         String::new()
     };
-    let branch = checkout
-        .branch
-        .clone()
-        .or_else(|| (!current.is_empty()).then_some(current));
+    let branch = checkout.branch.clone().or_else(|| {
+        if !shown {
+            None
+        } else if checkout.env_mode == "worktree" && checkout.worktree_path.is_none() {
+            base_branch(git.as_ref(), checkout.start_from_origin)
+        } else {
+            (!current.is_empty()).then_some(current)
+        }
+    });
     let with_branch = |mut strategy: Map<String, Json>| {
         if let Some(branch) = &branch {
             strategy.insert("branch".into(), branch.clone().into());
@@ -756,6 +766,30 @@ fn current_branch(git: Option<&Git>) -> String {
         Some(git) if is_repo(&git.local) => text(&git.local, "refName"),
         _ => String::new(),
     }
+}
+
+/// The base of a new worktree nobody picked one for: the checkout's branch,
+/// or from origin the branch origin's HEAD names (the checkout's when that is
+/// not known).
+fn base_branch(git: Option<&Git>, from_origin: bool) -> Option<String> {
+    let default = git
+        .filter(|g| from_origin && is_repo(&g.local))
+        .map(|g| text(&g.local, "defaultRefName"))
+        .unwrap_or_default();
+    let branch = if default.is_empty() {
+        current_branch(git)
+    } else {
+        default
+    };
+    (!branch.is_empty()).then_some(branch)
+}
+
+/// More than one machine is in reach: a cluster, or other paired MCs.
+fn clustered(engine: &Engine) -> bool {
+    let mut machines = store::with(engine, |s| s.environments());
+    machines.sort();
+    machines.dedup();
+    machines.len() > 1
 }
 
 /// A new ref's name: trimmed, whitespace runs as "-".
@@ -1012,6 +1046,7 @@ impl Controller for Workspace {
             "workspace.rename" => self.rename(engine, &here, &arg("title")),
             "workspace.openInEditor" => self.open_folder(engine, &arg("editorId")),
             "workspace.openFile" => self.open_file_in_editor(engine, &arg("path")),
+            "workspace.trustProject" => self.ask_to_trust(engine, &here),
             "workspace.runScript" => self.run_script(engine, &here, &arg("scriptId")),
             // A command from a reply: run, but not remembered as a script.
             "workspace.runCommand" => {
@@ -1115,6 +1150,16 @@ impl Workspace {
         }
         let project = self.project_row(engine, &place);
         place.root = text(&project, "workspaceRoot");
+        // A project the shell does not list fails closed, as the MC's lookup
+        // does; a record without the flag predates trust and is trusted.
+        let unknown = !place.project_id.is_empty() && project.is_empty();
+        place.trusted = Some(
+            !unknown
+                && project
+                    .get("trusted")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(true),
+        );
         // Its own actions, else its environment's defaults (Settings →
         // Project, Actions).
         let settings = if place.environment_id == self.mc.environment() {
@@ -1837,10 +1882,7 @@ impl Workspace {
         if here.draft_id.is_empty() {
             return false;
         }
-        let mut machines = store::with(engine, |s| s.environments());
-        machines.sort();
-        machines.dedup();
-        if machines.len() < 2 {
+        if !clustered(engine) {
             return false;
         }
         Settings::of(engine).settings().get("loadBalancingEnabled") == Some(&Json::Bool(true))
@@ -1920,8 +1962,12 @@ impl Workspace {
         let git = git(engine);
         let current = current_branch(git.as_ref());
         let current = (!current.is_empty()).then_some(current);
+        // A draft's new worktree is a new branch: the checkout's own pull
+        // request is not its, and from origin it starts on the default branch.
+        let new_worktree = draft && mode == "worktree" && here.worktree_path.is_empty();
         let mut branch = if mode == "worktree" && here.worktree_path.is_empty() {
-            thread_branch.or(current)
+            thread_branch
+                .or_else(|| base_branch(git.as_ref(), new_worktree && checkout.start_from_origin))
         } else {
             current.or(thread_branch)
         };
@@ -1943,7 +1989,7 @@ impl Workspace {
                     .and_then(Json::as_object)
                     .cloned()
                     .unwrap_or_default();
-                let pull_request = if pr.is_empty() {
+                let pull_request = if pr.is_empty() || new_worktree {
                     Json::Null
                 } else {
                     can_open_pull_request = true;
@@ -2024,14 +2070,17 @@ impl Workspace {
         };
         let (machines, several_machines) = self.environment_choices(engine);
         // BranchToolbar.logic shouldShowEnvironmentIndicator: the project
-        // is on several machines, or on one that is not this one.
-        let environment_shown =
-            several_machines || !this_machine::hosts(engine, &here.environment_id);
+        // is on several machines, or on one that is not this one. In a
+        // cluster every thread names its machine.
+        let environment_shown = several_machines
+            || clustered(engine)
+            || !this_machine::hosts(engine, &here.environment_id);
         let offline = !store::with(engine, |s| s.environment_online(&here.environment_id));
         json!({
             "threadKey": here.thread_key(),
             "projectTitle": nullable(&text(&project, "title")),
             "projectRoot": nullable(&here.root),
+            "projectTrusted": here.trusted.unwrap_or(true),
             "threadTitle": if draft { "New thread".to_owned() } else { text(&row, "title") },
             "isDraft": draft,
             "envMode": mode,
@@ -2268,9 +2317,56 @@ impl Workspace {
         }
     }
 
+    fn ask_to_trust(&mut self, engine: &Engine, here: &Place) {
+        if here.trusted != Some(false) {
+            return;
+        }
+        let project = self.project_row(engine, here);
+        if project.is_empty() {
+            controller::with::<Toasts, _>(engine, |t, engine| {
+                t.error(engine, "This project is not loaded yet.", "")
+            });
+            return;
+        }
+        let title = text(&project, "title");
+        let environment = here.environment_id.clone();
+        let project_id = here.project_id.clone();
+        let mc = self.mc.clone();
+        controller::with::<Menus, _>(engine, |menus, engine| {
+            menus.confirm(
+                engine,
+                &format!("Trust {title}?"),
+                "Trusting lets repository-supplied setup scripts, project actions and environment commands run. Only continue if you trust this checkout.",
+                "Trust project",
+                false,
+                Some(Rc::new(move |_engine| {
+                    mc.call(
+                        &environment,
+                        "projects.mutate",
+                        json!({
+                            "type": "project.update",
+                            "projectId": project_id,
+                            "trusted": true,
+                        }),
+                        Box::new(|engine, result| {
+                            if let Err(error) = result {
+                                toast_error(engine, "Failed to trust project", &error);
+                            }
+                        }),
+                    );
+                })),
+                None,
+            );
+        });
+    }
+
     /// In the thread's terminal drawer; the one run last is offered first
     /// next time.
     fn run_script(&mut self, engine: &Engine, here: &Place, script_id: &str) {
+        if here.trusted == Some(false) {
+            self.ask_to_trust(engine, here);
+            return;
+        }
         let ran =
             controller::with::<Terminals, _>(engine, |t, engine| t.run_script(engine, script_id));
         if ran != Some(true) {

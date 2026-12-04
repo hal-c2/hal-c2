@@ -21,6 +21,35 @@ defmodule HalC2.Plugins.Host do
   """
   def publish(id, topic, value), do: Plugins.publish(id, topic, value)
 
+  @doc """
+  The phones registered for push on this MC (`HalC2.Push.registrations/0`), by the
+  client session that registered each: `%{session => registration}`, a registration
+  being what the phone sent (`endpoint`, `keys`, `distributor`, `liveActivity`,
+  `mutedThreads`, `quietHours`). Needs `push:deliver`: a registration's keys are
+  what its messages are encrypted with, so only a channel the user granted delivery
+  to reads them. The MC keeps the registrations themselves — a phone registers with
+  the MC it is paired with, whichever channel then carries its alerts.
+  """
+  def push_subscriptions(id) do
+    with :ok <- permit(id, "push:deliver") do
+      if Process.whereis(HalC2.Push),
+        do: {:ok, HalC2.Push.registrations()},
+        else: {:ok, %{}}
+    end
+  end
+
+  @doc """
+  Drops the push registration of client session `session`, as when its endpoint
+  answers that it is gone. Needs `push:deliver`. A session with no registration is
+  left as it is.
+  """
+  def drop_push_subscription(id, session) when is_binary(session) do
+    with :ok <- permit(id, "push:deliver") do
+      if Process.whereis(HalC2.Push), do: HalC2.Push.unregister(session), else: {:ok, %{}}
+      :ok
+    end
+  end
+
   @doc "A directory that is the plugin's own, kept across restarts and updates."
   def data_dir(id) do
     dir = Path.join([HalC2.Paths.data_dir(), "plugin-data", id])
@@ -53,8 +82,8 @@ defmodule HalC2.Plugins.Host do
   so `name` is the one the user gave the instance), for a plugin that starts threads
   to pick from:
   `%{"instanceId", "name", "driverKind", "enabled", "installed", "status",
-  "availability", "auth" => %{"status"}, "models" => [%{"slug", "name",
-  "isDefault", "options"}]}`.
+  "availability", "auth" => %{"status"}, "sandboxable", "sandboxRefusal", "models" => [%{"slug",
+  "name", "isDefault", "options"}]}`.
 
   `driverKind` is the driver behind the instance (`"codex"`, `"claudeAgent"`,
   `"opencode"`, `"acpRegistry"` for an agent from the ACP registry, a provider
@@ -63,7 +92,11 @@ defmodule HalC2.Plugins.Host do
   (`ready`, `warning`, `error`, `disabled`), `availability` (`available`,
   `unavailable`) and `auth.status` (`authenticated`, `unauthenticated`, `unknown`)
   are the instance's provider status, for a plugin that offers only the instances
-  that can run a thread now. An instance's settings and messages are left out.
+  that can run a thread now. `sandboxable` is whether its agent can run in an
+  OpenShell review sandbox (`HalC2.OpenShell.Review.supported?/1`), and
+  `sandboxRefusal` why a sandboxed review on it would still fail for want of a way to
+  its model (`HalC2.OpenShell.Review.route/1`: no API key, a proxy the sandbox cannot
+  reach), else nil. An instance's settings and messages are left out.
 
   A model's `options` are its option descriptors (`%{"id", "label", "type",
   "options"}`) — reasoning effort among them — for a plugin that picks a model for
@@ -82,6 +115,8 @@ defmodule HalC2.Plugins.Host do
          # A snapshot without one is available (`ServerProvider.availability`).
          "availability" => provider["availability"] || "available",
          "auth" => %{"status" => get_in(provider, ["auth", "status"]) || "unknown"},
+         "sandboxable" => HalC2.OpenShell.Review.supported?(provider["driver"]),
+         "sandboxRefusal" => sandbox_refusal(provider),
          "models" =>
            for model <- provider["models"] || [] do
              %{
@@ -109,6 +144,17 @@ defmodule HalC2.Plugins.Host do
        }
      end}
   end
+
+  defp sandbox_refusal(%{"instanceId" => instance, "driver" => driver}) do
+    with true <- HalC2.OpenShell.Review.supported?(driver),
+         {:error, message} <- HalC2.OpenShell.Review.route(instance) do
+      message
+    else
+      _ -> nil
+    end
+  end
+
+  defp sandbox_refusal(_provider), do: nil
 
   @doc """
   The provider instances plugin `id` added, each an ordinary `providerInstances` entry
@@ -225,15 +271,18 @@ defmodule HalC2.Plugins.Host do
 
   @doc """
   Keeps the records of `added_instances/2` the host's as `HalC2.Settings` saves
-  `settings` over `current`. A document a client wrote (`client?`) gets every plugin's
-  records (`added_instances/2`, `released_instances/2`) from `current`, so a copy the
-  client held from before cannot hand a plugin an id. Every saved document keeps only
-  the recorded ids whose instance it still holds, so the save that deletes a plugin's
-  instance ends the plugin's hold on that id before anything reconciles; and only the
-  released ids it holds no instance under, so one the user takes is not the plugin's.
+  `settings` over `current`. A document a client wrote (`client?`) gets the whole
+  `plugins` key from `current`: whether a plugin is on, what it was granted, its settings
+  and its records (`added_instances/2`, `released_instances/2`) change only through
+  `HalC2.Plugins` (`plugins.enable`, `plugins.disable`, `plugins.saveSettings`), which
+  check the scopes and consent each needs; a copy the client held, or edited, cannot move
+  them. Every saved document keeps only the recorded ids whose instance it still holds,
+  so the save that deletes a plugin's instance ends the plugin's hold on that id before
+  anything reconciles; and only the released ids it holds no instance under, so one the
+  user takes is not the plugin's.
   """
   def seal_records(settings, current, client?) do
-    settings = if client?, do: records_from(settings, current), else: settings
+    settings = if client?, do: plugins_from(settings, current), else: settings
 
     case settings do
       %{"plugins" => %{} = plugins} ->
@@ -266,40 +315,10 @@ defmodule HalC2.Plugins.Host do
     end
   end
 
-  @records ["providerInstances", "releasedInstances"]
-
-  defp records_from(client, current) do
-    theirs = current["plugins"]
-
-    theirs =
-      for {id, %{} = config} <- if(is_map(theirs), do: theirs, else: %{}),
-          records = Map.filter(config, fn {key, ids} -> key in @records and is_list(ids) end),
-          records != %{},
-          into: %{},
-          do: {id, records}
-
-    case client["plugins"] || %{} do
-      %{} = plugins ->
-        plugins =
-          Map.new(plugins, fn
-            {id, %{} = config} -> {id, Map.drop(config, @records)}
-            other -> other
-          end)
-
-        plugins =
-          Enum.reduce(theirs, plugins, fn {id, records}, plugins ->
-            case plugins[id] || %{} do
-              %{} = config -> Map.put(plugins, id, Map.merge(config, records))
-              _ -> plugins
-            end
-          end)
-
-        if plugins == %{} and not Map.has_key?(client, "plugins"),
-          do: client,
-          else: Map.put(client, "plugins", plugins)
-
-      _ ->
-        client
+  defp plugins_from(client, current) do
+    case Map.fetch(current, "plugins") do
+      {:ok, plugins} -> Map.put(client, "plugins", plugins)
+      :error -> Map.delete(client, "plugins")
     end
   end
 
@@ -375,6 +394,57 @@ defmodule HalC2.Plugins.Host do
   defp saved({:ok, _version}), do: :ok
   defp saved(:ok), do: :ok
   defp saved({:error, message}), do: {:error, message}
+
+  @doc """
+  The user's browser profiles and the cookies written into them
+  (`HalC2.BrowserProfiles`). Needs `browserProfiles:writeCookies`, the listing
+  included: a plugin lists the profiles to offer them as destinations, and no
+  other read is offered — a profile's cookies are its signed-in sessions, and
+  writing is the whole of what a plugin may do with them.
+
+    * `"list"` → `%{"profiles" => [%{"id", "name", "kind"}], "defaultProfileId"}`,
+      the resolved profiles, built-ins first; the incognito one's `kind` says
+      cookies cannot be kept there.
+    * `"putCookies"` `%{"profileId", "cookies"}` →
+      `%{"imported", "skipped", "skippedDomains"}`. A cookie is `%{"name",
+      "value", "domain", "path" ("/" when left out), "secure", "httpOnly",
+      "hostOnly", "sameSite" ("lax", "strict" or "none"; absent leaves the
+      browser's own default), "expiresAt" (an ISO 8601 time; absent ends with
+      the session)}`. A leading dot in the domain makes it a domain cookie, as
+      the source kept it. One written again under the same name, domain and path
+      replaces it; one already expired, or that does not hold, is skipped and
+      its domain named, up to a cap. The write is refused whole when the profile
+      is not there, is incognito, or carries more than one write may.
+    * `"clearCookies"` `%{"profileId"}` → `%{"cleared" => true}`: the cookies
+      the MC holds for the profile go, held or not; the profile stays.
+  """
+  def browser_profiles(id, "list", _input) do
+    with :ok <- permit(id, "browserProfiles:writeCookies") do
+      settings = HalC2.Settings.settings()
+
+      {:ok,
+       %{
+         "profiles" => HalC2.BrowserProfiles.resolved(settings),
+         "defaultProfileId" => HalC2.BrowserProfiles.default_profile_id(settings)
+       }}
+    end
+  end
+
+  def browser_profiles(id, "putCookies", %{"profileId" => profile_id, "cookies" => cookies})
+      when is_binary(profile_id) do
+    with :ok <- permit(id, "browserProfiles:writeCookies"),
+         do: HalC2.BrowserProfiles.put_cookies(profile_id, cookies)
+  end
+
+  def browser_profiles(id, "clearCookies", %{"profileId" => profile_id})
+      when is_binary(profile_id) do
+    with :ok <- permit(id, "browserProfiles:writeCookies"),
+         :ok <- HalC2.BrowserProfiles.clear_cookies(profile_id),
+         do: {:ok, %{"cleared" => true}}
+  end
+
+  def browser_profiles(_id, method, _input),
+    do: {:error, "browserProfiles has no method #{inspect(method)} taking that input."}
 
   @doc """
   `pullRequests.<method>` as a client calls it (`HalC2.PullRequests.handle/2`), and on
@@ -465,8 +535,8 @@ defmodule HalC2.Plugins.Host do
     with :ok <- permit(id, "threads:read") do
       {:ok,
        for(
-         {{mc, _}, {"thread", row}} <- HalC2.Shell.rows(),
-         mc == node() and row["deletedAt"] == nil,
+         {{_mc, _}, {"thread", row}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
+         row["deletedAt"] == nil,
          do: row
        )
        |> ThreadRelay.with_project_titles()}
@@ -494,7 +564,9 @@ defmodule HalC2.Plugins.Host do
   marked as a `kind` thread of the plugin. `listed: false` keeps it out of the
   thread list. `sandboxed: true` runs its agent in the sandbox `open_sandbox/3`
   made for it, and never on this machine; the plugin must have opened that sandbox
-  itself. A plugin whose manifest has `threadsStay` (`HalC2.Plugins.threads_stay?/1`,
+  itself. `tools: :plugin` gives its agent only the tools the plugin offers agents
+  (`agentTools`), never the rest of HAL-C2's (`HalC2.Mcp.for_agent/2`). A plugin
+  whose manifest has `threadsStay` (`HalC2.Plugins.threads_stay?/1`,
   which asks the version that runs first) has its threads marked `"stays"`: its sandbox,
   credentials and checkout for them do not travel, so a moved thread would run without
   them, and moves and exports of them are refused (`HalC2.ThreadArchive.stays/1`), as
@@ -505,6 +577,7 @@ defmodule HalC2.Plugins.Host do
          :ok <- if(opts[:sandboxed], do: own_sandbox(id, input["threadId"]), else: :ok) do
       mark = %{"id" => id, "kind" => kind, "listed" => Keyword.get(opts, :listed, true)}
       mark = if opts[:sandboxed], do: Map.put(mark, "sandboxed", true), else: mark
+      mark = if opts[:tools] == :plugin, do: Map.put(mark, "tools", "plugin"), else: mark
       mark = if Plugins.threads_stay?(id), do: Map.put(mark, "stays", true), else: mark
 
       input
@@ -534,6 +607,14 @@ defmodule HalC2.Plugins.Host do
     with :ok <- permit(id, "threads:create"),
          :ok <- own_thread(id, thread_id),
          do: HalC2.OpenShell.Review.open(Map.merge(spec, %{thread_id: thread_id, owner: id}))
+  end
+
+  @doc """
+  Whether this machine can open the plugin's sandboxes now
+  (`HalC2.OpenShell.Review.ready?/0`), asked each time: it reaches the gateway.
+  """
+  def sandboxes_ready?(id) do
+    permit(id, "threads:create") == :ok and HalC2.OpenShell.Review.ready?()
   end
 
   @doc """
@@ -619,6 +700,33 @@ defmodule HalC2.Plugins.Host do
       end)
     else
       answers
+    end
+  end
+
+  @doc """
+  Calls `function` of the plugin's MC part with `args` on the machine `node` (as
+  `peers/4` names it) alone, answering as `peers/4` does for it:
+  `%{"machine" => label, "node" => node, "result" => result}`, where the result is
+  `:none` when that machine does not run the plugin or a version with `function`,
+  and `:unanswered` when it is out of reach or does not answer within `timeout`.
+  """
+  def peer_call(id, node, function, args, timeout \\ 30_000) do
+    answer =
+      try do
+        :erpc.call(
+          String.to_existing_atom(node),
+          __MODULE__,
+          :peer,
+          [id, function, args],
+          timeout
+        )
+      catch
+        _, _ -> :unanswered
+      end
+
+    case answer do
+      {:ok, %{"result" => _} = answer} -> Map.put(answer, "node", node)
+      _ -> %{"machine" => node, "node" => node, "result" => :unanswered}
     end
   end
 
@@ -872,8 +980,9 @@ defmodule HalC2.Plugins.Host do
     with :ok <- permit(id, "turns:observe") do
       {:ok,
        for(
-         {{mc, _}, {"thread", row}} <- HalC2.Shell.rows(),
-         mc == node() and row["projectId"] == project_id and row["deletedAt"] == nil,
+         {{_mc, _}, {"thread", row}} <-
+           HalC2.Shell.query(mc: :local, kind: "thread", where: %{"projectId" => project_id}),
+         row["deletedAt"] == nil,
          do:
            Map.take(
              row,
@@ -929,6 +1038,27 @@ defmodule HalC2.Plugins.Host do
           {:message_queue_len, n} <- [Process.info(pid, :message_queue_len)],
           do: n + 1
     )
+  end
+
+  @doc """
+  Waits until plugin `id`'s feed has delivered every turn event sent to it before this
+  call: `:ok`, or `:busy` when it has not within `timeout` ms. For a plugin whose agent
+  tools answer by what it heard of the calling thread's turn (a tool call the turn made
+  just before), so it never answers from a feed that lags. Call it from the agent tool's
+  own process, never the plugin's: the feed delivers each event by calling the plugin.
+  """
+  def await_feed(id, timeout \\ 5_000) do
+    feeds = for {pid, %{id: ^id}} <- Plugins.Feed.lookup(:observe), do: pid
+
+    if Enum.all?(feeds, &delivered?(&1, timeout)), do: :ok, else: :busy
+  end
+
+  # A system message is handled after the events queued before it.
+  defp delivered?(pid, timeout) do
+    _ = :sys.get_state(pid, timeout)
+    true
+  catch
+    :exit, _ -> false
   end
 
   @ended ~w(completed interrupted failed cancelled)
@@ -1008,6 +1138,51 @@ defmodule HalC2.Plugins.Host do
   defp overlaps?(%{"from" => from, "to" => to}, run) do
     is_binary(from) and is_binary(run["completedAt"]) and from <= run["completedAt"] and
       (to == nil or to >= (run["startedAt"] || ""))
+  end
+
+  # --- diagnostics --------------------------------------------------------------------
+
+  @doc """
+  The latest resource sample of everything this MC runs
+  (`ResourceTelemetrySnapshot` from `HalC2.Diagnostics`), or an empty one before
+  the first sample. Needs `diagnostics:read`.
+  """
+  def resource_snapshot(id) do
+    with :ok <- permit(id, "diagnostics:read"), do: {:ok, HalC2.Diagnostics.snapshot()}
+  end
+
+  @doc """
+  The MC's resource history over `window_ms` in buckets of `bucket_ms`
+  (`HalC2.Diagnostics.telemetry_history/1`, held to what the MC keeps). Needs
+  `diagnostics:read`.
+  """
+  def resource_history(id, window_ms, bucket_ms)
+      when is_integer(window_ms) and is_integer(bucket_ms) do
+    with :ok <- permit(id, "diagnostics:read"),
+         do:
+           HalC2.Diagnostics.telemetry_history(%{
+             "windowMs" => window_ms,
+             "bucketMs" => bucket_ms
+           })
+  end
+
+  def resource_history(_id, _window_ms, _bucket_ms),
+    do: {:error, "A resource history window and bucket are whole milliseconds."}
+
+  @doc """
+  Takes a resource sample now and answers it (`HalC2.Diagnostics.retry/1`).
+  Needs `diagnostics:read`.
+  """
+  def retry_resources(id) do
+    with :ok <- permit(id, "diagnostics:read"), do: HalC2.Diagnostics.retry()
+  end
+
+  @doc """
+  This MC's trace diagnostics over its local trace file
+  (`HalC2.Diagnostics.traces/1`). Needs `diagnostics:read`.
+  """
+  def trace_diagnostics(id) do
+    with :ok <- permit(id, "diagnostics:read"), do: HalC2.Diagnostics.traces()
   end
 
   @doc "Whether plugin `id` was granted `permission`."

@@ -31,7 +31,19 @@ defmodule HalC2.Plugins.Package do
     "threads:steer" => "Send messages to agents while they work",
     "threads:notice" => "Show notices in threads, with a button to stop the agent",
     "textGeneration" => "Ask your text generation model to write for it",
-    "providers:configure" => "Add provider instances of its own and keep them set up"
+    "providers:configure" => "Add provider instances of its own and keep them set up",
+    "push:deliver" =>
+      "Read the phones registered for push and deliver alerts to them, dropping a registration whose endpoint is gone",
+    "browserProfiles:writeCookies" =>
+      "Write cookies into a browser profile, and list the profiles to offer them",
+    "observability:export" =>
+      "Receive the trace spans clients send this MC, to export them where you point it",
+    "diagnostics:read" =>
+      "Read this MC's resource samples and trace diagnostics: the processes it runs, their CPU and memory, and its recorded spans",
+    "globalShortcuts" =>
+      "Hold shortcuts it declares while another app is in front, and hear when they are pressed",
+    "drafts:attach" =>
+      "Attach what it makes to the draft you are writing, or start one in the current project"
   }
 
   @setting_types ~w(text longText secret boolean number choice list object)
@@ -52,7 +64,23 @@ defmodule HalC2.Plugins.Package do
                       %{"rowMark" => :path, "header" => :path}}},
                   "slots" =>
                     {:list, {:map, %{"slot" => :text, "qml" => :path}, %{"order" => :int}}},
-                  "settingsPage" => :path
+                  "settingsPage" => :path,
+                  "flows" =>
+                    {:list,
+                     {:map, %{"id" => :slug, "name" => :text, "path" => :path},
+                      %{"description" => :string}}},
+                  "nodeTypes" =>
+                    {:list,
+                     {:map, %{"type" => :node_type, "label" => :text},
+                      %{
+                        "description" => :string,
+                        "permissions" => {:list, :text},
+                        "pure" => :bool,
+                        "module" => :module
+                      }}},
+                  "globalShortcuts" =>
+                    {:list, {:map, %{"id" => :slug, "label" => :text, "action" => :text}, %{}}},
+                  "attachToDraft" => :bool
                 }}
   @shape {:map, %{},
           %{
@@ -63,13 +91,29 @@ defmodule HalC2.Plugins.Package do
             "screenshots" => {:list, {:map, %{"path" => :path}, %{"caption" => :string}}},
             "permissions" => {:list, {:map, %{"id" => :text, "reason" => :text}, %{}}},
             "settings" =>
-              {:list, {:map, %{"key" => :text}, %{"label" => :text, "description" => :string}}},
+              {:list,
+               {:map, %{"key" => :text},
+                %{"label" => :text, "description" => :string, "exec" => :bool}}},
+            "execCalls" => {:list, :text},
             "contributes" => @contributes,
-            "threadsStay" => :bool
+            "threadsStay" => :bool,
+            "defaultEnabled" => :bool,
+            "migration" =>
+              {:map, %{},
+               %{
+                 "fromSettingsKeys" => {:list, :text},
+                 "fromStoreMeta" => {:list, :text},
+                 "moveSettings" => {:record, :text},
+                 "grantPermissions" => {:list, :text}
+               }}
           }}
   # `PackagePath`'s pattern: never absolute, never `..`.
   @path ~r/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.\/-]+$/
   @text ~w(.qml .js .mjs .json .md .txt .svg .css)
+  # `PluginNodeTypeContribution`'s pattern; flows name the type `<pluginId>.<type>`.
+  @node_type ~r/^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*$/
+  # An Elixir module name, as a pure node type's `module` gives it.
+  @module ~r/^[A-Z][A-Za-z0-9_]*(\.[A-Z][A-Za-z0-9_]*)*$/
 
   @doc "A permission's label as the consent shows it."
   def permission_label(id), do: @permissions[id] || id
@@ -93,7 +137,9 @@ defmodule HalC2.Plugins.Package do
 
     with {:ok, text} <- File.read(file),
          {:ok, json} <- decode(text),
-         :ok <- check(json, Path.basename(dir)) do
+         :ok <- check(json, Path.basename(dir)),
+         :ok <- check_flows(json, dir),
+         :ok <- check_pure(json, dir) do
       sources = dir |> Path.join("mc/*.ex") |> Path.wildcard() |> Enum.sort()
       {:ok, manifest(json), sources, hash}
     else
@@ -351,6 +397,20 @@ defmodule HalC2.Plugins.Package do
         {:error,
          "plugin.json does not fit its schema: #{at} must differ from the other pages' ids."}
 
+      at =
+          repeated(json, "flows", "id") || repeated(json, "nodeTypes", "type") ||
+            repeated(json, "globalShortcuts", "id") ->
+        {:error, "plugin.json does not fit its schema: #{at} must differ from the others."}
+
+      problem = undeclared_node_permission(json) ->
+        {:error, "plugin.json #{problem}"}
+
+      problem = migration_problem(json) ->
+        {:error, "plugin.json #{problem}"}
+
+      type = core_node_type(json) ->
+        {:error, "plugin.json names a node type #{type}, which is HAL-C2's own."}
+
       unknown = Enum.find(list(json["permissions"]), &(not Map.has_key?(@permissions, &1["id"]))) ->
         {:error, "plugin.json asks for the unknown permission #{inspect(unknown["id"])}."}
 
@@ -388,11 +448,25 @@ defmodule HalC2.Plugins.Package do
     |> Enum.find_value(fn {item, i} -> misshapen(item, shape, "#{at}[#{i}]") end)
   end
 
+  defp misshapen(value, {:record, shape}, at) when is_map(value) do
+    Enum.find_value(value, fn {key, item} -> misshapen(item, shape, under(at, key)) end)
+  end
+
   defp misshapen(value, :text, _at) when is_binary(value) and value != "", do: nil
 
   defp misshapen(value, :slug, at) when is_binary(value) do
     if not slug?(value),
       do: "#{at} must be lowercase letters, digits and dashes, starting with a letter"
+  end
+
+  defp misshapen(value, :node_type, at) when is_binary(value) do
+    if not Regex.match?(@node_type, value),
+      do: "#{at} must be camelCase words joined by dots, such as resolveTitle"
+  end
+
+  defp misshapen(value, :module, at) when is_binary(value) do
+    if not Regex.match?(@module, value),
+      do: "#{at} must be an Elixir module name, such as AwsBudget.Plan"
   end
 
   defp misshapen(value, :path, at) when is_binary(value) do
@@ -404,6 +478,7 @@ defmodule HalC2.Plugins.Package do
   defp misshapen(value, :bool, _at) when is_boolean(value), do: nil
   defp misshapen(_value, :bool, at), do: "#{at} must be true or false"
   defp misshapen(_value, {:map, _, _}, at), do: "#{at} must be an object"
+  defp misshapen(_value, {:record, _}, at), do: "#{at} must be an object"
   defp misshapen(_value, {:list, _}, at), do: "#{at} must be a list"
   defp misshapen(_value, :int, at), do: "#{at} must be a whole number"
   defp misshapen(_value, _text, at), do: "#{at} must be text"
@@ -421,6 +496,141 @@ defmodule HalC2.Plugins.Package do
     Enum.find_value(Enum.with_index(ids), fn {id, i} ->
       if id in Enum.take(ids, i), do: "contributes.pages[#{i}].id"
     end)
+  end
+
+  defp repeated(json, part, key) do
+    values = Enum.map(list((json["contributes"] || %{})[part]), & &1[key])
+
+    Enum.find_value(Enum.with_index(values), fn {value, i} ->
+      if value in Enum.take(values, i), do: "contributes.#{part}[#{i}].#{key}"
+    end)
+  end
+
+  # A node type goes by `<pluginId>.<type>`, which must not be a core type's name.
+  defp core_node_type(json) do
+    list((json["contributes"] || %{})["nodeTypes"])
+    |> Enum.map(&"#{json["id"]}.#{&1["type"]}")
+    |> Enum.find(&HalC2.Flows.NodeTypes.module/1)
+  end
+
+  # A node type may only use what the plugin asks for, so the consent covers it.
+  defp undeclared_node_permission(json) do
+    asked = MapSet.new(list(json["permissions"]), & &1["id"])
+
+    list((json["contributes"] || %{})["nodeTypes"])
+    |> Enum.find_value(fn node_type ->
+      case Enum.reject(node_type["permissions"] || [], &MapSet.member?(asked, &1)) do
+        [] ->
+          nil
+
+        [id | _] ->
+          "gives the node type #{inspect(node_type["type"])} the permission #{inspect(id)}, which the plugin does not ask for."
+      end
+    end)
+  end
+
+  # A migration may grant only what the plugin asks for, and may move an old
+  # setting only to a setting the plugin declares (`HalC2.Plugins.Migration`).
+  defp migration_problem(json) do
+    migration = json["migration"]
+    asked = MapSet.new(list(json["permissions"]), & &1["id"])
+    declared = MapSet.new(list(json["settings"]), & &1["key"])
+    targets = if is_map(migration), do: Map.values(migration["moveSettings"] || %{}), else: []
+
+    cond do
+      not is_map(migration) ->
+        nil
+
+      id =
+          Enum.find(migration["grantPermissions"] || [], &(not MapSet.member?(asked, &1))) ->
+        "gives its migration the permission #{inspect(id)}, which the plugin does not ask for."
+
+      key =
+          Enum.find_value(migration["moveSettings"] || %{}, fn {_from, to} ->
+            if not MapSet.member?(declared, to), do: to
+          end) ->
+        "moves an old setting to #{inspect(key)}, which is not one of its settings."
+
+      targets != Enum.uniq(targets) ->
+        "moves two old settings to the same setting of its own."
+
+      true ->
+        nil
+    end
+  end
+
+  # Each shipped flow's file is there and holds a flow (`HalC2.Flows.Overrides.base/1`).
+  defp check_flows(json, dir) do
+    list((json["contributes"] || %{})["flows"])
+    |> Enum.find_value(:ok, fn flow ->
+      case read_flow(dir, flow["path"]) do
+        {:ok, _base} ->
+          nil
+
+        {:error, message} ->
+          {:error, "plugin.json ships the flow #{inspect(flow["id"])}, but #{message}"}
+      end
+    end)
+  end
+
+  @doc """
+  The directory of the package at `dir`'s pure code (`pure/*.ex`, which runs in
+  `HalC2.Plugins.Sandbox`), or nil when it has none.
+  """
+  def pure(dir) do
+    pure = Path.join(dir, "pure")
+    if Path.wildcard(Path.join(pure, "*.ex")) != [], do: pure
+  end
+
+  # A pure node type names the module in `pure/` that runs it, and asks for no
+  # permission: its sandbox has nothing a permission would let it use.
+  defp check_pure(json, dir) do
+    list((json["contributes"] || %{})["nodeTypes"])
+    |> Enum.find_value(:ok, fn node_type ->
+      type = inspect(node_type["type"])
+
+      cond do
+        node_type["pure"] != true and node_type["module"] != nil ->
+          {:error,
+           "plugin.json names a module for the node type #{type}, which only a pure node type has."}
+
+        node_type["pure"] != true ->
+          nil
+
+        node_type["module"] == nil ->
+          {:error,
+           "plugin.json marks the node type #{type} pure, but names no module in pure/ to run it."}
+
+        (node_type["permissions"] || []) != [] ->
+          {:error,
+           "plugin.json gives the pure node type #{type} permissions; it runs in a sandbox, where none apply."}
+
+        pure(dir) == nil ->
+          {:error,
+           "plugin.json marks the node type #{type} pure, but the plugin has no pure/*.ex code."}
+
+        true ->
+          nil
+      end
+    end)
+  end
+
+  @doc """
+  The base of a flow the package at `dir` ships at `path` (`HalC2.Flows.Overrides.base/1`).
+  """
+  # `safe/2` keeps the read inside the package, links included.
+  # sobelow_skip ["Traversal.FileModule"]
+  def read_flow(dir, path) do
+    with path when is_binary(path) <- safe(dir, path),
+         {:ok, text} <- File.read(Path.join(dir, path)),
+         {:json, {:ok, json}} <- {:json, JSON.decode(text)},
+         {:ok, base} <- HalC2.Flows.Overrides.base(json) do
+      {:ok, base}
+    else
+      {:error, message} when is_binary(message) -> {:error, "#{path}: #{message}"}
+      {:json, _} -> {:error, "#{path} is not valid JSON."}
+      _ -> {:error, "#{path} is not a file of this plugin."}
+    end
   end
 
   defp list(value) when is_list(value), do: Enum.filter(value, &is_map/1)
@@ -477,9 +687,12 @@ defmodule HalC2.Plugins.Package do
             secret: field["type"] == "secret",
             description: field["description"],
             default: field["default"],
-            options: field["options"]
+            options: field["options"],
+            exec: field["exec"] == true
           }
         end,
+      exec_calls:
+        if(is_list(json["execCalls"]), do: Enum.filter(json["execCalls"], &is_binary/1), else: []),
       permissions:
         for permission <- list(json["permissions"]) do
           %{
@@ -488,7 +701,37 @@ defmodule HalC2.Plugins.Package do
             reason: permission["reason"]
           }
         end,
+      default_enabled: json["defaultEnabled"] == true,
+      migration: migration(json["migration"]),
       package: json
     }
   end
+
+  # The migration as `HalC2.Plugins.Migration` reads it, or nil.
+  defp migration(%{} = migration) do
+    %{
+      from_settings_keys:
+        if(is_list(migration["fromSettingsKeys"]),
+          do: Enum.filter(migration["fromSettingsKeys"], &is_binary/1),
+          else: []
+        ),
+      from_store_meta:
+        if(is_list(migration["fromStoreMeta"]),
+          do: Enum.filter(migration["fromStoreMeta"], &is_binary/1),
+          else: []
+        ),
+      move_settings:
+        if(is_map(migration["moveSettings"]),
+          do: Map.filter(migration["moveSettings"], fn {_from, to} -> is_binary(to) end),
+          else: %{}
+        ),
+      grant_permissions:
+        if(is_list(migration["grantPermissions"]),
+          do: Enum.filter(migration["grantPermissions"], &is_binary/1),
+          else: []
+        )
+    }
+  end
+
+  defp migration(_), do: nil
 end

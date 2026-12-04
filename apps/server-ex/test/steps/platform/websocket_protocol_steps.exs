@@ -825,29 +825,42 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
 
   step "the client follows the MC's scheduled tasks", context do
     Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
     shape = %{"type" => "scheduledTasks", "mc" => Atom.to_string(node())}
     client = World.client(context) |> Mc.sub(1, shape)
     {%{"tasks" => []}, client} = Mc.await(client, &(&1["t"] == "scheduledTasks"))
     World.put_client(context, client)
   end
 
+  # A save is several edits of the task's flow, each pushed as the whole list,
+  # so each change waits for the push that shows its outcome.
   step "it adds a task, enables it and deletes it", context do
-    pushed? = &(&1["t"] == "scheduledTasks" and &1["id"] == 1)
+    pushed = fn shows? ->
+      &(&1["t"] == "scheduledTasks" and &1["id"] == 1 and shows?.(&1["tasks"]))
+    end
 
     task = %{
       "title" => "Nightly",
       "prompt" => "summarize the day",
+      "projectId" => "project-1",
       "enabled" => false,
       "schedule" => %{"type" => "interval", "everyMs" => 3_600_000}
     }
 
     {[%{"result" => %{"task" => %{"id" => id}}}, added], context} =
-      push(context, "scheduledTasks.upsert", task, pushed?)
+      push(context, "scheduledTasks.upsert", task, pushed.(&match?([%{"enabled" => false}], &1)))
 
     {[_, enabled], context} =
-      push(context, "scheduledTasks.setEnabled", %{"id" => id, "enabled" => true}, pushed?)
+      push(
+        context,
+        "scheduledTasks.setEnabled",
+        %{"id" => id, "enabled" => true},
+        pushed.(&match?([%{"enabled" => true, "nextRunAt" => next}] when is_binary(next), &1))
+      )
 
-    {[_, deleted], context} = push(context, "scheduledTasks.delete", %{"id" => id}, pushed?)
+    {[_, deleted], context} =
+      push(context, "scheduledTasks.delete", %{"id" => id}, pushed.(&(&1 == [])))
+
     Map.merge(context, %{task_id: id, pushes: [added, enabled, deleted]})
   end
 
@@ -945,9 +958,7 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
   # Scheduled tasks answer from their server, which a suspended process holds up
   # (settings are read from a table and never wait).
   step "it calls an RPC that takes a long time", context do
-    tasks = Mc.ensure(HalC2.ScheduledTasks)
-    :ok = :sys.suspend(tasks)
-    ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
+    tasks = suspended_tasks()
 
     client =
       Mc.rpc(World.client(context), context.mc.environment, 99, "scheduledTasks.list", %{})
@@ -1012,9 +1023,7 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     # Ten minutes is the default; the scenario shortens it rather than waiting.
     Application.put_env(:hal_c2, :rpc_timeout, 100)
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :rpc_timeout) end)
-    tasks = Mc.ensure(HalC2.ScheduledTasks)
-    :ok = :sys.suspend(tasks)
-    ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
+    tasks = suspended_tasks()
 
     client =
       Mc.rpc(World.client(context), context.mc.environment, 7, "scheduledTasks.list", %{})
@@ -1037,9 +1046,7 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     {_snapshot, context} = Mc.Terminal.open!(context)
     {_snapshot, context} = Mc.Terminal.attach!(context, "default")
 
-    tasks = Mc.ensure(HalC2.ScheduledTasks)
-    :ok = :sys.suspend(tasks)
-    ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
+    tasks = suspended_tasks()
 
     client =
       World.client(context)
@@ -1581,6 +1588,26 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     {[reply, pushed], client} = Mc.await_all(client, [Mc.reply?(70), pushed?])
     assert reply["t"] == "rpc.result"
     {[reply, pushed], World.put_client(context, client)}
+  end
+
+  # The scheduled tasks' server, suspended until the scenario ends, with the flows it
+  # lists started. The flows start in their boot step's continue, which asks the server
+  # for its timer records: suspended before that call is answered, the server would hold
+  # it among the requests a scenario waits on, and a step that kills the handler of the
+  # first call it holds would kill the boot step instead.
+  defp suspended_tasks do
+    tasks = Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
+
+    {_, boot, _, _} =
+      HalC2.Flows.Supervisor
+      |> Supervisor.which_children()
+      |> List.keyfind({HalC2.Flows.Boot, :start}, 0)
+
+    :sys.get_state(boot)
+    :ok = :sys.suspend(tasks)
+    ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
+    tasks
   end
 
   defp resume(pid) do

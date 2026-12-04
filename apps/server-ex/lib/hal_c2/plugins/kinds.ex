@@ -20,15 +20,42 @@ defmodule HalC2.Plugins.Kind do
       and never calls back into `HalC2.Plugins`. A plugin without it, or one that
       answers anything else, raises or exits, is restarted with the new settings,
       which stops the work its process was doing.
+
+  A plugin of one kind declares that kind's behaviour. A plugin of several kinds
+  declares this one for the callbacks above and each kind's `Own` behaviour (the
+  kind's callbacks without these), since two behaviours that both declare a
+  callback make Elixir warn when the plugin compiles:
+
+      @behaviour HalC2.Plugins.Kind
+      @behaviour HalC2.Plugins.SpeechBackend.Own
+      @behaviour HalC2.Plugins.Extension.Own
   """
 
+  # The same four as `__using__/1` puts in each kind; `Own` drops exactly these.
+  @callback manifest() :: map
+  @callback validate_settings(settings :: map) :: :ok | {:error, String.t()}
+  @callback start_link(settings :: map) :: GenServer.on_start()
+  @callback settings_changed(pid, settings :: map, old :: map) :: :ok | {:error, term}
+  @optional_callbacks manifest: 0, validate_settings: 1, start_link: 1, settings_changed: 3
+
   defmacro __using__(_opts) do
+    kind = __CALLER__.module
+
     quote do
       @callback manifest() :: map
       @callback validate_settings(settings :: map) :: :ok | {:error, String.t()}
       @callback start_link(settings :: map) :: GenServer.on_start()
       @callback settings_changed(pid, settings :: map, old :: map) :: :ok | {:error, term}
       @optional_callbacks manifest: 0, validate_settings: 1, start_link: 1, settings_changed: 3
+
+      defmodule Own do
+        @moduledoc """
+        The callbacks of `#{inspect(unquote(kind))}` other than `HalC2.Plugins.Kind`'s,
+        for a plugin of several kinds.
+        """
+        def behaviour_info(key) when key in [:callbacks, :optional_callbacks],
+          do: unquote(kind).behaviour_info(key) -- HalC2.Plugins.Kind.behaviour_info(key)
+      end
     end
   end
 end
@@ -285,12 +312,16 @@ defmodule HalC2.Plugins.McpToolPack do
   @moduledoc """
   Tools offered to agents next to HAL-C2's own in the `hal-c2` MCP server (`HalC2.Mcp`),
   in projects that allow it. Tools are MCP tool definitions (`name`, `description`,
-  `inputSchema`); a call answers JSON or an error the agent reads.
+  `inputSchema`); a call answers JSON or an error the agent reads. An error that is a
+  map, or a JSON object, with a `code` (a short word such as `invalid_input`), a
+  `message` and optionally JSON `details` reaches the agent with that code and those
+  details, and `plugin` naming the plugin; any other error, or a crash, reaches it as
+  `plugin_failed`.
   """
   use HalC2.Plugins.Kind
   @callback tools(settings :: map) :: [map]
   @callback call_tool(name :: String.t(), arguments :: map, settings :: map) ::
-              {:ok, term} | {:error, String.t()}
+              {:ok, term} | {:error, String.t() | map}
 end
 
 defmodule HalC2.Plugins.GitHost do
@@ -307,9 +338,19 @@ end
 
 defmodule HalC2.Plugins.NotificationChannel do
   @moduledoc """
-  Delivers the MC's notifications (`HalC2.Plugins.notify/1`): a turn that finished
-  while no client had its thread in the foreground arrives as
-  `%{"type" => "turn.finished", "threadId", "title", "status"}`.
+  Carries the MC's notifications outside it. A turn that finished while no client
+  had its thread in the foreground arrives as
+  `%{"type" => "turn.finished", "threadId", "title", "status"}`
+  (`HalC2.Plugins.turn_finished/3`), and an alert the MC decided a thread needs
+  the user for arrives as `%{"type" => "alert", "due", "activity", "sentAt"}`
+  (`HalC2.Plugins.alert/1`, `HalC2.Push`): `due` lists the alerts now due, each
+  `%{"id", "kind", "key", "title", "environmentId", "threadId"}` with kind
+  `completed`, `failed`, `approval` or `input`, and `activity` is the agent
+  activity card at that moment, or nil. A channel that delivers to the phones
+  registered for push reads them with `HalC2.Plugins.Host.push_subscriptions/1`
+  (the `push:deliver` permission); the same alert also starts flows through the
+  core `trigger.alert` node, so a channel may ship a notify node and a default
+  flow instead of, or as well as, answering `notify/2`.
   """
   use HalC2.Plugins.Kind
   @callback notify(notification :: map, settings :: map) :: :ok | {:error, String.t()}
@@ -325,6 +366,34 @@ defmodule HalC2.Plugins.TextGeneration do
 
   @callback generate(prompt :: String.t(), schema :: map, settings :: map) ::
               {:ok, map} | {:error, String.t()}
+end
+
+defmodule HalC2.Plugins.SpeechBackend do
+  @moduledoc """
+  Transcribes speech for the composer (`HalC2.Plugins.transcribe/2`, served as
+  `speech.transcribe`): a client that the user chose this environment's speech
+  backend on sends a finished recording and gets its text back. The composer
+  asks for "a speech backend" by the plugin's id; any plugin can provide one,
+  and with none running the composer offers no dictation to this environment.
+
+  A recording is `%{"audio" => base64, "format" => format}` with an optional
+  `"language"` (a BCP 47 tag such as `"de"`; absent means the backend decides).
+  `transcribe/2` answers `{:ok, %{"text" => text}}` (with `"language"` when it
+  knows it) or `{:error, message}`; there is no fallback to another backend —
+  audio goes only where the user sent it. Audio is never kept by the core: it
+  exists only for the call.
+
+  `speech_capabilities/1` (optional) says what the backend can do, so clients
+  can name it before recording: `%{"languages" => [tag], "streaming" => bool,
+  "maxSeconds" => seconds}`, every key optional. Without it the backend is
+  listed with no languages named and no streaming.
+  """
+  use HalC2.Plugins.Kind
+
+  @callback transcribe(recording :: map, settings :: map) ::
+              {:ok, map} | {:error, String.t()}
+  @callback speech_capabilities(settings :: map) :: map
+  @optional_callbacks speech_capabilities: 1
 end
 
 defmodule HalC2.Plugins.Extension do
@@ -347,8 +416,8 @@ defmodule HalC2.Plugins.Extension do
       "connected"}`. Each runs in a process of its own, so it may take its time;
       `slack.status` events reach a plugin one at a time, in the order they happened.
     * `agent_tools(context)` and `call_agent_tool(name, arguments, context)`: tools
-      offered to agents in HAL-C2's MCP server, as an MCP tool pack's are, when the
-      plugin was granted `agentTools`. The context names the thread whose agent is
+      offered to agents in HAL-C2's MCP server, as an MCP tool pack's are (errors
+      included), when the plugin was granted `agentTools`. The context names the thread whose agent is
       asking, so a plugin can offer a tool to its own threads only.
     * `observe(event, context)`: with `turns:observe`, what agents do in every
       thread, as it happens (`HalC2.Plugins.observe/1`): `turn.started` (`"threadId",
@@ -386,6 +455,22 @@ defmodule HalC2.Plugins.Extension do
       `deniedTools` names for the provider: `"tool"` (Claude's tool names, such as
       `"WebFetch"`), `"capability"` (Codex's `"collaboration"`, `"goals"` and
       `"image_media"`) or nil when the provider takes none.
+    * `node_types()`: the flow node types it offers, `HalC2.Flows.NodeType` modules
+      whose spec names the type without the plugin's id (`"action"`); flows know it as
+      `"<pluginId>.action"` while the plugin runs (`HalC2.Plugins.node_types/0`). Only
+      the types its `plugin.json` declares under `contributes.nodeTypes` count, with
+      the permissions declared there at most.
+    * `export_traces(payload, context)`: with `observability:export`, the OTLP JSON
+      trace payloads clients post to this MC (`HalC2.Traces.accept/1` keeps them in
+      the local trace file first), to send on to a collector of the user's. It
+      answers `:ok` or `{:error, message}`; an error makes the MC answer the client
+      that its export failed, as a refusing collector did when the MC exported
+      itself. It runs in the caller's process, so it answers promptly.
+    * `trace_export_status(context)`: with `observability:export`, how clients show
+      this MC's export (`ServerObservability`): `%{"tracesEnabled" => boolean,
+      "tracesUrl" => redacted | nil, "metricsEnabled" => boolean, "metricsUrl" =>
+      redacted | nil, "logsEnabled" => boolean, "logsUrl" => redacted | nil}` —
+      URLs with no credentials in them, or nil when it has nothing to say.
 
   What else it may do goes through `HalC2.Plugins.Host`, checked against the
   permissions the user granted.
@@ -397,12 +482,18 @@ defmodule HalC2.Plugins.Extension do
   @callback handle_event(event :: map, context :: map) :: any
   @callback agent_tools(context :: map) :: [map]
   @callback call_agent_tool(name :: String.t(), arguments :: map, context :: map) ::
-              {:ok, term} | {:error, String.t()}
+              {:ok, term} | {:error, String.t() | map}
   @callback observe(event :: map, context :: map) :: any
   @callback shape_run(run :: map, context :: map) :: map | nil
+  @callback node_types() :: [module]
+  @callback export_traces(payload :: map, context :: map) :: :ok | {:error, String.t()}
+  @callback trace_export_status(context :: map) :: map | nil
   @optional_callbacks handle_event: 2,
                       agent_tools: 1,
                       call_agent_tool: 3,
                       observe: 2,
-                      shape_run: 2
+                      shape_run: 2,
+                      node_types: 0,
+                      export_traces: 2,
+                      trace_export_status: 1
 end

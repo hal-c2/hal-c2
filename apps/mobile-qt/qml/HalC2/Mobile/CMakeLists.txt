@@ -3,6 +3,7 @@
 # compiled into the binary and as a disk import path for hot reload.
 set(hal_c2_mobile_qml_files
     AddProjectDialog.qml
+    FlowsScreen.qml
     HomeScreen.qml
     MobileBar.qml
     MobileButton.qml
@@ -18,6 +19,7 @@ set(hal_c2_mobile_qml_files
     SpaceCommentsView.qml
     SpaceDeckView.qml
     SpaceHistoryView.qml
+    SpaceLinksView.qml
     SpaceListRow.qml
     SpacePageView.qml
     SpaceImagesView.qml
@@ -31,7 +33,7 @@ set(hal_c2_mobile_qml_files
     TerminalScreen.qml
     ThreadScreen.qml
 )
-include("${HAL_C2_DESKTOP_DIR}/cmake/QmldirCheck.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../../../../packages/qml/cmake/QmldirCheck.cmake")
 hal_c2_check_qmldir(${hal_c2_mobile_qml_files} qmldir)
 qt_add_qml_module(hal_c2_mobile
   URI HalC2.Mobile

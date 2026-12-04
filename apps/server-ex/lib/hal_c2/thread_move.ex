@@ -145,7 +145,7 @@ defmodule HalC2.ThreadMove do
   not known.
   """
   def locate(id) do
-    rows = for {{mc, ^id}, {"thread", row}} <- Shell.rows(), do: {mc, row}
+    rows = for {{mc, _id}, {"thread", row}} <- Shell.query(kind: "thread", id: id), do: {mc, row}
     # Late in a move both ends list it: the one it is going to holds it by then.
     live = Enum.filter(rows, fn {_mc, row} -> row["movedTo"] == nil end)
 
@@ -697,6 +697,10 @@ defmodule HalC2.ThreadMove do
   `{:ok, %{"project", "notes"}}`, a `"choose_project"` result, or an error.
   """
   def fit(%{"thread" => meta} = request) do
+    # The agents are the plugin host's, whose table a restart leaves empty until
+    # its scan re-registers them: wait behind that scan (`HalC2.Plugins.installed/0`
+    # queues behind it), or an agent that is here reads as missing.
+    _ = HalC2.Plugins.installed()
     here = ThreadArchive.label()
     title = meta["title"]
 
@@ -1239,8 +1243,10 @@ defmodule HalC2.ThreadMove do
   defp thread(id), do: StreamState.get(state(id), "thread")[id]
   defp state(id), do: HalC2.Streams.state(id)
 
+  # `fit/1` waits behind the destination's plugin scan, which the host answers for
+  # within a minute (`HalC2.Plugins.installed/0`): give the ask room past that.
   defp ask(dest, fun, args, thread) do
-    case remote(dest.mc, fun, args) do
+    case remote(dest.mc, fun, args, 70_000) do
       {:error, %{}} = error ->
         error
 
@@ -1252,8 +1258,8 @@ defmodule HalC2.ThreadMove do
     end
   end
 
-  defp remote(mc, fun, args) do
-    :erpc.call(mc, __MODULE__, fun, args, 30_000)
+  defp remote(mc, fun, args, timeout \\ 30_000) do
+    :erpc.call(mc, __MODULE__, fun, args, timeout)
   catch
     _, reason -> {:error, reason}
   end

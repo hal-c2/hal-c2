@@ -108,7 +108,9 @@ defmodule HalC2.Pi do
   `:runtime_mode` (the access mode HAL-C2's extension enforces), `:mcp`
   (`HalC2.Mcp.for_agent/2`'s server), `:ephemeral` (no session file), `:bare` (no
   extensions and no tools, for a short-lived process that only copies a session),
-  and `:extra` (arguments after HAL-C2's own).
+  `:trusted` (false disables discovered extensions, MCP and project files while keeping
+  HAL-C2's explicit extension, and has Pi ignore project-local files over the user's
+  `--approve` and Pi's own remembered trust), and `:extra` (arguments after HAL-C2's own).
   """
   def launch(instance, opts \\ []) do
     with {:ok, args} <- resolve_launch_args(HalC2.Acp.setting(instance, "launchArgs")) do
@@ -116,6 +118,8 @@ defmodule HalC2.Pi do
       ephemeral = Keyword.get(opts, :ephemeral, false)
       extension = not bare and not ephemeral
       args = if bare, do: without_extensions(args), else: args
+      untrusted = opts[:trusted] == false
+      args = if untrusted, do: without_approve(args), else: args
 
       # A short-lived Pi (discovery, text generation, a fork copy) runs offline:
       # Pi renews expired logins as it starts, and stopping it mid-renewal can
@@ -128,6 +132,17 @@ defmodule HalC2.Pi do
           if(ephemeral, do: ["--no-session"], else: []) ++
           offline ++
           args ++
+          if(untrusted,
+            do: [
+              "--no-approve",
+              "--no-extensions",
+              "--no-mcp",
+              "--no-context-files",
+              "--no-prompt-templates",
+              "--no-skills"
+            ],
+            else: []
+          ) ++
           if(bare, do: ["--no-extensions", "--no-tools"], else: []) ++
           if(extension, do: ["--extension", extension_path()], else: []) ++
           Keyword.get(opts, :extra, [])
@@ -141,12 +156,27 @@ defmodule HalC2.Pi do
           [
             {"HAL_C2_MCP_URL", (mcp && mcp.url) || ""},
             {"HAL_C2_MCP_BEARER_TOKEN",
-             (mcp && String.replace_prefix(mcp.authorization, "Bearer ", "")) || ""}
+             (mcp && String.replace_prefix(mcp.authorization, "Bearer ", "")) || ""},
+            # A server kept to a plugin's tools (`HalC2.Mcp.kept_to/1`): the agent is told
+            # nothing of orchestration.
+            {"HAL_C2_MCP_PLUGIN_TOOLS", if(mcp && mcp[:report], do: "1", else: "")}
           ] ++
           if(extension && mode, do: [{"HAL_C2_PI_RUNTIME_MODE", mode}], else: [])
 
       {:ok, argv, env}
     end
+  end
+
+  # The user's `--approve` is dropped for an untrusted project, a flag's value kept.
+  defp without_approve(args) do
+    {kept, _value?} =
+      Enum.reduce(args, {[], false}, fn
+        arg, {kept, true} -> {[arg | kept], false}
+        arg, {kept, false} when arg in ["--approve", "-a"] -> {kept, false}
+        arg, {kept, false} -> {[arg | kept], arg in @with_value}
+      end)
+
+    Enum.reverse(kept)
   end
 
   # Drops the user's extension and tool picks (flags and their values), which
@@ -194,7 +224,11 @@ defmodule HalC2.Pi do
   "Pi default"), or `{:error, reason}`.
   """
   def discover(instance, cwd) do
-    with {:ok, argv, env} <- launch(instance, ephemeral: true),
+    with {:ok, argv, env} <-
+           launch(instance,
+             ephemeral: true,
+             trusted: HalC2.Projects.trusted?(HalC2.Projects.at(cwd))
+           ),
          {:ok, conn} <-
            Connection.start_link(cmd: argv, handler: self(), cd: cwd, env: env, dialect: :pi) do
       try do
@@ -266,7 +300,11 @@ defmodule HalC2.Pi do
   end
 
   defp workspace_commands(instance, cwd) do
-    with {:ok, argv, env} <- launch(instance, ephemeral: true),
+    with {:ok, argv, env} <-
+           launch(instance,
+             ephemeral: true,
+             trusted: HalC2.Projects.trusted?(HalC2.Projects.at(cwd))
+           ),
          {:ok, conn} <-
            Connection.start_link(cmd: argv, handler: self(), cd: cwd, env: env, dialect: :pi) do
       try do

@@ -58,7 +58,7 @@ Item {
         else if (view === "version") {
             Shell.dispatch("space.history.back", {});
             view = "history";
-        } else if (view === "comments" || view === "history")
+        } else if (view === "comments" || view === "history" || view === "links")
             view = "page";
         else if (view === "page" || view === "deck")
             view = "pages";
@@ -124,6 +124,14 @@ Item {
         openPage(id);
         Shell.dispatch("space.history.open", { pageId: id });
         view = "history";
+    }
+
+    function showLinks(id, initialTab) {
+        if (id && id !== "")
+            openPage(id);
+        linksView.tab = initialTab ?? "backlinks";
+        Shell.dispatch("space.links.open", { pageId: id ?? Spaces.pageId });
+        view = "links";
     }
 
     function readVersion(version) {
@@ -514,7 +522,7 @@ Item {
         // The controller may have closed what the step was showing.
         if (wanted === "version" && !readingVersion)
             view = Spaces.history.shown ? "history" : "page";
-        else if (wanted === "history" && !Spaces.history.shown)
+        else if ((wanted === "history" && !Spaces.history.shown) || (wanted === "links" && !Spaces.links.shown))
             view = "page";
         else
             view = wanted;
@@ -534,7 +542,7 @@ Item {
         if (pageId !== "" && (pageExpected || pageId === awaitedPageId)) {
             pageExpected = false;
             openArrived();
-        } else if (["page", "comments", "history", "version"].includes(view) && pageId !== openedPageId) {
+        } else if (["page", "comments", "history", "version", "links"].includes(view) && pageId !== openedPageId) {
             // The page went (another client deleted it): not some other page in its place.
             view = "pages";
         }
@@ -561,10 +569,12 @@ Item {
         if (settled && !pageExpected && !deckExpected && awaitedPageId === "" && view !== "spaces" && spaceId !== openedSpaceId)
             view = "spaces";
     }
-    // Every way out of the history closes it, so nothing keeps asking the MC for it.
+    // Every way out of the history or the links closes them, so nothing keeps asking the MC for them.
     onViewChanged: {
         if (view !== "history" && view !== "version" && Spaces.history.shown)
             Shell.dispatch("space.history.close", {});
+        if (view !== "links" && Spaces.links.shown)
+            Shell.dispatch("space.links.close", {});
     }
     // A restore landed, or the controller stopped reading: back to the versions.
     onReadingVersionChanged: {
@@ -699,6 +709,14 @@ Item {
     SpaceHistoryView {
         anchors.fill: parent
         visible: screen.view === "history"
+        screen: screen
+    }
+
+    SpaceLinksView {
+        id: linksView
+
+        anchors.fill: parent
+        visible: screen.view === "links"
         screen: screen
     }
 

@@ -18,7 +18,12 @@
 #   https://github.com/pingdotgg/t3code/pull/25070
 #   https://github.com/pingdotgg/t3code/pull/22194
 #   https://github.com/pingdotgg/t3code/pull/22234
-#   apps/server-ex/lib/hal_c2/scheduled_tasks.ex (store, timer, missed runs, run status)
+#   apps/server-ex/lib/hal_c2/scheduled_tasks.ex (the view over the tasks' flows; the
+#     one timer: timer records, missed runs, run status)
+#   apps/server-ex/lib/hal_c2/flows.ex (a task's flow; tasks saved before they were
+#     flows become flows as the MC starts)
+#   apps/server-ex/lib/hal_c2/flows/nodes/steps.ex (agent.send: the prompt a
+#     scheduled task's flow sends), nodes/triggers.ex (trigger.schedule)
 #   apps/server-ex/lib/hal_c2/mcp/tools.ex (list_scheduled_tasks, schedule_task, update_scheduled_task, delete_scheduled_task, run_scheduled_task_now)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (scheduledTasks subscription)
 #   apps/server-ex/test/mc_parity_test.exs (scheduledTasks.* aligned)
@@ -30,8 +35,8 @@
 #   apps/web/src/components/chat/ThreadAutomationsPanel.tsx (the tasks bound to a thread, in its details)
 #   apps/web/src/components/WorktreeBaseBranchPicker.tsx
 #   apps/desktop-qt/src/native/ScheduledTasksController.cpp
-#   apps/desktop-qt/qml/HalC2/Bricks/ScheduledTaskEditor.qml
-#   apps/desktop-qt/qml/HalC2/Bricks/js/scheduledTasks.js
+#   packages/qml/HalC2/Bricks/ScheduledTaskEditor.qml
+#   packages/qml/HalC2/Bricks/js/scheduledTasks.js
 #   apps/tui/src/host/sections/scheduledTasks.ts (the terminal client's list and editor)
 #   https://github.com/pingdotgg/t3code/pull/28104
 #   https://github.com/pingdotgg/t3code/pull/26658
@@ -43,7 +48,9 @@
 Feature: Scheduled tasks
   A scheduled task sends a saved prompt to a project on a timer, either at
   fixed times of day or every few minutes. The MC owns the schedule, so tasks
-  keep running while no client is open.
+  keep running while no client is open. A task is a flow — a schedule trigger
+  sending its prompt — and the settings here and the agents' tools are a view
+  over those flows, so the task can also be seen and edited as a flow.
 
   Background:
     Given an MC with a project "api"
@@ -164,6 +171,11 @@ Feature: Scheduled tasks
       Then the editor says deleting its thread deletes the task too
 
     @mc
+    Scenario: A task saved before tasks were flows becomes a flow when the MC starts
+      Given a task saved by an older version that runs every 10 seconds
+      Then its flow carries its prompt and schedule
+
+    @mc
     Scenario: Tasks survive an MC restart
       Given a task that runs every hour
       When the MC restarts
@@ -183,6 +195,12 @@ Feature: Scheduled tasks
       And the task has a next run again
 
   Rule: The user manages tasks
+
+    @mc
+    Scenario: Renaming a task's flow renames the task
+      Given a task that runs every hour
+      When the user renames its flow to "Nightly Sentry"
+      Then the task is listed as "Nightly Sentry"
 
     @mc
     Scenario: The user runs a task now

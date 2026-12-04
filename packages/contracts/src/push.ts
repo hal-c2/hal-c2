@@ -1,11 +1,12 @@
 import * as Schema from "effect/Schema";
 
 /**
- * Agent push (apps/server-ex `HalC2.Push`): a phone registers a UnifiedPush endpoint with the
- * MC it is paired with, and the MC POSTs WebPush-encrypted (RFC 8291, `aes128gcm`)
- * `PushMessage`s to it when agents finish, fail or need the user. No HAL-C2-hosted service
- * carries them. The MC decides content and recipients (mutes, quiet hours, live activity);
- * the phone decides presentation.
+ * Agent push: a phone registers a UnifiedPush endpoint with the MC it is paired with
+ * (apps/server-ex `HalC2.Push`, which decides which alerts are due), and the web-push
+ * plugin (`plugins/web-push`) POSTs WebPush-encrypted (RFC 8291, `aes128gcm`)
+ * `PushMessage`s to it when agents finish, fail or need the user, honouring what the
+ * phone registered (mutes, quiet hours, live activity). No HAL-C2-hosted service
+ * carries them. The phone decides presentation.
  */
 
 export const PushQuietHours = Schema.Struct({
@@ -43,7 +44,13 @@ export class InvalidPushRegistration extends Schema.TaggedError<InvalidPushRegis
   { message: Schema.String },
 ) {}
 
-export const PushAlertKind = Schema.Literals(["completed", "failed", "approval", "input", "grouped"]);
+export const PushAlertKind = Schema.Literals([
+  "completed",
+  "failed",
+  "approval",
+  "input",
+  "grouped",
+]);
 export type PushAlertKind = typeof PushAlertKind.Type;
 
 export const PushAlert = Schema.Struct({

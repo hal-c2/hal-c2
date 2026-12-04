@@ -56,6 +56,21 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert a != b
   end
 
+  # It clears as the gateway's day-old records go (#1883).
+  test "the gateway's request limit reads as one that clears, not as a broken sandbox" do
+    limit = %{
+      status: :resource_exhausted,
+      message:
+        "caller has reached the durable mutation admission limit; unresolved requests require reconciliation"
+    }
+
+    assert Review.why(limit) ==
+             "The review hit OpenShell's request limit; this clears within a day."
+
+    assert Review.why(%{status: :invalid_argument, message: "bad"}) ==
+             "OpenShell refused the review sandbox: bad"
+  end
+
   test "a review's sandbox holds a checkout at its head made from a bundle, and its key only in a provider",
        %{gateway: g, root: root, repo: repo} do
     assert {:ok, %{sandbox: name}} = Review.open(spec(repo))
@@ -123,9 +138,93 @@ defmodule HalC2.OpenShell.ReviewTest do
   test "a review waits for its sandbox's image as long as an install does", %{repo: repo} do
     assert {:ok, _} = Review.open(spec(repo))
     assert_received {:openshell_timeout, "CreateSandbox", [timeout]}
-    {value, unit} = Integer.parse(timeout)
-    ms = value * Map.fetch!(%{"H" => 3_600_000, "M" => 60_000, "S" => 1000, "m" => 1}, unit)
-    assert ms >= 300_000
+    assert grpc_ms(timeout) >= 300_000
+  end
+
+  # The gateway waits 10 s for its mutation lock: a call bounded the same runs out of
+  # time first whenever another mutation holds it (#1900).
+  test "a review waits for its provider longer than the gateway waits for its lock", %{
+    repo: repo
+  } do
+    assert {:ok, _} = Review.open(spec(repo))
+
+    for method <- ["ImportProviderProfiles", "CreateProvider"] do
+      assert_received {:openshell_timeout, ^method, [timeout]}
+      assert grpc_ms(timeout) >= 30_000
+    end
+  end
+
+  # One whose answer was lost may have made the provider: the next try finds it.
+  test "a review whose setup OpenShell answered too late is tried again and opens", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    FakeOpenShell.lose(g, ~w(GetProviderProfile GetProviderProfile CreateProvider CreateProvider))
+
+    assert {:ok, %{sandbox: name}} = Review.open(spec(repo))
+    assert Map.keys(FakeOpenShell.providers(g)) == [name]
+    assert Review.binding(@thread)
+
+    for method <- ~w(GetProviderProfile CreateProvider),
+        _ <- 1..3,
+        do: assert_received({:openshell_request, ^method, _})
+
+    refute_received {:openshell_request, "CreateProvider", _}
+  end
+
+  # A listing that fails says nothing about whose the provider is, so it is tried again.
+  test "a review whose provider listing OpenShell answered too late is tried again and opens",
+       %{gateway: g, repo: repo} do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    FakeOpenShell.lose(g, ~w(CreateProvider ListProviders))
+
+    assert {:ok, %{sandbox: name}} = Review.open(spec(repo))
+    assert Map.keys(FakeOpenShell.providers(g)) == [name]
+    assert Review.binding(@thread)
+
+    for _ <- 1..3, do: assert_received({:openshell_request, "CreateProvider", _})
+    for _ <- 1..2, do: assert_received({:openshell_request, "ListProviders", _})
+    refute_received {:openshell_request, "CreateProvider", _}
+  end
+
+  # Its provider carries the lease label, so the reaper deletes it.
+  test "a review whose setup OpenShell keeps answering too late fails, and stops trying", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    FakeOpenShell.lose(g, List.duplicate("CreateProvider", 4))
+
+    assert {:error, message} = Review.open(spec(repo))
+    assert message =~ "OpenShell did not answer"
+    assert message =~ "Starting the review again may get through."
+
+    for _ <- 1..3, do: assert_received({:openshell_request, "CreateProvider", _})
+    refute_received {:openshell_request, "CreateProvider", _}
+    refute_received {:openshell_request, "CreateSandbox", _}
+
+    assert [{_, %{labels: %{"halc2.github.io/expires" => _}}}] =
+             Map.to_list(FakeOpenShell.providers(g))
+
+    assert Review.binding(@thread) == nil
+    assert :ets.lookup(Broker, {:thread, @thread}) == []
+  end
+
+  # A provider by the review's name that this attempt did not make is not taken for its own.
+  test "a provider by the review's name from before is not taken for its own on a retry", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    name = Review.name(@thread)
+    FakeOpenShell.put_provider(g, name, owned(Review.labels(@thread, 1)))
+    FakeOpenShell.lose(g, ["CreateProvider"])
+
+    assert {:error, message} = Review.open(spec(repo))
+    assert message =~ "provider already exists"
+    for _ <- 1..2, do: assert_received({:openshell_request, "CreateProvider", _})
+    assert Review.binding(@thread) == nil
   end
 
   test "a review's disk is a tmpfs of its size on each path it writes", %{repo: repo} do
@@ -209,6 +308,48 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert_gone(g)
   end
 
+  # #1781: the CLIProxyAPI plugin's Codex instance, as the plugin writes it.
+  test "Codex via CLIProxyAPI reaches the proxy's model requests alone, its key in the provider",
+       %{gateway: g, repo: repo} do
+    System.delete_env("OPENAI_API_KEY")
+    proxy_instance!("plugin_cliproxyapi_codex", plugin: true)
+
+    assert {:ok, %{sandbox: name}} =
+             Review.open(%{spec(repo) | instance: "plugin_cliproxyapi_codex"})
+
+    assert %{^name => %{credentials: %{"OPENAI_API_KEY" => "client-key"}}} =
+             FakeOpenShell.providers(g)
+
+    assert_received {:openshell_request, "CreateSandbox", %{spec: spec}}
+    refute Enum.any?(Map.values(spec.environment), &(&1 =~ "client-key"))
+
+    # This machine at the proxy's port, as the broker is reached, its paths the model's.
+    assert [model] = spec.policy.network_policies["model"].endpoints
+    assert {model.host, model.port, model.allowed_ips} == {"127.0.0.1", 8317, ["127.0.0.1"]}
+    assert model.credential_binding.provider == name
+    paths = Enum.map(model.rules, & &1.allow.path)
+    assert paths == ["/v1/responses", "/v1/responses/compact", "/v1/models"]
+    refute Enum.any?(paths, &String.starts_with?(&1, "/v0"))
+
+    turn = %{ids: %{thread: @thread}}
+    assert ["codex", "app-server" | config] = Review.command(turn, "codex")
+    assert "model_providers.review.base_url=http://127.0.0.1:8317/v1" in config
+    assert "model_providers.review.env_key=OPENAI_API_KEY" in config
+    assert {:ok, sandbox} = Review.for_turn(turn)
+    refute Enum.any?(Map.values(sandbox.environment), &(&1 =~ "client-key"))
+  end
+
+  test "a provider that sends Codex to a base URL of its own opens no sandbox", %{
+    gateway: g,
+    repo: repo
+  } do
+    proxy_instance!("my_proxy", plugin: false)
+    assert {:error, message} = Review.open(%{spec(repo) | instance: "my_proxy"})
+    assert message =~ "CLIProxyAPI plugin"
+    refute_received {:openshell_request, "CreateSandbox", _}
+    assert_gone(g)
+  end
+
   test "an agent that cannot run in a sandbox is refused, never run here" do
     assert Review.refusal(@thread, "cursor") =~ "cursor cannot run in yet"
     assert Review.refusal(@thread, "codex") =~ "Run the review again."
@@ -272,7 +413,7 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert Review.ended(@thread) == "tokens"
   end
 
-  @tag sandbox: [hold: "tar"]
+  @tag sandbox: [hold: :checkout]
   test "a stop while the sandbox is made leaves none behind", %{gateway: g, repo: repo} do
     task = Task.async(fn -> Review.open(spec(repo)) end)
     assert_receive {:sandbox_held, handler}, 5_000
@@ -344,12 +485,38 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert Review.binding(@thread) == nil
   end
 
-  @tag sandbox: [hold: "tar"]
+  @tag sandbox: [hold: :checkout]
   test "a checkout that does not reach its sandbox within the review's time leaves nothing",
        %{gateway: g, repo: repo} do
     assert {:error, "The review's checkout did not reach its sandbox in time."} =
              Review.open(%{spec(repo) | minutes: 1 / 60})
 
+    assert_gone(g)
+  end
+
+  test "a checkout git cannot bundle opens no sandbox and leaves no bundle behind", %{
+    gateway: g,
+    repo: repo,
+    tmp_dir: dir
+  } do
+    fake_git!(dir, ~S(echo "bundle refused" >&2; exit 1))
+    left = fn -> Path.wildcard(Path.join(System.tmp_dir!(), "hal-c2-review-*")) end
+    before = left.()
+
+    assert {:error, message} = Review.open(spec(repo))
+    assert message =~ "The review's checkout could not be bundled: bundle refused"
+    assert left.() -- before == []
+    assert_gone(g)
+  end
+
+  test "a bundle past the review's time is given up", %{gateway: g, repo: repo, tmp_dir: dir} do
+    fake_git!(dir, "exec tail -f /dev/null")
+    left = fn -> Path.wildcard(Path.join(System.tmp_dir!(), "hal-c2-review-*")) end
+    before = left.()
+
+    assert {:error, message} = Review.open(%{spec(repo) | minutes: 1 / 60})
+    assert message =~ "The review's checkout could not be bundled: git bundle timed out"
+    assert left.() -- before == []
     assert_gone(g)
   end
 
@@ -611,6 +778,33 @@ defmodule HalC2.OpenShell.ReviewTest do
     FakeOpenShell.put_sandbox(gateway, "review-home", owned(other_home(labels)))
   end
 
+  # A stand-in for git (`:git_command`) that runs `script` for `git bundle create`
+  # and the real git for everything else.
+  defp fake_git!(dir, script) do
+    git = Path.join(dir, "fake-git")
+    real = System.find_executable("git")
+
+    File.write!(git, """
+    #!/bin/sh
+    case "$*" in
+      *"bundle create"*)
+        #{script} ;;
+    esac
+    exec '#{real}' "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+  end
+
   defp assert_gone(g) do
     assert FakeOpenShell.sandboxes(g) == %{}
     assert FakeOpenShell.providers(g) == %{}
@@ -618,8 +812,38 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert :ets.lookup(Broker, {:thread, @thread}) == []
   end
 
+  # A `grpc-timeout` header's value in ms.
+  defp grpc_ms(timeout) do
+    {value, unit} = Integer.parse(timeout)
+    value * Map.fetch!(%{"H" => 3_600_000, "M" => 60_000, "S" => 1000, "m" => 1}, unit)
+  end
+
   defp owned(labels), do: Map.put(labels, OpenShell.owner_label(), OpenShell.owner())
   defp other_home(labels), do: Map.put(labels, Review.home_label(), "0123456789ab")
+
+  # A Codex instance routed through a CLIProxyAPI on this machine, as the plugin puts
+  # one, recorded as the plugin's when `plugin: true`.
+  defp proxy_instance!(id, plugin: plugin?) do
+    instance = %{
+      "driver" => "codex",
+      "environment" => [%{"name" => "CLIPROXYAPI_API_KEY", "value" => "client-key"}],
+      "config" => %{
+        "launchArgs" =>
+          "-c model_provider=cliproxyapi -c model_providers.cliproxyapi.base_url=http://127.0.0.1:8317/v1 " <>
+            "-c model_providers.cliproxyapi.env_key=CLIPROXYAPI_API_KEY -c model_providers.cliproxyapi.wire_api=responses"
+      }
+    }
+
+    # The plugin host's record, which no client write sets.
+    HalC2.Settings.update(fn settings ->
+      settings
+      |> Map.put("providerInstances", %{id => instance})
+      |> Map.put(
+        "plugins",
+        if(plugin?, do: %{"cliproxyapi" => %{"providerInstances" => [id]}}, else: %{})
+      )
+    end)
+  end
 
   defp spec(repo) do
     %{

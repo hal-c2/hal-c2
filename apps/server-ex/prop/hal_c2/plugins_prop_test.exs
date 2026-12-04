@@ -5,12 +5,13 @@ defmodule HalC2.PluginsPropTest do
   runs, the settings document's `plugins.<id>` (enabled, granted, settings) and the
   secret store, and the topics clients follow.
 
-  Commands write packages (good ones, new versions, ones whose manifest is broken or
+  Commands write packages (good ones, ones of two kinds, new versions, ones whose manifest is broken or
   whose code does not compile, updates that ask for more or fewer permissions), rescan,
   install one while a process is parked in the code now loaded (an update the host
   refuses must leave that version loaded), install one the cache cannot copy (a later
   scan must load it), enable with whatever a client sends as accepted permissions, disable, restart, save
-  settings (version 2 of a package takes them live, so its process stays; version 1
+  settings, or fill them (`fillMissing`: only the keys nothing is saved for; every
+  accepted save moves the plugin's `settingsRevision` on) (version 2 of a package takes them live, so its process stays; version 1
   is restarted with them), call the running plugin (whose process must run with the
   settings saved last, after a crash too), read its files, follow, publish and drop topics,
   kill a client (what a plugin published is forgotten once it does not run, held or
@@ -28,9 +29,11 @@ defmodule HalC2.PluginsPropTest do
   courier does) that each plugin holds until the test releases it, check that a
   package's code compiles without enabling it (`plugins.compile`: what runs and is
   loaded must be as it was, whatever the code does as it compiles), and kill the host
-  itself, and break settings.json and mend it (a document the MC cannot read refuses every
+  itself, break settings.json and mend it (a document the MC cannot read refuses every
   save: enabling, disabling and saving settings answer `ServerSettingsError` and change
-  nothing, and a new version's dropped permissions stay granted). After every step the listing, the document, the code that is loaded and
+  nothing, and a new version's dropped permissions stay granted), and write the settings
+  document as a client does, with `plugins.<id>` changed or dropped (the host's part is
+  kept: what is enabled, granted and set changes only through the host). After every step the listing, the document, the code that is loaded and
   running, what the packages' code did at compile time, the host's monitors, the hooks
   of the running plugins (`HalC2.Plugins.Feed`), and the
   events still waiting for a plugin must agree with the model: an event belongs to the
@@ -51,12 +54,14 @@ defmodule HalC2.PluginsPropTest do
   @code_ids ["alpha", "beta"]
   @marker "••••••"
   @defaults %{"count" => 1, "mode" => "a", "tags" => []}
-  @valid [:ok, :ui, :compile_error, :two_modules, :second_broken]
+  @valid [:ok, :two_kinds, :ui, :compile_error, :two_modules, :second_broken]
+  # The packages whose code compiles to a plugin module with a process.
+  @working [:ok, :two_kinds]
   @hooks ["turns:observe", "runs:shape"]
 
   setup do
     saved =
-      for key <- [:bundled_plugins, :settings_check_ms],
+      for key <- [:bundled_plugins, :bundled_packages, :settings_check_ms],
           do: {key, Application.fetch_env(:hal_c2, key)}
 
     on_exit(fn ->
@@ -97,6 +102,7 @@ defmodule HalC2.PluginsPropTest do
     Process.delete({__MODULE__, :problems})
     Application.put_env(:hal_c2, :settings_check_ms, nil)
     Application.put_env(:hal_c2, :bundled_plugins, [])
+    Application.put_env(:hal_c2, :bundled_packages, [])
     home = HalC2.Prop.scratch_home("plugins")
     File.write!(Path.join(home, "outside.txt"), "outside every package")
     File.mkdir_p!(plugins_dir())
@@ -155,7 +161,9 @@ defmodule HalC2.PluginsPropTest do
 
   def command(state) do
     workers =
-      for {id, %{running: true, desc: {:ok, _, _}, st: :compiled}} <- state.held, do: id
+      for {id, %{running: true, desc: {variant, _, _}, st: :compiled}} <- state.held,
+          variant in @working,
+          do: id
 
     held = held_id(state)
 
@@ -170,6 +178,8 @@ defmodule HalC2.PluginsPropTest do
         {2, {:call, __MODULE__, :disable, [held]}},
         {1, {:call, __MODULE__, :restart, [held]}},
         {3, {:call, __MODULE__, :save_settings, [held, settings_input()]}},
+        {1, {:call, __MODULE__, :fill_settings, [held, settings_input()]}},
+        {2, {:call, __MODULE__, :client_write, [held, client_edit()]}},
         {3, {:call, __MODULE__, :call_plugin, [held]}},
         {3, {:call, __MODULE__, :compile, [held]}},
         {2, {:call, __MODULE__, :file, [held, path()]}},
@@ -202,6 +212,7 @@ defmodule HalC2.PluginsPropTest do
             {2, {:call, __MODULE__, :crash, [oneof(workers)]}},
             {1, {:call, __MODULE__, :crash_hard, [oneof(workers)]}},
             {3, {:call, __MODULE__, :save_settings, [oneof(workers), accepted_settings()]}},
+            {1, {:call, __MODULE__, :fill_settings, [oneof(workers), accepted_settings()]}},
             {3, {:call, __MODULE__, :call_plugin, [oneof(workers)]}},
             {2, {:call, __MODULE__, :kill_feed, [oneof(workers)]}}
           ]
@@ -245,6 +256,7 @@ defmodule HalC2.PluginsPropTest do
       variant <-
         frequency([
           {8, :ok},
+          {2, :two_kinds},
           {2, :ui},
           {1, :bad_json},
           {1, :wrong_shape},
@@ -294,6 +306,9 @@ defmodule HalC2.PluginsPropTest do
     end
   end
 
+  # What a client's settings write changes in `plugins` besides the rest of the document.
+  defp client_edit, do: oneof([:enable, :disable, :grant, :settings, :drop, :drop_all])
+
   defp settings_input do
     let pairs <-
           resize(
@@ -328,7 +343,8 @@ defmodule HalC2.PluginsPropTest do
   # A feed killed counts toward its supervisor's restarts as the worker's crashes do.
   def precondition(state, {:call, _, op, [id]}) when op in [:crash, :crash_hard, :kill_feed] do
     case state.held[id] do
-      %{running: true, st: :compiled, desc: {:ok, _, _}, crashes: crashes} ->
+      %{running: true, st: :compiled, desc: {variant, _, _}, crashes: crashes}
+      when variant in @working ->
         op == :crash_hard or crashes < 3
 
       _ ->
@@ -388,14 +404,17 @@ defmodule HalC2.PluginsPropTest do
 
   # A save a running plugin takes live keeps its process, and one it cannot take
   # replaces it; either way, as after a crash, the process runs with what was saved.
-  defp worker_problems(s, next, {:call, _, :save_settings, [id, _]}, :ok, observed) do
+  defp worker_problems(s, next, {:call, _, save, [id, _]}, :ok, observed)
+       when save in [:save_settings, :fill_settings] do
     %{worker: {before, now}, worker_settings: settings} = observed
 
     case s.held[id] do
-      %{running: true, st: :compiled, desc: {:ok, "2", _}} when before == nil or before != now ->
+      %{running: true, st: :compiled, desc: {variant, "2", _}}
+      when variant in @working and (before == nil or before != now) ->
         [{:worker_replaced, id, before, now}]
 
-      %{running: true, st: :compiled, desc: {:ok, "1", _}} when now == nil or before == now ->
+      %{running: true, st: :compiled, desc: {variant, "1", _}}
+      when variant in @working and (now == nil or before == now) ->
         [{:worker_not_restarted, id, before, now}]
 
       _ ->
@@ -415,8 +434,11 @@ defmodule HalC2.PluginsPropTest do
 
   defp worker_settings(s, id, settings) do
     expected =
-      if match?(%{running: true, st: :compiled, desc: {:ok, _, _}}, s.held[id]),
-        do: effective(conf(s, id))
+      if match?(
+           %{running: true, st: :compiled, desc: {variant, _, _}} when variant in @working,
+           s.held[id]
+         ),
+         do: effective(conf(s, id))
 
     if settings == expected, do: [], else: [{:worker_settings, id, settings, expected}]
   end
@@ -425,14 +447,16 @@ defmodule HalC2.PluginsPropTest do
 
   # `{id, run}` of the plugins that hear Slack events.
   defp hearing(s) do
-    for {id, %{running: true, st: :compiled, desc: {:ok, _, _}, run: run}} <- s.held,
+    for {id, %{running: true, st: :compiled, desc: {variant, _, _}, run: run}} <- s.held,
+        variant in @working,
         "slack:read" in conf(s, id).granted,
         do: {id, run}
   end
 
   # The running plugins whose code loaded: each hears turns, version 2 shapes runs too.
   defp hooked(s) do
-    for {id, %{running: true, st: :compiled, desc: {:ok, version, _}}} <- s.held,
+    for {id, %{running: true, st: :compiled, desc: {variant, version, _}}} <- s.held,
+        variant in @working,
         hook <- if(version == "2", do: [:observe, :shape], else: [:observe]),
         do: {hook, id}
   end
@@ -556,6 +580,11 @@ defmodule HalC2.PluginsPropTest do
     end
   end
 
+  # A client writes the whole document, but `plugins` is the host's: a write that
+  # changes it is refused, one that leaves it out keeps the host's, and either way no
+  # plugin is turned on or off, granted more or less, or set otherwise.
+  defp act(s, {:call, _, :client_write, [_id, _edit]}), do: {s, {:client_write, s.broken}}
+
   defp act(s, {:call, _, :disable, [id]}) do
     case s.held[id] do
       nil ->
@@ -588,10 +617,10 @@ defmodule HalC2.PluginsPropTest do
     end
   end
 
-  defp act(s, {:call, _, :save_settings, [id, input]}) do
+  defp act(s, {:call, _, save, [id, input]}) when save in [:save_settings, :fill_settings] do
     case s.held[id] do
       nil -> {s, {:tag, "PluginNotFound"}}
-      e -> save(s, id, e, input)
+      e -> save(s, id, e, input, save == :fill_settings)
     end
   end
 
@@ -718,7 +747,12 @@ defmodule HalC2.PluginsPropTest do
 
   defp valid?(id, {variant, _, _}), do: id != "Gamma" and variant in @valid
   defp code?({variant, _, _}), do: variant != :ui
-  defp compiles?({variant, _, _}), do: variant in [:ok, :ui]
+  defp compiles?({variant, _, _}), do: variant in [:ok, :two_kinds, :ui]
+
+  # What the listing says a running plugin is (a package of UI parts only has no kind).
+  defp kinds({:ui, _, _}), do: []
+  defp kinds({:two_kinds, _, _}), do: ["extension", "speechBackend"]
+  defp kinds(_desc), do: ["extension"]
 
   defp perms(%{st: :error_manifest}), do: []
   defp perms(%{desc: {_, _, permissions}}), do: permissions
@@ -726,7 +760,7 @@ defmodule HalC2.PluginsPropTest do
   defp version(%{desc: {_, version, _}}), do: version
 
   defp conf(s, id),
-    do: Map.get(s.config, id, %{enabled: nil, granted: [], stored: %{}, secret: nil})
+    do: Map.get(s.config, id, %{enabled: nil, granted: [], stored: %{}, secret: nil, revision: 0})
 
   defp put_conf(s, id, fun), do: put_in(s.config[id], fun.(conf(s, id)))
 
@@ -819,10 +853,13 @@ defmodule HalC2.PluginsPropTest do
     put_in(s.held[id], %{e | running: true, failed: false, crashes: 0, run: s.runs})
   end
 
-  defp save(s, id, e, input) do
+  # A fill saves only the keys nothing is stored for yet. Every accepted save moves the
+  # settings revision on, whether or not it changed anything.
+  defp save(s, id, e, input, fill?) do
     c = conf(s, id)
     keys = if e.st == :error_manifest, do: [], else: ["count", "mode", "token", "tags"]
     input = Map.take(input, keys)
+    input = if fill?, do: Map.drop(input, Map.keys(c.stored)), else: input
 
     # The marker in a secret field keeps what the store holds.
     input =
@@ -855,12 +892,13 @@ defmodule HalC2.PluginsPropTest do
               {Map.delete(next, "token"), nil}
           end
 
-        s = put_conf(s, id, &%{&1 | stored: stored, secret: secret})
+        s =
+          put_conf(s, id, &%{&1 | stored: stored, secret: secret, revision: &1.revision + 1})
 
         # Version 2 takes them live, and a package of UI parts only reads them per call:
         # neither stops. Version 1 starts again with them.
         s =
-          if e.running and match?({:ok, "1", _}, e.desc),
+          if e.running and match?({variant, "1", _} when variant in @working, e.desc),
             do: s |> put_in([:held, id], %{e | running: false, crashes: 0}) |> reconcile(),
             else: s
 
@@ -903,6 +941,15 @@ defmodule HalC2.PluginsPropTest do
        do: []
 
   defp reply_problems({:exactly, value}, value), do: []
+
+  defp reply_problems({:client_write, broken}, {:client_write, changed, reply}) do
+    case reply do
+      {:error, %{"_tag" => "ServerSettingsError"}} when broken or changed -> []
+      {:ok, _} when not broken and not changed -> []
+      _ -> [{:reply, {:client_write, broken, changed}, reply}]
+    end
+  end
+
   defp reply_problems({:check, ok}, {:ok, %{"ok" => ok}}), do: []
   defp reply_problems({:file, content}, {:ok, %{"content" => content}}), do: []
   defp reply_problems(expect, reply), do: [{:reply, expect, reply}]
@@ -983,8 +1030,10 @@ defmodule HalC2.PluginsPropTest do
         "permissions" => for(p <- perms(e), do: {p, p in c.granted}),
         "settings" =>
           if(e.st == :error_manifest, do: c.stored, else: Map.merge(@defaults, c.stored)),
+        "settingsRevision" => c.revision,
         "restarts" => e.restarts,
-        "compileCheck" => e.check
+        "compileCheck" => e.check,
+        "kinds" => if(status == "running", do: kinds(e.desc))
       }
     end
   end
@@ -997,13 +1046,14 @@ defmodule HalC2.PluginsPropTest do
     end
   end
 
-  defp model_config(s, id), do: Map.take(conf(s, id), [:enabled, :granted, :stored, :secret])
+  defp model_config(s, id),
+    do: Map.take(conf(s, id), [:enabled, :granted, :stored, :secret, :revision])
 
   # The version whose code is loaded matters only for a compiled package with code;
   # its process runs exactly while it does; no refused version's modules stay loaded.
   defp model_code(s, id, observed) do
     e = s.held[id]
-    compiled? = match?(%{st: :compiled, desc: {:ok, _, _}}, e)
+    compiled? = match?(%{st: :compiled, desc: {variant, _, _}} when variant in @working, e)
 
     %{
       loaded: if(compiled?, do: version(e), else: observed.loaded),
@@ -1098,11 +1148,75 @@ defmodule HalC2.PluginsPropTest do
     do: {Plugins.handle("enable", %{"id" => id, "acceptPermissions" => accepted}), observe()}
 
   def disable(id), do: {Plugins.handle("disable", %{"id" => id}), observe()}
+
+  # What a client does: reads the document, changes `plugins.<id>` and writes it back.
+  # The reply carries whether the client changed the key it sent.
+  def client_write(id, edit) do
+    {:ok, %{"settings" => settings, "version" => version}} =
+      HalC2.Rpc.handle("hal-c2.readSettings", %{})
+
+    edited = edit_plugins(settings, id, edit)
+    changed = Map.has_key?(edited, "plugins") and edited["plugins"] != settings["plugins"]
+
+    reply =
+      HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => edited, "version" => version})
+
+    {{:client_write, changed, reply}, observe()}
+  end
+
+  defp edit_plugins(settings, _id, :drop_all), do: Map.delete(settings, "plugins")
+
+  defp edit_plugins(settings, id, :drop),
+    do: Map.update(settings, "plugins", %{}, &Map.delete(&1, id))
+
+  defp edit_plugins(settings, id, edit) do
+    plugins = settings["plugins"] || %{}
+    entry = plugins[id] || %{}
+
+    entry =
+      case edit do
+        :enable ->
+          Map.put(entry, "enabled", true)
+
+        :disable ->
+          Map.put(entry, "enabled", false)
+
+        :grant ->
+          Map.put(
+            entry,
+            "granted",
+            Enum.uniq(
+              (entry["granted"] || []) ++ ["projects:read", "slack:read", "turns:observe"]
+            )
+          )
+
+        :settings ->
+          Map.put(entry, "settings", %{"count" => 7})
+      end
+
+    Map.put(settings, "plugins", Map.put(plugins, id, entry))
+  end
+
   def restart(id), do: {Plugins.handle("restart", %{"id" => id}), observe()}
 
   def save_settings(id, input) do
     before = Process.whereis(plugin_module(id))
     reply = Plugins.handle("saveSettings", %{"id" => id, "settings" => input})
+    now = Process.whereis(plugin_module(id))
+
+    observed =
+      Map.merge(observe(), %{worker: {before, now}, worker_settings: running_settings(id)})
+
+    {reply, observed}
+  end
+
+  # A one-time take-over of older settings: only what nothing is saved for yet.
+  def fill_settings(id, input) do
+    before = Process.whereis(plugin_module(id))
+
+    reply =
+      Plugins.handle("saveSettings", %{"id" => id, "settings" => input, "fillMissing" => true})
+
     now = Process.whereis(plugin_module(id))
 
     observed =
@@ -1522,8 +1636,10 @@ defmodule HalC2.PluginsPropTest do
       "reloadError" => entry["reloadError"] != nil,
       "permissions" => for(p <- entry["permissions"], do: {p["id"], p["granted"]}),
       "settings" => entry["settings"],
+      "settingsRevision" => entry["settingsRevision"],
       "restarts" => entry["restarts"],
-      "compileCheck" => entry["compileCheck"] && entry["compileCheck"]["ok"]
+      "compileCheck" => entry["compileCheck"] && entry["compileCheck"]["ok"],
+      "kinds" => if(entry["status"] == "running", do: Enum.sort(entry["kinds"]))
     }
   end
 
@@ -1540,7 +1656,8 @@ defmodule HalC2.PluginsPropTest do
       enabled: c["enabled"],
       granted: c["granted"] || [],
       stored: c["settings"] || %{},
-      secret: secret
+      secret: secret,
+      revision: c["settingsRevision"] || 0
     }
   end
 
@@ -1748,6 +1865,24 @@ defmodule HalC2.PluginsPropTest do
         {"a.ex", plugin(id, version, marks)},
         {"b.ex", broken(Module.concat(plugin_module(id), Broken))}
       ]
+
+    # A plugin of two kinds declares the callbacks they share once (`HalC2.Plugins.Kind`).
+    defp sources(id, :two_kinds, version, marks) do
+      source =
+        String.replace(
+          plugin(id, version, marks),
+          "  @behaviour HalC2.Plugins.Extension\n",
+          """
+            @behaviour HalC2.Plugins.Kind
+            @behaviour HalC2.Plugins.SpeechBackend.Own
+            @behaviour HalC2.Plugins.Extension.Own
+
+            def transcribe(_recording, _settings), do: {:error, "no speech here"}
+          """
+        )
+
+      [{"a.ex", source}]
+    end
 
     defp sources(id, _variant, version, marks), do: [{"a.ex", plugin(id, version, marks)}]
 

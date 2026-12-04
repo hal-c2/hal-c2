@@ -36,6 +36,142 @@ defmodule HalC2.GitTest do
     assert String.ends_with?(err, "without `workflow` scope\n")
   end
 
+  # A plugin's run, linked to the plugin, is stopped with it mid-fetch: it must not go
+  # on to the next step once git is gone.
+  test "a caller stopped while git runs stops there, and what git started with it",
+       %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    sleep 60 &
+    echo $! > '#{dir}/child'
+    wait
+    """)
+
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        HalC2.Git.run(dir, ["fetch"], timeout: 60_000, stop_children: {__MODULE__, dir})
+        send(test, :went_on)
+      end)
+
+    child = Path.join(dir, "child")
+
+    {_, 0} =
+      System.cmd("timeout", ["5", "sh", "-c", "until [ -s '#{child}' ]; do sleep 0.05; done"])
+
+    Process.exit(caller, :shutdown)
+
+    assert_receive {:DOWN, ^ref, :process, ^caller, :shutdown}, 5_000
+    refute_received :went_on
+
+    pid = child |> File.read!() |> String.trim()
+    assert {_, 1} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
+  end
+
+  # Exile stops its process with `:kill_timeout` when git is gone but its exit status
+  # never arrives; a worktree setup's fetch took the setup down with it.
+  test "git's Exile process stopping abnormally is an error, not the caller's exit",
+       %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    echo started >&2
+    exec sleep 60
+    """)
+
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    # The streaming process is linked to Exile's; stopping that one is what
+    # `:kill_timeout` does.
+    stop_exile = fn _data ->
+      {:links, links} = Process.info(self(), :links)
+
+      for pid <- links,
+          is_pid(pid),
+          match?({Exile.Process, _, _}, initial_call(pid)),
+          do: Process.exit(pid, :kill)
+    end
+
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        send(test, {:result, HalC2.Git.run(dir, ["fetch"], on_stderr: stop_exile)})
+      end)
+
+    assert_receive {:result, {:error, "git fetch exited: " <> _}}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^caller, :normal}
+  end
+
+  test "a shutdown that comes after the task's result still stops a caller" do
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        caller = self()
+
+        HalC2.Git.within(:infinity, fn ->
+          # The caller is held until the result waits for it, so the shutdown comes after.
+          task = self()
+
+          spawn(fn ->
+            :erlang.suspend_process(caller)
+            send(task, :suspended)
+            await_message(caller, &match?({ref, :done} when is_reference(ref), &1))
+            Process.exit(caller, :shutdown)
+            :erlang.resume_process(caller)
+          end)
+
+          receive do: (:suspended -> :done)
+        end)
+
+        send(test, :went_on)
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, ^caller, :shutdown}, 5_000
+    refute_received :went_on
+  end
+
+  defp await_message(pid, match) do
+    {:messages, messages} = Process.info(pid, :messages)
+
+    unless Enum.any?(messages, match) do
+      Process.sleep(1)
+      await_message(pid, match)
+    end
+  end
+
+  defp initial_call(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dictionary} -> dictionary[:"$initial_call"]
+      nil -> nil
+    end
+  end
+
   test "a variable named in unset is not in git's environment", %{tmp_dir: dir} do
     vars = ~w(GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0)
     previous = Map.new(vars, &{&1, System.get_env(&1)})
@@ -54,5 +190,147 @@ defmodule HalC2.GitTest do
     args = ["config", "--get", "hal.probe"]
     assert {:ok, %{status: 0, out: "seen\n"}} = HalC2.Git.run(dir, args)
     assert {:ok, %{status: 1}} = HalC2.Git.run(dir, args, unset: ["GIT_CONFIG_COUNT"])
+  end
+
+  # #1774: a port leaves out a variable set to "", and git refuses the key without it.
+  test "a variable set to an empty value reaches git, and the last value of a name wins",
+       %{tmp_dir: dir} do
+    env = [
+      {"GIT_CONFIG_COUNT", "2"},
+      {"GIT_CONFIG_KEY_0", "hal.probe"},
+      {"GIT_CONFIG_VALUE_0", ""},
+      {"GIT_CONFIG_KEY_1", "hal.probe"},
+      {"GIT_CONFIG_VALUE_1", ""},
+      {"GIT_CONFIG_VALUE_1", "seen"}
+    ]
+
+    assert {:ok, %{status: 0, out: "\nseen\n"}} =
+             HalC2.Git.run(dir, ["config", "--get-all", "hal.probe"], env: env)
+  end
+
+  test "a variable both unset and set to an empty value stays unset", %{tmp_dir: dir} do
+    env = [
+      {"GIT_CONFIG_COUNT", "1"},
+      {"GIT_CONFIG_KEY_0", "hal.probe"},
+      {"GIT_CONFIG_VALUE_0", ""}
+    ]
+
+    args = ["config", "--get", "hal.probe"]
+    assert {:ok, %{status: 0, out: "\n"}} = HalC2.Git.run(dir, args, env: env)
+
+    # Unset, the value is missing and git refuses the key.
+    assert {:ok, %{status: 128}} =
+             HalC2.Git.run(dir, args, env: env, unset: ["GIT_CONFIG_VALUE_0"])
+  end
+
+  # Review of #1837: a branch named after its upstream under a remote's prefix is that
+  # branch, so it is based on the default branch, not on its own remote counterpart
+  # (a pull request from it would have the same head and base).
+  test "an alias of its upstream is based on the default branch", %{tmp_dir: dir} do
+    git = fn cwd, args ->
+      {out, 0} =
+        System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t" | args],
+          cd: cwd,
+          stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_COUNT", nil}, {"GIT_CONFIG_GLOBAL", "/dev/null"}]
+        )
+
+      out
+    end
+
+    bare = Path.join(dir, "origin.git")
+    work = Path.join(dir, "work")
+    File.mkdir_p!(bare)
+    File.mkdir_p!(work)
+    git.(bare, ~w(init -q --bare -b main))
+    git.(work, ~w(init -q -b main))
+    git.(work, ~w(commit -q --allow-empty -m init))
+    git.(work, ["remote", "add", "origin", bare])
+    git.(work, ["remote", "add", "upstream", bare])
+    git.(work, ~w(push -q -u origin main))
+    git.(work, ~w(push -q origin main:effect-atom))
+    git.(work, ~w(fetch -q origin))
+    git.(work, ~w(remote set-head origin main))
+    git.(work, ~w(checkout -q -b upstream/effect-atom origin/effect-atom))
+
+    assert HalC2.Git.base_branch(work, "upstream/effect-atom") == "origin/main"
+
+    # A prefix that is not a remote names a branch of its own, cut from its upstream.
+    git.(work, ~w(checkout -q -b fix/effect-atom origin/effect-atom))
+    assert HalC2.Git.base_branch(work, "fix/effect-atom") == "origin/effect-atom"
+  end
+
+  # Review of #1837: a branch cut from a non-primary remote's branch keeps that
+  # remote as its base, even when the primary remote has a branch of the same name.
+  test "a branch cut from a non-primary remote keeps that remote as its base", %{tmp_dir: dir} do
+    git = fn cwd, args ->
+      {out, 0} =
+        System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t" | args],
+          cd: cwd,
+          stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_COUNT", nil}, {"GIT_CONFIG_GLOBAL", "/dev/null"}]
+        )
+
+      out
+    end
+
+    origin = Path.join(dir, "origin.git")
+    upstream = Path.join(dir, "upstream.git")
+    work = Path.join(dir, "work")
+    File.mkdir_p!(origin)
+    File.mkdir_p!(upstream)
+    File.mkdir_p!(work)
+    git.(origin, ~w(init -q --bare -b main))
+    git.(upstream, ~w(init -q --bare -b main))
+    git.(work, ~w(init -q -b main))
+    git.(work, ~w(commit -q --allow-empty -m init))
+    git.(work, ["remote", "add", "origin", origin])
+    git.(work, ["remote", "add", "upstream", upstream])
+    git.(work, ~w(push -q -u origin main))
+    # Both remotes have a "develop"; the branch tracks upstream's.
+    git.(work, ~w(push -q origin main:develop))
+    git.(work, ~w(push -q upstream main:develop))
+    git.(work, ~w(fetch -q --all))
+    git.(work, ~w(remote set-head origin main))
+    git.(work, ~w(checkout -q -b feature/tax upstream/develop))
+
+    assert HalC2.Git.base_branch(work, "feature/tax") == "upstream/develop"
+  end
+
+  # Review of #1837: `color.ui=false` does not win over a checkout's
+  # per-command colour settings, so their output reached the MC coloured.
+  test "per-command colour settings never colour git's output", %{tmp_dir: dir} do
+    git = fn args ->
+      {out, 0} =
+        System.cmd("git", args,
+          cd: dir,
+          stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_COUNT", nil}, {"GIT_CONFIG_GLOBAL", "/dev/null"}]
+        )
+
+      out
+    end
+
+    git.(~w(init -q -b main))
+    git.(~w(config user.name t))
+    git.(~w(config user.email t@t))
+
+    for key <- ~w(color.diff color.status color.branch color.grep),
+        do: git.(["config", key, "always"])
+
+    File.write!(Path.join(dir, "a.txt"), "one\n")
+    git.(~w(add a.txt))
+    git.(~w(commit -q -m init))
+    File.write!(Path.join(dir, "a.txt"), "two\n")
+
+    for args <- [
+          ["diff"],
+          ["status", "--short", "--branch"],
+          ["branch"],
+          ["grep", "-n", "one", "HEAD"]
+        ] do
+      assert {:ok, %{status: 0, out: out}} = HalC2.Git.run(dir, args)
+      refute out =~ "\e[", "git #{hd(args)} output holds colour codes: #{inspect(out)}"
+    end
   end
 end

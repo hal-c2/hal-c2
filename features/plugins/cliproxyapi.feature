@@ -45,8 +45,8 @@ Feature: CLIProxyAPI
     @mc
     Scenario: A proxy that exits is started again, and the page says why it exited
       Given the CLIProxyAPI plugin runs the fake binary
-      When the proxy exits saying its port is taken
-      Then the page shows the proxy "restarting" saying "address already in use"
+      When the proxy exits saying "fatal: the proxy failed"
+      Then the page shows the proxy "restarting" saying "the proxy failed"
       And the proxy runs again as a new process
 
     @mc
@@ -68,6 +68,57 @@ Feature: CLIProxyAPI
       When the user turns the CLIProxyAPI plugin on
       Then the page shows the proxy "failed" saying "is not a file this machine can run"
       And no proxy has run
+
+  Rule: Each MC's proxy listens on a port of its own
+
+    Two MCs on one machine, a release and a dev one say, each run a proxy. Without a
+    port in the settings, the plugin picks one free on 127.0.0.1, keeps it in its data
+    folder and points the instances there. A port the user set is the user's: taken,
+    it is not tried again every minute.
+
+    @mc
+    Scenario: Without a port set, the proxy runs on a free port the plugin keeps
+      Given the CLIProxyAPI plugin is set to run the fake binary without a port
+      When the user turns the CLIProxyAPI plugin on
+      Then the config listens on 127.0.0.1 at the port the plugin picked
+      And the agent of "plugin_cliproxyapi_claude" is sent to the port the plugin picked
+      When the user turns the CLIProxyAPI plugin off and on again
+      Then the config listens on 127.0.0.1 at the port the plugin picked before
+
+    @mc
+    Scenario: An install whose proxy ran before keeps its port
+      Given the plugin's data folder holds the config of a proxy that ran on port 18560
+      And the CLIProxyAPI plugin is set to run the fake binary without a port
+      When the user turns the CLIProxyAPI plugin on
+      Then the config listens on 127.0.0.1 at port 18560
+      And the agent of "plugin_cliproxyapi_claude" is sent to "http://127.0.0.1:18560"
+
+    @mc
+    Scenario: A port the plugin picked that another program takes is traded for a free one
+      Given the CLIProxyAPI plugin runs the fake binary without a port
+      When another program takes the proxy's port and the proxy restarts
+      Then the proxy runs on another port the plugin picked
+      And the agent of "plugin_cliproxyapi_claude" is sent to the port the plugin picked
+
+    @mc
+    Scenario: A picked port another CLIProxyAPI holds is traded with its refusal of the key
+      Given the fake CLIProxyAPI refuses every management key saying "invalid management key"
+      And the plugin picked the fake CLIProxyAPI's port
+      And the CLIProxyAPI plugin is set to run the fake binary without a port
+      When the user turns the CLIProxyAPI plugin on
+      Then the page shows the proxy "blocked" saying "invalid management key"
+      When another program takes the proxy's port and the proxy restarts
+      Then the proxy runs on another port the plugin picked
+      And the page shows the proxy "starting"
+
+    @mc
+    Scenario: A port the user set that another program holds stops the proxy and says so
+      Given the CLIProxyAPI plugin runs the fake binary
+      When another program takes the proxy's port and the proxy restarts
+      Then the page shows the proxy "failed" saying "is in use by another program"
+      And the proxy is not started again
+      When the user sets the CLIProxyAPI port to 18561
+      Then the proxy runs on port 18561
 
   Rule: Without a binary of its own, the plugin downloads the pinned release and checks it first
 
@@ -443,6 +494,13 @@ Feature: CLIProxyAPI
       And the page shows usage for "user@example.com"
       And the page shows the "claude" key "sk-a…mnop"
       And the page shows the log line "POST /v1/messages 200"
+
+    # The MC scenarios above check the state and message the page is given; no page step
+    # shows them yet.
+    @desktop @mobile @backlog
+    Scenario: The page says why the proxy is not running
+      Given the CLIProxyAPI page with the proxy "failed" saying "Port 18561 is in use by another program"
+      Then the page says the proxy did not start, saying "Port 18561 is in use by another program"
 
     @desktop @mobile @backlog-mobile
     Scenario: The page says when it is connected to a proxy it did not start

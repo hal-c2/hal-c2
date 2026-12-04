@@ -302,6 +302,8 @@ defmodule HalC2.Steps.Settings.ScopesAndInheritance do
   step "a scheduled task runs on {string} in {string}",
        %{args: [_provider, project]} = context do
     Mc.ensure(HalC2.ScheduledTasks)
+    # A task is a flow now: saving one arms it under the flow supervisor.
+    Mc.ensure(HalC2.Flows.Supervisor)
     Mc.ensure(HalC2.WorktreeSetup)
 
     input = %{
@@ -745,6 +747,26 @@ defmodule HalC2.Steps.Settings.ScopesAndInheritance do
     # Written beside itself and renamed over: no temporary file is left behind.
     refute File.exists?(settings_path() <> ".tmp")
     assert {:ok, %{}} = JSON.decode(File.read!(settings_path()))
+    context
+  end
+
+  step "the user changed one setting", context do
+    Mc.ensure(HalC2.Settings)
+
+    Map.merge(context, %{
+      saved_before: saved(),
+      changed_setting: %{"timestampFormat" => "24-hour"}
+    })
+  end
+
+  step "the MC saves the settings", context do
+    World.update_settings(context, context.changed_setting)
+  end
+
+  step "settings.json holds only that setting", context do
+    # Nothing but the change was written: no default is pinned into the file.
+    assert saved() == Map.merge(context.saved_before, context.changed_setting)
+    assert (Map.keys(saved()) -- Map.keys(context.saved_before)) -- ["timestampFormat"] == []
     context
   end
 

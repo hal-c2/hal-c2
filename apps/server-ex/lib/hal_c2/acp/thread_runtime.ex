@@ -39,7 +39,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
 
-  @state_version 21
+  @state_version 22
   @registry HalC2.Acp.Registry
 
   # Grok's background task notifications.
@@ -225,6 +225,9 @@ defmodule HalC2.Acp.ThreadRuntime do
        # offsets by agent, pending records, timer}.
        wire: nil,
        mode: nil,
+       # Whether the agent was launched for a trusted project: its project switches
+       # are set at launch (`launch/4`), so a change of trust means a new process.
+       trusted: nil,
        capabilities: %{},
        session_id: nil,
        model: nil,
@@ -1461,6 +1464,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> Map.merge(%{v: 21, agent_id: agent_id(state[:agent])})
       |> migrate()
 
+  # An agent launched before workspace trust was launched trusted.
+  defp migrate(%{v: 21} = state), do: state |> Map.merge(%{v: 22, trusted: true}) |> migrate()
+
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
 
@@ -1482,10 +1488,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   # So does a changed MCP credential: the header, env and bridge the live
   # session carries would otherwise keep a token the flipped setting revoked. And so
   # does an instance pointed at another registry agent: the next turn runs that one.
+  # And so does a change of the project's trust, which sets the agent's project
+  # switches: a revoked project's configuration is not kept, a trusted one's is loaded.
   defp ensure_session(%{conn: conn, session_id: sid, agent: agent, mode: mode} = state, turn)
        when conn != nil and sid != nil and agent == turn.ids.driver and mode == turn.runtime_mode do
     if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
-         agent_id(agent) == state.agent_id,
+         agent_id(agent) == state.agent_id and
+         state.trusted == HalC2.Projects.trusted?(turn[:project_id]),
        do: {:ok, state},
        else: ensure_session(%{state | session_id: nil}, turn)
   end
@@ -1497,7 +1506,11 @@ defmodule HalC2.Acp.ThreadRuntime do
       with :ok <- authenticate(state, driver),
            {:ok, forked} <- fork_first(state, turn),
            {:ok, session_id, state} <- open_session(state, forked) do
-        if session_id != turn.native_thread_id, do: record_session(state, session_id)
+        # A session in place of a lost one is the thread's once it has been handed the
+        # thread (`handed_fresh/2`): until then a new runtime finds the lost one again.
+        if session_id != turn.native_thread_id and not Map.get(state, :fresh_start, false),
+          do: record_session(state, session_id)
+
         Antigravity.opened(state.conn, session_id, driver, turn.runtime_mode, state.options)
 
         {:ok,
@@ -1560,8 +1573,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     state = close_mcp_bridge(state)
     release_temp(state)
     state = %{state | conn: nil, session_id: nil, server: nil, temp_dir: nil}
+    trusted = HalC2.Projects.trusted?(context[:project_id])
 
-    with {:ok, command, env} <- HalC2.Acp.command(instance, mode),
+    with {:ok, command, env} <- HalC2.Acp.command(instance, mode, trusted: trusted),
          # The way back to HAL-C2's tools from the agent's terminal
          # (`HalC2.Mcp.AcpServers`): the MCP address, its credential and the
          # command to run one call with.
@@ -1569,6 +1583,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          env = env ++ HalC2.Mcp.AcpServers.build(%{}, mcp).env,
          {command, env, server} = serve_opencode(instance, command, env),
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
+         env = project_config_off(instance, trusted, env),
          env = subagents_off(instance, mcp, env),
          {:ok, conn} <-
            Connection.start_link(
@@ -1618,6 +1633,7 @@ defmodule HalC2.Acp.ThreadRuntime do
            agent_id: agent_id(instance),
            kimi: Kimi.agent?(instance),
            mode: mode,
+           trusted: trusted,
            server: server,
            temp_dir:
              if(Antigravity.antigravity?(instance),
@@ -1628,6 +1644,17 @@ defmodule HalC2.Acp.ThreadRuntime do
        |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))}
     else
       {:error, reason} -> {:error, reason, state}
+    end
+  end
+
+  # OpenCode's documented project-config switch is set after the project's variables,
+  # so an untrusted checkout cannot turn its own configuration back on.
+  defp project_config_off(instance, trusted, env) do
+    if HalC2.Acp.driver(instance) == "opencode" and not trusted do
+      Enum.reject(env, &(elem(&1, 0) == "OPENCODE_DISABLE_PROJECT_CONFIG")) ++
+        [{"OPENCODE_DISABLE_PROJECT_CONFIG", "1"}]
+    else
+      env
     end
   end
 
@@ -1802,6 +1829,15 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp unsent_fresh(state, %{fresh_start: true}), do: Map.put(state, :fresh_start, true)
   defp unsent_fresh(state, _turn), do: state
 
+  # The new session holds the thread once this turn's prompt is sent (`prompt/2`), so it
+  # becomes the one the thread resumes.
+  defp handed_fresh(state, %{fresh_start: true}) do
+    record_session(state, state.session_id)
+    state
+  end
+
+  defp handed_fresh(state, _turn), do: state
+
   defp new_session(state, turn) do
     servers = mcp_servers(state, turn)
 
@@ -1825,9 +1861,15 @@ defmodule HalC2.Acp.ThreadRuntime do
   # HAL-C2's own MCP server, in the form this agent takes servers
   # (`HalC2.Mcp.AcpServers`): by address over HTTP, as a local stdio
   # command, and over the ACP connection itself when it can carry MCP.
+  # The user's own connectors (`HalC2.Mcp.Connectors`) follow it.
   defp mcp_servers(state, turn) do
     server = HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
-    HalC2.Mcp.AcpServers.build(state.capabilities, server).servers
+
+    HalC2.Mcp.AcpServers.build(state.capabilities, server).servers ++
+      HalC2.Mcp.Connectors.acp(
+        HalC2.Mcp.Connectors.for_thread(state.thread_id),
+        state.capabilities
+      )
   end
 
   # Runs `answer` off the runtime and responds with its result; a dead
@@ -4945,7 +4987,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         prompts = Connection.request(state.conn, "session/prompt", params, :prompt, state.prompts)
 
         %{
-          state
+          handed_fresh(state, turn)
           | announce: false,
             announced: if(announce?, do: current, else: state.announced),
             prompt: true,
@@ -4953,9 +4995,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         }
 
       # An attachment changed under the turn since it was checked; the typed
-      # text is not sent without it.
+      # text is not sent without it, nor is the thread a new session was to be handed.
       {:error, message} ->
-        end_turn(state, "failed", message)
+        end_turn(unsent_fresh(state, turn), "failed", message)
     end
   end
 
@@ -4968,7 +5010,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     %{
       interaction_mode: Map.get(turn, :interaction_mode) || "default",
-      has_mcp: server != nil,
+      # A server kept to its plugin's tools has nothing of orchestration to announce.
+      has_mcp: server != nil and not Map.has_key?(server, :report),
       capabilities:
         HalC2.Mcp.capabilities(state.thread_id, instance) ||
           HalC2.Mcp.agent_access(state.thread_id),

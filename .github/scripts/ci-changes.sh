@@ -7,23 +7,21 @@
 #
 # Run with HEAD a pull request's merge commit or a push to main, so HEAD^1..HEAD is the
 # whole change, unless a push to main holds several commits (a rebase merge). Then it is
-# the last one, and at worst that merge's build isn't saved until the next. A merge queue
-# entry sets CI_BASE to main's tip, which replaces HEAD^1: the queue may rebase, and
-# the last entry tests every entry ahead of it. The argument says how much to test:
+# the last one, and at worst that merge's build isn't saved until the next. The main check
+# sets CI_BASE to `verified`, which replaces HEAD^1. The argument says how much to test:
 #   all       every job (the nightly run)
 #   merged    only mc_check, whose build is what every pull request restores: the merge's
 #             tests already ran on its pull request, and the nightly run covers the rest
-#   queue     what the change needs (a merge queue entry, the commit that lands)
+#   check     what the change needs (the main check, of the commits since `verified`)
 #   pr        what the change needs of the quick tier: mc_check, unit tests and the TUI.
-#             Properties, scenarios and proofs wait for the queue
-#   parked    nothing: a queue entry with another being built behind it, whose run tests
-#             this one's changes too (merge-queue-park.sh)
+#             Properties, scenarios and proofs wait for the main check
+#   skip      nothing: the main check has nothing new to look at (main-check-base.sh)
 #
 # Each path list names what a job cannot depend on, not what it does: a path no one
 # thought of runs everything.
 set -euo pipefail
 
-not_mc='^(docs/|apps/(tui|desktop-qt|mobile-qt|marketing)/|assets/|[^/]*\.md$|(.*/)?README\.md$)'
+not_mc='^(docs/|apps/(tui|mobile-qt|marketing)/|assets/|[^/]*\.md$|(.*/)?README\.md$)'
 not_tui='^(docs/|apps/(server-ex|mobile-qt|marketing)/|native/|assets/|[^/]*\.md$)'
 # test/support is shared by every tier, so it is in none of these. Unit tests read neither
 # features/ nor test/steps/, which only scenarios_test.exs loads.
@@ -74,7 +72,7 @@ scenario_groups_for() {
 }
 
 mode=${1:-pr}
-if [ "$mode" = parked ]; then
+if [ "$mode" = skip ]; then
   mc=false unit=false props=false tui=false scenarios='' selected=''
 elif [ "$mode" = all ] || ! git rev-parse -q --verify HEAD^1 >/dev/null; then
   mc=true unit=true props=true tui=true selected=$proofs
@@ -106,10 +104,22 @@ fi
 
 json_list() { jq -Rsc 'split("\n") | map(select(. != ""))' <<<"$1"; }
 
+# A proof whose checks outrun one job tags some of them `@tag shard: :name`; each shard
+# is a job of its own (`proof:name`), and `proof` runs the checks no shard has.
+with_shards() {
+  local proof
+  while read -r proof; do
+    [ -n "$proof" ] || continue
+    echo "$proof"
+    sed -nE 's/^ *@tag shard: :([a-z_]+)$/\1/p' "apps/server-ex/proof/hal_c2/${proof}_proof_test.exs" |
+      sort -u | sed "s/^/$proof:/"
+  done <<<"$1"
+}
+
 echo "mc=$mc"
 echo "unit=$unit"
 echo "props=$props"
 echo "tui=$tui"
 echo "scenarios=$(json_list "$scenarios")"
 echo "named=$named"
-echo "proofs=$(json_list "$selected")"
+echo "proofs=$(json_list "$(with_shards "$selected")")"

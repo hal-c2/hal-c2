@@ -122,6 +122,7 @@ defmodule HalC2.Vcs do
       "isRepo" => true,
       "hasPrimaryRemote" => Git.primary_remote(cwd) != nil,
       "isDefaultRef" => default_ref?(branch.head, default),
+      "defaultRefName" => default,
       "refName" => branch.head,
       "hasWorkingTreeChanges" => changed != [],
       "workingTree" => %{
@@ -187,6 +188,7 @@ defmodule HalC2.Vcs do
       "isRepo" => false,
       "hasPrimaryRemote" => false,
       "isDefaultRef" => false,
+      "defaultRefName" => nil,
       "refName" => nil,
       "hasWorkingTreeChanges" => false,
       "workingTree" => %{"files" => [], "insertions" => 0, "deletions" => 0}
@@ -269,20 +271,69 @@ defmodule HalC2.Vcs do
 
   defp host_pull_request(cwd, url, branch, fresh?) do
     if String.contains?(url, "github.com"),
-      do: github_pull_request(cwd, branch, fresh?),
+      do: github_pull_request(cwd, url, branch, fresh?),
       else: other_host_change_request(cwd, url, branch)
   end
 
   # Asked once for every reader of the branch (`HalC2.PullRequests.Branches`).
   # Unauthenticated, offline or rate limited `gh` means no pull request, quietly.
-  defp github_pull_request(cwd, branch, fresh?) do
-    case HalC2.PullRequests.Branches.pull_request(cwd, branch, fresh: fresh?) do
-      {:ok, %{} = pr} ->
+  # A look-up that read the host and found the pull request open revives a
+  # thread link to it that had left the sweep, which a long-closed snapshot
+  # has (upstream #30071). A link the sweep already reads is left to it:
+  # branch status is polled, and each request is another host read.
+  defp github_pull_request(cwd, _url, branch, fresh?) do
+    case HalC2.PullRequests.Branches.lookup(cwd, branch, fresh: fresh?) do
+      {{:ok, %{} = pr}, read?} ->
+        if read? and pr["state"] == "open", do: reread(pr)
         Map.take(pr, ~w(number title url baseRef headRef headSha state isDraft updatedAt))
 
       _ ->
         nil
     end
+  end
+
+  # The pull request the host named, by its own URL: `gh` chooses the
+  # repository from the checkout's remotes, which need not be `origin`.
+  defp reread(%{"number" => number, "url" => url}) when is_integer(number) do
+    with %{} = remote <- HalC2.Projection.PullRequests.parse_change_request_url(url),
+         true <- left_sweep?(remote, number) do
+      HalC2.PullRequests.Sync.request(%{
+        "host" => remote.host,
+        "repository" => remote.repository,
+        "number" => number
+      })
+    end
+
+    :ok
+  end
+
+  defp reread(_pr), do: :ok
+
+  # A live thread links this pull request with a snapshot the sweep no longer
+  # reads: not open. No snapshot yet is the sweep's next read, and an open
+  # one is read every sweep already — settled or not, asking again only
+  # repeats a host read whose answer stays open.
+  defp left_sweep?(remote, number) do
+    repository = String.downcase(remote.repository)
+
+    Process.whereis(HalC2.Shell) != nil and
+      Enum.any?(HalC2.Shell.rows(), fn
+        {{mc, _id}, {"thread", row}} when mc == node() ->
+          row["archivedAt"] == nil and row["deletedAt"] == nil and
+            Enum.any?(
+              HalC2.Projection.PullRequests.visible(row["pullRequests"] || []),
+              fn link ->
+                normalized = HalC2.Projection.PullRequests.normalize(link)
+                snapshot = link["snapshot"]
+
+                normalized["repository"] == repository and normalized["number"] == number and
+                  is_map(snapshot) and snapshot["state"] != "open"
+              end
+            )
+
+        _other ->
+          false
+      end)
   end
 
   # A host that does not answer in ten seconds has no change request, as with `gh`.
@@ -732,15 +783,13 @@ defmodule HalC2.Vcs do
              else: :ok
            ),
          :ok <-
-           run(
+           add_worktree(
              cwd,
              args,
-             "vcs.createWorktree",
-             "git worktree add failed",
              [timeout: worktree_timeout(), stop_children: path] ++
-               checkout_progress(opts[:on_progress])
-           )
-           |> tap(&if(fresh, do: clear_cut_short(&1, cwd, path, if(new_branch, do: branch)))) do
+               checkout_progress(opts[:on_progress]),
+             &clear_cut_short(&1, cwd, path, fresh, if(new_branch, do: branch))
+           ) do
       if input["newRefName"], do: remember_base(cwd, input["newRefName"], ref)
 
       # `git worktree add` leaves submodules empty; filling them is best effort.
@@ -751,20 +800,46 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # `git worktree add` makes its entry under `.git/worktrees` and locks it a moment later.
+  # A `git worktree prune` in between takes the entry away, and the add fails with
+  # "could not open '.git/worktrees/<id>/locked'". The auto maintenance git runs after a
+  # fetch prunes, so a dozen threads launched at once, each fetching while the others
+  # add, hit it. An add also reads every other worktree's entry, and one another add has
+  # made but not yet written fails it with "failed to read .git/worktrees/<id>/commondir".
+  # `cleanup` puts back what the failed add left before it is tried again.
+  @add_tries 3
+  @add_races ~r{could not open '[^']*worktrees/[^']*/locked'|failed to read '?[^' ]*worktrees/[^/ ]+/(commondir|gitdir)}
+  defp add_worktree(cwd, args, opts, cleanup, tries \\ @add_tries) do
+    result = run(cwd, args, "vcs.createWorktree", "git worktree add failed", opts)
+    cleanup.(result)
+
+    case result do
+      {:error, %{"detail" => detail}} when tries > 1 ->
+        if detail =~ @add_races,
+          do: add_worktree(cwd, args, opts, cleanup, tries - 1),
+          else: result
+
+      result ->
+        result
+    end
+  end
+
   # Git stopped before it could say anything, by the time limit, has not cleaned up after
   # itself as a git that fails does: what it left is the locked worktree and the branch
-  # it was to make (`branch`, nil when there was none or it was there before), in a path
-  # that was free. A git that fails cleans up its worktree but keeps the branch.
-  defp clear_cut_short({:error, error}, cwd, path, branch)
+  # it was to make (`branch`, nil when there was none or it was there before), taken away
+  # whole when the path was free (`fresh`). A git that fails cleans up its worktree but
+  # keeps the branch, which goes whether the path was free or not: an add tried again
+  # makes it again.
+  defp clear_cut_short({:error, error}, cwd, path, true, branch)
        when not is_map_key(error, "exitCode"),
        do: clear_worktree(cwd, path, branch)
 
-  defp clear_cut_short({:error, _}, cwd, _path, branch) when is_binary(branch) do
+  defp clear_cut_short({:error, _}, cwd, _path, _fresh, branch) when is_binary(branch) do
     Git.run(cwd, ["branch", "-D", "--", branch])
     changed(cwd)
   end
 
-  defp clear_cut_short(_result, _cwd, _path, _branch), do: :ok
+  defp clear_cut_short(_result, _cwd, _path, _fresh, _branch), do: :ok
 
   @doc """
   Takes away a worktree this MC made in a folder that was free, whole or cut short: the

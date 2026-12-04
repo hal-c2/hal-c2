@@ -55,11 +55,18 @@ When the code changes, change the model with it: a mapping updated without the
 model is a proof of something else.
 
 CI leans on this. A model check's answer depends on the model and not on the MC's code, so
-each push to a pull request runs only the coverage test of every proof, and the merge queue
-adds the checks of the proofs whose model changed (`.github/scripts/ci-changes.sh`); all of
-them run nightly. A
+each push to a pull request runs only the coverage test of every proof, and the main check
+on main adds the checks of the proofs whose model changed since the last commit that passed
+it (`.github/scripts/ci-changes.sh`); all of them run nightly. A
 proof whose model should have changed is caught only by the coverage test, so a fact
 mapped to a rule has to mean it.
+
+Each proof is one CI job with an hour to run, and its checks run one after another, so a
+proof's time is the sum of its searches, on runners several times slower than a desktop.
+A check that loops over starts in one test pays, in each later search, for the memory of
+the ones before it: give each start a test of its own. When a proof's checks still
+outrun the job, tag some `@tag shard: :name`, and CI runs them as a job of their own
+(`code_review_claims_proof_test.exs` does).
 
 ## Reading a counterexample
 

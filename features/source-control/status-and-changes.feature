@@ -31,7 +31,7 @@
 #   apps/server-ex/lib/hal_c2/background_policy.ex (automaticGitFetchInterval)
 #   apps/server-ex/config/runtime.exs (HAL_C2_MC_NO_AUTO_ACTIONS)
 #   apps/web/src/components/GitActionsControl.tsx (Initialize Git)
-#   apps/desktop-qt/qml/HalC2/Bricks/GitActions.qml (Initialize Git, git pill)
+#   packages/qml/HalC2/Bricks/GitActions.qml (Initialize Git, git pill)
 #   apps/tui/src/gitActions.logic.ts (mergeVcsStatus, resolveGitQuickAction)
 #   apps/tui/src/connection.ts (subscribeVcsStatus)
 #   https://github.com/pingdotgg/t3code/pull/28600
@@ -230,7 +230,7 @@ Feature: Repository status and working tree changes
     When the fetch interval elapses
     Then the MC does not fetch "shop" from the remote
 
-  # A scratch MC on a copy of real data, as `mise run desktop:cua` starts one, names real checkouts.
+  # A scratch MC on a copy of real data, started on copied data, names real checkouts.
   @mc
   Scenario: An MC without automatic actions does not fetch on its own
     Given the MC runs without automatic actions

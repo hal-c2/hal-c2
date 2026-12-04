@@ -26,8 +26,8 @@
 #   apps/web/src/components/BranchToolbar.logic.ts (sanitizeNewRefName, shouldIncludeBranchPickerItem, resolveBranchTriggerLabel, resolveLocalCheckoutBranchMismatch)
 #   apps/web/src/components/ChatView.tsx, ChatView.logic.ts (branch changed notice, restore branch)
 #   apps/web/src/components/Sidebar.tsx (row text when another branch is checked out)
-#   apps/desktop-qt/qml/HalC2/Bricks/Composer.qml (branch picker)
-#   apps/desktop-qt/qml/HalC2/Bricks/SidebarThreadRow.qml (branch line)
+#   packages/qml/HalC2/Bricks/Composer.qml (branch picker)
+#   packages/qml/HalC2/Bricks/SidebarThreadRow.qml (branch line)
 #   packages/contracts/src/shell.ts (workspace.branch.search, workspace.branch.select, workspace.branch.create)
 #   apps/tui/src/features.backlog.test.ts (branch-worktree-management)
 #   apps/desktop-qt/src/native/WorkspaceController.cpp (the ref list, switching and creating)
@@ -93,7 +93,7 @@ Feature: Picking, switching and creating branches
     Then "feature/tax" is marked current and "main" is not
 
   # Upstream #22807
-  @backlog @mc
+  @mc
   Scenario: Opening the branch list does not fetch from the remote
     When the user opens the branch list
     Then the thread's git status is read from the checkout

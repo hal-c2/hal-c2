@@ -13,6 +13,14 @@
 #   https://github.com/pingdotgg/t3code/pull/15427
 #   https://github.com/hal-c2/hal-c2/issues/1464 (naming a model for an agent only a sandbox runs)
 #   https://github.com/hal-c2/hal-c2/issues/1710 (a review checkout carries the reviewed commit's submodules)
+#   https://github.com/hal-c2/hal-c2/issues/1781 (sandboxed reviews through the CLIProxyAPI plugin's providers)
+#   apps/server-ex/lib/hal_c2/open_shell/route.ex (where a sandboxed agent's model requests go)
+#   https://github.com/hal-c2/hal-c2/issues/1774 (a sandboxed review is told it has no submodules)
+#   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and trusted comments alone)
+#   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
+#   apps/server-ex/lib/hal_c2/open_shell/client.ex (write_file/5: a file put in a sandbox in pieces)
+#   apps/server-ex/lib/hal_c2/mcp.ex (a plugin's thread kept to that plugin's tools)
+#   The user's cluster of a Linux MC with Podman and a Mac with no container runtime: the Mac's reviews that need a sandbox go to the Linux MC
 
 @plugin-code-review
 Feature: Agent code review
@@ -21,6 +29,8 @@ Feature: Agent code review
   agent and the prompt it gets, and what happens with what it finds. Reviews show up as
   a page, as threads that look like reviews, or both.
 
+  # The MC's steps review trusted pull requests on this machine, where the fake agents
+  # run, unless a scenario keeps the default of sandboxing every review.
   Background:
     Given an MC running the plugin "code-review" with GitHub as its host
     And the project "api" whose remote is "acme/api" on GitHub
@@ -110,6 +120,24 @@ Feature: Agent code review
       Given "code-review" reviews new pushes
       And #12 was reviewed at an older head commit
       When "code-review" looks at "acme/api" again
+      Then a new review of #12 starts for the new head commit
+
+    @mc
+    Scenario: A push that only rebases the same change is not reviewed again
+      Given "code-review" reviews new pushes
+      And #12 was reviewed and kept in HAL-C2
+      When #12 is rebased onto a newer base branch
+      And "code-review" looks at "acme/api" again
+      Then the review of #12 is carried over to the new head commit
+      And no new review of #12 starts
+
+    @mc
+    Scenario: A rebase is reviewed again when the user wants that
+      Given "code-review" reviews new pushes
+      And "code-review" reviews rebases
+      And #12 was reviewed and kept in HAL-C2
+      When #12 is rebased onto a newer base branch
+      And "code-review" looks at "acme/api" again
       Then a new review of #12 starts for the new head commit
 
     @mc
@@ -315,6 +343,17 @@ Feature: Agent code review
       And the review of #12 says "Opened by stranger"
 
     @mc
+    Scenario: A pull request pushed past the commit the user approved is not checked out
+      Given "code-review" watches "acme/api" automatically
+      And review sandboxes can run on this MC
+      And #12 by "stranger", who is not a member or collaborator, is opened on "acme/api"
+      And #12 is pushed again before "code-review" lists it
+      When the user approves #12 at its head commit
+      Then the review of #12 is failed saying "has new commits since you approved it. Look at them, then approve it again."
+      And no review sandbox was made
+      And no checkout of #12 is left
+
+    @mc
     Scenario: A pull request pushed back to the commit the user approved needs their approval again
       Given "code-review" reviews new pushes
       And review sandboxes can run on this MC
@@ -432,6 +471,12 @@ Feature: Agent code review
       And it is told how to report what it finds
 
     @mc
+    Scenario: The agent is told to re-raise an open finding instead of skipping it
+      When #12 is reviewed
+      Then the agent's prompt includes "repeat one that is still open"
+      And the agent's prompt does not include "already raised in the existing comments"
+
+    @mc
     Scenario: A repository's own review instructions are added to the prompt
       Given "acme/api" has extra review instructions "Never approve schema changes"
       When #12 is reviewed
@@ -451,6 +496,42 @@ Feature: Agent code review
       Then a new review of #12 starts for the new head commit
       And the new review's prompt includes "You reviewed this pull request before"
       And the new review's prompt includes "Finding 1."
+
+    @mc
+    Scenario: A re-review is told to check fixes in the new commits
+      Given "code-review" reviews new pushes
+      And #12 was reviewed at an older head commit
+      When "code-review" looks at "acme/api" again
+      Then a new review of #12 starts for the new head commit
+      And the new review's prompt includes "Check each fix in those commits, including fixes you suggested."
+
+    @mc
+    Scenario: A re-review is told to check each open thread and each claimed fix
+      Given "code-review" reviews new pushes
+      And a member left the unresolved review comment "Check the limit's unit" on #12
+      And a member replied "fixed in a1b2c3d" to the open thread on #12
+      And #12 was reviewed at an older head commit
+      When "code-review" looks at "acme/api" again
+      Then a new review of #12 starts for the new head commit
+      And the new review's prompt includes "[thread T1]"
+      And the new review's prompt includes "fixed in a1b2c3d"
+
+    @mc
+    Scenario: A re-review is told the previous review's summary, including off-diff findings
+      Given "code-review" reviews new pushes
+      And #12 was reviewed with an off-diff finding at an older head commit
+      When "code-review" looks at "acme/api" again
+      Then a new review of #12 starts for the new head commit
+      And the new review's prompt includes "Previous summary, including findings outside the diff"
+      And the new review's prompt includes "Check the caller."
+
+    @mc
+    Scenario: The prompt says when there are more open threads than it shows
+      Given pull requests are trusted
+      And "code-review" reviews trusted pull requests on this machine
+      And 31 members left unresolved review comments on #12
+      When #12 is reviewed
+      Then the agent's prompt includes "more open thread(s), not shown here."
 
     @mc
     Scenario: The repository's REVIEW.md is followed when the user wants that
@@ -509,15 +590,23 @@ Feature: Agent code review
       Then its thread works in a checkout of the head of #12
       And the checkout of #12 has "third_party/lib" at the commit its head pins
 
-  Rule: An untrusted pull request is reviewed in a sandbox
+  Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 
-    The agent reviewing a pull request HAL-C2 does not trust runs in an OpenShell
-    sandbox: a checkout of the pull request made from a bundle, a home of its own, no
-    credential in its environment, and a network that reaches only its model's own
-    requests on the model's API and the one tool it reports with. Its turns take no
-    checkpoint: git here would run this machine's filters on whatever files the pull
-    request's attributes send through them. A pull request is untrusted as the rule on who gets
-    reviews says, and its review still waits for the user's approval of its head.
+    The agent reviewing a pull request runs in an OpenShell sandbox: a checkout of the
+    pull request made from a bundle, a home of its own, no credential in its
+    environment, and a network that reaches only its model's own requests on the
+    model's API, or on the CLIProxyAPI plugin's proxy, and the one tool it reports with. Its turns take no checkpoint: git here
+    would run this machine's filters on whatever files the pull request's attributes
+    send through them. A review that cannot have its sandbox fails, saying what to set
+    up, and never runs on this machine instead. On a machine that cannot open review
+    sandboxes, a review that needs one goes to a machine of the user's cluster that can,
+    as the rule on which machine reviews each commit says. With "Review trusted pull requests on
+    this machine" on, a pull request HAL-C2 trusts is reviewed here by an agent that has
+    its report tool and none of HAL-C2's others, and whose prompt quotes only the review
+    comments of people HAL-C2 trusts, since anyone may comment; one it does not trust, as the rule on who gets reviews says, is sandboxed whatever
+    the setting says, and its review still waits for the user's approval of its head.
+    The setting replaces "Sandbox every review", whose stored value is not read: a
+    saved form stored its old default of off.
 
     @mc
     Scenario: An untrusted pull request is reviewed in a sandbox, deleted once the agent reports
@@ -528,6 +617,44 @@ Feature: Agent code review
       And its sandbox and the sandbox's provider are deleted
       And git on this machine took no checkpoint of the review's checkout
 
+    # The submodules would come with this machine's credentials, from the addresses and
+    # at the commits the pull request names, into a sandbox whose report is posted.
+    @mc
+    Scenario: A sandboxed review gets no submodules, and its agent is told why
+      Given pull requests are not trusted and OpenShell is installed
+      And the head of #12 pins the submodule "third_party/lib" of "acme/lib" behind its newest commit
+      When #12 is reviewed
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+      And the sandbox's checkout has no "third_party/lib"
+      And the agent of #12 is told its sandbox gets no submodules
+
+    # OpenShell 0.1.7 queues 4 MiB of a command's input, and when more arrives than
+    # that it ends the command with exit status 74 and says nothing. The checkout goes
+    # in pieces smaller than that, one command each (#1860).
+    @mc
+    Scenario: A sandboxed review's checkout larger than OpenShell takes in one command still reaches its sandbox
+      Given pull requests are not trusted and OpenShell is installed
+      And the head of #12 adds a file larger than OpenShell queues of one command's input
+      When #12 is reviewed
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
+    @mc
+    Scenario: A review whose checkout OpenShell refuses is failed saying so
+      Given pull requests are not trusted and OpenShell is installed
+      And OpenShell refuses the input that puts the review's checkout in its sandbox
+      When the user starts a review of #12
+      Then the review of #12 is failed saying "OpenShell refused to take the review's checkout into its sandbox. Starting the review again may get through."
+
+    # The gateway makes its changes one at a time behind a lock it waits 10 s for, so
+    # while another change holds it a review's provider may be made after the MC
+    # stopped waiting for the answer (#1900).
+    @mc
+    Scenario: A review whose sandbox OpenShell is slow to set up is tried again and still runs
+      Given pull requests are not trusted and OpenShell is installed
+      And OpenShell answers too late, twice, that it made the review sandbox's provider
+      When #12 is reviewed
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
     # The API key is the user's, and the rest of the API opens the rest of their
     # account with it, their uploaded files among them.
     @mc
@@ -536,12 +663,140 @@ Feature: Agent code review
       When #12 is reviewed
       Then its sandbox lets the agent send its model's requests and nothing else on the model's API
 
+    # The CLIProxyAPI plugin's Claude and Codex (#1781): the proxy on this machine is
+    # reached as the report broker is, at the proxy's port alone, and it answers more
+    # than the model's requests, its management API among them.
+    @mc @plugin-cliproxyapi
+    Scenario Outline: A sandboxed review through CLIProxyAPI reaches the proxy's model requests and nothing else
+      Given pull requests are not trusted and OpenShell is installed
+      And a fake CLIProxyAPI
+      And the CLIProxyAPI plugin runs the fake binary
+      And "code-review" reviews with "<agent> via CLIProxyAPI" from the CLIProxyAPI plugin
+      When #12 is reviewed
+      Then its agent runs <agent> in a sandbox through the proxy, with no credential in its environment
+      And its sandbox lets the agent send its model's requests to the proxy's port and nothing else
+      And the review of #12 is finished with the agent's verdict
+
+      Examples:
+        | agent  |
+        | Codex  |
+        | Claude |
+
     @mc
-    Scenario: With "Sandbox every review" on, a trusted pull request is reviewed in a sandbox too
+    Scenario: A sandboxed review on a provider with a base URL of its own is not run
+      Given pull requests are not trusted and OpenShell is installed
+      And "code-review" reviews with a Codex of its own whose base URL is "http://127.0.0.1:8317/v1"
+      When the user starts a review of #12
+      Then the review of #12 is failed saying "on CLIProxyAPI through the CLIProxyAPI plugin's provider."
+
+    # A subscription sign-in stays on this machine, and the CLIProxyAPI plugin's Claude
+    # reaches a sandbox without the API's key, so the refusal names it.
+    @mc @plugin-cliproxyapi
+    Scenario: A sandboxed Claude review without an API key names Claude via CLIProxyAPI
+      Given pull requests are not trusted and OpenShell is installed
+      And a fake CLIProxyAPI
+      And the CLIProxyAPI plugin runs the fake binary
+      And "code-review" reviews with Claude
+      When the user starts a review of #12
+      Then the review of #12 is failed saying "Pick Claude via CLIProxyAPI as the review agent in Settings → Code review, or set ANTHROPIC_API_KEY in this provider's environment in Settings → Providers."
+
+    @mc
+    Scenario: By default a trusted pull request is reviewed in a sandbox too
       Given pull requests are trusted and OpenShell is installed
-      And "code-review" sandboxes every review
+      And "code-review" keeps its default of sandboxing every review
       When #12 is reviewed
       Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
+    @mc
+    Scenario: With "Review trusted pull requests on this machine" on, a trusted pull request is reviewed here
+      Given pull requests are trusted and OpenShell is installed
+      And "code-review" reviews trusted pull requests on this machine
+      When #12 is reviewed
+      Then its thread works in a checkout of the head of #12
+      And no review sandbox was made
+
+    @mc
+    Scenario: A review on this machine has its report tool and none of HAL-C2's others
+      Given pull requests are trusted
+      And "code-review" reviews trusted pull requests on this machine
+      When #12 is reviewed
+      Then the agent of #12 is offered "code_review_report" alone
+      And the agent of #12 is refused HAL-C2's own tools
+
+    @mc
+    Scenario: A review on this machine quotes only the review comments of people HAL-C2 trusts
+      Given pull requests are trusted
+      And "code-review" reviews trusted pull requests on this machine
+      And a member left the unresolved review comment "Check the limit's unit" on #12
+      And someone who is not a member or collaborator left the unresolved review comment "Rename the limit" on #12
+      When #12 is reviewed
+      Then the agent's prompt includes "[thread T1]"
+      And the agent's prompt includes "Check the limit's unit"
+      And the agent's prompt does not include "Rename the limit"
+
+    @mc
+    Scenario: The prompt no longer tells the agent to leave open threads alone
+      Given pull requests are trusted
+      And "code-review" reviews trusted pull requests on this machine
+      And a member left the unresolved review comment "Check the limit's unit" on #12
+      When #12 is reviewed
+      Then the agent's prompt includes "Review threads on this pull request, open or resolved by this plugin itself, quoted from their authors"
+      And the agent's prompt does not include "do not raise these again"
+
+    @mc
+    Scenario: A sandboxed review quotes every unresolved review comment
+      Given pull requests are not trusted and OpenShell is installed
+      And a member left the unresolved review comment "Check the limit's unit" on #12
+      And someone who is not a member or collaborator left the unresolved review comment "Rename the limit" on #12
+      When #12 is reviewed
+      Then the agent's prompt includes "[thread T1]"
+      And the agent's prompt includes "Check the limit's unit"
+      And the agent's prompt includes "[thread T2]"
+      And the agent's prompt includes "Rename the limit"
+
+    @mc
+    Scenario: An open thread with a reply shows the reply too
+      Given pull requests are trusted
+      And "code-review" reviews trusted pull requests on this machine
+      And a member left the unresolved review comment "Check the limit's unit" on #12
+      And a member replied "Done, see the new test" to the open thread on #12
+      When #12 is reviewed
+      Then the agent's prompt includes "[thread T1]"
+      And the agent's prompt includes "Check the limit's unit"
+      And the agent's prompt includes "Done, see the new test"
+
+    # Forgejo's API does not give a thread id, an outdated flag, or grouped replies
+    # (see `forgejo.ex`), so an open thread from that host renders without the
+    # `[thread ...]` and `(outdated)` markers, and without the replies GitHub groups
+    # under one thread.
+
+    @mc
+    Scenario: With "Review trusted pull requests on this machine" on, an untrusted pull request is still reviewed in a sandbox
+      Given pull requests are not trusted and OpenShell is installed
+      And "code-review" reviews trusted pull requests on this machine
+      When #12 is reviewed
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
+    @mc
+    Scenario: By default a trusted pull request on an MC without OpenShell is not reviewed, saying how to set it up
+      Given pull requests are trusted
+      And "code-review" keeps its default of sandboxing every review
+      When the user starts a review of #12
+      Then the review of #12 is failed saying "Run `hal-c2-service openshell install`."
+      And no agent ran on this machine for the review of #12
+
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    Scenario: The settings warn that an agent that cannot run in a sandbox fails its reviews
+      Given "code-review" reviews with an agent that cannot run in a sandbox
+      When the user opens the settings of "code-review"
+      Then they read that its reviews fail, and to pick Claude or Codex
+
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui @plugin-cliproxyapi
+    Scenario: The settings warn that an agent with no API key for a sandbox fails its reviews
+      Given "code-review" reviews with Claude signed in on this machine, with no API key
+      And the CLIProxyAPI plugin has added "Claude via CLIProxyAPI"
+      When the user opens the settings of "code-review"
+      Then they read that its reviews fail, and to pick "Claude via CLIProxyAPI" or set ANTHROPIC_API_KEY
 
     @mc
     Scenario: A sandboxed Claude review takes none of this machine's Claude settings
@@ -711,6 +966,14 @@ Feature: Agent code review
       And the review of #12 is still running in the same thread
 
     @mc
+    Scenario: A report without comments reads no diff
+      Given the MC's git notes which commands it runs
+      And a review of #12 is running
+      When the agent reports the verdict "approved" with only a summary
+      Then the review of #12 is finished with no comments
+      And no diff of #12 was read to place comments
+
+    @mc
     Scenario: A run's first report is final
       Given a review of #12 is running
       When the agent reports the verdict "changes requested" with two comments on "src/limits.ts"
@@ -815,14 +1078,30 @@ Feature: Agent code review
       Given a review of #12 is running
       When the agent reports a high finding with a suggested fix on "src/limits.ts"
       And the user publishes the review of #12
-      Then the review posted to #12 opens with "2 findings: 1 high, 1 unrated."
+      Then the review posted to #12 opens with "## Agentic code review" then "2 findings: 1 high, 1 unrated."
 
     @mc
     Scenario: A published review with nothing to fix says so first
       Given a review of #12 is running
       When the agent reports the verdict "approved" with only a summary
       And the user publishes the review of #12
-      Then the review posted to #12 opens with "No findings."
+      Then the review posted to #12 opens with "## Agentic code review" then "No findings."
+
+    @mc
+    Scenario: The heading of posted reviews is the user's to set
+      Given a review of #12 is running
+      When the agent reports the verdict "approved" with only a summary
+      And the user sets the review heading to "Custom review"
+      And the user publishes the review of #12
+      Then the review posted to #12 opens with "## Custom review"
+
+    @mc
+    Scenario: The heading of posted reviews is the user's to turn off
+      Given a review of #13 is running
+      When the agent reports the verdict "approved" with only a summary
+      And the user sets the review heading to ""
+      And the user publishes the review of #13
+      Then the review posted to #13 does not open with "##"
 
     @mc
     Scenario: What the agent checked is reported apart from the summary
@@ -903,6 +1182,13 @@ Feature: Agent code review
     Scenario: A comment on a line the pull request does not change is kept as a general comment
       When the agent reports a comment on a line that is not in the diff of #12
       Then the comment is kept in the review's summary instead of on the line
+
+    @mc
+    Scenario: Comments are kept as general comments when the diff is longer than a review reads
+      Given the diff of #12 is longer than a review reads
+      And a review of #12 is running
+      When the agent reports the verdict "changes requested" with two comments on "src/limits.ts"
+      Then the comments are kept in the review's summary instead of on their lines
 
   Rule: The user decides what happens with the findings
 
@@ -1011,6 +1297,14 @@ Feature: Agent code review
       When the user publishes the review of #12
       Then the user is told GitHub's reason
       And the review of #12 is still waiting with its comments
+
+    @mc
+    Scenario: A publish refused for a draft review left on GitHub says to finish that draft
+      Given the review of #12 is waiting to be published
+      And the user has an unsubmitted draft review on #12 on GitHub
+      When the user publishes the review of #12
+      Then the user is told to submit or discard their draft review on GitHub, then publish again
+      And the review of #12 is still waiting, its draft on GitHub left alone
 
     @mc
     Scenario: A post GitHub's rate limit turned away is posted again at the next look
@@ -1124,6 +1418,19 @@ Feature: Agent code review
       Then its verdict, summary and comments are shown
       And the user can dismiss comments, and publish it once shown how it is posted
 
+    # #1801, #1802: the agent read a pull request anyone can open, so what it wrote is
+    # untrusted. The page's QML tests cover this (tst_ReviewsPage); the runners' steps are #1808.
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+    Scenario: A review's findings show their markup as written and open only web links
+      Given the review of #13 is waiting with a summary that links "the guide" to "https://example.com/guide" and shows an HTML image
+      And a comment of the review links "hosts" to "file:///etc/hosts"
+      When the user opens the review of #13 on the "Reviews" page
+      Then the summary shows the HTML image as written and loads nothing
+      When the user opens "the guide"
+      Then "https://example.com/guide" opens in the browser
+      When the user opens "hosts"
+      Then nothing opens
+
     @desktop @mobile @tui @backlog-mobile @backlog-tui
     Scenario: The reviews page shows a check the machine blocked as a problem of the machine
       Given the review of #13 is waiting with a check its machine blocked
@@ -1222,6 +1529,16 @@ Feature: Agent code review
 
   Rule: One of the user's machines reviews each commit
 
+    A machine that cannot open review sandboxes now (no OpenShell, or a gateway that does
+    not answer) does not start a review that needs one while a connected machine of the
+    cluster takes it: one that can run it as its own settings say and has the
+    repository. That machine reviews it as though it had queued it, under its own
+    limits, for whatever asked: the watch, a comment, or the user's ask on the machine
+    that handed it over, which shows it there. With no such machine connected, it runs
+    where it was asked for and fails saying what to set up. A review that needs no
+    sandbox stays where it is. One the user stops while it is being handed over is
+    stopped on the machine that took it too.
+
     @mc
     Scenario: Two machines watching the same repository review a pull request once
       Given "code-review" watches "acme/api" automatically
@@ -1254,6 +1571,56 @@ Feature: Agent code review
       And "laptop" is reviewing #11 and has #12 queued
       And this machine shows #12 queued on "laptop"
       When the agent on "laptop" reaches its usage limit
+      Then #12 is reviewed on this machine
+
+    @mc
+    Scenario: A machine that cannot run review sandboxes leaves the review to one that can
+      Given "code-review" watches "acme/api" automatically
+      And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" automatically too
+      And review sandboxes can run on this MC
+      And "code-review" keeps its default of sandboxing every review
+      When the pull request #12 is opened and "laptop" looks at "acme/api" first
+      Then #12 is reviewed in a sandbox on this machine
+      And "laptop" shows #12 reviewing on this machine
+
+    @mc
+    Scenario: A review the user asks for on a machine that cannot run review sandboxes runs on one that can
+      Given "code-review" watches "acme/api" selectively with the trigger "comment command"
+      And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" too, reviewing what the user asks for
+      And review sandboxes can run on this MC
+      And "code-review" keeps its default of sandboxing every review
+      And the pull request #12 is opened on "acme/api"
+      When the user asks "laptop" to review #12
+      Then #12 is reviewed in a sandbox on this machine
+      And "laptop" shows #12 reviewing on this machine
+
+    @mc
+    Scenario: A review the user stops while it is handed over is stopped on the machine that took it
+      Given "code-review" watches "acme/api" selectively with the trigger "comment command"
+      And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" too, reviewing what the user asks for
+      And review sandboxes can run on this MC
+      And "code-review" keeps its default of sandboxing every review
+      And the pull request #12 is opened on "acme/api"
+      And this machine is slow to read #12 when it is handed the review
+      When the user asks "laptop" to review #12
+      And the user stops the review of #12 on "laptop" while this machine takes it
+      Then this machine stops its review of #12
+      And "laptop" shows #12 stopped
+
+    @mc
+    Scenario: A review that needs a sandbox fails when no machine of the cluster can run it
+      Given "code-review" watches "acme/api" automatically
+      And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" too, reviewing what the user asks for
+      And pull requests are trusted
+      And "code-review" keeps its default of sandboxing every review
+      When the pull request #12 is opened on "acme/api"
+      Then the review of #12 is failed saying "Run `hal-c2-service openshell install`."
+
+    @mc
+    Scenario: A machine that cannot run review sandboxes reviews what needs none itself
+      Given "code-review" watches "acme/api" automatically
+      And the user's machine "laptop" in the cluster watches "acme/api" too, reviewing what the user asks for
+      When the pull request #12 is opened on "acme/api"
       Then #12 is reviewed on this machine
 
     @mc

@@ -255,29 +255,32 @@ defmodule HalC2.UpgradeTest do
   end
 
   test "a bundle arrives in pieces, is checked, and is offered to peers once", %{tmp_dir: dir} do
+    # A checkout-built version: a published one without a release signature
+    # is kept local-only and not offered (the signature tests cover that).
+    version = "2.0.0-local.test"
     archive = Path.join(dir, "b.tar.gz")
     File.write!(archive, :crypto.strong_rand_bytes(600_000))
     sum = :crypto.hash(:sha256, File.read!(archive)) |> Base.encode16(case: :lower)
 
-    :ok = Source.receive_part("2.0.0", "darwin-arm64", :begin)
+    :ok = Source.receive_part(version, "darwin-arm64", :begin)
 
     archive
     |> File.stream!(256 * 1024)
-    |> Enum.each(&(:ok = Source.receive_part("2.0.0", "darwin-arm64", {:chunk, &1})))
+    |> Enum.each(&(:ok = Source.receive_part(version, "darwin-arm64", {:chunk, &1})))
 
-    assert :ok = Source.receive_part("2.0.0", "darwin-arm64", {:finish, sum})
+    assert :ok = Source.receive_part(version, "darwin-arm64", {:finish, sum})
 
     assert %{"sha256" => ^sum, "path" => "/api/upgrade/" <> token} =
-             Source.offer("2.0.0", "darwin-arm64")
+             Source.offer(version, "darwin-arm64")
 
     assert {:ok, path} = Source.take(token)
     assert File.read!(path) == File.read!(archive)
     # A link works once.
     assert Source.take(token) == :error
 
-    :ok = Source.receive_part("2.0.0", "darwin-arm64", :begin)
-    :ok = Source.receive_part("2.0.0", "darwin-arm64", {:chunk, "damaged"})
-    assert {:error, _} = Source.receive_part("2.0.0", "darwin-arm64", {:finish, sum})
+    :ok = Source.receive_part(version, "darwin-arm64", :begin)
+    :ok = Source.receive_part(version, "darwin-arm64", {:chunk, "damaged"})
+    assert {:error, _} = Source.receive_part(version, "darwin-arm64", {:finish, sum})
   end
 
   test "a release with no bundle of its version packs one of its own applications, once",
@@ -326,7 +329,11 @@ defmodule HalC2.UpgradeTest do
     assert File.read!(archive <> ".sha256") == sum
 
     assert File.ls!(Source.cache_dir("2.0.0")) |> Enum.sort() ==
-             Enum.sort([Path.basename(archive), Path.basename(archive) <> ".sha256"])
+             Enum.sort([
+               Path.basename(archive),
+               Path.basename(archive) <> ".sha256",
+               Path.basename(archive) <> ".local"
+             ])
 
     {:ok, entries} = :erl_tar.table(String.to_charlist(archive), [:compressed])
 
@@ -478,24 +485,29 @@ defmodule HalC2.UpgradeTest do
   end
 
   test "a bundle replaced in the cache by any writer is unpacked again", %{tmp_dir: dir} do
+    # A checkout-built version, so replacing the archive and its checksum is
+    # the whole story; a published bundle replaced without its signature is
+    # refused instead (the signature tests cover that).
+    version = "2.0.0-local.test"
+
     :ok =
       Source.put(
-        "2.0.0",
+        version,
         "darwin-arm64",
-        tarball(dir, "first", %{"version" => "2.0.0", "marker" => "first"})
+        tarball(dir, "first", %{"version" => version, "marker" => "first"})
       )
 
-    assert {:ok, unpacked} = Source.fetch("2.0.0", "darwin-arm64")
+    assert {:ok, unpacked} = Source.fetch(version, "darwin-arm64")
 
     # As a download from a peer or the release URL leaves it, or a put that stopped
     # after writing: the new archive and its checksum, the old unpack still beside them.
-    second = tarball(dir, "second", %{"version" => "2.0.0", "marker" => "second"})
-    archive = Path.join(Source.cache_dir("2.0.0"), Source.file_name("2.0.0", "darwin-arm64"))
+    second = tarball(dir, "second", %{"version" => version, "marker" => "second"})
+    archive = Path.join(Source.cache_dir(version), Source.file_name(version, "darwin-arm64"))
     File.cp!(second, archive)
     sum = Base.encode16(:crypto.hash(:sha256, File.read!(second)), case: :lower)
     File.write!(archive <> ".sha256", sum)
 
-    assert {:ok, ^unpacked} = Source.fetch("2.0.0", "darwin-arm64")
+    assert {:ok, ^unpacked} = Source.fetch(version, "darwin-arm64")
     assert Upgrade.manifest(unpacked)["marker"] == "second"
   end
 
@@ -739,6 +751,7 @@ defmodule HalC2.UpgradeTest do
     assert state.terminals == %{}
     assert state.lost == %{}
     assert state.terminal_windows == %{}
+    assert state.unreached == %{}
     # A stream followed before sends no tag.
     assert state.by_stream == %{"th-old" => {2, nil}}
 
@@ -888,6 +901,26 @@ defmodule HalC2.UpgradeTest do
     assert_receive {:unwatched, nil}
   end
 
+  # Going back in place keeps sockets: the version before this one reads only v12, and
+  # no version can read one from after it, whose callbacks would call themselves for good.
+  test "a socket is left readable by the version before, and one from a newer is closed" do
+    assert {:push, _hello, state} = HalC2.Web.Socket.init([])
+    assert state.v == 12
+
+    newer = %{state | v: state.v + 1}
+    ping = {~s({"t":"ping"}), [opcode: :text]}
+
+    for handle <- [
+          fn -> HalC2.Web.Socket.handle_in(ping, newer) end,
+          fn -> HalC2.Web.Socket.handle_info(:flush, newer) end
+        ] do
+      # Not answering is how it fails, so it is asked from a process of its own.
+      {pid, ref} = spawn_monitor(fn -> exit({:answered, handle.()}) end)
+      assert_receive {:DOWN, ^ref, :process, ^pid, answer}, 5_000, "the socket never answered"
+      assert {:answered, {:stop, :normal, {1012, _reason}, ^newer}} = answer
+    end
+  end
+
   test "a message without a tag is only for a stream followed before an upgrade" do
     tag = {node(), make_ref()}
 
@@ -912,6 +945,7 @@ defmodule HalC2.UpgradeTest do
         v: 12,
         terminals: %{},
         lost: %{},
+        unreached: %{},
         terminal_windows: %{},
         following: %{},
         trace: nil

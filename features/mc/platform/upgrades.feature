@@ -9,7 +9,8 @@
 #   apps/server-ex/lib/hal_c2/upgrade/appup.ex (appups from the release diff: code_change, soft purge)
 #   apps/server-ex/lib/hal_c2/upgrade/tree.ex (services a new release adds, changes or drops)
 #   apps/server-ex/lib/hal_c2/upgrade/dev.ex (a checkout's build as a release upgrade)
-#   apps/server-ex/lib/hal_c2/upgrade/source.ex (cache, cluster peer, release URL, SHA-256)
+#   apps/server-ex/lib/hal_c2/upgrade/source.ex (cache, cluster peer, release URL, SHA-256, release signature, size caps)
+#   apps/server-ex/lib/hal_c2/minisign.ex (minisign verification, release/minisign.pub)
 #   apps/server-ex/lib/hal_c2/upgrade/code.ex (a code-only version's release, on the running runtime)
 #   apps/server-ex/lib/mix/tasks/hal_c2.upgrade.ex, hal_c2.bundle.ex
 #   apps/server-ex/lib/hal_c2/web/router.ex (GET /api/upgrade/:token, POST /api/dev/reload)
@@ -228,6 +229,46 @@ Feature: MC self-update and release upgrades
     And the running version is unchanged
 
   @mc @priority-high
+  Scenario: A downloaded bundle with no release signature is refused
+    Given a downloaded bundle with no release signature
+    When the MC updates
+    Then the update fails saying no release signature came with the bundle
+    And the running version is unchanged
+
+  @mc @priority-high
+  Scenario: A downloaded bundle whose release signature does not match is refused
+    Given a downloaded bundle whose release signature does not match
+    When the MC updates
+    Then the update fails saying the signature does not match
+    And the running version is unchanged
+
+  @mc @priority-high
+  Scenario: A downloaded bundle signed for another version is refused
+    Given a downloaded bundle whose release signature names another version
+    When the MC updates
+    Then the update fails saying the signature was made for another version
+    And the running version is unchanged
+
+  @mc @priority-high
+  Scenario: An unsigned bundle in the cache is neither installed nor handed to a peer
+    Given an unsigned bundle of a published version standing in the MC's cache
+    When the MC updates
+    Then the update fails and installs nothing
+    And the bundle is not offered to peers
+
+  @mc
+  Scenario: A bundle built from a checkout needs no release signature
+    Given a checkout-built version's unsigned bundle standing in the MC's cache
+    Then it is fetched without a signature and offered as it is
+
+  @mc
+  Scenario: A download over the size limit is refused
+    Given a release location whose bundle is over the size limit
+    When the MC updates
+    Then the update fails saying the bundle is larger than the limit
+    And the running version is unchanged
+
+  @mc @priority-high
   Scenario: A download cut off midway leaves no half-installed version
     Given the MC is downloading a version to install
     When the download is interrupted
@@ -325,6 +366,14 @@ Feature: MC self-update and release upgrades
     When a developer reloads them after editing code
     Then only modules whose code changed are loaded
     And a changed supervisor runs its new code without restarting
+
+  # A library's supervisor may set up what it cannot set up twice, so its new code
+  # takes effect the next time it starts.
+  @mc
+  Scenario: A reload loads a library's changed supervisor without starting it again
+    Given MCs started from a checkout that compiled a library's supervisor anew
+    When a developer reloads them after editing code
+    Then the library's new code runs in the supervisor already running
 
   @mc
   Scenario: A reload starts the services the MC's new code adds
@@ -426,6 +475,13 @@ Feature: MC self-update and release upgrades
     Given a client connected before an in-place update
     When the socket handles its next frame
     Then its state is migrated to the new version's shape
+
+  # Older code cannot read a newer socket's state: it would hold the socket for good.
+  @mc
+  Scenario: A socket from a newer version is closed as its MC goes back in place
+    Given a client connected to a newer version of the MC
+    When the socket handles its next frame
+    Then it is closed for the client to connect again
 
   @mc
   Scenario: A release MC advertises that it can update itself

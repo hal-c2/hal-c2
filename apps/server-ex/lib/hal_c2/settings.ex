@@ -20,7 +20,8 @@ defmodule HalC2.Settings do
 
   Hub management keys and sensitive provider variables never stay in the document:
   `HalC2.UsageLimitSources.seal_keys/2` and `HalC2.ProviderSecrets.seal/2` move them to
-  the secret store on every write, so nothing a client reads carries one.
+  the secret store on every write, so nothing a client reads carries one. So do an
+  MCP connector's sensitive env and header values (`HalC2.Mcp.Connectors.seal/2`).
 
   The settings that belong to the person rather than the machine
   (`HalC2.Settings.Shared`) follow them across their cluster. Each carries a stamp in
@@ -51,6 +52,14 @@ defmodule HalC2.Settings do
   """
   def hal_c2_subagents?, do: settings()["nativeSubagents"] == "hal-c2"
 
+  @doc """
+  Whether a thread's agent is woken when a pull request it links has news
+  (`pullRequestWakesEnabled`; on unless turned off). `HalC2.PullRequests.Wakes`
+  reads it through `try_get/0` at every check, so a change applies at once and
+  the gap while this process restarts cannot read as on.
+  """
+  def pull_request_wakes?, do: settings()["pullRequestWakesEnabled"] != false
+
   # The keys a project may override (`ProjectSettingsOverrides`).
   @project_scoped ~w(worktreeCleanup defaultModelSelection defaultRuntimeMode defaultThreadEnvMode
                      newWorktreesStartFromOrigin worktreeSubmodules defaultAutoPull
@@ -58,7 +67,8 @@ defmodule HalC2.Settings do
                      textGenerationModelSelection sourceControlWriterModelSelection
                      sourceControlWritingStyle threadTitleInstructions pullRequestMergeMethod sidebarAutoSettleOnMerge
                      sidebarAutoSettleAfterDays continueThreadsAfterServerUpdate
-                     responseStreamingMode projectEnvironment projectEnvironmentFile)
+                     responseStreamingMode projectEnvironment projectEnvironmentFile
+                     disabledMcpConnectors)
 
   @doc """
   The settings as they apply to one project: its `projectSettingsOverrides` entry
@@ -407,8 +417,28 @@ defmodule HalC2.Settings do
     ArgumentError -> {%{}, 0}
   end
 
-  @doc "Replaces the document if it is still at `version`; returns the new version."
-  def put(settings, version), do: GenServer.call(__MODULE__, {:put, settings, version})
+  @doc """
+  `{:ok, {settings, version}}` as `get/0` gives, or `:unavailable` while the
+  settings cannot say: this process between restarts, its table gone with it.
+  One table read, so a caller that must not mistake that gap for the defaults
+  (`HalC2.PullRequests.Wakes`, whose switch defaults to on) fails closed
+  instead of checking for the table and racing its going.
+  """
+  def try_get do
+    {:ok, :ets.lookup_element(__MODULE__, :settings, 2)}
+  rescue
+    ArgumentError -> :unavailable
+  end
+
+  @doc """
+  Replaces the document if it is still at `version`; returns the new version. A
+  `:client` document (a client's, an agent's, any caller's but the plugin host's) keeps
+  the MC's `plugins` key (`HalC2.Plugins.Host.seal_records/3`): one that leaves the key
+  out keeps the MC's copy, and one that changes it is refused with a
+  `ServerSettingsError`. `HalC2.Plugins` writes as the `:host`.
+  """
+  def put(settings, version, writer \\ :client) when writer in [:client, :host],
+    do: GenServer.call(__MODULE__, {:put, settings, version, writer})
 
   def watch(pid, ref \\ nil) do
     GenServer.call(__MODULE__, {:watch, pid, ref})
@@ -499,13 +529,21 @@ defmodule HalC2.Settings do
     {settings, changed} = HalC2.UsageLimitSources.seal_keys(settings, %{})
     {settings, secrets_changed} = HalC2.ProviderSecrets.seal(settings, settings)
     {settings, password_changed} = HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
+    {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, settings)
+    # A value with nowhere to be sealed is dropped from the document without a secret
+    # changing: the file must still be rewritten without it.
+    connectors_changed =
+      connector_secrets != %{} or sealed["mcpConnectors"] != settings["mcpConnectors"]
+
+    settings = sealed
+    HalC2.Mcp.Connectors.store(connector_secrets)
 
     # Taken before the startup write below replaces the file: what changed while this
     # MC was down is stamped at the time its file changed, not at this restart, or an
     # offline edit would outrank a member's newer one (`start_shared/1`).
     document_at = file_ms(path)
 
-    if records_changed or changed or secrets_changed or password_changed,
+    if records_changed or changed or secrets_changed or password_changed or connectors_changed,
       do: write!(path, settings)
 
     schedule_check()
@@ -718,19 +756,44 @@ defmodule HalC2.Settings do
     end
   end
 
+  # The part of the `plugins` key a client could mean to change: whether each plugin is
+  # on, what it was granted and its settings. The host's records of the instances it
+  # added and released (`HalC2.Plugins.Host.seal_records/3`) are left out: a client's
+  # write is sealed to the MC's records anyway, and its copy goes stale on its own
+  # writes, as one deleting a plugin's instance ends the plugin's hold on it.
+  @records ~w(providerInstances releasedInstances)
+
+  defp users_part(%{} = plugins) do
+    for {id, config} <- plugins,
+        part = if(is_map(config), do: Map.drop(config, @records), else: config),
+        part != %{},
+        into: %{},
+        do: {id, part}
+  end
+
+  defp users_part(plugins), do: plugins
+
   @impl true
-  def handle_call({:put, settings, version}, from, %{version: version} = state) do
+  def handle_call({:put, settings, version, writer}, from, %{version: version} = state) do
     {:reply, reply, state} =
-      handle_call(
-        {:update,
-         &carry_over(
-           HalC2.Plugins.Host.seal_records(settings, state.settings, true),
-           state.settings,
-           &1
-         )},
-        from,
-        state
-      )
+      if writer == :client and Map.has_key?(settings, "plugins") and
+           users_part(settings["plugins"]) != users_part(state.settings["plugins"]) do
+        {:reply,
+         {:error,
+          "Plugins change through plugins.enable, plugins.disable and plugins.saveSettings, " <>
+            "not the settings document."}, state}
+      else
+        handle_call(
+          {:update,
+           &carry_over(
+             HalC2.Plugins.Host.seal_records(settings, state.settings, writer == :client),
+             state.settings,
+             &1
+           )},
+          from,
+          state
+        )
+      end
 
     # A client is answered with the error type it knows (`ServerSettingsError`).
     reply =
@@ -751,8 +814,16 @@ defmodule HalC2.Settings do
   def handle_call({:update, fun}, _from, state),
     do: save_reply(state, fn disk -> fun.(disk) end)
 
-  def handle_call({:put, _settings, _version}, _from, state),
+  def handle_call({:put, _settings, _version, _writer}, _from, state),
     do: {:reply, {:error, :stale}, state}
+
+  # A write the release before writers were named queued across an in-place upgrade.
+  # The plugin host wrote from its own process then, so that is the host's; every other
+  # caller's is a client's.
+  def handle_call({:put, settings, version}, {caller, _} = from, state) do
+    writer = if caller == Process.whereis(HalC2.Plugins), do: :host, else: :client
+    handle_call({:put, settings, version, writer}, from, state)
+  end
 
   def handle_call({:edit_keybindings, fun}, _from, state) do
     case edit_keybindings_file(fun) do
@@ -893,8 +964,28 @@ defmodule HalC2.Settings do
     {settings, password_changed} =
       HalC2.ProviderSecrets.seal_server_passwords(settings, state.settings)
 
-    if write? or records_changed or keys_changed or secrets_changed or password_changed,
-      do: write!(state.path, settings)
+    {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, state.settings)
+
+    connectors_changed =
+      connector_secrets != %{} or sealed["mcpConnectors"] != settings["mcpConnectors"]
+
+    settings = sealed
+
+    # A connector's secrets go in first, so the document never names one that is not
+    # there, and come back out if the document cannot be written: the save is refused
+    # and what the old document redacts must still read back.
+    replaced = HalC2.Mcp.Connectors.store(connector_secrets)
+
+    if write? or records_changed or keys_changed or secrets_changed or password_changed or
+         connectors_changed do
+      try do
+        write!(state.path, settings)
+      rescue
+        exception ->
+          HalC2.Mcp.Connectors.undo(replaced)
+          reraise exception, __STACKTRACE__
+      end
+    end
 
     state =
       put_shared(

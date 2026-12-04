@@ -11,7 +11,8 @@ packages/*/dist
 .env.local
 build/
 .logs/
-release/
+release/*
+!release/minisign.pub
 !mise-tasks/release/
 release-mock/
 .t3
@@ -23,7 +24,7 @@ __screenshots__/
 .gstack/
 .plans/
 /audits/
-apps/desktop-qt/licenses/
+apps/desktop-ljos/licenses/
 /.generated/
 .github/pr-assets/
 native/**/target/

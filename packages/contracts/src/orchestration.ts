@@ -91,6 +91,8 @@ export const OrchestrationProject = Schema.Struct({
   // Optional on the wire so cached snapshots from older servers still decode.
   faviconPath: Schema.optional(Schema.NullOr(ProjectFaviconPath)),
   projectIcon: Schema.optional(Schema.NullOr(ProjectIconOverride)),
+  // Optional so cached snapshots from older MCs still decode; absent means trusted.
+  trusted: Schema.optional(Schema.Boolean),
   scripts: Schema.Array(ProjectScript),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -294,6 +296,12 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   changedFiles: Schema.optional(NonNegativeInt),
   reviewDecision: Schema.optional(Schema.NullOr(PullRequestReviewDecision)),
   checksState: Schema.optional(Schema.NullOr(PullRequestChecksState)),
+  // The checks that failed, newest run of each, so a wake can name them with
+  // their links instead of sending the agent to ask the host. Absent when
+  // none failed or the host's cheap read does not name them.
+  failedChecks: Schema.optional(
+    Schema.Array(Schema.Struct({ name: TrimmedNonEmptyString, url: Schema.NullOr(Schema.String) })),
+  ),
   mergeability: Schema.optional(PullRequestMergeability),
   // The newest published review or comment from a trusted author; null when there is none.
   activity: Schema.optional(Schema.NullOr(ThreadPullRequestActivity)),
@@ -305,6 +313,9 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   activities: Schema.optional(Schema.Array(ThreadPullRequestActivity)),
   // The same, by the account the MC reads the host as.
   ownActivities: Schema.optional(Schema.Array(ThreadPullRequestActivity)),
+  // Comment activity here is stamped when it was last edited; absent on
+  // snapshots synced before that, whose comment times are creation times.
+  commentStamp: Schema.optional(Schema.Literal("edited")),
   // In the host's merge queue now, and where; null when it is not (or the host has none).
   mergeQueue: Schema.optional(
     Schema.NullOr(Schema.Struct({ state: Schema.String, position: NonNegativeInt })),
@@ -380,6 +391,7 @@ export const ThreadPullRequestLink = Schema.Struct({
       activityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       reviewActivityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       commentActivityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+      commentEditAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       mergeQueueRemovalAt: Schema.optional(Schema.NullOr(IsoDateTime)),
     }),
   ),

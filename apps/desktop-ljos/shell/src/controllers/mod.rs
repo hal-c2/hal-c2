@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod archived_threads;
 pub mod attachment_viewer;
+pub mod aws_settings;
 pub mod background_activity;
 pub mod client_activity;
 pub mod cluster;
@@ -15,6 +16,7 @@ pub mod device_settings;
 pub mod diagnostics;
 pub mod drafts;
 pub mod file_actions;
+pub mod flows;
 pub mod folders;
 pub mod git;
 pub mod identity;
@@ -89,6 +91,11 @@ pub fn registrations() -> Vec<Registration> {
             &["attachmentViewer"],
             Scope::Window,
         ),
+        Registration::new::<aws_settings::AwsSettings>(
+            "awsSettings",
+            &["awsSettings"],
+            Scope::Window,
+        ),
         Registration::new::<background_activity::BackgroundActivity>(
             "backgroundActivity",
             &["backgroundActivity"],
@@ -133,6 +140,7 @@ pub fn registrations() -> Vec<Registration> {
         ),
         Registration::new::<drafts::DraftController>("drafts", &["landing"], Scope::Window),
         Registration::new::<file_actions::FileActions>("fileActions", &[], Scope::Window),
+        Registration::new::<flows::Flows>("flows", &["flows"], Scope::Window),
         Registration::new::<folders::Folders>("folders", &["folders"], Scope::Window),
         Registration::new::<git::Git>("git", &["git"], Scope::Window),
         Registration::new::<identity::Identity>(

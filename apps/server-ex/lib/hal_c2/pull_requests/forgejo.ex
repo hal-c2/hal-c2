@@ -84,6 +84,9 @@ defmodule HalC2.PullRequests.Forgejo do
           end
         end)
 
+      {checks_state, failed_checks} =
+        check_summary(cwd, target, base, get_in(pull, ["head", "sha"]))
+
       %{
         "number" => number,
         "title" => title,
@@ -100,7 +103,7 @@ defmodule HalC2.PullRequests.Forgejo do
         "deletions" => pull["deletions"] || 0,
         "changedFiles" => pull["changed_files"] || 0,
         "reviewDecision" => review_decision(reviews, requested),
-        "checksState" => checks(cwd, target, base, get_in(pull, ["head", "sha"])),
+        "checksState" => checks_state,
         "mergeability" =>
           case pull["mergeable"] do
             true -> "mergeable"
@@ -113,6 +116,11 @@ defmodule HalC2.PullRequests.Forgejo do
       |> Map.merge(
         if(viewer, do: activity(reviews, comments ++ review_comments, viewer, trusted), else: %{})
       )
+      |> then(fn summary ->
+        if failed_checks == [],
+          do: summary,
+          else: Map.put(summary, "failedChecks", failed_checks)
+      end)
     else
       {:error, reason} ->
         Logger.debug("Forgejo pull request #{repository}##{number}: #{inspect(reason)}")
@@ -150,10 +158,12 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
-  # The head's statuses, one per context: a failure (or error) fails it, anything
-  # still pending keeps it pending, and otherwise it passes. Nil when there are none,
-  # or when they cannot all be read: a page of successes says nothing of the next.
-  defp checks(cwd, target, base, sha) do
+  # The head's statuses, one per context, read once: their one-word state (a
+  # failure or error fails it, anything still pending keeps it pending, and
+  # otherwise it passes; nil when there are none, or when they cannot all be
+  # read — a page of successes says nothing of the next) and the ones that
+  # failed, named with their links, for a wake to name.
+  defp check_summary(cwd, target, base, sha) do
     with {:ok, statuses} <- commit_statuses(cwd, target, base, sha) do
       states =
         for status <- statuses,
@@ -161,14 +171,28 @@ defmodule HalC2.PullRequests.Forgejo do
             is_binary(state),
             do: state
 
-      cond do
-        Enum.any?(states, &(&1 in ~w(failure error))) -> "failing"
-        Enum.any?(states, &(&1 == "pending")) -> "pending"
-        Enum.any?(states, &(&1 in ~w(success warning))) -> "passing"
-        true -> nil
-      end
+      # A name a wake can say: blank contexts are left out rather than named,
+      # as `GitHub.checks/1` leaves them, since a snapshot's `failedChecks`
+      # hold trimmed nonempty names. The state above still fails on them.
+      failing =
+        for status <- statuses,
+            (status["status"] || status["state"]) in ~w(failure error),
+            name = trimmed(status["context"]),
+            do: %{"name" => name, "url" => trimmed(status["target_url"])}
+
+      failed = Enum.take(failing, 10)
+
+      state =
+        cond do
+          Enum.any?(states, &(&1 in ~w(failure error))) -> "failing"
+          Enum.any?(states, &(&1 == "pending")) -> "pending"
+          Enum.any?(states, &(&1 in ~w(success warning))) -> "passing"
+          true -> nil
+        end
+
+      {state, failed}
     else
-      _ -> nil
+      _ -> {nil, []}
     end
   end
 
@@ -234,9 +258,16 @@ defmodule HalC2.PullRequests.Forgejo do
           author = login(review["user"]),
           do: {author, at, "review", review_state(review["state"])}
 
+    # A comment's news is when it last changed: an edit is news once, as a new
+    # comment is (upstream #18120).
     comments =
       for comment <- comments,
-          at = utc(comment["created_at"]),
+          at =
+            Enum.max_by(
+              [utc(comment["created_at"]), utc(comment["updated_at"])] |> Enum.reject(&is_nil/1),
+              &(epoch(&1) || 0),
+              fn -> nil end
+            ),
           author = login(comment["user"]),
           do: {author, at, "comment", nil}
 
@@ -249,7 +280,10 @@ defmodule HalC2.PullRequests.Forgejo do
       "activity" => newest(trusted),
       "ownActivity" => newest(own),
       "activities" => newest_of_each_kind(trusted),
-      "ownActivities" => newest_of_each_kind(own)
+      "ownActivities" => newest_of_each_kind(own),
+      # Comment times here are edit times; a snapshot without this was synced
+      # under the creation-time stamp (`Wakes.advance_activity/3`).
+      "commentStamp" => "edited"
     }
   end
 
@@ -350,7 +384,8 @@ defmodule HalC2.PullRequests.Forgejo do
   @doc """
   What has been said on the pull request, in the fields `GitHub.activity/1` names
   them: `comments` holds its conversation comments (`kind` `"comment"`) and its
-  reviews (`"review"`), each with `author.login`, `body` and `createdAt`; each inline
+  reviews (`"review"`), each with `author.login`, `body` and `createdAt` (and the
+  author's `association`, as `trust/2` judges it); each inline
   review comment is a `reviewThreads` entry of its own (`path`, `line`, `isResolved`,
   `comments`), as Forgejo's API does not group replies. An error when any of them
   cannot be read in full.
@@ -361,18 +396,30 @@ defmodule HalC2.PullRequests.Forgejo do
 
     # A review that cannot be read must not pass for one never posted: the code review
     # plugin reposts only when its own is absent.
-    with {:ok, _} <- get(ctx.cwd, target, "#{base}/pulls/#{ctx.number}"),
+    with {:ok, pull} <- get(ctx.cwd, target, "#{base}/pulls/#{ctx.number}"),
          {:ok, reviews} <- pages(ctx.cwd, target, "#{base}/pulls/#{ctx.number}/reviews"),
          {:ok, comments} <- issue_comments(ctx.cwd, target, base, ctx.number),
          {:ok, review_comments} <- review_comments(ctx.cwd, target, base, ctx.number, reviews) do
+      # Collaborators that cannot be read count as none: their comments then pass
+      # for a stranger's, which only keeps them from a review on this machine.
+      collaborators =
+        case collaborators(ctx.cwd, target, ctx.repository) do
+          {:ok, collaborators} -> collaborators
+          _ -> MapSet.new()
+        end
+
+      remark = fn kind, user, body, at ->
+        remark(kind, user, association(user, owner(pull), collaborators), body, at)
+      end
+
       remarks =
         for c <- comments,
-            do: remark("comment", c["user"], c["body"], c["created_at"])
+            do: remark.("comment", c["user"], c["body"], c["created_at"])
 
       verdicts =
         for r <- reviews,
             r["state"] in ~w(APPROVED REQUEST_CHANGES COMMENT),
-            do: remark("review", r["user"], r["body"], r["submitted_at"])
+            do: remark.("review", r["user"], r["body"], r["submitted_at"])
 
       threads =
         for c <- review_comments do
@@ -381,7 +428,7 @@ defmodule HalC2.PullRequests.Forgejo do
             "line" =>
               Enum.find([c["position"], c["original_position"]], &(is_integer(&1) and &1 > 0)),
             "isResolved" => c["resolver"] != nil,
-            "comments" => [remark("review", c["user"], c["body"], c["created_at"])]
+            "comments" => [remark.("review", c["user"], c["body"], c["created_at"])]
           }
         end
 
@@ -389,13 +436,28 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
-  defp remark(kind, user, body, at),
+  # Forgejo has no bots or mannequins: every author is a user.
+  defp remark(kind, user, association, body, at),
     do: %{
       "kind" => kind,
-      "author" => %{"login" => login(user)},
+      "author" => %{"login" => login(user), "isUser" => true, "association" => association},
       "body" => body || "",
       "createdAt" => utc(at)
     }
+
+  defp owner(pull), do: down(login(get_in(pull, ["base", "repo", "owner"])) || "")
+
+  # A user's standing in the repository, as GitHub's `authorAssociation` names it.
+  defp association(user, owner, collaborators) do
+    name = down(login(user) || "")
+
+    cond do
+      name == "" -> "NONE"
+      name == owner -> "OWNER"
+      MapSet.member?(collaborators, name) -> "COLLABORATOR"
+      true -> "NONE"
+    end
+  end
 
   @doc "Who is signed in to the pull request's server, as `{:ok, login}`."
   def signed_in(ctx) do
@@ -423,18 +485,7 @@ defmodule HalC2.PullRequests.Forgejo do
          {:ok, events} <- timeline(ctx.cwd, target, base, ctx.number),
          {:ok, comments} <- issue_comments(ctx.cwd, target, base, ctx.number) do
       viewer = viewer(ctx.cwd, target)
-      owner = down(login(get_in(pull, ["base", "repo", "owner"])) || "")
-
-      association = fn user ->
-        name = down(login(user) || "")
-
-        cond do
-          name == "" -> "NONE"
-          name == owner -> "OWNER"
-          MapSet.member?(collaborators, name) -> "COLLABORATOR"
-          true -> "NONE"
-        end
-      end
+      association = &association(&1, owner(pull), collaborators)
 
       as_actor = fn user ->
         case login(user) do

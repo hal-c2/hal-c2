@@ -103,7 +103,7 @@ defmodule HalC2.Application do
       HalC2.PullRequests.Sync,
       HalC2.PullRequests.Wakes,
       HalC2.Orchestration.Settlement,
-      # Agent alerts to the phones, through their UnifiedPush distributors.
+      # Agent alerts: registrations and which are due; delivery is a channel plugin's.
       HalC2.Push,
       # Threads stopped on a usage limit resume at the reset, where the user asked.
       HalC2.Orchestration.LimitRecovery,
@@ -111,9 +111,17 @@ defmodule HalC2.Application do
       HalC2.Mcp,
       # The sandboxes untrusted code reviews run in; deletes those an earlier MC left.
       HalC2.OpenShell.Review,
+      # The OpenShell installs and checks Settings runs, one at a time.
+      HalC2.OpenShell.Operations,
+      # Each plugin's sandbox for its pure node code, by plugin id (`HalC2.Plugins.Sandbox`).
+      {Registry, keys: :unique, name: HalC2.Plugins.Sandbox.Registry},
       HalC2.Plugins,
       # The Slack connection plugins borrow, made again from the stored tokens.
       HalC2.Slack,
+      # The AWS connections the aws.billing flow node signs in with.
+      HalC2.Aws,
+      # Flows the user built, their triggers and runs; ends runs a stop cut off.
+      HalC2.Flows.Supervisor,
       HalC2.Upgrade,
       HalC2.DesktopUpdate,
       HalC2.BackgroundPolicy,
@@ -157,7 +165,7 @@ defmodule HalC2.Application do
   end
 
   # The exit status of an MC that found its HAL-C2 home in use. The desktop app's host
-  # (apps/desktop-qt/host/elixirMc.ts) then uses the MC already running there.
+  # (the desktop's launcher, apps/desktop-ljos's mc_launcher) then uses the MC already running there.
   @home_in_use 73
 
   # One MC per home (`HalC2.HomeLock`). A background service waits its turn, since

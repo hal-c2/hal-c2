@@ -4085,6 +4085,86 @@ defmodule HalC2.Steps.Providers.Claude do
     |> Map.put(:gateway_cooldown, cooldown)
   end
 
+  # The same gateway failure, reported as the 429 it is rather than wrapped in a 503.
+  # No `rate_limit_error` marker: a direct 429 must not need one.
+  defp gateway_429(context, message) do
+    context = running_turn(context)
+    text = "API Error: 429 " <> message
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{"id" => "m-429", "content" => [%{"type" => "text", "text" => text}]}
+    })
+
+    claude_says(context, %{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => true,
+      "api_error_status" => 429,
+      "terminal_reason" => "completed",
+      "result" => text
+    })
+
+    context
+  end
+
+  step ~r/^a Claude turn ends at 13:00 with a direct 429 API error saying "(?<text>[^"]+)"$/,
+       %{args: [text]} = context do
+    context |> at_13_00() |> gateway_429(text)
+  end
+
+  # A turn already refused by a weekly window, then ended by a gateway's direct 429:
+  # the cooldown joins the window instead of replacing it.
+  defp gateway_429_after_refusal(context, resets_at) do
+    context = running_turn(context)
+    refuse(context, "seven_day", resets_at)
+    text = "API Error: 429 (reset after 4m 6s)"
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{"id" => "m-429", "content" => [%{"type" => "text", "text" => text}]}
+    })
+
+    claude_says(context, %{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => true,
+      "api_error_status" => 429,
+      "terminal_reason" => "completed",
+      "result" => text
+    })
+
+    context
+  end
+
+  step "Claude ends a turn refused by a limit resetting in five hours and then by a gateway 429",
+       context do
+    resets_at = System.system_time(:second) + 5 * 3600
+
+    context
+    |> gateway_429_after_refusal(resets_at)
+    |> Map.put(:window_reset_s, resets_at)
+  end
+
+  step "Claude ends a turn refused by a limit with no reset time and then by a gateway 429",
+       context do
+    gateway_429_after_refusal(context, nil)
+  end
+
+  step "the thread's reset time is the later window's", context do
+    World.await_runs(context, @thread, ["failed"])
+
+    row =
+      World.await_row(
+        World.thread_id(context, @thread),
+        &(&1["lastErrorClass"] == "usage_limit" and is_binary(&1["usageLimitResetAt"]))
+      )
+
+    {:ok, reset_at, _} = DateTime.from_iso8601(row["usageLimitResetAt"])
+    assert DateTime.to_unix(reset_at) == context.window_reset_s
+    context
+  end
+
   step ~r/^the thread is marked as limited with a reset time of (?<reset>[\d:]+)$/,
        %{args: [reset]} = context do
     [hour, minute, second] = reset |> String.split(":") |> Enum.map(&String.to_integer/1)
@@ -4353,9 +4433,16 @@ defmodule HalC2.Steps.Providers.Claude do
     context = World.post_message(context, @thread, "what next?", %{"modelSelection" => selection})
 
     statuses =
-      if context[:refused_twice],
-        do: ["completed", "failed", "failed", "failed", "completed"],
-        else: ["completed", "failed", "completed"]
+      cond do
+        context[:never_started] ->
+          ["completed", "failed", "failed", "failed", "failed", "completed"]
+
+        context[:refused_twice] ->
+          ["completed", "failed", "failed", "failed", "completed"]
+
+        true ->
+          ["completed", "failed", "completed"]
+      end
 
     World.await_runs(context, @thread, statuses)
     context
@@ -4390,6 +4477,47 @@ defmodule HalC2.Steps.Providers.Claude do
       World.post_message(context, @thread, "never start a turn", %{"modelSelection" => selection})
 
     World.await_runs(context, @thread, ["completed", "failed", "failed"])
+    context
+  end
+
+  # The runs of #1735 before the one that was refused for no room: two prompts
+  # Claude never starts, one it refuses for the background work, and a third it
+  # never starts, handing the refused one over unconfirmed.
+  step "Claude never starts a turn for the next two messages", context do
+    selection = %{"instanceId" => "claudeAgent", "model" => "claude-opus-4-6", "options" => []}
+
+    context =
+      World.post_message(context, @thread, "never start a turn", %{"modelSelection" => selection})
+
+    World.await_runs(context, @thread, ["completed", "failed"])
+
+    context =
+      World.post_message(context, @thread, "never start a turn", %{"modelSelection" => selection})
+
+    World.await_runs(context, @thread, ["completed", "failed", "failed"])
+    context
+  end
+
+  step "Claude refuses the message after those because of that work", context do
+    context =
+      send_on(context, [%{"id" => "fastMode", "value" => true}], [
+        "completed",
+        "failed",
+        "failed",
+        "failed"
+      ])
+
+    assert refused?(context)
+    Map.put(context, :never_started, true)
+  end
+
+  step "Claude never starts a turn for the message after that either", context do
+    selection = %{"instanceId" => "claudeAgent", "model" => "claude-opus-4-6", "options" => []}
+
+    context =
+      World.post_message(context, @thread, "never start a turn", %{"modelSelection" => selection})
+
+    World.await_runs(context, @thread, ["completed", "failed", "failed", "failed", "failed"])
     context
   end
 
@@ -4449,6 +4577,48 @@ defmodule HalC2.Steps.Providers.Claude do
     [session] = StreamState.list(World.stream(context, @thread), "provider-session")
     assert session["lastError"] =~ "never started a turn"
     assert untouched?(context)
+    context
+  end
+
+  step "that message's run keeps room for what Claude said in it", context do
+    assert [_, %{"status" => "failed"} = run] = World.runs(context, @thread)
+    assert "The survey stopped" in World.replies(context, @thread)
+    refute run["turnNeverStarted"]
+    context
+  end
+
+  step "Claude has a message from before the MC recorded answers, not started yet", context do
+    context =
+      context
+      |> World.fake_providers()
+      # The fake takes the prompt and neither starts nor ends it.
+      |> World.launch_on(@thread, "claudeAgent", "wait")
+
+    World.await_value(context, @thread, &(StreamState.list(&1, "provider-turn") != []))
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    :ok = :sys.suspend(pid)
+
+    # As v12 kept the turn.
+    %{turn: %{prompt: prompt}} =
+      :sys.replace_state(pid, &%{&1 | v: 12, turn: Map.delete(&1.turn, :answered)})
+
+    Map.put(context, :older_turn, {pid, prompt.uuid})
+  end
+
+  step "the MC updates and Claude then ends that message without starting it", context do
+    {pid, uuid} = context.older_turn
+    :ok = :sys.change_code(pid, HalC2.Claude.ThreadRuntime, 12, nil)
+    :ok = :sys.resume(pid)
+
+    ended = %{"type" => "command_lifecycle", "command_uuid" => uuid, "state" => "completed"}
+    send(pid, {:claude, :sys.get_state(pid).session, {:message, ended}})
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
+  step "that message's run keeps room for an answer", context do
+    assert [run] = World.runs(context, @thread)
+    refute run["turnNeverStarted"]
     context
   end
 
@@ -5565,6 +5735,123 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # As Claude Code 2.1 sends it: a foreground command's task, then, on its timeout, the
+  # move to the background and a result that names the task it became.
+  step "Claude's command outlives its timeout and goes on in the background", context do
+    context = running_turn(context)
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-check",
+        "content" => [
+          %{
+            "type" => "tool_use",
+            "id" => "check-1",
+            "name" => "Bash",
+            "input" => %{"command" => "cargo check", "timeout" => 600_000}
+          }
+        ]
+      }
+    })
+
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_started",
+      "task_id" => "task-check-1",
+      "tool_use_id" => "check-1",
+      "task_type" => "local_bash",
+      "is_backgrounded" => false,
+      "description" => "Check"
+    })
+
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_updated",
+      "task_id" => "task-check-1",
+      "patch" => %{"is_backgrounded" => true}
+    })
+
+    claude_says(context, %{
+      "type" => "user",
+      "message" => %{
+        "role" => "user",
+        "content" => [
+          %{
+            "type" => "tool_result",
+            "tool_use_id" => "check-1",
+            "content" =>
+              "Command did not complete within its 600s timeout and was moved to the " <>
+                "background (ID: task-check-1).",
+            "is_error" => false
+          }
+        ]
+      },
+      "tool_use_result" => %{
+        "stdout" => "",
+        "backgroundTaskId" => "task-check-1",
+        "timedOutAfterMs" => 600_000
+      }
+    })
+
+    claude_says(context, %{"type" => "result", "subtype" => "success", "is_error" => false})
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the command still runs after the turn, as background work Claude can wait on",
+       context do
+    id = World.thread_id(context, @thread)
+
+    assert %{"status" => "running"} =
+             context
+             |> World.stream(@thread)
+             |> StreamState.list("turn-item")
+             |> Enum.find(&(&1["input"] == "cargo check"))
+
+    assert {:ok, ["task-check-1"]} =
+             HalC2.Claude.ThreadRuntime.await_background(id, ["task-check-1"], true)
+
+    World.await_row(id, &match?([%{"awaited" => true}], &1["pendingBackgroundTasks"]))
+    context
+  end
+
+  step "Claude reports the moved command ended", context do
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_notification",
+      "task_id" => "task-check-1",
+      "tool_use_id" => "check-1",
+      "status" => "completed",
+      "summary" => "Check passed"
+    })
+
+    # Claude answers the notice in a turn of its own, which the held notice waits for.
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-check-done",
+        "content" => [%{"type" => "text", "text" => "The check passed"}]
+      }
+    })
+
+    claude_says(context, %{"type" => "result", "subtype" => "success", "is_error" => false})
+    World.await_runs(context, @thread, ["completed", "completed"])
+    context
+  end
+
+  step "the command ends with what Claude reported", context do
+    World.await_value(context, @thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["input"] == "cargo check" and &1["status"] == "completed" and
+            &1["output"] == "Check passed")
+      )
+    end)
+
+    context
+  end
+
   defp subagent_notification(context, status, summary) do
     claude_says(context, %{
       "type" => "system",
@@ -5840,6 +6127,7 @@ defmodule HalC2.Steps.Providers.Claude do
   # A schedule bound to the thread, run now as it would be when it comes due.
   step "a scheduled prompt comes due while the run is active", context do
     Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
     [run] = World.runs(context, @thread)
 
     {:ok, %{"task" => %{"id" => id}}} =

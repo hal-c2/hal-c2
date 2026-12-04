@@ -38,13 +38,13 @@ defmodule HalC2.Orchestration.IdleSessions do
   end
 
   @impl true
-  def handle_call(:check, _from, state), do: {:reply, release_idle(), state}
+  def handle_call(:check, _from, state), do: {:reply, release_idle(), state, :hibernate}
 
   @impl true
   def handle_info(:check, state) do
     release_idle()
     schedule()
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   defp schedule do
@@ -57,8 +57,9 @@ defmodule HalC2.Orchestration.IdleSessions do
   # Runs of this MC's threads that started, and that neither a provider process nor
   # anything else drives.
   defp end_abandoned do
-    for {{mc, thread_id}, {"thread", %{"activeRunId" => run_id}}} <- HalC2.Shell.rows(),
-        mc == node() and is_binary(run_id),
+    for {{_mc, thread_id}, {"thread", %{"activeRunId" => run_id}}} <-
+          HalC2.Shell.query(mc: :local, kind: "thread", present: "activeRunId"),
+        is_binary(run_id),
         run =
           HalC2.Streams.state(thread_id)
           |> HalC2.StreamState.get("run")
@@ -76,34 +77,72 @@ defmodule HalC2.Orchestration.IdleSessions do
 
   # Subagent threads of this MC with nothing running and no process, whose caller still
   # waits on a task (working, or its task item pending): the rest settled long ago.
-  defp settle_quiet_tasks do
-    rows = HalC2.Shell.rows()
+  #
+  # A caller that delegated many tasks keeps waiting long after most of them ended, so
+  # its tasks are read once from the caller, and only a child whose task is still open
+  # is checked. Checking every child read the child and copied the caller each time,
+  # every check: a caller with hundreds of children kept all of them loaded for as
+  # long as it waited. What the check still did for an ended task is done from the
+  # rows: handing over a child's pull requests when it has some to hand over, and
+  # whether the caller, itself a subagent, is now quiet.
+  @doc false
+  def settle_quiet_tasks do
+    rows = HalC2.Shell.query(mc: :local, kind: "thread")
+    by_id = Map.new(rows, fn {{_mc, id}, {"thread", row}} -> {id, row} end)
 
-    waiting =
-      for {{mc, id}, {"thread", row}} <- rows,
-          mc == node(),
-          waiting?(row),
-          into: MapSet.new(),
-          do: id
+    rows
+    |> Enum.flat_map(fn
+      {{_mc, thread_id},
+       {"thread", %{"lineage" => %{"relationshipToParent" => "subagent"} = lineage} = row}} ->
+        parent_id = lineage["parentThreadId"]
 
-    for {{mc, thread_id},
-         {"thread", %{"lineage" => %{"relationshipToParent" => "subagent"} = lineage} = row}} <-
-          rows,
-        mc == node() and row["activeRunId"] == nil and row["deletedAt"] == nil,
-        MapSet.member?(waiting, lineage["parentThreadId"]),
-        not live?(thread_id),
-        do: settle_quiet_task(thread_id)
+        if row["activeRunId"] == nil and row["deletedAt"] == nil and
+             waiting?(by_id[parent_id]) and not live?(thread_id),
+           do: [{parent_id, {thread_id, row}}],
+           else: []
+
+      _ ->
+        []
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.each(fn {parent_id, children} ->
+      guarded(parent_id, fn -> settle_children(parent_id, by_id[parent_id], children) end)
+    end)
+  end
+
+  defp settle_children(parent_id, parent, children) do
+    open = HalC2.Orchestration.Delegation.open_tasks(parent_id)
+
+    for {child_id, row} <- children do
+      cond do
+        MapSet.member?(open, child_id) ->
+          guarded(child_id, fn -> HalC2.Orchestration.Delegation.settle_if_quiet(child_id) end)
+
+        HalC2.Projection.PullRequests.visible(row["pullRequests"] || []) != [] ->
+          guarded(child_id, fn ->
+            HalC2.Orchestration.Delegation.hand_over_pull_requests(child_id)
+          end)
+
+        true ->
+          :ok
+      end
+    end
+
+    if match?(%{"lineage" => %{"relationshipToParent" => "subagent"}}, parent) and
+         not live?(parent_id),
+       do: guarded(parent_id, fn -> HalC2.Orchestration.Delegation.settle_if_quiet(parent_id) end)
   end
 
   # A thread whose check fails is left to the next check: it neither
   # stops the others' tasks settling nor the sessions' release.
-  defp settle_quiet_task(thread_id) do
-    HalC2.Orchestration.Delegation.settle_if_quiet(thread_id)
+  defp guarded(thread_id, fun) do
+    fun.()
   catch
     _kind, reason ->
       Logger.warning("quiet check of delegated task for #{thread_id} failed: #{inspect(reason)}")
   end
 
+  defp waiting?(nil), do: false
   defp waiting?(row), do: row["activeRunId"] != nil or (row["pendingBackgroundTasks"] || []) != []
 
   @doc false

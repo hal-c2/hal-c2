@@ -15,8 +15,9 @@ launch HAL-C2 and configure providers afterwards.
 Each release publishes the MC as a single file for macOS on Apple Silicon
 (`darwin-arm64`) and for Linux on x86_64 (`linux-x64`) and arm64 (`linux-arm64`).
 Download `hal-c2-mc-<version>-<platform>` from
-[GitHub Releases](https://github.com/hal-c2/hal-c2/releases), where the releases
-named `mc-v<version>` hold it, beside its `.sha256`. It needs no Erlang or Elixir.
+[GitHub Releases](https://github.com/hal-c2/hal-c2/releases), where the release
+named `v<version>` holds it, beside its `.sha256` and its minisign signature `.minisig`.
+It needs no Erlang or Elixir.
 Make it executable and run it:
 
 ```bash
@@ -110,10 +111,9 @@ as it was.
 
 None of the clients has a download yet. To use one, run it from source: the
 [README](../../README.md#running-from-source) lists what to install, and
-`mise run release:install` builds the MC and the desktop apps this machine
-can build (HAL-C2, and HAL-C2 Ljós beside it) and installs them for your user; `release:install:mc`,
-`release:install:desktop-qt` and `release:install:desktop-ljos` install one
-of them. A desktop app uses the MC already running on the same files, and
+`mise run release:install` builds the MC and the desktop app this machine
+can build (HAL-C2 Ljós) and installs them for your user; `release:install:mc`
+and `release:install:desktop-ljos` install one of them. A desktop app uses the MC already running on the same files, and
 starts the MC it carries when there is none. Link a
 phone or another computer to an MC with [remote access](./remote-access.md).
 

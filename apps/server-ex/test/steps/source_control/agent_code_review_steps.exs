@@ -32,6 +32,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     "commented" => "comment"
   }
   @counts %{"one" => 1, "two" => 2, "three" => 3, "four" => 4}
+  @heading "## Agentic code review\n\n"
+  @marker ~r/<!-- hal-c2-code-review:[^>]* -->/
+  # A CLIProxyAPI on this machine, as the plugin runs one.
 
   # --- background ------------------------------------------------------------------------
 
@@ -56,13 +59,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     assert %{"status" => "running"} = Fixtures.entry(@id)
 
+    # The fake agents run here: a trusted pull request is reviewed on this machine
+    # unless the scenario keeps the default of sandboxing every review.
     context
     |> Map.merge(%{prs: %{}, heads: %{}})
     |> save(%{
       "provider" => "codex",
       "model" => "fake/one",
       "prompt" => @prompt,
-      "pollMinutes" => 60
+      "pollMinutes" => 60,
+      "reviewTrustedOnThisMachine" => true
     })
     |> watch()
   end
@@ -409,6 +415,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> open(number, %{"headRefOid" => head, "updatedAt" => "2026-09-05T00:00:00Z"})
   end
 
+  # The pull request's head moves on the host while the list still shows the one before.
+  step "\#{int} is pushed again before {string} lists it", %{args: [number, @id]} = context do
+    push_head(context, number, %{"src/limits.ts" => @limits <> "export const later = 1;\n"})
+    context
+  end
+
   step "the user asks to review \#{int} again", %{args: [number]} = context do
     {reply, context} = plugin(context, "retry", %{"key" => key(context, number)})
     Map.put(context, :reply, reply)
@@ -618,6 +630,29 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> open(number, %{"headRefOid" => head, "updatedAt" => "2026-09-04T00:00:00Z"})
   end
 
+  step "\#{int} was reviewed with an off-diff finding at an older head commit",
+       %{args: [number]} = context do
+    context =
+      context
+      |> save(%{"repositories" => [context.repository], "activation" => "automatic"})
+      |> open(number)
+      |> refresh()
+      |> started(number)
+      |> report(%{
+        "verdict" => "comment",
+        "summary" => "Mostly fine.",
+        "comments" => [%{"path" => "src/other.ts", "line" => 40, "body" => "Check the caller."}]
+      })
+      |> await_review!(number, &(&1["status"] == "waiting"))
+
+    head =
+      push_head(context, number, %{"src/limits.ts" => @limits <> "export const later = 1;\n"})
+
+    context
+    |> put_in([:heads, number], head)
+    |> open(number, %{"headRefOid" => head, "updatedAt" => "2026-09-04T00:00:00Z"})
+  end
+
   step "\#{int} was reviewed at an older head commit after the user asked for it",
        %{args: [number]} = context do
     context =
@@ -634,6 +669,47 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
     |> put_in([:heads, number], head)
     |> open(number, %{"headRefOid" => head, "updatedAt" => "2026-09-04T00:00:00Z"})
+  end
+
+  step "\#{int} was reviewed and kept in HAL-C2", %{args: [number]} = context do
+    context
+    |> save(%{
+      "repositories" => [context.repository],
+      "activation" => "automatic",
+      "publishing" => "local"
+    })
+    |> open(number)
+    |> refresh()
+    |> started(number)
+    |> report(findings("approve", 1))
+    |> await_review!(number, &(&1["status"] == "kept"))
+  end
+
+  # The same change, committed again onto a main that moved on.
+  step "\#{int} is rebased onto a newer base branch", %{args: [number]} = context do
+    context = push_base(context, %{"NOTES.md" => "Notes.\n"})
+    head = push_head(context, number, %{"src/limits.ts" => @limits})
+
+    context
+    |> put_in([:heads, number], head)
+    |> open(number, %{"headRefOid" => head, "updatedAt" => "2026-09-04T00:00:00Z"})
+  end
+
+  step "the review of \#{int} is carried over to the new head commit",
+       %{args: [number]} = context do
+    head = context.heads[number]
+
+    {review, context} =
+      await_review(context, number, &(&1["carried"] != nil and &1["reviewedSha"] == head))
+
+    assert %{"status" => "kept", "verdict" => "approve"} = review
+    assert review["threadId"] == context.thread
+    assert is_binary(review["carried"]["from"]) and review["carried"]["from"] != head
+    Map.put(context, :snapshot, context.reviews_last)
+  end
+
+  step "{string} reviews rebases", %{args: [@id]} = context do
+    save(context, %{"reviewRebases" => true})
   end
 
   step "{string} stops watching {string}", %{args: [@id, _repo]} = context do
@@ -939,8 +1015,65 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     trust(context, false)
   end
 
-  step "{string} sandboxes every review", %{args: [@id]} = context do
-    save(context, %{"sandboxEveryReview" => true})
+  step "pull requests are trusted", context do
+    trust(context, true)
+  end
+
+  # Saved as null, the setting goes back to its default.
+  step "{string} keeps its default of sandboxing every review", %{args: [@id]} = context do
+    save(context, %{"reviewTrustedOnThisMachine" => nil})
+  end
+
+  step "{string} reviews trusted pull requests on this machine", %{args: [@id]} = context do
+    save(context, %{"reviewTrustedOnThisMachine" => true})
+  end
+
+  # --- what a review on this machine reaches (#1795) ---------------------------------------
+
+  step "the agent of \#{int} is offered {string} alone", %{args: [_number, name]} = context do
+    %{"tools" => tools} = review_mcp(context, "tools/list", %{})
+    assert Enum.map(tools, & &1["name"]) == [name]
+    context
+  end
+
+  step "the agent of \#{int} is refused HAL-C2's own tools", %{args: [_number]} = context do
+    for name <- ~w(hal_c2_thread_list hal_c2_thread_launch delegate_task preview_snapshot) do
+      result = review_mcp(context, "tools/call", %{"name" => name, "arguments" => %{}})
+      assert %{"isError" => true, "content" => [%{"text" => text}]} = result
+      assert text =~ "capability_denied", text
+    end
+
+    context
+  end
+
+  step "a member left the unresolved review comment {string} on \#{int}",
+       %{args: [body, number]} = context do
+    review_comment(context, number, "octocat", "MEMBER", body)
+  end
+
+  step "someone who is not a member or collaborator left the unresolved review comment {string} on \#{int}",
+       %{args: [body, number]} = context do
+    review_comment(context, number, "stranger", "NONE", body)
+  end
+
+  step "{int} members left unresolved review comments on \#{int}",
+       %{args: [count, number]} = context do
+    # A body long enough that 31 of them exceed the ~12 KB comments budget, so the
+    # scenario still exercises the drop instead of fitting comfortably under it.
+    Enum.reduce(1..count, context, fn i, context ->
+      review_comment(
+        context,
+        number,
+        "octocat",
+        "MEMBER",
+        "Note #{i}. " <> String.duplicate("x", 500)
+      )
+    end)
+  end
+
+  step "a member replied {string} to the open thread on \#{int}",
+       %{args: [body, number]} = context do
+    review_reply(context, number, "octocat", "MEMBER", body)
   end
 
   step "sandboxed reviews may use {int} tokens", %{args: [tokens]} = context do
@@ -965,6 +1098,29 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   step "the sandboxed agent's CLI alone counts {int} tokens without reporting",
        %{args: [tokens]} = context do
     sandbox(context, report: nil, tokens: 10, cli_tokens: tokens)
+  end
+
+  # Random bytes, so the review's bundle is as large as the file.
+  step "the head of \#{int} adds a file larger than OpenShell queues of one command's input",
+       %{args: [number]} = context do
+    files = %{
+      "src/limits.ts" => @limits,
+      "assets/blob.bin" => :crypto.strong_rand_bytes(6 * 1024 * 1024)
+    }
+
+    put_in(context, [:heads, number], push_head(context, number, files))
+  end
+
+  step "OpenShell refuses the input that puts the review's checkout in its sandbox", context do
+    sandbox(context, refuse_input: true)
+  end
+
+  # Each made it, as the next try finds (#1900).
+  step "OpenShell answers too late, twice, that it made the review sandbox's provider",
+       context do
+    World.put_app_env(:openshell_setup_backoff, 0)
+    FakeOpenShell.lose(context.gateway, ["CreateProvider", "CreateProvider"])
+    context
   end
 
   step "the sandboxed agent works until it is stopped", context do
@@ -1049,6 +1205,10 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   # Claude in a sandbox reviews on the MC's API key for Anthropic, which only its
   # sandbox's provider gets.
+  # A posted body without the marker the plugin appends to recognise its own reviews
+  # and threads (`marker/1`).
+  defp unmarked(body), do: String.replace(body, @marker, "") |> String.trim_trailing()
+
   defp claude(context, settings) do
     World.put_env("ANTHROPIC_API_KEY", "sk-test-anthropic")
     save(context, Map.put(settings, "provider", World.instance("Claude")))
@@ -1197,6 +1357,124 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  # --- through CLIProxyAPI (#1781) ----------------------------------------------------------
+  # The plugin's instances as the CLIProxyAPI plugin puts them, running on its fake
+  # (`HalC2.Steps.Plugins.CliProxyApi`); the host takes them out of the settings when
+  # the plugin is not on.
+
+  step "{string} reviews with {string} from the CLIProxyAPI plugin",
+       %{args: [@id, label]} = context do
+    {id, key, model} =
+      case label do
+        "Codex via CLIProxyAPI" ->
+          {"plugin_cliproxyapi_codex", "CLIPROXYAPI_API_KEY", "gpt-5.5"}
+
+        "Claude via CLIProxyAPI" ->
+          {"plugin_cliproxyapi_claude", "ANTHROPIC_AUTH_TOKEN", "claude-haiku-4-5"}
+      end
+
+    assert %{"displayName" => ^label} = HalC2.Settings.settings()["providerInstances"][id]
+    assert client_key = HalC2.Settings.instance_env(id)[key]
+
+    context
+    |> save(%{"provider" => id, "model" => model})
+    |> Map.put(:proxy, %{port: context.fake.port, key: client_key})
+  end
+
+  step "{string} reviews with a Codex of its own whose base URL is {string}",
+       %{args: [@id, base]} = context do
+    instance = %{
+      "driver" => "codex",
+      "displayName" => "My proxy",
+      "enabled" => true,
+      "environment" => [proxy_key("MY_KEY")],
+      "config" => %{
+        "launchArgs" =>
+          "-c model_provider=mine -c model_providers.mine.base_url=#{base} " <>
+            "-c model_providers.mine.env_key=MY_KEY -c model_providers.mine.wire_api=responses"
+      }
+    }
+
+    {:ok, _} =
+      HalC2.Settings.update(
+        &put_in(&1, [Access.key("providerInstances", %{}), "my_proxy"], instance)
+      )
+
+    save(context, %{"provider" => "my_proxy"})
+  end
+
+  step "its agent runs {word} in a sandbox through the proxy, with no credential in its environment",
+       %{args: [agent]} = context do
+    env =
+      case agent do
+        "Codex" ->
+          assert_receive {:sandbox_exec, ["codex", "app-server" | config],
+                          %{workdir: "/review/src", environment: env}},
+                         15_000
+
+          # The broker's address in these scenarios stands for this machine's.
+          assert "model_providers.review.base_url=http://127.0.0.1:#{context.proxy.port}/v1" in config
+
+          assert "model_providers.review.env_key=OPENAI_API_KEY" in config
+          env
+
+        "Claude" ->
+          assert_receive {:sandbox_exec, ["claude" | _],
+                          %{workdir: "/review/src", environment: env}},
+                         15_000
+
+          assert env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:#{context.proxy.port}"
+          env
+      end
+
+    refute Enum.any?(Map.keys(env), &(&1 =~ ~r/KEY|TOKEN|SECRET/))
+    refute Enum.any?(Map.values(env), &(&1 =~ context.proxy.key))
+    Map.put(context, :agent, agent)
+  end
+
+  # The driver's model requests (`HalC2.OpenShell.Review`'s), each method and path,
+  # with none added.
+  step "its sandbox lets the agent send its model's requests to the proxy's port and nothing else",
+       %{agent: agent} = context do
+    assert_receive {:openshell_request, "CreateSandbox", %{spec: spec}}, 15_000
+    assert [model] = spec.policy.network_policies["model"].endpoints
+
+    assert {model.host, model.port, model.allowed_ips} ==
+             {"127.0.0.1", context.proxy.port, ["127.0.0.1"]}
+
+    assert model.credential_binding.provider != ""
+
+    expected =
+      case agent do
+        "Codex" ->
+          [{"POST", "/v1/responses"}, {"POST", "/v1/responses/compact"}, {"GET", "/v1/models"}]
+
+        "Claude" ->
+          [{"POST", "/v1/messages"}, {"POST", "/v1/messages/count_tokens"}, {"GET", "/v1/models"}]
+      end
+
+    assert model.rules |> Enum.map(&{&1.allow.method, &1.allow.path}) |> Enum.sort() ==
+             Enum.sort(expected)
+
+    context
+  end
+
+  step "the sandbox's checkout has no {string}", %{args: [path]} = context do
+    checkout = Path.join(context.sandbox_root, "src")
+    assert File.read!(Path.join(checkout, ".gitmodules")) =~ path
+    refute File.exists?(Path.join([checkout, path, "README.md"]))
+    context
+  end
+
+  step "the agent of \#{int} is told its sandbox gets no submodules",
+       %{args: [number]} = context do
+    {review, context} = await_review(context, number, & &1["threadId"])
+    prompt = prompt(review["threadId"])
+    assert prompt =~ "never fetched into a sandbox", prompt
+    refute prompt =~ "blocked there", prompt
+    context
+  end
+
   step "its sandbox lets the agent send its model's requests and nothing else on the model's API",
        context do
     assert_receive {:openshell_request, "CreateSandbox", %{spec: spec}}, 15_000
@@ -1251,6 +1529,20 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
        %{args: [number]} = context do
     {review, context} = await_review(context, number, &(&1["status"] == "failed"))
     assert review["error"] =~ "used up its token budget"
+    context
+  end
+
+  # Asked once the review's thread works in its checkout, which comes after its sandbox.
+  step "no review sandbox was made", context do
+    refute_received {:openshell_request, "CreateSandbox", _}
+    assert FakeOpenShell.sandboxes(context.gateway) == %{}
+    context
+  end
+
+  step "no agent ran on this machine for the review of \#{int}", %{args: [number]} = context do
+    {review, context} = await_review(context, number, &(&1["status"] == "failed"))
+    assert review["sandboxed"] == true
+    assert HalC2.Streams.get(review["threadId"], "thread", review["threadId"]) == nil
     context
   end
 
@@ -1413,9 +1705,10 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     assert {:ok, _} = context.reply
     assert [call] = World.cli_calls(context, "pulls/#{number}/reviews")
     review = JSON.decode!(call["stdin"])
-    # The marker code review finds its own reviews by is the one HTML it writes.
-    body = String.replace(review["body"], ~r/<!-- hal-c2-code-review:[^>]* -->/, "")
-    text = Enum.join([body | Enum.map(review["comments"], & &1["body"])], "\n")
+    # The marker code review finds its own reviews and findings by is the one HTML it
+    # writes; anything else the agent wrote must come out escaped.
+    bodies = [review["body"] | Enum.map(review["comments"], & &1["body"])]
+    text = Enum.map_join(bodies, "\n", &unmarked/1)
     refute text =~ ~r/(^|[^\w])@[\w-]/u
     refute text =~ "!["
     refute text =~ ~r/<[A-Za-z!\/?]/
@@ -1440,6 +1733,49 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
              %{"line" => 1, "position" => %{"kind" => "added", "newLine" => 1}},
              %{"line" => 4, "position" => %{"kind" => "added", "newLine" => 4}}
            ] = review["comments"]
+
+    context
+  end
+
+  # A stand-in for git that writes each command line to `context.git_log`.
+  step "the MC's git notes which commands it runs", context do
+    dir = Mc.tmp_dir(context.mc, "git-log")
+    log = Path.join(dir, "commands")
+    git = Path.join(dir, "git")
+    real = System.find_executable("git")
+    File.write!(git, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '#{log}'\nexec '#{real}' \"$@\"\n")
+    File.chmod!(git, 0o755)
+    World.put_app_env(:git_command, git)
+    Map.put(context, :git_log, log)
+  end
+
+  step "the review of \#{int} is finished with no comments", %{args: [number]} = context do
+    {review, context} = await_review(context, number, &(&1["status"] == "waiting"))
+    assert review["comments"] == []
+    context
+  end
+
+  step "no diff of \#{int} was read to place comments", %{args: [_number]} = context do
+    commands = File.read!(context.git_log)
+    # The checkout went through this git, so the diff would have too.
+    assert commands =~ "fetch", commands
+    refute commands =~ "--name-status", commands
+    refute commands =~ " -U3 ", commands
+    context
+  end
+
+  step "the diff of \#{int} is longer than a review reads", %{args: [_number]} = context do
+    World.put_app_env(:code_review_diff_bytes, 16)
+    context
+  end
+
+  step "the comments are kept in the review's summary instead of on their lines", context do
+    {review, context} = await_review(context, 12, &(&1["status"] == "waiting"))
+    assert review["comments"] == []
+
+    assert review["summary"] ==
+             "The limits are never enforced.\n\n`src/limits.ts:1`:\n\nMake the limit configurable." <>
+               "\n\n`src/limits.ts:4`:\n\nThis always allows."
 
     context
   end
@@ -1595,13 +1931,40 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     await_review!(context, number, &(&1["status"] == "published"))
   end
 
+  step "the review posted to \#{int} opens with {string} then {string}",
+       %{args: [number, heading, headline]} = context do
+    [_, body | _] = posted_review(context, number)
+    assert String.starts_with?(body, "#{heading}\n\n#{headline}\n\n"), body
+    await_review!(context, number, &(&1["status"] == "published"))
+  end
+
+  step "the review posted to \#{int} does not open with {string}",
+       %{args: [number, prefix]} = context do
+    [_, body | _] = posted_review(context, number)
+    refute String.starts_with?(body, prefix), body
+    await_review!(context, number, &(&1["status"] == "published"))
+  end
+
+  step "the user sets the review heading to {string}", %{args: [heading]} = context do
+    {reply, context} =
+      World.call(context, "plugins.saveSettings", %{
+        "id" => @id,
+        "settings" => %{"heading" => heading}
+      })
+
+    Map.put(context, :saved, reply)
+  end
+
   step "the review posted to \#{int} lists the check left out and the blocked one in plain view",
        %{args: [number]} = context do
     [_, body | _] = posted_review(context, number)
     [visible | _] = String.split(body, "<details>")
     assert visible =~ "**Not run**\n\n- the full suite: it needs the staging database"
     assert visible =~ ~r/\*\*Blocked[^\n]*\n\n- the e2e tests: STRIPE_KEY is not set/
-    assert String.starts_with?(body, "No findings.\n\nBumps the HTTP client.\n\n"), body
+
+    assert String.starts_with?(body, "#{@heading}No findings.\n\nBumps the HTTP client.\n\n"),
+           body
+
     context
   end
 
@@ -1639,7 +2002,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     assert [call] = World.cli_calls(context, "pulls/#{number}/reviews")
     review = JSON.decode!(call["stdin"])
     assert [%{"body" => body}] = review["comments"]
-    assert body == "🔵 **Low:**\n\n**Order:** This always allows."
+    assert body =~ @marker
+    assert unmarked(body) == "🔵 **Low:**\n\n**Order:** This always allows."
     await_review!(context, number, &(&1["status"] == "published"))
   end
 
@@ -1660,7 +2024,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   step "the review of \#{int} is failed saying {string}", %{args: [number, why]} = context do
     {review, context} = await_review(context, number, &(&1["status"] == "failed"))
     assert String.ends_with?(review["error"], why), "the review says #{inspect(review["error"])}"
-    context
+    Map.put(context, :review, review)
   end
 
   step "the review of \#{int} failed", %{args: [number]} = context do
@@ -1913,7 +2277,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     assert [call] = World.cli_calls(context, "pulls/#{number}/reviews")
     review = JSON.decode!(call["stdin"])
     assert review["event"] == "REQUEST_CHANGES"
-    assert Enum.map(review["comments"], & &1["body"]) == ["Finding 2.", "Finding 3."]
+    assert Enum.map(review["comments"], &unmarked(&1["body"])) == ["Finding 2.", "Finding 3."]
     context
   end
 
@@ -2133,7 +2497,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     assert [call] = World.cli_calls(context, "pulls/#{number}/reviews")
     review = JSON.decode!(call["stdin"])
     assert review["event"] == "COMMENT"
-    assert String.starts_with?(review["body"], "**Changes requested**")
+    assert String.starts_with?(review["body"], "#{@heading}**Changes requested**")
     context
   end
 
@@ -2142,14 +2506,51 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     await_review!(context, number, &(&1["status"] == "waiting"))
   end
 
+  # gh's stderr has only GitHub's message when its answer also lists `errors`; the
+  # reason is in the body.
   step "GitHub refuses the review", context do
+    refuse_reviews(context, "Can not approve your own pull request")
+  end
+
+  step "the user has an unsubmitted draft review on \#{int} on GitHub", context do
+    refuse_reviews(context, "User can only have one pending review per pull request")
+  end
+
+  step "the user is told to submit or discard their draft review on GitHub, then publish again",
+       context do
+    assert {:error, _, _} = context.reply
+
+    assert inspect(context.reply) =~
+             "This account has an unsubmitted draft review on this pull request on GitHub. " <>
+               "Submit or discard it there, then publish again."
+
+    context
+  end
+
+  step "the review of \#{int} is still waiting, its draft on GitHub left alone",
+       %{args: [number]} = context do
+    {review, context} = await_review(context, number, & &1["publishError"])
+    assert %{"status" => "waiting", "comments" => [_, _]} = review
+    assert review["publishError"] =~ "Submit or discard it there"
+    # One post, and no call that would submit or discard the user's draft.
+    writes =
+      for c <- World.cli_calls(context, "pulls/#{number}/reviews"), "--method" in c["args"], do: c
+
+    assert [%{"args" => args}] = writes
+    assert "POST" in args
+    context
+  end
+
+  defp refuse_reviews(context, reason) do
     World.cli_rules(context, [
       %{
         "args" => ["--method POST", "pulls/12/reviews"],
-        "stderr" =>
-          "gh: Unprocessable Entity\nCan not approve your own pull request (HTTP 422)\n",
-        "stdout" =>
-          ~s({"message":"Unprocessable Entity","errors":["Can not approve your own pull request"]}),
+        "head" => %{"status" => "HTTP/2.0 422 Unprocessable Entity"}
+      },
+      %{
+        "args" => ["--method POST", "pulls/12/reviews"],
+        "stderr" => "gh: Unprocessable Entity (HTTP 422)\n",
+        "stdout" => JSON.encode!(%{"message" => "Unprocessable Entity", "errors" => [reason]}),
         "exit" => 1
       }
     ])
@@ -2450,6 +2851,112 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
       "activation" => "automatic",
       "concurrency" => 1
     })
+  end
+
+  # A peer has no OpenShell of its own; without the steps' default of reviewing trusted
+  # pull requests on the machine, every review it starts needs a sandbox.
+  step "the user's machine {string} in the cluster, which cannot run review sandboxes, watches {string} automatically too",
+       %{args: [label, repo]} = context do
+    join(context, label, %{
+      "repositories" => [repo],
+      "activation" => "automatic",
+      "reviewTrustedOnThisMachine" => nil
+    })
+  end
+
+  step "the user's machine {string} in the cluster, which cannot run review sandboxes, watches {string} too, reviewing what the user asks for",
+       %{args: [label, repo]} = context do
+    join(context, label, %{
+      "repositories" => [repo],
+      "activation" => "selective",
+      "reviewTrustedOnThisMachine" => nil
+    })
+  end
+
+  step "the user's machine {string} in the cluster watches {string} too, reviewing what the user asks for",
+       %{args: [label, repo]} = context do
+    join(context, label, %{"repositories" => [repo], "activation" => "selective"})
+  end
+
+  step "the pull request \#{int} is opened and {string} looks at {string} first",
+       %{args: [number, label, _repo]} = context do
+    context = open(context, number)
+    assert {:ok, _} = on_plugin(context, label, "refresh")
+    context
+  end
+
+  step "the user asks {string} to review \#{int}", %{args: [label, number]} = context do
+    input = %{"repository" => context.repository, "number" => number}
+    assert {:ok, _} = on_plugin(context, label, "start", input)
+    context
+  end
+
+  step "\#{int} is reviewed in a sandbox on this machine", %{args: [number]} = context do
+    {review, context} =
+      await_review(context, number, &(&1["checkout"] && &1["status"] == "running"))
+
+    assert review["sandboxed"] == true and review["elsewhere"] == nil, inspect(review)
+    assert_receive {:sandbox_exec, ["codex", "app-server"], %{workdir: "/review/src"}}, 15_000
+    context
+  end
+
+  step "{string} shows \#{int} reviewing on this machine", %{args: [label, number]} = context do
+    reviewing =
+      &match?(
+        %{"elsewhere" => %{"machine" => "desk", "status" => "running", "claimed" => true}},
+        &1
+      )
+
+    {review, context} = await_peer(context, number, reviewing)
+    assert review["status"] == "ready" and review["threadId"] == nil, inspect(review)
+    assert context.peer == label
+    context
+  end
+
+  # This machine's read of the pull request, when another machine hands it the review
+  # (`take/1`), waits until the scenario lets it go: the review is being handed over.
+  step "this machine is slow to read \#{int} when it is handed the review",
+       %{args: [number]} = context do
+    dir = Mc.tmp_dir(context.mc, "handoff-hold")
+    [held, release] = for name <- ~w(held release), do: Path.join(dir, name)
+    for fifo <- [held, release], do: {_, 0} = System.cmd("mkfifo", [fifo])
+
+    # The first read on this machine only: the peer's own reads go by. Bounded, so a
+    # scenario that never lets it go fails rather than hangs.
+    hold =
+      ~s([ "$HAL_C2_LABEL" = desk ] && mkdir "#{dir}/taken" 2>/dev/null && ) <>
+        ~s(timeout 30 sh -c 'echo held > "$1"; cat "$2" > /dev/null' _ "#{held}" "#{release}"; true)
+
+    context
+    |> World.cli_rules([Map.put(detail_rule(context.prs[number]), "run", hold)])
+    |> Map.put(:handoff_hold, %{held: held, release: release})
+  end
+
+  step "the user stops the review of \#{int} on {string} while this machine takes it",
+       %{args: [number, label]} = context do
+    %{held: held, release: release} = context.handoff_hold
+    # Raw, past the file server: a fifo no one opens blocks only its own reader.
+    reading = Task.async(fn -> :file.read_file(held, [:raw]) end)
+    assert {:ok, "held" <> _} = Task.await(reading, 15_000)
+
+    key = "#{context.repository}##{number}"
+    assert {:ok, _} = on_plugin(context, label, "stop", %{"key" => key})
+    letting_go = Task.async(fn -> File.write(release, "go\n", [:raw]) end)
+    assert :ok = Task.await(letting_go, 15_000)
+    context
+  end
+
+  step "this machine stops its review of \#{int}", %{args: [number]} = context do
+    {review, context} = await_review(context, number, &(&1["stopped"] == true))
+    assert review["status"] == "failed" and review["error"] == "Stopped.", inspect(review)
+    context
+  end
+
+  step "{string} shows \#{int} stopped", %{args: [label, number]} = context do
+    {review, context} = await_peer(context, number, &(&1["stopped"] == true))
+    assert review["status"] == "failed" and review["elsewhere"] == nil, inspect(review)
+    assert context.peer == label
+    context
   end
 
   step "the pull request \#{int} is opened and both machines look at {string} at once",
@@ -2765,7 +3272,13 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     settings =
       Map.merge(
-        %{"provider" => "codex", "model" => "fake/one", "prompt" => @prompt, "pollMinutes" => 60},
+        %{
+          "provider" => "codex",
+          "model" => "fake/one",
+          "prompt" => @prompt,
+          "pollMinutes" => 60,
+          "reviewTrustedOnThisMachine" => true
+        },
         settings
       )
 
@@ -2818,6 +3331,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # its review starts on the user's approval of its head (`start/2`). No model's API
   # key is in the MC's environment, whatever the runner's holds, until `gateway/1`
   # puts one there.
+  # The proxy's client key, sensitive as the plugin puts it.
+  defp proxy_key(name), do: %{"name" => name, "value" => "sk-test-proxy", "sensitive" => true}
+
   defp trust(context, trusted) do
     World.put_os_env("OPENAI_API_KEY", nil)
     World.put_os_env("ANTHROPIC_API_KEY", nil)
@@ -2837,9 +3353,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     {:ok, options} = Agent.start_link(fn -> [] end)
     root = FakeSandbox.root()
 
+    # As 0.1.7, which ends a command sent more input than it queues (#1860).
     gateway =
       FakeOpenShell.start(OpenShell.pki_dir(),
         notify: self(),
+        max_input: 4 * 1024 * 1024,
         exec: FakeSandbox.exec(root, self(), fn -> Agent.get(options, & &1) end)
       )
 
@@ -3193,6 +3711,145 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> started(number)
     |> report(findings("approve", 1))
     |> await_review!(number, &(&1["status"] == "waiting"))
+  end
+
+  # The review thread's agent's answer from HAL-C2's MCP server to `method`.
+  defp review_mcp(context, method, params) do
+    %{authorization: auth} = HalC2.Mcp.server(context.thread, "codex")
+    body = %{"jsonrpc" => "2.0", "id" => 1, "method" => method, "params" => params}
+    {200, %{"result" => result}} = HalC2.Mcp.handle(auth, JSON.encode!(body))
+    result
+  end
+
+  # GitHub's activity of pull request `number` with one more unresolved review thread,
+  # opened by `login` with standing `association` in the repository.
+  defp review_comment(context, number, login, association, body) do
+    threads = Map.get(context[:review_threads] || %{}, number, [])
+    n = length(threads) + 1
+
+    thread = %{
+      "id" => "T#{n}",
+      "path" => "src/limits.ts",
+      "line" => 1,
+      "diffSide" => "RIGHT",
+      "isResolved" => false,
+      "isOutdated" => false,
+      "comments" => %{
+        "totalCount" => 1,
+        "pageInfo" => %{"hasNextPage" => false},
+        "nodes" => [
+          %{
+            "id" => "RC#{n}",
+            "author" => %{"__typename" => "User", "login" => login, "avatarUrl" => nil},
+            "authorAssociation" => association,
+            "body" => body,
+            "createdAt" => "2026-09-03T12:00:00Z",
+            "url" => "https://github.com/acme/api/pull/#{number}#discussion_r#{n}",
+            "reactionGroups" => []
+          }
+        ]
+      }
+    }
+
+    threads = threads ++ [thread]
+
+    view = %{
+      "author" => %{"login" => "octocat"},
+      "comments" => [],
+      "reviews" => [],
+      "commits" => []
+    }
+
+    answer = %{
+      "data" => %{
+        "viewer" => %{"login" => "monalisa"},
+        "repository" => %{
+          "pullRequest" => %{
+            "reviewThreads" => %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => threads},
+            "author" => %{"__typename" => "User", "login" => "octocat", "avatarUrl" => nil},
+            "reactionGroups" => [],
+            "comments" => %{"nodes" => []},
+            "reviews" => %{"nodes" => []},
+            "reviewRequests" => %{"nodes" => []},
+            "latestReviews" => %{"nodes" => []},
+            "reviewDismissals" => %{"nodes" => []},
+            "commits" => %{"nodes" => []}
+          }
+        }
+      }
+    }
+
+    context
+    |> World.cli_rules([
+      %{"args" => ["pr view #{number}", "author,comments,reviews,commits"], "stdout" => view},
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["reviewThreads(first", "viewerDidAuthor", ~s("number":#{number},)],
+        "stdout" => answer
+      }
+    ])
+    |> Map.update(:review_threads, %{number => threads}, &Map.put(&1, number, threads))
+  end
+
+  # Appends a reply to the most recently added thread on #`number`, keeping its id,
+  # so a scenario can exercise a thread rendered with more than one comment.
+  defp review_reply(context, number, login, association, body) do
+    threads = Map.get(context[:review_threads] || %{}, number, [])
+    {leading, [thread]} = Enum.split(threads, length(threads) - 1)
+    n = length(threads)
+
+    reply = %{
+      "id" => "RC#{n}R",
+      "author" => %{"__typename" => "User", "login" => login, "avatarUrl" => nil},
+      "authorAssociation" => association,
+      "body" => body,
+      "createdAt" => "2026-09-03T12:30:00Z",
+      "url" => "https://github.com/acme/api/pull/#{number}#discussion_r#{n}R",
+      "reactionGroups" => []
+    }
+
+    thread =
+      update_in(thread, ["comments", "nodes"], &(&1 ++ [reply]))
+      |> update_in(["comments", "totalCount"], &(&1 + 1))
+
+    threads = leading ++ [thread]
+
+    view = %{
+      "author" => %{"login" => "octocat"},
+      "comments" => [],
+      "reviews" => [],
+      "commits" => []
+    }
+
+    answer = %{
+      "data" => %{
+        "viewer" => %{"login" => "monalisa"},
+        "repository" => %{
+          "pullRequest" => %{
+            "reviewThreads" => %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => threads},
+            "author" => %{"__typename" => "User", "login" => "octocat", "avatarUrl" => nil},
+            "reactionGroups" => [],
+            "comments" => %{"nodes" => []},
+            "reviews" => %{"nodes" => []},
+            "reviewRequests" => %{"nodes" => []},
+            "latestReviews" => %{"nodes" => []},
+            "reviewDismissals" => %{"nodes" => []},
+            "commits" => %{"nodes" => []}
+          }
+        }
+      }
+    }
+
+    context
+    |> World.cli_rules([
+      %{"args" => ["pr view #{number}", "author,comments,reviews,commits"], "stdout" => view},
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["reviewThreads(first", "viewerDidAuthor", ~s("number":#{number},)],
+        "stdout" => answer
+      }
+    ])
+    |> Map.update(:review_threads, %{number => threads}, &Map.put(&1, number, threads))
   end
 
   # The agent of the review's thread calls the report tool with `arguments`.

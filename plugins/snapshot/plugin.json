@@ -1,0 +1,97 @@
+{
+  "id": "snapshot",
+  "name": "Snap Shot",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Captures the window you are working in with a global shortcut and attaches it to the draft you are writing (or starts one in the current project), with the app's name, window title and, where the desktop gives it, the window's text and controls. Capture itself is done by the desktop app on this machine; this plugin holds its switch, shortcut and cues, so turning it off releases the shortcut everywhere. Off until you turn it on and finish setup, as Snap Shot always was.",
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/snapshot",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "permissions": [
+    {
+      "id": "globalShortcuts",
+      "reason": "To hold the capture shortcut while you are working in another app, and hear when you press it. Only the shortcut you choose in its settings is held, and only while capture is on."
+    },
+    {
+      "id": "drafts:attach",
+      "reason": "To attach each capture to the draft you are writing, or start a draft in the current project when none is open. A capture is an ordinary attachment you can remove; nothing is sent for you."
+    }
+  ],
+  "defaultEnabled": false,
+  "migration": {
+    "fromSettingsKeys": ["snapShotEnabled"],
+    "moveSettings": {
+      "snapShotEnabled": "enabled",
+      "snapShotIncludeAccessibility": "includeAccessibility",
+      "snapShotShortcut": "shortcut",
+      "snapShotPlaySound": "playSound",
+      "snapShotSound": "sound",
+      "snapShotFlash": "flash",
+      "snapShotAnimations": "animations"
+    },
+    "grantPermissions": ["globalShortcuts", "drafts:attach"]
+  },
+  "settings": [
+    {
+      "key": "enabled",
+      "label": "Capture",
+      "type": "boolean",
+      "default": false,
+      "description": "Capture is on: the shortcut is held and pressing it captures the window in front. Setup (in this plugin's settings page) turns this on when it finishes and off again when it is left unfinished."
+    },
+    {
+      "key": "includeAccessibility",
+      "label": "Include app text",
+      "type": "boolean",
+      "default": true,
+      "description": "Captures carry the window's text and controls where the desktop gives them, so an agent can reason about the picture."
+    },
+    {
+      "key": "shortcut",
+      "label": "Shortcut",
+      "type": "object",
+      "default": { "kind": "both-shift-keys" },
+      "description": "The keys the desktop holds for a capture: {\"kind\":\"both-shift-keys\"}, {\"kind\":\"modifier-pair\",\"modifier\":\"shift\"|\"meta\"|\"control\"|\"alt\"}, or a key chord with a modifier. Recorded in this plugin's settings page, not typed here."
+    },
+    {
+      "key": "playSound",
+      "label": "Capture sound",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "sound",
+      "label": "Sound",
+      "type": "choice",
+      "options": [
+        { "value": "soft-pop", "label": "Soft pop" },
+        { "value": "camera-shutter", "label": "Camera shutter" }
+      ],
+      "default": "soft-pop"
+    },
+    {
+      "key": "flash",
+      "label": "Capture flash",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "animations",
+      "label": "Capture animations",
+      "type": "boolean",
+      "default": true
+    }
+  ],
+  "contributes": {
+    "settingsPage": "ui/SnapShotSettings.qml",
+    "globalShortcuts": [
+      {
+        "id": "capture",
+        "label": "Capture the window in front into the draft",
+        "action": "capture"
+      }
+    ],
+    "attachToDraft": true
+  }
+}

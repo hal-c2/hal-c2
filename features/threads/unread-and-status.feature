@@ -9,7 +9,7 @@
 #   https://github.com/pingdotgg/t3code/pull/19630
 #   https://github.com/pingdotgg/t3code/pull/19617
 #   https://github.com/pingdotgg/t3code/pull/19355
-#   apps/desktop-qt/qml/HalC2/Bricks/SidebarThreadRow.qml (status words, recede, relative age)
+#   packages/qml/HalC2/Bricks/SidebarThreadRow.qml (status words, recede, relative age)
 #   apps/desktop-qt/tests/tst_SidebarThreadRow.qml
 #   apps/desktop-qt/tests/tst_SidebarThreadRowHover.qml
 #   apps/tui/src/theme.ts (resolveThreadStatus)
@@ -337,14 +337,14 @@ Feature: Unread and status in the thread list
     When the user rests the pointer on "Build search"
     Then a preview shows the thread's project, branch and latest activity
 
-  # Proved by tst_SidebarThreadRowHover.qml (test_previewStaysInTheRowColumn).
+  # The edge flip is proved by apps/desktop-ljos/shell/tests/hub/sidebar_row.rs (a_row_preview_never_covers_the_row).
   @desktop @backlog-desktop
   Scenario: The preview stays in the thread list
     When the user rests the pointer on "Build search"
     Then the preview shows under the row, as wide as the thread list at most
     And it never covers the thread beside the list
     When the row is the last one above the window's bottom edge
-    Then the preview shows over the row instead
+    Then the preview shows above the row instead, never over it
 
   @backlog @desktop @priority-low
   Scenario: The preview warns when the checkout is on another branch

@@ -67,6 +67,21 @@ describe("ServerSettings response streaming", () => {
   });
 });
 
+describe("ServerSettings observability (moved to the observability plugin)", () => {
+  it("decodes a document that still holds the old endpoints, dropping the key", () => {
+    const decoded = decodeServerSettings({
+      observability: { otlpTracesUrl: "http://localhost:4318/v1/traces" },
+    });
+    expect("observability" in decoded).toBe(false);
+    expect(
+      "observability" in
+        decodeServerSettingsPatch({
+          observability: { otlpTracesUrl: "http://localhost:4318/v1/traces" },
+        }),
+    ).toBe(false);
+  });
+});
+
 describe("ServerSettings native subagents", () => {
   it("keeps the provider's own subagents by default", () => {
     expect(decodeServerSettings({}).nativeSubagents).toBe("provider");
@@ -439,86 +454,22 @@ describe("ClientSettings word wrap", () => {
 });
 
 describe("ClientSettings window capture", () => {
-  it("defaults capture off while keeping its feedback enabled", () => {
-    const settings = decodeClientSettings({});
-
-    expect(settings.snapShotEnabled).toBe(false);
-    expect(settings.snapShotIncludeAccessibility).toBe(true);
-    expect(settings.snapShotShortcut).toEqual({ kind: "both-shift-keys" });
-    expect(settings.snapShotPlaySound).toBe(true);
-    expect(settings.snapShotSound).toBe("soft-pop");
-    expect(settings.snapShotFlash).toBe(true);
-    expect(settings.snapShotAnimations).toBe(true);
-  });
-
-  it("accepts capture preference updates", () => {
-    expect(
-      decodeClientSettingsPatch({
-        snapShotEnabled: true,
-        snapShotIncludeAccessibility: false,
-        snapShotShortcut: {
-          key: "w",
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: true,
-          altKey: true,
-          modKey: false,
-        },
-        snapShotPlaySound: false,
-        snapShotSound: "camera-shutter",
-        snapShotFlash: false,
-        snapShotAnimations: false,
-      }),
-    ).toEqual({
+  it("drops the old Snap Shot keys, which are the snapshot plugin's now", () => {
+    const settings = decodeClientSettings({
       snapShotEnabled: true,
       snapShotIncludeAccessibility: false,
-      snapShotShortcut: {
-        key: "w",
-        metaKey: false,
-        ctrlKey: false,
-        shiftKey: true,
-        altKey: true,
-        modKey: false,
-      },
+      snapShotShortcut: { kind: "both-shift-keys" },
       snapShotPlaySound: false,
       snapShotSound: "camera-shutter",
       snapShotFlash: false,
       snapShotAnimations: false,
     });
-  });
 
-  it("rejects unknown capture sounds", () => {
-    expect(() => decodeClientSettingsPatch({ snapShotSound: "doorbell" })).toThrow();
-  });
-
-  it("accepts modifier pair shortcuts", () => {
-    expect(
-      decodeClientSettingsPatch({
-        snapShotShortcut: { kind: "modifier-pair", modifier: "meta" },
-      }),
-    ).toEqual({
-      snapShotShortcut: { kind: "modifier-pair", modifier: "meta" },
-    });
-    expect(() =>
-      decodeClientSettingsPatch({
-        snapShotShortcut: { kind: "modifier-pair", modifier: "hyper" },
-      }),
-    ).toThrow();
-  });
-
-  it("rejects a capture shortcut with no modifier", () => {
-    expect(() =>
-      decodeClientSettingsPatch({
-        snapShotShortcut: {
-          key: "w",
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          modKey: false,
-        },
-      }),
-    ).toThrow();
+    expect(settings).not.toHaveProperty("snapShotEnabled");
+    expect(settings).not.toHaveProperty("snapShotShortcut");
+    expect(decodeClientSettingsPatch({ snapShotEnabled: true })).not.toHaveProperty(
+      "snapShotEnabled",
+    );
   });
 });
 
@@ -1071,9 +1022,6 @@ describe("ServerSettingsPatch string normalization", () => {
     const patch = decodeServerSettingsPatch({
       addProjectBaseDirectory: "  ~/Development  ",
       textGenerationModelSelection: { model: "  gpt-5.4-mini  " },
-      observability: {
-        otlpTracesUrl: "  http://localhost:4318/v1/traces  ",
-      },
       providers: {
         codex: {
           binaryPath: "  /opt/homebrew/bin/codex  ",
@@ -1092,7 +1040,6 @@ describe("ServerSettingsPatch string normalization", () => {
 
     expect(patch.addProjectBaseDirectory).toBe("~/Development");
     expect(patch.textGenerationModelSelection?.model).toBe("gpt-5.4-mini");
-    expect(patch.observability?.otlpTracesUrl).toBe("http://localhost:4318/v1/traces");
     expect(patch.providers?.codex?.binaryPath).toBe("/opt/homebrew/bin/codex");
     expect(patch.providers?.codex?.homePath).toBe("~/.codex");
     expect(patch.providers?.codex?.launchArgs).toBe("--strict-config --enable foo");
