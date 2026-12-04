@@ -12,6 +12,9 @@ import HalC2.Shell
 Rectangle {
     id: page
 
+    // Under a finger (a tablet, RouteView.touch): the editor's bigger sockets,
+    // pinch zoom, long-press add menu and tap-to-connect.
+    property bool touch: false
     readonly property var model: Shell.state.flows ?? null
     readonly property var flows: model ? model.flows : []
     readonly property string openFlowId: model ? model.openFlowId : ""
@@ -362,6 +365,10 @@ Rectangle {
                     run: page.run
                     replies: page.model ? page.model.replies : ({})
                     error: page.model ? page.model.error : ""
+                    touchTargets: page.touch
+                    pinchZoom: page.touch
+                    longPressAddMenu: page.touch
+                    tapToConnect: page.touch
                 }
 
                 Rectangle {
