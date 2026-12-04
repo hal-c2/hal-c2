@@ -103,7 +103,9 @@
               "push:deliver",
               "browserProfiles:writeCookies",
               "observability:export",
-              "diagnostics:read"
+              "diagnostics:read",
+              "globalShortcuts",
+              "drafts:attach"
             ]
           },
           "reason": {
@@ -537,7 +539,9 @@
                     "push:deliver",
                     "browserProfiles:writeCookies",
                     "observability:export",
-                    "diagnostics:read"
+                    "diagnostics:read",
+                    "globalShortcuts",
+                    "drafts:attach"
                   ]
                 }
               },
@@ -554,6 +558,33 @@
             "required": ["type", "label"],
             "additionalProperties": false
           }
+        },
+        "globalShortcuts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9-]*$",
+                "description": "Lowercase letters, digits and dashes, starting with a letter. Unique among the plugin's shortcuts."
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "action": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": ["id", "label", "action"],
+            "additionalProperties": false
+          }
+        },
+        "attachToDraft": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -613,7 +644,9 @@
               "push:deliver",
               "browserProfiles:writeCookies",
               "observability:export",
-              "diagnostics:read"
+              "diagnostics:read",
+              "globalShortcuts",
+              "drafts:attach"
             ]
           }
         }

@@ -57,6 +57,13 @@ public:
   // runs on `environment`, or until that environment's plugins are known. Once
   // the plugin stops or goes, its threads are listed like any other.
   bool keepsUnlisted(const QString& environment, const QString& id) const;
+  // One environment's listing of plugin `id` (PluginEntry), for a native
+  // handler of a plugin contribution (the snapshot plugin's global shortcut
+  // is this client's to hold): empty while that environment's plugins are
+  // not known, or when it has no such plugin.
+  QJsonObject pluginEntry(const QString& environment, const QString& id) const;
+  // Whether `environment`'s plugins are known: it listed them, and is online.
+  bool pluginsKnown(const QString& environment) const { return m_plugins.contains(environment); }
 
   // Asks plugin `id` on `environment` (`plugins.call`); the answer comes as
   // `answered(request, result, error)`.
@@ -74,6 +81,12 @@ signals:
   void pagesChanged();
   // What keepsUnlisted answers has changed.
   void runningChanged();
+  // An environment's listing came or went: what pluginEntry answers may have
+  // changed.
+  void listingChanged();
+  // `environment` sent a listing, or its plugins were dropped: emitted for
+  // each, in the order the MC sent them, before listingChanged.
+  void listed(const QString& environment);
   void answered(int request, const QVariant& result, const QString& error);
   void published(int watch, const QVariant& value);
 
