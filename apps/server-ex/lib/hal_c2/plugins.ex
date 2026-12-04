@@ -85,8 +85,11 @@ defmodule HalC2.Plugins do
     HalC2.Plugins.GitHost => "gitHost",
     HalC2.Plugins.NotificationChannel => "notificationChannel",
     HalC2.Plugins.TextGeneration => "textGeneration",
+    HalC2.Plugins.SpeechBackend => "speechBackend",
     HalC2.Plugins.Extension => "extension"
   }
+  # A plugin of several kinds declares each kind's `Own` behaviour (`HalC2.Plugins.Kind`).
+  @kinds Map.merge(@kinds, Map.new(@kinds, fn {kind, id} -> {Module.concat(kind, Own), id} end))
 
   # The heir starts first, and a restart of it takes this server with it.
   # So does the registry of the plugins' hooks (`HalC2.Plugins.Feed`).
@@ -545,6 +548,58 @@ defmodule HalC2.Plugins do
         {:error, "The text generation plugin #{id} is not running."}
     end
   end
+
+  @doc """
+  The running speech backends (`HalC2.Plugins.SpeechBackend`), each
+  `%{"id", "languages", "streaming"}` with `"maxSeconds"` when the backend
+  names one: what a client lists before the user chooses where recordings go.
+  """
+  def speech_backends do
+    for {id, module, settings} <- running("speechBackend") do
+      caps =
+        if function_exported?(module, :speech_capabilities, 1) do
+          case safely(fn -> module.speech_capabilities(settings) end) do
+            %{} = caps -> json(caps)
+            _ -> %{}
+          end
+        else
+          %{}
+        end
+
+      %{
+        "id" => id,
+        "languages" => if(is_list(caps["languages"]), do: caps["languages"], else: []),
+        "streaming" => caps["streaming"] == true
+      }
+      |> then(fn entry ->
+        if is_number(caps["maxSeconds"]),
+          do: Map.put(entry, "maxSeconds", caps["maxSeconds"]),
+          else: entry
+      end)
+    end
+  end
+
+  @doc """
+  The transcript of `recording` from the speech backend `id`
+  (`HalC2.Plugins.SpeechBackend`): `{:ok, %{"text" => text}}` or an error.
+  The recording goes to that backend only; a backend that is not running, or
+  that fails, is an error rather than a try at another backend.
+  """
+  def transcribe(id, recording) when is_binary(id) and is_map(recording) do
+    case List.keyfind(running("speechBackend"), id, 0) do
+      {^id, module, settings} ->
+        case safely(fn -> module.transcribe(recording, settings) end) do
+          {:ok, %{} = out} -> {:ok, json(out)}
+          {:error, message} -> {:error, text(message)}
+          other -> {:error, "#{id} answered #{inspect(other, limit: 5)}, not a transcript."}
+        end
+
+      nil ->
+        {:error, "The speech backend #{id} is not running."}
+    end
+  end
+
+  def transcribe(_id, _recording), do: {:error, "A speech backend and a recording are needed."}
 
   # --- observability export -----------------------------------------------------------
 
@@ -1981,7 +2036,7 @@ defmodule HalC2.Plugins do
 
   defp kinds(module) do
     behaviours = Keyword.get_values(module.module_info(:attributes), :behaviour) |> List.flatten()
-    for behaviour <- behaviours, kind = @kinds[behaviour], do: kind
+    Enum.uniq(for behaviour <- behaviours, kind = @kinds[behaviour], do: kind)
   end
 
   defp plugin(module, kinds, file, hash) do
