@@ -2544,14 +2544,21 @@ settings/updates.feature: A build that cannot update itself says why [automatic 
 settings/updates.feature: A build that cannot update itself says why [no update source is configured, Automatic updates are not available because no update feed is configured.]
 settings/updates.feature: A build that cannot update itself says why [the app on Linux is not the AppImage build, Automatic updates on Linux require running the AppImage build.]
 settings/updates.feature: A build that cannot update itself says why [the app runs from a development or unpacked build, Automatic updates are only available in packaged production builds.]
+settings/updates.feature: A build that cannot update itself says why [the macOS build names no Apple team, Automatic updates are not available because this build does not name the Apple team that signs its updates.]
 settings/updates.feature: A build that cannot update itself says why [the update source is not https, Automatic updates are not available because the update feed is not https.]
+settings/updates.feature: A build that cannot update itself says why [this build has no release signing key, Automatic updates are not available because this build has no release signing key.]
+settings/updates.feature: A build without a release key refuses every published update
 settings/updates.feature: A changed set of environment updates is offered again
 settings/updates.feature: A confirmation that joined an install hears when it fails
 settings/updates.feature: A copy that fails says so
 settings/updates.feature: A disabled provider is not offered an update
 settings/updates.feature: A dismissed update notice stays dismissed for that version
-settings/updates.feature: A download is checked against its published digest [do not match, refuses]
-settings/updates.feature: A download is checked against its published digest [match, accepts]
+settings/updates.feature: A download is staged only when the release key signed it [signed by another key, refuses]
+settings/updates.feature: A download is staged only when the release key signed it [signed by the release key but not matching its digest, refuses]
+settings/updates.feature: A download is staged only when the release key signed it [signed by the release key whose bytes changed, refuses]
+settings/updates.feature: A download is staged only when the release key signed it [signed by the release key without naming its file, refuses]
+settings/updates.feature: A download is staged only when the release key signed it [signed by the release key, accepts]
+settings/updates.feature: A download is staged only when the release key signed it [with no signature, refuses]
 settings/updates.feature: A downloaded update links its release notes
 settings/updates.feature: A downloaded update stays ready when a later check does not find it again [fails]
 settings/updates.feature: A downloaded update stays ready when a later check does not find it again [finds nothing newer]
@@ -2564,6 +2571,9 @@ settings/updates.feature: A failed track change says so and keeps the current tr
 settings/updates.feature: A failed update with no reason names the provider
 settings/updates.feature: A finished provider update notice goes away by itself
 settings/updates.feature: A late answer replaces a timed out update
+settings/updates.feature: A macOS update installs only when the build's Apple team signed it [is signed ad hoc, refuses]
+settings/updates.feature: A macOS update installs only when the build's Apple team signed it [is signed by team "ABCDE12345", accepts]
+settings/updates.feature: A macOS update installs only when the build's Apple team signed it [is signed by team "ZZZZZ99999", refuses]
 settings/updates.feature: A newer release of a dismissed provider is offered again
 settings/updates.feature: A nightly update lists what changed
 settings/updates.feature: A prepared update that is not confirmed in five minutes is dropped
@@ -2591,6 +2601,7 @@ settings/updates.feature: A track the user never chose follows the installed bui
 settings/updates.feature: A track the user never chose follows the installed build [stable release, Stable]
 settings/updates.feature: An Intel build on an Apple Silicon Mac warns the user
 settings/updates.feature: An MC that connects after an update was found hears about it
+settings/updates.feature: An older signed build offered as a newer version is refused
 settings/updates.feature: An update step that fails says so [the user checks for updates, Could not check for updates]
 settings/updates.feature: An update step that fails says so [the user downloads the update, Could not download update]
 settings/updates.feature: An update step that fails says so [the user restarts to install, Could not install update]
@@ -2613,10 +2624,11 @@ settings/updates.feature: Each environment's update row shows how its update wen
 settings/updates.feature: Each environment's update row shows how its update went [leaves the provider still outdated, Codex still appears outdated. Review provider settings for details.]
 settings/updates.feature: Leaving the nightly track may install an older version
 settings/updates.feature: No update check starts while an update is downloading
-settings/updates.feature: Only a download the app can verify is offered [is https with a sha256 digest, offered]
-settings/updates.feature: Only a download the app can verify is offered [is https with no digest, not offered]
-settings/updates.feature: Only a download the app can verify is offered [is plain http with a sha256 digest, not offered]
 settings/updates.feature: Only releases of the followed track appear in the release notes
+settings/updates.feature: Only this machine's signed build is offered [is another architecture's build with its signature, not offered]
+settings/updates.feature: Only this machine's signed build is offered [is this machine's build over plain http, not offered]
+settings/updates.feature: Only this machine's signed build is offered [is this machine's build with its signature, offered]
+settings/updates.feature: Only this machine's signed build is offered [is this machine's build with no signature, not offered]
 settings/updates.feature: Provider updates on several machines report each machine
 settings/updates.feature: Provider updates that finished before the app connected are not announced
 settings/updates.feature: Release notes are shown as plain short lines

@@ -91,6 +91,9 @@ base64 = "0.23"
 # The SnapShot shortcut's portal id (snap_shot/portal.rs), as desktop-qt's
 # QCryptographicHash.
 sha2 = "0.10"
+# The release signatures an update must carry (desktop_update.rs): minisign,
+# the release key compiled in from release/minisign.pub.
+minisign-verify = "=0.3.0"
 # The single-instance socket's name, desktop-qt's SHA-1 of the state directory.
 sha1_smol = "1"
 # The update feed and its downloads (controllers/desktop_update.rs), the
@@ -164,6 +167,10 @@ proptest = "1.11"
 # The fake notification service's signal bodies (tests/notifications.rs).
 serde.workspace = true
 tempfile = "3"
+# Throwaway minisign signatures for the update tests
+# (tests/support/minisign.rs): Ed25519 over a BLAKE2b-512 prehash.
+ring = "=0.17.14"
+blake2 = "=0.10.6"
 # The features runner's fake MC (tests/features/fake_mc.rs): a protocol 3
 # server on loopback, as hal_c2_mc's own tests fake one.
 tokio = { version = "1.53", features = ["rt", "net", "time", "sync", "macros", "io-util"] }

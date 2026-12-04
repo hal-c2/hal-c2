@@ -32,7 +32,7 @@ fn native_and_qml_singletons_share_the_module() {
     )];
     let (engine, root) = shell_with(&files, &qmldirs, Rc::new(Disconnected::default()));
     let seen = text(&engine, root, "seen");
-    assert_eq!(seen, format!("home/{}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(seen, format!("home/{}", hal_c2_shell::APP_VERSION));
 }
 
 #[test]
