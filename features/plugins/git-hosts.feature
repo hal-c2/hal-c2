@@ -1,4 +1,5 @@
 # Sources:
+#   docs/user/github.md, docs/user/forgejo.md
 #   plugins/github/plugin.json, plugins/github/mc/github.ex (the GitHub package on the GitHost kind)
 #   plugins/forgejo/plugin.json, plugins/forgejo/mc/forgejo.ex (the Forgejo package on the GitHost kind)
 #   apps/server-ex/lib/hal_c2/plugins/kinds.ex (HalC2.Plugins.GitHost)
@@ -46,6 +47,20 @@ Feature: Git hosting as bundled plugins
     When the user turns the "github" plugin on
     Then the project's pull requests can be browsed again
     And its linked pull requests and subscriptions are still there
+
+  # Proven at the MC by apps/server-ex/test/hal_c2/pull_requests/wakes_gate_test.exs
+  # and apps/server-ex/prop/hal_c2/pull_request_wakes_prop_test.exs; no step
+  # drives a linked thread against the real packages yet.
+  @mc @backlog
+  Scenario: News recorded before a host plugin was turned off does not wake its thread
+    Given a thread linked to a pull request on GitHub
+    And the MC has read news of it the thread has not been told
+    When the user turns the "github" plugin off
+    And the thread becomes idle
+    Then the thread is not woken
+    And its link and subscription are still there
+    When the user turns the "github" plugin on
+    Then the thread is woken with that news
 
   @mc @backlog
   Scenario: Local git works with both host plugins off

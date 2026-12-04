@@ -9,6 +9,9 @@ defmodule HalC2.PullRequestHostGatePropTest do
   its projects, with the same answers. The packages shipping bundled
   and running by default is in
   `test/hal_c2/pull_requests/host_plugin_gate_test.exs`.
+
+  Each case runs against its own Settings and Plugins in its own scratch
+  home (`HalC2.Prop`), so a switch one case left is no other case's start.
   """
 
   use ExUnit.Case, async: false
@@ -17,48 +20,26 @@ defmodule HalC2.PullRequestHostGatePropTest do
   alias HalC2.Plugins
   alias HalC2.PullRequests
 
-  @moduletag :tmp_dir
   @moduletag capture_log: true
 
   @packages Path.expand("../../../../plugins", __DIR__)
-  @keys [:bundled_plugins, :bundled_packages, :bundled_packages_dir]
   @hosts ["github", "forgejo"]
-
-  setup %{tmp_dir: dir} do
-    saved = Map.new(@keys, &{&1, Application.fetch_env(:hal_c2, &1)})
-
-    on_exit(fn ->
-      for {key, value} <- saved do
-        case value do
-          {:ok, value} -> Application.put_env(:hal_c2, key, value)
-          :error -> Application.delete_env(:hal_c2, key)
-        end
-      end
-    end)
-
-    Application.put_env(:hal_c2, :home, dir)
-    Application.put_env(:hal_c2, :settings_check_ms, nil)
-    Application.put_env(:hal_c2, :bundled_plugins, [])
-    Application.put_env(:hal_c2, :bundled_packages, @hosts)
-    Application.put_env(:hal_c2, :bundled_packages_dir, @packages)
-    start_supervised!(HalC2.Settings)
-    start_supervised!(Plugins)
-    :ok
-  end
 
   property "the gate follows each host plugin's own switch, and only its own" do
     forall ops <- list({elements(@hosts), boolean()}) do
-      for id <- @hosts, do: switch(id, false)
+      in_case(fn ->
+        for id <- @hosts, do: switch(id, false)
 
-      expected =
-        Enum.reduce(ops, Map.new(@hosts, &{&1, false}), fn {id, on?}, model ->
-          switch(id, on?)
-          Map.put(model, id, on?)
-        end)
+        expected =
+          Enum.reduce(ops, Map.new(@hosts, &{&1, false}), fn {id, on?}, model ->
+            switch(id, on?)
+            Map.put(model, id, on?)
+          end)
 
-      Enum.all?(@hosts, &(PullRequests.host_plugin_on?(&1) == expected[&1])) and
-        PullRequests.host_plugin_on?("gitlab") and
-        PullRequests.host_plugin_on?("unknown")
+        Enum.all?(@hosts, &(PullRequests.host_plugin_on?(&1) == expected[&1])) and
+          PullRequests.host_plugin_on?("gitlab") and
+          PullRequests.host_plugin_on?("unknown")
+      end)
     end
   end
 
@@ -66,20 +47,37 @@ defmodule HalC2.PullRequestHostGatePropTest do
     forall {ops, kinds} <-
              {list({elements(@hosts), boolean()}),
               list(elements(@hosts ++ ["gitlab", "unknown"]))} do
-      for id <- @hosts, do: switch(id, false)
+      in_case(fn ->
+        for id <- @hosts, do: switch(id, false)
 
-      expected =
-        Enum.reduce(ops, Map.new(@hosts, &{&1, false}), fn {id, on?}, model ->
-          switch(id, on?)
-          Map.put(model, id, on?)
-        end)
+        expected =
+          Enum.reduce(ops, Map.new(@hosts, &{&1, false}), fn {id, on?}, model ->
+            switch(id, on?)
+            Map.put(model, id, on?)
+          end)
 
-      projects = Enum.map(kinds, &%{kind: &1})
-      gates = PullRequests.host_plugin_gates(projects)
-      served = kinds |> Enum.uniq() |> Enum.filter(&(&1 in @hosts))
+        projects = Enum.map(kinds, &%{kind: &1})
+        gates = PullRequests.host_plugin_gates(projects)
+        served = kinds |> Enum.uniq() |> Enum.filter(&(&1 in @hosts))
 
-      gates == Map.new(served, &{&1, expected[&1]})
+        gates == Map.new(served, &{&1, expected[&1]})
+      end)
     end
+  end
+
+  # One case's own home and services, stopped before the case returns
+  # (`prop/README.md`): PropEr runs it in a process of its own, where
+  # ExUnit's `start_supervised` is unavailable.
+  defp in_case(fun) do
+    HalC2.Prop.scratch_home("pull-request-host-gate")
+    HalC2.Prop.put_env(:settings_check_ms, nil)
+    HalC2.Prop.put_env(:bundled_plugins, [])
+    HalC2.Prop.put_env(:bundled_packages, @hosts)
+    HalC2.Prop.put_env(:bundled_packages_dir, @packages)
+    HalC2.Prop.start_services([HalC2.Settings, Plugins])
+    result = fun.()
+    HalC2.Prop.stop_services()
+    result
   end
 
   defp switch(id, true),
