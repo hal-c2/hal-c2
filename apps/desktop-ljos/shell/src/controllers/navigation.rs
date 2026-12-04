@@ -1,6 +1,6 @@
 //! `route`, desktop-qt's NavigationController: what the window's centre
-//! shows (home, a thread, a draft, settings, pull requests, usage) and the
-//! way back and forward.
+//! shows (home, a thread, a draft, settings, pull requests, usage, Space,
+//! flows) and the way back and forward.
 //!
 //! The route is kept in the window's `shell-route.json`
 //! ([`controller::state_file`]) after every change and read back when the
@@ -80,6 +80,7 @@ pub enum Route {
     PullRequests,
     Usage,
     Space,
+    Flows,
 }
 
 impl Route {
@@ -92,6 +93,7 @@ impl Route {
             Route::PullRequests => "pullRequests",
             Route::Usage => "usage",
             Route::Space => "space",
+            Route::Flows => "flows",
         }
     }
 
@@ -111,6 +113,7 @@ impl Route {
             "pullRequests" => Some(Route::PullRequests),
             "usage" => Some(Route::Usage),
             "space" => Some(Route::Space),
+            "flows" => Some(Route::Flows),
             _ => None,
         }
     }
@@ -666,6 +669,7 @@ impl Navigation {
             Route::PullRequests => "Pull requests".into(),
             Route::Usage => "Usage".into(),
             Route::Space => "Spaces".into(),
+            Route::Flows => "Flows".into(),
             Route::Home => String::new(),
         };
         let plugin = thread.filter(|t| !t.plugin_id.is_empty()).map_or(

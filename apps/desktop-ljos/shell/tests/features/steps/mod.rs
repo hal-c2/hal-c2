@@ -53,6 +53,8 @@ pub mod files_identity;
 pub mod files_media;
 pub mod files_viewer;
 pub mod files_workspace;
+pub mod flows;
+pub mod flows_fake;
 pub mod git;
 pub mod header;
 pub mod idle;
@@ -233,6 +235,7 @@ pub fn register(steps: &mut Steps) {
     file_colour::register(steps);
     files_media::register(steps);
     files_viewer::register(steps);
+    flows::register(steps);
     git::register(steps);
     header::register(steps);
     idle::register(steps);
