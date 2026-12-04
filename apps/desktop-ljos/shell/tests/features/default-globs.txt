@@ -350,6 +350,7 @@ mc/platform/storage-layout.feature:The desktop app's home directory outranks*
 mc/platform/storage-layout.feature:The desktop app's control socket lives*
 mc/platform/storage-layout.feature:The desktop app on Windows keeps*
 mc/platform/storage-layout.feature:The desktop app a developer builds uses*
+mc/platform/storage-layout.feature:Each of the desktop app's files lives*
 mc/orchestration/runs.feature:A failed turn keeps the output*
 mc/orchestration/runs.feature:A provider retry is recorded*
 mc/orchestration/queue-and-steering.feature:A usage limit keeps the queue*

@@ -975,6 +975,9 @@ mc/platform/openshell.feature: Settings says when the MC could not answer, and c
 mc/platform/openshell.feature: Settings says which machines take the reviews that need a sandbox
 mc/platform/openshell.feature: Settings shows whether review sandboxes can run, and what to fix
 mc/platform/openshell.feature: Settings' actions are off on a device that cannot manage the MC's machine
+mc/platform/storage-layout.feature: Each of the desktop app's files lives in the kind it belongs to [the user's extra QML modules, ~/.config/hal-c2/shell/qml]
+mc/platform/storage-layout.feature: Each of the desktop app's files lives in the kind it belongs to [the user's shell theme, ~/.config/hal-c2/shell/theme.json]
+mc/platform/storage-layout.feature: Each of the desktop app's files lives in the kind it belongs to [the user's shell, ~/.config/hal-c2/shell/shell.qml]
 mc/platform/storage-layout.feature: The desktop app a developer builds uses the development profile
 mc/platform/storage-layout.feature: The desktop app on Windows keeps its named pipe
 mc/platform/storage-layout.feature: The desktop app's control socket lives in the runtime directory [XDG_RUNTIME_DIR is "/run/user/1000", /run/user/1000/hal-c2]
