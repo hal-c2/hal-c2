@@ -12,11 +12,20 @@
 //! it; and once every save is answered and every listing heard, what the
 //! capture controller reads is what its MC holds, with nothing left
 //! pending. So a save is never left shadowing the MC, and a refused one
-//! never sticks. With nothing else changing the MC, every read at every
-//! step is what the user last saved, or else what the take-over first
-//! moved, or else what the MC started with: a listing that comes after the
-//! answer never shows an older value, and the take-over never writes over
-//! a key the user saved.
+//! never sticks.
+//!
+//! On one MC, whatever another client saves meanwhile, a key reads what
+//! this device last saved while a save the MC has not answered carries
+//! it; once the MC took that save, what its answer says the MC holds until
+//! the listing shows it; and from then on the listing, even while the
+//! take-over's fill still carries the key (the user's saves queued before
+//! the take-over started go before the fill).
+//!
+//! With nothing else changing the MC, every read at every step is what the
+//! user last saved, or else what the take-over first moved, or else what
+//! the MC started with: a listing that comes after the answer never shows
+//! an older value, and the take-over never writes over a key the user
+//! saved.
 //!
 //! And the take-over of a device's old rows: whatever the plugin has saved
 //! (a saved default included) is kept whatever its listing says, every key
@@ -53,6 +62,9 @@ enum Op {
         env: usize,
         answer: bool,
     },
+    /// Another client's save lands on the MC, which lists it. Its values
+    /// (3 to 5) are never this device's (0 to 2), so a value of this
+    /// device's left showing over it is seen.
     Elsewhere {
         env: usize,
         key: usize,
@@ -68,40 +80,85 @@ enum Op {
     },
 }
 
-fn op(refusals: bool, others: bool) -> impl Strategy<Value = Op> {
+/// Steps; without `refusals` every save is taken, without `elsewhere` no
+/// other client changes the MC, and without `moves` the client stays on
+/// the first MC and the plugin listed.
+fn op(refusals: bool, elsewhere: bool, moves: bool) -> impl Strategy<Value = Op> {
     let ok = if refusals {
         any::<bool>().boxed()
     } else {
         Just(true).boxed()
     };
+    let envs = if moves { ENVS.len() } else { 1 };
     let save = (0..KEYS.len(), 0..3u8).prop_map(|(key, value)| Op::Save { key, value });
     let take_over = proptest::array::uniform3(0..3u8).prop_map(|rows| Op::TakeOver { rows });
-    let handle = (0..ENVS.len(), ok).prop_map(|(env, ok)| Op::Handle { env, ok });
-    let deliver =
-        (0..ENVS.len(), any::<bool>()).prop_map(|(env, answer)| Op::Deliver { env, answer });
-    if !others {
-        return prop_oneof![4 => save, 1 => take_over, 4 => handle, 6 => deliver].boxed();
+    let handle = (0..envs, ok).prop_map(|(env, ok)| Op::Handle { env, ok });
+    let deliver = (0..envs, any::<bool>()).prop_map(|(env, answer)| Op::Deliver { env, answer });
+    let other = (0..envs, 0..KEYS.len(), 3..6u8).prop_map(|(env, key, value)| Op::Elsewhere {
+        env,
+        key,
+        value,
+    });
+    match (elsewhere, moves) {
+        (false, _) => prop_oneof![4 => save, 1 => take_over, 4 => handle, 6 => deliver].boxed(),
+        (true, false) => {
+            prop_oneof![4 => save, 1 => take_over, 4 => handle, 6 => deliver, 2 => other].boxed()
+        }
+        (true, true) => prop_oneof![
+            4 => save,
+            1 => take_over,
+            4 => handle,
+            6 => deliver,
+            2 => other,
+            1 => (0..ENVS.len()).prop_map(|env| Op::Switch { env }),
+            1 => (0..ENVS.len()).prop_map(|env| Op::Unlist { env }),
+        ]
+        .boxed(),
     }
-    prop_oneof![
-        4 => save,
-        1 => take_over,
-        4 => handle,
-        6 => deliver,
-        2 => (0..ENVS.len(), 0..KEYS.len(), 0..3u8).prop_map(|(env, key, value)| Op::Elsewhere {
-            env,
-            key,
-            value
-        }),
-        1 => (0..ENVS.len()).prop_map(|env| Op::Switch { env }),
-        1 => (0..ENVS.len()).prop_map(|env| Op::Unlist { env }),
-    ]
-    .boxed()
 }
+
+/// The plugin's first listing on one MC: the user saves a few settings,
+/// one going out and the rest queued, as the take-over of the device's old
+/// rows starts, then saves more, so the user's saves go before the fill;
+/// then the MC works through them while another client saves too.
+fn startup() -> impl Strategy<Value = Vec<Op>> {
+    let saves = |n| {
+        proptest::collection::vec(
+            (0..KEYS.len(), 0..3u8).prop_map(|(key, value)| Op::Save { key, value }),
+            n,
+        )
+    };
+    let take_over = proptest::array::uniform3(0..3u8).prop_map(|rows| Op::TakeOver { rows });
+    let then = prop_oneof![
+        1 => (0..KEYS.len(), 0..3u8).prop_map(|(key, value)| Op::Save { key, value }),
+        1 => proptest::array::uniform3(0..3u8).prop_map(|rows| Op::TakeOver { rows }),
+        4 => Just(Op::Handle { env: 0, ok: true }),
+        6 => any::<bool>().prop_map(|answer| Op::Deliver { env: 0, answer }),
+        3 => (0..KEYS.len(), 3..6u8).prop_map(|(key, value)| Op::Elsewhere { env: 0, key, value }),
+    ];
+    (
+        saves(2..5),
+        take_over,
+        saves(1..3),
+        proptest::collection::vec(then, 16..48),
+    )
+        .prop_map(|(mut ops, take_over, after, then)| {
+            ops.push(take_over);
+            ops.extend(after);
+            ops.extend(then);
+            ops
+        })
+}
+
+/// An answer to save `attempt`: what the MC holds and its revision when
+/// it took the save, and the keys the save carried.
+type Answer = (u64, Option<(Json, u64)>, Vec<String>);
 
 /// One MC: what it holds, what was ever saved to it (its settings
 /// document), its settings revision, the saves that reached it, and the
 /// listings and answers it has sent that the client has yet to hear, each
-/// with the revision it was sent at.
+/// with the revision it was sent at (an answer also with the keys its save
+/// carried).
 #[derive(Default)]
 struct Mc {
     held: Map<String, Json>,
@@ -109,7 +166,7 @@ struct Mc {
     revision: u64,
     saves: VecDeque<Save>,
     listings: VecDeque<(Json, u64)>,
-    answers: VecDeque<(u64, Option<(Json, u64)>)>,
+    answers: VecDeque<Answer>,
 }
 
 impl Mc {
@@ -143,11 +200,23 @@ struct Carried {
     waiting: bool,
 }
 
+/// A save the MC took and whose answer the client heard before any listing
+/// showing it: what the answer says the MC holds, at its revision, for the
+/// keys the save carried.
+struct Answered {
+    revision: u64,
+    held: Json,
+    keys: Vec<String>,
+}
+
 struct World {
     pending: PendingSettings,
     mcs: [Mc; 2],
-    /// The listing the client last heard from each MC.
+    /// The listing the client last heard from each MC, and its revision.
     heard: [Json; 2],
+    heard_revision: [u64; 2],
+    /// On each MC, the save taken and answered that no listing heard shows.
+    answered: [Option<Answered>; 2],
     current: usize,
     /// Each key's values saved or taken over, oldest first: the save each
     /// goes with, the value, and whether that save is still to be answered
@@ -166,6 +235,8 @@ impl World {
             pending: PendingSettings::default(),
             mcs: [mc(), mc()],
             heard: [start.clone(), start],
+            heard_revision: [0; 2],
+            answered: [None, None],
             current: 0,
             carried: HashMap::new(),
         }
@@ -243,10 +314,11 @@ impl World {
                     mc.take(save.settings.as_object().unwrap(), save.fill);
                     (Json::Object(mc.held.clone()), mc.revision)
                 });
-                self.mcs[env].answers.push_back((save.attempt, taken));
+                let keys = save.settings.as_object().unwrap().keys().cloned().collect();
+                self.mcs[env].answers.push_back((save.attempt, taken, keys));
             }
             Op::Deliver { env, answer: true } => {
-                if let Some((attempt, taken)) = self.mcs[env].answers.pop_front() {
+                if let Some((attempt, taken, keys)) = self.mcs[env].answers.pop_front() {
                     assert!(self.pending.waiting(ENVS[env], attempt));
                     if taken.is_none() {
                         for ((on, _), carried) in self.carried.iter_mut() {
@@ -254,6 +326,15 @@ impl World {
                                 carried.retain(|c| !c.waiting || c.attempt != attempt);
                             }
                         }
+                    }
+                    if let Some((held, revision)) = &taken
+                        && *revision > self.heard_revision[env]
+                    {
+                        self.answered[env] = Some(Answered {
+                            revision: *revision,
+                            held: held.clone(),
+                            keys,
+                        });
                     }
                     let taken = taken
                         .as_ref()
@@ -265,6 +346,8 @@ impl World {
                 if let Some((listing, revision)) = self.mcs[env].listings.pop_front() {
                     self.pending.listed(ENVS[env], revision);
                     self.heard[env] = listing;
+                    self.heard_revision[env] = revision;
+                    self.answered[env].take_if(|a| a.revision <= revision);
                 }
             }
             Op::Elsewhere { env, key, value } => {
@@ -276,6 +359,7 @@ impl World {
             Op::Unlist { env } => {
                 self.pending.unlisted(ENVS[env]);
                 self.mcs[env].relist();
+                self.answered[env] = None;
             }
         }
         self.flush();
@@ -288,19 +372,27 @@ impl World {
         }
     }
 
-    /// With only this device saving to one MC: a key whose newest value is
-    /// still to be answered reads it, so a refused save never shows over a
-    /// fill that carries its key, nor over a newer save.
+    /// On one MC, whatever other clients save to it: a key whose newest
+    /// value is still to be answered reads it, so a refused save never
+    /// shows over a fill that carries its key, nor over a newer save. Any
+    /// other key reads what the MC held when it took a save carrying the
+    /// key, until a listing shows that save, and then the listing: a save
+    /// the MC took never shows over a newer listing, even while the
+    /// take-over's fill still carries its key.
     fn reads_what_is_pending(&self) -> Result<(), String> {
+        let env = self.current;
         for key in KEYS {
             let newest = self
                 .carried
-                .get(&(self.current, key.to_owned()))
+                .get(&(env, key.to_owned()))
                 .and_then(|carried| carried.last());
-            if let Some(c) = newest.filter(|c| c.waiting)
-                && self.read(key) != c.value
-            {
-                return Err(format!("{key} reads {} for {}", self.read(key), c.value));
+            let expected = match (newest, &self.answered[env]) {
+                (Some(c), _) if c.waiting => &c.value,
+                (_, Some(a)) if a.keys.iter().any(|k| k == key) => &a.held[key],
+                _ => &self.heard[env][key],
+            };
+            if self.read(key) != *expected {
+                return Err(format!("{key} reads {} for {expected}", self.read(key)));
             }
         }
         Ok(())
@@ -339,7 +431,7 @@ proptest! {
 
     #[test]
     fn once_the_mc_is_heard_out_it_governs(
-        ops in proptest::collection::vec(op(true, true), 0..48),
+        ops in proptest::collection::vec(op(true, true, true), 0..48),
         answers_first in any::<bool>(),
     ) {
         let mut world = World::new();
@@ -373,8 +465,22 @@ proptest! {
     }
 
     #[test]
-    fn a_refused_save_gives_way_to_what_is_still_pending(
-        ops in proptest::collection::vec(op(true, false), 0..48),
+    fn a_key_reads_what_is_pending_then_what_the_mc_holds(
+        ops in proptest::collection::vec(op(true, true, false), 0..48),
+        answers_first in any::<bool>(),
+    ) {
+        let mut world = World::new();
+        for op in &ops {
+            world.apply(op);
+            world.reads_what_is_pending().map_err(|e| TestCaseError::fail(format!("{e} after {ops:?}")))?;
+        }
+        world.drain(answers_first);
+        prop_assert!(world.pending.is_empty());
+    }
+
+    #[test]
+    fn a_taken_save_gives_its_key_to_the_listing_while_the_fill_carries_it(
+        ops in startup(),
         answers_first in any::<bool>(),
     ) {
         let mut world = World::new();
@@ -388,7 +494,7 @@ proptest! {
 
     #[test]
     fn the_last_value_saved_is_the_one_read_at_every_step(
-        ops in proptest::collection::vec(op(false, false), 0..48),
+        ops in proptest::collection::vec(op(false, false, false), 0..48),
         answers_first in any::<bool>(),
     ) {
         let mut world = World::new();
