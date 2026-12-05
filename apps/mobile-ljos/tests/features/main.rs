@@ -14,7 +14,11 @@
 //!
 //! Globs are relative to features/ and may name scenarios after a colon
 //! (`mobile/pairing-and-environments.feature:First launch*`);
-//! HAL_C2_FEATURES (space separated) does the same. `--backlog` (or
+//! HAL_C2_FEATURES (space separated) does the same.
+//! HAL_C2_FEATURES_SHARD=`k/n` keeps the k-th of n shares of the scope,
+//! split by a hash of each scenario's id, so every scenario (and every
+//! RATCHET id gone missing) lands in exactly one share: CI's shards.
+//! `--backlog` (or
 //! HAL_C2_BACKLOG=1) runs the @backlog and @backlog-mobile scenarios
 //! instead, as mobile-qt's runner does.
 //!
@@ -126,6 +130,23 @@ fn default_globs() -> Vec<String> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(str::to_owned)
         .collect()
+}
+
+/// HAL_C2_FEATURES_SHARD's `k/n` (k from 1), when set.
+fn shard() -> Option<(u64, u64)> {
+    let value = std::env::var("HAL_C2_FEATURES_SHARD").ok()?;
+    let (k, n) = value.trim().split_once('/')?;
+    let (k, n) = (k.parse().ok()?, n.parse().ok()?);
+    (1..=n).contains(&k).then_some((k, n))
+}
+
+/// Whether `id` is in the share `(k, n)`: FNV-1a of the id, so the split
+/// stays put from one run and toolchain to the next.
+fn in_shard(id: &str, (k, n): (u64, u64)) -> bool {
+    let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    hash % n == k - 1
 }
 
 enum Verdict {
@@ -309,6 +330,18 @@ fn main() -> ExitCode {
             if *n == 1 { row } else { format!("{row} #{n}") }
         })
         .collect();
+    let shard = shard();
+    if std::env::var("HAL_C2_FEATURES_SHARD").is_ok_and(|v| !v.trim().is_empty()) && shard.is_none()
+    {
+        eprintln!("HAL_C2_FEATURES_SHARD is not k/n with 1 <= k <= n");
+        return ExitCode::FAILURE;
+    }
+    let mine = |id: &str| shard.is_none_or(|shard| in_shard(id, shard));
+    let (scenarios, ids): (Vec<_>, Vec<_>) = scenarios
+        .into_iter()
+        .zip(ids)
+        .filter(|(_, id)| mine(id))
+        .unzip();
     if args.list {
         for id in &ids {
             println!("{id}");
@@ -399,7 +432,8 @@ fn main() -> ExitCode {
     let regressed: Vec<&String> = held
         .iter()
         .filter(|id| {
-            !passing.contains(*id)
+            mine(id)
+                && !passing.contains(*id)
                 && (whole
                     || ran.contains(id)
                     || (!args.backlog && wanted_by(id, &globs, &features)))
