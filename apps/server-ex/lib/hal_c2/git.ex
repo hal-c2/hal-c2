@@ -136,25 +136,36 @@ defmodule HalC2.Git do
     caller = self()
 
     watcher =
-      spawn(fn ->
-        ref = Process.monitor(caller)
-        watch_loop(watch, max_write, key, before, flag, ref)
-      end)
+      HalC2.Pump.spawn(__MODULE__, %{
+        watch: watch,
+        max_write: max_write,
+        key: key,
+        before: before,
+        flag: flag,
+        caller: caller,
+        ref: nil
+      })
 
     {watcher, flag, before}
   end
 
-  defp watch_loop(watch, max_write, key, before, flag, ref) do
-    receive do
-      {:DOWN, ^ref, :process, _pid, _reason} -> :ok
-    after
-      1_000 ->
-        if watched_bytes(watch) - before > max_write do
-          :atomics.put(flag, 1, 1)
-          stop_children(key)
-        else
-          watch_loop(watch, max_write, key, before, flag, ref)
-        end
+  @doc false
+  # `HalC2.Pump`'s step for `watch_writes/3`'s watcher: it watches the caller first,
+  # then looks at the growth once a second until the caller ends or the bound is passed.
+  def step(%{caller: caller} = watcher, :start),
+    do: {:receive, %{DOWN: true}, 1_000, %{watcher | ref: Process.monitor(caller)}}
+
+  def step(%{ref: ref}, {:message, {:DOWN, ref, :process, _pid, _reason}}), do: {:done, :ok}
+
+  def step(watcher, {:message, _other}), do: {:receive, %{DOWN: true}, 1_000, watcher}
+
+  def step(watcher, :timeout) do
+    if watched_bytes(watcher.watch) - watcher.before > watcher.max_write do
+      :atomics.put(watcher.flag, 1, 1)
+      stop_children(watcher.key)
+      {:done, :ok}
+    else
+      {:receive, %{DOWN: true}, 1_000, watcher}
     end
   end
 
