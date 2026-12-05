@@ -17,11 +17,16 @@ defmodule HalC2.Flows.GitHubPoll do
   was armed, read from the registry after GitHub answered, so a node armed
   during a look is in it from its own moment. A node whose record names it but
   whose Live is not running (the flows starting, a Live that crashed) is woken
-  first, and until it is armed a look of its repository keeps the cursor. Each feed pages back until it
-  reaches the cursor (`GitHubEvents`), or with none yet the earliest moment a
-  node listens from, at most `@max_pages` pages a look. A feed with more left
-  keeps where it got to beside the cursor and the next look carries on from
-  there; the cursor moves only once the whole range is read. A look whose events
+  first, and until it is armed a look of its repository keeps the cursor.
+
+  The cursor holds, for each feed, the highest id read and the ids read within
+  `@overlap_s` of the newest row read, as GitHub can show a row a little after a
+  newer one: a row is new past the highest id, or inside that window when no
+  look read it. Each feed pages back through what may be new, or with no cursor
+  yet to the earliest moment a node listens from, at most `@max_pages` pages a
+  look. A feed with more left keeps where it got to beside the cursor and the
+  next look carries on from there; the cursor moves only once the whole range is
+  read. A look whose events
   were not all taken (a Live that did not answer, a comment's item GitHub would
   not send) keeps the cursor where it was, and the next look delivers them
   again under the same receipt keys, so nothing starts twice. The watches are
@@ -56,11 +61,12 @@ defmodule HalC2.Flows.GitHubPoll do
   # back this far behind the newest time seen, and the ids drop the repeats.
   @overlap_s 600
 
-  # Each feed: its name, the cursor's id field and the time it asks `since`.
+  # Each feed: its name, the cursor's id field, the time it asks `since`, and
+  # the ids it read within `@overlap_s` of its newest row, as `[[id, unix]]`.
   @feeds [
-    {"issues", "number", "at"},
-    {"comments", "comment", "commentAt"},
-    {"events", "event", nil}
+    {"issues", "number", "at", "recentNumbers"},
+    {"comments", "comment", "commentAt", "recentComments"},
+    {"events", "event", nil, "recentEvents"}
   ]
 
   @oldest_first "GitHub listed its issue events oldest first, and HAL-C2 reads them " <>
@@ -98,7 +104,7 @@ defmodule HalC2.Flows.GitHubPoll do
     # (tests stilling the clock) sets this one too.
     first = Application.get_env(:hal_c2, :flow_github_poll_ms, 1_000)
     Process.send_after(self(), :tick, first)
-    {:ok, %{watches: watches, polled: %{}, etags: %{}, errors: %{}, shown: nil}}
+    {:ok, %{watches: watches, polled: %{}, etags: %{}, errors: %{}, shown: []}}
   end
 
   @impl true
@@ -221,7 +227,8 @@ defmodule HalC2.Flows.GitHubPoll do
   end
 
   # Each armed flow shows the first error among the repositories it watches,
-  # or none; a flow no longer watching any is cleared.
+  # or none; a flow no longer watching any is cleared. What a flow shows is read
+  # from the flow, as turning it off clears it behind the poller's back.
   defp show(state, watching) do
     wanted =
       for {key, %{watching: entries}} <- Enum.sort_by(watching, &elem(&1, 0)),
@@ -230,20 +237,11 @@ defmodule HalC2.Flows.GitHubPoll do
         acc -> Map.update(acc, flow_id, state.errors[key], &(&1 || state.errors[key]))
       end
 
-    shown = state.shown || %{}
+    for flow_id <- Enum.uniq(Map.keys(wanted) ++ state.shown),
+        (Flows.get(flow_id) || %{})["triggerError"] != wanted[flow_id],
+        do: Flows.set_trigger_error(flow_id, wanted[flow_id])
 
-    gone =
-      for {flow_id, message} <- shown,
-          message != nil,
-          not Map.has_key?(wanted, flow_id),
-          into: %{},
-          do: {flow_id, nil}
-
-    for {flow_id, message} <- Map.merge(wanted, gone),
-        state.shown == nil or Map.get(shown, flow_id) != message,
-        do: Flows.set_trigger_error(flow_id, message)
-
-    %{state | shown: wanted}
+    %{state | shown: Map.keys(wanted)}
   end
 
   defp look(state, key, %{repo: repo, watching: watching}) do
@@ -251,7 +249,7 @@ defmodule HalC2.Flows.GitHubPoll do
 
     floor =
       watching
-      |> Enum.map(fn {_, _, _, {_, since}} -> since end)
+      |> Enum.map(fn {_, _, _, {_, since, _}} -> since end)
       |> Enum.min_by(&GitHubEvents.unix/1)
 
     with :on <- plugin(),
@@ -260,12 +258,12 @@ defmodule HalC2.Flows.GitHubPoll do
 
       events =
         GitHubEvents.derive(
-          (state.watches[key] || %{})["cursor"],
           Enum.map(rows["issues"], &GitHubEvents.item(&1, repository)),
           Enum.map(rows["comments"], &GitHubEvents.comment(&1, repository)),
           rows["events"]
           |> Enum.map(&GitHubEvents.labelled(&1, repository))
-          |> Enum.reject(&is_nil/1)
+          |> Enum.reject(&is_nil/1),
+          Enum.map(rows["known issues"], &GitHubEvents.item(&1, repository))
         )
 
       # Who listens now, not when the look began: a node armed while GitHub
@@ -308,7 +306,7 @@ defmodule HalC2.Flows.GitHubPoll do
   defp deliver(repo, listeners, events) do
     Enum.reduce_while(events, {:ok, %{}}, fn event, {:ok, items} ->
       hearing =
-        for {_, _, config, {_, since}} = entry <- listeners,
+        for {_, _, config, {_, since, _}} = entry <- listeners,
             GitHubEvents.heard_since?(event, since),
             Nodes.GitHub.hears_kind?(config, event["kind"]),
             do: entry
@@ -329,11 +327,21 @@ defmodule HalC2.Flows.GitHubPoll do
   defp fire_all(repo, event, hearing) do
     Enum.reduce_while(hearing, :ok, fn {flow_id, node_id, config, arm}, :ok ->
       if Nodes.GitHub.hears?(config, event) do
+        key = Nodes.GitHub.key(node_id, repo, event)
+
+        # A label put on as its item opened is the opening's, until that label
+        # was taken as one already (`Nodes.GitHub.opening/3`).
+        also =
+          case Nodes.GitHub.opening(node_id, repo, event) do
+            {opening, claim} -> if Live.receipt(flow_id, claim), do: [], else: [opening, claim]
+            nil -> []
+          end
+
         case fire(flow_id, %{
                node_id: node_id,
                payload: event,
-               key: Nodes.GitHub.key(node_id, repo, event),
-               also: Nodes.GitHub.opening_keys(node_id, repo, event),
+               key: key,
+               also: also,
                arm: arm,
                summary: Nodes.GitHub.text(event),
                coalesce: false
@@ -413,16 +421,18 @@ defmodule HalC2.Flows.GitHubPoll do
 
     Enum.reduce_while(@feeds, {:ok, %{}, %{"cursor" => cursor}, etags}, fn feed,
                                                                            {:ok, rows, next, tags} ->
-      {name, _id, _at} = feed
+      {name, _id, _at, _recent} = feed
 
       case read_feed(repo, feed, cursor, ranges[name], floor, tags[name]) do
-        {:ok, read, {:done, fields, tag}} ->
+        {:ok, {new, known}, {:done, fields, tag}} ->
           next = update_in(next, ["cursor"], &Map.merge(&1, fields))
-          {:cont, {:ok, Map.put(rows, name, read), next, Map.put(tags, name, tag)}}
+          rows = rows |> Map.put(name, new) |> Map.put("known " <> name, known)
+          {:cont, {:ok, rows, next, Map.put(tags, name, tag)}}
 
-        {:ok, read, {:more, range}} ->
+        {:ok, {new, known}, {:more, range}} ->
           next = Map.update(next, "range", %{name => range}, &Map.put(&1, name, range))
-          {:cont, {:ok, Map.put(rows, name, read), next, tags}}
+          rows = rows |> Map.put(name, new) |> Map.put("known " <> name, known)
+          {:cont, {:ok, rows, next, tags}}
 
         {:error, _} = error ->
           {:halt, error}
@@ -430,45 +440,67 @@ defmodule HalC2.Flows.GitHubPoll do
     end)
   end
 
-  # One feed: the rows it has not read in this range, and either `{:done,
+  # One feed: the rows it has not read in this range, as `{new, read before}`
+  # (by an earlier look, which a comment may still be on), and either `{:done,
   # cursor fields, etag}` once it reached the cursor (or with none, the floor) or
   # ran out of pages, or `{:more, range}` to carry on from. A range keeps the
   # page it got to, the lowest id it read (pages shift as new rows come in at the
   # top, so what is at or above it was read), the `since` it asked with and the
-  # highest it saw, which the cursor becomes once the range is whole.
-  defp read_feed(repo, {name, id_field, at_field}, cursor, range, floor, etag) do
+  # cursor's fields so far, which the cursor becomes once the range is whole.
+  defp read_feed(
+         repo,
+         {name, id_field, at_field, recent_field} = feed,
+         cursor,
+         range,
+         floor,
+         etag
+       ) do
     seen = cursor[id_field]
     since = if range, do: range["since"], else: since(at_field && (cursor[at_field] || floor))
     endpoint = endpoint(repo, name, since)
-    # A range carries on from the page before where it stopped: a row deleted
-    # above shifts later rows up one page, and that page holds them. What was
-    # read already is at or above `low`, so it is not read twice.
-    first = if range, do: max(range["page"] - 1, 1), else: 1
     low = range && range["low"]
     from = (GitHubEvents.unix(floor) || 0) - @overlap_s
+    recent = cursor[recent_field] || []
+    read = MapSet.new(recent, &hd/1)
+    window = recent |> Enum.map(&List.last/1) |> Enum.max(fn -> nil end)
+    window = window && window - @overlap_s
+    made = &(GitHubEvents.unix(&1["created_at"]) || 0)
 
-    newer? = fn row ->
+    # What may be new: past the cursor or inside its window; with no cursor
+    # yet, made since the floor.
+    reach? = fn row ->
       if seen,
-        do: row_id(name, row) > seen,
-        else: (GitHubEvents.unix(row["created_at"]) || 0) >= from
+        do: row_id(name, row) > seen or (window != nil and made.(row) >= window),
+        else: made.(row) >= from
     end
 
     fresh? = fn row ->
       is_integer(row_id(name, row)) and (low == nil or row_id(name, row) < low)
     end
 
-    tag = if range, do: nil, else: etag
+    # New: past the cursor, or inside its window and read by no look.
+    new? = fn row ->
+      id = row_id(name, row)
 
-    with {:ok, rows, state, tag} <- pages(repo, endpoint, first, tag, newer?, fresh?, name) do
-      top = top(range && range["top"], cursor, id_field, at_field, rows, name)
+      fresh?.(row) and
+        (seen == nil or id > seen or
+           (window != nil and made.(row) >= window and not MapSet.member?(read, id)))
+    end
+
+    tag = if range, do: nil, else: etag
+    walk = %{repo: repo, endpoint: endpoint, reach?: reach?, fresh?: fresh?, name: name}
+
+    with {:ok, rows, state, tag} <- pages(walk, range, tag) do
+      top = top(range && range["top"], cursor, feed, rows)
+      split = Enum.split_with(rows, new?)
 
       case state do
         :done ->
-          {:ok, rows, {:done, top, tag}}
+          {:ok, split, {:done, top, tag}}
 
         {:more, page} ->
           low = rows |> Enum.map(&row_id(name, &1)) |> Enum.concat(List.wrap(low)) |> Enum.min()
-          {:ok, rows, {:more, %{"page" => page, "low" => low, "since" => since, "top" => top}}}
+          {:ok, split, {:more, %{"page" => page, "low" => low, "since" => since, "top" => top}}}
       end
     end
   end
@@ -494,9 +526,10 @@ defmodule HalC2.Flows.GitHubPoll do
   defp row_id("issues", row), do: row["number"]
   defp row_id(_feed, row), do: row["id"]
 
-  # The cursor's fields for a feed once its range is read: the highest id and
-  # the newest time of the rows, of the range so far and of the cursor before.
-  defp top(top, cursor, id_field, at_field, rows, name) do
+  # The cursor's fields for a feed once its range is read: the highest id, the
+  # newest time and the ids read within `@overlap_s` of the newest row, of the
+  # rows, of the range so far and of the cursor before.
+  defp top(top, cursor, {name, id_field, at_field, recent_field}, rows) do
     ids = Enum.map(rows, &row_id(name, &1))
     top = top || %{}
 
@@ -505,15 +538,30 @@ defmodule HalC2.Flows.GitHubPoll do
       |> Enum.filter(&is_integer/1)
       |> Enum.max(fn -> nil end)
 
+    made =
+      for row <- rows,
+          id = row_id(name, row),
+          at = GitHubEvents.unix(row["created_at"]),
+          is_integer(id) and is_integer(at),
+          do: [id, at]
+
+    recent = Enum.uniq((cursor[recent_field] || []) ++ (top[recent_field] || []) ++ made)
+    newest = recent |> Enum.map(&List.last/1) |> Enum.max(fn -> 0 end)
+
+    fields = %{
+      id_field => id,
+      recent_field => Enum.filter(recent, &(List.last(&1) >= newest - @overlap_s))
+    }
+
     if at_field do
       at =
         [cursor[at_field], top[at_field] | Enum.map(rows, & &1["updated_at"])]
         |> Enum.filter(&GitHubEvents.unix/1)
         |> Enum.max_by(&GitHubEvents.unix/1, fn -> nil end)
 
-      %{id_field => id, at_field => at}
+      Map.put(fields, at_field, at)
     else
-      %{id_field => id}
+      fields
     end
   end
 
@@ -540,49 +588,111 @@ defmodule HalC2.Flows.GitHubPoll do
     ids == Enum.sort(ids, :desc)
   end
 
-  # Pages from `first`: `{:ok, fresh rows, :done | {:more, next page}, etag}`.
-  # Only a first page is asked with the ETag of its last answer, for the same
-  # endpoint: a 304 says that page is the one already read, so nothing is new.
-  defp pages(repo, endpoint, first, etag, newer?, fresh?, name) do
-    known = with {^endpoint, tag} <- etag, do: tag, else: (_ -> nil)
-    page(repo, endpoint, first, first, known, etag, newer?, fresh?, name, [])
+  # The pages of one feed's range: `{:ok, fresh rows, :done | {:more, page to
+  # carry on from}, etag}`, at most `@max_pages` asked a look. Only a first page
+  # is asked with the ETag of its last answer, for the same endpoint: a 304 says
+  # that page is the one already read, so nothing is new.
+  #
+  # A new range reads from page 1. One carried on first finds where its unread
+  # rows begin, because rows deleted above since the last look shift them up by
+  # as many places, a page or more: it asks the page before where it stopped,
+  # and steps back a page at a time while the page holds no row it has read (at
+  # or above `low`; an empty page holds none), down to page 1. A page holding
+  # one has its unread rows on it or after it, so the range reads on from there.
+  # With fewer than a page deleted that is the first page asked, so only
+  # deletions cost more, and every page asked counts toward the cap.
+  defp pages(walk, nil, etag) do
+    known = with {endpoint, tag} when endpoint == walk.endpoint <- etag, do: tag, else: (_ -> nil)
+    forward(Map.put(walk, :known, known), 1, 1 + @max_pages, etag, [], [])
   end
 
-  defp page(_repo, _endpoint, page, first, _known, etag, _newer?, _fresh?, _name, all)
-       when page >= first + @max_pages,
-       do: {:ok, all, {:more, page}, etag}
+  defp pages(walk, %{"page" => stopped, "low" => low}, etag),
+    do: back(Map.put(walk, :known, nil), stopped - 1, low, @max_pages, etag)
 
-  defp page(repo, endpoint, page, first, known, etag, newer?, fresh?, name, all) do
-    ask = if page == 1, do: endpoint, else: endpoint <> "&page=#{page}"
-
-    case api(repo, ask, if(page == 1, do: known)) do
-      :not_modified ->
-        {:ok, all, :done, etag}
-
-      {:ok, rows, tag} when is_list(rows) ->
-        etag = if page == 1, do: {endpoint, tag}, else: etag
+  # `left`: the pages this look may still ask, this one among them.
+  defp back(walk, page, low, left, etag) do
+    case fetch(walk, page, etag) do
+      {:ok, rows, etag} ->
+        read? = Enum.any?(rows, &((row_id(walk.name, &1) || low - 1) >= low))
 
         cond do
-          name == "events" and not newest_first?(rows) ->
-            {:error, @oldest_first}
+          page == 1 or read? -> take(walk, page, rows, page + left, etag, [])
+          left == 1 -> {:ok, [], {:more, page}, etag}
+          true -> back(walk, page - 1, low, left - 1, etag)
+        end
 
-          # Short, or reaching what was read before: the range is whole.
-          length(rows) < per_page() or not Enum.all?(rows, &(not fresh?.(&1) or newer?.(&1))) ->
-            {:ok, all ++ Enum.filter(rows, fresh?), :done, etag}
+      other ->
+        stop(other, [])
+    end
+  end
 
-          true ->
-            page(
-              repo,
-              endpoint,
-              page + 1,
-              first,
-              known,
-              etag,
-              newer?,
-              fresh?,
-              name,
-              all ++ Enum.filter(rows, fresh?)
-            )
+  # Pages from `page` up to, not including, `limit`; `above` is the page before.
+  defp forward(_walk, page, limit, etag, all, _above) when page >= limit,
+    do: {:ok, all, {:more, page}, etag}
+
+  defp forward(walk, page, limit, etag, all, above) do
+    with {:ok, rows, etag} <- fetch(walk, page, etag),
+         :ok <- in_order(walk, above, rows) do
+      take(walk, page, rows, limit, etag, all)
+    else
+      other -> stop(other, all)
+    end
+  end
+
+  # A page's rows not read in this range; short, or reaching what was read
+  # before, the range is whole.
+  defp take(walk, page, rows, limit, etag, all) do
+    all = all ++ Enum.filter(rows, walk.fresh?)
+
+    cond do
+      length(rows) < per_page() ->
+        {:ok, all, :done, etag}
+
+      Enum.all?(rows, &(not walk.fresh?.(&1) or walk.reach?.(&1))) ->
+        forward(walk, page + 1, limit, etag, all, rows)
+
+      true ->
+        peek(walk, page + 1, rows, all, etag)
+    end
+  end
+
+  # A range of issue events ending on a full page asks the page after it too, to
+  # find it lists nothing newer (`in_order/3`): what is past where a range ends
+  # is never read, so an order gone wrong there would otherwise go unseen.
+  defp peek(%{name: "events"} = walk, page, above, all, etag) do
+    with {:ok, rows, _} <- fetch(walk, page, etag),
+         :ok <- in_order(walk, above, rows) do
+      {:ok, all, :done, etag}
+    end
+  end
+
+  defp peek(_walk, _page, _above, all, etag), do: {:ok, all, :done, etag}
+
+  # Issue events newest first across a page boundary too: a page's first is no
+  # newer than the last of the page asked before it. Rows coming in or going
+  # between the two asks only shift the later page's first older.
+  defp in_order(%{name: "events"}, [_ | _] = above, [first | _]) do
+    if newest_first?([List.last(above), first]), do: :ok, else: {:error, @oldest_first}
+  end
+
+  defp in_order(_walk, _above, _rows), do: :ok
+
+  defp stop({:done, etag}, all), do: {:ok, all, :done, etag}
+  defp stop(error, _all), do: error
+
+  # One page: `{:ok, rows, etag}`, `{:done, etag}` for a 304, or `{:error, reason}`.
+  defp fetch(walk, page, etag) do
+    ask = if page == 1, do: walk.endpoint, else: walk.endpoint <> "&page=#{page}"
+
+    case api(walk.repo, ask, if(page == 1, do: walk.known)) do
+      :not_modified ->
+        {:done, etag}
+
+      {:ok, rows, tag} when is_list(rows) ->
+        cond do
+          walk.name == "events" and not newest_first?(rows) -> {:error, @oldest_first}
+          page == 1 -> {:ok, rows, {walk.endpoint, tag}}
+          true -> {:ok, rows, etag}
         end
 
       {:ok, _other, _tag} ->

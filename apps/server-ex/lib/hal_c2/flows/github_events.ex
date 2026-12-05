@@ -79,28 +79,27 @@ defmodule HalC2.Flows.GitHubEvents do
   # --- what is new -----------------------------------------------------------------------
 
   @doc """
-  The events in one look (`items`, `comments` and `labels` from `item/2`,
-  `comment/2` and `labelled/2`) whose ids pass `cursor`, oldest first. Without
-  a cursor everything handed in counts, for `heard_since?/2` to sort by time.
+  The events in one look's new rows (`items`, `comments` and `labels` from
+  `item/2`, `comment/2` and `labelled/2`), oldest first, for `heard_since?/2` to
+  sort by time. `known`: items read before, which a comment may be on.
   """
-  def derive(cursor, items, comments, labels) do
-    cursor = cursor || %{}
-    by_number = Map.new(items, &{&1["number"], &1})
+  def derive(items, comments, labels, known \\ []) do
+    by_number = Map.new(known ++ items, &{&1["number"], &1})
     repository = Enum.find_value(items ++ comments, & &1["repository"])
 
     opened =
-      for item <- items, past?(item["number"], cursor["number"]) do
+      for item <- items do
         event("opened", item, nil, nil, item["createdAt"])
       end
 
     commented =
-      for comment <- comments, past?(comment["id"], cursor["comment"]) do
+      for comment <- comments do
         item = by_number[comment["number"]] || bare(repository, comment["number"])
         event("commented", item, nil, comment, comment["createdAt"])
       end
 
     labelled =
-      for label <- labels, past?(label["id"], cursor["event"]) do
+      for label <- labels do
         event("labelled", label["item"], label["label"], nil, label["at"])
         |> Map.put("id", label["id"])
       end
@@ -137,10 +136,6 @@ defmodule HalC2.Flows.GitHubEvents do
   defp rank("opened"), do: 0
   defp rank("labelled"), do: 1
   defp rank(_kind), do: 2
-
-  defp past?(id, nil), do: is_integer(id)
-  defp past?(id, seen) when is_integer(id), do: id > seen
-  defp past?(_id, _seen), do: false
 
   @doc "Seconds since the epoch of an ISO 8601 time, or nil."
   def unix(at) when is_binary(at) do

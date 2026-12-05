@@ -428,38 +428,39 @@ defmodule HalC2.Flows.Nodes.GitHub do
   The event's receipt key under its flow (`HalC2.Flows.Live`): the node, the
   repository, number and kind, then GitHub's id of the happening for a comment
   or a label, so each comment and each time a label is put on is its own.
-
-  GitHub also reports each label an item is opened with as put on. Such a label
-  is keyed by its name instead, and an opening this node heard leaves a receipt
-  under the keys of its labels (`opening_keys/3`): the node starts once for an
-  item opened with a label it waits for, and still starts for the label when
-  it did not hear the opening.
   """
   def key(node_id, repo, %{"kind" => kind, "number" => number} = event) do
     id =
       case kind do
         "commented" -> event["comment"]["id"]
-        "labelled" -> if at_opening?(event), do: "opening:#{event["label"]}", else: event["id"]
+        "labelled" -> event["id"]
         _ -> nil
       end
 
     Enum.join(["github", node_id, repo["key"], number, kind | List.wrap(id)], ":")
   end
 
-  @doc "The keys of the labels an opened item came with, as `key/3` gives them."
-  def opening_keys(node_id, repo, %{"kind" => "opened", "item" => item} = event) do
-    for label <- item["labels"] || [] do
-      key(node_id, repo, %{
-        "kind" => "labelled",
-        "number" => event["number"],
-        "label" => label,
-        "at" => item["createdAt"],
-        "item" => item
-      })
+  @doc """
+  For a label put on within ten seconds of its item opening, `{opening, claim}`:
+  the opening's key, and the key that says this label was already taken as one
+  the item opened with. Nil for any other event.
+
+  GitHub reports each label an item is opened with as put on, a second or two
+  after the opening, and nothing in the event tells it from a label put on
+  just after. So the first time each label is put on that soon counts as the
+  opening's: it answers the run the opening started, or starts the one the
+  opening then answers (`HalC2.Flows.Live.fire/2`), and leaves the claim. That
+  label put on again (taken off and put back) has its claim taken, and starts
+  its own run.
+  """
+  def opening(node_id, repo, %{"kind" => "labelled", "number" => number} = event) do
+    if at_opening?(event) do
+      base = Enum.join(["github", node_id, repo["key"], number], ":")
+      {base <> ":opened", base <> ":opening:" <> to_string(event["label"])}
     end
   end
 
-  def opening_keys(_node_id, _repo, _event), do: []
+  def opening(_node_id, _repo, _event), do: nil
 
   @doc "The event in one line a person reads, as the run records and `text` gives."
   def text(%{"kind" => kind, "item" => item} = event) do
