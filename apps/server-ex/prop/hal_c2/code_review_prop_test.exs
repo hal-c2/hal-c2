@@ -43,6 +43,10 @@ defmodule HalC2.CodeReviewPropTest do
     a thread the review moved past, or whose review is published, is refused;
   - turning the plugin off or restarting it calls off the checkouts and posts in flight,
     and the look for pull requests, and leaves no checkout no review points at;
+  - a look that finds a pull request closed takes the checkout its last run kept,
+    unless the review is queued, running or posting, and a sweep (`sweep/0`) takes
+    every checkout no review owns and the folders it leaves empty, never one a run is
+    preparing or a review was claimed with;
   - a settings save keeps them going, and starts queued reviews when it makes room;
   - a review the look found starts only while its author and repository are under
     their daily limits, restarts included, and waits as ready, limited, otherwise, until
@@ -641,7 +645,8 @@ defmodule HalC2.CodeReviewPropTest do
         {if(waiting == [], do: 1, else: 3),
          {:call, __MODULE__, :heading_staleness, [published, other_heading]}},
         {1, {:call, __MODULE__, :disable, [oneof([:plain, :polling])]}},
-        {2, {:call, __MODULE__, :save_mid_read, [mid_read_setting()]}}
+        {2, {:call, __MODULE__, :save_mid_read, [mid_read_setting()]}},
+        {1, {:call, __MODULE__, :sweep, []}}
       ] ++
         if(m.crashes < 2, do: [{1, {:call, __MODULE__, :crash, []}}], else: []) ++
         if(waiting != [], do: [{1, {:call, __MODULE__, :age, [elements(waiting)]}}], else: []) ++
@@ -721,7 +726,11 @@ defmodule HalC2.CodeReviewPropTest do
   defp mid_read_setting,
     do: oneof([trust_setting(), {"trustedLogins", :relisted}])
 
-  @plugin_commands ~w(refresh poll start start_stop retry resume approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read)a
+  # What `sweep/0` should leave: nothing it planted where no review owns it, and
+  # everything a review owns or a run is preparing, planted or not.
+  @swept %{orphan: false, empty: false, owned: [], preparing: []}
+
+  @plugin_commands ~w(refresh poll start start_stop retry resume approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read sweep)a
 
   def precondition(m, call), do: allowed?(m, call) and not contested?(m, call)
 
@@ -1133,6 +1142,9 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :supply, [key]}),
     do: {update_pr(m, key, &%{&1 | supplied: not &1.supplied, edits: &1.edits + 1}), :ok}
 
+  # A sweep takes only what it planted: what the reviews own stays.
+  defp step(m, {:call, _, :sweep, []}), do: {m, @swept}
+
   defp step(m, {:call, _, :toggle_open, [key]}),
     do: {update_pr(m, key, &%{&1 | open: not &1.open}), :ok}
 
@@ -1226,6 +1238,8 @@ defmodule HalC2.CodeReviewPropTest do
       seq: nil,
       followed: false,
       stopped: false,
+      # Whether a look found its pull request closed and took its run's checkout.
+      retired: false,
       past: [],
       # Whether who stands behind it is trusted — its author a member and its
       # commits supplied by its author — as the plugin last read it, the head it read
@@ -1418,8 +1432,16 @@ defmodule HalC2.CodeReviewPropTest do
         cond do
           # A followed pull request found closed is followed no longer, so reopening
           # it starts no review the watch would not.
+          # Its checkout goes, unless a run or post still needs it.
           not pr.open ->
-            if known, do: put_review(m, key, %{known | followed: false}), else: m
+            if known,
+              do:
+                put_review(m, key, %{
+                  known
+                  | followed: false,
+                    retired: known.retired or known.status not in [:queued, :running, :publishing]
+                }),
+              else: m
 
           known && known.status in [:queued, :running] ->
             put_review(m, key, %{known | seen: pr.head})
@@ -1518,7 +1540,8 @@ defmodule HalC2.CodeReviewPropTest do
                   m.settings.new_pushes and not m.settings.rebases, r.read},
                started: m.tick,
                stopped: false,
-               carried: false
+               carried: false,
+               retired: false
            }), held}
         end
       end)
@@ -1819,10 +1842,11 @@ defmodule HalC2.CodeReviewPropTest do
   end
 
   # A review's checkout stays from its run's start until its next run starts, or it is
-  # stopped or discarded.
+  # stopped or discarded, or a look finds its pull request closed.
   defp checkouts(m) do
     Enum.count(m.reviews, fn {key, r} ->
-      r.run != nil and not r.stopped and not r.carried and Enum.at(m.runs[key], r.run - 1)
+      r.run != nil and not r.stopped and not r.carried and not r.retired and
+        Enum.at(m.runs[key], r.run - 1)
     end)
   end
 
@@ -2297,6 +2321,44 @@ defmodule HalC2.CodeReviewPropTest do
 
     put_world(put_in(world.prs[key].head, head))
     observe(:ok)
+  end
+
+  # Plants a checkout no review owns and an empty pull request folder, and one at the
+  # path of each run held at its fetch, which owns it before it is made; sweeps; and
+  # answers what of them is still there. The planted runs' checkouts go after, as their
+  # runs would make them again from nothing.
+  def sweep do
+    drain()
+    store = Path.join(data_dir(), "checkouts")
+    reviews = GenServer.call(@server, :reviews)
+
+    running =
+      for {_, %{"status" => "running", "threadId" => tid} = r} <- reviews,
+          is_binary(tid),
+          do: Path.join([store, r["projectId"], "pr-#{r["number"]}", tid])
+
+    planted = Enum.reject(running, &File.exists?/1)
+    owned = for {_, %{"checkout" => c}} <- reviews, is_binary(c), File.dir?(c), do: c
+    orphan = Path.join([store, "swept-project", "pr-7", "00000000-0000-4000-8000-000000000007"])
+    empty = Path.join([store, "swept-project", "pr-8"])
+
+    for dir <- [orphan | planted] do
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "file"), "x")
+    end
+
+    File.mkdir_p!(empty)
+    :ok = HalC2Plugins.CodeReview.sweep_checkouts()
+
+    swept = %{
+      orphan: File.exists?(orphan),
+      empty: File.exists?(empty),
+      owned: Enum.reject(owned, &File.dir?/1),
+      preparing: Enum.reject(running, &File.dir?/1)
+    }
+
+    Enum.each(planted, &File.rm_rf!/1)
+    observe(swept)
   end
 
   def toggle_open(key) do

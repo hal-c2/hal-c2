@@ -419,6 +419,80 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "running", "reviewedSha" => ^second, "headSha" => ^second} = review()
   end
 
+  # #1634: checkouts a crash or a removed review left behind fill the disk.
+  test "a sweep takes the checkouts no review owns and the folders it leaves empty, and keeps the one a review names",
+       context do
+    start_review()
+    %{"checkout" => claimed, "root" => root} = GenServer.call(@server, :reviews)[@key]
+    store = Path.join(HalC2.Plugins.Host.data_dir(@id), "checkouts")
+    # A worktree of the clone no review names, as a crash mid-run leaves one.
+    orphan = Path.join([store, "api", "pr-9", "00000000-0000-4000-8000-000000000009"])
+    git!(root, ["worktree", "add", "-q", "--detach", orphan, context.shas[1]])
+    # Files alone, their clone gone with their project.
+    loose = Path.join([store, "gone", "pr-3", "00000000-0000-4000-8000-000000000003"])
+    File.mkdir_p!(loose)
+    File.write!(Path.join(loose, "file"), "")
+    File.mkdir_p!(Path.join([store, "api", "pr-4"]))
+
+    :ok = HalC2Plugins.CodeReview.sweep_checkouts()
+
+    for gone <- [orphan, Path.join([store, "api", "pr-9"]), Path.join(store, "gone")],
+        do: refute(File.exists?(gone), gone)
+
+    refute File.exists?(Path.join([store, "api", "pr-4"]))
+    refute git!(root, ["worktree", "list", "--porcelain"]) =~ orphan
+    assert File.dir?(claimed)
+    assert %{"status" => "running"} = review()
+  end
+
+  test "a sweep keeps the checkout of a run still fetching its pull request", context do
+    hold = Path.join(context.dir, "fetch.hold")
+    File.write!(hold, "")
+    on_exit(fn -> File.rm(hold) end)
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    await_file(Path.join(context.dir, "fetch.held"))
+    %{"threadId" => thread_id} = GenServer.call(@server, :reviews)[@key]
+
+    preparing =
+      Path.join([HalC2.Plugins.Host.data_dir(@id), "checkouts", "api", "pr-1", thread_id])
+
+    File.mkdir_p!(preparing)
+    :ok = HalC2Plugins.CodeReview.sweep_checkouts()
+    assert File.dir?(preparing)
+
+    File.rm!(hold)
+    settle()
+
+    assert %{"status" => "running", "checkout" => ^preparing} =
+             GenServer.call(@server, :reviews)[@key]
+
+    assert File.regular?(Path.join(preparing, ".git"))
+  end
+
+  test "a pull request closed after its review loses the checkout kept for its agent",
+       context do
+    report_findings()
+    %{"checkout" => checkout} = GenServer.call(@server, :reviews)[@key]
+    assert File.dir?(checkout)
+
+    rules!(context, head: 1, listed: false, state: "MERGED")
+    refresh()
+
+    refute File.exists?(checkout)
+    assert %{"status" => "waiting", "checkout" => nil} = GenServer.call(@server, :reviews)[@key]
+  end
+
+  test "a pull request closed while its review runs keeps the checkout its agent works in",
+       context do
+    %{"checkout" => checkout} = start_review()
+
+    rules!(context, head: 1, listed: false, state: "CLOSED")
+    refresh()
+
+    assert File.dir?(checkout)
+    assert %{"status" => "running", "checkout" => ^checkout} = review()
+  end
+
   test "a checkout drops the refs of attempts whose holder ended and keeps those still held",
        context do
     checkout = HalC2Plugins.CodeReview.Checkout
@@ -4841,7 +4915,7 @@ defmodule HalC2.CodeReviewTest do
   end
 
   # The fake GitHub: pull request #1 of acme/api open at head commit `head`, listed
-  # unless `listed: false`; `list` runs while it is listed. Its author is a member of
+  # unless `listed: false`, in `state` (OPEN unless given); `list` runs while it is listed. Its author is a member of
   # the repository unless `association` says otherwise. It carries the `labels` (names),
   # its `comments` and `timeline` are the trust read's nodes, which `trust` runs ahead
   # of, and it was last updated at `updated`.
@@ -4853,7 +4927,7 @@ defmodule HalC2.CodeReviewTest do
       "author" => %{"login" => "octocat"},
       "headRefName" => "feature/1",
       "baseRefName" => opts[:base] || "main",
-      "state" => "OPEN",
+      "state" => opts[:state] || "OPEN",
       "isDraft" => false,
       "createdAt" => "2026-09-01T00:00:00Z",
       "updatedAt" => opts[:updated] || "2026-09-01T00:00:00Z",
