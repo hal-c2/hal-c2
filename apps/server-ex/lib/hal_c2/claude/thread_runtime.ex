@@ -38,7 +38,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent}
   alias HalC2.StreamState
 
-  @state_version 13
+  @state_version 14
 
   # Claude 5's task tools (`task_tools/2`).
   @task_tools ["TaskCreate", "TaskUpdate", "TaskList"]
@@ -1237,6 +1237,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
        |> Map.update!(:requests, &upgrade_requests/1)
        |> upgrade_turn(Map.get(state, :v, 0))
+       |> upgrade_mode_asks(Map.get(state, :v, 0))
        |> fingerprint_turn()
        |> Map.put(:v, @state_version)}
 
@@ -1244,6 +1245,13 @@ defmodule HalC2.Claude.ThreadRuntime do
   # have: its run keeps room for an answer (`answerless?/1`).
   defp upgrade_turn(%{turn: %{}} = state, v) when v < 13, do: answered(state)
   defp upgrade_turn(state, _v), do: state
+
+  # Asks from before v14 were sorted into `mode_asks` by a list of the reasons that
+  # are not the mode's, so one of a kind a newer Claude Code added may be there
+  # (#1536). The ask that sorted them is not kept, so they wait on the user now, as
+  # any ask the allowlist rejects would; the user still answers them.
+  defp upgrade_mode_asks(state, v) when v < 14, do: %{state | mode_asks: MapSet.new()}
+  defp upgrade_mode_asks(state, _v), do: state
 
   # A launch that recorded its connectors' values (before they were fingerprinted)
   # keeps only their fingerprint, the session's and the running turn's copy alike:

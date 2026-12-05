@@ -14,8 +14,11 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     answers (`ThreadRuntime.respond/3` with accept, decline or cancel), Claude
     withdraws the request (its `control_cancel_request`, which the
     session forwards as `{:permission_cancelled, id}`), withdrawal or an answer
-    arrives a second time or names a request that never existed, and the user
-    stops the run. The promise: the first thing that closes a request wins — a
+    arrives a second time or names a request that never existed, the runtime's
+    state is migrated (`upgrade`: as a release upgrade or adopting a durable
+    program runs it, from this MC's state or from one an MC before #1536 wrote,
+    whose command approval then waits on the user even in Full access), and the
+    user stops the run. The promise: the first thing that closes a request wins — a
     withdrawn approval closes as cancelled, one the user already answered stays
     answered, and nothing after that changes its status or decision. An answer
     for a request that is not pending is an error, and an elicitation or a
@@ -51,7 +54,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   @wait_ms 15_000
 
   property "the first close of an approval wins, and a compact boundary is a resume head",
-    numtests: HalC2.Prop.numtests(30),
+    numtests: HalC2.Prop.numtests(100),
     max_size: 16 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
@@ -143,6 +146,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   #   msgs: user messages that reached the fake, which numbers its uuid- and
   #   compact- ids by. head: the resume head the last finished turn recorded.
   #   talked: a turn has reached Claude, so the thread has a conversation.
+  #   mode_ask: the open ask is one Full access approves, as this MC sorted it.
   def initial_state do
     unasked = %{status: nil, decision: nil}
 
@@ -153,12 +157,14 @@ defmodule HalC2.ClaudeApprovalsPropTest do
       msgs: 0,
       n: 1,
       head: nil,
-      talked: false
+      talked: false,
+      mode_ask: false
     }
   end
 
   @control_ids ["perm-1", "perm-once", "perm-future", "elicit-1", "perm-nope"]
   @modes ["full-access", "approval-required"]
+  @upgrades [:current, :earlier]
 
   def command(%{phase: :idle, n: n, kind: kind}) do
     frequency([
@@ -168,11 +174,12 @@ defmodule HalC2.ClaudeApprovalsPropTest do
       {2, {:call, __MODULE__, :grow, [n]}},
       {1, {:call, __MODULE__, :withdraw, [oneof(@control_ids)]}},
       {1, {:call, __MODULE__, :answer, [kind, oneof(["accept", "decline"])]}},
-      {1, {:call, __MODULE__, :switch, [oneof(@modes)]}}
+      {1, {:call, __MODULE__, :switch, [oneof(@modes)]}},
+      {1, {:call, __MODULE__, :upgrade, [oneof(@upgrades)]}}
     ])
   end
 
-  def command(%{phase: :pending, kind: kind}) do
+  def command(%{phase: :pending, kind: kind} = state) do
     # A command's "always allow" writes session rules the next ask would skip on;
     # the other kinds' cards do not offer it, so answering with it must write none.
     offered =
@@ -186,15 +193,28 @@ defmodule HalC2.ClaudeApprovalsPropTest do
       {3, {:call, __MODULE__, :withdraw, [control_id(kind)]}},
       {1, {:call, __MODULE__, :withdraw, [oneof(@control_ids)]}},
       {2, {:call, __MODULE__, :switch, [oneof(@modes)]}},
+      {2, {:call, __MODULE__, :upgrade, [oneof(@upgrades)]}},
       {1, {:call, __MODULE__, :stop, []}}
+      | adopted(state)
     ])
   end
+
+  # A command approval an earlier MC sorted, then a switch to Full access: rare left to
+  # chance, and the case migrating its state is for (#1536).
+  defp adopted(%{kind: :permission, mode_ask: true}),
+    do: [{4, {:call, __MODULE__, :upgrade, [:earlier]}}]
+
+  defp adopted(%{kind: :permission, mode_ask: false}),
+    do: [{6, {:call, __MODULE__, :switch, ["full-access"]}}]
+
+  defp adopted(_state), do: []
 
   def command(%{phase: :withdrawn, kind: kind}) do
     frequency([
       {2, {:call, __MODULE__, :answer, [kind, oneof(["accept", "decline", "cancel"])]}},
       {1, {:call, __MODULE__, :withdraw, [oneof(@control_ids)]}},
       {1, {:call, __MODULE__, :switch, [oneof(@modes)]}},
+      {1, {:call, __MODULE__, :upgrade, [oneof(@upgrades)]}},
       {3, {:call, __MODULE__, :stop, []}}
     ])
   end
@@ -211,7 +231,12 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   # ask is itself closed, so the model keeps it too (and the postcondition does
   # not read a pending request's decision).
   def next_state(state, _result, {:call, _, :ask, [_n, kind]}),
-    do: %{close(sent(state), kind, "pending", :kept) | phase: :pending, kind: kind}
+    do: %{
+      close(sent(state), kind, "pending", :kept)
+      | phase: :pending,
+        kind: kind,
+        mode_ask: true
+    }
 
   def next_state(state, _result, {:call, _, :plain, [_n]}),
     do: %{sent(state) | head: "uuid-#{state.msgs + 1}"}
@@ -272,14 +297,23 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   # on it. A safety check and an elicitation stay open: bypassing permissions still
   # asks them. So does an ask of a kind this MC does not know (#1536): it cannot tell
   # whether bypassing would skip it. Every other switch leaves the requests as they are.
+  # One an MC before #1536 sorted is the user's: that MC took kinds it did not know
+  # for the mode's.
   def next_state(
-        %{phase: :pending, kind: :permission} = state,
+        %{phase: :pending, kind: :permission, mode_ask: true} = state,
         _result,
         {:call, _, :switch, ["full-access"]}
       ),
       do: %{close(state, :permission, "resolved", "accept") | phase: :idle}
 
   def next_state(state, _result, {:call, _, :switch, [_mode]}), do: state
+
+  # Migrating this MC's own state keeps every ask as it was sorted; an earlier MC's
+  # leaves the open one to the user. Nothing else changes.
+  def next_state(state, _result, {:call, _, :upgrade, [:earlier]}),
+    do: %{state | mode_ask: false}
+
+  def next_state(state, _result, {:call, _, :upgrade, [:current]}), do: state
 
   defp sent(state), do: %{state | msgs: state.msgs + 1, n: state.n + 1, talked: true}
 
@@ -403,6 +437,20 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     if before == "pending" and snapshot().reqs.permission.status != "pending" do
       run = current() |> StreamState.list("run") |> List.last()
       await_run(run["id"], &(&1["status"] in ["completed", "failed", "interrupted"]))
+    end
+
+    snapshot()
+  end
+
+  # The runtime's state is migrated as a release upgrade, or adopting a durable
+  # program's snapshot, migrates it: as this MC wrote it, or as an MC before #1536
+  # (state v13) did.
+  def upgrade(from) do
+    if pid = runtime_pid() do
+      if from == :earlier, do: :sys.replace_state(pid, &%{&1 | v: 13})
+      :ok = :sys.suspend(pid)
+      :ok = :sys.change_code(pid, ThreadRuntime, nil, nil)
+      :ok = :sys.resume(pid)
     end
 
     snapshot()
