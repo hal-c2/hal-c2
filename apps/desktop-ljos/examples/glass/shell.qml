@@ -26,7 +26,7 @@ ShellWindow {
     // rail: sidebarModes below), and the right panel becomes a sheet under
     // 980. Above them both sit beside the content, as in the app.
     readonly property bool compact: width / zoom < 688
-    readonly property bool inspectorOverlay: width < 980
+    readonly property bool inspectorOverlay: width / zoom < 980
     readonly property bool sidebarVisible: !root.sidebarCollapsed || root.settingsActive
     // Settings navigation always takes the column, even in a narrow window.
     readonly property bool sidebarOverlay: root.compact && !root.settingsActive
