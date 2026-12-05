@@ -122,7 +122,10 @@ project root, a new worktree cut from the caller's branch, or an existing
 worktree of the project. Anything but the caller's own checkout needs a
 full-access caller in default mode, as `hal_c2_thread_launch` does, and is
 refused before anything is created, so a task never falls back to the caller's
-checkout. A child whose worktree cannot be prepared ends its task with why.
+checkout. An existing worktree another of the caller's tasks still works in is
+refused with `worktree_in_use`: two agents in one checkout undo each other's
+changes. A child whose worktree cannot be prepared ends its task with why, and a
+task that ends failed stops its child's provider.
 
 Delegation requires an active parent run owned by the MCP credential's
 provider session. The request becomes the
@@ -143,8 +146,9 @@ Reads a delegated task from the parent thread's durable projection. A task ID
 from another parent thread is rejected. `childRunId` identifies the original
 run. A task ends only once its child is quiet: no run active or queued and no
 background work owed (the child's sidebar Waiting pill), so a turn that left a
-command or task running is not its end. `workState` is `working` while the child
-has a run, `waiting_for_children` while it has none but still owes work, and
+command or task running is not its end. `workState` is `preparing` while the
+child's first turn waits on its workspace, with `preparation` naming the stage and
+since when, `working` while the child has a run, `waiting_for_children` while it has none but still owes work, and
 `result_available` once the task ended. `hasPendingChildRuns` reports whether the
 child thread still has queued or executing runs. The task's `summary` is its
 published result: the child's last answer in a run that was not rolled back. The fields are
