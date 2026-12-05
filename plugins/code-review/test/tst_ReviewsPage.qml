@@ -41,9 +41,9 @@ Item {
         function openThread(id, environment) {
         }
 
-        // The MC's `reviews` topic says #13 by stranger is ready at `head`, held back
-        // as `limited` says if it is.
-        function publish(head, limited) {
+        // The MC's `reviews` topic says #13 by stranger is ready at `head` into `base`
+        // (main unless given), held back as `limited` says if it is.
+        function publish(head, limited, base) {
             listener({
                 watching: ["acme/api"],
                 unwatched: [],
@@ -56,7 +56,8 @@ Item {
                         author: "stranger",
                         status: "ready",
                         headSha: head,
-                        approved: limited ? { headSha: head, baseBranch: "main" } : null,
+                        baseBranch: base ?? "main",
+                        approved: limited ? { headSha: head, baseBranch: base ?? "main" } : null,
                         limited: limited ?? null,
                         untrusted: "Opened by stranger, who is not a member or collaborator of the repository."
                     }]
@@ -77,6 +78,7 @@ Item {
                         author: "stranger",
                         status: status,
                         headSha: head,
+                        baseBranch: "main",
                         approved: approved,
                         untrusted: "Opened by stranger, who is not a member or collaborator of the repository."
                     }]
@@ -238,10 +240,26 @@ Item {
         }
 
         function test_approves_the_commit_shown() {
-            compare(find("codeReviewApproveCommit").text, "At commit 1111111");
+            compare(find("codeReviewApproveCommit").text, "At commit 1111111 into main");
             clickApprove();
             compare(approvals().length, 1);
             compare(approvals()[0].input.headSha, first);
+            compare(approvals()[0].input.baseBranch, "main");
+        }
+
+        // A retarget while the page is open is shown, and taken in before it is
+        // approved: the approval vouches for the base the user saw.
+        function test_a_retarget_since_the_page_opened_is_not_approved_unseen() {
+            plugin.publish(first, undefined, "release");
+            tryCompare(find("codeReviewApproveCommit"), "text", "Retargeted since you opened it: now into release, not main");
+            clickApprove();
+            compare(approvals().length, 0, "a click on the new base approved it unseen");
+
+            tryCompare(find("codeReviewApproveCommit"), "text", "At commit 1111111 into release");
+            clickApprove();
+            compare(approvals().length, 1);
+            compare(approvals()[0].input.headSha, first);
+            compare(approvals()[0].input.baseBranch, "release");
         }
 
         // A push while the page is open is shown, and taken in before it is approved.
@@ -251,7 +269,7 @@ Item {
             clickApprove();
             compare(approvals().length, 0, "a click on the moved head approved it unseen");
 
-            tryCompare(find("codeReviewApproveCommit"), "text", "At commit 2222222");
+            tryCompare(find("codeReviewApproveCommit"), "text", "At commit 2222222 into main");
             clickApprove();
             compare(approvals().length, 1);
             compare(approvals()[0].input.headSha, second);

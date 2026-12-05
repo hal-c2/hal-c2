@@ -68,7 +68,8 @@ which of them the new commits address instead of raising them again.
 
 Only pull requests from people the repository trusts are reviewed on their own:
 its owners, members and collaborators, and the logins you list under **Trusted
-logins**. Each trusted login is bound to the account that holds it when HAL-C2
+logins**. A login trusts a user of that name; to trust a bot, enter its
+`name[bot]` login. Each trusted login is bound to the account that holds it when HAL-C2
 first reads it: the account keeps the trust if it is renamed, and whoever later
 takes its old login does not. Until HAL-C2 has read which account holds it, a
 trusted login trusts nobody; each server binds it on its own, and switching the
@@ -76,16 +77,18 @@ host binds every login afresh. The settings page warns while a trusted login is
 held by another account than the one it is bound to, until the login is that
 account's again or nobody's, and while a trusted login names no account, until
 an account takes it and the login binds to that one. Who supplied the head
-counts too: a pull request whose commits were supplied, or last force-pushed, by
-someone the repository does not trust is treated like one from a stranger,
-whoever opened it. A pull request from anyone else, or one whose commits come from
+counts too: a pull request with a commit supplied by someone the repository does
+not trust, or by no account the host can name, is treated like one from a
+stranger, whoever opened it. On GitHub so is one last force-pushed by someone
+untrusted, or by an account that is gone; Forgejo does not say who force-pushed.
+A pull request from anyone else, or one whose commits come from
 someone else's fork, waits on the **Reviews** page, which says why. **Approve
 and review** reviews it as shown next to it — that commit, into that base; a
 later push needs another approval, even one that pushes back to the commit you
 approved, and so does retargeting it to another base or rewriting that base
 under it. **Withdraw approval** takes an approval back whenever it is shown. A
-push while the page is open is shown there, and **Show the new commit** takes it
-in before you can approve it. Asks on GitHub count only from trusted people: a
+push or a retarget while the page is open is shown there, and **Show the new
+commit** or **Show the new base** takes it in before you can approve it. Asks on GitHub count only from trusted people: a
 review request or a label counts when GitHub shows who made it, and not when
 someone untrusted made the same ask at the same time. A review you start in HAL-C2 is always
 yours to ask for.

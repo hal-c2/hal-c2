@@ -228,7 +228,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> World.cli_rules([
       %{
         "args" => ["collaborators/stranger/permission"],
-        "stdout" => %{"permission" => "read", "role_name" => "read"}
+        "stdout" => %{
+          "permission" => "read",
+          "role_name" => "read",
+          "user" => %{"login" => "stranger", "node_id" => "id-stranger"}
+        }
       }
     ])
     |> open(number, %{
@@ -245,7 +249,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> World.cli_rules([
       %{
         "args" => ["collaborators/stranger/permission"],
-        "stdout" => %{"permission" => "read", "role_name" => "read"}
+        "stdout" => %{
+          "permission" => "read",
+          "role_name" => "read",
+          "user" => %{"login" => "stranger", "node_id" => "id-stranger"}
+        }
       }
     ])
     |> open(number, %{
@@ -279,7 +287,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> World.cli_rules([
       %{
         "args" => ["collaborators/stranger/permission"],
-        "stdout" => %{"permission" => "read", "role_name" => "read"}
+        "stdout" => %{
+          "permission" => "read",
+          "role_name" => "read",
+          "user" => %{"login" => "stranger", "node_id" => "id-stranger"}
+        }
       }
     ])
     |> open(number, %{
@@ -336,9 +348,17 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  # The login changed hands: GitHub says another account holds it, and that account
+  # opens the pull request. The binding the trusted login has stays its account's.
   step "\#{int} by {string}, an account that took the login since, is opened on {string}",
        %{args: [number, author, _repo]} = context do
     context
+    |> World.cli_rules([
+      %{
+        "args" => ["users/#{author}"],
+        "stdout" => %{"login" => author, "node_id" => "id-recycled", "type" => "User"}
+      }
+    ])
     |> open(number, %{
       "author" => %{"login" => author},
       "authorAssociation" => "NONE",
@@ -364,6 +384,73 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     assert [%{"login" => ^login, "message" => message}] = warnings
     assert message =~ "another account"
+    context
+  end
+
+  step "the settings of {string} say the trusted login {string} names no account",
+       %{args: [@id, login]} = context do
+    trusted_warning(context, login, "names no account")
+  end
+
+  step "the settings of {string} say the trusted login {string} is a bot's",
+       %{args: [@id, login]} = context do
+    trusted_warning(context, login, "is a bot's")
+  end
+
+  step "the settings of {string} warn of no trusted login", %{args: [@id]} = context do
+    {{:ok, %{"trustedWarnings" => warnings}}, context} = plugin(context, "settings", %{})
+    assert warnings == []
+    context
+  end
+
+  # GitHub says no account holds the login: a look binds it to nobody yet.
+  step "{string} watches {string} automatically and trusts {string}, a login no account holds",
+       %{args: [@id, repo, login]} = context do
+    context
+    |> World.cli_rules([
+      %{"args" => ["users/#{login}"], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1}
+    ])
+    |> save(%{"repositories" => [repo], "activation" => "automatic", "trustedLogins" => [login]})
+    |> refresh()
+  end
+
+  # The login is a bot's on GitHub, entered without its `[bot]`.
+  step "{string} watches {string} automatically and trusts {string}, a bot's login",
+       %{args: [@id, repo, login]} = context do
+    context
+    |> World.cli_rules([
+      %{
+        "args" => ["users/#{login}"],
+        "stdout" => %{"login" => login <> "[bot]", "node_id" => "id-#{login}", "type" => "Bot"}
+      }
+    ])
+    |> save(%{"repositories" => [repo], "activation" => "automatic", "trustedLogins" => [login]})
+    |> refresh()
+  end
+
+  # GitHub says the login's own account, by the id the trust reads give it, holds it.
+  step "the login {string} is its account's again", %{args: [login]} = context do
+    holds(context, login)
+  end
+
+  step "an account takes the login {string}", %{args: [login]} = context do
+    holds(context, login)
+  end
+
+  step "\#{int} by the bot {string} is opened on {string}",
+       %{args: [number, login, _repo]} = context do
+    context
+    |> open(number, %{
+      "author" => %{"login" => login},
+      "authorType" => "Bot",
+      "authorAssociation" => "NONE"
+    })
+    |> refresh()
+  end
+
+  step "the approval of \#{int} is taken back", %{args: [number]} = context do
+    {{:ok, snapshot}, context} = plugin(context, "reviews", %{})
+    assert review(snapshot, number)["approved"] == nil
     context
   end
 
@@ -452,7 +539,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     {reply, context} =
       plugin(context, "approve", %{
         "key" => key(context, number),
-        "headSha" => String.duplicate("0", 40)
+        "headSha" => String.duplicate("0", 40),
+        "baseBranch" => shown_base(number)
       })
 
     context |> refresh() |> Map.put(:reply, reply)
@@ -3519,6 +3607,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   defp review(snapshot, number), do: Enum.find(snapshot["reviews"], &(&1["number"] == number))
 
+  # The base branch the Reviews page shows `number` going into.
+  defp shown_base(number),
+    do:
+      (review(GenServer.call(HalC2Plugins.CodeReview, :snapshot), number) || %{})["baseBranch"] ||
+        "main"
+
   defp await_no_runs(thread_id) do
     runs = HalC2.Streams.state(thread_id) |> HalC2.StreamState.list("run")
 
@@ -3601,7 +3695,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     }
 
   # GitHub's answers when code review reads who stands behind pull request `pr`: its
-  # author, a member unless `pr` says otherwise (`authorAssociation`), added each of
+  # author, a user unless `authorType` says, and a member unless `pr` says otherwise (`authorAssociation`), added each of
   # its labels (or `labeledBy` did, or `labelEvents` say who added which) and asked for
   # each of its reviews; its commits come from `headOwner`'s fork when it
   # `isCrossRepository`, and were supplied by its author unless `committers` (logins)
@@ -3610,7 +3704,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # with its head answers with the merge-base the source repository computes, so it
   # and the checkout agree; `mergeBase` overrules it, `baseRefName` its base.
   defp trust_rules(context, pr, comments) do
-    author = account(pr, "User", pr["author"]["login"])
+    author = account(pr, pr["authorType"] || "User", pr["author"]["login"])
     labeler = if by = pr["labeledBy"], do: account(pr, "User", by), else: author
     at = pr["updatedAt"]
     base = pr["baseRefName"] || "main"
@@ -3747,15 +3841,33 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   # Lists `number` as opened by `author`, whom GitHub calls neither a member nor a
   # collaborator of the repository.
+  defp trusted_warning(context, login, what) do
+    {{:ok, %{"trustedWarnings" => warnings}}, context} = plugin(context, "settings", %{})
+    assert [%{"login" => ^login, "message" => message}] = warnings
+    assert message =~ what
+    context
+  end
+
+  defp holds(context, login),
+    do:
+      World.cli_rules(context, [
+        %{
+          "args" => ["users/#{login}"],
+          "stdout" => %{"login" => login, "node_id" => "id-#{login}", "type" => "User"}
+        }
+      ])
+
   defp untrusted(context, number, author),
     do: open(context, number, %{"author" => %{"login" => author}, "authorAssociation" => "NONE"})
 
-  # The user approves `number` at the head commit the Reviews page shows.
+  # The user approves `number` at the head commit the Reviews page shows, into the
+  # base it shows.
   defp approve!(context, number) do
     {reply, context} =
       plugin(context, "approve", %{
         "key" => key(context, number),
-        "headSha" => context.heads[number]
+        "headSha" => context.heads[number],
+        "baseBranch" => shown_base(number)
       })
 
     assert {:ok, snapshot} = reply

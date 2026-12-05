@@ -44,6 +44,17 @@ Item {
         property var saves: []
 
         property var trustedWarnings: []
+        // The `reviews` topic's listener while the page follows it.
+        property var listener: null
+
+        function watch(topic, onValue, environment) {
+            listener = topic === "reviews" ? onValue : listener;
+            return 1;
+        }
+
+        function unwatch(watch) {
+            listener = null;
+        }
 
         function call(method, input, callback, environment) {
             callback({
@@ -166,6 +177,26 @@ Item {
             const warning = find("codeReviewTrustedWarning");
             verify(warning !== null && warning.visible);
             verify(warning.text.indexOf("another account") >= 0);
+        }
+
+        // A look that reads a login in other hands warns of it on the page already
+        // open, and one that reads it back in its account's takes the warning away.
+        function test_a_look_warns_of_a_login_while_the_page_is_open() {
+            compare(loader.item.trustedWarnings.length, 0);
+            plugin.listener({
+                reviews: [],
+                trustedWarnings: [{
+                        login: "hubot",
+                        message: "Trusted login hubot is held by another account now, so its new holder is not trusted."
+                    }]
+            });
+            tryVerify(() => find("codeReviewTrustedWarning") !== null && find("codeReviewTrustedWarning").visible);
+            plugin.listener({
+                reviews: [],
+                trustedWarnings: []
+            });
+            tryVerify(() => loader.item.trustedWarnings.length === 0);
+            verify(!loader.item.dirty, "a look's warnings are no edit of the user's");
         }
 
         function test_discarding_shows_the_saved_logins_again() {

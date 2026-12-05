@@ -17,8 +17,10 @@ ColumnLayout {
     property var saved: ({})
     property var values: ({})
     property var providers: []
-    // Trusted logins another account holds now, or none does, as the MC reports them.
+    // Trusted logins another account holds now, or none does, as the MC reports them:
+    // read with the settings, then as each look changes them (the `reviews` topic).
     property var trustedWarnings: []
+    property var reviewsWatch: null
     // Repositories of the MC's projects on the host, to suggest.
     property var offered: []
     property bool loaded: false
@@ -128,7 +130,17 @@ ColumnLayout {
     objectName: "codeReviewSettings"
     width: parent ? parent.width : implicitWidth
     spacing: Theme.space.xl
-    Component.onCompleted: load()
+    Component.onCompleted: {
+        load();
+        settings.reviewsWatch = settings.plugin.watch("reviews", state => {
+            if (Array.isArray(state?.trustedWarnings))
+                settings.trustedWarnings = state.trustedWarnings;
+        });
+    }
+    Component.onDestruction: {
+        if (settings.reviewsWatch !== null)
+            settings.plugin.unwatch(settings.reviewsWatch);
+    }
 
     // A setting that is on or off, its switch beside it.
     component Toggle: SettingsField {

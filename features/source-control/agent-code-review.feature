@@ -20,6 +20,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
 #   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
 #   https://github.com/hal-c2/hal-c2/issues/1799 (an approval binds the base and merge-base as well as the head)
+#   https://github.com/hal-c2/hal-c2/issues/2103 (a late-bound login, a recycled login's warning, a refused checkout's approval)
 #   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
 #   apps/server-ex/lib/hal_c2/open_shell/client.ex (write_file/5: a file put in a sandbox in pieces)
 #   apps/server-ex/lib/hal_c2/mcp.ex (a plugin's thread kept to that plugin's tools)
@@ -280,6 +281,30 @@ Feature: Agent code review
       Then a review of #12 starts
 
     @mc
+    Scenario: A trusted login another account took is no longer warned of once it is its account's again
+      Given "code-review" watches "acme/api" automatically and trusts "stranger", bound to the account holding it
+      And #12 by "stranger", an account that took the login since, is opened on "acme/api"
+      When the login "stranger" is its account's again
+      And "code-review" looks at "acme/api" again
+      Then the settings of "code-review" warn of no trusted login
+
+    @mc
+    Scenario: A trusted login no account holds binds once an account takes it, and is no longer warned of
+      Given "code-review" watches "acme/api" automatically and trusts "newcomer", a login no account holds
+      And the settings of "code-review" say the trusted login "newcomer" names no account
+      When an account takes the login "newcomer"
+      And #12 by "newcomer", who is not a member or collaborator, is opened on "acme/api"
+      Then a review of #12 starts
+      And the settings of "code-review" warn of no trusted login
+
+    @mc
+    Scenario: A bare trusted login trusts no bot of that name
+      Given "code-review" watches "acme/api" automatically and trusts "hubot", a bot's login
+      When #12 by the bot "hubot" is opened on "acme/api"
+      Then no review starts
+      And the settings of "code-review" say the trusted login "hubot" is a bot's
+
+    @mc
     Scenario: A pull request whose commits someone else supplied is not reviewed on its own
       Given "code-review" watches "acme/api" automatically
       When #12, whose commits were supplied by "stranger", is opened on "acme/api"
@@ -376,6 +401,7 @@ Feature: Agent code review
       Then the review of #12 is failed saying "has new commits since you approved it. Look at them, then approve it again."
       And no review sandbox was made
       And no checkout of #12 is left
+      And the approval of #12 is taken back
 
     @mc
     Scenario: An approval does not carry over to a new base
@@ -476,6 +502,20 @@ Feature: Agent code review
       When #13 is pushed to while the page is open
       Then the page says #13 was pushed since the user opened it
       And the user approves #13 only at the new commit, once they have taken it in
+
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    Scenario: A retarget while the reviews page is open is shown before it can be approved
+      Given #13 by "stranger", who is not a member or collaborator, is listed
+      And the user opens the review of #13 on the "Reviews" page
+      When #13 is retargeted to "release" while the page is open
+      Then the page says #13 goes into "release" now, not "main"
+      And the user approves #13 only into "release", once they have taken it in
+
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    Scenario: The settings warn of a trusted login another account holds, while they are open
+      Given the user opens the settings of "code-review", which trust "stranger"
+      When a look finds the login "stranger" held by another account than the one it is bound to
+      Then the settings warn that "stranger" is held by another account, without losing unsaved changes
 
   Rule: The agent and its prompt are the user's to set
 

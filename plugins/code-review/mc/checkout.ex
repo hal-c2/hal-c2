@@ -40,9 +40,10 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   commit answers `{:error, {:head, sha}}` before the worktree is made, with no ref
   published and nothing checked out (`only` nil refuses every head). It may instead
   bind the merge-base too, as `%{"headSha", "mergeBase"}`: a base fetched whose
-  merge-base with that head is another commit answers
-  `{:error, {:merge_base, sha}}` the same way (a nil merge-base binds the head
-  alone, as a bare sha does).
+  merge-base with that head is another commit, or none, answers
+  `{:error, {:merge_base, sha}}` the same way, and a binding with no merge-base in
+  it refuses every base. A bare sha binds the head alone, as does a function of
+  the head fetched that answers whether it may be checked out.
 
   Every git it runs has a deadline (`@fetch_ms` for the fetch, `@checkout_ms` for the
   worktree, `@git_ms` for the rest) and a cap on what it may write back, and is
@@ -180,10 +181,16 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   defp bound(%{} = only, :head, sha),
     do: if(only["headSha"] == sha, do: :ok, else: {:error, {:head, sha}})
 
-  # A binding with no merge-base in it — none read when it was given — binds the
-  # head alone.
-  defp bound(%{} = only, :merge_base, sha),
-    do: if(only["mergeBase"] in [nil, sha], do: :ok, else: {:error, {:merge_base, sha}})
+  # A binding with no merge-base in it binds a base no one saw: it refuses every one,
+  # as a base sharing no history with the head does.
+  defp bound(%{} = only, :merge_base, sha) do
+    if is_binary(sha) and only["mergeBase"] == sha,
+      do: :ok,
+      else: {:error, {:merge_base, sha}}
+  end
+
+  defp bound(only, :head, sha) when is_function(only, 1),
+    do: if(only.(sha), do: :ok, else: {:error, {:head, sha}})
 
   defp bound(only, :head, sha), do: if(only == sha, do: :ok, else: {:error, {:head, sha}})
   defp bound(_only, :merge_base, _sha), do: :ok

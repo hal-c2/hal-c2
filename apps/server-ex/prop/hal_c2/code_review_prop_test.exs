@@ -56,7 +56,8 @@ defmodule HalC2.CodeReviewPropTest do
     began with says nothing of another trigger label saved meanwhile;
   - an automatic review of a pull request nobody trusted waits for the user, as a draft
     does, and so does one whose author is trusted but whose commits a stranger
-    supplied (`supply/1`);
+    supplied (`supply/1`); a trusted one is checked out only at a head whose suppliers
+    a look read, so a push no look read since it started fails its run;
   - a new push that only rebased the change a review published or kept, under settings
     that review new pushes but not rebases, carries that review to the new head: no
     thread, no post, and no start the review limits count; a push that changes it is
@@ -640,7 +641,7 @@ defmodule HalC2.CodeReviewPropTest do
         {if(waiting == [], do: 1, else: 3),
          {:call, __MODULE__, :heading_staleness, [published, other_heading]}},
         {1, {:call, __MODULE__, :disable, [oneof([:plain, :polling])]}},
-        {2, {:call, __MODULE__, :save_mid_read, [trust_setting()]}}
+        {2, {:call, __MODULE__, :save_mid_read, [mid_read_setting()]}}
       ] ++
         if(m.crashes < 2, do: [{1, {:call, __MODULE__, :crash, []}}], else: []) ++
         if(waiting != [], do: [{1, {:call, __MODULE__, :age, [elements(waiting)]}}], else: []) ++
@@ -714,6 +715,11 @@ defmodule HalC2.CodeReviewPropTest do
         {"trustedLogins", oneof([[], ["hubot"]])},
         {"label", oneof(~w(agent-review ship-it))}
       ])
+
+  # A setting saved while a look reads GitHub; `:relisted` takes hubot off the
+  # trusted logins and puts it back.
+  defp mid_read_setting,
+    do: oneof([trust_setting(), {"trustedLogins", :relisted}])
 
   @plugin_commands ~w(refresh poll start start_stop retry resume approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read)a
 
@@ -828,10 +834,12 @@ defmodule HalC2.CodeReviewPropTest do
 
   # The user approves the head the Reviews page shows, or (`fresh` false) the other
   # one. A review under way, being posted or done at that head only takes it; one
-  # whose run there ended without findings, as at a usage limit, is queued.
+  # whose run there ended without findings, as at a usage limit, is queued. It binds
+  # the merge-base read with that head, so it is refused until who stands behind the
+  # pull request was read at the head shown, as after a start read it at a newer one.
   defp step(m, {:call, _, :approve, [key, fresh]}) do
     case m.reviews[key] do
-      %{seen: seen} = r when fresh ->
+      %{seen: seen} = r when fresh and r.read == seen ->
         r = %{r | approved: seen}
         m = put_review(m, key, r)
 
@@ -1092,6 +1100,14 @@ defmodule HalC2.CodeReviewPropTest do
 
   # Saved while a look reads GitHub: the look reads who added the label it began with,
   # and is applied under the settings saved.
+  # hubot taken off and put back while a look reads GitHub: that look read whoever
+  # held the login before, and binds nothing for it.
+  defp step(m, {:call, c, :save_mid_read, [{"trustedLogins", :relisted}]}) do
+    {off, :ok} = step(m, {:call, c, :save, [{"trustedLogins", []}]})
+    {after_save, reply} = step(off, {:call, c, :save, [{"trustedLogins", ["hubot"]}]})
+    {look(after_save, m.settings.label, m.settings.trusted_logins, true), reply}
+  end
+
   defp step(m, {:call, c, :save_mid_read, [setting]}) do
     {after_save, reply} = step(m, {:call, c, :save, [setting]})
     {look(after_save, m.settings.label, m.settings.trusted_logins), reply}
@@ -1156,6 +1172,7 @@ defmodule HalC2.CodeReviewPropTest do
     do: %{
       m.reviews[key]
       | trusted: m.prs[key].trusted and m.prs[key].supplied,
+        read: m.prs[key].head,
         trust_label: m.settings.label,
         actor: acting(m)
     }
@@ -1211,9 +1228,10 @@ defmodule HalC2.CodeReviewPropTest do
       stopped: false,
       past: [],
       # Whether who stands behind it is trusted — its author a member and its
-      # commits supplied by its author — as the plugin last read it, the head the
-      # user approved, and both as its run started with them.
+      # commits supplied by its author — as the plugin last read it, the head it read
+      # that at, the head the user approved, and those as its run started with them.
       trusted: m.prs[key].trusted and m.prs[key].supplied,
+      read: m.prs[key].head,
       approved: nil,
       launched: nil,
       # The pull request's `edits` and the trigger label the plugin last read who stands
@@ -1279,10 +1297,12 @@ defmodule HalC2.CodeReviewPropTest do
   defp acting(_m), do: :hubot
 
   # Whether a look reads who stands behind `key` again: it changed since the last read,
-  # or was read for another label than `read_label`.
+  # was read for another label than `read_label`, or at another head.
   defp read_again?(m, key, read_label) do
     known = m.reviews[key]
-    not (known != nil and known.seen_at == m.prs[key].edits and known.trust_label == read_label)
+
+    not (known != nil and known.seen_at == m.prs[key].edits and known.trust_label == read_label and
+           known.read == m.prs[key].head)
   end
 
   # What a look learns of who stands behind `key`, read for the label `read_label` and
@@ -1295,18 +1315,19 @@ defmodule HalC2.CodeReviewPropTest do
     facts =
       cond do
         read_label != m.settings.label ->
-          %{trusted: false, seen_at: nil, trust_label: nil, actor: nil}
+          %{trusted: false, read: nil, seen_at: nil, trust_label: nil, actor: nil}
 
         read? ->
           %{
             trusted: pr.trusted and pr.supplied,
+            read: pr.head,
             seen_at: pr.edits,
             trust_label: read_label,
             actor: acting(m)
           }
 
         true ->
-          Map.take(known, [:trusted, :seen_at, :trust_label, :actor])
+          Map.take(known, [:trusted, :read, :seen_at, :trust_label, :actor])
       end
 
     # hubot's command asks once it is trusted, if it came after the review last started.
@@ -1383,17 +1404,21 @@ defmodule HalC2.CodeReviewPropTest do
 
   # What a look at the open pull requests does, in the listing's order. `read_label`:
   # the trigger label as the look began.
-  defp look(m, read_label \\ nil, began_trusting \\ nil) do
+  #
+  # A look that began trusting hubot reads its login, settled or not: a settled
+  # login is read again in turn, and hubot is the only one. It binds nothing when
+  # hubot went off the trusted logins and back on while it read (`relisted`), and
+  # the login it read is not flagged from activity.
+  defp look(m, read_label \\ nil, began_trusting \\ nil, relisted \\ false) do
     read_label = read_label || m.settings.label
     began_trusting = if began_trusting == nil, do: m.settings.trusted_logins, else: began_trusting
 
     m =
-      if began_trusting and m.settings.trusted_logins and
-           (m.binding in [nil, :dead] or m.warning != nil),
-         do: rebind(m),
-         else: m
+      if began_trusting and m.settings.trusted_logins and not relisted,
+        do: rebind(m),
+        else: m
 
-    m = flag(m, read_label)
+    m = if began_trusting, do: m, else: flag(m, read_label)
     automatic = m.settings.activation == "automatic"
     reviews = Map.reject(m.reviews, fn {key, r} -> r.status == :ready and not m.prs[key].open end)
 
@@ -1508,7 +1533,7 @@ defmodule HalC2.CodeReviewPropTest do
                run: length(runs),
                launched:
                  {r.trusted, r.approved, m.settings.here,
-                  m.settings.new_pushes and not m.settings.rebases},
+                  m.settings.new_pushes and not m.settings.rebases, r.read},
                started: m.tick,
                stopped: false,
                carried: false
@@ -1594,12 +1619,15 @@ defmodule HalC2.CodeReviewPropTest do
   defp resolve(m, key, k, seen) do
     case m.reviews[key] do
       %{status: :running, run: ^k} = r ->
-        {trusted, approved, here, carry} = r.launched
+        {trusted, approved, here, carry, read} = r.launched
         head = m.prs[key].head
 
         cond do
           # Nobody trusted, it is checked out only at the head the user approved.
-          m.prs[key].broken or (not trusted and approved != m.prs[key].head) ->
+          # Trusted, only at a head whose suppliers a look read: the one it began at, or
+          # one a look read as it fetched while the review is still trusted (#1796).
+          m.prs[key].broken or (not trusted and approved != m.prs[key].head) or
+              (trusted and head != read and not (head == r.read and r.trusted)) ->
             m |> put_review(key, %{r | status: :failed}) |> fail() |> pump()
 
           # A new push that only rebased the change its review published or kept, under
@@ -1841,7 +1869,8 @@ defmodule HalC2.CodeReviewPropTest do
     sha =
       if fresh or sha == nil, do: sha, else: Enum.find([sha(key, 1), sha(key, 2)], &(&1 != sha))
 
-    observe(call("approve", %{"key" => key, "headSha" => sha || ""}))
+    base = (shown && shown["baseBranch"]) || "main"
+    observe(call("approve", %{"key" => key, "headSha" => sha || "", "baseBranch" => base}))
   end
 
   def unapprove(key), do: observe(call("unapprove", %{"key" => key}))
@@ -1886,7 +1915,17 @@ defmodule HalC2.CodeReviewPropTest do
     File.write!(pids, "")
     send(@server, :poll)
     wait_for_file(pids)
-    reply = plugins("saveSettings", %{"id" => @id, "settings" => %{field => value}})
+
+    reply =
+      case value do
+        :relisted ->
+          with :ok <- plugins("saveSettings", %{"id" => @id, "settings" => %{field => []}}),
+               do: plugins("saveSettings", %{"id" => @id, "settings" => %{field => ["hubot"]}})
+
+        value ->
+          plugins("saveSettings", %{"id" => @id, "settings" => %{field => value}})
+      end
+
     File.rm(hold)
     observe(reply)
   end
@@ -3096,11 +3135,11 @@ defmodule HalC2.CodeReviewPropTest do
   # An account as GitHub names it in a trust read: its kind, login and immutable id.
   defp account(type, login), do: %{"__typename" => type, "login" => login, "id" => "id-#{login}"}
 
-  # Who acts as hubot: the impostor while it holds the login, else hubot, as hubot-old
+  # Who acts as hubot, a user: the impostor while it holds the login, else hubot, as hubot-old
   # while nobody holds hubot.
-  defp hubot(%{holder: :hubot}), do: account("Bot", "hubot")
-  defp hubot(%{holder: :impostor}), do: %{account("Bot", "hubot") | "id" => "id-impostor"}
-  defp hubot(%{holder: :nobody}), do: %{account("Bot", "hubot-old") | "id" => "id-hubot"}
+  defp hubot(%{holder: :hubot}), do: account("User", "hubot")
+  defp hubot(%{holder: :impostor}), do: %{account("User", "hubot") | "id" => "id-impostor"}
+  defp hubot(%{holder: :nobody}), do: %{account("User", "hubot-old") | "id" => "id-hubot"}
 
   # `account` as GitHub's users endpoint gives it.
   defp user(account),

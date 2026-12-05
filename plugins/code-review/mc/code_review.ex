@@ -274,10 +274,11 @@ defmodule HalC2Plugins.CodeReview do
   def call("resume", _input, _context), do: server(:resume)
 
   # The user's say-so for a pull request the watch does not trust, at the commit they
-  # looked at: that commit is reviewed, as if they had asked. A new push needs it again.
-  def call("approve", %{"key" => key, "headSha" => sha}, _context)
-      when is_binary(key) and is_binary(sha),
-      do: server({:approve, key, sha})
+  # looked at going into the base they saw: that commit is reviewed, as if they had
+  # asked. A new push, or another base, needs it again.
+  def call("approve", %{"key" => key, "headSha" => sha, "baseBranch" => base}, _context)
+      when is_binary(key) and is_binary(sha) and is_binary(base),
+      do: server({:approve, key, sha, base})
 
   def call("unapprove", %{"key" => key}, _context), do: server({:unapprove, key})
 
@@ -486,6 +487,9 @@ defmodule HalC2Plugins.CodeReview do
       settings: with_trust(settings, bindings, warnings),
       bindings: bindings,
       trusted_warnings: warnings,
+      # When each trusted login last went on or off the settings, by its downcased
+      # login: a look begun before binds nothing for it (`bind/2`).
+      trusted_since: %{},
       reviews: loaded.reviews,
       problem: nil,
       unwatched: [],
@@ -617,12 +621,16 @@ defmodule HalC2Plugins.CodeReview do
   # An approval vouches for the pull request as the user looked at it: a push since,
   # a retarget to another base, or a base rewritten under it takes it back, so a
   # head pushed back to that commit later, or a base restored, waits for the user
-  # again (`approved?/1`).
+  # again (`approval_state/1`). One the last read cannot tell of stays until a read
+  # can.
   defp moved_on(review, settings) do
-    if review["approved"] != nil and not approved?(review),
+    if review["approved"] != nil and approval_state(review) == :moved,
       do: unqueue(Map.put(review, "approved", nil), settings),
       else: review
   end
+
+  # `review` without an approval that binds nothing whole (`approval/1`).
+  defp unbound(review), do: Map.put(review, "approved", approval(review))
 
   # Every setting applies from here on: the next look watches the repositories saved,
   # a new pace re-arms the wait for it, more room starts queued reviews (less lets the
@@ -644,11 +652,20 @@ defmodule HalC2Plugins.CodeReview do
         do: {%{}, %{}},
         else: still_trusted(state.bindings, state.trusted_warnings, settings)
 
+    now = System.monotonic_time()
+    was = MapSet.new(entered_logins(old), &String.downcase/1)
+    is = MapSet.new(entered_logins(settings), &String.downcase/1)
+
+    since =
+      MapSet.union(MapSet.difference(was, is), MapSet.difference(is, was))
+      |> Enum.reduce(state.trusted_since, &Map.put(&2, &1, now))
+
     state = %{
       state
       | settings: with_trust(settings, bindings, warnings),
         bindings: bindings,
-        trusted_warnings: warnings
+        trusted_warnings: warnings,
+        trusted_since: since
     }
 
     state =
@@ -796,7 +813,7 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call(:trusted, _from, state),
     do: {:reply, %{accounts: trusted_accounts(state), warnings: trusted_warnings(state)}, state}
 
-  def handle_call({:approve, key, sha}, _from, state) do
+  def handle_call({:approve, key, sha, base}, _from, state) do
     case state.reviews[key] do
       nil ->
         {:reply, {:error, "There is no review #{key}."}, state}
@@ -805,28 +822,41 @@ defmodule HalC2Plugins.CodeReview do
       # approval: a retry uses it. Done means its findings are in: the commit is
       # named when its checkout is claimed, and a run that ended without findings,
       # such as at a usage limit, did not review it.
-      %{"headSha" => ^sha} = review ->
+      %{"headSha" => ^sha, "baseBranch" => ^base} = review ->
         # The approval binds what the user looked at: this head, into this base,
-        # from the merge-base read with it (or the one its last run checked out at
-        # this head, where the host gave none).
-        merge_base =
-          get_in(review, ["trust", "mergeBase"]) ||
-            if(review["reviewedSha"] == sha, do: review["mergeBase"])
+        # from the merge-base the last look read with them. Until a look has read
+        # one, there is nothing to bind: a merge-base kept from an earlier checkout
+        # may be of a base rewritten since.
+        trust = review["trust"] || %{}
 
-        review =
-          Map.put(review, "approved", %{
-            "headSha" => sha,
-            "baseBranch" => review["baseBranch"],
-            "mergeBase" => merge_base
-          })
+        if trust["headSha"] == sha and trust["baseRef"] == base and
+             is_binary(trust["mergeBase"]) do
+          review =
+            Map.put(review, "approved", %{
+              "headSha" => sha,
+              "baseBranch" => base,
+              "mergeBase" => trust["mergeBase"]
+            })
 
-        if review["status"] in ~w(queued running publishing) or
-             (review["reviewedSha"] == sha and review["verdict"] != nil),
-           do: {:reply, {:ok, nil}, state |> put(review) |> changed()} |> reply_snapshot(),
-           else:
-             {:reply, {:ok, nil},
-              state |> unpause() |> queue(review, "user") |> pump() |> changed()}
-             |> reply_snapshot()
+          if review["status"] in ~w(queued running publishing) or
+               (review["reviewedSha"] == sha and review["verdict"] != nil),
+             do: {:reply, {:ok, nil}, state |> put(review) |> changed()} |> reply_snapshot(),
+             else:
+               {:reply, {:ok, nil},
+                state |> unpause() |> queue(review, "user") |> pump() |> changed()}
+               |> reply_snapshot()
+        else
+          {:reply,
+           {:error,
+            "Where #{key} branches off #{base} has not been read at this commit yet. Approve it again after the next look."},
+           state}
+        end
+
+      %{"headSha" => ^sha} = review ->
+        {:reply,
+         {:error,
+          "#{key} goes into #{review["baseBranch"]} now, not #{base}. Look at it, then approve it again."},
+         state}
 
       _ ->
         {:reply,
@@ -1222,6 +1252,24 @@ defmodule HalC2Plugins.CodeReview do
     {:reply, reply, state}
   end
 
+  # Whether `sha` is the head the run of `thread_id` may check out as trusted: the
+  # head whose suppliers the last look read, of a review the watch still trusts. A
+  # push the fetch met that a look has read since is reviewed; one it has not is
+  # refused (`prepare/5`).
+  def handle_call({:trusted_at, key, thread_id, sha}, _from, state) do
+    reply =
+      case state.reviews[key] do
+        %{"threadId" => ^thread_id, "status" => "running", "trust" => %{"headSha" => ^sha}} =
+            review ->
+          untrusted(state.settings, review) == nil
+
+        _ ->
+          false
+      end
+
+    {:reply, reply, state}
+  end
+
   # A run whose push only rebased what was reviewed (`carry?/4`), claimed: the review
   # is what it was, in the thread it was, at the new head, and its start counts toward
   # no limit, here or on the machines told of it.
@@ -1333,8 +1381,10 @@ defmodule HalC2Plugins.CodeReview do
   def handle_cast({:start_failed, key, thread_id, message}, state),
     do: handle_cast({:start_failed, key, thread_id, message, :approved}, state)
 
-  # `:unapproved`: the fetch found the pull request moved on from the approval, which
-  # goes with the run.
+  # `{:unapproved, binding}`: the fetch found the pull request moved on from the
+  # approval `binding`, which goes with the run, unless the user has approved it
+  # anew since. `:stale_trust`: the fetch found a head the trust read did not cover,
+  # so who stands behind the pull request is read again at the next look.
   def handle_cast({:start_failed, key, thread_id, message, approval}, state) do
     case state.reviews[key] do
       %{"threadId" => ^thread_id, "status" => "running"} = review ->
@@ -1349,7 +1399,20 @@ defmodule HalC2Plugins.CodeReview do
           review =
             Map.merge(review, %{"status" => "failed", "error" => message, "finishedAt" => now()})
 
-          review = if approval == :unapproved, do: Map.put(review, "approved", nil), else: review
+          review =
+            case approval do
+              {:unapproved, binding} ->
+                if approval(review) == binding,
+                  do: Map.put(review, "approved", nil),
+                  else: review
+
+              :stale_trust ->
+                Map.put(review, "seenAt", nil)
+
+              _ ->
+                review
+            end
+
           {:noreply, state |> put(review) |> failed_run() |> pump() |> changed()}
         end
 
@@ -1814,20 +1877,27 @@ defmodule HalC2Plugins.CodeReview do
   # What a review keeps of who stands behind its pull request, without the comments, and
   # the label whose adder `labeled` names. `host` is the server it was read from, whose
   # accounts its ids are. `v` is the shape of these facts: 2 added the server, who
-  # supplied the head, the base as read and every account's immutable id, which facts
-  # kept before do not have, so they are read again (`read_for?/2`).
+  # supplied the head, the base as read and every account's immutable id, and 3 the
+  # head they were read at, which facts kept before do not have, so they are read
+  # again (`read_for?/2`).
   defp facts(trust, label) do
     trust
     |> Map.take(~w(host viewer viewerId author isCrossRepository headOwner headOwnerId
-         headOwnerType baseRef mergeBase committers committersComplete pusher labeled requested))
+         headOwnerType headSha baseRef mergeBase committers committersComplete pusher
+         labeled requested))
     |> Map.put("label", label)
-    |> Map.put("v", 2)
+    |> Map.put("v", 3)
   end
 
   # Whether what `known` keeps of who stands behind its pull request still holds for
-  # `pr`: read at its last update, for the trigger label `label`.
+  # `pr`: read at its last update and at its head, for the trigger label `label`. A
+  # head the facts were not read at is read again even when the update time did not
+  # move, as a run checks out only a head whose suppliers were read (`prepare/5`). A
+  # read that got no merge-base is read again, as no approval can bind one until a
+  # read does.
   defp read_already?(known, pr, label) do
-    known != nil and known["seenAt"] == pr["updatedAt"] and read_for?(known["trust"], label)
+    known != nil and known["seenAt"] == pr["updatedAt"] and read_for?(known["trust"], label) and
+      known["trust"]["headSha"] == pr["headSha"] and is_binary(known["trust"]["mergeBase"])
   end
 
   # Whether `trust` was read for the trigger label `label`, in the shape `facts/2`
@@ -1835,7 +1905,7 @@ defmodule HalC2Plugins.CodeReview do
   # without who supplied the head say nothing of that either.
   defp read_for?(trust, label),
     do:
-      is_map(trust) and trust["v"] == 2 and
+      is_map(trust) and trust["v"] == 3 and
         String.downcase(trust["label"] || "") == String.downcase(label)
 
   # The comments starting with the review command `command`, who wrote each and when,
@@ -1852,6 +1922,7 @@ defmodule HalC2Plugins.CodeReview do
       "command" => command,
       "host" => trust["host"],
       "viewer" => trust["viewer"],
+      "viewerId" => trust["viewerId"],
       "comments" => comments
     }
   end
@@ -1863,8 +1934,10 @@ defmodule HalC2Plugins.CodeReview do
 
   defp asked_at(
          settings,
-         %{"command" => command, "viewer" => viewer, "comments" => comments} = asked
+         %{"command" => command, "comments" => comments} = asked
        ) do
+    viewer = viewer(asked)
+
     if settings["activation"] == "selective" and String.trim(settings["command"] || "") == command do
       settings = on_host(settings, asked["host"])
 
@@ -2101,12 +2174,12 @@ defmodule HalC2Plugins.CodeReview do
       _ ->
         cond do
           settings["reviewRequested"] && pr["reviewRequested"] &&
-              trusted_event?(settings, trust["requested"], trust["viewer"]) ->
+              trusted_event?(settings, trust["requested"], viewer(trust)) ->
             "review requested"
 
           label != "" and
             Enum.any?(pr["labels"], &(String.downcase(&1) == String.downcase(label))) and
-              trusted_event?(settings, trust["labeled"], trust["viewer"]) ->
+              trusted_event?(settings, trust["labeled"], viewer(trust)) ->
             "label"
 
           true ->
@@ -2573,8 +2646,11 @@ defmodule HalC2Plugins.CodeReview do
         server({:carried, key, thread_id})
         Checkout.remove(clone, checkout["path"])
 
-      {:error, {:unapproved, why}} ->
-        GenServer.cast(__MODULE__, {:start_failed, key, thread_id, why, :unapproved})
+      {:error, {:unapproved, why, binding}} ->
+        GenServer.cast(__MODULE__, {:start_failed, key, thread_id, why, {:unapproved, binding}})
+
+      {:error, {:stale_trust, why}} ->
+        GenServer.cast(__MODULE__, {:start_failed, key, thread_id, why, :stale_trust})
 
       {:error, error} ->
         GenServer.cast(__MODULE__, {:start_failed, key, thread_id, message(error)})
@@ -2647,23 +2723,38 @@ defmodule HalC2Plugins.CodeReview do
   # A pull request the watch does not trust is reviewed only as the user approved
   # it: one pushed since the approval, or whose base was rewritten under it, is
   # refused as soon as its head and base are fetched, before anything is checked
-  # out for the agent, and the approval is taken back (`{:unapproved, why}`), so the
-  # Reviews page offers to approve it again at once rather than after the next look.
-  # The three are checked against this fresh fetch, not the read the approval was
-  # given on.
+  # out for the agent, and the approval is taken back (`{:unapproved, why, binding}`),
+  # so the Reviews page offers to approve it again at once rather than after the next
+  # look. The three are checked against this fresh fetch, not the read the approval
+  # was given on. One the watch trusts is reviewed only at a head whose suppliers a
+  # look read, the one the run began with or one read while it fetched: a push no
+  # look read is refused the same way (`{:stale_trust, why}`), and who supplied it is
+  # read at the next look.
   defp prepare(settings, review, clone, path, remote) do
-    only = if untrusted(settings, review) == nil, do: :any, else: approval(review)
+    trusted? = untrusted(settings, review) == nil
+
+    only =
+      if trusted?,
+        do: &(&1 == get_in(review, ["trust", "headSha"]) or trusted_at?(review, &1)),
+        else: approval(review)
 
     case Checkout.prepare(clone, path, remote, review["number"], review["baseBranch"], only) do
+      {:error, {:head, _sha}} when trusted? ->
+        {:error,
+         {:stale_trust,
+          "#{review["key"]} has new commits since who supplied them was read. They are read at the next look."}}
+
       {:error, {:head, _sha}} ->
         {:error,
          {:unapproved,
-          "#{review["key"]} has new commits since you approved it. Look at them, then approve it again."}}
+          "#{review["key"]} has new commits since you approved it. Look at them, then approve it again.",
+          only}}
 
       {:error, {:merge_base, _sha}} ->
         {:error,
          {:unapproved,
-          "#{review["key"]} has a new base since you approved it. Look at it, then approve it again."}}
+          "#{review["key"]} has a new base since you approved it. Look at it, then approve it again.",
+          only}}
 
       result ->
         result
@@ -2910,7 +3001,7 @@ defmodule HalC2Plugins.CodeReview do
   # no thread id, no outdated flag, and never groups replies, so each of its review
   # comments renders as a one-comment thread with no `[thread …]` prefix.
   def existing_comments(settings, review, sandboxed, threads) do
-    viewer = get_in(review, ["trust", "viewer"])
+    viewer = viewer(review["trust"] || %{})
     settings = on_host(settings, get_in(review, ["trust", "host"]))
 
     rendered =
@@ -2983,17 +3074,17 @@ defmodule HalC2Plugins.CodeReview do
 
   defp more_replies(_thread, _rendered), do: nil
 
-  # Whether this plugin opened `comment`'s thread itself: it is by the host login this
-  # machine posts as (`viewer`), and its body carries the plugin's marker, as every
-  # inline finding this plugin posts now does (`marker/1`, `post_input/2`), or, for a
-  # finding posted before that marker, a severity badge (`severity_prefix/1`). The
-  # marker is public, so anyone can paste it; only the login says who posted it, and
-  # an own thread skips the trust filter of a local review.
+  # Whether this plugin opened `comment`'s thread itself: it is by the host account
+  # this machine posts as (`viewer`, `viewer?/2`), and its body carries the plugin's
+  # marker, as every inline finding this plugin posts now does (`marker/1`,
+  # `post_input/2`), or, for a finding posted before that marker, a severity badge
+  # (`severity_prefix/1`). The marker is public, so anyone can paste it; only the
+  # account says who posted it, and an own thread skips the trust filter of a local
+  # review.
   defp own_thread?(comment, viewer) do
     body = comment["body"] || ""
-    login = get_in(comment, ["author", "login"])
 
-    login != nil and viewer != nil and same?(login, viewer) and
+    viewer?(comment["author"], viewer) and
       (String.contains?(body, "hal-c2-code-review:") or
          Enum.any?(Map.values(@badges), &String.starts_with?(body, &1)))
   end
@@ -3945,7 +4036,7 @@ defmodule HalC2Plugins.CodeReview do
            Map.put(
              pr,
              "approved",
-             if(approved?(Map.put(pr, "approved", ask["approved"])),
+             if(approval_state(Map.put(pr, "approved", ask["approved"])) != :moved,
                do: approval(Map.put(pr, "approved", ask["approved"]))
              )
            ),
@@ -4136,17 +4227,10 @@ defmodule HalC2Plugins.CodeReview do
           {key, review |> Map.delete("elsewhere") |> safe()}
         end)
 
-      # An approval kept from before it bound the base names a head alone: which
-      # base and merge-base the user looked at is no longer known, so it does not
-      # stand. They approve again, against a fresh read.
-      reviews =
-        Map.new(reviews, fn
-          {key, %{"approved" => sha} = review} when is_binary(sha) ->
-            {key, Map.put(review, "approved", nil)}
-
-          entry ->
-            entry
-        end)
+      # An approval kept from before it bound the base and merge-base names a head
+      # alone, or a binding missing a part: which diff the user looked at is no
+      # longer known, so it does not stand. They approve again, against a fresh read.
+      reviews = Map.new(reviews, fn {key, review} -> {key, unbound(review)} end)
 
       reviews =
         Map.new(reviews, fn
@@ -4176,7 +4260,14 @@ defmodule HalC2Plugins.CodeReview do
             do: {node, label}
 
       # Per server, each trusted login's account (`bind/2`) and what to warn of it.
-      bindings = per_server(saved["trustedBindings"], &is_map/1)
+      # One bound before a login bound only an account of its kind binds nothing.
+      bindings =
+        saved["trustedBindings"]
+        |> per_server(&is_map/1)
+        |> Map.new(fn {server, logins} ->
+          {server, Map.filter(logins, fn {key, binding} -> of_kind?(key, binding) end)}
+        end)
+
       warnings = per_server(saved["trustedWarnings"], &is_binary/1)
 
       %{
@@ -4254,10 +4345,20 @@ defmodule HalC2Plugins.CodeReview do
   defp trusted?(settings, actor, viewer) do
     user? = actor["isUser"] == true and actor["isBot"] != true
 
-    (user? and same?(actor["login"], viewer)) or
+    (user? and viewer?(actor, viewer)) or
       Enum.any?(settings["trustedAccounts"] || [], &same_account?(&1, actor)) or
       actor["association"] in @trusted_associations or actor["role"] in @trusted_roles
   end
+
+  # The account this machine posts as on a pull request's server, as `facts` (its
+  # trust) or what a look kept of its review commands give it.
+  defp viewer(facts), do: %{"login" => facts["viewer"], "id" => facts["viewerId"]}
+
+  # Whether `actor` is the account this machine posts as (`viewer/1`): by its
+  # immutable id, as whoever holds its login after a rename is not it. Facts that
+  # give no id for either match nobody.
+  defp viewer?(%{"id" => id}, %{"id" => id}) when is_binary(id), do: true
+  defp viewer?(_actor, _viewer), do: false
 
   defp same_account?(account, actor) do
     is_map(account) and is_binary(actor["id"]) and actor["id"] == account["id"] and
@@ -4298,9 +4399,11 @@ defmodule HalC2Plugins.CodeReview do
   # Reads, for a look, the account holding each trusted login on every server this
   # MC has a project of the host on, where it is not bound to an account yet or is
   # warned of (`bind/2`): `%{server => %{login, downcased => account}}`, a login no
-  # account holds as `%{"login", "dead" => true}`. A login bound to its account and
-  # not warned of is not read again. A login that could not be read is left out, to
-  # be read by the next look.
+  # account holds as `%{"login", "dead" => true}`. Of the logins bound to their
+  # accounts and not warned of, one a look picks at random is read again on each
+  # server, so a login that changes hands is warned of within a few looks at one
+  # read more per server. A login that could not be read is left out, to be read by
+  # the next look.
   defp bind_logins(found, settings, projects) do
     held = settings["trustedBindings"] || %{}
     warned = settings["trustedWarnings"] || %{}
@@ -4320,44 +4423,51 @@ defmodule HalC2Plugins.CodeReview do
             not is_binary(bound[key]["id"]) or Map.has_key?(flagged, key)
           end)
 
-        {project["host"], resolve_logins(project, logins -- settled)}
+        again = if settled == [], do: [], else: [Enum.random(settled)]
+        {project["host"], resolve_logins(project, (logins -- settled) ++ again)}
       end)
 
     Map.put(found, :bindings, bindings)
   end
 
+  # Each login is read as entered, and binds only an account of the kind it names
+  # (`of_kind?/2`): a bot by its `name[bot]` login, anyone else by a bare one. A
+  # login held by an account of the other kind binds nothing and is warned of as
+  # one no account holds, with which kind holds it (`"kind"`).
   defp resolve_logins(project, logins) do
     Enum.flat_map(logins, fn login ->
-      # A bot is named with `[bot]` or without; a bare login is tried as a user's
-      # first.
-      variants =
-        if String.ends_with?(login, "[bot]"), do: [login], else: [login, login <> "[bot]"]
+      key = String.downcase(login)
 
-      found =
-        Enum.reduce_while(variants, nil, fn variant, _ ->
-          ref = %{
-            "projectId" => project["id"],
-            "host" => project["host"],
-            "repository" => project["repository"],
-            "login" => variant
-          }
+      ref = %{
+        "projectId" => project["id"],
+        "host" => project["host"],
+        "repository" => project["repository"],
+        "login" => login
+      }
 
-          case Host.pull_request_account(@id, ref) do
-            {:ok, %{"id" => id} = account} when is_binary(id) -> {:halt, {:bound, account}}
-            {:ok, nil} -> {:cont, nil}
-            _ -> {:halt, :unread}
-          end
-        end)
+      case Host.pull_request_account(@id, ref) do
+        {:ok, %{"id" => id} = account} when is_binary(id) ->
+          if of_kind?(key, account),
+            do: [{key, Map.take(account, ~w(login id type))}],
+            else: [{key, %{"login" => login, "dead" => true, "kind" => account["type"]}}]
 
-      case found do
-        {:bound, account} -> [{String.downcase(login), Map.take(account, ~w(login id type))}]
-        # Nothing held any spelling of it, and every read answered.
-        nil -> [{String.downcase(login), %{"login" => login, "dead" => true}}]
-        :unread -> []
+        {:ok, nil} ->
+          [{key, %{"login" => login, "dead" => true}}]
+
+        _ ->
+          []
       end
     end)
     |> Map.new()
   end
+
+  # Whether `account` is of the kind the trusted login `key` names: a bot for a
+  # `name[bot]` login, any other kind for a bare one. Trust goes by the account's id
+  # and kind, so a bot bound from a bare login would be trusted as no one meant.
+  defp of_kind?(_key, %{"dead" => true}), do: true
+
+  defp of_kind?(key, account),
+    do: String.ends_with?(key, "[bot]") == (account["type"] == "Bot")
 
   # Binds what a look read (`bind_logins/3`) for the logins still trusted, and
   # warns of each afresh. A login bound to an account keeps it whoever holds the
@@ -4365,9 +4475,11 @@ defmodule HalC2Plugins.CodeReview do
   # of while another account of its kind holds the login, and no longer once the
   # login is its account's again or nobody's. A login no account held binds to the
   # account that holds it once one does, and is warned of until then. A look begun
-  # under another host binds nothing.
+  # under another host binds nothing, nor one begun before a login went on or off
+  # the settings for that login: it read whoever held it then.
   defp bind(state, found) do
     read = Map.get(found, :bindings, %{})
+    begun = Map.get(found, :at)
 
     if read == %{} or Map.get(found, :kind) != state.settings["host"] do
       state
@@ -4378,6 +4490,7 @@ defmodule HalC2Plugins.CodeReview do
         for {server, logins} <- read,
             {key, holder} <- logins,
             Map.has_key?(entered, key),
+            not changed_since?(state, key, begun),
             reduce: {state.bindings, state.trusted_warnings} do
           {bindings, warnings} ->
             binding =
@@ -4403,6 +4516,14 @@ defmodule HalC2Plugins.CodeReview do
   # What to warn of `login`, bound to `binding`, now that `holder` holds it, or
   # :unknown when the read says nothing of it: an account of another kind holds a
   # name of its own (`flag_mismatches/2`), not the one bound.
+  defp warning(%{"dead" => true, "kind" => "Bot"}, _holder, login, server),
+    do:
+      "Trusted login #{login} is a bot's on #{server}, and a login without [bot] trusts only a user. Enter #{login}[bot] to trust the bot."
+
+  defp warning(%{"dead" => true, "kind" => kind}, _holder, login, server) when is_binary(kind),
+    do:
+      "Trusted login #{login} names no bot on #{server}, so it trusts nobody there. Enter a user's login without [bot]."
+
   defp warning(%{"dead" => true}, _holder, login, server),
     do:
       "Trusted login #{login} names no account on #{server}, so it trusts nobody there. Enter the login of the account you mean to trust."
@@ -4468,13 +4589,26 @@ defmodule HalC2Plugins.CodeReview do
         do: %{"login" => entered[key], "host" => server, "message" => message}
   end
 
+  # Whether trusted login `key` went on or off the settings after `begun`, when a
+  # look started.
+  defp changed_since?(state, key, begun) do
+    case state.trusted_since[key] do
+      nil -> false
+      since -> not is_integer(begun) or since > begun
+    end
+  end
+
   # Flags a trusted login the look just read in another account's hands on the same
   # server: the account bound for it keeps the trust (under whatever login it has
   # now), this one does not have it, and the user is told until a later look reads
   # the login back in its account's hands or nobody's (`bind/2`). An account of
   # another kind under the same name — a bot and a user — is a different name, not a
-  # taken one.
+  # taken one. A login the look read the holder of (`bind_logins/3`) is not flagged
+  # from activity: the host's answer of who holds it now outranks a comment or event
+  # its earlier holder left.
   defp flag_mismatches(state, found) do
+    read = Map.get(found, :bindings, %{})
+
     actors =
       Enum.flat_map(found.entries, fn pr ->
         trust = pr["trust"] || %{}
@@ -4495,9 +4629,10 @@ defmodule HalC2Plugins.CodeReview do
       Enum.reduce(actors, state.trusted_warnings, fn {server, actor}, warnings ->
         with %{"login" => login, "id" => id} when is_binary(login) and is_binary(id) <- actor,
              {key, binding} <-
-               Enum.find(state.bindings[server] || %{}, fn {_key, binding} ->
-                 is_binary(binding["id"]) and binding["id"] != id and
-                   same?(binding["login"], login) and
+               Enum.find(state.bindings[server] || %{}, fn {key, binding} ->
+                 not Map.has_key?(read[server] || %{}, key) and
+                   is_binary(binding["id"]) and binding["id"] != id and
+                   same?(bare(binding["login"]), bare(login)) and
                    (binding["type"] in [nil, actor["type"]] or actor["type"] == nil)
                end) do
           put_per_server(warnings, server, key, taken(binding))
@@ -4525,7 +4660,7 @@ defmodule HalC2Plugins.CodeReview do
   defp untrusted(settings, %{"trust" => %{"author" => %{} = author} = trust}) do
     settings = on_host(settings, trust["host"])
     owner = trust["headOwner"]
-    viewer = trust["viewer"]
+    viewer = viewer(trust)
 
     head_owner = %{
       "login" => owner,
@@ -4534,11 +4669,9 @@ defmodule HalC2Plugins.CodeReview do
       "isUser" => true
     }
 
-    supplier =
-      Enum.find(trust["committers"] || [], &(not trusted?(settings, &1, viewer))) ||
-        if(trust["pusher"] && not trusted_event?(settings, trust["pusher"], viewer),
-          do: trust["pusher"]
-        )
+    committer = Enum.find(trust["committers"] || [], &(not trusted?(settings, &1, viewer)))
+    pusher = trust["pusher"]
+    pusher = if pusher && not trusted_event?(settings, pusher, viewer), do: pusher
 
     cond do
       not trusted?(settings, author, viewer) ->
@@ -4551,8 +4684,16 @@ defmodule HalC2Plugins.CodeReview do
       trust["committersComplete"] != true ->
         "Who supplied its commits has not been read in full yet."
 
-      supplier != nil ->
-        "Its commits were supplied by #{supplier["login"] || "someone the host links to no account"}, who is not trusted."
+      committer != nil ->
+        "Its commits were supplied by #{committer["login"] || "someone the host links to no account"}, who is not trusted."
+
+      # A force-push older than the events the host gave, or by an account since
+      # deleted: whoever made it is unknown.
+      pusher != nil and pusher["login"] == nil ->
+        "Who last force-pushed it is not known, so neither is who supplied its head."
+
+      pusher != nil ->
+        "Its commits were supplied by #{pusher["login"]}, who is not trusted."
 
       true ->
         nil
@@ -4562,30 +4703,42 @@ defmodule HalC2Plugins.CodeReview do
   defp untrusted(_settings, _review), do: "Who opened it has not been read yet."
 
   # The approval the user gave `review`, as the binding it vouches for:
-  # `%{"headSha", "baseBranch", "mergeBase"}`, any but the head possibly nil where it
-  # was not read when they approved. An approval kept from before it bound the base
-  # — the head alone, as a string — reads as that head alone; one is not kept across
-  # a restart (`load/0`).
-  defp approval(%{"approved" => %{} = approved}), do: approved
-  defp approval(%{"approved" => sha}) when is_binary(sha), do: %{"headSha" => sha}
+  # `%{"headSha", "baseBranch", "mergeBase"}`, all three read when they approved
+  # (`handle_call({:approve, ...})`). Anything else vouches for nothing, as which diff
+  # the user looked at is not known: the head alone, as kept from before approvals
+  # bound the base or sent by a machine that did not bind it, or a binding missing a
+  # part (`load/0`, `take/1`).
+  defp approval(%{"approved" => %{"headSha" => h, "baseBranch" => b, "mergeBase" => m} = a})
+       when is_binary(h) and is_binary(b) and is_binary(m),
+       do: Map.take(a, ~w(headSha baseBranch mergeBase))
+
   defp approval(_review), do: nil
 
-  # Whether `review` stands as the user approved it: the same head into the same
-  # base, from the same merge-base where both were read. A retarget, or a base
-  # rewritten under the head, is another diff than the one they looked at; a base
-  # that only advanced is not, as its merge-base with the head did not move.
-  defp approved?(review) do
+  # Whether `review` stands as the user approved it: `:stands` for the same head into
+  # the same base, from the merge-base the last read gave at that head; `:moved` for
+  # another diff than the one they looked at — a push, a retarget or a base rewritten
+  # under the head — or no approval; `:unknown` while the last read gave no
+  # merge-base at this head and base, which stands for nothing but is not taken back.
+  # A base that only advanced has not moved, as its merge-base with the head did not.
+  defp approval_state(review) do
+    trust = review["trust"] || %{}
+
+    merge_base =
+      if trust["headSha"] == review["headSha"] and trust["baseRef"] == review["baseBranch"],
+        do: trust["mergeBase"]
+
     case approval(review) do
-      %{"headSha" => head} = approved when is_binary(head) ->
-        merge_base = get_in(review, ["trust", "mergeBase"])
+      nil ->
+        :moved
 
-        head == review["headSha"] and
-          (approved["baseBranch"] in [nil, review["baseBranch"]] or
-             review["baseBranch"] == nil) and
-          (approved["mergeBase"] in [nil, merge_base] or merge_base == nil)
-
-      _ ->
-        false
+      approved ->
+        cond do
+          approved["headSha"] != review["headSha"] -> :moved
+          approved["baseBranch"] != review["baseBranch"] -> :moved
+          not is_binary(merge_base) -> :unknown
+          approved["mergeBase"] != merge_base -> :moved
+          true -> :stands
+        end
     end
   end
 
@@ -4593,7 +4746,7 @@ defmodule HalC2Plugins.CodeReview do
   # and the user has not approved it as it stands.
   defp gated(settings, review) do
     with why when is_binary(why) <- untrusted(settings, review),
-         false <- approved?(review) do
+         false <- approval_state(review) == :stands do
       "#{why} Approve it on the Reviews page to review this commit."
     else
       _ -> nil
@@ -4728,12 +4881,20 @@ defmodule HalC2Plugins.CodeReview do
 
   defp server(message), do: GenServer.call(__MODULE__, message, 30_000)
 
+  defp trusted_at?(review, sha),
+    do: is_binary(sha) and server({:trusted_at, review["key"], review["threadId"], sha}) == true
+
   defp key(repository, number), do: "#{repository}##{number}"
 
   defp same?(a, b) when is_binary(a) and is_binary(b),
     do: String.downcase(a) == String.downcase(b)
 
   defp same?(_, _), do: false
+
+  # A login without the `[bot]` GitHub's REST API gives a bot's and its GraphQL API
+  # does not.
+  defp bare(login) when is_binary(login), do: String.replace_suffix(login, "[bot]", "")
+  defp bare(login), do: login
 
   defp repository?(value), do: is_binary(value) and value =~ ~r{^[\w.-]+/[\w.-]+$}
 

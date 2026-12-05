@@ -582,13 +582,18 @@ Item {
                     readonly property string status: review?.status ?? ""
                     // Only a waiting review can still be published; a kept one never is.
                     readonly property bool open: status === "waiting"
-                    // The head commit shown when the user opened this review, or last took
-                    // in: an approval vouches for it alone, so a push while the page is
-                    // open is shown and has to be taken in before it can be approved.
+                    // The head commit and base branch shown when the user opened this
+                    // review, or last took in: an approval vouches for them alone, so a
+                    // push or a retarget while the page is open is shown and has to be
+                    // taken in before it can be approved.
                     property string seenId: ""
                     property string seenSha: ""
+                    property string seenBase: ""
                     readonly property string headSha: review?.headSha ?? ""
-                    readonly property bool moved: seenSha.length > 0 && headSha.length > 0 && seenSha !== headSha
+                    readonly property string baseBranch: review?.baseBranch ?? ""
+                    readonly property bool pushed: seenSha.length > 0 && headSha.length > 0 && seenSha !== headSha
+                    readonly property bool retargeted: seenSha.length > 0 && seenBase !== baseBranch
+                    readonly property bool moved: pushed || retargeted
                     readonly property bool approvable: review !== null && page.gated(review) && (!review.elsewhere || review.elsewhere.away === true) && seenSha.length > 0
                     // What publishing would post (the MC's `preview`), read when the user
                     // asks to publish and shown for them to confirm: the settings or
@@ -606,6 +611,7 @@ Item {
                                 cancelPublish();
                             seenId = id;
                             seenSha = review?.headSha ?? "";
+                            seenBase = review?.baseBranch ?? "";
                         }
                     }
 
@@ -805,7 +811,7 @@ Item {
                             height: approve.height
                             verticalAlignment: Text.AlignVCenter
                             textFormat: Text.PlainText
-                            text: findings.moved ? qsTr("Pushed since you opened it: now at %1, not %2").arg(findings.headSha.slice(0, 7)).arg(findings.seenSha.slice(0, 7)) : qsTr("At commit %1").arg(findings.seenSha.slice(0, 7))
+                            text: findings.pushed ? qsTr("Pushed since you opened it: now at %1, not %2").arg(findings.headSha.slice(0, 7)).arg(findings.seenSha.slice(0, 7)) : findings.retargeted ? qsTr("Retargeted since you opened it: now into %1, not %2").arg(findings.baseBranch).arg(findings.seenBase) : findings.seenBase ? qsTr("At commit %1 into %2").arg(findings.seenSha.slice(0, 7)).arg(findings.seenBase) : qsTr("At commit %1").arg(findings.seenSha.slice(0, 7))
                             color: findings.moved ? page.warningColor : page.muted
                             font.pixelSize: Theme.type.meta.size
                         }
@@ -820,12 +826,14 @@ Item {
                             visible: findings.approvable
                             primary: true
                             enabled: page.busy === 0
-                            text: findings.moved ? qsTr("Show the new commit") : qsTr("Approve and review")
+                            text: findings.pushed ? qsTr("Show the new commit") : findings.retargeted ? qsTr("Show the new base") : qsTr("Approve and review")
                             onClicked: {
-                                if (findings.moved)
+                                if (findings.moved) {
                                     findings.seenSha = findings.headSha;
-                                else
-                                    page.ask("approve", { key: findings.review.key, headSha: findings.seenSha }, findings.review.environment);
+                                    findings.seenBase = findings.baseBranch;
+                                } else {
+                                    page.ask("approve", { key: findings.review.key, headSha: findings.seenSha, baseBranch: findings.seenBase }, findings.review.environment);
+                                }
                             }
                         }
 
