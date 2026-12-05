@@ -156,6 +156,22 @@ pub fn shell(world: &mut World) -> Outcome<Brick> {
         }
         world.connect()?;
         world.sync()?;
+    } else {
+        // Connected already (a Background) to an MC with nothing in it: the
+        // first-run gate settled on the wizard, which covers the window. This
+        // desktop is one already set up, so its user skipped setup.
+        let gate = |w: &World| text(&w.state("onboarding")["gate"]);
+        world.wait_for_with(
+            move |w| gate(w) != "pending",
+            move |w| format!("the first-run gate to settle (it is {:?})", gate(w)),
+        )?;
+        if gate(world) == "wizard" {
+            world.dispatch("onboarding.skip", json!(null))?;
+            world.wait_for_with(
+                move |w| gate(w) == "app",
+                move |w| format!("setup to finish (the gate is {:?})", gate(w)),
+            )?;
+        }
     }
     Brick::show(
         world,

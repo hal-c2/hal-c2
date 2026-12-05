@@ -224,6 +224,36 @@ defmodule HalC2.FlowOverridesPropTest do
     end
   end
 
+  # The editor shows the plugin's value beside each one the user changed, so a node's
+  # `"base"` is the plugin's value of its overrides: after edits on its own base, and
+  # after an update to a base that keeps the node's type.
+  property "a node's base holds the plugin's value of each override, and only those",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {{b1, g}, b2} <- {edited(), base()} do
+      ghosts_fit = fn graph, base ->
+        Enum.all?(graph.nodes, fn
+          {id, %{"origin" => "plugin", "type" => type} = node} ->
+            case base.nodes[id] do
+              %{"type" => ^type} = base_node ->
+                Map.get(node, "base", %{}) == Overrides.base_of(base_node, node["overrides"]) and
+                  Map.get(node, "base") != %{}
+
+              _ ->
+                true
+            end
+
+          {_id, node} ->
+            not Map.has_key?(node, "base")
+        end)
+      end
+
+      rebased = Overrides.rebase(g, b2)
+
+      (ghosts_fit.(g, b1) and ghosts_fit.(rebased, b2))
+      |> when_fail(IO.inspect({b1, g, b2, rebased}, label: "base, graph, new base, rebased"))
+    end
+  end
+
   # `HalC2.Flows.Shipped.write/2` appends `Shipped.changes/3` to the flow's stream, so the
   # stream's entities after any update, reset, node reset or edit from a client are the
   # graph the algebra gave, each stamped with its flow; and an entity's stamp never

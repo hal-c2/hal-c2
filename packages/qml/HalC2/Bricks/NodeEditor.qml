@@ -27,6 +27,18 @@ FocusScope {
     // The last refusal; a new one drops the positions drawn ahead of the stream.
     property string error: ""
     property bool readOnly: false
+    // The plugin that ships the open flow, or "": its nodes carry its mark,
+    // and a changed one says so.
+    property string pluginId: ""
+    // The open flow's `held`: a node a grant is missing for says so under its card.
+    property var held: null
+    readonly property var needs: {
+        const needs = {};
+        if (held && held.code === "awaitingGrant")
+            for (const need of held.missing ?? [])
+                needs[need.nodeId] = (needs[need.nodeId] ? needs[need.nodeId] + "\n" : "") + need.consent;
+        return needs;
+    }
 
     // For touch (the tablet sets these): bigger sockets and header, pinch to
     // zoom, long-press for the add menu, tap a socket and then another to wire.
@@ -762,6 +774,8 @@ FocusScope {
                 readonly property var entry: editor.statusOf(modelData.id)
                 readonly property string status: entry ? entry.status : ""
                 readonly property real header: editor.touchTargets ? Graph.HEADER + 8 : Graph.HEADER
+                readonly property bool fromPlugin: modelData.origin === "plugin"
+                readonly property bool changed: fromPlugin && (modelData.overrides ?? []).length > 0
 
                 objectName: "flowNode:" + title
                 x: position.x
@@ -775,7 +789,7 @@ FocusScope {
                 border.width: selected ? 2 : 1
                 border.color: selected ? (editor.activeId === modelData.id ? editor.foreground : editor.focusColor) : status.length > 0 && status !== "pending" ? editor.statusColour(status) : editor.borderColor
                 Accessible.role: Accessible.Button
-                Accessible.name: title + (status.length > 0 ? ", " + status : "")
+                Accessible.name: title + (fromPlugin ? ", " + (changed ? qsTr("from the plugin %1, changed") : qsTr("from the plugin %1")).arg(editor.pluginId) : "") + (status.length > 0 ? ", " + status : "")
 
                 // Pick, drag and drop the selection.
                 MouseArea {
@@ -861,7 +875,7 @@ FocusScope {
                 Label {
                     objectName: "flowNodeTitle"
                     x: chevron.x + chevron.width + 4
-                    width: parent.width - x - (statusDot.visible ? 18 : 8)
+                    width: parent.width - x - (statusDot.visible ? 18 : 8) - (marks.visible ? marks.width + 4 : 0)
                     height: Graph.HEADER
                     verticalAlignment: Text.AlignVCenter
                     text: card.title
@@ -869,6 +883,31 @@ FocusScope {
                     color: card.spec.missing === true ? editor.muted : editor.foreground
                     font.pixelSize: Theme.type.meta.size
                     font.weight: Font.DemiBold
+                }
+
+                // A plugin's node: its mark, and a pencil once the user changed it.
+                Row {
+                    id: marks
+
+                    objectName: "flowNodeOrigin"
+                    visible: card.fromPlugin
+                    x: parent.width - width - (statusDot.visible ? 18 : 8)
+                    y: (Graph.HEADER - height) / 2
+                    spacing: 2
+
+                    ShellIcon {
+                        objectName: "flowNodeChanged"
+                        visible: card.changed
+                        size: Theme.icon.sm
+                        name: "pencil"
+                        color: editor.focusColor
+                    }
+
+                    ShellIcon {
+                        size: Theme.icon.sm
+                        name: "package"
+                        color: editor.muted
+                    }
                 }
 
                 Rectangle {
@@ -887,6 +926,8 @@ FocusScope {
 
                 // The run's error under a failed node, outside the card.
                 Label {
+                    id: errorLabel
+
                     objectName: "flowNodeError"
                     visible: card.status === "failed" && (card.entry.error ?? "").length > 0
                     y: parent.height + 4
@@ -895,6 +936,20 @@ FocusScope {
                     color: editor.statusColour("failed")
                     wrapMode: Text.Wrap
                     maximumLineCount: 3
+                    elide: Text.ElideRight
+                    font.pixelSize: Theme.type.caption.size
+                }
+
+                // The grant it waits for, in the words of its consent.
+                Label {
+                    objectName: "flowNodeNeeds"
+                    visible: text.length > 0
+                    y: parent.height + 4 + (errorLabel.visible ? errorLabel.height + 4 : 0)
+                    width: parent.width
+                    text: editor.needs[card.modelData.id] ?? ""
+                    color: editor.statusColour("waiting")
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 4
                     elide: Text.ElideRight
                     font.pixelSize: Theme.type.caption.size
                 }
