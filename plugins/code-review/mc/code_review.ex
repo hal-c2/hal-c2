@@ -2921,7 +2921,9 @@ defmodule HalC2Plugins.CodeReview do
   defp preparing(_review, _store), do: []
 
   # A checkout is a worktree of the clone its `.git` names (`gitdir:
-  # <clone>/worktrees/<name>`); one whose clone went with its project is files alone.
+  # <clone>/worktrees/<name>`); one whose clone went with its project is files alone,
+  # its agent stopped and its sandbox closed as `retire/1` does. A thread with no
+  # sandbox, or not the plugin's, closes nothing.
   defp sweep_out(checkout) do
     case clone_of(checkout) do
       nil ->
@@ -2931,6 +2933,7 @@ defmodule HalC2Plugins.CodeReview do
           :exit, _ -> :ok
         end
 
+        Host.close_sandbox(@id, Path.basename(checkout))
         File.rm_rf(checkout)
 
       clone ->

@@ -445,6 +445,29 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "running"} = review()
   end
 
+  @tag sandbox: [hang: true]
+  test "a sweep closes the sandbox of a checkout no review owns whose clone is gone",
+       context do
+    context = Map.merge(context, sandboxed!(context))
+    start_untrusted()
+    assert_receive {:sandbox_turn, _}, 15_000
+    # The run is over, its agent working in the sandbox.
+    settle()
+    %{"checkout" => checkout, "root" => root} = GenServer.call(@server, :reviews)[@key]
+    # The review is forgotten while its agent works, as a crash loses it, and its
+    # clone goes with its project: the checkout is files alone, its sandbox still open.
+    :sys.replace_state(@server, &%{&1 | reviews: Map.delete(&1.reviews, @key)})
+    File.rm_rf!(root)
+    refute_received {:openshell_request, "DeleteSandbox", _}
+    assert map_size(FakeOpenShell.sandboxes(context.gateway)) == 1
+
+    :ok = HalC2Plugins.CodeReview.sweep_checkouts()
+
+    assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+    refute File.exists?(checkout)
+    assert FakeOpenShell.sandboxes(context.gateway) == %{}
+  end
+
   test "a sweep keeps the checkout of a run still fetching its pull request", context do
     hold = Path.join(context.dir, "fetch.hold")
     File.write!(hold, "")
