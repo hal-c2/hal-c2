@@ -74,7 +74,7 @@ fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn terminal_key(input: &Value) -> String {
+pub fn terminal_key(input: &Value) -> String {
     format!(
         "{}/{}",
         str_of(input, "threadId"),
@@ -172,7 +172,7 @@ pub fn terminal_window(mc: &FakeMc, key: &str) -> Option<Window> {
 
 /// The terminal as it is now; a window restarts here, and counts its
 /// history.
-fn send_snapshot(mc: &mut FakeMc, id: i64, key: &str) {
+pub fn send_snapshot(mc: &mut FakeMc, id: i64, key: &str) {
     let fake = mc.part::<FakeTerminals>();
     let (snapshot, sequence) = {
         let terminal = fake.terminals.entry(key.to_owned()).or_default();

@@ -261,6 +261,9 @@ fn thread_of(world: &World, label: &str) -> String {
 /// has the shop project and its "Tax line" thread, as the scenarios that
 /// open a thread expect, beside whatever the scenario gave it already.
 pub fn seed_shop(world: &mut World) {
+    if world.peek_part::<crate::phone::Phone>().is_some_and(|p| p.empty) {
+        return;
+    }
     let at = |day: &str| format!("2026-09-{day}T09:00:00Z");
     world.mc.projects.entry("shop".into()).or_insert_with(|| {
         serde_json::json!({

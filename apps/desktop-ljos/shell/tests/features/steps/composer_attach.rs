@@ -28,12 +28,12 @@ use crate::{expect, fail};
 /// (apps/server-ex lib/hal_c2/attachments.ex): an id for the pending upload
 /// and a signed URL that takes its bytes. `refuse` fails the upload itself.
 #[derive(Default)]
-struct FakeFileUploads {
-    asked: Vec<Value>,
+pub struct FakeFileUploads {
+    pub asked: Vec<Value>,
     /// The ids whose bytes arrived.
-    stored: Vec<String>,
-    deleted: Vec<String>,
-    refuse: String,
+    pub stored: Vec<String>,
+    pub deleted: Vec<String>,
+    pub refuse: String,
 }
 
 fn extension(mc: &mut FakeMc) {

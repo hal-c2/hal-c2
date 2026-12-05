@@ -84,8 +84,7 @@ pub fn unpacked(pack: &ljos::MapSource) -> Vec<(String, String)> {
     failed
 }
 
-/// Registers `HalC2.Shell` as the desktop shell does; the phone's own
-/// types are QML (qml/HalC2/Shell) beside them, one module to the bricks.
+/// Registers `HalC2.Shell` as the desktop shell does.
 ///
 /// Also gives the engine the phone's bindings and handlers as build.rs
 /// compiled them, beside the desktop's the shell's register gave it: a

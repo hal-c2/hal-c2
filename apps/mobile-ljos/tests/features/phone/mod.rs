@@ -8,6 +8,8 @@
 
 mod agents;
 mod approvals;
+mod composer;
+mod composer_phone;
 mod connection;
 mod files;
 mod home;
@@ -17,10 +19,13 @@ mod offline;
 mod pairing;
 mod project;
 mod pull_requests;
+mod question;
 mod review;
 pub mod scan;
 mod scrolling;
 mod space;
+mod tablet;
+mod terminal;
 mod thread;
 mod timeline;
 mod worktree;
@@ -58,6 +63,11 @@ pub fn register(steps: &mut Steps) {
     space::register(steps);
     timeline::register(steps);
     worktree::register(steps);
+    terminal::register(steps);
+    tablet::register(steps);
+    composer::register(steps);
+    composer_phone::register(steps);
+    question::register(steps);
 }
 
 /// The phone's own state in a scenario (a World part).
@@ -76,6 +86,12 @@ pub struct Phone {
     pub thread: String,
     /// How long the phone's connection checks wait, as it set it at start.
     pub probe_timeout: Option<std::time::Duration>,
+    /// The window's size when a step chose one; it outlasts a restart.
+    pub size: Option<(f64, f64)>,
+    /// The app was built without the terminal.
+    pub no_terminal: bool,
+    /// The environment has nothing yet: pairing seeds no project.
+    pub empty: bool,
 }
 
 /// The data folder a scenario closed to writing, opened again with the
@@ -95,6 +111,16 @@ fn set_mode(path: &std::path::Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         .expect("the phone's data could not be closed to writing");
+}
+
+/// The window at `width` by `height`, now and whenever the app starts
+/// again.
+pub fn set_size(world: &mut World, width: f64, height: f64) -> Outcome {
+    world.phone().size = Some((width, height));
+    if world.running() {
+        world.resize(width, height)?;
+    }
+    Ok(())
 }
 
 /// The root the phone shows in this engine, once the app is open.
@@ -183,6 +209,9 @@ impl PhoneWorld for World {
         engine.extension::<Root>().0.set(Some(item));
         self.with_window(|_, window| window.show(item))?
             .map_err(|e| Failure(e.to_string()))?;
+        if let Some((width, height)) = self.phone().size {
+            self.resize(width, height)?;
+        }
         self.pump()
     }
 

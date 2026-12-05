@@ -59,6 +59,9 @@ pub fn start(world: &mut World, engine: &Engine, launch: &Launch, connection: Rc
         .and_then(|p| p.exchange.clone())
         .unwrap_or_else(phone::default_exchange);
     hal_c2_mobile::pairing::set_exchange(engine, exchange);
+    if phone.is_some_and(|p| p.no_terminal) {
+        hal_c2_shell::controllers::terminals::set_supported(engine, false);
+    }
     hal_c2_shell::start_with(engine, launch, connection, hal_c2_mobile::registrations());
     Bridge::of(engine).set_local_folder_import_enabled(engine, false);
     hal_c2_mobile::start(engine);
