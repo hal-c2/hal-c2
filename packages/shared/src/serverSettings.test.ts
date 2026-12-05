@@ -43,14 +43,18 @@ describe("serverSettings helpers", () => {
       temporaryFilesFolder: "",
     });
   });
-  it("replaces SSH host lists when saving, editing, and removing hosts", () => {
-    const host = { id: "mini", label: "Mac mini", target: "mini" };
-    const saved = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { deviceHosts: [host] });
-    expect(saved.deviceHosts).toEqual([host]);
-    const replacement = { ...host, target: "other-mini" };
-    const edited = applyServerSettingsPatch(saved, { deviceHosts: [replacement] });
-    expect(edited.deviceHosts).toEqual([replacement]);
-    expect(applyServerSettingsPatch(edited, { deviceHosts: [] }).deviceHosts).toEqual([]);
+  it("replaces list settings when saving, editing, and clearing them", () => {
+    const saved = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      disabledMcpConnectors: ["connector-a"],
+    });
+    expect(saved.disabledMcpConnectors).toEqual(["connector-a"]);
+    const edited = applyServerSettingsPatch(saved, {
+      disabledMcpConnectors: ["connector-b"],
+    });
+    expect(edited.disabledMcpConnectors).toEqual(["connector-b"]);
+    expect(
+      applyServerSettingsPatch(edited, { disabledMcpConnectors: [] }).disabledMcpConnectors,
+    ).toEqual([]);
   });
 
   it("inherits actions, preserves existing actions, and supports empty overrides and reset", () => {

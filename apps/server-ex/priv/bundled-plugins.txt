@@ -11,3 +11,4 @@ github
 forgejo
 theme-editor
 cliproxyapi
+devices

@@ -41,8 +41,26 @@ use crate::store;
 
 const KEY: &str = "deviceSettings";
 const SECTION: &str = "/settings/integrations";
+// The old top-level keys, read until the Devices plugin's migration moves
+// them; AGENT is also still the per-project override's key.
 const HUB: &str = "enableDeviceSupport";
 const AGENT: &str = "enableAgentDeviceAccess";
+// The same switches as the Devices plugin's own settings
+// (`plugins.devices.settings`), which is where they live now.
+const HUB_PLUGIN: &str = "enabled";
+const AGENT_PLUGIN: &str = "agentAccessEnabled";
+
+/// A device switch from a settings document: the plugin's own setting when
+/// it is a boolean, else the old top-level key.
+fn device_flag(settings: &Map<String, Json>, plugin_key: &str, legacy_key: &str) -> bool {
+    let own = settings
+        .get("plugins")
+        .and_then(|plugins| plugins.get("devices"))
+        .and_then(|devices| devices.get("settings"))
+        .and_then(|own| own.get(plugin_key))
+        .and_then(Json::as_bool);
+    own.unwrap_or_else(|| flag(&Json::Object(settings.clone()), legacy_key))
+}
 
 fn platform_name(platform: &str) -> &'static str {
     if platform == "ios" { "iOS" } else { "Android" }
@@ -460,7 +478,8 @@ impl DeviceSettings {
     fn toggle(
         &self,
         engine: &Engine,
-        key: &'static str,
+        // The old top-level key and the Devices plugin's own key for it.
+        (key, plugin_key): (&'static str, &'static str),
         enabled: bool,
         status: String,
         update: String,
@@ -468,7 +487,7 @@ impl DeviceSettings {
     ) -> Json {
         let scope = SettingsScope::of(engine);
         let reading = scope.read(|settings, project_id| {
-            let mut value = settings.get(key).cloned();
+            let mut value = Some(Json::Bool(device_flag(settings, plugin_key, key)));
             if !project_id.is_empty()
                 && let Some(own) = SettingsScope::override_of(settings, project_id, key)
             {
@@ -627,7 +646,7 @@ impl DeviceSettings {
         let scope = SettingsScope::of(engine);
         let project = scope.project_scope();
         let hub_on = scope
-            .read(|settings, _| Some(Json::Bool(flag(&Json::Object(settings.clone()), HUB))))
+            .read(|settings, _| Some(Json::Bool(device_flag(settings, HUB_PLUGIN, HUB))))
             .value
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
@@ -641,7 +660,7 @@ impl DeviceSettings {
         let any_hub = targets.iter().any(|id| {
             scope
                 .settings(id)
-                .is_some_and(|s| flag(&Json::Object(s), HUB))
+                .is_some_and(|s| device_flag(&s, HUB_PLUGIN, HUB))
         });
         let idle = self.pending.is_empty();
         let connected = !self.environment_id.is_empty();
@@ -654,7 +673,7 @@ impl DeviceSettings {
 
         let hub = self.toggle(
             engine,
-            HUB,
+            (HUB, HUB_PLUGIN),
             !project && self.loaded && connected && !busy && idle,
             self.progress("hub"),
             self.update_label(&tools, "hub"),
@@ -662,7 +681,7 @@ impl DeviceSettings {
         );
         let agent = self.toggle(
             engine,
-            AGENT,
+            (AGENT, AGENT_PLUGIN),
             !targets.is_empty() && (project || (self.loaded && any_hub && !busy)) && idle,
             self.progress("agent"),
             self.update_label(&tools, "agent"),
@@ -702,5 +721,36 @@ impl DeviceSettings {
         state.insert("platforms".into(), platforms.into());
         state.insert("hosts".into(), self.hosts().into());
         self.bridge.publish(engine, KEY, Json::Object(state));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(value: Json) -> Map<String, Json> {
+        match value {
+            Json::Object(map) => map,
+            _ => Map::new(),
+        }
+    }
+
+    #[test]
+    fn device_flag_reads_the_plugins_settings_then_the_old_key() {
+        let migrated = settings(json!({
+            "enableDeviceSupport": true,
+            "plugins": {"devices": {"settings": {"enabled": false}}}
+        }));
+        assert!(!device_flag(&migrated, HUB_PLUGIN, HUB));
+
+        let unmigrated = settings(json!({"enableDeviceSupport": true}));
+        assert!(device_flag(&unmigrated, HUB_PLUGIN, HUB));
+
+        let plugin_only = settings(json!({
+            "plugins": {"devices": {"settings": {"agentAccessEnabled": true}}}
+        }));
+        assert!(device_flag(&plugin_only, AGENT_PLUGIN, AGENT));
+
+        assert!(!device_flag(&Map::new(), HUB_PLUGIN, HUB));
     }
 }

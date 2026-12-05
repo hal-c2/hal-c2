@@ -204,20 +204,17 @@ defmodule HalC2.Mcp.Devices do
 
   defp png_size(_), do: {0, 0}
 
-  # A project's own setting wins over the environment's, as in `resolveProjectSettings`.
+  # A project's own setting wins over the environment's, as in `resolveProjectSettings`:
+  # the Devices plugin's `agentAccessEnabled`, with the project's
+  # `enableAgentDeviceAccess` override over it, and never while the plugin is off.
   defp allowed?(thread_id) do
-    settings = HalC2.Settings.settings()
-
-    override =
-      with {"thread", %{"projectId" => project}} <- thread_row(thread_id),
-           %{"enableAgentDeviceAccess" => value} when is_boolean(value) <-
-             get_in(settings, ["projectSettingsOverrides", project]) do
-        value
-      else
+    project =
+      case thread_row(thread_id) do
+        {"thread", %{"projectId" => project}} -> project
         _ -> nil
       end
 
-    if is_boolean(override), do: override, else: settings["enableAgentDeviceAccess"] == true
+    HalC2.Devices.agent_access?(HalC2.Settings.for_project(project))
   end
 
   defp thread_row(thread_id) do
