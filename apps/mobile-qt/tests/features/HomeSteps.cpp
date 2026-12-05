@@ -389,6 +389,12 @@ const Steps steps([] {
   });
 
   step(S("%1 is listed").arg(kQuoted), [](World& world, const Captures& c, const Table&) {
+    // On a thread's Files screen, a file the tree or a search lists.
+    if (world.find(S("filesPanel"))) {
+      world.waitFor([&] { return world.find(S("filesEntry-") + c[0]) != nullptr; },
+                    [&] { return S("%1 among the files; the screen says: %2").arg(c[0], screenTexts(world)); });
+      return;
+    }
     world.waitFor([&] { return archiveLists(world, c[0]); },
                   [&] { return S("%1 among the archived threads; they are %2").arg(c[0], show(world.state(S("archivedThreads")))); });
   });

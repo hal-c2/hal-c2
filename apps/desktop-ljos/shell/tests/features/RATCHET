@@ -130,6 +130,7 @@ composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [
 composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [one image and no text, (1 image)]
 composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [one image, one file and no text, (2 attachments)]
 composer/editors-and-keys.feature: A stashed prompt is listed by what it holds [two images and no text, (2 images)]
+composer/editors-and-keys.feature: An empty stash says how to fill it
 composer/editors-and-keys.feature: Composing an accented letter adds no quotes
 composer/editors-and-keys.feature: Copied text is pasted where the draft is selected [mod+v]
 composer/editors-and-keys.feature: Copied text is pasted where the draft is selected [shift+insert]
@@ -152,6 +153,11 @@ composer/editors-and-keys.feature: Enter on an empty list item leaves the list
 composer/editors-and-keys.feature: Enter sends in a narrow window
 composer/editors-and-keys.feature: Escape enters normal mode when Vim keys are on
 composer/editors-and-keys.feature: Inserted text replaces the selection without sending
+composer/editors-and-keys.feature: Markers inside code are part of the code
+composer/editors-and-keys.feature: Markers that do not make a style are left as typed [**never closed]
+composer/editors-and-keys.feature: Markers that do not make a style are left as typed [2 * 3 * 4]
+composer/editors-and-keys.feature: Markers that do not make a style are left as typed [\*not bold\*]
+composer/editors-and-keys.feature: Markers that do not make a style are left as typed [snake_case_name]
 composer/editors-and-keys.feature: Messages the user did not type are not recalled [a scheduled task's message an older MC marked by its id]
 composer/editors-and-keys.feature: Messages the user did not type are not recalled [an image with no text]
 composer/editors-and-keys.feature: Messages the user did not type are not recalled [the request to implement a proposed plan]
@@ -213,6 +219,7 @@ composer/model-and-mode.feature: A machine is named the way its owner would know
 composer/model-and-mode.feature: A model that cannot be used says why and cannot be chosen
 composer/model-and-mode.feature: A model the provider has just added is marked as new
 composer/model-and-mode.feature: A new thread can run on a machine that has other projects
+composer/model-and-mode.feature: A new thread on another machine shows that machine's defaults
 composer/model-and-mode.feature: A new thread says which permissions its first message uses
 composer/model-and-mode.feature: A pick reaches the thread on an MC that keeps no selection revision
 composer/model-and-mode.feature: A project that is not a Git repository starts its thread in its folder
@@ -546,6 +553,9 @@ connections/local-cache.feature: The thread list and the open thread show before
 connections/local-cache.feature: What a client kept of one MC is not shown for another
 connections/pairing.feature: A new pairing link can only be copied while its page is open
 connections/pairing.feature: Pairing again with a fresh link replaces a lost session
+desktop/idle.feature: A connected desktop wakes only to renew its lease and check for updates
+desktop/idle.feature: A desktop with no MC wakes zero times
+desktop/idle.feature: Work the desktop scheduled and then called off never runs
 desktop/native-centre.feature: A reply whose turn failed but left a ready checkpoint cannot be reverted to
 desktop/native-centre.feature: A reply whose turn left no checkpoint cannot be reverted to
 desktop/native-composer.feature: /plan and /default switch the mode without sending
@@ -965,6 +975,9 @@ mc/platform/openshell.feature: Settings says when the MC could not answer, and c
 mc/platform/openshell.feature: Settings says which machines take the reviews that need a sandbox
 mc/platform/openshell.feature: Settings shows whether review sandboxes can run, and what to fix
 mc/platform/openshell.feature: Settings' actions are off on a device that cannot manage the MC's machine
+mc/platform/storage-layout.feature: Each of the desktop app's files lives in the kind it belongs to [the user's extra QML modules, ~/.config/hal-c2/shell/qml]
+mc/platform/storage-layout.feature: Each of the desktop app's files lives in the kind it belongs to [the user's shell theme, ~/.config/hal-c2/shell/theme.json]
+mc/platform/storage-layout.feature: Each of the desktop app's files lives in the kind it belongs to [the user's shell, ~/.config/hal-c2/shell/shell.qml]
 mc/platform/storage-layout.feature: The desktop app a developer builds uses the development profile
 mc/platform/storage-layout.feature: The desktop app on Windows keeps its named pipe
 mc/platform/storage-layout.feature: The desktop app's control socket lives in the runtime directory [XDG_RUNTIME_DIR is "/run/user/1000", /run/user/1000/hal-c2]
@@ -1292,6 +1305,11 @@ navigation/keybindings.feature: Consecutive sidebar actions of the same kind und
 navigation/keybindings.feature: Ctrl stays Ctrl on macOS
 navigation/keybindings.feature: Keys without a modifier are never taken by the window
 navigation/keybindings.feature: Opening a thread after going back leaves nothing to go forward to
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Linux, mod+esc, Ctrl+Esc]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Linux, mod+shift+k, Ctrl+Shift+K]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [Windows, ctrl+alt+shift+meta+space, Ctrl+Alt+Shift+Meta+Space]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, ctrl+alt+up, ⌃⌥Up]
+navigation/keybindings.feature: Shortcuts are written the way the platform writes them [macOS, mod+shift+k, ⇧⌘K]
 navigation/keybindings.feature: Steering the first queued message
 navigation/keybindings.feature: Terminal shortcuts act on the focused terminal [mod+d, a second terminal opens side by side]
 navigation/keybindings.feature: Terminal shortcuts act on the focused terminal [mod+n, a new terminal opens instead of a new thread]
@@ -1389,6 +1407,7 @@ navigation/palette-add-project.feature: Failures while adding a project are repo
 navigation/palette-add-project.feature: Failures while adding a project are reported [the clone, Clone failed]
 navigation/palette-add-project.feature: Failures while adding a project are reported [the repository lookup, Repository lookup failed]
 navigation/palette-add-project.feature: Relative paths need a current project
+navigation/palette-add-project.feature: The environment's repository sources are listed after searching for it
 navigation/palette-add-project.feature: The folder browser names what Enter does
 navigation/palette-add-project.feature: The user chooses which environment receives the project
 navigation/palette-add-project.feature: mod+Enter adds the highlighted folder
@@ -1622,8 +1641,12 @@ plugins/ui-plugins.feature: Re-enabling a plugin restores its contributions
 plugins/ui-plugins.feature: The desktop shell exposes the same slots as the TUI where the surfaces match
 plugins/ui-plugins.feature: The same plugin file works on every surface
 preview/automation.feature: A dev-server port wins over an address given with it
+preview/automation.feature: A page condition is looked at as soon as the page changes
+preview/automation.feature: A page condition met with no change the page reports is still seen
+preview/automation.feature: A page condition that never comes times out at its deadline
 preview/automation.feature: A queued browser action whose caller gave up is not started
 preview/automation.feature: A real page says when a script changes its document
+preview/automation.feature: A short wait met with no change the page reports is seen at its deadline
 preview/automation.feature: A snapshot never shows what a password field holds
 preview/automation.feature: A snapshot of a page that changes while it is read fails instead of leaking
 preview/automation.feature: A wait on a real page ends when a script adds what it waits for
@@ -2215,10 +2238,16 @@ settings/saving-settings.feature: Settings another client saves reach the deskto
 settings/saving-settings.feature: The MC's configuration reaches the desktop and follows its changes
 settings/saving-settings.feature: The desktop reads the MC's settings when it connects
 settings/scheduled-tasks.feature: A link to a task that is gone says so
+settings/scheduled-tasks.feature: A selection with no tasks says so
 settings/scheduled-tasks.feature: A slow save does not close a task opened after it
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a new worktree, a fresh worktree from the base]
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a specific checkout, the chosen checkout path]
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [the project checkout, the project root]
+settings/scheduled-tasks.feature: A task with no next run says it is not scheduled
+settings/scheduled-tasks.feature: A task's schedule is described in words [at 09:00 from Monday to Friday, Weekdays at 09:00]
+settings/scheduled-tasks.feature: A task's schedule is described in words [at 09:00 on every day, Daily at 09:00]
+settings/scheduled-tasks.feature: A task's schedule is described in words [every 15 minutes, Every 15 min]
+settings/scheduled-tasks.feature: A task's schedule is described in words [every 90 seconds, Every 90 sec]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [on an environment that is disconnected, Reconnect this environment before saving]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [that runs every 0 minutes, Invalid interval]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [that uses a specific checkout with no path, Checkout path is required]
@@ -2227,9 +2256,17 @@ settings/scheduled-tasks.feature: An open editor says when its task was deleted 
 settings/scheduled-tasks.feature: Each task shows when it runs next and how it last went
 settings/scheduled-tasks.feature: Editing a task with a sub-minute interval says saving raises it
 settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment offer to reconnect
+settings/scheduled-tasks.feature: Scheduled tasks that are closed are never shown again
 settings/scheduled-tasks.feature: The base branch is picked from the project's branches
 settings/scheduled-tasks.feature: The last weekday of a task cannot be turned off
 settings/scheduled-tasks.feature: The list follows the settings scope
+settings/scheduled-tasks.feature: The next run counts down while scheduled tasks stay open
+settings/scheduled-tasks.feature: The next run is said again when the system clock jumps
+settings/scheduled-tasks.feature: The next run is said relative to now [12 minutes away, in 12m]
+settings/scheduled-tasks.feature: The next run is said relative to now [2 days away, in 2d]
+settings/scheduled-tasks.feature: The next run is said relative to now [3 hours away, in 3h]
+settings/scheduled-tasks.feature: The next run is said relative to now [45 seconds away, in under a minute]
+settings/scheduled-tasks.feature: The next run turns at its moment with no tick in between
 settings/scheduled-tasks.feature: The user creates a task with the defaults
 settings/scheduled-tasks.feature: The user deletes a task
 settings/scopes-and-inheritance.feature: A device preference is saved on this device only
@@ -3843,6 +3880,7 @@ timeline/markdown.feature: A reply's right-click menu cannot change the reply
 timeline/markdown.feature: A reply's selected text is copied from its right-click menu
 timeline/markdown.feature: A table right under a line of text is shown as a table [at the top level]
 timeline/markdown.feature: A table right under a line of text is shown as a table [inside a list item]
+timeline/markdown.feature: A table right under a line of text is shown as a table [inside a quote]
 timeline/markdown.feature: A table's rows grow to fit their wrapped cells
 timeline/markdown.feature: A user message keeps its line breaks
 timeline/markdown.feature: Code follows the theme without being read again
@@ -4029,6 +4067,8 @@ timeline/runs-and-queue.feature: A reply that finished before a steer stays the 
 timeline/runs-and-queue.feature: A reply that stopped without a steer is not folded as cut off
 timeline/runs-and-queue.feature: A sent attachment of a kind this client does not know is listed by name only
 timeline/runs-and-queue.feature: A sent file shows its name, kind and size
+timeline/runs-and-queue.feature: A sent message is marked only when it steered the agent [queued and later promoted to a steer, marked "Originally queued, then promoted to steer the active turn"]
+timeline/runs-and-queue.feature: A sent message is marked only when it steered the agent [sent as a steer, marked "Steered the active turn"]
 timeline/runs-and-queue.feature: A sent message says how it reached the agent [queued and later promoted to a steer, Originally queued, then promoted to steer the active turn]
 timeline/runs-and-queue.feature: A sent message says how it reached the agent [queued behind the active turn, Queued behind the active turn]
 timeline/runs-and-queue.feature: A sent message says how it reached the agent [sent as a steer, Steered the active turn]

@@ -1,8 +1,13 @@
 //! The executable CEF starts the browser pages' renderer, GPU and utility
 //! processes from: Ljós's `ljos-webengine-helper`, built here so it ships
 //! beside hal-c2-ljos (and a test's `deps/`), where Ljós looks for it. On
-//! macOS it runs as each helper application of the app's bundle.
+//! macOS it runs as each helper application of the app's bundle. There is
+//! no CEF on Android, so no helper there.
 
+#[cfg(target_os = "android")]
+fn main() {}
+
+#[cfg(not(target_os = "android"))]
 fn main() {
     // On macOS the helper is `<Name> Helper.app` inside the bundle, and
     // loads CEF's framework from there before calling it.

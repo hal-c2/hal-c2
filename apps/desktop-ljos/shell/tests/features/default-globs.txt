@@ -7,6 +7,7 @@
 # held-outside-the-default-scope check; RATCHET is the proof.
 desktop/native-*.feature
 desktop/stage.feature
+desktop/idle.feature
 connections/cluster.feature
 timeline/streaming.feature
 timeline/tool-calls.feature
@@ -190,6 +191,7 @@ composer/drafting-and-sending.feature:Switching threads before*
 composer/qt-scenarios.feature
 composer/drafting-and-sending.feature:One prompt starts a thread*
 composer/model-and-mode.feature:A new thread can run on a machine*
+composer/model-and-mode.feature:A new thread on another machine shows*
 composer/qt-shell-backlog.feature
 composer/model-and-mode.feature:Ultrathink*
 composer/model-and-mode.feature:The last model used*
@@ -348,6 +350,7 @@ mc/platform/storage-layout.feature:The desktop app's home directory outranks*
 mc/platform/storage-layout.feature:The desktop app's control socket lives*
 mc/platform/storage-layout.feature:The desktop app on Windows keeps*
 mc/platform/storage-layout.feature:The desktop app a developer builds uses*
+mc/platform/storage-layout.feature:Each of the desktop app's files lives*
 mc/orchestration/runs.feature:A failed turn keeps the output*
 mc/orchestration/runs.feature:A provider retry is recorded*
 mc/orchestration/queue-and-steering.feature:A usage limit keeps the queue*
@@ -632,6 +635,7 @@ files/adding-projects.feature
 navigation/palette-add-project.feature:A project can come from*
 navigation/palette-add-project.feature:A repository source that is not set up*
 navigation/palette-add-project.feature:Cloning asks*
+navigation/palette-add-project.feature:The environment's repository sources are listed*
 navigation/palette-add-project.feature:Browsing starts in the home folder
 navigation/palette-add-project.feature:A clone's destination starts*
 navigation/palette-add-project.feature:Failures while adding*

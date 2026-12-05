@@ -1304,7 +1304,17 @@ defmodule HalC2.Orchestration.Delegation do
         else: {changes, {:settled, delivery, sent}}
     end)
     |> tap(&close_questions(&1, status, task["childThreadId"]))
+    |> tap(&stop_failed(&1, status, task["childThreadId"]))
   end
+
+  # A task told failed has a child that does no more work: its provider is stopped,
+  # so one that gets past the error does not go on in a checkout its caller now takes
+  # for free (hal-c2#896). Its next message starts it again. A run started since keeps
+  # it (`:busy`); that run's end is the task's again only through a new task.
+  defp stop_failed({:settled, _, _}, "failed", child) when is_binary(child),
+    do: Orchestration.release_session(child)
+
+  defp stop_failed(_settled, _status, _child), do: :ok
 
   # A task stopped short leaves no question of its subagent's open for an answer
   # nobody will act on; a finished one keeps them for the user.
@@ -1695,12 +1705,14 @@ defmodule HalC2.Orchestration.Delegation do
       # Live, not recorded with the task: the branch is renamed after the worktree exists.
       thread = StreamState.get(child, "thread")[task["childThreadId"]] || %{}
       pending = working?(runs)
+      preparing = Enum.find(runs, &(&1["status"] == "preparing"))
 
       work_state =
         cond do
           # Stopped partway: what it said last is not an answer (hal-c2#619).
           task["status"] == "interrupted" -> "interrupted"
           task["status"] in @terminal -> "result_available"
+          preparing -> "preparing"
           pending -> "working"
           owed(child) != [] -> "waiting_for_children"
           true -> "working"
@@ -1725,6 +1737,7 @@ defmodule HalC2.Orchestration.Delegation do
         "worktreePath" => thread["worktreePath"],
         "branch" => thread["branch"]
       }
+      |> put_preparation(child, preparing)
       |> put_blocked(blocked, thread_id)
       |> put_next(task, blocked)
       |> put_latest(answer(child))
@@ -1732,6 +1745,23 @@ defmodule HalC2.Orchestration.Delegation do
     else
       _ -> {nil, nil}
     end
+  end
+
+  # Where a child whose first turn waits on its workspace has got to, and since when:
+  # the stage its "Preparing workspace" item shows, making the worktree and then
+  # running its setup script (`Orchestration.progress_prepared/3`).
+  defp put_preparation(status, _child, nil), do: status
+
+  defp put_preparation(%{"status" => ended} = status, _child, _run) when ended in @terminal,
+    do: status
+
+  defp put_preparation(status, child, %{"id" => run_id} = run) do
+    item = StreamState.fetch(child, "turn-item", "turn-item:workspace-preparation:#{run_id}")
+
+    Map.put(status, "preparation", %{
+      "stage" => (item && item["title"]) || "Preparing workspace",
+      "since" => (item && item["updatedAt"]) || run["requestedAt"]
+    })
   end
 
   # The child's last answer, only when it is not the summary already: said after the
@@ -2562,7 +2592,7 @@ defmodule HalC2.Orchestration.Delegation do
         new_worktree(thread, root, asked)
 
       type == "existing_worktree" ->
-        existing_worktree(root, asked)
+        existing_worktree(thread, root, asked)
 
       true ->
         invalid("Unknown workspace type #{inspect(type)}.")
@@ -2612,13 +2642,18 @@ defmodule HalC2.Orchestration.Delegation do
     end
   end
 
-  defp existing_worktree(root, %{"worktreePath" => path} = asked) do
+  defp existing_worktree(thread, root, %{"worktreePath" => path} = asked) do
     cond do
       not is_binary(path) or Path.type(path) != :absolute ->
         invalid("worktreePath must be an absolute path.")
 
       not File.dir?(path) or common_dir(path) == nil or common_dir(path) != common_dir(root) ->
         invalid("#{path} is not a checkout of this project.")
+
+      holder = holder(thread["id"], path) ->
+        {:error, "worktree_in_use",
+         "Task #{holder} still works in #{path}. Wait for it or cancel it first, or give " <>
+           "this task its own worktree."}
 
       true ->
         branch = asked["branch"] || HalC2.Git.current_branch(path)
@@ -2627,6 +2662,27 @@ defmodule HalC2.Orchestration.Delegation do
          {"existing_worktree",
           %{"type" => "existing_worktree", "worktreePath" => path, "branch" => branch}}}
     end
+  end
+
+  # The caller's task whose child works in `path` and has not stopped: its task has not
+  # ended, or its child still has a run or owed work. Two agents in one checkout undo
+  # each other's changes (hal-c2#896). Only tasks with a checkout of their own are read;
+  # one that shares the caller's works where the caller does.
+  defp holder(parent_id, path) do
+    parent_id
+    |> stream()
+    |> StreamState.list("subagent")
+    |> Enum.find_value(fn task ->
+      with kind when kind in ["worktree", "existing_worktree"] <- task["workspace"],
+           child_id when is_binary(child_id) <- task["childThreadId"],
+           child = stream(child_id),
+           %{"worktreePath" => ^path} <- StreamState.get(child, "thread")[child_id],
+           true <- task["status"] not in @terminal or not quiet?(child) do
+        task["id"]
+      else
+        _ -> nil
+      end
+    end)
   end
 
   # The caller's branch, or its commit when detached.

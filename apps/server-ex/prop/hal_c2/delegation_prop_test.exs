@@ -32,6 +32,7 @@ defmodule HalC2.DelegationPropTest do
   - a child whose worktree is still being prepared is working, and a task whose child
     fails or is cancelled while preparing settles as that, with why, though no turn
     ever ran in it;
+  - a task that ended failed has stopped its child's provider (hal-c2/hal-c2#896);
   - a task that ended with its delivery still pending waits on a wake already with
     the caller for its run, never stranded with none in flight, and every wake
     names each of its tasks once, with the worst of their endings as its outcome;
@@ -388,6 +389,7 @@ defmodule HalC2.DelegationPropTest do
   def postcondition(_state, {:call, _, call, []}, {before, task, child})
       when call in [:cancel, :stop_child] do
     agree?(task) and delivered_once?() and pending_has_wake?() and wakes_agree?() and
+      failed_stops?(task, child) and
       if settled?(before),
         do: before == task,
         else:
@@ -436,9 +438,16 @@ defmodule HalC2.DelegationPropTest do
 
     agree?(task) and kept?(before, task) and never_owing?(before, task, quiet) and
       as_ended?(before, task, child) and delivered_once?() and pending_has_wake?() and
-      wakes_agree?() and
+      wakes_agree?() and failed_stops?(task, child) and
       expected?(call, args, before, task, child, quiet)
   end
+
+  # A task that ended failed stopped its child's provider, so nothing works on in the
+  # child's checkout once the caller hears it failed (hal-c2/hal-c2#896).
+  defp failed_stops?(task, child),
+    do:
+      task["subagent"]["status"] != "failed" or
+        Enum.all?(StreamState.list(child, "provider-session"), &(&1["status"] == "stopped"))
 
   # A task that ended with its delivery still pending is waiting on a wake already
   # with the caller (queued or running) for the run that started it; it is never
@@ -714,7 +723,10 @@ defmodule HalC2.DelegationPropTest do
              "snapshot" => %{"headSha" => "abc123", "checksState" => "pending"}
            }
          ]
-       }}
+       }},
+      # The child's provider, answering until something stops it.
+      {"provider-session", "child-session",
+       %{"id" => "child-session", "threadId" => @child, "status" => "ready"}}
     ])
   end
 
@@ -924,7 +936,10 @@ defmodule HalC2.DelegationPropTest do
     observe(fn ->
       for id <- [@parent, @child], do: HalC2.Streams.flush_shell(id)
       row = HalC2.Projection.Shell.thread_shell(stream(@parent))
-      Process.put(:caller_waiting, row["activeRunId"] != nil)
+      # A caller waits while its turn runs, and after it while background work it waits
+      # on, such as a task it did not wait for, holds it.
+      waiting = row["activeRunId"] != nil or (row["pendingBackgroundTasks"] || []) != []
+      Process.put(:caller_waiting, waiting)
       HalC2.Orchestration.IdleSessions.settle_quiet_tasks()
     end)
   end
