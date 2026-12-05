@@ -58,6 +58,23 @@ defmodule HalC2.SettingsTest do
     assert {^off, 2} = Settings.get()
   end
 
+  test "an agent sandbox host that names no host is refused when written, not once held" do
+    assert Settings.validate(%{"agentSandboxAllowedHosts" => ["https://example.com/"]}) == :ok
+
+    project = fn hosts ->
+      %{"projectSettingsOverrides" => %{"p1" => %{"agentSandboxAllowedHosts" => hosts}}}
+    end
+
+    assert {:error, %{"_tag" => "ServerSettingsError", "message" => message}} =
+             Settings.validate(project.(["example.com", "not a host"]))
+
+    assert message =~ ~s("not a host" is not a host)
+
+    # One already in settings.json is the user's to fix; it holds no other change back.
+    {:ok, 1} = Settings.put(project.(["not a host"]), 0)
+    assert Settings.validate(Map.put(project.(["not a host"]), "other", true)) == :ok
+  end
+
   test "agents use the provider's own subagents until the setting says HAL-C2 workers" do
     refute Settings.hal_c2_subagents?()
 
@@ -278,6 +295,36 @@ defmodule HalC2.SettingsTest do
       refute Map.has_key?(variable, "valueRedacted")
       assert [] = Path.wildcard(Path.join(dir, "**/secrets/provider-env-*.bin"))
       assert Settings.instance_env("claudeAgent_work") == %{"OPENAI_KEY" => ""}
+    end
+
+    test "a save whose document cannot be written keeps the secrets the old one redacts" do
+      token = %{"name" => "TOKEN", "value" => "sk-1", "sensitive" => true}
+
+      doc =
+        instance([token])
+        |> Map.put("providers", %{"opencode" => %{"serverPassword" => "pw-1"}})
+        |> Map.put("usageLimitSources", %{"hub" => %{"managementKey" => "key-1"}})
+
+      assert {:ok, 1} = Settings.put(doc, 0)
+      password = fn -> Settings.settings()["providers"]["opencode"]["serverPassword"] end
+
+      config = HalC2.Paths.config_dir()
+      File.chmod!(config, 0o500)
+      on_exit(fn -> File.chmod(config, 0o700) end)
+
+      replaced =
+        instance([%{token | "value" => "sk-2"}])
+        |> Map.put("providers", %{"opencode" => %{"serverPassword" => "pw-2"}})
+        |> Map.put("usageLimitSources", %{"hub" => %{"managementKey" => "key-2"}})
+
+      assert {:error, _} = Settings.put(replaced, 1)
+      assert {:error, _} = Settings.put(%{}, 1)
+      File.chmod!(config, 0o700)
+
+      assert Settings.instance_env("claudeAgent_work") == %{"TOKEN" => "sk-1"}
+      assert HalC2.ProviderSecrets.server_password({:provider, "opencode"}, password.()) == "pw-1"
+      assert HalC2.UsageLimitSources.key("hub") == "key-1"
+      assert {_, 1} = Settings.get()
     end
 
     test "a plain-text secret already on disk is sealed at start", %{path: path} do

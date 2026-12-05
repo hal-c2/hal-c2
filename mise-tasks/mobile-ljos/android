@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+#MISE description="Build the phone shell on Ljós for Android; with one device or emulator attached, install and start it (--abi x86_64 for an emulator only, --mcp inspect for its inspector)"
+#MISE dir="{{config_root}}/apps/mobile-ljos"
+set -euo pipefail
+# Where the toolchain is; apps/mobile-ljos/README.md says how to install it.
+sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}
+export ANDROID_HOME=$sdk ANDROID_SDK_ROOT=$sdk
+if [[ -z ${JAVA_HOME:-} ]]; then
+  for jdk in /usr/lib/jvm/java-21-openjdk /usr/lib/jvm/java-21-openjdk-amd64 \
+    "/Applications/Android Studio.app/Contents/jbr/Contents/Home"; do
+    [[ -x $jdk/bin/java ]] && export JAVA_HOME=$jdk && break
+  done
+fi
+
+say() { echo "mobile-ljos:android: $*" >&2; }
+need() { # need <what it is> <its directory> <a file it must have> <the variable that names the directory>
+  [[ -n $2 && -e $2/$3 ]] || { say "$1 was not found at ${2:-(nowhere)}; set $4."; exit 1; }
+}
+need "the Android SDK" "$sdk" platform-tools/adb ANDROID_SDK_ROOT
+compgen -G "$sdk/ndk/*/toolchains/llvm" >/dev/null || [[ -d ${ANDROID_NDK_HOME:-/nonexistent}/toolchains/llvm ]] ||
+  { say "the Android SDK at $sdk has no NDK; install one with sdkmanager \"ndk;27.2.12479018\", or set ANDROID_NDK_HOME."; exit 1; }
+need "a JDK (the Android build wants 21)" "${JAVA_HOME:-}" bin/java JAVA_HOME
+gradle=${GRADLE:-$(command -v gradle || true)}
+[[ -n $gradle ]] || { say "Gradle was not found; put it on PATH or set GRADLE to its gradle."; exit 1; }
+export GRADLE=$gradle
+
+# rustup's cargo and rustc first: a system Rust ahead of it on PATH has no
+# Android standard library ("can't find crate for core").
+command -v rustup >/dev/null || { say "rustup was not found; Android's Rust targets come from it (https://rustup.rs)."; exit 1; }
+# zig only when mise manages it: an empty PATH entry would put this directory first.
+zig=$(mise where zig 2>/dev/null || true)
+PATH="$(dirname "$(mise exec -- rustup which rustc)")${zig:+:$zig}:$PATH"
+export PATH
+installed=$(rustup target list --installed)
+for target in aarch64-linux-android x86_64-linux-android; do
+  abi=${target%%-*}; abi=${abi/aarch64/arm64-v8a}
+  # Only the ABIs this build makes: both unless --abi names some.
+  if [[ " $* " == *" --abi"* && " $* " != *" $abi"* && " $* " != *"=$abi"* ]]; then continue; fi
+  grep -qx "$target" <<<"$installed" || { say "Rust has no $target target; run: rustup target add $target"; exit 1; }
+done
+cargo ndk --version >/dev/null 2>&1 || { say "cargo-ndk was not found; run: cargo install cargo-ndk"; exit 1; }
+
+# Ljós's command line at the rev this crate pins (desktop-ljos's, the same
+# one), or the one LJOS names.
+ljos() {
+  if [[ -n ${LJOS:-} ]]; then "$LJOS" "$@"; else mise run -q desktop-ljos:cli "$@"; fi
+}
+app=(--application-id io.github.halc2.mobile --label HAL-C2)
+# A debug package without debuginfo: with it each ABI's library is 1.5 GB
+# and the package over 3 GB, more than a phone takes in reasonable time.
+export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}
+
+adb=$sdk/platform-tools/adb
+if [[ -z ${ANDROID_SERIAL:-} && " $* " != *" --device"* && $("$adb" devices | grep -c 'device$') != 1 ]]; then
+  ljos android bundle "$PWD" "${app[@]}" "$@"
+  say "not installed: attach one device or emulator, or name one in ANDROID_SERIAL."
+  exit 0
+fi
+ljos android run "$PWD" "${app[@]}" ${ANDROID_SERIAL:+--device "$ANDROID_SERIAL"} "$@"

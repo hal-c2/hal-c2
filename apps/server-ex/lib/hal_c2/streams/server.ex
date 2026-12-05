@@ -341,18 +341,21 @@ defmodule HalC2.Streams.Server do
     do: {:reply, {:ok, state.stream.seq}, state, timeout(state)}
 
   def handle_call({:commit, stream_kind, changes}, _from, state) do
-    # One time for the log and this process, so a restart reads back the same `at`.
-    at = System.os_time(:millisecond)
-
-    # Whatever wrote them, a thread's changes keep what it runs on counted.
+    # A change whose patch is `Patch.diff/2`'s `:unchanged` writes nothing:
+    # dropped here, whatever callback diffed an entity against a fresh read,
+    # instead of crashing in `StreamState.apply_event/2` on the atom. A list
+    # of only those is the no-commit above.
     changes =
-      if stream_kind == :thread,
-        do: HalC2.Orchestration.Selection.stamp(state.stream, changes),
-        else: changes
+      Enum.reject(changes, fn
+        {_, _, :unchanged} -> true
+        {_, _, :unchanged, _} -> true
+        _ -> false
+      end)
 
-    case Store.append(Store, [{stream_kind, state.id, changes}], at) do
-      {:ok, last} -> commit_events(state, changes, at, last)
-      {:error, error} -> {:reply, {:error, error}, state, timeout(state)}
+    if changes == [] do
+      {:reply, {:ok, state.stream.seq}, state, timeout(state)}
+    else
+      commit_changes(stream_kind, changes, state)
     end
   end
 
@@ -416,6 +419,22 @@ defmodule HalC2.Streams.Server do
     {:reply, :ok, state, timeout(state)}
   end
 
+  defp commit_changes(stream_kind, changes, state) do
+    # One time for the log and this process, so a restart reads back the same `at`.
+    at = System.os_time(:millisecond)
+
+    # Whatever wrote them, a thread's changes keep what it runs on counted.
+    changes =
+      if stream_kind == :thread,
+        do: HalC2.Orchestration.Selection.stamp(state.stream, changes),
+        else: changes
+
+    case Store.append(Store, [{stream_kind, state.id, changes}], at) do
+      {:ok, last} -> commit_events(state, changes, at, last)
+      {:error, error} -> {:reply, {:error, error}, state, timeout(state)}
+    end
+  end
+
   defp commit_events(state, changes, at, last) do
     first = last - length(changes) + 1
 
@@ -444,11 +463,14 @@ defmodule HalC2.Streams.Server do
 
   # Memory keeps the hot part of the stream: past `demote_at` turn items, the older
   # runs' go to the cold table with a snapshot. A run too long to leave anything
-  # behind is tried again only once memory holds twice as much.
+  # behind is tried again only once memory holds twice as much. While a legacy
+  # migration runs `StreamState.compact/2` demotes nothing on purpose, which is
+  # not that case: `demote_at` stays, and the migration's completion demotes
+  # what accumulated.
   defp compact(%{stream: stream} = state) do
     held = map_size(StreamState.get(stream, "turn-item"))
 
-    if held > state.demote_at do
+    if held > state.demote_at and not match?({:migrating, _, _, _, _}, stream.src) do
       compacted = StreamState.compact(stream, Store)
       now = map_size(StreamState.get(compacted, "turn-item"))
       demote_at = max(2 * StreamState.hot_items(), if(now == held, do: 2 * held, else: 0))

@@ -27,6 +27,8 @@
 #   apps/server-ex/lib/hal_c2/mcp/tools/pull_requests.ex (list_thread_pull_requests, unlink_pull_request)
 #   packages/contracts/src/settings.ts (pullRequestWakesEnabled)
 #   apps/server-ex/lib/hal_c2/settings.ex (pull_request_wakes?)
+#   apps/server-ex/config/runtime.exs (HAL_C2_MC_NO_AUTO_ACTIONS)
+#   https://github.com/hal-c2/hal-c2/issues/984
 #   packages/contracts/src/orchestration.ts (ThreadPullRequestLink heard, ThreadPullRequestSnapshot activity)
 #   packages/contracts/src/orchestrationV2.ts (OrchestrationV2Notification pull_request source)
 Feature: A thread hears when a pull request it owns needs attention
@@ -299,6 +301,15 @@ Feature: A thread hears when a pull request it owns needs attention
   @mc
   Scenario: With pull request wakes off, news wakes nothing but the link still syncs
     Given the user has turned pull request wakes off
+    When its checks start failing and the MC reads "acme/app#12" again
+    Then the agent of "t1" is not woken
+    And thread "t1" shows "acme/app#12" with failing checks
+
+  # A wake starts a real agent, which a scratch MC on a copy of real data must
+  # never do: without automatic actions it wakes nothing, whatever the switch.
+  @mc
+  Scenario: An MC without automatic actions wakes nothing, but the link still syncs
+    Given the MC runs without automatic actions
     When its checks start failing and the MC reads "acme/app#12" again
     Then the agent of "t1" is not woken
     And thread "t1" shows "acme/app#12" with failing checks

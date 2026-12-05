@@ -453,6 +453,15 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  step "the subagent's provider is stopped", context do
+    World.await_state(context, "subagent", fn state ->
+      sessions = StreamState.list(state, "provider-session")
+      sessions != [] and Enum.all?(sessions, &(&1["status"] == "stopped"))
+    end)
+
+    context
+  end
+
   # --- what the caller sees --------------------------------------------------------
 
   step "a new thread marked as a subagent of {string} exists", %{args: [parent]} = context do
@@ -643,6 +652,13 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  step "{string} has only the first task", %{args: [caller]} = context do
+    assert [task] = StreamState.list(World.state(context, caller), "subagent")
+    assert task["id"] == context.task_id
+    assert task["status"] == "running"
+    context
+  end
+
   step "the project has no worktree besides {string}", %{args: [path]} = context do
     listed =
       context
@@ -683,6 +699,28 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
     File.chmod!(hook, 0o755)
     ExUnit.Callbacks.on_exit(fn -> File.write(gate, "") end)
+    Map.put(context, :worktree_gate, gate)
+  end
+
+  step "the worktree is ready", context do
+    File.write!(context.worktree_gate, "")
+    World.await_runs(context, "subagent", ["running"])
+    context
+  end
+
+  step "it says the subagent's workspace is being prepared, at which stage and since when",
+       context do
+    assert {:ok, %{"workState" => "preparing", "preparation" => preparation}} =
+             context.mcp_result
+
+    assert preparation["stage"] in ["Preparing workspace", "Preparing worktree"]
+    assert {:ok, _, _} = DateTime.from_iso8601(preparation["since"])
+    context
+  end
+
+  step "the task's status says its subagent is working", context do
+    assert {:ok, %{"workState" => "working"} = status} = status(context)
+    refute Map.has_key?(status, "preparation")
     context
   end
 

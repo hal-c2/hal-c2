@@ -972,7 +972,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     with {:ok, argv, env} <-
            HalC2.Pi.launch(turn.instance, bare: true, extra: ["--fork", source])
            |> launch_error(state),
-         {:ok, conn} <- connect(argv, env, turn.cwd, state) do
+         {:ok, conn} <- connect(argv, env, turn, state) do
       try do
         with {:ok, before} <- before(conn, fork),
              {:ok, _} <- cut(conn, before),
@@ -1053,7 +1053,7 @@ defmodule HalC2.Pi.ThreadRuntime do
            )
            |> launch_error(state),
          env = HalC2.ProjectEnvironment.for_turn(turn, env, argv),
-         {:ok, conn} <- connect(argv, env, turn.cwd, state) do
+         {:ok, conn} <- connect(argv, env, turn, state) do
       state = %{
         state
         | conn: conn,
@@ -1079,14 +1079,16 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp launch_error({:error, message}, state), do: {:error, message, state}
   defp launch_error(ok, _state), do: ok
 
-  defp connect(argv, env, cwd, state) do
+  defp connect(argv, env, turn, state) do
     case Connection.start_link(
            cmd: argv,
            handler: self(),
-           cd: cwd,
+           cd: turn.cwd,
            env: env,
            dialect: :pi,
            durable: state.thread_id,
+           # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
+           contain: Map.get(turn, :contain),
            # A request open when Pi exits fails with Pi's exit code.
            program: "pi"
          ) do

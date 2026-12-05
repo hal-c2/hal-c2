@@ -51,6 +51,25 @@ defmodule HalC2.Mcp.Bridge do
   @impl true
   def init(state), do: {:ok, state}
 
+  # What a crash report or `:sys.get_status/1` shows, the credential left out: the
+  # state, and the states `:sys.log/2` recorded with each event. `HalC2.Mcp.OverAcp`
+  # holds the same credential and shows its status through this too.
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {key, value} when key in [:state, :log] -> {key, redacted(value)}
+      other -> other
+    end)
+  end
+
+  defp redacted(%{authorization: _} = state), do: %{state | authorization: :redacted}
+  defp redacted([head | tail]), do: [redacted(head) | redacted(tail)]
+
+  defp redacted(tuple) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> redacted() |> List.to_tuple()
+
+  defp redacted(other), do: other
+
   @impl true
   def handle_cast({:line, line}, state) do
     {:noreply, dispatch(String.trim_trailing(line, "\n"), state)}

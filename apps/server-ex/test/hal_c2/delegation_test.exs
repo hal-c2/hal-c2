@@ -557,6 +557,72 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a task whose child's workspace is being prepared (hal-c2#708)" do
+    test "reads as preparing, with the stage it is at" do
+      delegate("preparing")
+
+      assert {:ok, %{"workState" => "preparing", "preparation" => preparation}} =
+               Delegation.task_status("p", "task")
+
+      assert %{"stage" => "Preparing workspace", "since" => @at} = preparation
+
+      :ok = HalC2.Orchestration.progress_prepared("c", "cr", "setup")
+
+      assert {:ok, %{"preparation" => %{"stage" => "Starting setup script", "since" => since}}} =
+               Delegation.task_status("p", "task")
+
+      assert since > @at
+    end
+
+    test "reads as working once its turn has started" do
+      delegate("running")
+
+      assert {:ok, %{"workState" => "working"} = status} = Delegation.task_status("p", "task")
+      refute Map.has_key?(status, "preparation")
+    end
+  end
+
+  describe "a task that ends failed (hal-c2#896)" do
+    # The child's provider session, as a runtime that has answered leaves it.
+    defp with_session do
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"provider-session", "ps",
+           %{"s" => %{"id" => "ps", "threadId" => "c", "status" => "ready"}}}
+        ])
+
+      :ok
+    end
+
+    defp session do
+      "c"
+      |> HalC2.Streams.ensure()
+      |> HalC2.Streams.Server.state()
+      |> StreamState.get("provider-session")
+      |> Map.get("ps")
+    end
+
+    test "stops its child's provider, so nothing works on after the caller hears it failed" do
+      delegate("running")
+      with_session()
+      end_child("failed")
+
+      assert :ok = Delegation.finished("c", "cr", "failed")
+      assert %{"status" => "failed"} = task()
+      assert %{"status" => "stopped"} = session()
+    end
+
+    test "a task that completed leaves its child's session for the user to continue" do
+      delegate("running")
+      with_session()
+      end_child("completed")
+
+      assert :ok = Delegation.finished("c", "cr", "completed")
+      assert %{"status" => "completed"} = task()
+      assert %{"status" => "ready"} = session()
+    end
+  end
+
   describe "a request the provider instance refuses" do
     test "ends the task failed instead of leaving it running" do
       delegate("running")

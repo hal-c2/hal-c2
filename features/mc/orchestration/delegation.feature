@@ -125,6 +125,24 @@ Feature: Delegating tasks to subagents
     When the agent in "parent" delegates a task with workspace "{'type':'existing_worktree','worktreePath':'/work/other'}"
     Then the subagent thread works in worktree "/work/other" on branch "other"
 
+  # hal-c2/hal-c2#896: a second subagent sent into a worktree the first still worked in
+  # undid its changes there.
+  @mc
+  Scenario: A worktree another task of the caller still works in is refused
+    Given the project has another worktree "/work/other" on branch "other"
+    And the agent in "parent" delegated a task with workspace "{'type':'existing_worktree','worktreePath':'/work/other'}"
+    When the agent in "parent" delegates a task with workspace "{'type':'existing_worktree','worktreePath':'/work/other'}"
+    Then the tool fails with code "worktree_in_use"
+    And "parent" has only the first task
+
+  @mc
+  Scenario: A worktree is free again once the task that worked in it has ended
+    Given the project has another worktree "/work/other" on branch "other"
+    And the agent in "parent" delegated a task with workspace "{'type':'existing_worktree','worktreePath':'/work/other'}"
+    And the subagent completes
+    When the agent in "parent" delegates a task with workspace "{'type':'existing_worktree','worktreePath':'/work/other'}"
+    Then the subagent thread works in worktree "/work/other" on branch "other"
+
   @mc
   Scenario Outline: A workspace that cannot be honoured refuses the task before it starts
     Given the task asks for the workspace "<workspace>"
@@ -171,6 +189,17 @@ Feature: Delegating tasks to subagents
     When the worktree setup is cancelled
     Then the task ends "cancelled" with the result "Workspace preparation was cancelled"
     And the subagent never ran
+
+  # hal-c2/hal-c2#708: a task still making its worktree read as working, so its caller
+  # could not tell a slow setup from an agent at work.
+  @mc
+  Scenario: A task whose worktree is still being prepared says so
+    Given the next worktree is held while it is prepared
+    And the agent in "parent" delegated a task with workspace "{'type':'worktree'}"
+    When the agent asks for the task's status
+    Then it says the subagent's workspace is being prepared, at which stage and since when
+    When the worktree is ready
+    Then the task's status says its subagent is working
 
   @mc
   Scenario: The subagent uses the caller's model unless the task names another
@@ -581,6 +610,13 @@ Feature: Delegating tasks to subagents
   Scenario: A task that fails without an answer says why it failed
     When the subagent fails without an assistant message
     Then the delivered result says why it failed
+
+  # hal-c2/hal-c2#896: a subagent whose task was reported failed got past the error and
+  # went on editing the worktree its caller had given to another.
+  @mc
+  Scenario: A task that fails stops its subagent
+    When the subagent fails without an assistant message
+    Then the subagent's provider is stopped
 
   @mc
   Scenario: Checking a task's status

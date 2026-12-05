@@ -56,6 +56,11 @@ defmodule HalC2.Mcp.OverAcp do
   @impl true
   def init(state), do: {:ok, state}
 
+  # What a crash report or `:sys.get_status/1` shows, the credential left out of
+  # the state and of what `:sys.log/2` recorded, as the stdio bridge does.
+  @impl true
+  defdelegate format_status(status), to: HalC2.Mcp.Bridge
+
   @impl true
   def handle_call({:connect, server_id}, _from, state) do
     cond do

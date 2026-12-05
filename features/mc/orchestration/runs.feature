@@ -397,6 +397,17 @@ Feature: Runs and turns
     Then the Pi run is failed because it could not be saved
     And the next message to Pi runs and its reply is recorded
 
+  # hal-c2#382: stopping a general ACP turn waited forever when the agent never
+  # answered its prompt after session/cancel; only Cursor and Antigravity had a
+  # deadline.
+  @mc
+  Scenario: Stopping an ACP turn the agent never answers ends it anyway
+    Given a Grok turn is running on a Grok that never answers the MC's stop
+    And Grok has half a second to answer a stop
+    When the user interrupts the run
+    Then the Grok run is interrupted
+    And the next message to Grok runs after the interrupted one
+
   @mc
   Scenario: A provider session that cannot be opened fails the run
     Given the provider's session cannot be opened while "t1" starts a turn
