@@ -85,6 +85,9 @@ defmodule HalC2Plugins.CodeReview do
   @day_seconds 24 * 60 * 60
   # Where this machine shares the reviews started in the last day (`starts/0`).
   @starts HalC2Plugins.CodeReview.Starts
+  # How long after one sweep of the checkouts no review owns the next one starts
+  # (`sweep_checkouts/0`); the first is when the plugin starts.
+  @sweep_ms 60 * 60_000
   @choices %{
     "activation" => ~w(automatic selective),
     "display" => ~w(page threads both),
@@ -514,7 +517,9 @@ defmodule HalC2Plugins.CodeReview do
       # The next look's timer, armed while none runs.
       timer: nil,
       # The process listing the review threads as the display says, while one does.
-      lister: nil
+      lister: nil,
+      # The process sweeping the checkouts no review owns, while one does.
+      sweeper: nil
     }
 
     # The tables go up with what this machine holds in them: until then a peer reads
@@ -528,7 +533,7 @@ defmodule HalC2Plugins.CodeReview do
   def handle_continue(:announce, state) do
     # The peers that stepped back while this plugin restarted look again.
     if Node.list() != [], do: tell_peers()
-    {:noreply, state |> list_threads() |> announce()}
+    {:noreply, state |> list_threads() |> announce() |> sweep()}
   end
 
   # The display setting reaches the review threads there already are: each known
@@ -1579,6 +1584,14 @@ defmodule HalC2Plugins.CodeReview do
   def handle_info({:EXIT, pid, _reason}, %{lister: pid} = state),
     do: {:noreply, %{state | lister: nil}}
 
+  # A sweep that ended, done or not, arms the next.
+  def handle_info({:EXIT, pid, _reason}, %{sweeper: pid} = state) do
+    Process.send_after(self(), :sweep, @sweep_ms)
+    {:noreply, %{state | sweeper: nil}}
+  end
+
+  def handle_info(:sweep, %{sweeper: nil} = state), do: {:noreply, sweep(state)}
+
   def handle_info(_message, state), do: {:noreply, state}
 
   # Looks at the pull requests now, for reviews another machine let go of.
@@ -1631,6 +1644,9 @@ defmodule HalC2Plugins.CodeReview do
       unknown_sizes: [],
       asked: %{},
       closed: [],
+      # The projects whose open pull requests were all listed: a review of one the
+      # listing left out is of a pull request merged or closed since.
+      listed: [],
       elsewhere: %{},
       peers: [],
       # The trusted logins bound by this look, per server, and the host it bound on.
@@ -1675,6 +1691,7 @@ defmodule HalC2Plugins.CodeReview do
                       if(failed != [], do: Enum.map_join(list["errors"], " ", & &1["message"])),
                     entries: entries,
                     read: ids -- failed,
+                    listed: if(list["truncated"] == true, do: [], else: ids -- failed),
                     sizes: sizes,
                     unknown_sizes: unknown
                 }
@@ -2010,6 +2027,14 @@ defmodule HalC2Plugins.CodeReview do
     label = String.trim(settings["label"] || "")
     open = MapSet.new(found.entries, & &1["key"])
     read = MapSet.new(found.read)
+    listed = Map.get(found, :listed, [])
+
+    state =
+      retire_closed(
+        state,
+        found.closed ++
+          for({key, r} <- state.reviews, r["projectId"] in listed, key not in open, do: key)
+      )
 
     # A pull request that closed before anyone asked for its review is dropped.
     reviews =
@@ -2827,6 +2852,107 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   defp retire(_review), do: :ok
+
+  # A merged or closed pull request gets no next run, so the checkout its last run kept
+  # for its agent goes now, its agent stopped first (`retire/1`), unless a run or post
+  # of its review still needs it. The review stays as it was otherwise.
+  defp retire_closed(state, keys) do
+    keys
+    |> Enum.uniq()
+    |> Enum.reduce(state, fn key, state ->
+      case state.reviews[key] do
+        %{"status" => status, "checkout" => checkout} = review
+        when status not in ~w(queued running publishing) and is_binary(checkout) ->
+          spawn_link(fn -> retire(review) end)
+          %{state | reviews: Map.put(state.reviews, key, Map.put(review, "checkout", nil))}
+
+        _ ->
+          state
+      end
+    end)
+  end
+
+  # Sweeps apart from the server, which hears when it ends (`handle_info/2`).
+  defp sweep(state), do: %{state | sweeper: spawn_link(&sweep_checkouts/0)}
+
+  @doc """
+  Removes the checkouts in the plugin's store that no review owns, then the pull
+  request and project folders that leaves empty. A review owns the checkout it was
+  claimed with, kept for its agent until its next run or its pull request closes, and,
+  while it runs, the one its run is preparing, named for the run's thread
+  (`launch/2`). The checkouts are listed before the reviews are read, so a run started
+  in between, whose thread is new, has none of them; one the reviews no longer name is
+  over. An agent still working in a checkout is stopped before it goes (`retire/1`,
+  #689). A run whose folder goes makes it again, as git makes a worktree's parents.
+  """
+  def sweep_checkouts do
+    store = Path.join(Host.data_dir(@id), "checkouts")
+    checkouts = Path.wildcard(Path.join([store, "*", "pr-*", "*"]))
+    owned = owned_checkouts(server(:reviews), store)
+
+    for checkout <- checkouts, Path.expand(checkout) not in owned do
+      try do
+        sweep_out(checkout)
+      catch
+        # One that cannot go now is left for the next sweep.
+        _kind, _reason -> :ok
+      end
+    end
+
+    for dir <-
+          Path.wildcard(Path.join([store, "*", "pr-*"])) ++ Path.wildcard(Path.join(store, "*")),
+        do: File.rmdir(dir)
+
+    :ok
+  end
+
+  defp owned_checkouts(reviews, store) do
+    for {_key, review} <- reviews,
+        path <- [review["checkout"] | preparing(review, store)],
+        is_binary(path),
+        into: MapSet.new(),
+        do: Path.expand(path)
+  end
+
+  defp preparing(%{"status" => "running", "threadId" => thread_id} = review, store)
+       when is_binary(thread_id),
+       do: [Path.join([store, "#{review["projectId"]}", "pr-#{review["number"]}", thread_id])]
+
+  defp preparing(_review, _store), do: []
+
+  # A checkout is a worktree of the clone its `.git` names (`gitdir:
+  # <clone>/worktrees/<name>`); one whose clone went with its project is files alone,
+  # its agent stopped and its sandbox closed as `retire/1` does. A thread with no
+  # sandbox, or not the plugin's, closes nothing.
+  defp sweep_out(checkout) do
+    case clone_of(checkout) do
+      nil ->
+        try do
+          Host.stop_thread(@id, Path.basename(checkout))
+        catch
+          :exit, _ -> :ok
+        end
+
+        Host.close_sandbox(@id, Path.basename(checkout))
+        File.rm_rf(checkout)
+
+      clone ->
+        retire(%{"checkout" => checkout, "root" => clone})
+    end
+  end
+
+  defp clone_of(checkout) do
+    repos = Path.join(Host.data_dir(@id), "repos")
+
+    with {:ok, "gitdir: " <> gitdir} <- File.read(Path.join(checkout, ".git")),
+         clone = gitdir |> String.trim() |> Path.dirname() |> Path.dirname() |> Path.expand(),
+         true <- String.starts_with?(clone, Path.expand(repos) <> "/"),
+         true <- File.dir?(clone) do
+      clone
+    else
+      _ -> nil
+    end
+  end
 
   # Claims the checked-out commit for this machine, unless a machine connected now
   # claimed it first. The peers are asked and the claim shared under one lock

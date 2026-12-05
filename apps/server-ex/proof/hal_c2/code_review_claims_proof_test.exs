@@ -30,6 +30,9 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   # nowhere to go and nothing to undo.
   @rows "this machine's thread rows for the office plugin, read or relayed one way from HalC2.Shell to the linked caller (watch first, then read: a change in between comes again); no claim or post goes through them"
 
+  # The model's checkout is only a step of a run, never files a sweep could take.
+  @swept "removes the checkouts no review owns, read from the reviews after listing the store, and stops an agent left in one; no claim, post or run state, and a run's own checkout is owned from its start to its next run"
+
   use HalC2.Proof,
     model: "code_review_claims.maude",
     module: "CODE-REVIEW-CLAIMS",
@@ -141,6 +144,9 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview state :timer" =>
         "when the next look is; the model looks at any time",
       "HalC2Plugins.CodeReview state :lister" => @shown,
+      "HalC2Plugins.CodeReview.sweep_checkouts/0" => @swept,
+      "HalC2Plugins.CodeReview handle_info :sweep" => @swept,
+      "HalC2Plugins.CodeReview state :sweeper" => @swept,
       "HalC2Plugins.CodeReview.Checkout.read/4" => @agent,
       "HalC2Plugins.CodeReview.Checkout.diff_lines/4" => @agent,
       "HalC2Plugins.CodeReview.Checkout.regular?/3" =>

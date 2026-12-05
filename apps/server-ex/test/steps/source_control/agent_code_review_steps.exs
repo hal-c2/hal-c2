@@ -745,6 +745,10 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context |> Map.put(:reply, reply) |> refresh()
   end
 
+  step "\#{int} is merged on GitHub", %{args: [number]} = context do
+    open(context, number, %{"state" => "MERGED", "mergedAt" => "2026-09-02T00:00:00Z"})
+  end
+
   step "{string} looks at {string} again", %{args: [@id, _repo]} = context do
     refresh(context)
   end
@@ -1328,6 +1332,26 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   step "OpenShell refuses the input that puts the review's checkout in its sandbox", context do
     sandbox(context, refuse_input: true)
+  end
+
+  # Returns once every process the plugin started has ended: runs, clean-ups, posts.
+  defp drain_plugin do
+    pid = Process.whereis(HalC2Plugins.CodeReview)
+    {:parent, parent} = Process.info(pid, :parent)
+    # Syncs first, so an exit the plugin already has has started its clean-up.
+    :sys.get_state(pid)
+    {:links, links} = Process.info(pid, :links)
+
+    case Enum.filter(links, &(is_pid(&1) and &1 != parent)) do
+      [] ->
+        :ok
+
+      kids ->
+        refs = Enum.map(kids, &Process.monitor/1)
+        assert_receive {:DOWN, ref, :process, _, _} when is_reference(ref), 15_000
+        Enum.each(refs, &Process.demonitor(&1, [:flush]))
+        drain_plugin()
+    end
   end
 
   # Each made it, as the next try finds (#1900).
@@ -2358,6 +2382,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   step "no checkout of \#{int} is left", %{args: [number]} = context do
+    # A review that ended has its checkout removed by a process of the plugin's own.
+    drain_plugin()
+
     checkouts =
       Path.join([
         HalC2.Plugins.Host.data_dir(@id),
