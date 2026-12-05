@@ -41,6 +41,7 @@ defmodule HalC2.ThreadMove do
 
   alias HalC2.{Orchestration, Patch, Shell, StreamState, Streams, ThreadArchive}
 
+  @offered __MODULE__.Offered
   @active ~w(preparing starting running waiting)
   @names %{"codex" => "Codex", "claudeAgent" => "Claude", "pi" => "Pi"}
   # Free space a move leaves on the destination, beyond the thread itself.
@@ -454,6 +455,7 @@ defmodule HalC2.ThreadMove do
     data = ThreadArchive.encode(archive)
     title = archive["thread"]["title"]
     hook(:sending, id)
+    offer(archive, moving["id"])
 
     result =
       try do
@@ -467,6 +469,7 @@ defmodule HalC2.ThreadMove do
       catch
         kind, reason -> {:broken, {kind, reason}}
       after
+        unoffer(moving["id"])
         ThreadArchive.discard(archive)
       end
 
@@ -826,9 +829,38 @@ defmodule HalC2.ThreadMove do
 
   defp pull(file, _from, _dir), do: file
 
-  @doc "A chunk of a file a thread leaving this MC carries; its destination asks for it."
-  def read(path, offset, bytes),
-    do: File.open!(path, [:read, :raw, :binary], &:file.pread(&1, offset, bytes))
+  # What a destination may ask `read/3` for while `move` is in flight is exactly
+  # what its archive carries from disk: a cluster member must not turn a move
+  # into a read of any file on this machine (#1039).
+  defp offer(archive, move) do
+    if :ets.whereis(@offered) != :undefined do
+      for %{"path" => path} <- ThreadArchive.files(archive),
+          do: :ets.insert(@offered, {path, move})
+    end
+
+    :ok
+  end
+
+  defp unoffer(move) do
+    if :ets.whereis(@offered) != :undefined, do: :ets.match_delete(@offered, {:_, move})
+    :ok
+  end
+
+  defp offered?(path),
+    do: :ets.whereis(@offered) != :undefined and :ets.lookup(@offered, path) != []
+
+  @doc """
+  A chunk of a file a thread leaving this MC carries; its destination asks for it.
+  Only a file a move in flight offered (`offer/2`) may be read; anything else is
+  refused.
+  """
+  def read(path, offset, bytes) do
+    if offered?(path) do
+      File.open!(path, [:read, :raw, :binary], &:file.pread(&1, offset, bytes))
+    else
+      raise ArgumentError, "no move in flight carries #{inspect(path)}"
+    end
+  end
 
   @doc """
   Whether the move `move` brought the thread `id` here, for the MC it left: true even
@@ -983,6 +1015,10 @@ defmodule HalC2.ThreadMove do
       :persistent_term.put({__MODULE__, :booted, incoming()}, true)
     end
 
+    # The files a move in flight may be asked for (`read/3`), as `{path, move}`.
+    if :ets.whereis(@offered) == :undefined,
+      do: :ets.new(@offered, [:named_table, :public, :bag, read_concurrency: true])
+
     send(self(), {:settle, :all})
     {:ok, %{after_turn: %{}, again: MapSet.new(), movers: %{}, task: nil, asked: [], queue: nil}}
   end
@@ -1037,10 +1073,12 @@ defmodule HalC2.ThreadMove do
     {:noreply, settled(state, state.asked)}
   end
 
-  # The process moving a thread died.
+  # The process moving a thread died. Its transfer's `after` did not run when it was
+  # killed, so the files it offered are taken back here.
   def handle_info({:DOWN, ref, :process, _, _}, %{movers: movers} = state)
       when is_map_key(movers, ref) do
     {{id, move}, movers} = Map.pop(movers, ref)
+    unoffer(move)
     settle_cut_off(id, move, %{state | movers: movers})
   end
 

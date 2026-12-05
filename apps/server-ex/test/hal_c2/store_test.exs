@@ -19,6 +19,23 @@ defmodule HalC2.StoreTest do
     on_exit(fn -> Application.delete_env(:hal_c2, :store_slow_write_ms) end)
   end
 
+  # #1035: a store a wider home left readable by other OS users is tightened
+  # when the MC opens it, its WAL and SHM with it.
+  test "opening a store makes its files readable by their owner alone", %{path: path} do
+    assert {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    :ok = stop_supervised(Store)
+
+    for file <- [path, path <> "-wal", path <> "-shm"], File.exists?(file) do
+      File.chmod!(file, 0o644)
+    end
+
+    start_supervised!({Store, path: path})
+
+    for file <- [path, path <> "-wal", path <> "-shm"], File.exists?(file) do
+      assert Bitwise.band(File.stat!(file).mode, 0o777) == 0o600, file
+    end
+  end
+
   test "an append that writes nothing reports the end of the log" do
     assert {:ok, 0} = Store.append([])
     {:ok, last} = Store.append([{:thread, "t1", [change("t1"), change("t1")]}])

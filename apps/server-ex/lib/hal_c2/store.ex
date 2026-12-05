@@ -826,6 +826,8 @@ defmodule HalC2.Store do
   # --- server ------------------------------------------------------------------
 
   @impl true
+  # `path` is the store's configured location (`HalC2.Paths`), never client input.
+  # sobelow_skip ["Traversal.FileModule"]
   def init(path) do
     # A stop (a supervisor restarting the store) then ends it between calls. The
     # supervisor's exit signal queues as a message: the call in hand and any calls
@@ -849,6 +851,11 @@ defmodule HalC2.Store do
         do: :ok = Sqlite3.execute(db, "PRAGMA " <> pragma)
 
     :ok = Sqlite3.execute(db, hd(@schema))
+
+    # The store and its WAL hold every thread: readable by their owner alone,
+    # including files an earlier, wider home left (`HalC2.Paths.ensure!/0` makes
+    # the directories 0700; this holds even if a directory is widened by hand).
+    for file <- [path, path <> "-wal", path <> "-shm"], do: File.chmod(file, 0o600)
 
     case stored_version(db) do
       found when found > @schema_version ->
