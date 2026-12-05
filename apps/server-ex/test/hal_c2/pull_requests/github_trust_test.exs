@@ -30,15 +30,35 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
   end
 
   # Reads `name`'s trust for `label`, GitHub answering the trust query with the fixture
-  # (changed by `edit`) and each login's permission with the named answer.
-  defp trust(context, name, label, permissions \\ %{}, edit \\ & &1) do
-    answer = @fixtures |> Path.join("#{name}.json") |> File.read!() |> JSON.decode!() |> edit.()
+  # (changed by `edit`) and each login's permission with the named answer. The
+  # fixtures predate the query's account ids: a user named in `permissions` is given
+  # one where it has none, and a permission answer names the account it is of, as
+  # GitHub's does (`ids` overrules which, for an answer of another account).
+  defp trust(context, name, label, permissions \\ %{}, edit \\ & &1, ids \\ %{}) do
+    answer =
+      @fixtures
+      |> Path.join("#{name}.json")
+      |> File.read!()
+      |> JSON.decode!()
+      |> edit.()
+      |> with_ids(Map.keys(permissions))
+
     known = @fixtures |> Path.join("permissions.json") |> File.read!() |> JSON.decode!()
 
     rules =
       for(
         {login, kind} <- permissions,
-        do: Map.put(known[kind], "args", ["collaborators/#{login}/permission"])
+        do:
+          known[kind]
+          |> Map.put("args", ["collaborators/#{login}/permission"])
+          |> Map.update!("stdout", fn
+            %{"permission" => _} = stdout ->
+              id = ids[login] || account_id(answer, login)
+              Map.put(stdout, "user", %{"login" => login, "node_id" => id})
+
+            stdout ->
+              stdout
+          end)
       ) ++ [%{"args" => ["api graphql"], "stdin" => ["PullRequestTrust"], "stdout" => answer}]
 
     File.write!(Path.join(context.dir, "rules.json"), JSON.encode!(rules))
@@ -58,6 +78,29 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
 
     trust
   end
+
+  # Every user named `logins` in `answer` without an id has `id-<login>`.
+  defp with_ids(%{"__typename" => "User", "login" => login} = map, logins) do
+    map = Map.new(map, fn {key, value} -> {key, with_ids(value, logins)} end)
+    if login in logins, do: Map.put_new(map, "id", "id-#{login}"), else: map
+  end
+
+  defp with_ids(map, logins) when is_map(map),
+    do: Map.new(map, fn {key, value} -> {key, with_ids(value, logins)} end)
+
+  defp with_ids(list, logins) when is_list(list), do: Enum.map(list, &with_ids(&1, logins))
+  defp with_ids(value, _logins), do: value
+
+  # The id of the first user named `login` in `answer`.
+  defp account_id(%{"__typename" => "User", "login" => login, "id" => id}, login), do: id
+
+  defp account_id(map, login) when is_map(map),
+    do: Enum.find_value(map, fn {_key, value} -> account_id(value, login) end)
+
+  defp account_id(list, login) when is_list(list),
+    do: Enum.find_value(list, &account_id(&1, login))
+
+  defp account_id(_value, _login), do: nil
 
   defp permission_reads(context) do
     context.dir
@@ -360,5 +403,96 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
       )
 
     refute trust["labeled"]["tied"]
+  end
+
+  # Synthetic: the login changed hands between the trust read and the permission
+  # read, so GitHub's answer is of another account: its role is not this actor's.
+  test "a permission GitHub gives of another account is not the actor's", context do
+    trust =
+      trust(
+        context,
+        "nodejs_node_67326",
+        "invalid",
+        %{"MikeMcC399" => "admin"},
+        & &1,
+        %{"MikeMcC399" => "id-new-holder"}
+      )
+
+    assert %{"login" => "MikeMcC399", "id" => "id-MikeMcC399", "role" => nil} = trust["labeled"]
+  end
+
+  # Synthetic: GitHub links a commit's author to a member, but its committer to no
+  # account. Whoever committed it is unknown, never the linked author.
+  test "an unlinked committer is no one, whoever its author is linked to", context do
+    edit = fn answer ->
+      put_in(answer, ["data", "repository", "pullRequest", "commits"], %{
+        "pageInfo" => %{"hasNextPage" => false},
+        "nodes" => [
+          %{
+            "commit" => %{
+              "committer" => %{"user" => nil},
+              "author" => %{
+                "user" => %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
+              }
+            }
+          }
+        ]
+      })
+    end
+
+    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
+    assert trust["committers"] == [%{"login" => nil}]
+    assert trust["committersComplete"] == true
+  end
+
+  # Synthetic: a hundred later label events push the last force-push out of the page
+  # GitHub gives. Who force-pushed is unknown then, never no one.
+  test "a force-push older than the page read is someone unknown", context do
+    page = fn has_previous ->
+      fn answer ->
+        update_in(answer, ["data", "repository", "pullRequest", "timelineItems"], fn items ->
+          trigger = Enum.find(items["nodes"], &(&1["label"]["name"] == "invalid"))
+
+          labels =
+            for n <- 1..100,
+                do: %{
+                  trigger
+                  | "createdAt" => "2026-11-07T22:50:50Z",
+                    "label" => %{"name" => "l#{n}"}
+                }
+
+          %{"pageInfo" => %{"hasPreviousPage" => has_previous}, "nodes" => labels}
+        end)
+      end
+    end
+
+    assert %{"login" => nil} =
+             trust(context, "nodejs_node_67326", nil, %{}, page.(true))["pusher"]
+
+    # A page GitHub says is all there is shows every force-push: there was none.
+    assert trust(context, "nodejs_node_67326", nil, %{}, page.(false))["pusher"] == nil
+  end
+
+  # GitHub gives an event of an account since deleted no actor: its force-push is
+  # someone's all the same, not none.
+  test "a force-push by a deleted account is someone unknown", context do
+    edit = fn answer ->
+      update_in(
+        answer,
+        ["data", "repository", "pullRequest", "timelineItems", "nodes"],
+        fn nodes ->
+          nodes ++
+            [
+              %{
+                "__typename" => "HeadRefForcePushedEvent",
+                "createdAt" => "2026-11-07T22:50:50Z",
+                "actor" => nil
+              }
+            ]
+        end
+      )
+    end
+
+    assert %{"login" => nil} = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)["pusher"]
   end
 end

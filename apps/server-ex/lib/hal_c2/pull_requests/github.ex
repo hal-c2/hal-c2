@@ -2518,7 +2518,9 @@ defmodule HalC2.PullRequests.GitHub do
   (`web-flow`, the update-branch button), the account it made it for — never Git's
   own author or committer fields; a commit GitHub links to no account is an actor
   with a nil `login`. `committersComplete` is false when the head has more commits
-  than one read holds. `pusher` is whoever last force-pushed the head, or nil.
+  than one read holds. `pusher` is whoever last force-pushed the head, or nil; an
+  actor with a nil `login` when the last hundred events may have left it out or its
+  account is gone.
   `baseRef` and `baseSha` are the base branch and its tip as read, and `mergeBase`
   the merge-base of that tip and the head (nil where GitHub would not compare
   them). `comments` are
@@ -2568,6 +2570,17 @@ defmodule HalC2.PullRequests.GitHub do
           else: {nil, []}
 
       pushed = last_event(events, cut, "HeadRefForcePushedEvent", fn _ -> true end)
+
+      # A full page that may have left older events out and shows no force-push says
+      # nothing of the last one: whoever made it is unknown, never no one.
+      pusher =
+        case pushed do
+          {nil, _} when cut != nil -> %{"login" => nil}
+          {nil, _} -> nil
+          # A force-push by an account since deleted has no actor: someone unknown.
+          _ -> event_actors(ctx, pushed, author) || %{"login" => nil}
+        end
+
       {committers, complete} = trust_committers(ctx, pr["commits"], author)
 
       # The merge-base the diff is taken from, as GitHub compares the base's tip
@@ -2598,7 +2611,7 @@ defmodule HalC2.PullRequests.GitHub do
          "mergeBase" => merge_base,
          "committers" => committers,
          "committersComplete" => complete,
-         "pusher" => event_actors(ctx, pushed, author),
+         "pusher" => pusher,
          "comments" => trust_comments(get_in(pr, ["comments", "nodes"]) || []),
          "labeled" => event_actors(ctx, labeled, author),
          "requested" => event_actors(ctx, requested, author)
@@ -2664,13 +2677,16 @@ defmodule HalC2.PullRequests.GitHub do
 
   # Who supplied one commit: the account GitHub links to its committer, or, for a
   # commit GitHub made itself (`web-flow`), the account it links to its author, who
-  # had GitHub make it. Nil when it links neither to an account.
+  # had GitHub make it. Nil when it links the committer to no account: whoever
+  # GitHub links its author to did not commit it.
   defp supplier(commit) do
     committer = get_in(commit, ["committer", "user"])
 
-    if is_map(committer) and not same_login?(committer["login"], "web-flow"),
-      do: committer,
-      else: get_in(commit, ["author", "user"])
+    cond do
+      not is_map(committer) -> nil
+      same_login?(committer["login"], "web-flow") -> get_in(commit, ["author", "user"])
+      true -> committer
+    end
   end
 
   # One account, told apart from another that shares its login: its kind and its
@@ -2690,7 +2706,9 @@ defmodule HalC2.PullRequests.GitHub do
   # `actor` with its standing in the repository: the author's association when it is
   # the author, else a user's permission read by login. Only a user's is read, and a
   # user goes by no other account's: a bot, a mannequin of an import or any other
-  # kind of account may share its login with a user it is not.
+  # kind of account may share its login with a user it is not. The permission is
+  # read by login, so it is the actor's only when GitHub says it is of the account
+  # with the actor's id: the login may have changed hands since the actor was read.
   defp standing(actor, ctx, author) do
     cond do
       same_account?(actor, author) and match?(%{"isUser" => true}, actor) ->
@@ -2700,9 +2718,14 @@ defmodule HalC2.PullRequests.GitHub do
         actor
 
       true ->
+        own = actor["id"]
+
         case rest(ctx, "collaborators/#{encode(actor["login"])}/permission") do
-          {:ok, %{} = answer} -> %{actor | "role" => collaborator_role(answer)}
-          _ -> actor
+          {:ok, %{"user" => %{"node_id" => ^own}} = answer} when is_binary(own) ->
+            %{actor | "role" => collaborator_role(answer)}
+
+          _ ->
+            actor
         end
     end
   end
