@@ -239,8 +239,8 @@ fn fits(example: &Example, width: f64) {
 }
 
 #[test]
-fn the_minimal_glass_and_terminal_examples_load_at_every_width() {
-    for name in ["minimal", "glass", "terminal"] {
+fn the_minimal_and_terminal_examples_load_at_every_width() {
+    for name in ["minimal", "terminal"] {
         for width in [1400.0, 1000.0, 640.0] {
             let example = Example::install(name, width);
             fits(&example, width);
@@ -373,19 +373,19 @@ fn the_dashboard_drawer_opens_on_its_cards_and_clock() {
 }
 
 #[test]
-fn the_macos_glass_example_loads() {
+fn the_glass_example_keeps_its_sidebar_beside_an_opaque_centre() {
     // Its toolbar is QtQuick.Controls.macOS's, which Ljós has on every
     // platform (hal-c2/ljos-ui#732), where Qt has it only on macOS: the
     // example loads everywhere, and at every width holds the glass sidebar
     // beside an opaque centre, under one title band. Example::install
     // asserts usingUserShell and an empty lastError.
     for width in [1400.0, 1000.0, 640.0] {
-        let example = Example::install("glass-macos", width);
+        let example = Example::install("glass", width);
         fits(&example, width);
         let centre = example.centre();
         assert!(example.shown(centre), "at {width} shows its centre");
-        let navigation = example.item("macNavigation");
-        let content = example.item("macContent");
+        let navigation = example.item("glassNavigation");
+        let content = example.item("glassContent");
         assert!(example.shown(content), "at {width}");
         if width >= 768.0 {
             assert!(example.shown(navigation), "at {width}");
@@ -394,7 +394,7 @@ fn the_macos_glass_example_loads() {
                 "the centre sits beside the sidebar at {width}"
             );
             assert!(
-                example.shown(example.item("macSidebarToggle")),
+                example.shown(example.item("glassSidebarToggle")),
                 "the toolbar shows at {width}"
             );
         }

@@ -9,12 +9,13 @@ and the app reloads on save:
 cp examples/glass/*.* ~/.config/hal-c2/shell/
 ```
 
-| Example     | Idea                                                                                                                                                                                                                                                                                                                                                    |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `minimal`   | The default layout with the title bar moved to the bottom, on the stock dark palette (`theme.json` here is the default theme, so it is the one to copy when a rice should start from stock colours).                                                                                                                                                    |
-| `dashboard` | Rosé light theme, an icon rail that also carries settings, and a Dashboard button that pulls a widget drawer over the centre: today, the month, the open workspace, thread meters, and the agent, with a cat at play (a Lottie animation, built into desktop-ljos; desktop-qt needs the Qt Lottie module, `qt6-lottie` on Arch, or shows an initial).   |
-| `glass`     | The shape of a Mac app: one rounded window with a hairline edge, traffic lights, a translucent sidebar for the compositor to blur behind, and a unified toolbar over an opaque content column.                                                                                                                                                          |
-| `terminal`  | Status line with the wordmark, a prompt mark, counts and the model; mono type, sharp corners. Made for a tiling desktop such as Omarchy, with flags at the top of `shell.qml` for a clock, window buttons and a chip of the palette's sixteen colours. Its `theme.json` is Tokyo Night as `vp run theme:qt` writes it from a terminal in those colours. |
+| Example     | Idea                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `minimal`   | The smallest complete shell and the one to start from: the default layout with the title bar moved to the bottom, on the stock dark palette (`theme.json` here is the default theme, so it is the one to copy when a rice should start from stock colours).                                                                                                                                            |
+| `dashboard` | Rosé light theme, an icon rail that also carries settings, a brand pill with traffic lights and the wordmark, and a Dashboard button that pulls a widget drawer over the centre: today, the month, the open workspace, thread meters, and the agent, with a cat at play.                                                                                                                               |
+| `folders`   | The built-in shell filled in rather than laid out anew: a folder explorer in `DefaultShell`'s `navigationPanel` and a strip in its `toolbar` showing the folder being browsed. It keeps your own palette, so it has no `theme.json`.                                                                                                                                                                   |
+| `glass`     | The shape of a Mac app on any desktop: a translucent sidebar under the title bar, one band of chrome, an opaque content column, light and dark following the system. See below.                                                                                                                                                                                                                        |
+| `terminal`  | Status line with the wordmark, a prompt in the thread's checkout (project, branch, changes), counts and the model; mono type, sharp corners. Made for a tiling desktop such as Omarchy, with flags at the top of `shell.qml` for a clock, window buttons and a chip of the palette's sixteen colours. Its `theme.json` is Tokyo Night as `vp run theme:qt` writes it from a terminal in those colours. |
 
 Pick up your own terminal's colours (it asks the terminal for its palette and
 writes `theme.json` into the shell directory, `~/.config/hal-c2/shell` by default):
@@ -24,32 +25,25 @@ vp run theme:qt
 vp run theme:qt ~/.config/hal-c2/shell
 ```
 
-On macOS, `glass-macos` follows the system light/dark appearance, with real window traffic lights,
-[Qt Quick's macOS controls](https://doc.qt.io/qt-6/qtquickcontrols-macos.html),
-and a [qt-liquid-glass](https://github.com/fsalinas26/qt-liquid-glass) backdrop.
-Copy all three files (`shell.qml`, `MacToolbarButton.qml`, and `theme.json`) into
-your shell directory, or pass `--config-dir apps/desktop-ljos/examples/glass-macos`
-to the Qt executable. A rebuild is required for the native backdrop support.
-The first macOS configure fetches a pinned dependency; an offline checkout can
-be supplied with `-DFETCHCONTENT_SOURCE_DIR_QT_LIQUID_GLASS=/path/to/qt-liquid-glass`.
+## Glass
 
-The sidebar is the glass, edge to edge under a transparent title bar that
-holds the traffic lights and the sidebar toggle; the header strip shares that
-band on the content side, so the window has one row of chrome. A shell that
-draws under the title bar (`Qt.ExpandedClientAreaHint`) gets AppKit's compact
-toolbar strip with the lights centred in it, reported to QML as the top safe
-area. Glass is confined to that navigation layer, with opaque conversation,
-code, and terminal content, following Apple's
-[Liquid Glass guidance](https://developer.apple.com/documentation/technologyoverviews/liquid-glass)
-and [adoption guidance](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass).
-macOS 26 uses `NSGlassEffectView`; older systems use `NSVisualEffectView`.
-Reduce Transparency uses an opaque backing and the standard material. The
-variant opts in through `window.liquidGlass` alongside `transparent` and `blur`.
-`window.followSystemAppearance` selects the matching `variants.light` or
-`variants.dark` colors when the app's appearance changes, including while running.
-The app's appearance follows the system unless light or dark is pinned.
-The original `glass` keeps its existing blur. The native controls are macOS-only,
-so use `glass` on other platforms.
+The sidebar is the glass, edge to edge under the title bar; the header shares
+that band on the content side, so the window has one row of chrome. Glass is
+confined to that navigation layer, with opaque conversation, code, and
+terminal content, following Apple's
+[Liquid Glass guidance](https://developer.apple.com/documentation/technologyoverviews/liquid-glass).
+What shows through it is the window system's: `window.liquidGlass`, with
+`transparent` and `blur`, asks for Liquid Glass on macOS 26, the vibrancy
+material before it, and the compositor's blur on KDE and Windows. Where
+nothing blurs, the sidebar keeps most of its own colour so it stays legible.
+
+On macOS the shell draws under the title bar (`Qt.ExpandedClientAreaHint`),
+whose traffic lights sit in the band; elsewhere the platform keeps its title
+bar above the window and the band is the shell's toolbar. The toolbar buttons
+are Ljós's macOS controls, which it has on every platform.
+`window.followSystemAppearance` picks `variants.light` or `variants.dark` as
+the system's appearance changes. In a window too narrow for the list beside
+the thread, the sidebar and the inspector slide in over the content.
 
 What you can reach from `shell.qml`: `ShellWindow` as the root (window
 colour, opacity and frame from the theme, `sidebarCollapsed`, `route`,
