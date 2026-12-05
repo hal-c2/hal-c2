@@ -1166,16 +1166,28 @@ defmodule HalC2.Plugins do
   @impl true
   def init(nil) do
     {:ok, supervisor} = DynamicSupervisor.start_link(strategy: :one_for_one)
-    :ets.new(@providers, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@stays, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@node_types, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@flows, [:named_table, :protected, :set, read_concurrency: true])
     :ok = HalC2.Settings.watch(self())
     dir = Path.join(HalC2.Paths.data_dir(), "plugins")
 
-    # Watchers of the last run stay registered.
-    if HalC2.Heir.claim(@heir, [@watchers]) == [],
+    # Watchers of the last run stay registered, and its provider registrations
+    # stay listed until this run's scan replaces them (`sync/1` drops the keys
+    # it does not re-register): a reader in the restart window sees the agents
+    # that were there, not none.
+    claimed = HalC2.Heir.claim(@heir, [@watchers, @providers])
+
+    if @watchers not in claimed,
       do: :ets.new(@watchers, [:named_table, :protected, :set] ++ HalC2.Heir.option(@heir))
+
+    if @providers not in claimed,
+      do:
+        :ets.new(
+          @providers,
+          [:named_table, :protected, :set, read_concurrency: true] ++
+            HalC2.Heir.option(@heir)
+        )
 
     # A topic's last value has no watcher (`nil` filters it out) and stays as it was.
     for {key, entry} <- :ets.tab2list(@watchers),
@@ -2039,6 +2051,10 @@ defmodule HalC2.Plugins do
           {:ok, Code.compile_file(file)}
         rescue
           e -> {:error, Exception.message(e)}
+        catch
+          # A module body or macro that throws or exits as it compiles is a
+          # package that does not load, not a reason to take the host down.
+          kind, reason -> {:error, Exception.format_banner(kind, reason)}
         end
       end)
 
@@ -2567,7 +2583,9 @@ defmodule HalC2.Plugins do
   defp config(id), do: get_in(HalC2.Settings.settings(), ["plugins", id]) || %{}
 
   # `:ok`, or the settings document's `{:error, error}` when it refuses the save (a
-  # settings.json it cannot read): nothing is saved then.
+  # settings.json it cannot read): nothing is saved then. Settings between a crash
+  # and its restart refuses the same way: the toggle is answered with that error
+  # and the host keeps running, instead of the `noproc` exit taking it down too.
   defp update_config(id, fun) do
     {settings, version} = HalC2.Settings.get()
     plugins = settings["plugins"] || %{}
@@ -2578,6 +2596,15 @@ defmodule HalC2.Plugins do
       {:error, :stale} -> update_config(id, fun)
       {:error, error} -> {:error, error}
     end
+  catch
+    :exit, {:noproc, _} ->
+      {:error,
+       %{
+         "_tag" => "ServerSettingsError",
+         "settingsPath" => Path.join(HalC2.Paths.config_dir(), "settings.json"),
+         "operation" => "write",
+         "message" => "Settings are not running right now, so this change was not saved."
+       }}
   end
 
   # Each accepted save moves the plugin's `settingsRevision` on, kept with its settings
