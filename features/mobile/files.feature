@@ -76,7 +76,7 @@ Feature: Browsing a thread's files on a phone
 
   # Upstream #18388: the phone lists exactly the files the MC's search returned, typos and all,
   # instead of filtering them again by its own rules; how the MC matches is files/search.feature.
-  @mobile @backlog-mobile
+  @mobile
   Scenario Outline: A file search lists the files the MC's search found
     Given the workspace has "src/cartTotal.ts"
     When the user searches files for "<query>"
@@ -160,7 +160,7 @@ Feature: Browsing a thread's files on a phone
     When the user opens the thread's files
     Then the user is told files are unavailable because there is no workspace
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario Outline: The user switches how a file is shown
     Given the user opened "<file>"
     When the user shows it as <view>
@@ -173,7 +173,7 @@ Feature: Browsing a thread's files on a phone
       | prices.csv  | table    |
       | prices.csv  | source   |
 
-  @mobile @priority-low @backlog-mobile
+  @mobile @priority-low
   Scenario: The user toggles word wrap
     Given the user opened a source file with long lines
     When the user turns word wrap on
@@ -190,7 +190,7 @@ Feature: Browsing a thread's files on a phone
     Then "model.py" opens with line 900 in view
     And dragging the file before it gets there leaves it where the user dragged it
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario Outline: Media files open in a native preview
     When the user opens "<file>"
     Then "<file>" is shown as <preview>
@@ -277,7 +277,7 @@ Feature: Browsing a thread's files on a phone
     And the user follows the link
     Then "https://example.com" opens in the phone's browser
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario Outline: A file opens in the view that suits it
     When the user opens "<file>"
     Then it is shown as <view>
@@ -361,7 +361,7 @@ Feature: Browsing a thread's files on a phone
     When the phone cannot open the document
     Then the user is told the document could not be opened
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario Outline: The user copies from a file
     Given the user opened "src/cart.ts"
     When the user copies the <what>
