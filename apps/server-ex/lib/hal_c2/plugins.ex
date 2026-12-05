@@ -2601,6 +2601,7 @@ defmodule HalC2.Plugins do
       {:error,
        %{
          "_tag" => "ServerSettingsError",
+         "settingsPath" => Path.join(HalC2.Paths.config_dir(), "settings.json"),
          "operation" => "write",
          "message" => "Settings are not running right now, so this change was not saved."
        }}
