@@ -437,7 +437,7 @@ Feature: Using a terminal on a phone
     And no script can be chosen
     And the user is still offered to open a new terminal
 
-  @mobile
+  @mobile @backlog-mobile
   Scenario: Terminals that have ended are not listed in the terminal menu
     Given the thread has "term-1" running and "term-2" ended
     And the user is in "term-1"
