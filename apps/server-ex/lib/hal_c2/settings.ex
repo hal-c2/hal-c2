@@ -330,7 +330,11 @@ defmodule HalC2.Settings do
   @doc """
   What makes `settings` unusable, as a `ServerSettingsError`, or `:ok`. The MC keeps
   the document as clients write it, except for a provider variable no process could
-  be given: its name has to be one a shell accepts (`ProviderInstanceEnvironmentVariableName`).
+  be given: its name has to be one a shell accepts
+  (`ProviderInstanceEnvironmentVariableName`), and a provider instance's
+  settings have to fit the fields its driver's plugin declares in its manifest
+  (`HalC2.Plugins.ProviderSettings`). A key no manifest declares is kept as
+  written, so settings from another version never fail to save.
   """
   def validate(settings) do
     invalid =
@@ -343,7 +347,8 @@ defmodule HalC2.Settings do
 
     case invalid do
       [] ->
-        with :ok <- validate_allowed_hosts(settings),
+        with :ok <- validate_provider_settings(settings),
+             :ok <- validate_allowed_hosts(settings),
              do: validate_temporary_files_folder(settings)
 
       [{id, name} | _] ->
@@ -359,6 +364,40 @@ defmodule HalC2.Settings do
                "underscores, not starting with a digit."
          }}
     end
+  end
+
+  # Each instance's `config`, and each driver's legacy `providers` entry,
+  # against the fields that driver's plugin declares. An instance whose
+  # driver nobody serves declares nothing and is kept as written.
+  defp validate_provider_settings(settings) do
+    instances =
+      for {id, %{"driver" => driver, "config" => %{} = config}} <-
+            Enum.sort(settings["providerInstances"] || %{}),
+          do: {id, driver, config}
+
+    drivers =
+      for {driver, %{} = config} <- Enum.sort(settings["providers"] || %{}),
+          do: {driver, driver, config}
+
+    Enum.find_value(instances ++ drivers, :ok, fn {id, driver, config} ->
+      case HalC2.Plugins.ProviderSettings.validate(
+             HalC2.Plugins.instance_settings(driver),
+             config
+           ) do
+        :ok ->
+          nil
+
+        {:error, _key, message} ->
+          {:error,
+           %{
+             "_tag" => "ServerSettingsError",
+             "settingsPath" => path(),
+             "operation" => "normalize",
+             "providerInstanceId" => id,
+             "message" => "Provider instance #{inspect(id)}: #{message}."
+           }}
+      end
+    end)
   end
 
   # An agent sandbox's allowed host that names no host is refused when it is written;

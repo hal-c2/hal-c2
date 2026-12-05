@@ -81,6 +81,16 @@ const SettingBase = {
    * cannot change it.
    */
   exec: Schema.optionalKey(Schema.Boolean),
+  /** Shown in the empty field; the form hints a provider's instance form carried. */
+  placeholder: Schema.optionalKey(Schema.String),
+  /** An emptied field drops the key (`omit`, the default) or saves `""` (`persist`). */
+  clearWhenEmpty: Schema.optionalKey(Schema.Literals(["omit", "persist"])),
+  /** Kept in settings and validated, but no form shows it. */
+  hidden: Schema.optionalKey(Schema.Boolean),
+  /** Position in the form; fields without one keep their declared order after it. */
+  order: Schema.optionalKey(Schema.Int),
+  /** A text value must match this regular expression (the MC checks it on save). */
+  pattern: Schema.optionalKey(NonEmpty),
 } as const;
 
 const PluginSettingOption = Schema.Struct({
@@ -287,6 +297,23 @@ export const PluginContributions = Schema.Struct({
 export type PluginContributions = typeof PluginContributions.Type;
 
 /**
+ * What a provider plugin declares about the driver it serves: the settings an
+ * instance of it needs are ordinary plugin setting fields (`secret` renders as a
+ * password, `choice` as a select), and the MC checks a saved instance's `config`
+ * against them. Bundled providers (Codex, Claude, Grok) declare the same shape
+ * from their Elixir manifests.
+ */
+export const PluginProviderContribution = Schema.Struct({
+  driver: NonEmpty,
+  name: Schema.optionalKey(NonEmpty),
+  capabilities: Schema.optionalKey(Schema.Array(NonEmpty)),
+  /** Whether a new instance starts on; a driver that is opt-in says `false`. */
+  defaultEnabled: Schema.optionalKey(Schema.Boolean),
+  instanceSettings: Schema.optionalKey(Schema.Array(PluginSettingField)),
+});
+export type PluginProviderContribution = typeof PluginProviderContribution.Type;
+
+/**
  * What a bundled plugin (`HalC2.Plugins.Bundled` packages) takes over from the
  * core feature it replaces, applied once on the first MC start that has it.
  * `fromSettingsKeys` are top-level settings keys whose being set means the user
@@ -339,6 +366,8 @@ export const PluginManifest = Schema.Struct({
    * a trust boundary lies: a session without `terminal:operate` cannot call them.
    */
   execCalls: Schema.optionalKey(Schema.Array(NonEmpty)),
+  /** The provider this package serves, when it is a provider adapter. */
+  provider: Schema.optionalKey(PluginProviderContribution),
   contributes: Schema.optionalKey(PluginContributions),
   /**
    * The plugin's threads never leave the machine they were started on: what it keeps
@@ -449,6 +478,12 @@ export const PluginEntry = Schema.Struct({
   /** What a refused host call last asked for, by permission. */
   denied: Schema.Array(Schema.String),
   contributes: PluginContributions,
+  /**
+   * For a provider adapter, what it serves and the settings its instances need, so
+   * a client that has never heard of the driver can still build its form. Absent
+   * from an MC older than manifest-declared provider settings.
+   */
+  provider: Schema.optionalKey(PluginProviderContribution),
   /** Changes whenever the package's files change; clients reload its UI parts. */
   revision: Schema.NullOr(Schema.String),
   /**

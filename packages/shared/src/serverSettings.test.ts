@@ -388,6 +388,40 @@ describe("serverSettings helpers", () => {
     expect(settings.sourceControlWriterModelSelection).toBe(sourceControlWriterModelSelection);
   });
 
+  it("keeps a built-in driver enabled by default without an instance or legacy entry", () => {
+    const writer = (instanceId: string) =>
+      createModelSelection(ProviderInstanceId.make(instanceId), "some-model");
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      sourceControlWriterModelSelection: writer("codex"),
+    };
+
+    // No `providerInstances` entry and no legacy `providers` entry: Codex
+    // and Claude are on until turned off, the other built-ins are not.
+    expect(isModelSelectionProviderEnabled(settings, writer("codex"))).toBe(true);
+    expect(isModelSelectionProviderEnabled(settings, writer("claudeAgent"))).toBe(true);
+    expect(isModelSelectionProviderEnabled(settings, writer("grok"))).toBe(false);
+    expect(isModelSelectionProviderEnabled(settings, writer("no-such-instance"))).toBe(false);
+    expect(resolveSourceControlWriterModelSelection(settings)).toBe(
+      settings.sourceControlWriterModelSelection,
+    );
+
+    // An explicit legacy flag wins over the default, either way.
+    const turnedOff = {
+      ...settings,
+      providers: { codex: { enabled: false } },
+    };
+    expect(isModelSelectionProviderEnabled(turnedOff, writer("codex"))).toBe(false);
+    expect(resolveSourceControlWriterModelSelection(turnedOff)).toBe(
+      turnedOff.textGenerationModelSelection,
+    );
+    const turnedOn = {
+      ...settings,
+      providers: { grok: { enabled: true } },
+    };
+    expect(isModelSelectionProviderEnabled(turnedOn, writer("grok"))).toBe(true);
+  });
+
   it("falls back from an unavailable source control writer provider", () => {
     const instanceId = ProviderInstanceId.make("missing_writer");
     const sourceControlWriterModelSelection = createModelSelection(instanceId, "missing-model");

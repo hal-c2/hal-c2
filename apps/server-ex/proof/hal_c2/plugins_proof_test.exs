@@ -49,6 +49,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.adapters/0" => @reads,
       "HalC2.Plugins.api_version/0" => @reads,
       "HalC2.Plugins.declared/1" => @consent,
+      "HalC2.Plugins.instance_settings/1" => @consent,
       "HalC2.Plugins.denied/2" => @consent,
       "HalC2.Plugins.granted/1" => @consent,
       "HalC2.Plugins.git_host/1" => @reads,

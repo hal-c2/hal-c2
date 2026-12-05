@@ -95,6 +95,17 @@ defmodule HalC2.Plugins.Package do
                {:map, %{"key" => :text},
                 %{"label" => :text, "description" => :string, "exec" => :bool}}},
             "execCalls" => {:list, :text},
+            "provider" =>
+              {:map, %{"driver" => :text},
+               %{
+                 "name" => :text,
+                 "capabilities" => {:list, :text},
+                 "defaultEnabled" => :bool,
+                 "instanceSettings" =>
+                   {:list,
+                    {:map, %{"key" => :text},
+                     %{"label" => :text, "description" => :string, "exec" => :bool}}}
+               }},
             "contributes" => @contributes,
             "threadsStay" => :bool,
             "defaultEnabled" => :bool,
@@ -425,6 +436,14 @@ defmodule HalC2.Plugins.Package do
         {:error,
          "plugin.json gives the setting #{inspect(field["key"])} a default it cannot take: #{inspect(field["default"])}."}
 
+      field =
+          Enum.find(
+            list((json["provider"] || %{})["instanceSettings"]),
+            &(not HalC2.Plugins.ProviderSettings.valid?(&1))
+          ) ->
+        {:error,
+         "plugin.json has a provider instance setting HAL-C2 cannot show: #{inspect(field)}."}
+
       true ->
         :ok
     end
@@ -684,7 +703,7 @@ defmodule HalC2.Plugins.Package do
             key: field["key"],
             label: field["label"] || field["key"],
             type: field["type"],
-            secret: field["type"] == "secret",
+            secret: field["type"] == "secret" or field["secret"] == true,
             description: field["description"],
             default: field["default"],
             options: field["options"],
@@ -704,6 +723,51 @@ defmodule HalC2.Plugins.Package do
       default_enabled: json["defaultEnabled"] == true,
       migration: migration(json["migration"]),
       package: json
+    }
+    |> then(fn manifest ->
+      case json["provider"] do
+        %{} = provider -> Map.put(manifest, :provider, provider_manifest(provider))
+        _ -> manifest
+      end
+    end)
+  end
+
+  # A package's provider declaration in the shape a bundled module's manifest
+  # holds (`HalC2.Plugins.ProviderAdapter`): capability names HAL-C2 knows
+  # become their atoms, the rest are left out rather than made into atoms.
+  defp provider_manifest(provider) do
+    known =
+      Map.new(HalC2.Plugins.ProviderAdapter.capabilities(), &{Atom.to_string(&1), &1})
+
+    %{
+      driver: provider["driver"],
+      name: provider["name"],
+      capabilities:
+        Enum.flat_map(provider["capabilities"] || [], fn name ->
+          case known[name] do
+            nil -> []
+            capability -> [capability]
+          end
+        end),
+      default_enabled: provider["defaultEnabled"],
+      instance_settings:
+        for(field <- list(provider["instanceSettings"])) do
+          %{
+            key: field["key"],
+            label: field["label"] || field["key"],
+            type: field["type"],
+            secret: field["type"] == "secret" or field["secret"] == true,
+            description: field["description"],
+            default: field["default"],
+            options: field["options"],
+            placeholder: field["placeholder"],
+            clear_when_empty: field["clearWhenEmpty"],
+            hidden: field["hidden"],
+            order: field["order"],
+            pattern: field["pattern"],
+            exec: field["exec"]
+          }
+        end
     }
   end
 

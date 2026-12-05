@@ -91,8 +91,9 @@ Some plugins do work on a machine rather than in one app, such as
 [CLIProxyAPI](#cliproxyapi), [browser import](browser-import.md),
 [dictation](dictation.md), [web push](web-push.md), which carries the MC's
 alerts to your phones, [SnapShots](snapshot.md) (the bundled Snap Shot
-plugin), [GitHub](github.md) and [Forgejo](forgejo.md) hosting, and the
-[theme editor](theme-editor.md). They are
+plugin), [GitHub](github.md) and [Forgejo](forgejo.md) hosting, the
+[theme editor](theme-editor.md), and [Grok](grok.md), which is the Grok
+provider itself as a plugin. They are
 folders with a `plugin.json`, and each MC runs its own: put the folder in
 `plugins` under the MC's data directory
 (`~/.local/share/hal-c2/elixir/plugins/` on Linux). **Settings → Plugins** lists

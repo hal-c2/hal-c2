@@ -1,6 +1,12 @@
 #include "ProviderDrivers.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <QJsonValue>
 #include <QRegularExpression>
+
+#include <algorithm>
 
 namespace ProviderDrivers {
 
@@ -165,6 +171,85 @@ QString deriveId(const QString& driver, const QString& label, const QSet<QString
     const QString candidate = base.left(64 - suffix.size()) + suffix;
     if (!taken.contains(candidate)) return candidate;
   }
+}
+
+QList<Field> manifestFields(const QJsonObject& entry) {
+  struct Declared {
+    qint64 order;
+    qsizetype index;
+    Field field;
+  };
+  QList<Declared> declared;
+  const QJsonArray settings = entry.value(QLatin1String("instanceSettings")).toArray();
+  for (qsizetype index = 0; index < settings.size(); ++index) {
+    const QJsonObject value = settings.at(index).toObject();
+    const QString key = value.value(QLatin1String("key")).toString();
+    if (key.isEmpty() || value.value(QLatin1String("hidden")).toBool()) continue;
+    const QString type = value.value(QLatin1String("type")).toString();
+    QString control = QStringLiteral("text");
+    if (type == QLatin1String("secret") || value.value(QLatin1String("secret")).toBool()) {
+      control = QStringLiteral("password");
+    } else if (type == QLatin1String("choice")) {
+      control = QStringLiteral("select");
+    }
+    Field field;
+    field.key = key;
+    field.label = value.value(QLatin1String("label")).toString(key);
+    field.description = value.value(QLatin1String("description")).toString();
+    field.placeholder = value.value(QLatin1String("placeholder")).toString();
+    field.control = control;
+    field.boolean = type == QLatin1String("boolean");
+    field.number = type == QLatin1String("number");
+    for (const QJsonValue& option : value.value(QLatin1String("options")).toArray()) {
+      // A disabled option is not one this form offers: the MC refuses
+      // its value, so it is neither listed nor started on.
+      if (option.toObject().value(QLatin1String("disabled")).toBool()) continue;
+      field.options.append({option.toObject().value(QLatin1String("value")).toString(),
+                            option.toObject().value(QLatin1String("label")).toString()});
+    }
+    field.keepEmpty = value.value(QLatin1String("clearWhenEmpty")).toString() == QLatin1String("persist");
+    const qint64 order = value.contains(QLatin1String("order")) ? value.value(QLatin1String("order")).toInteger() : 10000 + index;
+    declared.append({order, index, field});
+  }
+  std::stable_sort(declared.begin(), declared.end(), [](const Declared& a, const Declared& b) {
+    return a.order != b.order ? a.order < b.order : a.index < b.index;
+  });
+  QList<Field> result;
+  for (Declared& item : declared) result.append(std::move(item.field));
+  return result;
+}
+
+QJsonValue fieldValue(const Field& field, const QString& text) {
+  if (field.boolean) {
+    const QString trimmed = text.trimmed().toLower();
+    if (trimmed == QLatin1String("true")) return true;
+    if (trimmed == QLatin1String("false")) return false;
+    return text;
+  }
+  if (field.number) {
+    // Strict JSON, as the desktop parses it (instances.rs field_value):
+    // "007", "+1" and "1." stay text, and an integer keeps its exact value
+    // rather than rounding through a double. Qt's parser takes "1." and
+    // "-.5", so the text must first match JSON's number grammar.
+    static const QRegularExpression jsonNumber(QStringLiteral("^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$"));
+    const QString trimmed = text.trimmed();
+    if (!jsonNumber.match(trimmed).hasMatch()) return text;
+    QJsonParseError error;
+    const QJsonArray parsed = QJsonDocument::fromJson((QLatin1Char('[') + trimmed + QLatin1Char(']')).toUtf8(), &error).array();
+    if (error.error == QJsonParseError::NoError && parsed.size() == 1 && parsed.first().isDouble()) {
+      return parsed.first();
+    }
+    return text;
+  }
+  return text;
+}
+
+QList<Field> formFields(const QString& driver, const QJsonObject& entry) {
+  // A declaration of only hidden fields is still a declaration: its form
+  // is empty, not the static table's.
+  if (!entry.value(QLatin1String("instanceSettings")).toArray().isEmpty()) return manifestFields(entry);
+  const Driver* found = find(driver);
+  return found ? found->fields : QList<Field>{};
 }
 
 QString validateId(const QString& id, const QSet<QString>& taken) {
