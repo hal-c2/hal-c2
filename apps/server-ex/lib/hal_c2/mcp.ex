@@ -729,12 +729,12 @@ defmodule HalC2.Mcp do
 
   @doc """
   The thread's live credentials, for `restore/1`: a provider program that outlives the MC
-  keeps the token it was started with, and this table does not outlive it.
+  keeps the token it was started with, and this table does not outlive it. Nil once this
+  server has stopped, which says nothing of what the thread holds.
   """
   def credentials(thread_id) do
     if :ets.whereis(@table) != :undefined,
-      do: :ets.match_object(@table, {:_, %{thread_id: thread_id}, :_}),
-      else: []
+      do: :ets.match_object(@table, {:_, %{thread_id: thread_id}, :_})
   end
 
   @doc """
@@ -747,6 +747,10 @@ defmodule HalC2.Mcp do
 
       for {token, caller, _} <- credentials,
           do: :ets.insert(@table, {token, restored(caller), now})
+    else
+      # The reattached agent's every HAL-C2 tool call will be refused.
+      if credentials != [],
+        do: Logger.error("could not restore a reattached program's HAL-C2 credential")
     end
 
     :ok

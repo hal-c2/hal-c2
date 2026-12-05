@@ -246,7 +246,8 @@ Feature: Permission modes
 
   # Claude still asks some approvals while it bypasses permissions: its ask rules, its
   # hooks, the safety checks it never bypasses, and an organisation's ask ceiling. Full
-  # access leaves those to the user.
+  # access leaves those to the user, and so any kind of ask it does not know (#1536):
+  # HAL-C2 does not pin the Claude CLI.
   Scenario Outline: Switching a running Claude turn to full access leaves an approval Claude asks in every mode waiting
     Given a supervised Claude turn asks to run a command because of <cause>
     When the user switches the thread to full access
@@ -263,6 +264,9 @@ Feature: Permission modes
       | a tool that needs the user                   |
       | a sandbox override under the read block      |
       | a compound command under the read block      |
+      | a kind of ask a newer Claude Code added      |
+      | a reason code a newer Claude Code added      |
+      | a safety check inside a compound command     |
 
   # Every other approval was Claude's mode asking, which Full access answers.
   Scenario Outline: Switching a running Claude turn to full access approves what only its mode asked
@@ -275,6 +279,8 @@ Feature: Permission modes
       | a compound command                     |
       | a path outside the working directories |
       | a shell operator Claude asks about     |
+      | the permission mode itself             |
+      | the auto-mode classifier               |
 
   # Claude can ask just before it reads the switch; that ask was for its old mode.
   Scenario: A command Claude asks to run as it takes a switch to full access is approved

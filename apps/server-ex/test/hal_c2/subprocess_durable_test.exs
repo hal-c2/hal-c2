@@ -337,6 +337,34 @@ defmodule HalC2.SubprocessDurableTest do
     assert buffer == %{}
   end
 
+  # The MC stops HAL-C2's MCP server, and its table of credentials, before the runtimes
+  # that save as they go: the program's credential must still be in that last save, or
+  # the next MC refuses its agent's every HAL-C2 tool call (#840).
+  test "a stop after the MCP server went keeps the program's credential", %{home: home} do
+    dir = Path.join(home, "credential")
+    File.mkdir_p!(dir)
+    snapshot = Path.join(dir, "snapshot")
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    assert %{mcp: [{"token", _, _}]} = :erlang.binary_to_term(File.read!(snapshot))
+
+    stop_supervised!(HalC2.Mcp)
+    HalC2.Orchestration.Recovery.leaving(true)
+    Durable.leaving(state, & &1)
+    HalC2.Orchestration.Recovery.leaving(false)
+    assert %{mcp: [{"token", _, _}] = saved} = :erlang.binary_to_term(File.read!(snapshot))
+
+    # The next MC honours it again.
+    start_supervised!(HalC2.Mcp)
+    :ok = HalC2.Mcp.restore(saved)
+    assert [{"token", %{thread_id: "t1"}, _}] = HalC2.Mcp.credentials("t1")
+  end
+
   test "a line just written reaches the program across a stop with the MC" do
     {:ok, sub} = Subprocess.start(@echo, durable: "t1")
     dir = sub.durable.dir

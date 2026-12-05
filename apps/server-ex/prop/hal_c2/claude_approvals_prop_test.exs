@@ -5,13 +5,14 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   make one case at a time:
 
   - The pending-approval lifecycle, for a command's approval, for one Claude's
-    safety check raised and forbade remembering (`suppress_always_allow_rule`), and
-    for an MCP tool's elicitation. Claude asks ("approve", "approve once", "mcp
-    confirm"), and then, in any
-    order: the user switches the thread's access (to Full access, which approves an
-    open command approval but never a safety check or an elicitation, or back to
-    Supervised), the user answers (`ThreadRuntime.respond/3` with accept, decline or
-    cancel), Claude withdraws the request (its `control_cancel_request`, which the
+    safety check raised and forbade remembering (`suppress_always_allow_rule`), for
+    an ask of a kind this MC does not know, and for an MCP tool's elicitation.
+    Claude asks ("approve", "approve once", "approve future", "mcp confirm"), and
+    then, in any order: the user switches the thread's access (to Full access,
+    which approves an open command approval but never a safety check, an unknown
+    kind of ask (#1536) or an elicitation, or back to Supervised), the user
+    answers (`ThreadRuntime.respond/3` with accept, decline or cancel), Claude
+    withdraws the request (its `control_cancel_request`, which the
     session forwards as `{:permission_cancelled, id}`), withdrawal or an answer
     arrives a second time or names a request that never existed, and the user
     stops the run. The promise: the first thing that closes a request wins — a
@@ -43,6 +44,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   @requests %{
     permission: {"runtime-request:claudeAgent:perm-1", "perm-1"},
     once: {"runtime-request:claudeAgent:perm-once", "perm-once"},
+    future: {"runtime-request:claudeAgent:perm-future", "perm-future"},
     elicitation: {"runtime-request:claudeAgent:mcp-elicitation:elicit-1", "elicit-1"}
   }
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
@@ -147,7 +149,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     %{
       phase: :idle,
       kind: :permission,
-      reqs: %{permission: unasked, once: unasked, elicitation: unasked},
+      reqs: %{permission: unasked, once: unasked, future: unasked, elicitation: unasked},
       msgs: 0,
       n: 1,
       head: nil,
@@ -155,12 +157,12 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     }
   end
 
-  @control_ids ["perm-1", "perm-once", "elicit-1", "perm-nope"]
+  @control_ids ["perm-1", "perm-once", "perm-future", "elicit-1", "perm-nope"]
   @modes ["full-access", "approval-required"]
 
   def command(%{phase: :idle, n: n, kind: kind}) do
     frequency([
-      {3, {:call, __MODULE__, :ask, [n, oneof([:permission, :once, :elicitation])]}},
+      {3, {:call, __MODULE__, :ask, [n, oneof([:permission, :once, :future, :elicitation])]}},
       {2, {:call, __MODULE__, :plain, [n]}},
       {2, {:call, __MODULE__, :compact_only, [n]}},
       {2, {:call, __MODULE__, :grow, [n]}},
@@ -174,7 +176,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     # A command's "always allow" writes session rules the next ask would skip on;
     # the other kinds' cards do not offer it, so answering with it must write none.
     offered =
-      if kind == :permission,
+      if kind in [:permission, :future],
         do: ["accept", "decline"],
         else: ["accept", "decline", "acceptForSession"]
 
@@ -249,7 +251,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
 
   # Withdrawing the open request closes it as cancelled; the turn runs on.
   def next_state(%{phase: :pending, kind: kind} = state, _result, {:call, _, :withdraw, [id]})
-      when id in ["perm-1", "perm-once", "elicit-1"] do
+      when id in ["perm-1", "perm-once", "perm-future", "elicit-1"] do
     if id == control_id(kind),
       do: %{close(state, kind, "cancelled", "cancel") | phase: :withdrawn},
       else: state
@@ -268,7 +270,8 @@ defmodule HalC2.ClaudeApprovalsPropTest do
 
   # Switching to Full access approves an open command approval, and the turn finishes
   # on it. A safety check and an elicitation stay open: bypassing permissions still
-  # asks them. Every other switch leaves the requests as they are.
+  # asks them. So does an ask of a kind this MC does not know (#1536): it cannot tell
+  # whether bypassing would skip it. Every other switch leaves the requests as they are.
   def next_state(
         %{phase: :pending, kind: :permission} = state,
         _result,
@@ -322,6 +325,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
       case kind do
         :permission -> "approve run: touch x"
         :once -> "approve once"
+        :future -> "approve future"
         :elicitation -> "mcp confirm"
       end
 

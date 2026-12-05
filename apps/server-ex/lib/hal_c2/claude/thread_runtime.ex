@@ -1100,18 +1100,21 @@ defmodule HalC2.Claude.ThreadRuntime do
     :exit, reason -> {:error, reason}
   end
 
-  # Whether Claude would not have asked had it been bypassing permissions. Claude Code
-  # (2.1.322's permission flow) still asks then for its ask rules, its hooks, the safety
-  # checks it holds bypass-immune, a sandbox override under the read block, a tool that
-  # needs the user, and an organisation's ask ceiling; it allows every other ask, such
-  # as a compound command's (`subcommandResults`) or a path outside the working
-  # directories (`workingDir`).
-  @asks_in_every_mode ["rule", "hook", "safetyCheck", "sandboxOverride"]
-  @codes_in_every_mode ["org_ask_ceiling", "outside_reads_blocked"]
+  # Whether Claude would not have asked had it been bypassing permissions. HAL-C2 does
+  # not pin the Claude CLI, so this is an allowlist (#1536): only the reasons that
+  # name the mode itself count — no reason, the mode, its classifier, a compound
+  # command (`subcommandResults`), a path outside the working directories
+  # (`workingDir`), or `other` — and only with no reason code (each code Claude Code
+  # adds, such as `org_ask_ceiling` or `memory_paused`, names an ask a host must
+  # leave to the user), no matched ask rule, no safety check anywhere in it
+  # (`classifier_approvable`), and no tool that needs the user. Every other reason —
+  # ask rules, hooks, safety checks, sandbox overrides, and any kind a newer Claude
+  # Code adds — waits on the user.
+  @mode_only_reasons [nil, "mode", "classifier", "subcommandResults", "workingDir", "other"]
   defp mode_ask?(context) do
-    context["decision_reason_type"] not in @asks_in_every_mode and
-      context["decision_reason_code"] not in @codes_in_every_mode and
-      context["matched_ask_rule"] == nil and context["requires_user_interaction"] != true
+    context["decision_reason_type"] in @mode_only_reasons and
+      context["decision_reason_code"] == nil and context["matched_ask_rule"] == nil and
+      context["classifier_approvable"] == nil and context["requires_user_interaction"] != true
   end
 
   # The tool approvals Claude asked only for its mode (`mode_asks`), which a session

@@ -45,6 +45,7 @@ defmodule HalC2.Subprocess.Durable do
   @pending {__MODULE__, :pending}
   @timer {__MODULE__, :timer}
   @last {__MODULE__, :last}
+  @mcp {__MODULE__, :mcp}
   # Bumped when the snapshot's outer shape changes; an older one is not adopted.
   @format 1
   @runtimes [
@@ -318,6 +319,12 @@ defmodule HalC2.Subprocess.Durable do
   end
 
   defp save(%{dir: dir} = checkpoint, runtime, state) do
+    # The MC stops `HalC2.Mcp` before the runtimes that save here as it goes, and its
+    # table goes with it: the credentials this program was given are kept from the
+    # last save then, or the next MC would refuse its every HAL-C2 tool call (#840).
+    mcp = HalC2.Mcp.credentials(state.thread_id) || Process.get(@mcp, [])
+    Process.put(@mcp, mcp)
+
     snapshot = %{
       format: @format,
       dir: dir,
@@ -325,7 +332,7 @@ defmodule HalC2.Subprocess.Durable do
       state: state,
       offset: checkpoint.offset,
       channel: checkpoint.channel,
-      mcp: HalC2.Mcp.credentials(state.thread_id)
+      mcp: mcp
     }
 
     path = Path.join(dir, "snapshot")
@@ -343,6 +350,7 @@ defmodule HalC2.Subprocess.Durable do
   """
   def restored(state, field, channel, snapshot) do
     HalC2.Mcp.restore(snapshot.mcp)
+    Process.put(@mcp, snapshot.mcp)
 
     if turn = state[:turn],
       do: HalC2.Orchestration.TurnWatch.claim(state.thread_id, turn.ids.run)

@@ -4,7 +4,9 @@ defmodule HalC2.McpPropTest do
   until it is revoked or the server restarts; `initialize` always answers 200
   for a live credential and opens a session; a session lives until the
   credential that opened it ends it, its credential is revoked, or the server
-  restarts. Code loaded over the
+  restarts, except one a reattached program holds (`reattach_restart`: the MC goes
+  down with its durable programs saving as they go, and the next one restores what
+  they saved). Code loaded over the
   running server (`reload`, a `code_change` as a release upgrade runs) and a server
   whose sessions table was never made (`lose_sessions_table`, as one started
   before sessions were kept) must not break the handshake: sessions are lost,
@@ -18,6 +20,8 @@ defmodule HalC2.McpPropTest do
   use PropCheck
   use PropCheck.StateM
 
+  alias HalC2.Subprocess.Durable
+
   @moduletag timeout: :infinity
 
   @threads ["t-a", "t-b"]
@@ -29,6 +33,7 @@ defmodule HalC2.McpPropTest do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
         home = HalC2.Prop.scratch_home("mcp")
+        Process.put(:mcp_home, home)
 
         HalC2.Prop.start_services([
           {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -127,6 +132,57 @@ defmodule HalC2.McpPropTest do
 
   def restart, do: HalC2.Prop.restart_service(HalC2.Mcp)
 
+  # The MC stops with a durable program on each thread: its runtime saved while the
+  # server was up, saves again on the way down after the server (and its table) went,
+  # and the next MC reattaches to it, restoring the credentials that save holds.
+  def reattach_restart do
+    runtimes = Enum.map(@threads, &runtime/1)
+
+    HalC2.Prop.restart_service(HalC2.Mcp, fn ->
+      HalC2.Orchestration.Recovery.leaving(true)
+      Enum.each(runtimes, &step(&1, :leave))
+      HalC2.Orchestration.Recovery.leaving(false)
+    end)
+
+    Enum.each(runtimes, &step(&1, :reattach))
+  end
+
+  defp runtime(thread) do
+    dir = Path.join(Process.get(:mcp_home), "durable-#{thread}")
+    File.mkdir_p!(dir)
+    parent = self()
+
+    pid =
+      spawn_link(fn ->
+        state = %{thread_id: thread, buffer: %{}}
+        point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+        Durable.checkpoint(point, __MODULE__, state, & &1)
+        send(parent, {:saved, self()})
+
+        receive do
+          {:leave, from} -> send(from, {:done, self(), Durable.leaving(state, & &1)})
+        end
+
+        receive do
+          {:reattach, from} ->
+            snapshot = :erlang.binary_to_term(File.read!(Path.join(dir, "snapshot")))
+            send(from, {:done, self(), Durable.restored(state, :conn, nil, snapshot)})
+        end
+      end)
+
+    receive do
+      {:saved, ^pid} -> pid
+    end
+  end
+
+  defp step(pid, what) do
+    send(pid, {what, self()})
+
+    receive do
+      {:done, ^pid, _state} -> :ok
+    end
+  end
+
   # --- the model -------------------------------------------------------------------
 
   def initial_state,
@@ -146,7 +202,8 @@ defmodule HalC2.McpPropTest do
       {2, {:call, __MODULE__, :revoke, [oneof(@threads)]}},
       {1, {:call, __MODULE__, :lose_sessions_table, []}},
       {1, {:call, __MODULE__, :reload, []}},
-      {1, {:call, __MODULE__, :restart, []}}
+      {1, {:call, __MODULE__, :restart, []}},
+      {1, {:call, __MODULE__, :reattach_restart, []}}
     ])
   end
 
@@ -186,6 +243,9 @@ defmodule HalC2.McpPropTest do
 
   def next_state(state, _result, {:call, _, :restart, []}),
     do: %{state | creds: MapSet.new(), sessions: %{}, kept: true}
+
+  def next_state(state, _result, {:call, _, :reattach_restart, []}),
+    do: %{state | sessions: %{}, kept: true}
 
   def next_state(state, _result, _call), do: state
 
