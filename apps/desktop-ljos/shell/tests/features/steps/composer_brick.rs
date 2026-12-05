@@ -1425,6 +1425,55 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(
+        &format!("the draft reads {Q} with nothing styled"),
+        |world, c, _| {
+            let (_brick, input) = editor(world)?;
+            let typed = editor_text(world)?;
+            expect!(typed == c[0], "the draft reads \"{typed}\"");
+            let spans = ljos::item::highlights(world.engine(), input).unwrap_or_default();
+            for span in spans.iter() {
+                expect!(
+                    span.color.is_none()
+                        && span.weight.is_none()
+                        && !span.italic
+                        && !span.strikeout
+                        && span.family.is_none(),
+                    "\"{}\" is styled",
+                    typed.get(span.range.clone()).unwrap_or_default()
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the draft shows {Q} as code, not in bold"),
+        |world, c, _| {
+            let (_brick, input) = editor(world)?;
+            let typed = editor_text(world)?;
+            let Some(start) = typed.find(c[0].as_str()) else {
+                fail!("the draft reads \"{typed}\"");
+            };
+            let wanted = start..start + c[0].len();
+            let spans = ljos::item::highlights(world.engine(), input).unwrap_or_default();
+            let over = |span: &&ljos::item::HighlightSpan| {
+                span.range.start < wanted.end && wanted.start < span.range.end
+            };
+            let code: usize = spans
+                .iter()
+                .filter(over)
+                .filter(|span| span.family.is_some())
+                .map(|span| span.range.end.min(wanted.end) - span.range.start.max(wanted.start))
+                .sum();
+            expect!(code == wanted.len(), "\"{}\" is not all code", c[0]);
+            expect!(
+                !spans.iter().filter(over).any(|span| span.weight.is_some()),
+                "\"{}\" is drawn bold",
+                c[0]
+            );
+            Ok(())
+        },
+    );
+    steps.step(
         &format!("the draft reads {Q} with a file reference"),
         |world, c, _| {
             let typed = format!("{} [cart.ts](src/cart.ts) ", c[0]);

@@ -44,6 +44,9 @@ defmodule HalC2.Test.Mc do
     store = HalC2.Store.home_path()
     start_supervised!({HalC2.Store, path: store})
     start_supervised!(HalC2.Auth)
+    # A scenario's MC has been up a while: a fresh one refuses proofs signed in
+    # its first seconds (`HalC2.Auth.Dpop.note_boot/1`), and steps sign at once.
+    HalC2.Auth.Dpop.note_boot(div(HalC2.Auth.now(), 1000) - 10)
     start_supervised!(HalC2.Streams)
 
     start_supervised!(

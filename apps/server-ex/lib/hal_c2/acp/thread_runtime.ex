@@ -318,22 +318,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       if restored.temp_dir, do: HalC2.Acp.Antigravity.SessionFiles.keep(restored.temp_dir)
 
       # A stop that was out when the MC went keeps its deadline.
-      if restored.interrupted and restored.turn != nil and bounded_cancel?(restored) do
-        Process.send_after(
-          self(),
-          {:antigravity_cancel_timeout, restored.turn.ids.run},
-          HalC2.Acp.Antigravity.cancel_timeout()
-        )
-      end
-
-      if restored.interrupted and restored.turn != nil and
-           HalC2.Acp.driver(restored.agent) == "cursor" do
-        Process.send_after(
-          self(),
-          {:cursor_cancel_timeout, restored.turn.ids.run},
-          HalC2.Acp.cursor_cancel_timeout()
-        )
-      end
+      if restored.interrupted and restored.turn != nil, do: arm_cancel_timeout(restored)
 
       {:reply, :ok,
        Durable.restored(
@@ -468,26 +453,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     Connection.notify(state.conn, "session/cancel", params)
     state = %{cancel_requests(state) | interrupted: true}
 
-    # Antigravity gets fifteen seconds to confirm the stop; after that its
-    # process is stopped (`:antigravity_cancel_timeout`). So does any agent whose
-    # turn the store could not record: TurnWatch waits on that turn's end.
-    if bounded_cancel?(state) and state.answer == nil do
-      Process.send_after(
-        self(),
-        {:antigravity_cancel_timeout, state.turn.ids.run},
-        HalC2.Acp.Antigravity.cancel_timeout()
-      )
-    end
-
-    # Cursor gets ten seconds to confirm the stop; after that the turn ends
-    # as interrupted anyway (`:cursor_cancel_timeout`).
-    if HalC2.Acp.driver(state.agent) == "cursor" and state.answer == nil do
-      Process.send_after(
-        self(),
-        {:cursor_cancel_timeout, state.turn.ids.run},
-        HalC2.Acp.cursor_cancel_timeout()
-      )
-    end
+    # Every agent gets a bounded wait to answer its prompt after the cancel;
+    # one that never answers must not hold the thread until its process exits
+    # (#382, `arm_cancel_timeout/1`).
+    if state.answer == nil, do: arm_cancel_timeout(state)
 
     # The turn's prompt already answered and only steers are still out: their
     # answers are discarded for an interrupted turn (`answered/2`), so end it
@@ -1031,17 +1000,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  def handle_info({:cursor_cancel_timeout, run}, state) do
-    if state.turn && state.turn.ids.run == run && state.interrupted && state.conn do
-      Connection.stop(state.conn)
-      state = end_turn(%{state | prompt: nil}, "interrupted", nil)
+  def handle_info({:cursor_cancel_timeout, run}, state), do: cancel_timed_out(state, run)
 
-      {:noreply,
-       released(%{stop_work(state, "interrupted") | conn: nil, session_id: nil, prompt: nil})}
-    else
-      {:noreply, state}
-    end
-  end
+  # Any other agent that never answered its prompt after `session/cancel`:
+  # the same end as Cursor's (#382). Its late answer, if one ever comes, lands
+  # on no turn and is dropped with the stopped connection.
+  def handle_info({:acp_cancel_timeout, run}, state), do: cancel_timed_out(state, run)
 
   def handle_info(:kimi_wire, %{wire: %{} = wire} = state),
     do: {:noreply, read_wire(%{state | wire: %{wire | timer: nil}})}
@@ -1058,6 +1022,40 @@ defmodule HalC2.Acp.ThreadRuntime do
       _ ->
         {:noreply, state}
     end
+  end
+
+  defp cancel_timed_out(state, run) do
+    if state.turn && state.turn.ids.run == run && state.interrupted && state.conn do
+      Connection.stop(state.conn)
+      state = end_turn(%{state | prompt: nil}, "interrupted", nil)
+
+      {:noreply,
+       released(%{stop_work(state, "interrupted") | conn: nil, session_id: nil, prompt: nil})}
+    else
+      {:noreply, state}
+    end
+  end
+
+  # The deadline a stopped turn gets to answer its prompt with. Antigravity,
+  # and any agent whose turn the store could not record (TurnWatch waits on
+  # that turn's end), gets fifteen seconds and then fails with its process
+  # stopped (`:antigravity_cancel_timeout`); Cursor ten, ending interrupted
+  # (`:cursor_cancel_timeout`); every other agent ten, ending interrupted
+  # (`:acp_cancel_timeout`, #382).
+  defp arm_cancel_timeout(state) do
+    {message, timeout} =
+      cond do
+        bounded_cancel?(state) ->
+          {:antigravity_cancel_timeout, HalC2.Acp.Antigravity.cancel_timeout()}
+
+        HalC2.Acp.driver(state.agent) == "cursor" ->
+          {:cursor_cancel_timeout, HalC2.Acp.cursor_cancel_timeout()}
+
+        true ->
+          {:acp_cancel_timeout, HalC2.Acp.cancel_timeout()}
+      end
+
+    Process.send_after(self(), {message, state.turn.ids.run}, timeout)
   end
 
   defp bounded_cancel?(%{turn: %{ids: %{run: run}}} = state),

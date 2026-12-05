@@ -4,10 +4,10 @@ The phone app on [Ljós](https://github.com/hal-c2/ljos-ui): mobile-qt's
 `HalC2.Mobile` (`MobileShell.qml`, in `apps/mobile-qt/qml`) over
 desktop-ljos's Rust shell, controllers and MC client
 (`apps/desktop-ljos/shell`, `apps/desktop-ljos/mc`), as mobile-qt is
-the shared Qt shell with another root. This is the host build (Linux, and
-macOS where it costs nothing) that proves the phone's QML on Ljós;
-Android comes once Ljós has an Android host (hal-c2/ljos-ui#613). Why the
-phone is shaped as it is: `docs/internals/mobile-qt.md`.
+the shared Qt shell with another root. It runs on Android (below), and as
+a window on Linux (and macOS where it costs nothing) to develop and test
+the phone's QML. Why the phone is shaped as it is:
+`docs/internals/mobile-qt.md`.
 
 - `src/main.rs` is the thin binary (`hal-c2-mobile-ljos`): it registers
   desktop-ljos's `HalC2.Shell`, starts its controllers with the phone's
@@ -24,7 +24,7 @@ phone is shaped as it is: `docs/internals/mobile-qt.md`.
   `resume.rs` (Resume's decision and its Application wiring),
   `push_crypto.rs` and `push_inbox.rs` (PushCrypto's RFC 8291
   decryption and PushInbox's showing rules, ported; the Android
-  receivers that call them wait for hal-c2/ljos-ui#616),
+  receivers that call them wait for hal-c2/ljos-ui#967),
   `notifications.rs` over `push_system.rs`'s seam (Notifications,
   ported; a host build's system supports no push),
   and `maintenance.rs` (Maintenance, ported).
@@ -47,9 +47,8 @@ is a ShellLoader of `shell.qml`, else the built-in `MobileShell`. A build
 with `--features dev-qml` compiles the checkout's directories at
 start-up instead and does not follow saves. The bricks' fonts, icons and
 models beside their QML are desktop-ljos's assets list's, as before; the
-phone's QML directories carry no such files. There is no Android
-packaging of this host build yet (above), so nothing else looks for the
-QML on disk.
+phone's QML directories carry no such files. Nothing looks for the QML
+on disk, on a phone either.
 
 ## Run, check and render
 
@@ -76,6 +75,39 @@ desktop's layout.
 
 A scripted run is `--action NAME[=JSON]` and `--key CHORD` steps with
 `--screenshot PNG`, as desktop-ljos's.
+
+## Android
+
+`src/android.rs` is what the Android activity starts (`android_main`):
+the same start-up as the window (`src/start.rs`), over the app's own
+files directory as its home. `ljos android` (Ljós's command line) builds
+the library with cargo-ndk and packs it into Ljós's Android template, as
+`io.github.halc2.mobile`, labelled HAL-C2.
+
+```sh
+mise run mobile-ljos:android                        # build; install and start on the one device attached
+mise run mobile-ljos:android -- --abi x86_64        # an emulator's ABI only
+mise run mobile-ljos:android -- --mcp inspect       # with Ljós's inspector; then ljos android connect
+```
+
+It needs the Android SDK with an NDK (`ANDROID_HOME`), rustup's
+`aarch64-linux-android` and `x86_64-linux-android` targets, cargo-ndk,
+JDK 21 (`JAVA_HOME`) and Gradle (`GRADLE` or on `PATH`); the task says
+which is missing. With no device or emulator attached, or more than one
+and no `ANDROID_SERIAL`, it builds the package and stops. It runs Ljós's
+command line at the crate's pin (`mise run desktop-ljos:cli`), or the one
+`LJOS` names.
+
+The phone pairs by a pairing link entered in the app, as on a desktop;
+an emulator reaches an MC on this machine at `10.0.2.2`, or through
+`adb reverse tcp:<port> tcp:<port>` at `127.0.0.1`. Browser tabs open in
+the system browser: there is no CEF on Android. The terminal is the
+desktop's, libghostty-vt built for Android.
+
+What waits for Ljós's template slot for an app's own Java, manifest
+entries and resources (hal-c2/ljos-ui#967): the push receivers
+(`android/README.md`), the `hal-c2://pair` link filter, the launcher
+icons, and a release-signed package (with #1632's signing decision).
 
 ## Tests
 
