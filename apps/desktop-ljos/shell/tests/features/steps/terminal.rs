@@ -772,9 +772,7 @@ pub fn register(steps: &mut Steps) {
     steps.step("the user opens a new terminal", |world, _, _| {
         dispatch(world, "terminal.new", json!({}))
     });
-    steps.step(&format!("the user selects {Q}"), |world, c, _| {
-        dispatch(world, "terminal.select", json!({"terminalId": c[0]}))
-    });
+    steps.step(&format!("the user selects {Q}"), selects_terminal);
     steps.step("the user closes the active terminal", |world, _, _| {
         world.dispatch("terminal.close", json!({}))?;
         confirm_terminal_close(world)?;
@@ -1620,4 +1618,13 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+}
+
+/// The user selects the terminal c[0] (the phone defers to it when its review is not up).
+pub fn selects_terminal(
+    world: &mut World,
+    c: &crate::harness::Captures,
+    _: &crate::gherkin::Table,
+) -> Outcome {
+    dispatch(world, "terminal.select", json!({"terminalId": c[0]}))
 }

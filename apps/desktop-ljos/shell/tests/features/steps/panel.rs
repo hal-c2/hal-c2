@@ -1240,14 +1240,7 @@ pub fn register(steps: &mut Steps) {
             .insert(c[1].clone(), lines_of(12));
         look_at_thread(world, &c[0])
     });
-    steps.step(&format!("the user expands {Q}"), |world, c, _| {
-        let shown = world.with::<RightPanel, _>(|p, _| p.is_open() && p.active_tab() == "files")?;
-        if !shown {
-            open_files(world)?;
-        }
-        update_tree(world, |t| t.expand(&c[0]))?;
-        wait_for_tree(world)
-    });
+    steps.step(&format!("the user expands {Q}"), expands);
     steps.step(
         &format!("{Q} and {Q} are shown under {Q}"),
         |world, c, _| expect_shown_under(world, &[&c[0], &c[1]], &c[2]),
@@ -2137,4 +2130,18 @@ fn set_file_expanded(world: &World, path: &str, expanded: bool) -> Outcome {
         fail!("{}", describe_diff(world));
     };
     update_model(world, |d| d.set_expanded(file, expanded))
+}
+
+/// The user expands a folder of the files tree (the phone defers to it when its review is not up).
+pub fn expands(
+    world: &mut World,
+    c: &crate::harness::Captures,
+    _: &crate::gherkin::Table,
+) -> Outcome {
+    let shown = world.with::<RightPanel, _>(|p, _| p.is_open() && p.active_tab() == "files")?;
+    if !shown {
+        open_files(world)?;
+    }
+    update_tree(world, |t| t.expand(&c[0]))?;
+    wait_for_tree(world)
 }

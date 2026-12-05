@@ -47,3 +47,9 @@ pub fn start(_world: &World, engine: &Engine, launch: &Launch, connection: Rc<dy
 
 /// Once the app is running: nothing more on the desktop.
 pub fn started(_world: &mut World) {}
+
+/// The user is on the page `_page_id` of the open Space: on the desktop,
+/// selecting it shows it. The phone's surface.rs puts it on its screen.
+pub fn show_page(_world: &mut World, _page_id: &str) -> crate::harness::Outcome {
+    Ok(())
+}

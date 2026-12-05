@@ -690,18 +690,7 @@ fn register_details(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step(&format!("the agent renamed {Q} to {Q}"), |world, c, _| {
-        start_run(world, 30, "running")?;
-        add_item(
-            world,
-            "file_change",
-            json!({"fileName": format!("{ROOT}/{}", c[1]),
-                       "changes": [{"operation": "rename",
-                                    "path": format!("{ROOT}/{}", c[1]),
-                                    "oldPath": format!("{ROOT}/{}", c[0])}]}),
-        )?;
-        Ok(())
-    });
+    steps.step(&format!("the agent renamed {Q} to {Q}"), agent_renamed);
     steps.step(
         &format!("the details list the rename as {Q}"),
         |world, c, _| {
@@ -1322,4 +1311,22 @@ pub fn register(steps: &mut Steps) {
     register_viewed(steps);
     register_groups(steps);
     register_changed(steps);
+}
+
+/// The agent's run renames the file c[0] to c[1] (the phone defers to it when its review is not up).
+pub fn agent_renamed(
+    world: &mut World,
+    c: &crate::harness::Captures,
+    _: &crate::gherkin::Table,
+) -> Outcome {
+    start_run(world, 30, "running")?;
+    add_item(
+        world,
+        "file_change",
+        json!({"fileName": format!("{ROOT}/{}", c[1]),
+                   "changes": [{"operation": "rename",
+                                "path": format!("{ROOT}/{}", c[1]),
+                                "oldPath": format!("{ROOT}/{}", c[0])}]}),
+    )?;
+    Ok(())
 }

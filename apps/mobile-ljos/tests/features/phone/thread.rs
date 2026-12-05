@@ -202,4 +202,20 @@ pub fn register(steps: &mut Steps) {
         expect!(route["kind"] == "home", "the route is {}", show(&route));
         Ok(())
     });
+    // The MC settled it: the phone's list moves it under Settled, and the
+    // phone did not settle it itself.
+    steps.step(
+        &format!("{Q} is shown as settled on the phone"),
+        |world, c, _| {
+            crate::steps::thread_list::wait_for_section(world, &c[0], "settled")?;
+            let settles = world
+                .mc
+                .commands
+                .iter()
+                .filter(|command| command["type"] == "thread.settle")
+                .count();
+            expect!(settles == 0, "the phone settled {} itself", c[0]);
+            Ok(())
+        },
+    );
 }
