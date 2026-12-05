@@ -113,6 +113,8 @@ pub struct FakeMc {
     pub opened: RefCell<Vec<(String, String)>>,
     /// The environment each opening that named one expected, in order.
     pub expected: RefCell<Vec<String>>,
+    /// The environment it serves, once a test moves it off env-1.
+    pub environment: RefCell<Option<String>>,
 }
 
 impl FakeMc {
@@ -295,7 +297,10 @@ impl Mc for FakeMc {
     }
 
     fn environment(&self) -> String {
-        "env-1".into()
+        self.environment
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| "env-1".into())
     }
 
     fn call(&self, environment: &str, method: &str, payload: Json, reply: Reply) {

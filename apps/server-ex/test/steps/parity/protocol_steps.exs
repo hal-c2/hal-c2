@@ -1171,16 +1171,39 @@ defmodule HalC2.Steps.Parity.Shapes do
     context
   end
 
-  @doc "Answers the pending bundle download with a bundle for the target and its checksum."
+  @doc """
+  Answers the pending bundle download with a bundle for the target, its
+  checksum and its release signature (a throwaway key the MC trusts for
+  the scenario), in whichever order the MC asks for them.
+  """
   def serve_bundle do
-    assert_receive {:hal_c2_parity_download, gate, path}, 5_000
-    assert path =~ @target
     archive = bundle()
-    send(gate, {:serve, 200, archive})
+    key = HalC2.Minisign.generate_key()
+    Application.put_env(:hal_c2, :minisign_public_key, HalC2.Minisign.public_key_file(key))
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :minisign_public_key) end)
 
-    assert_receive {:hal_c2_parity_download, gate, sum_path}, 5_000
-    assert String.ends_with?(sum_path, ".sha256")
-    send(gate, {:serve, 200, Base.encode16(:crypto.hash(:sha256, archive), case: :lower)})
+    path =
+      Path.join(System.tmp_dir!(), "hal-c2-parity-sign-#{System.unique_integer([:positive])}")
+
+    File.write!(path, archive)
+    named = HalC2.Upgrade.Source.file_name(@target, HalC2.Upgrade.platform())
+    signature = HalC2.Minisign.sign_file(path, key, "timestamp:0\tfile:#{named}")
+    File.rm!(path)
+    sum = Base.encode16(:crypto.hash(:sha256, archive), case: :lower)
+
+    for _ <- 1..3 do
+      assert_receive {:hal_c2_parity_download, gate, path}, 5_000
+      assert path =~ @target
+
+      body =
+        cond do
+          String.ends_with?(path, ".sha256") -> sum
+          String.ends_with?(path, ".minisig") -> signature
+          true -> archive
+        end
+
+      send(gate, {:serve, 200, body})
+    end
   end
 
   @doc "Answers the pending bundle download with a 404."

@@ -395,10 +395,10 @@ const Steps steps([] {
     describe(world.mc, kOwn, S("1.3.0"), kService);
     // Newest first: a nightly past it, which a stable server does not follow.
     world.mc.part<FakeUpdates>().releases = QJsonArray{
-        QJsonObject{{S("tag_name"), S("mc-v1.5.0-nightly.20261030.1")}},
-        QJsonObject{{S("tag_name"), S("mc-v1.6.0")}, {S("draft"), true}},
-        QJsonObject{{S("tag_name"), S("mc-v1.4.0")}},
-        QJsonObject{{S("tag_name"), S("mc-v1.3.0")}},
+        QJsonObject{{S("tag_name"), S("v1.5.0-nightly.20261030.1")}},
+        QJsonObject{{S("tag_name"), S("v1.6.0")}, {S("draft"), true}},
+        QJsonObject{{S("tag_name"), S("v1.4.0")}},
+        QJsonObject{{S("tag_name"), S("v1.3.0")}},
     };
     pairWithEnvironment(world);
   });

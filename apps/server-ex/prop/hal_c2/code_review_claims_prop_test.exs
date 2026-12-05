@@ -1928,30 +1928,53 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     File.rename!(path <> ".tmp", path)
   end
 
-  # Who stands behind each pull request: octocat, a member of the repository.
+  # Who stands behind each pull request: octocat, a member of the repository, who
+  # also supplied its commits. Each trust read compares the base with the head too,
+  # answered with the merge-base the fixture's bare clone computes.
   defp trust(world) do
-    for key <- @keys do
-      %{
-        "args" => ["api graphql"],
-        "stdin" => ["PullRequestTrust", ~s("number":#{@numbers[key]},)],
-        "stdout" => %{
-          "data" => %{
-            "viewer" => %{"login" => "monalisa"},
-            "repository" => %{
-              "pullRequest" => %{
-                "author" => %{"__typename" => "User", "login" => "octocat"},
-                "authorAssociation" => "MEMBER",
-                "isCrossRepository" => false,
-                "headRefOid" => pr_entry(world, key)["headRefOid"],
-                "headRepositoryOwner" => %{"login" => "acme"},
-                "comments" => %{"nodes" => []},
-                "timelineItems" => %{"nodes" => []}
+    author = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+
+    Enum.flat_map(@keys, fn key ->
+      head = pr_entry(world, key)["headRefOid"]
+      merge_base = git!(bare(), ["merge-base", "main", head])
+
+      [
+        %{
+          "args" => ["compare/", "...#{head}"],
+          "stdout" => %{"merge_base_commit" => %{"sha" => merge_base}}
+        },
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["PullRequestTrust", ~s("number":#{@numbers[key]},)],
+          "stdout" => %{
+            "data" => %{
+              "viewer" => %{"login" => "monalisa", "id" => "id-monalisa"},
+              "repository" => %{
+                "pullRequest" => %{
+                  "author" => author,
+                  "authorAssociation" => "MEMBER",
+                  "isCrossRepository" => false,
+                  "headRefOid" => head,
+                  "baseRefName" => "main",
+                  "baseRef" => %{"target" => %{"oid" => git!(bare(), ["rev-parse", "main"])}},
+                  "headRepositoryOwner" => %{
+                    "__typename" => "Organization",
+                    "login" => "acme",
+                    "id" => "id-acme"
+                  },
+                  "commits" => %{
+                    "pageInfo" => %{"hasNextPage" => false},
+                    "nodes" => [%{"commit" => %{"committer" => %{"user" => author}}}]
+                  },
+                  "comments" => %{"nodes" => []},
+                  "timelineItems" => %{"nodes" => []}
+                }
               }
             }
           }
         }
-      }
-    end
+      ]
+    end)
   end
 
   defp pr_entry(world, key) do

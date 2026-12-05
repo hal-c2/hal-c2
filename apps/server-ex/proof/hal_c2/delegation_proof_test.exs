@@ -43,7 +43,8 @@ defmodule HalC2.DelegationProofTest do
     },
     abstracts: %{
       "HalC2.Orchestration.Delegation.request/1" => @tool,
-      "HalC2.Orchestration.Delegation.task_status/2" => "reads a task; changes nothing",
+      "HalC2.Orchestration.Delegation.task_status/3" =>
+        "reads a task; the agent's read of an ended one resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
       "HalC2.Orchestration.Delegation.running_next/0" =>
         "the hint a result of a task still working carries; changes nothing",
       "HalC2.Orchestration.Delegation.model_options/2" =>
@@ -72,6 +73,10 @@ defmodule HalC2.DelegationProofTest do
         "tells the caller its child opened a question or an approval, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model, whose caller is busy and then idle, lacks, as it lacks a user's later message: a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
       "HalC2.Orchestration.Delegation.held_queue/1" =>
         "tells the caller its child is left with only a held queue, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model lacks as it lacks the held queue: its child has none, and a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
+      "HalC2.Orchestration.Delegation.open_tasks/1" =>
+        "reads which of the caller's tasks have not ended, so the periodic check settles only those (the model's sweep, which acts only on a task not ended); changes nothing",
+      "HalC2.Orchestration.Delegation.owed_work?/1" =>
+        "reads whether a background task holds its delegated task, as the model's owed work does; changes nothing",
       "HalC2.Orchestration.Delegation.quiet?/1" =>
         "reads whether the child has a run or owed work; changes nothing",
       "HalC2.Orchestration.Delegation.hand_over_pull_requests/1" =>
@@ -85,12 +90,16 @@ defmodule HalC2.DelegationProofTest do
         "tells the MC is shutting down; the model has crash",
       "HalC2.Orchestration.Recovery.cut_off?/1" =>
         "reads whether a restart ended an item, which names a task that ended as interrupted rather than completed; the model's task ends without telling the two apart",
+      "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>
+        "ends the background work of a child whose provider process went without ending it, as recover-settle does at boot; the model's child process lives as long as the MC, so its work ends by bg-end or crash, and the sweep that follows is sweep",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>
         "checks a continuation is still wanted when its effect runs; the model's continue decides and sends in one step, and one not wanted is skip-continue",
       "HalC2.Orchestration.Delegation hook(:handed_over)" =>
         "the point after hand_over_pull_requests/1 (abstracted) in a settle, before the task ends; the handover changes no task, so a settle failing here is one failing before it commits, which the model has as report-fail",
       "HalC2.Orchestration.Delegation hook(:continuations)" => @continuations,
-      "HalC2.Orchestration.Delegation hook(:continued)" => @continuations
+      "HalC2.Orchestration.Delegation hook(:continued)" => @continuations,
+      "HalC2.Orchestration.Delegation hook(:waiting)" =>
+        "the point a wait blocks until a stream it follows changes or its time is up; changes nothing, and the model's wait may give up at any time"
     },
     environment: %{
       "child-end" => "a run of the child thread ends, and its report starts",

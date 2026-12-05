@@ -8,12 +8,32 @@ defmodule HalC2.Auth.Dpop do
   """
 
   @max_age 300
+  # How far ahead of the MC's clock a client's `iat` may run, in seconds.
+  @max_skew 5
   # UUIDs and encoded hashes fit comfortably; retained replay identifiers do not need more.
   @max_jti_bytes 256
   @proofs __MODULE__.Proofs
 
   @doc "The replay table, which `HalC2.Auth` creates and keeps across its restarts."
   def table, do: @proofs
+
+  @doc """
+  Records that this VM booted at `now_seconds`: proofs made up to the most a
+  client's clock may run ahead of it (`@max_skew`) are refused from here on. The
+  replay table dies with the VM while DPoP sessions live in SQLite, so without a
+  cutoff a proof accepted before a restart could be replayed once after it (#1034).
+  A proof accepted at second `t` before the restart carries at most `t + 5`, so the
+  cutoff reaches past the boot second by the same five: the price is that proofs
+  made in a fresh VM's first five seconds are refused (`time_window`) and the
+  client signs again. `HalC2.Auth` calls this when it creates the table fresh; a
+  table the heir kept across an Auth crash still holds its claims and needs none.
+  """
+  def note_boot(now_seconds),
+    do: :persistent_term.put({__MODULE__, :refused_through}, now_seconds + @max_skew)
+
+  # The last `iat` this VM refuses, or 0 when no boot was noted (a table the heir
+  # kept, or code taken in place over a running MC).
+  defp refused_through, do: :persistent_term.get({__MODULE__, :refused_through}, 0)
 
   @doc """
   Verifies and claims `proof` for a request; returns `{:ok, thumbprint}` or
@@ -47,7 +67,11 @@ defmodule HalC2.Auth.Dpop do
          :ok <- check(htu == htu(url), :request_mismatch),
          :ok <- check(ath_ok?(claims, opts[:access_token]), :token_mismatch),
          :ok <- check(signed?("#{h}.#{p}", sig, x, y), :invalid_proof),
-         :ok <- check(iat <= now + 5 and now - iat <= @max_age, :time_window) do
+         :ok <-
+           check(
+             iat <= now + @max_skew and now - iat <= @max_age and iat > refused_through(),
+             :time_window
+           ) do
       {:ok, %{thumbprint: thumbprint, jti: jti, iat: iat}}
     else
       {:error, reason} when is_atom(reason) -> {:error, reason}
@@ -101,5 +125,8 @@ defmodule HalC2.Auth.Dpop do
 
   @doc "Forgets proofs too old to be accepted again; returns how many."
   def prune(now \\ div(HalC2.Auth.now(), 1000)),
-    do: :ets.select_delete(@proofs, [{{:_, :"$1"}, [{:<, :"$1", now - @max_age - 5}], [true]}])
+    do:
+      :ets.select_delete(@proofs, [
+        {{:_, :"$1"}, [{:<, :"$1", now - @max_age - @max_skew}], [true]}
+      ])
 end

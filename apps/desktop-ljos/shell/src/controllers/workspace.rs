@@ -293,6 +293,32 @@ pub fn environment_config(engine: &Engine) -> Map<String, Json> {
     config
 }
 
+/// What the cache kept of each environment's providers, under what
+/// arrived live meanwhile.
+fn load_kept_providers(engine: &Engine) {
+    ask_cache(
+        engine,
+        |cache, reply| cache.load_providers(reply),
+        |engine, kept: HashMap<String, Vec<Json>>| {
+            let shared = shared(engine);
+            let mut any = false;
+            {
+                // What arrived live meanwhile is newer.
+                let mut held = shared.kept_providers.borrow_mut();
+                for (environment, list) in kept {
+                    held.entry(environment).or_insert_with(|| {
+                        any = true;
+                        list
+                    });
+                }
+            }
+            if any {
+                emit(engine, &shared.config_changed);
+            }
+        },
+    );
+}
+
 /// Keeps `providers` as what `environment_id` last reported.
 fn keep_providers(engine: &Engine, environment_id: &str, providers: Option<&Json>) {
     let Some(Json::Array(list)) = providers else {
@@ -685,10 +711,15 @@ pub fn launch(engine: &Engine, draft_id: &str) -> Launch {
     } else {
         String::new()
     };
-    let branch = checkout
-        .branch
-        .clone()
-        .or_else(|| (!current.is_empty()).then_some(current));
+    let branch = checkout.branch.clone().or_else(|| {
+        if !shown {
+            None
+        } else if checkout.env_mode == "worktree" && checkout.worktree_path.is_none() {
+            base_branch(git.as_ref(), checkout.start_from_origin)
+        } else {
+            (!current.is_empty()).then_some(current)
+        }
+    });
     let with_branch = |mut strategy: Map<String, Json>| {
         if let Some(branch) = &branch {
             strategy.insert("branch".into(), branch.clone().into());
@@ -761,6 +792,30 @@ fn current_branch(git: Option<&Git>) -> String {
         Some(git) if is_repo(&git.local) => text(&git.local, "refName"),
         _ => String::new(),
     }
+}
+
+/// The base of a new worktree nobody picked one for: the checkout's branch,
+/// or from origin the branch origin's HEAD names (the checkout's when that is
+/// not known).
+fn base_branch(git: Option<&Git>, from_origin: bool) -> Option<String> {
+    let default = git
+        .filter(|g| from_origin && is_repo(&g.local))
+        .map(|g| text(&g.local, "defaultRefName"))
+        .unwrap_or_default();
+    let branch = if default.is_empty() {
+        current_branch(git)
+    } else {
+        default
+    };
+    (!branch.is_empty()).then_some(branch)
+}
+
+/// More than one machine is in reach: a cluster, or other paired MCs.
+fn clustered(engine: &Engine) -> bool {
+    let mut machines = store::with(engine, |s| s.environments());
+    machines.sort();
+    machines.dedup();
+    machines.len() > 1
 }
 
 /// A new ref's name: trimmed, whitespace runs as "-".
@@ -940,27 +995,10 @@ impl Controller for Workspace {
             publish(engine);
             emit(engine, &shared(engine).config_changed);
         });
-        ask_cache(
-            engine,
-            |cache, reply| cache.load_providers(reply),
-            |engine, kept: HashMap<String, Vec<Json>>| {
-                let shared = shared(engine);
-                let mut any = false;
-                {
-                    // What arrived live meanwhile is newer.
-                    let mut held = shared.kept_providers.borrow_mut();
-                    for (environment, list) in kept {
-                        held.entry(environment).or_insert_with(|| {
-                            any = true;
-                            list
-                        });
-                    }
-                }
-                if any {
-                    emit(engine, &shared.config_changed);
-                }
-            },
-        );
+        load_kept_providers(engine);
+        // A shell with no MC of its own (the phone) has no cache until a
+        // session opens it.
+        crate::on_opened(engine, |engine, _| load_kept_providers(engine));
         settings.on_device_changed(later(&self.me, Workspace::publish));
         // The environment's default actions reach every project without its
         // own.
@@ -1853,10 +1891,7 @@ impl Workspace {
         if here.draft_id.is_empty() {
             return false;
         }
-        let mut machines = store::with(engine, |s| s.environments());
-        machines.sort();
-        machines.dedup();
-        if machines.len() < 2 {
+        if !clustered(engine) {
             return false;
         }
         Settings::of(engine).settings().get("loadBalancingEnabled") == Some(&Json::Bool(true))
@@ -1936,8 +1971,12 @@ impl Workspace {
         let git = git(engine);
         let current = current_branch(git.as_ref());
         let current = (!current.is_empty()).then_some(current);
+        // A draft's new worktree is a new branch: the checkout's own pull
+        // request is not its, and from origin it starts on the default branch.
+        let new_worktree = draft && mode == "worktree" && here.worktree_path.is_empty();
         let mut branch = if mode == "worktree" && here.worktree_path.is_empty() {
-            thread_branch.or(current)
+            thread_branch
+                .or_else(|| base_branch(git.as_ref(), new_worktree && checkout.start_from_origin))
         } else {
             current.or(thread_branch)
         };
@@ -1959,7 +1998,7 @@ impl Workspace {
                     .and_then(Json::as_object)
                     .cloned()
                     .unwrap_or_default();
-                let pull_request = if pr.is_empty() {
+                let pull_request = if pr.is_empty() || new_worktree {
                     Json::Null
                 } else {
                     can_open_pull_request = true;
@@ -2040,9 +2079,11 @@ impl Workspace {
         };
         let (machines, several_machines) = self.environment_choices(engine);
         // BranchToolbar.logic shouldShowEnvironmentIndicator: the project
-        // is on several machines, or on one that is not this one.
-        let environment_shown =
-            several_machines || !this_machine::hosts(engine, &here.environment_id);
+        // is on several machines, or on one that is not this one. In a
+        // cluster every thread names its machine.
+        let environment_shown = several_machines
+            || clustered(engine)
+            || !this_machine::hosts(engine, &here.environment_id);
         let offline = !store::with(engine, |s| s.environment_online(&here.environment_id));
         json!({
             "threadKey": here.thread_key(),

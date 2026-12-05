@@ -8,6 +8,10 @@ defmodule HalC2.UpgradeSourcePropTest do
   beside the unpacked bundle, fetching the version unpacks the archive last written
   whole, and nothing when there is none. No peer or release URL answers here.
 
+  The version is a checkout-built one (`-local.`), so no release signature
+  is asked for anywhere in it; what a published version's signature gates
+  is `HalC2.UpgradeSourceSignaturePropTest`'s model.
+
   Sequentially, `rm_checksum` and `corrupt_stamp` pin that observable contract, not
   every branch behind it: after `rm_checksum` the source check already refuses (and
   drops) the archive, so `unpack/2`'s own missing-checksum refusal is race-only
@@ -22,7 +26,7 @@ defmodule HalC2.UpgradeSourcePropTest do
   alias HalC2.Upgrade
   alias HalC2.Upgrade.Source
 
-  @version "2.0.0"
+  @version "2.0.0-local.prop"
   @platform "darwin-arm64"
   @markers ~w(a b c)
 

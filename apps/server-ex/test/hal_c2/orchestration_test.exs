@@ -1402,6 +1402,7 @@ defmodule HalC2.OrchestrationTest do
 
   test "a scheduled task sends its prompt into its thread when run" do
     start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
     thread_id = launch("hello")
     await_statuses(thread_id, ["completed"])
 
@@ -1435,6 +1436,13 @@ defmodule HalC2.OrchestrationTest do
     assert {:ok, %{"tasks" => []}} = HalC2.ScheduledTasks.list()
   end
 
+  # A fire fake is handed the task's timer record; the task it belongs to is
+  # the scheduled tasks view's entry for its flow.
+  defp view_task(record) do
+    {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
+    Enum.find(tasks, &(&1["id"] == record["flow"]["flowId"]))
+  end
+
   defp scheduled_task(thread_id, prompt) do
     {:ok, %{"task" => task}} =
       HalC2.ScheduledTasks.upsert(%{
@@ -1459,6 +1467,7 @@ defmodule HalC2.OrchestrationTest do
   # turn, and the cleanup cancels it there instead of interrupting the turn.
   test "a timed-out scheduled run held behind a turn cancels only its own prompt" do
     start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
     Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 1_000)
     on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms) end)
@@ -1496,6 +1505,7 @@ defmodule HalC2.OrchestrationTest do
   # lands as a run nothing ever began, and the cleanup ends that run itself.
   test "a timed-out scheduled run whose prompt lands late on an idle thread ends its own run" do
     start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
     Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 1_000)
     on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms) end)
@@ -1530,6 +1540,7 @@ defmodule HalC2.OrchestrationTest do
   # untouched: it runs next and completes.
   test "a timed-out scheduled run whose prompt is already running is interrupted, its queue left alone" do
     start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
     Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 5_000)
 
@@ -1543,7 +1554,9 @@ defmodule HalC2.OrchestrationTest do
     task = scheduled_task(thread_id, "wait for me")
     test_pid = self()
 
-    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn task, fire_key ->
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn record, fire_key ->
+      task = view_task(record)
+
       {:ok, _} =
         Orchestration.dispatch(%{
           "type" => "message.dispatch",
@@ -1595,7 +1608,9 @@ defmodule HalC2.OrchestrationTest do
   # A fake fire that sends the task's prompt itself, reports it, then wedges
   # (as the already-running test's inline fake does).
   defp dispatching_fire(test_pid) do
-    fn task, fire_key ->
+    fn record, fire_key ->
+      task = view_task(record)
+
       {:ok, _} =
         Orchestration.dispatch(%{
           "type" => "message.dispatch",
@@ -1657,6 +1672,7 @@ defmodule HalC2.OrchestrationTest do
   # run already recorded as timed out.
   test "a timed-out scheduled run promoted while its cleanup cancels is interrupted" do
     start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
     Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 5_000)
 
@@ -1712,6 +1728,7 @@ defmodule HalC2.OrchestrationTest do
   # driven by the runtime, when the task is deleted.
   test "a scheduled run deleted while its prompt's turn is running has that turn interrupted" do
     start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
 
     on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_fire) end)
@@ -1744,7 +1761,9 @@ defmodule HalC2.OrchestrationTest do
   # the launching process is suspended in its stream as it is about to make
   # the second of the launch's calls to it (the streams_hook stage).
   def hold_launch(test, :ensured, id) do
-    count = Process.get({:ensured, id}, 0) + 1
+    # Only a thread's own stream (a bare id) is the launch's; the run's flow
+    # stream is ensured along the way too, and holding it would hold the run.
+    count = if String.contains?(id, ":"), do: 0, else: Process.get({:ensured, id}, 0) + 1
     Process.put({:ensured, id}, count)
 
     if count == 2 do
@@ -1765,9 +1784,9 @@ defmodule HalC2.OrchestrationTest do
   # knows.
   test "a new-thread scheduled run that times out mid-launch still has its thread cleaned up" do
     start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
     Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 2_000)
-    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold_launch, [self()]})
 
     on_exit(fn ->
       Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
@@ -1787,6 +1806,9 @@ defmodule HalC2.OrchestrationTest do
         "interactionMode" => "default"
       })
 
+    # Saving the task makes its flow over the streams now; the hold is only
+    # for the launch's.
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold_launch, [self()]})
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
     assert_receive {:launch_held, thread_id, server}, 5_000
     Application.delete_env(:hal_c2, :streams_hook)
@@ -1804,7 +1826,8 @@ defmodule HalC2.OrchestrationTest do
     state = await_statuses(thread_id, ["interrupted"])
 
     assert StreamState.get(state, "thread")[thread_id]
-    assert [%{"userMessageId" => "scheduled-task-message:" <> _}] = runs(state)
+    # The prompt is its flow's sending node's message now.
+    assert [%{"userMessageId" => "flow-message:" <> _}] = runs(state)
 
     attempts = state |> StreamState.list("run-attempt") |> Enum.map(& &1["status"])
     assert attempts == ["interrupted"]
@@ -1827,6 +1850,7 @@ defmodule HalC2.OrchestrationTest do
   # the same way, so nothing runs — or sits undriven — for the deleted task.
   test "a scheduled run deleted mid-dispatch ends the prompt it lands late" do
     start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
 
     thread_id = launch("hello")
@@ -1990,14 +2014,6 @@ defmodule HalC2.OrchestrationTest do
 
     assert Enum.any?(StreamState.list(state, "message"), &(&1["text"] =~ "delegated_task_result"))
 
-    assert %{
-             "structuredContent" => %{
-               "workState" => "result_available",
-               "summary" => "Hello from codex"
-             }
-           } =
-             call.("task_status", %{"taskId" => task_id})
-
     # Once the parent's turn ends the result starts a run. (Interrupting it would
     # instead stop the task from waking it.) The transcript says the task
     # finished; the envelope is the agent's to read, not a message from the user.
@@ -2036,6 +2052,15 @@ defmodule HalC2.OrchestrationTest do
              StreamState.list(state, "turn-item"),
              &(&1["type"] == "user_message" and &1["text"] =~ "delegated_task_result")
            )
+
+    # Read after its wake: reading it first acknowledges it, and no wake follows.
+    assert %{
+             "structuredContent" => %{
+               "workState" => "result_available",
+               "summary" => "Hello from codex"
+             }
+           } =
+             call.("task_status", %{"taskId" => task_id})
   end
 
   describe "queued messages" do

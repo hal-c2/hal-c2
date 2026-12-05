@@ -101,9 +101,8 @@ pub enum Then {
         generation: u64,
         to: For,
     },
-    /// The tabs before it when it closed, to bring it back among them.
+    /// A tab closing: if the MC refuses, it comes back as its closing entry keeps it.
     Close {
-        before: Vec<String>,
         tab: String,
     },
     /// A page's report: its answer is [`Effect::Heard`] with `id`.
@@ -353,6 +352,15 @@ fn key_of(tab: &str) -> RowKey {
     hasher.finish()
 }
 
+/// A tab being closed: as its events have left it, and the tabs before it in
+/// the MC's order (as the rows had them when it closed, or as a list since
+/// read them), to bring it back among them.
+#[derive(Debug)]
+struct Closing {
+    snapshot: Json,
+    before: Vec<String>,
+}
+
 /// A thread's browser tabs.
 #[derive(Debug)]
 pub struct Previews {
@@ -369,7 +377,7 @@ pub struct Previews {
     /// Tabs being closed, as their events have left them: hidden, and
     /// brought back as they are now if the MC refuses. One the MC closes
     /// meanwhile is forgotten.
-    closing: HashMap<String, Json>,
+    closing: HashMap<String, Closing>,
     /// A list is on its way; the thread's events since it was asked for,
     /// which it may predate.
     listing: bool,
@@ -1037,15 +1045,17 @@ impl Previews {
         if self.thread.is_empty() {
             return;
         }
-        self.closing.insert(tab.to_owned(), self.rows[row].clone());
-        let before = self.rows[..row]
-            .iter()
-            .map(|r| tab_of(r).to_owned())
-            .collect();
+        let closing = Closing {
+            snapshot: self.rows[row].clone(),
+            before: self.rows[..row]
+                .iter()
+                .map(|r| tab_of(r).to_owned())
+                .collect(),
+        };
+        self.closing.insert(tab.to_owned(), closing);
         self.remove(tab);
         let payload = json!({"threadId": self.thread, "tabId": tab});
         let then = Then::Close {
-            before,
             tab: tab.to_owned(),
         };
         self.call("preview.close", payload, then);
@@ -1194,10 +1204,10 @@ impl Previews {
                     self.effects.push(Effect::Open(forwarded(&url, port)));
                 }
             },
-            Then::Close { before, tab } => {
+            Then::Close { tab } => {
                 // Another thread, opened since, forgot what it was closing,
                 // or the MC closed it anyway.
-                let Some(snapshot) = self.closing.remove(&tab) else {
+                let Some(Closing { snapshot, before }) = self.closing.remove(&tab) else {
                     return;
                 };
                 let Err(error) = result else {
@@ -1262,21 +1272,25 @@ impl Previews {
         // The tabs being closed that the MC still has, as the list and what
         // came after it say.
         let mut still_open = HashSet::new();
-        let mut rows: Vec<Json> = list
+        let sessions = list
             .get("sessions")
             .and_then(Json::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|s| match self.closing.get_mut(tab_of(s)) {
-                Some(closing) => {
-                    closing.clone_from(s);
-                    still_open.insert(tab_of(s).to_owned());
-                    false
-                }
-                None => true,
-            })
-            .cloned()
-            .collect();
+            .map_or(&[][..], Vec::as_slice);
+        let mut rows: Vec<Json> = Vec::new();
+        for (at, s) in sessions.iter().enumerate() {
+            let Some(closing) = self.closing.get_mut(tab_of(s)) else {
+                rows.push(s.clone());
+                continue;
+            };
+            // The list's order is the MC's: rows read before it (a tab
+            // opened while hidden, say) may not have been.
+            closing.snapshot.clone_from(s);
+            closing.before = sessions[..at]
+                .iter()
+                .map(|r| tab_of(r).to_owned())
+                .collect();
+            still_open.insert(tab_of(s).to_owned());
+        }
         text(&list, "serverEpoch").clone_into(&mut self.epoch);
         self.revision = revision_of(&list);
         self.last_event.clear();
@@ -1404,13 +1418,11 @@ impl Previews {
     /// Keeps a tab being closed as `event` leaves it; whether it was one.
     fn follow_closing(&mut self, event: &Json) -> bool {
         let tab = tab_of(event);
-        let Some(closing) = self.closing.get(tab) else {
+        let Some(closing) = self.closing.get_mut(tab) else {
             return false;
         };
-        match after(event, Some(closing)) {
-            Some(next) => {
-                self.closing.insert(tab.to_owned(), next);
-            }
+        match after(event, Some(&closing.snapshot)) {
+            Some(next) => closing.snapshot = next,
             None => {
                 self.closing.remove(tab);
             }

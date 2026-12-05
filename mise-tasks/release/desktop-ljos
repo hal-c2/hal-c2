@@ -23,12 +23,63 @@ if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
 fi
 target="${CARGO_TARGET_DIR:-$PWD/apps/desktop-ljos/target}/release"
 
+read -r _ version <apps/server-ex/_build/prod/rel/hal_c2/releases/start_erl.data || true # no trailing newline
+[[ -n ${version:-} ]] || { echo "release:desktop-ljos: no MC release version in start_erl.data" >&2; exit 1; }
+
 # HAL_C2_RELEASE makes it the installed app (src/main.rs): its own app id, and
 # the host and Node read from beside the executable instead of this checkout. The
 # QML is compiled into it (build.rs's pack), so the release ships none.
-(cd apps/desktop-ljos && HAL_C2_RELEASE=1 mise exec -- cargo build --locked --release -q -p hal_c2_shell --bins)
+# HAL_C2_VERSION is the version the app reports and its updater compares
+# against: the release's, which its asset names carry, not the crate's.
+# HAL_C2_UPDATE_FEED is the releases list its updater reads (src/desktop_update.rs);
+# without one a release never offers an update.
+feed="${HAL_C2_UPDATE_FEED:-https://api.github.com/repos/${GITHUB_REPOSITORY:-hal-c2/hal-c2}/releases}"
+(cd apps/desktop-ljos && HAL_C2_RELEASE=1 HAL_C2_VERSION="$version" HAL_C2_UPDATE_FEED="$feed" \
+  mise exec -- cargo build --locked --release -q -p hal_c2_shell --bins)
+# What the updater compares against the feed must be the version the assets
+# are named for, or a release would offer itself (or nothing) as an update.
+reported="$("$target/hal-c2-ljos" --version)"
+[[ $reported == "$version" ]] || { echo "release:desktop-ljos: the build reports '$reported', want '$version'" >&2; exit 1; }
 
-read -r _ version <apps/server-ex/_build/prod/rel/hal_c2/releases/start_erl.data || true # no trailing newline
+# The CEF the build used, held to the reviewed digest before anything is
+# staged. The cef crate's build script (the download-cef crate) downloads
+# CEF's distribution archive into $CEF_PATH/<version> and unpacks it there;
+# a release ships only the archive apps/desktop-ljos/scripts/runtime-digests.json
+# names for this platform, byte for byte. No other CEF_PATH layout is
+# accepted: an archive or distribution placed there by hand fails here.
+[[ -n ${CEF_PATH:-} ]] || { echo "release:desktop-ljos: CEF_PATH is not set" >&2; exit 1; }
+cef_version="$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}' apps/desktop-ljos/Cargo.lock)"
+[[ -n $cef_version ]] || { echo "release:desktop-ljos: no cef version in apps/desktop-ljos/Cargo.lock" >&2; exit 1; }
+cef_digest_version="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).cef.version' apps/desktop-ljos/scripts/runtime-digests.json)"
+[[ $cef_digest_version == "$cef_version" ]] || {
+  echo "release:desktop-ljos: runtime-digests.json records CEF $cef_digest_version, Cargo.lock pins $cef_version; record the new archive's digest (docs/operations/release.md)" >&2
+  exit 1
+}
+cef_archive="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).cef.platforms[process.argv[2]]?.archive ?? ""' apps/desktop-ljos/scripts/runtime-digests.json "$platform")"
+cef_sha256="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).cef.platforms[process.argv[2]]?.sha256 ?? ""' apps/desktop-ljos/scripts/runtime-digests.json "$platform")"
+[[ -n $cef_archive && -n $cef_sha256 ]] || { echo "release:desktop-ljos: runtime-digests.json has no CEF digest for $platform" >&2; exit 1; }
+cef_file="$CEF_PATH/$cef_version/$cef_archive"
+[[ -f $cef_file ]] || { echo "release:desktop-ljos: no CEF archive at $cef_file" >&2; exit 1; }
+if command -v sha256sum >/dev/null; then
+  cef_actual="$(sha256sum "$cef_file" | cut -d' ' -f1)"
+else
+  cef_actual="$(shasum -a 256 "$cef_file" | cut -d' ' -f1)"
+fi
+[[ $cef_actual == "$cef_sha256" ]] || {
+  echo "release:desktop-ljos: $cef_file has sha256 $cef_actual, runtime-digests.json records $cef_sha256" >&2
+  exit 1
+}
+case "$platform" in
+  linux-x64) cef_dist_name=cef_linux_x86_64 ;;
+  linux-arm64) cef_dist_name=cef_linux_aarch64 ;;
+  darwin-arm64) cef_dist_name=cef_macos_aarch64 ;;
+  darwin-x64) cef_dist_name=cef_macos_x86_64 ;;
+esac
+[[ -z ${cef_dist_name:-} || -d $CEF_PATH/$cef_version/$cef_dist_name ]] || {
+  echo "release:desktop-ljos: no CEF distribution at $CEF_PATH/$cef_version/$cef_dist_name" >&2
+  exit 1
+}
+
 out="release/hal-c2-ljos-$version-$platform"
 rm -rf "$out"
 if [[ $os == Darwin ]]; then
@@ -43,16 +94,13 @@ if [[ $os == Darwin ]]; then
   # (mise-tasks/desktop-ljos), which will need the same bundle before a dev
   # shell's browser tabs can load there.
   (cd apps/desktop-ljos && mise exec -- cargo build --locked --release -q -p ljos_webengine --bin ljos-webengine-bundle)
-  # The framework of the CEF the binary was built against, found as the cef
-  # crate's build script finds CEF: <version>/<platform> below CEF_PATH when
-  # that version is there (an older one stays after a bump, and the tool's own
-  # pick wants only one), else CEF_PATH itself, a distribution named directly.
-  cef_version="$(sed -n '/^name = "cef"$/{n;s/^version = ".*+\(.*\)"$/\1/p;}' apps/desktop-ljos/Cargo.lock)"
-  [[ -n $cef_version ]] || { echo "release:desktop-ljos: no cef version in apps/desktop-ljos/Cargo.lock" >&2; exit 1; }
+  # The framework of the CEF the binary was built against: exactly the
+  # distribution the cef crate's build script unpacked below CEF_PATH for
+  # Cargo.lock's version, verified above against runtime-digests.json. A
+  # distribution named directly by CEF_PATH is not accepted in a release.
   cef_arch="$(uname -m)"
   [[ $cef_arch != arm64 ]] || cef_arch=aarch64
   cef_dist="$CEF_PATH/$cef_version/cef_macos_$cef_arch"
-  [[ -d "$CEF_PATH/$cef_version" ]] || cef_dist="$CEF_PATH"
   framework="$cef_dist/Chromium Embedded Framework.framework"
   [[ -d $framework ]] || { echo "release:desktop-ljos: no CEF framework at $framework" >&2; exit 1; }
   mkdir -p "$out"
@@ -99,7 +147,7 @@ fi
 
 # Node and the MC beside the binary (no Node host: the shell launches the
 # MC itself), staged by this app's own script.
-node apps/desktop-ljos/scripts/stage-runtime.mjs "$share"
+HAL_C2_RELEASE=1 node apps/desktop-ljos/scripts/stage-runtime.mjs "$share"
 # This app's license manifest, from its Cargo.lock and CEF.
 node apps/desktop-ljos/scripts/third-party-licenses.ts "$share/licenses/third-party-licenses.json"
 if [[ $os == Linux ]]; then

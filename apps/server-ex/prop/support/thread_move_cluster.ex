@@ -486,6 +486,12 @@ defmodule HalC2.Prop.ThreadMoveCluster do
     if File.dir?(incoming), do: File.ls!(incoming), else: []
   end
 
+  @doc "The files this machine offers its moves' destinations (`HalC2.ThreadMove.read/3`)."
+  def offered do
+    table = HalC2.ThreadMove.Offered
+    if :ets.whereis(table) == :undefined, do: [], else: :ets.tab2list(table)
+  end
+
   @doc """
   Moves the thread in a process of its own, which sends `{:move_result, ref, result}` to
   `driver`; returns the process.

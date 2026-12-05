@@ -71,6 +71,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29763
 #   https://github.com/pingdotgg/t3code/pull/29170
 
+@plugin-github @plugin-forgejo
 Feature: Threads that work on or link pull requests
   A thread can start from a pull request, checked out locally or in its own worktree,
   and any thread can link the pull requests it relates to and keep them current.
@@ -545,13 +546,34 @@ Feature: Threads that work on or link pull requests
     Then "Tax work" lists pull request 45
     And "Tax work" shows no pull request as its branch's
 
+  # A detached HEAD has no branch to look up, but its commit can still head a pull request.
+  @mc
+  Scenario: A detached worktree's commit pushed as an open pull request is linked
+    Given "Tax work" works detached in a worktree of its own and shows pull request 40 as its branch's
+    And its own commit was pushed as the open pull request 45 from the branch "fix/tax-rounding"
+    When the thread's pull requests are looked for
+    Then "Tax work" lists pull request 45
+
+  # A failed read says nothing about the commit, so the thread keeps what it shows and
+  # is looked at again.
+  @mc
+  Scenario: A detached worktree whose repository could not be read is looked at again
+    Given "Tax work" works detached in a worktree of its own and shows pull request 40 as its branch's
+    And its own commit was pushed as the open pull request 45 from the branch "fix/tax-rounding"
+    And GitHub fails to list the repository's open pull requests
+    When the thread's pull requests are looked for
+    Then "Tax work" still shows pull request 40 as its branch's
+    When GitHub lists the repository's open pull requests again
+    And the thread's pull requests are looked for
+    Then "Tax work" lists pull request 45
+
   # A stacked worktree starts at its parent's head, which is the parent's pull request.
   @mc
   Scenario: A worktree with no commit of its own does not take the pull request it started from
     Given "Tax work" works in a worktree of its own on the branch "feature/tax"
     And the commit it started from heads the open pull request 45 from the branch "feature/base"
     When the thread's pull requests are looked for
-    Then "Tax work" links no pull request and its commit is not asked about
+    Then "Tax work" links no pull request
 
   # Catching up with the parent (a fast-forward, a reset, a rebase with nothing to replay)
   # moves the worktree onto a commit someone else made.
@@ -560,13 +582,21 @@ Feature: Threads that work on or link pull requests
     Given "Tax work" works in a worktree of its own on the branch "feature/tax"
     And it fast-forwarded to a newer commit that heads the open pull request 45 from the branch "feature/base"
     When the thread's pull requests are looked for
-    Then "Tax work" links no pull request and its commit is not asked about
+    Then "Tax work" links no pull request
 
   @mc
   Scenario: The branch's pull request is discovered on its own
     Given "Tax work" is on the branch "feature/tax" with no linked pull request
     When someone opens a pull request for "feature/tax" on GitHub
     Then within a minute "Tax work" shows that pull request as its branch's
+
+  # `gh pr list --head` and the repository's open list both match a fork's branch by name.
+  @mc
+  Scenario: A fork's pull request from a branch of the same name is not the thread's
+    Given "Tax work" is on the branch "feature/tax" with no linked pull request
+    And "sam" opens a pull request from their fork's branch "feature/tax"
+    When the thread's pull requests are looked for
+    Then "Tax work" shows no pull request as its branch's
 
   @mc
   Scenario: A merged link moves to the branch's open pull request

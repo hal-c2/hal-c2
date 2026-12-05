@@ -24,13 +24,20 @@
 #   https://github.com/pingdotgg/t3code/pull/25076
 #   https://github.com/pingdotgg/t3code/pull/23465
 #   https://github.com/pingdotgg/t3code/pull/23136
+#   plugins/theme-editor/plugin.json (the bundled plugin, on by default, asking for nothing)
+#   plugins/theme-editor/ui/ThemeEditorOverlay.qml (the editor, its colour picker, the import dialog)
+#   docs/user/theme-editor.md
 
+@plugin-theme-editor
 Feature: Custom themes
   Users create, import, edit, share and remove their own themes, and can pick a color
-  straight off the app to change it.
+  straight off the app to change it. Editing themes is the Theme editor plugin's;
+  picking a theme and drawing with it are HAL-C2's own and are in
+  navigation/appearance.feature.
 
   Background:
-    Given the user is in Settings → Appearance
+    Given the Theme editor plugin is running
+    And the user is in Settings → Appearance
 
   @priority-low
   Rule: Creating and editing

@@ -371,7 +371,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # The desktop and phone take the model of the thread they show into a new thread unless the
   # project sets one of its own, so the open thread's model wins over the project row's (#1525).
-  @shared @backlog-desktop @backlog-mobile @priority-high
+  @shared @backlog-mobile @priority-high
   Scenario: A new thread on another machine shows that machine's defaults
     Given this machine starts new threads on "gpt-5" with full access
     And the project's machine starts new threads there on "claude-opus" with Supervised access
@@ -429,9 +429,11 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When the user searches for "feature/cache" and confirms it
     Then the thread works on a new branch "feature/cache"
 
+  # From origin, a checkout on no branch still has origin's default branch as its base.
   @desktop
   Scenario: New worktree mode needs a base branch before sending
-    Given the user chose to work in a new worktree
+    Given "Start new worktrees from origin" is off in the settings
+    And the user chose to work in a new worktree
     And no base branch is chosen
     When the user tries to send the first message
     Then the user is asked to select a base branch
@@ -563,6 +565,15 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Given the project runs on the machine being used and no other machine is connected
     When the user looks at a new thread's composer
     Then no machine is shown
+
+  # In a cluster every thread says which machine it runs on, even one whose project no other
+  # machine has.
+  @desktop
+  Scenario: In a cluster a thread names its machine
+    Given a thread has started on the machine "laptop" and the connected machine "server" has none of its projects
+    When the user looks at the thread's composer
+    Then the machine "laptop" is shown
+    And it cannot be changed
 
   # Waits for a maintainer decision with the Auto balance scenarios above, and for each
   # machine's update status to reach the composer (#1344).
@@ -839,6 +850,18 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then the draft says it will run in "Full access"
     When the user chooses the permissions it names
     Then the user can pick other permissions for the thread
+
+  # Choosing them hands the keyboard back to the prompt: the next keys typed write the prompt,
+  # not choose other permissions.
+  @shared @backlog-mobile @backlog-tui
+  Scenario: Typing after choosing a new thread's permissions writes the prompt
+    Given the default permissions are Full access
+    When the user starts a new thread
+    And the user chooses the permissions it names
+    Then the user can pick other permissions for the thread
+    When the user types F
+    Then the draft says it will run in "Supervised"
+    And the prompt reads "F"
 
   # Upstream #28057: the model and its effort were two touching targets that read as one label;
   # now one control opens the model list with the chosen model's efforts beside it.

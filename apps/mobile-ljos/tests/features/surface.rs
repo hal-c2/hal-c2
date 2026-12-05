@@ -1,0 +1,120 @@
+//! The phone as the scenarios' app: the engine main.rs builds, with the
+//! phone's controllers beside the shell's, for desktop-ljos's World
+//! (apps/desktop-ljos/shell/tests/features/world.rs), which this runner
+//! shares with the desktop's steps. What only the phone has (its root,
+//! pairing, its touches) is `phone/`.
+
+use std::rc::Rc;
+
+use hal_c2_shell::Launch;
+use hal_c2_shell::bridge::Bridge;
+use hal_c2_shell::mc::Mc;
+use ljos::App;
+use ljos::prelude::Engine;
+
+use crate::phone::{self, Phone};
+use crate::world::World;
+
+/// This surface's name in features/ (`@mobile`, `@backlog-mobile`).
+pub const NAME: &str = "mobile";
+
+/// The desktop shell's crate (apps/desktop-ljos/shell), which the shared
+/// steps find the checkout's files from.
+pub const SHELL_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../desktop-ljos/shell");
+
+/// The desktop app's binary: none is built beside the phone, so a step
+/// that runs it fails here.
+pub const DESKTOP_BIN: &str = "hal-c2-ljos-is-not-built-for-the-phone";
+
+/// A phone's window until a step gives it another size.
+pub const WINDOW: (f64, f64) = phone::PHONE;
+
+/// The engine as the phone's main.rs builds it.
+pub fn engine() -> Engine {
+    App::new("features-mobile")
+        .locale("en_US")
+        .register(hal_c2_mobile::register)
+        .build_engine()
+}
+
+/// The phone runs no MC of its own: what it shows comes from the
+/// environments it paired with, and no local folder is its to open.
+pub fn launch(launch: &mut Launch) {
+    launch.mc_origin = None;
+    launch.allow_local_folder_import = false;
+    launch.browser_storage = Some("hal-c2-mobile-features".into());
+}
+
+/// Starts the shell with the phone's controllers, as main.rs does
+/// (`hal_c2_mobile::install`, `start_with`, `hal_c2_mobile::start`), with
+/// the scenario's pairing exchange, where its session goes, and the
+/// scenario's push system.
+pub fn start(world: &mut World, engine: &Engine, launch: &Launch, connection: Rc<dyn Mc>) {
+    hal_c2_mobile::install(engine, launch.data_dir.clone(), launch.config_dir.clone());
+    phone::notifications::install(world, engine);
+    phone::scan::install(world, engine);
+    phone::maintenance::install(world, engine);
+    let phone = world.peek_part::<Phone>();
+    let exchange = phone
+        .and_then(|p| p.exchange.clone())
+        .unwrap_or_else(phone::default_exchange);
+    hal_c2_mobile::pairing::set_exchange(engine, exchange);
+    if phone.is_some_and(|p| p.no_terminal) {
+        hal_c2_shell::controllers::terminals::set_supported(engine, false);
+    }
+    hal_c2_shell::start_with(engine, launch, connection, hal_c2_mobile::registrations());
+    Bridge::of(engine).set_local_folder_import_enabled(engine, false);
+    hal_c2_mobile::start(engine);
+    hal_c2_shell::theme::set_application_font(engine);
+}
+
+/// Once the app is running: how long its connection checks wait, as the
+/// phone chose at its start (a step may shorten it later).
+pub fn started(world: &mut World) {
+    let probe = world.client().probe_timeout();
+    world.part::<Phone>().probe_timeout = Some(probe);
+}
+
+/// The user is on the page `page_id` of the open Space. The phone counts
+/// a page as shown only while its Space screen is on it (SpaceScreen's
+/// `pageOnShow`, `space.pageShown`): with that screen up, the page opens
+/// on it as a touch on its row opens it; with none (a scenario that
+/// drives the shell, not the phone's screens), the step says so in its
+/// place, as the screen would on that page.
+pub fn show_page(world: &mut World, page_id: &str) -> crate::harness::Outcome {
+    use crate::phone::PhoneWorld;
+    match world.find("spaceScreen") {
+        Some(screen) => {
+            let engine = world.engine().clone();
+            engine
+                .invoke_by_name(screen, "openPage", &[ljos::prelude::Value::from(page_id)])
+                .map_err(|e| crate::harness::Failure(format!("openPage: {e:?}")))?;
+        }
+        None => world.dispatch("space.pageShown", serde_json::json!({"shown": true}))?,
+    }
+    world.sync()
+}
+
+/// The phone's own Files panel, in its thread's screen and at the
+/// phone's size: opened as the user opens it, by the Files button in the
+/// thread's bar, when it is not on screen already.
+pub fn files_panel(world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    use crate::phone::PhoneWorld;
+    let panel = |w: &World| PhoneWorld::find(w, "filesPanel");
+    let screen = |w: &World| format!("the screen says: {}", w.texts().join(" | "));
+    world.open()?;
+    if panel(world).is_none() {
+        world.wait_until(
+            |w| panel(w).is_some() || PhoneWorld::find(w, "openFiles").is_some(),
+            |w| format!("a thread whose files can be opened; {}", screen(w)),
+        )?;
+        if panel(world).is_none() {
+            world.touch("openFiles")?;
+        }
+        world.wait_until(
+            |w| panel(w).is_some(),
+            |w| format!("the thread's files; {}", screen(w)),
+        )?;
+    }
+    Ok(panel(world).map(crate::brick::Brick::over))
+}

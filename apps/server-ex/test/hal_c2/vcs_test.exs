@@ -82,6 +82,14 @@ defmodule HalC2.VcsTest do
     assert %{"isRepo" => false} = Vcs.local_status(plain)
   end
 
+  # A new worktree started from origin bases on the default branch, wherever the checkout is.
+  test "local status names the default branch from another branch", %{repo: repo} do
+    git!(repo, ~w(switch -q -c feature/tax))
+
+    assert %{"refName" => "feature/tax", "isDefaultRef" => false, "defaultRefName" => "main"} =
+             Vcs.local_status(repo)
+  end
+
   test "a locked index leaves the checkout a repository, and the watcher's first snapshot too",
        %{repo: repo} do
     File.write!(Path.join(repo, ".git/index.lock"), "")

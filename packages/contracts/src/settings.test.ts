@@ -67,6 +67,21 @@ describe("ServerSettings response streaming", () => {
   });
 });
 
+describe("ServerSettings observability (moved to the observability plugin)", () => {
+  it("decodes a document that still holds the old endpoints, dropping the key", () => {
+    const decoded = decodeServerSettings({
+      observability: { otlpTracesUrl: "http://localhost:4318/v1/traces" },
+    });
+    expect("observability" in decoded).toBe(false);
+    expect(
+      "observability" in
+        decodeServerSettingsPatch({
+          observability: { otlpTracesUrl: "http://localhost:4318/v1/traces" },
+        }),
+    ).toBe(false);
+  });
+});
+
 describe("ServerSettings native subagents", () => {
   it("keeps the provider's own subagents by default", () => {
     expect(decodeServerSettings({}).nativeSubagents).toBe("provider");
@@ -81,6 +96,48 @@ describe("ServerSettings native subagents", () => {
   it("rejects other values in snapshots and writes", () => {
     expect(() => decodeServerSettings({ nativeSubagents: "off" })).toThrow();
     expect(() => decodeServerSettingsPatch({ nativeSubagents: "off" })).toThrow();
+  });
+});
+
+describe("ServerSettings agent sandbox", () => {
+  it("is off with no extra hosts for settings saved before it existed", () => {
+    const settings = decodeServerSettings({});
+    expect(settings.agentSandbox).toBe("off");
+    expect(settings.agentSandboxAllowedHosts).toEqual([]);
+    expect(DEFAULT_SERVER_SETTINGS.agentSandbox).toBe("off");
+    expect(DEFAULT_SERVER_SETTINGS.agentSandboxAllowedHosts).toEqual([]);
+  });
+
+  it("decodes the legacy boolean as the OS tier or off", () => {
+    expect(decodeServerSettings({ agentSandbox: true }).agentSandbox).toBe("os");
+    expect(decodeServerSettings({ agentSandbox: false }).agentSandbox).toBe("off");
+    expect(
+      Object.values(
+        decodeServerSettings({ projectSettingsOverrides: { p1: { agentSandbox: true } } })
+          .projectSettingsOverrides,
+      )[0]?.agentSandbox,
+    ).toBe("os");
+  });
+
+  it.each(["off", "os", "microvm"] as const)("round-trips the %s tier", (agentSandbox) => {
+    const input = { agentSandbox };
+    expect(decodeServerSettings(input).agentSandbox).toBe(agentSandbox);
+    expect(encodeServerSettings(decodeServerSettings(input))).toMatchObject(input);
+    expect(decodeServerSettingsPatch(input)).toEqual(input);
+  });
+
+  it("takes the tier and allowed hosts as a project's override", () => {
+    const overrides = {
+      p1: {
+        agentSandbox: "microvm" as const,
+        agentSandboxAllowedHosts: ["example.com", "*.example.org", "host:8443"],
+      },
+    };
+    const settings = decodeServerSettings({ projectSettingsOverrides: overrides });
+    expect(settings.projectSettingsOverrides).toEqual(overrides);
+    expect(decodeServerSettingsPatch({ projectSettingsOverrides: overrides })).toEqual({
+      projectSettingsOverrides: overrides,
+    });
   });
 });
 
@@ -439,86 +496,22 @@ describe("ClientSettings word wrap", () => {
 });
 
 describe("ClientSettings window capture", () => {
-  it("defaults capture off while keeping its feedback enabled", () => {
-    const settings = decodeClientSettings({});
-
-    expect(settings.snapShotEnabled).toBe(false);
-    expect(settings.snapShotIncludeAccessibility).toBe(true);
-    expect(settings.snapShotShortcut).toEqual({ kind: "both-shift-keys" });
-    expect(settings.snapShotPlaySound).toBe(true);
-    expect(settings.snapShotSound).toBe("soft-pop");
-    expect(settings.snapShotFlash).toBe(true);
-    expect(settings.snapShotAnimations).toBe(true);
-  });
-
-  it("accepts capture preference updates", () => {
-    expect(
-      decodeClientSettingsPatch({
-        snapShotEnabled: true,
-        snapShotIncludeAccessibility: false,
-        snapShotShortcut: {
-          key: "w",
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: true,
-          altKey: true,
-          modKey: false,
-        },
-        snapShotPlaySound: false,
-        snapShotSound: "camera-shutter",
-        snapShotFlash: false,
-        snapShotAnimations: false,
-      }),
-    ).toEqual({
+  it("drops the old Snap Shot keys, which are the snapshot plugin's now", () => {
+    const settings = decodeClientSettings({
       snapShotEnabled: true,
       snapShotIncludeAccessibility: false,
-      snapShotShortcut: {
-        key: "w",
-        metaKey: false,
-        ctrlKey: false,
-        shiftKey: true,
-        altKey: true,
-        modKey: false,
-      },
+      snapShotShortcut: { kind: "both-shift-keys" },
       snapShotPlaySound: false,
       snapShotSound: "camera-shutter",
       snapShotFlash: false,
       snapShotAnimations: false,
     });
-  });
 
-  it("rejects unknown capture sounds", () => {
-    expect(() => decodeClientSettingsPatch({ snapShotSound: "doorbell" })).toThrow();
-  });
-
-  it("accepts modifier pair shortcuts", () => {
-    expect(
-      decodeClientSettingsPatch({
-        snapShotShortcut: { kind: "modifier-pair", modifier: "meta" },
-      }),
-    ).toEqual({
-      snapShotShortcut: { kind: "modifier-pair", modifier: "meta" },
-    });
-    expect(() =>
-      decodeClientSettingsPatch({
-        snapShotShortcut: { kind: "modifier-pair", modifier: "hyper" },
-      }),
-    ).toThrow();
-  });
-
-  it("rejects a capture shortcut with no modifier", () => {
-    expect(() =>
-      decodeClientSettingsPatch({
-        snapShotShortcut: {
-          key: "w",
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          modKey: false,
-        },
-      }),
-    ).toThrow();
+    expect(settings).not.toHaveProperty("snapShotEnabled");
+    expect(settings).not.toHaveProperty("snapShotShortcut");
+    expect(decodeClientSettingsPatch({ snapShotEnabled: true })).not.toHaveProperty(
+      "snapShotEnabled",
+    );
   });
 });
 
@@ -1071,9 +1064,6 @@ describe("ServerSettingsPatch string normalization", () => {
     const patch = decodeServerSettingsPatch({
       addProjectBaseDirectory: "  ~/Development  ",
       textGenerationModelSelection: { model: "  gpt-5.4-mini  " },
-      observability: {
-        otlpTracesUrl: "  http://localhost:4318/v1/traces  ",
-      },
       providers: {
         codex: {
           binaryPath: "  /opt/homebrew/bin/codex  ",
@@ -1092,7 +1082,6 @@ describe("ServerSettingsPatch string normalization", () => {
 
     expect(patch.addProjectBaseDirectory).toBe("~/Development");
     expect(patch.textGenerationModelSelection?.model).toBe("gpt-5.4-mini");
-    expect(patch.observability?.otlpTracesUrl).toBe("http://localhost:4318/v1/traces");
     expect(patch.providers?.codex?.binaryPath).toBe("/opt/homebrew/bin/codex");
     expect(patch.providers?.codex?.homePath).toBe("~/.codex");
     expect(patch.providers?.codex?.launchArgs).toBe("--strict-config --enable foo");

@@ -68,6 +68,12 @@ namespace {
 const Steps steps([] {
   using S = QString;
 
+  // The app's scheme alone, as a launcher or another app may open it.
+  step(S("the phone opens the app with a link that has no path"), [](World& world, const Captures&, const Table&) {
+    world.followLink(S("hal-c2://"));
+    world.sync();
+  });
+
   step(S("%1 has the thread %1").arg(kQuoted), [](World& world, const Captures& c, const Table&) {
     expect(c[0] == world.mc.label, S("the phone is paired with %1").arg(world.mc.label));
     haveThread(world, c[1]);

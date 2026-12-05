@@ -29,7 +29,6 @@ Popup {
 
     objectName: "spaceSheet"
     modal: true
-    // With the keyboard's focus, the system's back closes it.
     focus: true
     x: (parent.width - width) / 2
     y: parent.height - height
@@ -42,6 +41,14 @@ Popup {
     background: MobileSurface {}
     Overlay.modal: Rectangle {
         color: Qt.rgba(0, 0, 0, 0.5)
+    }
+
+    // The shell's back is blocked while a modal sheet is open, and a popup
+    // closes itself on Escape only: this one's back closes it.
+    Shortcut {
+        sequences: ["Back"]
+        enabled: sheet.opened
+        onActivated: sheet.close()
     }
 
     contentItem: ListView {

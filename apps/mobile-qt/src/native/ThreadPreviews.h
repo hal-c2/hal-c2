@@ -180,6 +180,8 @@ private:
   void openThroughTab(const QUrl& url, const QString& environmentId, const QString& threadId, const QString& mc,
                       const QList<QJsonObject>& tabs);
   void onEvent(const QJsonObject& event);
+  // Keeps a tab being closed as `event` leaves it; whether it was one.
+  bool followClosing(const QJsonObject& event);
   // Files the pages the snapshots show under the project: as visits when the
   // tabs `loaded` them just now, else as PreviewHistory::seen.
   void remember(const QList<QJsonObject>& snapshots, bool loaded);
@@ -208,8 +210,16 @@ private:
   qint64 m_revision = -1;
   QList<QJsonObject> m_rows;
   QHash<QString, QString> m_lastEvent;
-  // Tabs being closed: their events do not bring them back.
-  QSet<QString> m_closing;
+  // A tab being closed: as its events have left it, and the tabs before it in
+  // the MC's order (as the rows had them when it closed, or as a list since
+  // read them), to bring it back among them if the MC refuses.
+  struct Closing {
+    QJsonObject snapshot;
+    QSet<QString> before;
+  };
+  // Tabs being closed: their events do not bring them back. One the MC closes
+  // meanwhile is forgotten.
+  QHash<QString, Closing> m_closing;
   // A list is on its way; the thread's events since it was asked for, which it may predate.
   bool m_listing = false;
   QList<QJsonObject> m_early;

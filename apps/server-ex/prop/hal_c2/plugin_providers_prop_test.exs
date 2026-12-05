@@ -47,7 +47,7 @@ defmodule HalC2.PluginProvidersPropTest do
 
   setup do
     saved =
-      for key <- [:bundled_plugins, :settings_check_ms],
+      for key <- [:bundled_plugins, :bundled_packages, :settings_check_ms],
           do: {key, Application.fetch_env(:hal_c2, key)}
 
     on_exit(fn ->
@@ -87,6 +87,7 @@ defmodule HalC2.PluginProvidersPropTest do
     Process.delete({__MODULE__, :problems})
     Application.put_env(:hal_c2, :settings_check_ms, nil)
     Application.put_env(:hal_c2, :bundled_plugins, [])
+    Application.put_env(:hal_c2, :bundled_packages, [])
     HalC2.Prop.scratch_home("plugin-providers")
     File.mkdir_p!(plugins_dir())
     HalC2.Prop.start_services([HalC2.Settings, Plugins])

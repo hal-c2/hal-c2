@@ -16,7 +16,11 @@
 #   https://github.com/pingdotgg/t3code/pull/15502
 #   https://github.com/pingdotgg/t3code/pull/28698
 
-@priority-low
+# Dictation is the dictation plugin's (@plugin-dictation,
+# features/plugins/dictation.feature): with it off or absent the composer
+# offers no microphone, and the core works without it.
+
+@priority-low @plugin-dictation
 Feature: Dictating a message
   The user can speak a message into the composer. Dictation only ever edits the draft; the
   user always reviews and sends it themselves.

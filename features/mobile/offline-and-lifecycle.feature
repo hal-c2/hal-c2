@@ -397,7 +397,7 @@ Feature: Staying useful through backgrounding and bad connections
     When "Fix checkout" is deleted on another device
     Then the user is told the thread was deleted or is no longer available
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: Messages written offline are sent in order once the connection returns
     Given "My MacBook" is unreachable
     When the user sends "first" and then "second" in "Fix checkout"
@@ -413,7 +413,7 @@ Feature: Staying useful through backgrounding and bad connections
     Then "first" is shown at the bottom of "Fix checkout" as waiting to send
     And "Fix checkout" stays selected in the sidebar
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A message the environment rejects after reconnecting is kept for the user
     Given the user sent "first" while offline
     And the environment rejects "first" when the connection returns
@@ -479,7 +479,7 @@ Feature: Staying useful through backgrounding and bad connections
     And the user opens the app again
     Then the draft in "Fix checkout" still reads "add a test"
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: Messages waiting to send survive the app being closed
     Given "My MacBook" is unreachable
     And the user sent "add a test" in "Fix checkout"
@@ -489,7 +489,7 @@ Feature: Staying useful through backgrounding and bad connections
     When "My MacBook" becomes reachable
     Then "add a test" is sent
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A dropped connection never discards a message waiting to send
     Given the user sent "add a test" in "Fix checkout"
     And the connection to "My MacBook" drops before it answers
@@ -504,7 +504,7 @@ Feature: Staying useful through backgrounding and bad connections
     Then the task is not created a second time
     And the task is no longer listed as pending
 
-  @mobile
+  @mobile @backlog-mobile
   Scenario: A message for a thread that no longer exists is dropped
     Given the user sent "add a test" to "Fix checkout" while offline
     And "Fix checkout" was deleted from another device
@@ -512,13 +512,13 @@ Feature: Staying useful through backgrounding and bad connections
     Then "add a test" is not sent
     And "add a test" is no longer waiting to send
 
-  @mobile
+  @mobile @backlog-mobile
   Scenario: A message is not judged missing before the thread list has loaded
     Given the user sent "add a test" to "Fix checkout" while offline
     And "My MacBook" has reconnected but its thread list has not arrived
     Then "add a test" keeps waiting to send
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A refused message joins what the user has typed in the draft since
     Given the user sent "add a test" in "Fix checkout" while offline
     And the user has typed "also check lint" in the draft of "Fix checkout" since
@@ -633,7 +633,7 @@ Feature: Staying useful through backgrounding and bad connections
     Then "add a test" and the photo are back in the draft of "Fix checkout"
     And the user is told the reason the environment gave
 
-  @mobile
+  @mobile @backlog-mobile
   Scenario: A thread's stuck message does not hold up another thread
     Given "add a test" in "Fix checkout" cannot be sent yet
     And "update the readme" is waiting in "Docs pass" on the same environment
@@ -678,7 +678,7 @@ Feature: Staying useful through backgrounding and bad connections
     Then "add a test", the photo and the model choice are in the composer of "Fix checkout"
     And "add a test" is no longer waiting to send
 
-  @mobile
+  @mobile @backlog-mobile
   Scenario: A message that is being sent cannot be pulled back
     Given the phone is sending "add a test" to "My MacBook"
     When the user tries to edit it

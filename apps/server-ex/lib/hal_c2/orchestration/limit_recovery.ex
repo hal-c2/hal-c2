@@ -66,8 +66,13 @@ defmodule HalC2.Orchestration.LimitRecovery do
         fn {{_mc, thread_id}, _row} -> thread_id end
       )
 
-    for {{_mc, thread_id}, {"thread", _row}} <- limited,
+    for {{_mc, thread_id}, {"thread", row}} <- limited,
         Application.get_env(:hal_c2, :auto_actions, true),
+        # The row is the thread's shell, so it rules out what needs nothing (most limited
+        # threads, long settled) without reading the stream: a read every sweep kept
+        # every such stream loaded, and copied it, for as long as the MC ran. A row
+        # trailing its stream is caught up with by a later sweep.
+        command(row, auto_resume, now_ms, snooze) != nil,
         # Rows trail their streams; decide on the thread as it is now.
         state = HalC2.Streams.state(thread_id),
         shell = HalC2.Projection.Shell.thread_shell(state),

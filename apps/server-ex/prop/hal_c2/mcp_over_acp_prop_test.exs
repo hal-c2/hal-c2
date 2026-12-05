@@ -2,10 +2,11 @@ defmodule HalC2.McpOverAcpPropTest do
   @moduledoc """
   `HalC2.Mcp.OverAcp` against a model of its promises: only the `"hal-c2"`
   server connects, at most 16 connections are open at once, a message or
-  disconnect on a connection that is not open is refused, and disposing of
-  the bridge closes every connection. The transport is a stub answering
-  `ping` and `initialize`; a handle (an integer) names each connection the
-  bridge opened, so a counterexample reads `ping(3)`.
+  disconnect on a connection that is not open is refused, disposing of
+  the bridge closes every connection, and its formatted status (with
+  `:sys.log/2` recording every event) never shows the bearer it holds. The
+  transport is a stub answering `ping` and `initialize`; a handle (an integer)
+  names each connection the bridge opened, so a counterexample reads `ping(3)`.
   """
 
   use ExUnit.Case, async: false
@@ -13,6 +14,8 @@ defmodule HalC2.McpOverAcpPropTest do
   use PropCheck.StateM
 
   @moduletag timeout: :infinity
+
+  @bearer "Bearer prop-secret-bearer"
 
   property "connections keep their promises", numtests: HalC2.Prop.numtests(100), max_size: 50 do
     forall cmds <- commands(__MODULE__) do
@@ -23,11 +26,12 @@ defmodule HalC2.McpOverAcpPropTest do
         {:ok, bridge} =
           HalC2.Mcp.OverAcp.start_link(
             endpoint: "http://mc.invalid/mcp",
-            authorization: "Bearer test",
+            authorization: @bearer,
             post: &post/4,
             delete: fn _endpoint, _headers -> {:ok, 200} end
           )
 
+        :ok = :sys.log(bridge, true)
         Agent.update(registry, &%{&1 | bridge: bridge})
         {history, state, result} = run_commands(__MODULE__, cmds)
         if Process.alive?(bridge), do: GenServer.stop(bridge)
@@ -95,6 +99,27 @@ defmodule HalC2.McpOverAcpPropTest do
     HalC2.Mcp.OverAcp.dispose(bridge)
   end
 
+  # The credential every state in the status holds, and whether the bearer shows
+  # anywhere in it: the part `format_status/1` shapes, which a crash report prints
+  # too (the raw sys debug log beside it is the caller's own, as `:sys.get_state/1`).
+  def status do
+    registry = Process.get(:over_acp_registry)
+    bridge = Agent.get(registry, & &1.bridge)
+
+    {:status, ^bridge, _module, [_pdict, _sys, _parent, _debug, formatted]} =
+      :sys.get_status(bridge)
+
+    {credentials(formatted), inspect(formatted, limit: :infinity) =~ @bearer}
+  end
+
+  defp credentials(%{authorization: credential} = map),
+    do: [credential | map |> Map.delete(:authorization) |> Map.values() |> credentials()]
+
+  defp credentials(map) when is_map(map), do: map |> Map.values() |> credentials()
+  defp credentials([head | tail]), do: credentials(head) ++ credentials(tail)
+  defp credentials(tuple) when is_tuple(tuple), do: tuple |> Tuple.to_list() |> credentials()
+  defp credentials(_other), do: []
+
   # --- the model -------------------------------------------------------------------
 
   def initial_state, do: %{open: MapSet.new(), next: 1}
@@ -106,7 +131,8 @@ defmodule HalC2.McpOverAcpPropTest do
       {4, {:call, __MODULE__, :connect, [oneof(["hal-c2", "hal-c2", "other"])]}},
       {3, {:call, __MODULE__, :disconnect, [oneof(handles)]}},
       {3, {:call, __MODULE__, :ping, [oneof(handles)]}},
-      {1, {:call, __MODULE__, :dispose, []}}
+      {1, {:call, __MODULE__, :dispose, []}},
+      {1, {:call, __MODULE__, :status, []}}
     ])
   end
 
@@ -145,4 +171,7 @@ defmodule HalC2.McpOverAcpPropTest do
   end
 
   def postcondition(_state, {:call, _, :dispose, []}, result), do: result == :ok
+
+  def postcondition(_state, {:call, _, :status, []}, {credentials, bearer_shown?}),
+    do: credentials != [] and Enum.all?(credentials, &(&1 == :redacted)) and not bearer_shown?
 end

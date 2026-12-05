@@ -59,8 +59,23 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         ~w(unrecorded hand-over deadline try),
       "HalC2.Orchestration.TurnWatch handle_call {:driven?, _}" =>
         ~w(interrupt-driven interrupt-undriven),
-      "HalC2.Orchestration.TurnWatch handle_info {:DOWN, _, :process, _, _}" => ~w(gone try),
+      # A runtime that crashes with a turn left over hands TurnWatch its end as
+      # interrupted ([crash]'s `killed`).
+      "HalC2.Orchestration.TurnWatch handle_info {:DOWN, _, :process, _, _}" =>
+        ~w(gone try crash),
       "HalC2.Orchestration.TurnWatch handle_info {:retry, _}" => "try",
+      # TurnWatch watches a left-over turn from the stop's deadline until its end
+      # records, and tries again an end the store refused.
+      "HalC2.Orchestration.TurnWatch.watch_leftover/2" => "deadline",
+      "HalC2.Orchestration.TurnWatch.leftover_ended/3" => "leftover-end",
+      "HalC2.Orchestration.TurnWatch.leftover_recorded/2" => ~w(leftover-end leftover-retry),
+      "HalC2.Orchestration.TurnWatch handle_call {:watch_leftover, _, _, _}" => "deadline",
+      "HalC2.Orchestration.TurnWatch handle_cast {:leftover_ended, _, _, _}" =>
+        ~w(leftover-end leftover-retry),
+      "HalC2.Orchestration.TurnWatch handle_cast {:leftover_recorded, _, _}" =>
+        ~w(leftover-end leftover-retry),
+      "HalC2.Orchestration.TurnWatch handle_info {:retry_leftover, _}" => "leftover-retry",
+      "HalC2.Orchestration.TurnWatch handle_info {:leftover_attempted, _, _}" => "leftover-retry",
       # A try that recorded the run, its runtime gone meanwhile, starts the next.
       "HalC2.Orchestration.TurnWatch handle_info {:attempted, _, _}" =>
         ~w(commit answered attempt-failed try),
@@ -228,9 +243,15 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         {"goalStop goals", "overwritten", "a dry goal hold handing over its completed turn"},
         {"reend goals", "overwritten", "the run's end leaving a provider turn that ended"},
         {"noLeftoverRetry", "stale", "a left-over turn's refused end being tried again"},
-        {"noWatchHeld", "stale", "TurnWatch watching a runtime whose end it holds"},
-        {"noRecheck", "stale", "a try that recorded the run looking again at its runtime"},
-        {"releaseEarly", "stale", "TurnWatch watching a runtime until it hears the try's answer"}
+        {"noLeftoverWatch", "stale", "TurnWatch holding a left-over turn's end past its runtime"},
+        # TurnWatch watching a left-over turn backs these three up: each is shown with
+        # that watch off.
+        {"noWatchHeld off(noLeftoverWatch)", "stale",
+         "TurnWatch watching a runtime whose end it holds"},
+        {"noRecheck off(noLeftoverWatch)", "stale",
+         "a try that recorded the run looking again at its runtime"},
+        {"releaseEarly off(noLeftoverWatch)", "stale",
+         "TurnWatch watching a runtime until it hears the try's answer"}
       ] do
     [part | with] = String.split(part)
 

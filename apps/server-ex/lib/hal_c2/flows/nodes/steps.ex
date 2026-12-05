@@ -193,6 +193,159 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   end
 end
 
+defmodule HalC2.Flows.Nodes.AgentSend do
+  @moduledoc """
+  Sends a prompt and is done once it is sent: into the thread its config names
+  (queued after whatever that thread is doing), or as the first message of a
+  new thread in its project. It does not wait for the agent's turn — that is
+  `HalC2.Flows.Nodes.AgentRun`. A scheduled task is a flow of this node behind
+  a schedule trigger (`HalC2.ScheduledTasks`), and such a node's config also
+  carries the task's launch settings (`modelSelection`, `workspaceStrategy`,
+  `runtimeMode`, `interactionMode`, `createdBy`, `creationSource`), which the
+  scheduled tasks form edits and the node inspector leaves alone, and a
+  `scheduledTask` marker, which is what makes the flow a scheduled task. The
+  prompt is its `prompt` input when that is fed, else its config's.
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  alias HalC2.Orchestration
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "agent.send",
+      "label" => "Send a prompt",
+      "description" =>
+        "Sends the prompt into a thread, or starts a thread with it, and passes the thread on.",
+      "category" => "ai",
+      "role" => "step",
+      "inputs" => [
+        input("event", "Event", "event", true),
+        input("prompt", "Prompt", "text", true)
+      ],
+      "outputs" => [output("thread", "Thread", "thread"), output("text", "Sent", "text")],
+      "config" => [
+        setting("projectId", "Project", "text"),
+        setting("threadId", "Thread", "text", %{
+          "description" => "Send into this thread. Empty starts a new thread each run."
+        }),
+        setting("title", "New thread title", "text"),
+        setting("prompt", "Prompt", "longText")
+      ]
+    })
+  end
+
+  # A scheduled task's node holds the task's prompt and project, and the
+  # scheduled tasks view sends them as the contract's non-empty prompt and
+  # non-null project (`packages/contracts/src/scheduledTask.ts`); an edit
+  # that clears either is refused here rather than saved. A flow that is no
+  # task's keeps the looseness `run/3` allows (a prompt fed in, a thread
+  # named instead of a project).
+  @impl true
+  def validate(%{"scheduledTask" => true} = config) do
+    cond do
+      blank?(config["prompt"]) ->
+        {:error, "A scheduled task needs a prompt: write the prompt to send."}
+
+      blank?(config["projectId"]) ->
+        {:error, "A scheduled task needs a project: choose the project it runs in."}
+
+      true ->
+        :ok
+    end
+  end
+
+  def validate(_config), do: :ok
+
+  defp blank?(value), do: not (is_binary(value) and String.trim(value) != "")
+
+  @impl true
+  def run(inputs, config, ctx) do
+    prompt =
+      case inputs["prompt"] do
+        text when is_binary(text) and text != "" -> text
+        _ -> text(config, "prompt")
+      end
+
+    cond do
+      prompt == nil -> {:error, "Write the prompt to send, or feed it in."}
+      thread = text(config, "threadId") -> deliver(thread, prompt, config, ctx)
+      project = text(config, "projectId") -> launch(project, prompt, config, ctx)
+      true -> {:error, "Choose the thread to send into, or the project to start one in."}
+    end
+  end
+
+  # The thread is not named on the run here, unlike a launched one: a cancelled
+  # run stops the turn on a thread it names, and this thread is the user's,
+  # with turns of their own on it. A scheduled run stopped mid-send is cleaned
+  # up by its timer instead, by exactly this message's id
+  # (`HalC2.ScheduledTasks.cancel_flow_run/2`).
+  defp deliver(thread_id, prompt, config, ctx) do
+    %{
+      "type" => "message.dispatch",
+      "commandId" => command_id(ctx),
+      "threadId" => thread_id,
+      "messageId" => message_id(ctx),
+      "text" => prompt,
+      "attachments" => [],
+      "modelSelection" => config["modelSelection"],
+      "createdBy" => config["createdBy"] || "user",
+      "creationSource" => config["creationSource"],
+      "dispatchMode" => %{"type" => "queue_after_active"}
+    }
+    |> with_task(config, ctx)
+    |> Orchestration.dispatch()
+    |> sent(thread_id, prompt)
+  end
+
+  defp launch(project_id, prompt, config, ctx) do
+    thread_id = HalC2.Environment.uuid4()
+    ctx.thread.(thread_id)
+
+    initial =
+      %{"messageId" => message_id(ctx), "text" => prompt, "attachments" => []}
+      |> with_task(config, ctx)
+
+    Orchestration.launch_thread(%{
+      "commandId" => command_id(ctx),
+      "threadId" => thread_id,
+      "projectId" => project_id,
+      "title" => text(config, "title") || String.slice(prompt, 0, 60),
+      "modelSelection" => config["modelSelection"],
+      "runtimeMode" => config["runtimeMode"],
+      "interactionMode" => config["interactionMode"],
+      "workspaceStrategy" => config["workspaceStrategy"],
+      "createdBy" => config["createdBy"] || "user",
+      "creationSource" => config["creationSource"],
+      "initialMessage" => initial
+    })
+    |> sent(thread_id, prompt)
+  end
+
+  # A scheduled task's prompt carries its task's id (its flow's), as it always
+  # has; the clients mark such a message as the task's.
+  defp with_task(message, config, ctx) do
+    if config["scheduledTask"] == true,
+      do: Map.put(message, "scheduledTaskId", ctx.flow_id),
+      else: message
+  end
+
+  defp sent({:ok, _}, thread_id, prompt),
+    do: {:ok, %{"thread" => %{"threadId" => thread_id}, "text" => prompt}}
+
+  # The thread of a task that is gone: the user reads this, not the command's own id.
+  defp sent({:error, "unknown thread " <> _}, _thread_id, _prompt),
+    do: {:error, "Thread not found."}
+
+  defp sent({:error, %{"message" => message}}, _thread_id, _prompt), do: {:error, message}
+  defp sent({:error, reason}, _thread_id, _prompt) when is_binary(reason), do: {:error, reason}
+  defp sent(other, _thread_id, _prompt), do: {:error, inspect(other)}
+
+  defp command_id(ctx), do: "flow:#{ctx.run_id}:#{ctx.node_id}"
+  defp message_id(ctx), do: "flow-message:#{ctx.run_id}:#{ctx.node_id}"
+end
+
 defmodule HalC2.Flows.Nodes.ImageGenerate do
   @moduledoc "Makes an image from a prompt into a Space (`HalC2.Space.generate_image/3`)."
   @behaviour HalC2.Flows.NodeType

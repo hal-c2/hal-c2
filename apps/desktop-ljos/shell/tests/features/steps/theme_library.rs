@@ -1,5 +1,5 @@
 //! This device's theme library: the theme editor as the desktop draws it
-//! (packages/qml/HalC2/Bricks/ThemeEditor.qml over the themes controller's draft),
+//! (the Theme editor plugin's overlay part over the themes controller's draft),
 //! importing, exporting and removing themes
 //! (features/navigation/theme-editor.feature, environment-themes.feature),
 //! and the appearance rows that are colours or keys
@@ -250,9 +250,32 @@ fn type_into(world: &mut World, brick: &Brick, object_name: &str, typed: &str) -
     Ok(())
 }
 
-fn editor_qml() -> &'static str {
-    "import QtQuick\nimport HalC2.Bricks\n\
-     Item { width: 720; height: 760; property alias editor: editor; ThemeEditor { id: editor } }\n"
+/// The Theme editor plugin's real overlay part, loaded from its package and
+/// filling its host (the picking steps draw it through the real slot).
+fn part_qml() -> String {
+    format!(
+        "Loader {{ id: part; anchors.fill: parent; source: \"file://{}/ui/ThemeEditorOverlay.qml\" }}\n",
+        super::mc_plugin::package("theme-editor")
+    )
+}
+
+/// `part_qml` with the editor (and the importer, when asked) named on the
+/// root, as the steps read them.
+fn part_aliases(importer: bool) -> String {
+    let mut aliases = "property var editor: part.item ? part.item.editorPopup : null\n".to_owned();
+    if importer {
+        aliases += "property var importer: part.item ? part.item.importDialog : null\n";
+    }
+    aliases
+}
+
+fn editor_qml() -> String {
+    format!(
+        "import QtQuick\nimport HalC2.Bricks\n\
+         Item {{ width: 720; height: 760; {}{} }}\n",
+        part_aliases(false),
+        part_qml()
+    )
 }
 
 /// The editor over a bare window, as ShellWindow holds it.
@@ -261,7 +284,8 @@ fn editor(world: &mut World) -> Outcome<Brick> {
         .peek_part::<Shown>()
         .and_then(|shown| shown.0)
         .is_none();
-    let brick = shown_or(world, editor_qml(), 720.0, 760.0)?;
+    let qml = editor_qml();
+    let brick = shown_or(world, &qml, 720.0, 760.0)?;
     if fresh {
         world.wait_for_with(
             |w| opened(w, &brick, "editor"),
@@ -366,32 +390,35 @@ fn swatches(world: &World, item: ObjectId, found: &mut Vec<Qml>) {
     }
 }
 
-fn keyboard_qml() -> &'static str {
-    "import QtQuick\nimport QtQuick.Controls.Basic\nimport HalC2.Bricks\n\
-     Item { width: 720; height: 760; property alias editor: editor; property alias importer: importer\n\
-       TextArea { objectName: \"message\"; width: 200; height: 60; focus: true }\n\
-       ThemeEditor { id: editor }\n\
-       ThemeImportDialog { id: importer } }\n"
+fn keyboard_qml() -> String {
+    format!(
+        "import QtQuick\nimport QtQuick.Controls.Basic\nimport HalC2.Bricks\n\
+         Item {{ width: 720; height: 760; {}\
+           TextArea {{ objectName: \"message\"; width: 200; height: 60; focus: true }}\n\
+           {} }}\n",
+        part_aliases(true),
+        part_qml()
+    )
 }
 
 fn keyboard(world: &mut World) -> Outcome<Brick> {
-    shown_or(world, keyboard_qml(), 720.0, 760.0)
+    let qml = keyboard_qml();
+    shown_or(world, &qml, 720.0, 760.0)
 }
 
-fn inspected_qml() -> &'static str {
-    "import QtQuick\nimport HalC2.Bricks\n\
-     Item { width: 900; height: 700; property alias editor: editor\n\
-       Sidebar { width: 256; height: parent.height }\n\
-       ThemeEditor { id: editor; x: 300 }\n\
-       ThemeInspector { anchors.fill: parent } }\n"
-}
+/// A sidebar in the real ShellWindow, whose window.overlays slot draws the
+/// running plugin's overlay: the nesting the colour picker climbs in the app
+/// (a bare Loader is shallower and hid a picker that missed what it was on).
+const INSPECTED_QML: &str = "import QtQuick\nimport HalC2.Bricks\n\
+     ShellWindow { width: 900; height: 700; firstRunGate: false\n\
+       Sidebar { width: 256; height: parent.height } }\n";
 
 fn inspected(world: &mut World) -> Outcome<Brick> {
     let fresh = world
         .peek_part::<Shown>()
         .and_then(|shown| shown.0)
         .is_none();
-    let brick = shown_or(world, inspected_qml(), 900.0, 700.0)?;
+    let brick = shown_or(world, INSPECTED_QML, 900.0, 700.0)?;
     Ok(if fresh {
         takes_keys(world, brick)
     } else {
@@ -648,14 +675,29 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the user opens the theme editor and the import dialog",
         |world, _, _| {
-            Brick::show(
-                world,
+            let qml = format!(
                 "import QtQuick\nimport HalC2.Bricks\n\
-                 Item { width: 720; height: 760; property alias editor: editor; property alias importer: importer\n\
-                   ThemeEditor { id: editor; visible: true }\n\
-                   ThemeImportDialog { id: importer; visible: true } }\n",
-                720.0,
-                760.0,
+                 Item {{ width: 720; height: 760; {}{} }}\n",
+                part_aliases(true),
+                part_qml()
+            );
+            Brick::show(world, &qml, 720.0, 760.0)?;
+            // Opened as the user opens them: the editor's toggle, and
+            // Appearance's Import theme.
+            themes(world, |t, engine| {
+                t.set_editor_open(engine, true);
+                t.set_import_open(engine, true);
+            })?;
+            let brick = brick::shown(world)?;
+            world.wait_for_with(
+                |w| opened(w, &brick, "editor") && opened(w, &brick, "importer"),
+                |w| {
+                    format!(
+                        "both dialogs to open; the editor is {}, the import dialog {}",
+                        opened(w, &brick, "editor"),
+                        opened(w, &brick, "importer")
+                    )
+                },
             )
         },
     );
@@ -673,6 +715,7 @@ pub fn register(steps: &mut Steps) {
                 hex_of(surface)
             );
             for name in ["editor", "importer"] {
+                expect!(opened(world, &brick, name), "the {name} is closed");
                 let dialog = alias(world, &brick, name)?;
                 let Qml::Object(background) = read(world, dialog, "background") else {
                     fail!("the {name} has no background");
@@ -903,7 +946,7 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
 
-    // Picking a colour off the app: the editor over a sidebar, with the window's inspector.
+    // Picking a colour off the app: a sidebar in the window, the plugin's overlay over it.
     steps.step(
         "the user inspects the app and picks the sidebar",
         |world, _, _| {
@@ -1116,13 +1159,13 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| {
             use std::os::unix::fs::PermissionsExt;
             // The import dialog, which says why under its paste field.
-            Brick::show(
-                world,
-                "import QtQuick\nimport HalC2.Bricks\n\
-                 Item { ThemeImportDialog { Component.onCompleted: open() } }\n",
-                640.0,
-                520.0,
-            )?;
+            let qml = format!(
+                "import QtQuick\nimport HalC2.Bricks\nimport HalC2.Shell\n\
+                 Item {{ width: 640; height: 520; Component.onCompleted: Themes.importOpen = true\n\
+                   {} }}\n",
+                part_qml()
+            );
+            Brick::show(world, &qml, 640.0, 520.0)?;
             let body = pretty(&theme_file("Locked", IMPORTED_CANVAS, ""));
             let path = write_file(world, "locked.json", &body)?;
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0));

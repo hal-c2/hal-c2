@@ -44,4 +44,23 @@ defmodule HalC2.ScheduledTasksTest do
 
     assert Date.day_of_week(NaiveDateTime.to_date(local(next))) == 7
   end
+
+  test "a schedule trigger's config reads as the schedule a task saves" do
+    schedule = &HalC2.Flows.Nodes.Schedule.schedule/1
+
+    assert schedule.(%{}) == %{"type" => "interval", "everyMs" => 3_600_000}
+    assert schedule.(%{"everyMinutes" => 15}) == %{"type" => "interval", "everyMs" => 900_000}
+
+    # A count in milliseconds (the scheduled tasks form's) wins over minutes.
+    assert schedule.(%{"everyMinutes" => 15, "everyMs" => 90_000}) ==
+             %{"type" => "interval", "everyMs" => 90_000}
+
+    assert schedule.(%{"timeOfDay" => "09:30", "weekdays" => [1, "3", "x", 9]}) ==
+             %{"type" => "fixed_time", "timeOfDay" => "09:30", "weekdays" => [1, 3]}
+
+    # Every schedule a trigger can hold aims a next run, as a task's does.
+    for config <- [%{}, %{"everyMs" => 90_000}, %{"timeOfDay" => "09:30", "weekdays" => [1]}] do
+      assert ScheduledTasks.next_run(schedule.(config), @from) != nil
+    end
+  end
 end

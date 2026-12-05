@@ -362,9 +362,14 @@ defmodule HalC2.Steps.Platform.Upgrades do
   step "a peer in the cluster holds the target bundle", context do
     upgrade_url(@unreachable)
     {mc, peer} = Mc.cluster(context.mc)
-    context = %{context | mc: mc, clients: %{}} |> Map.put(:peer, peer)
+    context = %{context | mc: mc, clients: %{}} |> Map.put(:peer, peer) |> release_key()
     target = target()
     archive = Mc.bundle(mc, target)
+
+    # Held as a downloaded release is held: signed, under a key both MCs trust.
+    sign_release(context, archive)
+    public = HalC2.Minisign.public_key_file(context.release_key)
+    :ok = :erpc.call(peer.name, Application, :put_env, [:hal_c2, :minisign_public_key, public])
     :ok = :erpc.call(peer.name, Source, :put, [target, Upgrade.platform(), archive])
     refute File.exists?(cached(mc, target))
     Map.put(context, :target, target)
@@ -398,6 +403,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
     name = Path.basename(context.archive)
     File.cp!(context.archive, Path.join(context.served, name))
     File.cp!(context.archive <> ".sha256", Path.join(context.served, name <> ".sha256"))
+    sign_release(context, Path.join(context.served, name))
     upgrade_url("http://127.0.0.1:#{context.http_port}/hal-c2-mc-{version}-{platform}.tar.gz")
     refute File.exists?(cached(context.mc, context.target))
     context
@@ -425,6 +431,8 @@ defmodule HalC2.Steps.Platform.Upgrades do
       String.duplicate("0", 64) <> "  #{name}\n"
     )
 
+    sign_release(context, Path.join(context.served, name))
+
     upgrade_url("http://127.0.0.1:#{context.http_port}/hal-c2-mc-{version}-{platform}.tar.gz")
     Map.put(context, :version, Upgrade.version())
   end
@@ -432,6 +440,148 @@ defmodule HalC2.Steps.Platform.Upgrades do
   step "the update fails saying the bundle does not match its checksum", context do
     assert {:error, %{"reason" => reason}} = context.reply
     assert reason =~ "does not match its checksum"
+    refute File.exists?(cached(context.mc, context.target))
+    context
+  end
+
+  # --- release signatures -------------------------------------------------------------
+
+  step "a downloaded bundle with no release signature", context do
+    context = context |> bundle(%{}, [], false) |> serve()
+    name = Path.basename(context.archive)
+    File.cp!(context.archive, Path.join(context.served, name))
+    File.cp!(context.archive <> ".sha256", Path.join(context.served, name <> ".sha256"))
+    upgrade_url("http://127.0.0.1:#{context.http_port}/hal-c2-mc-{version}-{platform}.tar.gz")
+    Map.put(context, :version, Upgrade.version())
+  end
+
+  step "a downloaded bundle whose release signature does not match", context do
+    context = context |> bundle(%{}, [], false) |> serve()
+    name = Path.basename(context.archive)
+    File.cp!(context.archive, Path.join(context.served, name))
+    File.cp!(context.archive <> ".sha256", Path.join(context.served, name <> ".sha256"))
+
+    # A real signature, over other bytes.
+    other = Path.join(context.served, "other-bytes")
+    File.write!(other, "not the bundle")
+    comment = "timestamp:#{System.os_time(:second)}\tfile:#{name}"
+
+    File.write!(
+      Path.join(context.served, name <> ".minisig"),
+      HalC2.Minisign.sign_file(other, context.release_key, comment)
+    )
+
+    upgrade_url("http://127.0.0.1:#{context.http_port}/hal-c2-mc-{version}-{platform}.tar.gz")
+    Map.put(context, :version, Upgrade.version())
+  end
+
+  step "a downloaded bundle whose release signature names another version", context do
+    context = context |> bundle(%{}, [], false) |> serve()
+    name = Path.basename(context.archive)
+    File.cp!(context.archive, Path.join(context.served, name))
+    File.cp!(context.archive <> ".sha256", Path.join(context.served, name <> ".sha256"))
+
+    # A real signature over these very bytes, made for an older version's
+    # bundle file: the rollback shape, refused on the name alone.
+    older = HalC2.Upgrade.Source.file_name("0.0.1", Upgrade.platform())
+    comment = "timestamp:#{System.os_time(:second)}\tfile:#{older}"
+
+    File.write!(
+      Path.join(context.served, name <> ".minisig"),
+      HalC2.Minisign.sign_file(context.archive, context.release_key, comment)
+    )
+
+    upgrade_url("http://127.0.0.1:#{context.http_port}/hal-c2-mc-{version}-{platform}.tar.gz")
+    Map.put(context, :version, Upgrade.version())
+  end
+
+  step "the update fails saying no release signature came with the bundle", context do
+    assert {:error, %{"reason" => reason}} = context.reply
+    assert reason =~ "no signature"
+    refute File.exists?(cached(context.mc, context.target))
+    context
+  end
+
+  step "the update fails saying the signature does not match", context do
+    assert {:error, %{"reason" => reason}} = context.reply
+    assert reason =~ "does not match"
+    refute File.exists?(cached(context.mc, context.target))
+    context
+  end
+
+  step "the update fails saying the signature was made for another version", context do
+    assert {:error, %{"reason" => reason}} = context.reply
+    assert reason =~ "was made for hal-c2-mc-0.0.1-"
+    refute File.exists?(cached(context.mc, context.target))
+    context
+  end
+
+  step "an unsigned bundle of a published version standing in the MC's cache", context do
+    upgrade_url(@unreachable)
+    context = bundle(context, %{}, [], false)
+    target = cached(context.mc, context.target)
+    File.mkdir_p!(Path.dirname(target))
+    File.cp!(context.archive, target)
+    File.write!(target <> ".sha256", sha256(context.archive))
+    Map.put(context, :version, Upgrade.version())
+  end
+
+  step "the update fails and installs nothing", context do
+    assert {:error, %{"reason" => _reason}} = context.reply
+    assert Upgrade.version() == context.version
+    context
+  end
+
+  step "the bundle is not offered to peers", context do
+    assert Source.offer(context.target, Upgrade.platform()) == nil
+    context
+  end
+
+  step "a checkout-built version's unsigned bundle standing in the MC's cache", context do
+    upgrade_url(@unreachable)
+    %Version{major: major, minor: minor, patch: patch} = Version.parse!(Upgrade.version())
+    version = "#{major}.#{minor}.#{patch + 1}-local.steps#{System.unique_integer([:positive])}"
+    archive = Mc.bundle(context.mc, version, %{}, [])
+
+    target =
+      Path.join([
+        context.mc.home,
+        "upgrades",
+        version,
+        Source.file_name(version, Upgrade.platform())
+      ])
+
+    File.mkdir_p!(Path.dirname(target))
+    File.cp!(archive, target)
+    File.write!(target <> ".sha256", sha256(archive))
+    Map.put(context, :target, version)
+  end
+
+  step "it is fetched without a signature and offered as it is", context do
+    assert {:ok, _dir} = Source.fetch(context.target, Upgrade.platform())
+    assert %{"sha256" => _} = Source.offer(context.target, Upgrade.platform())
+    context
+  end
+
+  step "a release location whose bundle is over the size limit", context do
+    context = context |> bundle(%{}, [], false) |> serve()
+    name = Path.basename(context.archive)
+    File.cp!(context.archive, Path.join(context.served, name))
+    File.cp!(context.archive <> ".sha256", Path.join(context.served, name <> ".sha256"))
+    sign_release(context, Path.join(context.served, name))
+    Application.put_env(:hal_c2, :upgrade_max_archive_bytes, 10)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Application.delete_env(:hal_c2, :upgrade_max_archive_bytes)
+    end)
+
+    upgrade_url("http://127.0.0.1:#{context.http_port}/hal-c2-mc-{version}-{platform}.tar.gz")
+    Map.put(context, :version, Upgrade.version())
+  end
+
+  step "the update fails saying the bundle is larger than the limit", context do
+    assert {:error, %{"reason" => reason}} = context.reply
+    assert reason =~ "larger than 10 bytes"
     refute File.exists?(cached(context.mc, context.target))
     context
   end
@@ -449,6 +599,18 @@ defmodule HalC2.Steps.Platform.Upgrades do
     platform = Upgrade.platform()
     File.cp!(context.archive, Path.join(dir, "#{platform}.tgz"))
     File.cp!(context.archive <> ".sha256", Path.join(dir, "#{platform}.tgz.sha256"))
+
+    # The mirror serves the genuine asset under its own path; its
+    # signature still names the published bundle file, as the release's does.
+    named = HalC2.Upgrade.Source.file_name(context.target, platform)
+    comment = "timestamp:#{System.os_time(:second)}\tfile:#{named}"
+    mirror = Path.join(dir, "#{platform}.tgz")
+
+    File.write!(
+      mirror <> ".minisig",
+      HalC2.Minisign.sign_file(mirror, context.release_key, comment)
+    )
+
     upgrade_url("http://127.0.0.1:#{context.http_port}/mirror/{version}/{platform}.tgz")
     context
   end
@@ -470,7 +632,8 @@ defmodule HalC2.Steps.Platform.Upgrades do
     {_mc, c} = Mc.cluster(mc)
     context = %{context | mc: mc, clients: %{}}
     for peer <- [b, c], do: peer_release(peer)
-    target = target()
+    # Built from a checkout, as `mix hal_c2.upgrade` builds it: a local version.
+    target = String.replace(target(), "-t", "-local.t")
     archive = Mc.bundle(mc, target)
     mcs = [node(), b.name, c.name]
     replies = Mix.Tasks.HalC2.Upgrade.roll_out(mcs, archive)
@@ -612,7 +775,19 @@ defmodule HalC2.Steps.Platform.Upgrades do
   end
 
   step "a bundle on this machine the MC has not seen", context do
-    bundle(context, %{}, [Mc.variant(HalC2.JsonRpc.Connection)], false)
+    context = bundle(context, %{}, [Mc.variant(HalC2.JsonRpc.Connection)], false)
+
+    # Signed, as a downloaded release bundle is, under a key every MC in
+    # the scenario trusts: clustered MCs may take it from this one.
+    context = release_key(context)
+    sign_release(context, context.archive)
+
+    if peer = context[:peer] do
+      public = HalC2.Minisign.public_key_file(context.release_key)
+      :ok = :erpc.call(peer.name, Application, :put_env, [:hal_c2, :minisign_public_key, public])
+    end
+
+    context
   end
 
   step "the MC already unpacked a bundle of the target version", context do
@@ -1488,17 +1663,20 @@ defmodule HalC2.Steps.Platform.Upgrades do
   # the bundle and hangs up, `{:slow, chunks, ms}` sends it in `chunks` pieces `ms`
   # apart, `:stall` sends its first piece and then nothing. Checksums come at once.
   defp release_server(context, mode) do
+    context = release_key(context)
+    sign_release(context, context.archive)
     {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, port} = :inet.port(listen)
     body = File.read!(context.archive)
     sum = File.read!(context.archive <> ".sha256")
-    server = spawn(fn -> serve_release(listen, body, sum, mode, []) end)
+    signature = File.read!(context.archive <> ".minisig")
+    server = spawn(fn -> serve_release(listen, body, sum, signature, mode, []) end)
     :ok = :gen_tcp.controlling_process(listen, server)
     ExUnit.Callbacks.on_exit(fn -> Process.exit(server, :kill) end)
     upgrade_url("http://127.0.0.1:#{port}/hal-c2-mc-{version}-{platform}.tar.gz")
   end
 
-  defp serve_release(listen, body, sum, mode, held) do
+  defp serve_release(listen, body, sum, signature, mode, held) do
     {:ok, socket} = :gen_tcp.accept(listen)
     {:ok, request} = read_request(socket, "")
     head = &"HTTP/1.1 200 OK\r\nContent-Length: #{&1}\r\nConnection: close\r\n\r\n"
@@ -1506,6 +1684,10 @@ defmodule HalC2.Steps.Platform.Upgrades do
     cond do
       request =~ ".sha256 " ->
         :gen_tcp.send(socket, [head.(byte_size(sum)), sum])
+        :gen_tcp.close(socket)
+
+      request =~ ".minisig " ->
+        :gen_tcp.send(socket, [head.(byte_size(signature)), signature])
         :gen_tcp.close(socket)
 
       mode == :cut ->
@@ -1528,7 +1710,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
         :gen_tcp.close(socket)
     end
 
-    serve_release(listen, body, sum, mode, [socket | held])
+    serve_release(listen, body, sum, signature, mode, [socket | held])
   end
 
   defp send_slowly(socket, body, size, _ms) when byte_size(body) <= size,
@@ -1664,6 +1846,9 @@ defmodule HalC2.Steps.Platform.Upgrades do
     |> JSON.decode!()
   end
 
+  defp sha256(path),
+    do: Base.encode16(:crypto.hash(:sha256, File.read!(path)), case: :lower)
+
   defp cached(%{home: home}, target),
     do: Path.join([home, "upgrades", target, Source.file_name(target, Upgrade.platform())])
 
@@ -1735,8 +1920,11 @@ defmodule HalC2.Steps.Platform.Upgrades do
   end
 
   # A static file server on loopback for release locations: `served` (its directory)
-  # and `http_port`.
+  # and `http_port`. A release location is a published one, so bundles it
+  # serves are signed with the scenario's release key (`release_key/1`),
+  # which the MC trusts for the scenario.
   defp serve(context) do
+    context = release_key(context)
     {:ok, _} = Application.ensure_all_started(:inets)
     dir = Mc.tmp_dir(context.mc, "served")
 
@@ -1751,6 +1939,31 @@ defmodule HalC2.Steps.Platform.Upgrades do
 
     ExUnit.Callbacks.on_exit(fn -> :inets.stop(:httpd, pid) end)
     Map.merge(context, %{served: dir, http_port: :httpd.info(pid)[:port]})
+  end
+
+  # The scenario's throwaway release key in the context, trusted by the MC
+  # while the scenario runs.
+  defp release_key(%{release_key: _} = context), do: context
+
+  defp release_key(context) do
+    key = HalC2.Minisign.generate_key()
+    trusted = Application.get_env(:hal_c2, :minisign_public_key)
+    Application.put_env(:hal_c2, :minisign_public_key, HalC2.Minisign.public_key_file(key))
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if trusted,
+        do: Application.put_env(:hal_c2, :minisign_public_key, trusted),
+        else: Application.delete_env(:hal_c2, :minisign_public_key)
+    end)
+
+    Map.put(context, :release_key, key)
+  end
+
+  # The signature over the file at `path`, written beside it as downloads
+  # keep it there.
+  defp sign_release(context, path) do
+    comment = "timestamp:#{System.os_time(:second)}\tfile:#{Path.basename(path)}"
+    File.write!(path <> ".minisig", HalC2.Minisign.sign_file(path, context.release_key, comment))
   end
 
   # A module compiled in the scenario with a process blocked inside it. With `:old`

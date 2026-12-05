@@ -1,10 +1,14 @@
 defmodule HalC2.ScheduledTasksPropTest do
   @moduledoc """
-  `HalC2.ScheduledTasks` against a model of its tasks and the clock. Time is the
+  `HalC2.ScheduledTasks` against a model of its tasks and the clock. A task is
+  a flow now, so the case runs the timer beside the flows, and the model's
+  task is what the view over those flows (`list/1`) shows. Time is the
   model's: the service's clock reads a value the commands move, and a tick is sent by
   hand, so a run is due when the model says and never when a timer happens to fire.
   Runs go to a fake that reports each firing to the test, so "fires exactly once"
-  is counted, not slept on.
+  is counted, not slept on. The fake is handed the fired record (the task's
+  timer record) and reads its prompt from the view, as the flow would read
+  its sending node's.
 
   The promises modelled: the next run of an interval is its period after now and of a
   fixed time is the next wall-clock slot on a permitted weekday; a due task fires once
@@ -17,6 +21,22 @@ defmodule HalC2.ScheduledTasksPropTest do
   timed out (the cap is shortened here) and recorded as failed, answering a
   caller waiting on it and leaving the task free to run again; everything
   survives a restart, and a restart that slept through due times fires them once.
+  An edit of a task's sending node in the flow editor that clears its prompt
+  or its project, or of its schedule that gives it an interval under a
+  minute, is refused, leaving the task as it was. A flow-editor edit of the
+  prompt interleaved with partial saves (which carry no prompt) is kept:
+  a partial save sends the node only the fields it carries, so it never
+  writes the prompt its read of the task held back over the editor's. And
+  re-running the
+  move of saved tasks into flows changes nothing — in particular a paused
+  task stays paused. (A move interrupted between its record's conversion
+  and its flow turning on starts from a saved record this model has none
+  of; `test/hal_c2/scheduled_tasks_flows_test.exs` covers it.) A
+  whole-view snapshot of the watchers' list (`refresh_all/0`'s) taken
+  before a task's change and submitted after it is stale: it drops
+  nothing and tells nobody, and so is one in flight while a flow that
+  is no task in the view is removed from it. A fresh snapshot that
+  changes nothing tells nobody either.
 
   The clock stays inside June 2026 so the wall clock has no daylight-saving change, in
   whatever zone the machine is in.
@@ -53,7 +73,7 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   defp setup do
-    HalC2.Prop.scratch_home("scheduled-tasks")
+    home = HalC2.Prop.scratch_home("scheduled-tasks")
     Application.delete_env(:hal_c2, :auto_actions)
     :persistent_term.put(@clock, DateTime.to_unix(@start, :millisecond))
 
@@ -71,7 +91,9 @@ defmodule HalC2.ScheduledTasksPropTest do
 
     test = self()
 
-    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn task, key ->
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn record, key ->
+      {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
+      task = Enum.find(tasks, &(&1["id"] == record["flow"]["flowId"]))
       send(test, {:fired, task["id"], key})
 
       case task["prompt"] do
@@ -92,7 +114,13 @@ defmodule HalC2.ScheduledTasksPropTest do
       end
     end)
 
-    HalC2.Prop.start_services([ScheduledTasks])
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams,
+      ScheduledTasks,
+      HalC2.Flows.Supervisor
+    ])
+
     {:ok, _} = ScheduledTasks.subscribe(self())
   end
 
@@ -129,17 +157,26 @@ defmodule HalC2.ScheduledTasksPropTest do
       [
         {6,
          {:call, __MODULE__, :upsert, [ids, schedule(), boolean_enabled(), prompt(), existing()]}},
+        {3, {:call, __MODULE__, :partial_upsert, [ids]}},
         {3, {:call, __MODULE__, :set_enabled, [ids, boolean_enabled()]}},
         {2, {:call, __MODULE__, :delete, [ids]}},
         {3, {:call, __MODULE__, :run_now, [ids]}},
         {8, {:call, __MODULE__, :advance, [delta(state)]}},
         {2, {:call, __MODULE__, :restart_after, [oneof([0, 5_000, 1_800_000, 7_200_000])]}},
         {2, {:call, __MODULE__, :set_auto, [boolean()]}},
-        {1, {:call, __MODULE__, :list, []}}
+        {1, {:call, __MODULE__, :list, []}},
+        {1, {:call, __MODULE__, :migrate, []}},
+        {2, {:call, __MODULE__, :unchanged_refresh, []}},
+        {2, {:call, __MODULE__, :absent_removal, []}}
       ] ++
         if(known == [],
           do: [],
-          else: [{4, {:call, __MODULE__, :run_now, [oneof(known)]}}]
+          else: [
+            {4, {:call, __MODULE__, :run_now, [oneof(known)]}},
+            {2, {:call, __MODULE__, :bad_edit, [oneof(known)]}},
+            {3, {:call, __MODULE__, :edit_prompt, [oneof(known), oneof(["ok", "fail"])]}},
+            {2, {:call, __MODULE__, :stale_refresh, [oneof(known)]}}
+          ]
         )
     )
   end
@@ -185,9 +222,20 @@ defmodule HalC2.ScheduledTasksPropTest do
     end
   end
 
+  # A stale refresh renames a task's flow, so it needs the task to still
+  # exist once shrinking has dropped the call that saved it.
+  def precondition(state, {:call, _, :stale_refresh, [id]}), do: Map.has_key?(state.tasks, id)
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :upsert, args}), do: upsert_model(state, args)
+
+  # The flow editor's prompt is the task's, until a save that carries one.
+  def next_state(state, _result, {:call, _, :edit_prompt, [id, prompt]}) do
+    case state.tasks[id] do
+      nil -> state
+      task -> put_in(state.tasks[id], %{task | prompt: prompt})
+    end
+  end
 
   def next_state(state, _result, {:call, _, :set_enabled, [id, enabled]}) do
     case state.tasks[id] do
@@ -342,10 +390,14 @@ defmodule HalC2.ScheduledTasksPropTest do
     end)
   end
 
-  # What a client sees of a task, from the model and from the service.
+  # What a client sees of a task, from the model and from the service, with
+  # the prompt and on/off state its flow holds read straight from the flow:
+  # the view and the flow behind it must agree.
   defp view(state) do
     for {id, task} <- Enum.sort(state.tasks),
-        do: {id, task.enabled, task.next && iso(task.next), task.status, task.count}
+        do:
+          {id, task.enabled, task.next && iso(task.next), task.status, task.count, task.prompt,
+           task.prompt, task.enabled}
   end
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
@@ -382,6 +434,64 @@ defmodule HalC2.ScheduledTasksPropTest do
       else: match?({:ok, _}, result)
   end
 
+  # A partial save of a saved task keeps everything it does not carry;
+  # of no task it is refused up front (it carries neither prompt nor
+  # project) and makes nothing.
+  defp ok?(state, {:call, _, :partial_upsert, [id]}, result) do
+    if state.tasks[id] == nil,
+      do: match?({:error, %{"_tag" => "ScheduledTaskError"}}, result),
+      else: match?({:ok, %{"task" => %{"id" => ^id}}}, result)
+  end
+
+  defp ok?(state, {:call, _, :edit_prompt, [id, _prompt]}, result) do
+    if state.tasks[id] == nil,
+      do: result == :gone,
+      else: match?({:ok, _}, result)
+  end
+
+  defp ok?(state, {:call, _, :bad_edit, [id]}, result) do
+    if state.tasks[id] == nil,
+      do: result == :gone,
+      else: match?({:refused, {:error, _}, {:error, _}, {:error, _}}, result)
+  end
+
+  # The snapshot a removal the view never held staled told nobody, and a
+  # watcher is still answered with every task.
+  defp ok?(state, {:call, _, :absent_removal, []}, result) do
+    case result do
+      {:absent_removal, :stale, false, watcher_ids} ->
+        Enum.sort(watcher_ids) == Enum.sort(Map.keys(state.tasks))
+
+      _ ->
+        false
+    end
+  end
+
+  # The stale snapshot was refused and told nobody, and what a watcher is
+  # answered with still holds every task, the renamed one under its new
+  # title rather than the snapshot's.
+  defp ok?(state, {:call, _, :stale_refresh, [id]}, result) do
+    case result do
+      {:stale_refresh, :stale, snapshot_title, watcher, false} ->
+        Enum.sort(for {task_id, _} <- watcher, do: task_id) ==
+          Enum.sort(Map.keys(state.tasks)) and
+          Map.new(watcher)[id] not in [nil, snapshot_title]
+
+      _ ->
+        false
+    end
+  end
+
+  defp ok?(state, {:call, _, :unchanged_refresh, []}, result) do
+    case result do
+      {:unchanged_refresh, :ok, false, watcher_ids} ->
+        Enum.sort(watcher_ids) == Enum.sort(Map.keys(state.tasks))
+
+      _ ->
+        false
+    end
+  end
+
   defp ok?(_state, _call, result), do: result == :ok
 
   # --- system under test --------------------------------------------------------
@@ -391,10 +501,34 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   defp view_of(tasks) do
-    for task <- Enum.sort_by(tasks, & &1["id"]),
-        do:
-          {task["id"], task["enabled"], task["nextRunAt"], task["lastRunStatus"],
-           task["runCount"]}
+    for task <- Enum.sort_by(tasks, & &1["id"]) do
+      {prompt, enabled} = flow_behind(task["id"])
+
+      {task["id"], task["enabled"], task["nextRunAt"], task["lastRunStatus"], task["runCount"],
+       task["prompt"], prompt, enabled}
+    end
+  end
+
+  # The prompt and on/off state of the flow behind a listed task.
+  defp flow_behind(id) do
+    case HalC2.Flows.get(id) do
+      nil ->
+        {nil, nil}
+
+      flow ->
+        send =
+          flow["id"]
+          |> HalC2.Flows.stream_id()
+          |> HalC2.Streams.state()
+          |> HalC2.Flows.graph()
+          |> Map.get(:nodes)
+          |> Map.values()
+          |> Enum.find(
+            &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+          )
+
+        {send && (send["config"] || %{})["prompt"], flow["enabled"]}
+    end
   end
 
   defp finish({result, tasks}), do: {result, tasks, fired()}
@@ -425,6 +559,17 @@ defmodule HalC2.ScheduledTasksPropTest do
     input |> ScheduledTasks.upsert() |> wrap() |> finish()
   end
 
+  # A save carrying none of the fields the model holds: a saved task
+  # keeps them all, and no task is made from it.
+  def partial_upsert(id) do
+    flush()
+
+    %{"id" => id, "runtimeMode" => "full-access", "threadId" => nil}
+    |> ScheduledTasks.upsert()
+    |> wrap()
+    |> finish()
+  end
+
   def set_enabled(id, enabled) do
     flush()
     %{"id" => id, "enabled" => enabled} |> ScheduledTasks.set_enabled() |> wrap() |> finish()
@@ -445,6 +590,170 @@ defmodule HalC2.ScheduledTasksPropTest do
     flush()
     {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
     {:ok, view_of(tasks), []}
+  end
+
+  # The move of saved tasks into flows, run again: nothing here is a saved
+  # task, and nothing it converted is awaiting its flow, so nothing changes.
+  def migrate do
+    flush()
+    :ok = HalC2.Flows.migrate_scheduled_tasks()
+
+    {:ok, tasks} =
+      ScheduledTasks.list() |> then(fn {:ok, %{"tasks" => t}} -> {:ok, view_of(t)} end)
+
+    {:ok, tasks, []}
+  end
+
+  defp nodes_of(id) do
+    case HalC2.Flows.get(id) do
+      nil ->
+        []
+
+      _flow ->
+        id
+        |> HalC2.Flows.stream_id()
+        |> HalC2.Streams.state()
+        |> HalC2.Flows.graph()
+        |> Map.get(:nodes)
+        |> Map.values()
+    end
+  end
+
+  defp send_node_of(id) do
+    Enum.find(
+      nodes_of(id),
+      &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+    )
+  end
+
+  # The flow editor giving a task's sending node another prompt.
+  def edit_prompt(id, prompt) do
+    flush()
+
+    result =
+      case send_node_of(id) do
+        %{} = send ->
+          HalC2.Flows.update_node(%{
+            "flowId" => id,
+            "nodeId" => send["id"],
+            "config" => %{"prompt" => prompt}
+          })
+
+        _ ->
+          :gone
+      end
+
+    result |> wrap() |> finish()
+  end
+
+  # The flow editor emptying a task's prompt, then its project, then
+  # giving its schedule an interval under a minute: all refused.
+  def bad_edit(id) do
+    flush()
+
+    nodes = nodes_of(id)
+
+    send =
+      Enum.find(
+        nodes,
+        &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+      )
+
+    schedule = Enum.find(nodes, &(&1["type"] == "trigger.schedule"))
+
+    result =
+      case {send, schedule} do
+        {%{}, %{}} ->
+          edit = fn node, config ->
+            HalC2.Flows.update_node(%{
+              "flowId" => id,
+              "nodeId" => node["id"],
+              "config" => config
+            })
+          end
+
+          {:refused, edit.(send, %{"prompt" => ""}), edit.(send, %{"projectId" => nil}),
+           edit.(schedule, %{"everyMs" => 30_000, "timeOfDay" => nil})}
+
+        _ ->
+          :gone
+      end
+
+    result |> wrap() |> finish()
+  end
+
+  # A whole-view snapshot in flight while a flow that is no task in the
+  # view is removed from it, as a task deleted at startup is before its
+  # entry first reaches the view: the snapshot is stale, not applied.
+  def absent_removal do
+    flush()
+    :ok = ScheduledTasks.refresh_all()
+    flush()
+    generation = GenServer.call(ScheduledTasks, :view_generation)
+    snapshot = :sys.get_state(ScheduledTasks).view
+    :ok = ScheduledTasks.refresh_flow("no-such-flow")
+    reply = GenServer.call(ScheduledTasks, {:refresh_view, generation, snapshot})
+    told = told?()
+    {:ok, merged} = ScheduledTasks.subscribe(self())
+
+    {:absent_removal, reply, told, Enum.map(merged, & &1["id"])} |> wrap() |> finish()
+  end
+
+  # A whole-view snapshot taken before a task's change (its flow's
+  # rename, which the model's fields do not carry) and submitted after
+  # it, as the startup refresh's worker can submit one after a save.
+  # The settling `refresh_all/0` first brings the watchers' view up to
+  # the flows a restart left it without, in this process rather than
+  # the spawned worker's time.
+  def stale_refresh(id) do
+    flush()
+    :ok = ScheduledTasks.refresh_all()
+    flush()
+    generation = GenServer.call(ScheduledTasks, :view_generation)
+    snapshot = :sys.get_state(ScheduledTasks).view
+    snapshot_title = snapshot |> Enum.find(&(&1["id"] == id)) |> then(&(&1 && &1["title"]))
+    # The new name never repeats one this case renamed to before. The
+    # generation cannot name it: a restart counts it from nought again, so
+    # a later rename could land on the title the snapshot already holds —
+    # a rename to the same name changes nothing, stales nothing, and the
+    # snapshot below would rightly be answered `:ok`, not `:stale`.
+    {:ok, _} = HalC2.Flows.rename(id, "Renamed #{System.unique_integer([:positive])}")
+    flush()
+    reply = GenServer.call(ScheduledTasks, {:refresh_view, generation, snapshot})
+    told = told?()
+    {:ok, merged} = ScheduledTasks.subscribe(self())
+    watcher = for task <- merged, do: {task["id"], task["title"]}
+
+    {:stale_refresh, reply, snapshot_title, watcher, told} |> wrap() |> finish()
+  end
+
+  # A fresh whole-view snapshot that changes nothing, submitted by hand
+  # and through `refresh_all/0` itself.
+  def unchanged_refresh do
+    flush()
+    :ok = ScheduledTasks.refresh_all()
+    flush()
+    generation = GenServer.call(ScheduledTasks, :view_generation)
+    snapshot = :sys.get_state(ScheduledTasks).view
+    reply = GenServer.call(ScheduledTasks, {:refresh_view, generation, snapshot})
+    told = told?()
+    :ok = ScheduledTasks.refresh_all()
+    {:ok, merged} = ScheduledTasks.subscribe(self())
+
+    {:unchanged_refresh, reply, told or told?(), Enum.map(merged, & &1["id"])}
+    |> wrap()
+    |> finish()
+  end
+
+  # A telling is sent before the call that caused it is answered, from
+  # the same process, so it is already in this mailbox when the call
+  # returns: an empty mailbox here is a receipt, not a wait.
+  defp told? do
+    receive do
+      {:hal_c2_scheduled_tasks, _, _} -> true
+    after
+      0 -> false
+    end
   end
 
   # What HAL_C2_MC_NO_AUTO_ACTIONS sets when the MC starts.

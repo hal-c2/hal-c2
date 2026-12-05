@@ -13,7 +13,15 @@ folder to install it, or start your own from one of them.
 | [token-economizer](token-economizer/) | Spends fewer tokens on the same work: redirects an agent stuck in a loop, and turns tools a project never uses off at the next conversation. | turns, threads, runs, text generation                         |
 | [office](office/)                     | Your threads as people in a pixel-art office: who works, waits, talks to whom and asks you something.                                        | threads, turns                                                |
 | [memory](memory/)                     | Memory every agent shares, whatever its provider; outside content waits for your approval.                                                   | agent tools, turns, projects, threads                         |
+| [web-push](web-push/)                 | Carries the MC's alerts to the phones registered for push, encrypted for each phone, through its UnifiedPush distributor.                    | push registrations, flows                                     |
 | [cliproxyapi](cliproxyapi/)           | Runs CLIProxyAPI and routes Claude and Codex through it: several subscriptions taking turns, or your own API keys.                           | provider instances                                            |
+| [browser-import](browser-import/)     | Imports cookies from a browser already installed on the machine into a HAL-C2 browser profile.                                               | browser profiles                                              |
+| [observability](observability/)       | Monitor your own HAL-C2: a resource monitor page, and OTLP export of client trace spans to a collector of yours.                             | trace spans, resource samples                                 |
+| [dictation](dictation/)               | Voice input: a microphone beside the composer, and this machine transcribing recordings devices send it, with a program you name.            | speech backend, composer                                      |
+| [snapshot](snapshot/)                 | Snap Shot, bundled with every MC: a global shortcut captures the window in front into your draft. The desktop app does the capturing.        | global shortcuts, drafts                                      |
+| [github](github/)                     | GitHub hosting: pull request list, review, checks, stacks, actions and thread wakes (bundled, on by default).                                | git host                                                      |
+| [forgejo](forgejo/)                   | Forgejo hosting: pull request list, review and thread wakes (bundled, on by default).                                                        | git host                                                      |
+| [theme-editor](theme-editor/)         | Making your own themes: create, edit, duplicate, import, export and remove them, picking colours off the app. Bundled and on.                | this device's themes                                          |
 
 ## Writing one
 
@@ -40,6 +48,7 @@ What the MC lends a plugin, each behind a permission the user grants:
 - the MC's Slack connection: posting as the bot, and hearing mentions, replies and
   slash commands;
 - tools for agents, offered in HAL-C2's MCP server;
+- the user's browser profiles, to write cookies into (never to read back);
 - a data folder of its own, and topics its UI parts watch.
 
 The packages here use all of it, and their tests show how to test a plugin:

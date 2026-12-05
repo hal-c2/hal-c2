@@ -6127,6 +6127,7 @@ defmodule HalC2.Steps.Providers.Claude do
   # A schedule bound to the thread, run now as it would be when it comes due.
   step "a scheduled prompt comes due while the run is active", context do
     Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
     [run] = World.runs(context, @thread)
 
     {:ok, %{"task" => %{"id" => id}}} =
@@ -8290,13 +8291,6 @@ defmodule HalC2.Steps.Providers.Claude do
     starts = for %{"argv" => argv} <- World.provider_log(context, "claude"), do: argv
     assert ["--resume", fresh] in pairs(List.last(starts))
     context
-  end
-
-  defp release_claude(context) do
-    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
-    ref = Process.monitor(runtime)
-    :ok = GenServer.call(runtime, :release)
-    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
   end
 
   defp native_session(context) do

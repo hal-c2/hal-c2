@@ -14,10 +14,10 @@ launch HAL-C2 and configure providers afterwards.
 
 Each release publishes the MC as a single file for macOS on Apple Silicon
 (`darwin-arm64`) and for Linux on x86_64 (`linux-x64`) and arm64 (`linux-arm64`).
-Download `hal-c2-mc-<version>-<platform>` from
-[GitHub Releases](https://github.com/hal-c2/hal-c2/releases), where the releases
-named `mc-v<version>` hold it, beside its `.sha256`. It needs no Erlang or Elixir.
-Make it executable and run it:
+Download `hal-c2-mc-<version>-<platform>` from the `v<version>` release on
+[GitHub Releases](https://github.com/hal-c2/hal-c2/releases), where it sits
+beside its `.sha256` checksum and `.minisig` signature. It needs no Erlang or
+Elixir. Make it executable and run it:
 
 ```bash
 chmod +x hal-c2-mc-<version>-<platform>
@@ -49,6 +49,23 @@ An MC moves to a newer version from the client's update notice, and passes it on
 the other MCs in its cluster ([Updating HAL-C2](./updating.md)).
 
 There is no Windows or Intel Mac build yet.
+
+To check that a download is the one HAL-C2 published, verify its signature with
+[minisign](https://jedisct1.github.io/minisign/) against the public key in
+[`release/minisign.pub`](../../release/minisign.pub):
+
+```bash
+minisign -V -p minisign.pub -m hal-c2-mc-<version>-<platform>
+```
+
+Updates do this check themselves: an MC or desktop app installs a published
+release only when it is signed with that key, whether it came from GitHub, the
+MC's cache or another MC, and passes one on to its peers only with that
+signature. A bundle an operator sends an MC by hand (`mix hal_c2.upgrade`)
+needs no signature, since sending one already takes access to that MC. Such a
+build from a checkout has a `-local.` version and reaches the cluster's other
+MCs unsigned; an unsigned bundle of a published version stays on the MC it
+was sent to.
 
 ## Where HAL-C2 keeps its files
 
@@ -108,13 +125,19 @@ as it was.
 
 ## Desktop, terminal, and phone apps
 
-None of the clients has a download yet. To use one, run it from source: the
-[README](../../README.md#running-from-source) lists what to install, and
-`mise run release:install` builds the MC and the desktop app this machine
-can build (HAL-C2 Ljós) and installs them for your user; `release:install:mc`
-and `release:install:desktop-ljos` install one of them. A desktop app uses the MC already running on the same files, and
-starts the MC it carries when there is none. Link a
-phone or another computer to an MC with [remote access](./remote-access.md).
+The `v<version>` release also carries the desktop app, HAL-C2 Ljós:
+`hal-c2-ljos-<version>-linux-x64.AppImage` and
+`hal-c2-ljos-<version>-linux-arm64.AppImage` for Linux, and
+`hal-c2-ljos-<version>-macos-arm64.zip` for macOS on Apple Silicon, each with
+its `.minisig` signature. On Linux, make the AppImage executable and run it; on
+macOS, unzip it and move `HAL-C2 Ljós.app` to Applications. The app carries an
+MC, uses the one already running on the same files, and starts its own when
+there is none.
+
+The terminal and phone apps have no download yet. To use one, run it from
+source: the [README](../../README.md#running-from-source) lists what to install.
+Link a phone or another computer to an MC with
+[remote access](./remote-access.md).
 
 ## Providers
 

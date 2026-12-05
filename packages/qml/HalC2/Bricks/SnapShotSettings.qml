@@ -170,9 +170,14 @@ SettingsPage {
         ShellSwitch {
             objectName: "control"
             enabled: (snap.settings?.ready ?? false) && (snap.settings?.available ?? false) && !(snap.config?.busy ?? false)
+                && !(snap.wizard?.busy ?? false)
             checked: snap.settings?.switchOn ?? false
             Accessible.name: qsTr("SnapShots")
-            onToggled: Shell.dispatch("snapShot.enable", { on: checked })
+            onToggled: {
+                Shell.dispatch("snapShot.enable", { on: checked });
+                // A refusal leaves the state as it was, so nothing would move the switch back.
+                checked = Qt.binding(() => snap.settings?.switchOn ?? false);
+            }
         }
     }
 
@@ -452,6 +457,7 @@ SettingsPage {
                             required property var modelData
                             width: parent.width
                             text: (modelData.kind === "added" ? "+ " : modelData.kind === "removed" ? "- " : "  ") + modelData.text
+                            textFormat: Text.PlainText
                             color: modelData.kind === "added" ? Theme.palette.color("success", "#34d399")
                                  : modelData.kind === "removed" ? Theme.palette.color("destructive", "#f87171") : snap.muted
                             font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"

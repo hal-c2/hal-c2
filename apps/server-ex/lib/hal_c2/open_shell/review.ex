@@ -39,6 +39,10 @@ defmodule HalC2.OpenShell.Review do
   # On the review's own tmpfs (`HalC2.OpenShell.Policy.writable/0`).
   @workdir "/review/src"
   @bundle "/review/review.bundle"
+  # The largest bundle one review's host-side git may write, on its way to a
+  # sandbox whose tmpfs would not hold it either; tests name their own through
+  # the `:code_review_bundle_bytes` application setting.
+  @bundle_bytes 10 * 1024 * 1024 * 1024
   @limits %{cpu: "2", memory: "4Gi"}
   @ready_ms 300_000
   # How often a setup call is tried while the gateway is too busy to answer it.
@@ -975,7 +979,8 @@ defmodule HalC2.OpenShell.Review do
   # the caller removes. The directory is the MC's temporary one and a unique integer;
   # nothing a client or the agent sends names it. Git runs in the clone as the
   # plugin's own git does (`HalC2.Git.isolated/1`), and has `ms`, the review's own
-  # time limit, before it is given up and killed with what it started.
+  # time limit, and a bound on the bundle it may write, before it is given up and
+  # killed with what it started; its directory goes with every failure here.
   # sobelow_skip ["Traversal.FileModule"]
   defp bundle(spec, ms) do
     dir = Path.join(System.tmp_dir!(), "hal-c2-review-#{System.unique_integer([:positive])}")
@@ -989,6 +994,8 @@ defmodule HalC2.OpenShell.Review do
         unset: isolated[:unset],
         timeout: ms,
         max_bytes: 65_536,
+        watch: file,
+        max_write_bytes: Application.get_env(:hal_c2, :code_review_bundle_bytes, @bundle_bytes),
         stop_children: {__MODULE__, dir}
       )
 

@@ -19,6 +19,8 @@ defmodule HalC2.AuthRenewTest do
     store = Path.join(dir, "hal-c2.sqlite")
     start_supervised!({HalC2.Store, path: store})
     start_supervised!(Auth)
+    # An MC up a while: a fresh one refuses proofs signed in its first seconds.
+    Dpop.note_boot(div(now, 1000) - 10)
     {:ok, {_ip, port}} = ThousandIsland.listener_info(start_supervised!(HalC2.Web))
     {:ok, _} = Application.ensure_all_started(:inets)
     %{mc: %{port: port, store: store}, now: now}

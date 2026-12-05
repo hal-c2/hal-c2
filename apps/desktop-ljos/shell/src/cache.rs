@@ -1037,8 +1037,11 @@ impl Worker {
                 db.prepare("SELECT kind, id, run_ord, json FROM entities WHERE thread = ?1")?;
             let entities = rows
                 .query_map([key], |row| {
-                    let bytes = row.get::<_, Vec<u8>>(3)?;
-                    let Ok(fields) = serde_json::from_slice::<Map<String, Value>>(&bytes) else {
+                    // Bytes whichever way the file stores them: a row that
+                    // is text, not a blob, is a row that cannot be parsed,
+                    // not a read that failed (which would keep the copy).
+                    let bytes = row.get_ref(3)?.as_bytes().unwrap_or_default();
+                    let Ok(fields) = serde_json::from_slice::<Map<String, Value>>(bytes) else {
                         return Ok(None);
                     };
                     Ok(Some(Entity {

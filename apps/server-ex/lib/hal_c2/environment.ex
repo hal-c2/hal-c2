@@ -293,23 +293,32 @@ defmodule HalC2.Environment do
       "providers" => providers(),
       "availableEditors" => HalC2.Editors.available(),
       "remoteOpenTargets" => HalC2.RemoteOpenTargets.targets(),
+      # Export is a plugin's job: what the running trace exporters say of
+      # themselves (`HalC2.Plugins.trace_export_status/0`), or no export at all.
       "observability" =>
         %{
           "logsDirectoryPath" => Path.join(HalC2.Paths.state_dir(), "logs"),
-          "localTracingEnabled" => HalC2.Traces.enabled?(),
-          "otlpTracesEnabled" => HalC2.Traces.otlp_url() != nil,
-          "otlpMetricsEnabled" => false,
-          "otlpLogsEnabled" => false
+          "localTracingEnabled" => HalC2.Traces.enabled?()
         }
-        |> then(
-          &if(url = HalC2.Traces.otlp_url(),
-            do: Map.put(&1, "otlpTracesUrl", HalC2.Traces.redacted_url(url)),
-            else: &1
-          )
-        ),
+        |> then(fn base ->
+          status = HalC2.Plugins.trace_export_status()
+
+          base
+          |> Map.put("otlpTracesEnabled", status["tracesEnabled"])
+          |> Map.put("otlpMetricsEnabled", status["metricsEnabled"])
+          |> Map.put("otlpLogsEnabled", status["logsEnabled"])
+          |> put_url("otlpTracesUrl", status["tracesUrl"])
+          |> put_url("otlpMetricsUrl", status["metricsUrl"])
+          |> put_url("otlpLogsUrl", status["logsUrl"])
+        end),
       "settings" => HalC2.Settings.settings()
     }
   end
+
+  # An export URL only when an exporter named one (already redacted by it).
+  defp put_url(config, _key, url) when url in [nil, ""], do: config
+  defp put_url(config, key, url) when is_binary(url), do: Map.put(config, key, url)
+  defp put_url(config, _key, _url), do: config
 
   @doc "`ServerConfig.auth`: how a client signs in here."
   def auth do

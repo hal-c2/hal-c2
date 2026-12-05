@@ -16,7 +16,13 @@
 #   https://github.com/hal-c2/hal-c2/issues/1781 (sandboxed reviews through the CLIProxyAPI plugin's providers)
 #   apps/server-ex/lib/hal_c2/open_shell/route.ex (where a sandboxed agent's model requests go)
 #   https://github.com/hal-c2/hal-c2/issues/1774 (a sandboxed review is told it has no submodules)
+#   https://github.com/hal-c2/hal-c2/issues/1797 (an unsandboxed review fetches only the submodules its base branch already reaches)
+#   https://github.com/hal-c2/hal-c2/issues/1800 (the host-side git work around a review is bounded in time and in what it writes)
 #   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and trusted comments alone)
+#   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
+#   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
+#   https://github.com/hal-c2/hal-c2/issues/1799 (an approval binds the base and merge-base as well as the head)
+#   https://github.com/hal-c2/hal-c2/issues/2103 (a late-bound login, a recycled login's warning, a refused checkout's approval)
 #   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
 #   apps/server-ex/lib/hal_c2/open_shell/client.ex (write_file/5: a file put in a sandbox in pieces)
 #   apps/server-ex/lib/hal_c2/mcp.ex (a plugin's thread kept to that plugin's tools)
@@ -263,6 +269,51 @@ Feature: Agent code review
       Then a review of #12 starts
 
     @mc
+    Scenario: A login another account holds now does not inherit its trust
+      Given "code-review" watches "acme/api" automatically and trusts "stranger", bound to the account holding it
+      When #12 by "stranger", an account that took the login since, is opened on "acme/api"
+      Then no review starts
+      And #12 is listed as not reviewed, saying "Opened by stranger"
+      And the settings of "code-review" say the trusted login "stranger" is held by another account
+
+    @mc
+    Scenario: A trusted account keeps its trust under a new login
+      Given "code-review" watches "acme/api" automatically and trusts "stranger", bound to the account holding it
+      When #12 by that account, renamed "stranger-ng", is opened on "acme/api"
+      Then a review of #12 starts
+
+    @mc
+    Scenario: A trusted login another account took is no longer warned of once it is its account's again
+      Given "code-review" watches "acme/api" automatically and trusts "stranger", bound to the account holding it
+      And #12 by "stranger", an account that took the login since, is opened on "acme/api"
+      When the login "stranger" is its account's again
+      And "code-review" looks at "acme/api" again
+      Then the settings of "code-review" warn of no trusted login
+
+    @mc
+    Scenario: A trusted login no account holds binds once an account takes it, and is no longer warned of
+      Given "code-review" watches "acme/api" automatically and trusts "newcomer", a login no account holds
+      And the settings of "code-review" say the trusted login "newcomer" names no account
+      When an account takes the login "newcomer"
+      And #12 by "newcomer", who is not a member or collaborator, is opened on "acme/api"
+      Then a review of #12 starts
+      And the settings of "code-review" warn of no trusted login
+
+    @mc
+    Scenario: A bare trusted login trusts no bot of that name
+      Given "code-review" watches "acme/api" automatically and trusts "hubot", a bot's login
+      When #12 by the bot "hubot" is opened on "acme/api"
+      Then no review starts
+      And the settings of "code-review" say the trusted login "hubot" is a bot's
+
+    @mc
+    Scenario: A pull request whose commits someone else supplied is not reviewed on its own
+      Given "code-review" watches "acme/api" automatically
+      When #12, whose commits were supplied by "stranger", is opened on "acme/api"
+      Then no review starts
+      And #12 is listed as not reviewed, saying "supplied by stranger"
+
+    @mc
     Scenario: A pull request whose commits come from someone else's fork is not reviewed on its own
       Given "code-review" watches "acme/api" automatically
       When #12, whose commits come from the fork of "stranger", is opened on "acme/api"
@@ -352,6 +403,18 @@ Feature: Agent code review
       Then the review of #12 is failed saying "has new commits since you approved it. Look at them, then approve it again."
       And no review sandbox was made
       And no checkout of #12 is left
+      And the approval of #12 is taken back
+
+    @mc
+    Scenario: An approval does not carry over to a new base
+      Given "code-review" reviews new pushes
+      And review sandboxes can run on this MC
+      And the user approved #12 by "stranger", who is not a member or collaborator, and it was reviewed
+      When #12 is retargeted to "release"
+      And "code-review" looks at "acme/api" again
+      And the user asks to review #12 again
+      Then the user is told "Approve it on the Reviews page"
+      And no new review of #12 starts
 
     @mc
     Scenario: A pull request pushed back to the commit the user approved needs their approval again
@@ -441,6 +504,20 @@ Feature: Agent code review
       When #13 is pushed to while the page is open
       Then the page says #13 was pushed since the user opened it
       And the user approves #13 only at the new commit, once they have taken it in
+
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    Scenario: A retarget while the reviews page is open is shown before it can be approved
+      Given #13 by "stranger", who is not a member or collaborator, is listed
+      And the user opens the review of #13 on the "Reviews" page
+      When #13 is retargeted to "release" while the page is open
+      Then the page says #13 goes into "release" now, not "main"
+      And the user approves #13 only into "release", once they have taken it in
+
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    Scenario: The settings warn of a trusted login another account holds, while they are open
+      Given the user opens the settings of "code-review", which trust "stranger"
+      When a look finds the login "stranger" held by another account than the one it is bound to
+      Then the settings warn that "stranger" is held by another account, without losing unsaved changes
 
   Rule: The agent and its prompt are the user's to set
 
@@ -589,6 +666,25 @@ Feature: Agent code review
       When #12 is reviewed
       Then its thread works in a checkout of the head of #12
       And the checkout of #12 has "third_party/lib" at the commit its head pins
+
+    # The pull request writes its own .gitmodules: a submodule it moved to a host
+    # neither the repository nor its base branch uses is never fetched on this
+    # machine, with its credentials and SSH setup (#1797).
+    @mc
+    Scenario: A submodule the pull request moved to a host nothing here uses is not fetched, and its agent is told why
+      Given the head of #12 pins the submodule "third_party/lib" at an address on a host nothing here uses
+      When #12 is reviewed
+      Then its thread works in a checkout of the head of #12
+      And the checkout of #12 has no "third_party/lib" checked out
+      And the agent's prompt includes "third_party/lib"
+
+    # The git work a review does on this machine before its agent starts is
+    # bounded in what it may write, as in how long it may take (#1800).
+    @mc
+    Scenario: A review whose checkout writes more than the limit is failed saying so
+      Given a review's checkout here may write no bytes at all
+      When the user starts a review of #12
+      Then the review of #12 is failed saying "wrote more than 0 bytes"
 
   Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 

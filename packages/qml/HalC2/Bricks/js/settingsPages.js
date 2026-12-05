@@ -43,6 +43,9 @@ var sections = [
       detail: "Add-ons for the sidebar, composer and status bar",
       keywords: "plugins plugin extensions add-ons addons installed disable enable remove load url unsigned errors failed slots" },
     { to: "/settings/plugin", label: "Plugin", brick: "PluginSettings", under: "/settings/plugins", prefix: true },
+    // Snap Shot is the bundled snapshot plugin's; its settings page is the
+    // plugin's (Settings → Plugins → Snap Shot, from the package). This
+    // section is the same page for a client whose MC predates the plugin.
     { to: "/settings/snap-shot", label: "SnapShots", brick: "SnapShotSettings",
       detail: "Capture a window into your draft",
       // The capture options show while capture is on; until then a result opens at its switch.

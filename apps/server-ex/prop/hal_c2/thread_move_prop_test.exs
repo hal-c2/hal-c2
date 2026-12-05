@@ -34,7 +34,9 @@ defmodule HalC2.ThreadMovePropTest do
 
   The promises checked after every step: once a move settles, a thread lives on exactly
   one machine (the model's) with all its history and its attachment intact, the machines
-  it left keep only a forwarding record, and no machine keeps a partial copy. A move
+  it left keep only a forwarding record, and no machine keeps a partial copy nor offers
+  a file to be read (`HalC2.ThreadMove.read/3`) once the move sending it ended or its
+  mover died. A move
   refused, failing in the destination's store, or cut off before the destination took
   the thread leaves it where it was, and one cut off after that completes. A plugin's
   thread is refused while its plugin runs on the machine it lives on, and once moved it
@@ -571,8 +573,18 @@ defmodule HalC2.ThreadMovePropTest do
           copy = world.copies[t][mc]
           if mc == thread.at, do: copy == live(t, thread), else: copy in [:none, :forward]
         end)
-    end) and accepted?(state, world) and
+    end) and accepted?(state, world) and offering?(state, world) and
       (state.held != nil or Enum.all?(world.leftovers, fn {_, l} -> l == [] end))
+  end
+
+  # A machine offers files only while a move it sends is in flight: the source of the
+  # held move while its mover lives, and no machine once that mover died or with no move
+  # held (a killed mover's transfer does not take its offers back itself).
+  defp offering?(state, world) do
+    Enum.all?(world.offered, fn {mc, offered} ->
+      offered == [] or
+        (state.held != nil and not state.held.killed and mc == state.held.from)
+    end)
   end
 
   # A move held once its destination has the thread: the thread lives whole where it
@@ -800,7 +812,8 @@ defmodule HalC2.ThreadMovePropTest do
       end)
 
     leftovers = Map.new(@mcs, fn mc -> {mc, Cluster.on(mcs()[mc], :leftovers, [])} end)
-    %{copies: copies, leftovers: leftovers}
+    offered = Map.new(@mcs, fn mc -> {mc, Cluster.on(mcs()[mc], :offered, [])} end)
+    %{copies: copies, leftovers: leftovers, offered: offered}
   end
 
   # The world once no machine has `t` moving and no partial copy is left, or as it is

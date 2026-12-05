@@ -240,6 +240,13 @@ void BrowserPage::refresh() {
     if (tab.isEmpty()) {
       m_at.clear();
       m_echoes.clear();
+      // Nor does a report of where the page was go after it: one waiting would
+      // be taken for where the page is, and the tab's echo when it comes back.
+      ++m_reports;
+      m_reporting = false;
+      m_reportQueued = false;
+      m_unsent = false;
+      m_lastReport = {};
     }
     return;
   }

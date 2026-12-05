@@ -225,8 +225,12 @@ WorkspaceController::Launch WorkspaceController::launch(const QString& draftId) 
   const bool shown = m_place && m_place->draftId == draftId;
   const bool repo = !(shown && m_git && !m_git->local.value(QLatin1String("isRepo")).toBool(true));
   const QString current = shown ? currentBranch() : QString();
-  const std::optional<QString> branch =
-      checkout.branch ? checkout.branch : (current.isEmpty() ? std::nullopt : std::optional(current));
+  std::optional<QString> branch = checkout.branch;
+  if (!branch && shown) {
+    branch = checkout.envMode == QLatin1String("worktree") && !checkout.worktreePath
+                 ? baseBranch(checkout.startFromOrigin)
+                 : (current.isEmpty() ? std::nullopt : std::optional(current));
+  }
   const auto withBranch = [&](QJsonObject strategy) {
     if (branch) strategy.insert(QStringLiteral("branch"), *branch);
     return strategy;
@@ -630,6 +634,22 @@ QString WorkspaceController::currentBranch() const {
   return text(m_git->local, "refName");
 }
 
+// The base of a new worktree nobody picked one for: the checkout's branch, or
+// from origin the branch origin's HEAD names (the checkout's when that is not
+// known).
+std::optional<QString> WorkspaceController::baseBranch(bool fromOrigin) const {
+  QString branch = fromOrigin && m_git && repository() ? text(m_git->local, "defaultRefName") : QString();
+  if (branch.isEmpty()) branch = currentBranch();
+  return branch.isEmpty() ? std::nullopt : std::optional(branch);
+}
+
+// More than one machine is in reach: a cluster, or other paired MCs.
+bool WorkspaceController::clustered() const {
+  QStringList machines = m_store->environments();
+  machines.removeDuplicates();
+  return machines.size() > 1;
+}
+
 QJsonObject WorkspaceController::localConfig() const {
   if (m_place && thisMachine::hosts(*m_store, *m_client, m_place->environmentId)) return environmentConfig();
   auto* settings = NativeShell::of(this)->controller<SettingsController>();
@@ -796,9 +816,7 @@ QString WorkspaceController::machineLabel(const QString& environmentId) const {
 
 bool WorkspaceController::autoBalanceOffered() const {
   if (!m_place || m_place->draftId.isEmpty()) return false;
-  QStringList machines = m_store->environments();
-  machines.removeDuplicates();
-  if (machines.size() < 2) return false;
+  if (!clustered()) return false;
   const auto* settings = NativeShell::of(this)->controller<SettingsController>();
   return settings && settings->settings().value(QLatin1String("loadBalancingEnabled")).toBool();
 }
@@ -852,9 +870,12 @@ QVariantMap WorkspaceController::build() const {
   // BranchToolbar.logic resolveBranchToolbarValue.
   const std::optional<QString> threadBranch = draft ? checkout.branch : optionalText(row, "branch");
   const QString current = currentBranch();
+  // A draft's new worktree is a new branch: the checkout's own pull request is
+  // not its, and from origin it starts on the default branch.
+  const bool newWorktree = draft && mode == QLatin1String("worktree") && place.worktreePath.isEmpty();
   std::optional<QString> branch;
   if (mode == QLatin1String("worktree") && place.worktreePath.isEmpty()) {
-    branch = threadBranch ? threadBranch : (current.isEmpty() ? std::nullopt : std::optional(current));
+    branch = threadBranch ? threadBranch : baseBranch(newWorktree && checkout.startFromOrigin);
   } else {
     branch = !current.isEmpty() ? std::optional(current) : threadBranch;
   }
@@ -866,7 +887,7 @@ QVariantMap WorkspaceController::build() const {
   if (m_git) {
     const QJsonObject pr = m_git->remote.value(QLatin1String("pr")).toObject();
     QVariant pullRequest = QVariant::fromValue(nullptr);
-    if (!pr.isEmpty()) {
+    if (!pr.isEmpty() && !newWorktree) {
       canOpenPullRequest = true;
       pullRequest = QVariantMap{
           {QStringLiteral("number"), pr.value(QLatin1String("number")).toInt()},
@@ -938,8 +959,10 @@ QVariantMap WorkspaceController::build() const {
       {QStringLiteral("preferredScriptId"), known ? QVariant(lastScript) : QVariant::fromValue(nullptr)},
       {QStringLiteral("environments"), machines},
       // BranchToolbar.logic shouldShowEnvironmentIndicator: the project is on
-      // several machines, or on one that is not this one.
-      {QStringLiteral("environmentShown"), severalMachines || !thisMachine::hosts(*m_store, *m_client, place.environmentId)},
+      // several machines, or on one that is not this one. In a cluster every
+      // thread names its machine.
+      {QStringLiteral("environmentShown"),
+       severalMachines || clustered() || !thisMachine::hosts(*m_store, *m_client, place.environmentId)},
       {QStringLiteral("activeEnvironmentId"), place.environmentId},
       // The MC serving it is out of reach (a cluster member asleep).
       {QStringLiteral("offline"), !m_store->environmentOnline(place.environmentId)},

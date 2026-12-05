@@ -24,7 +24,6 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks.reconcile_pages/1" => "reconcile-pages",
       "HalC2.ScheduledTasks.subscribe/2" => "subscribe",
       "HalC2.ScheduledTasks.unsubscribe/2" => "unsubscribe",
-      "HalC2.ScheduledTasks handle_call {:upsert, _}" => "upsert",
       "HalC2.ScheduledTasks handle_call {:delete, _}" => "delete",
       "HalC2.ScheduledTasks handle_call {:set_enabled, _, _}" => "set-enabled",
       "HalC2.ScheduledTasks handle_call {:run_now, _}" =>
@@ -51,9 +50,31 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks.page_tasks/0" => @plain,
       "HalC2.ScheduledTasks.flow_tasks/0" => @plain,
       "HalC2.ScheduledTasks.run_timeout_ms/0" => @plain,
-      "HalC2.ScheduledTasks handle_call :list" => @plain,
+      # A scheduled task is a flow now; its save builds and edits that flow
+      # in the caller and arms this process through `put-flow-task`, which the
+      # model's `upsert` stands for (covers, on `upsert/1` above). The timer
+      # records the model reasons about change only through the modelled
+      # calls. The view functions below only re-tell watchers what the flows
+      # hold, and the migration ones turn one saved prompt record into its
+      # flow's timer keeping its next run and history: a rename of one record,
+      # once, before anything runs.
+      "HalC2.ScheduledTasks.prompt_tasks/0" => @plain,
+      "HalC2.ScheduledTasks.refresh_flow/1" => @plain,
+      "HalC2.ScheduledTasks.refresh_all/0" => @plain,
+      "HalC2.ScheduledTasks.migrated/3" =>
+        "turns a saved prompt record into its flow's timer keeping its aim and history, before any run; one identity per task is all the model has",
+      "HalC2.ScheduledTasks handle_call :prompt_tasks" => @plain,
+      "HalC2.ScheduledTasks handle_call {:migrated, _, _, _}" =>
+        "the same renaming of one record as migrated/3",
+      "HalC2.ScheduledTasks handle_call :view_generation" => @plain,
+      "HalC2.ScheduledTasks handle_call {:refresh_view, _, _}" => @plain,
+      "HalC2.ScheduledTasks handle_call {:put_view, _, _}" => @plain,
       "HalC2.ScheduledTasks handle_call :page_tasks" => @plain,
       "HalC2.ScheduledTasks handle_call :flow_tasks" => @plain,
+      "HalC2.ScheduledTasks state :view" =>
+        "the tasks as their flows shape them, told to watchers with each record's next run and history merged in; no task or run is decided from it but the thread a stopped run's prompt is cleaned up in",
+      "HalC2.ScheduledTasks state :view_generation" =>
+        "counts the view's changes so a whole-view snapshot taken before one is refused as stale instead of overwriting it; no task or run is decided from it",
       "HalC2.ScheduledTasks.next_run/2" => "aims a run; the model counts ticks",
       "HalC2.ScheduledTasks handle_info _" => "ignores what it does not know, as stale does",
       "HalC2.ScheduledTasks state :unsettled" =>

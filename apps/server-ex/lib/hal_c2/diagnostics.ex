@@ -177,6 +177,9 @@ defmodule HalC2.Diagnostics do
 
   def counter_delta(_earlier, _later, _gap_ms), do: 0
 
+  @doc "The latest resource sample as a `ResourceTelemetrySnapshot`, without sampling again."
+  def snapshot, do: GenServer.call(__MODULE__, :snapshot)
+
   def subscribe(pid, ref \\ nil), do: GenServer.call(__MODULE__, {:subscribe, pid, ref})
   def unsubscribe(pid, ref \\ nil), do: GenServer.cast(__MODULE__, {:unsubscribe, pid, ref})
 
@@ -194,6 +197,8 @@ defmodule HalC2.Diagnostics do
     state = sample(state)
     {:reply, snapshot(state), state}
   end
+
+  def handle_call(:snapshot, _from, state), do: {:reply, snapshot(state), state}
 
   def handle_call({:subscribe, pid, ref}, _from, state) do
     watchers = HalC2.Watchers.add(state.watchers, pid, ref)

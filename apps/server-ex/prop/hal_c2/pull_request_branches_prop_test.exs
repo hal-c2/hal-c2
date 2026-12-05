@@ -7,13 +7,15 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   - GitHub is asked only when nothing is believed for the branch: an open pull request
     is believed for a minute, anything else found for five, and a fresh read asks
-    past either;
+    past either, or past one read before a given time;
   - a failure is answered again until its wait passes (20 seconds, doubling with each
     failure in a row up to 15 minutes), fresh or not, and one followed by a long quiet
     starts over;
   - readers asking at once share one read and one answer;
   - a forgotten checkout's branches are asked again, and no other's; a forgotten pull
-    request's branches are asked again, and no other's.
+    request's branches are asked again, and no other's;
+  - a repository's open pull requests are held as one answer, believed for 30 seconds,
+    and forgotten with any checkout or pull request.
   """
 
   use ExUnit.Case, async: false
@@ -33,6 +35,16 @@ defmodule HalC2.PullRequestBranchesPropTest do
     {:ok, %{"number" => 2, "url" => "https://github.com/O/R/pull/2", "state" => "open"}},
     {:error, {:failed, "offline"}}
   ]
+  @open {:open, "github.com", "o/r"}
+  @open_answers [
+    {:ok, %{pulls: [], complete: true}},
+    {:ok,
+     %{
+       pulls: [%{"number" => 1, "url" => "https://github.com/o/r/pull/1", "state" => "open"}],
+       complete: false
+     }},
+    {:error, {:failed, "offline"}}
+  ]
 
   property "each branch's pull request is asked of GitHub once for every reader",
     numtests: HalC2.Prop.numtests(300),
@@ -43,7 +55,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
         answers = :ets.new(:answers, [:public])
         :persistent_term.put({__MODULE__, :world}, {clock, answers, self()})
         Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
-        HalC2.Prop.start_services([{Branches, fetch: &fetch/2}])
+        HalC2.Prop.start_services([{Branches, fetch: &fetch/2, fetch_open: &fetch_open/3}])
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
         Application.delete_env(:hal_c2, :github_clock)
@@ -57,7 +69,11 @@ defmodule HalC2.PullRequestBranchesPropTest do
   end
 
   # GitHub, as the service asks it: tells the test it was asked, then answers once let.
-  def fetch(cwd, branch) do
+  def fetch(cwd, branch), do: ask({cwd, branch})
+
+  def fetch_open(_cwd, host, repository), do: ask({:open, host, repository})
+
+  defp ask(key) do
     {_, answers, test} = :persistent_term.get({__MODULE__, :world})
     send(test, {:fetching, self()})
 
@@ -65,21 +81,26 @@ defmodule HalC2.PullRequestBranchesPropTest do
       :answer -> :ok
     end
 
-    case :ets.lookup(answers, {cwd, branch}) do
+    case :ets.lookup(answers, key) do
       [{_, answer}] -> answer
-      [] -> {:ok, nil}
+      [] -> nothing(key)
     end
   end
 
+  defp nothing(@open), do: {:ok, %{pulls: [], complete: true}}
+  defp nothing(_key), do: {:ok, nil}
+
   # --- model ----------------------------------------------------------------------
 
-  # held: `%{{cwd, branch} => {answer, failures, expires}}`; github: what it answers now.
+  # held: `%{{cwd, branch} => {answer, failures, expires, read}}`; github: what it
+  # answers now. A lookup's `fresh` is false, true, or `{:since, ms}` before now.
   def initial_state, do: %{now: 0, held: %{}, github: %{}}
 
   def command(_state) do
     frequency([
-      {5, {:call, __MODULE__, :lookup, [key(), boolean(), oneof([1, 1, 2, 3])]}},
+      {5, {:call, __MODULE__, :lookup, [key(), fresh(), oneof([1, 1, 2, 3])]}},
       {2, {:call, __MODULE__, :answers, [key(), oneof(@answers)]}},
+      {1, {:call, __MODULE__, :answers, [@open, oneof(@open_answers)]}},
       {1, {:call, __MODULE__, :forget, [oneof([nil | @cwds])]}},
       {1, {:call, __MODULE__, :forget_pull_request, [oneof([1, 2, 3])]}},
       {3,
@@ -88,7 +109,9 @@ defmodule HalC2.PullRequestBranchesPropTest do
     ])
   end
 
-  defp key, do: {oneof(@cwds), oneof(@branches)}
+  defp fresh, do: oneof([false, true, {:since, oneof([0, 1_000, 30_000])}])
+
+  defp key, do: frequency([{4, {oneof(@cwds), oneof(@branches)}}, {1, @open}])
 
   def precondition(_state, _call), do: true
 
@@ -96,7 +119,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
     if held?(state, key, fresh?) do
       state
     else
-      answer = state.github[key] || {:ok, nil}
+      answer = state.github[key] || nothing(key)
       put_in(state.held[key], entry(state, key, answer))
     end
   end
@@ -105,12 +128,12 @@ defmodule HalC2.PullRequestBranchesPropTest do
     do: put_in(state.github[key], answer)
 
   def next_state(state, _result, {:call, _, :forget, [cwd]}),
-    do: %{state | held: Map.reject(state.held, fn {{c, _}, _} -> cwd in [nil, c] end)}
+    do: %{state | held: Map.reject(state.held, fn {key, _} -> forgotten?(key, cwd) end)}
 
   def next_state(state, _result, {:call, _, :forget_pull_request, [number]}) do
     held =
-      Map.reject(state.held, fn {_, {answer, _, _}} ->
-        match?({:ok, %{"number" => ^number}}, answer)
+      Map.reject(state.held, fn {key, {answer, _, _, _}} ->
+        key == @open or match?({:ok, %{"number" => ^number}}, answer)
       end)
 
     %{state | held: held}
@@ -118,35 +141,45 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   def next_state(state, _result, {:call, _, :pass, [ms]}), do: %{state | now: state.now + ms}
 
-  defp held?(state, key, fresh?) do
-    case state.held[key] do
-      {{:error, _}, _, expires} -> expires > state.now
-      {_, _, expires} -> expires > state.now and not fresh?
-      nil -> false
+  defp forgotten?(@open, _cwd), do: true
+  defp forgotten?({c, _}, cwd), do: cwd in [nil, c]
+
+  defp held?(state, key, fresh) do
+    case {state.held[key], fresh} do
+      {{{:error, _}, _, expires, _}, _} -> expires > state.now
+      {{_, _, expires, read}, {:since, ms}} -> expires > state.now and read >= state.now - ms
+      {{_, _, expires, _}, fresh?} -> expires > state.now and not fresh?
+      {nil, _} -> false
     end
   end
 
   defp entry(state, _key, {:ok, found} = answer) do
-    ttl = if match?(%{"state" => "open"}, found), do: 60_000, else: 300_000
-    {answer, 0, state.now + ttl}
+    ttl =
+      cond do
+        match?(%{pulls: _}, found) -> 30_000
+        match?(%{"state" => "open"}, found) -> 60_000
+        true -> 300_000
+      end
+
+    {answer, 0, state.now + ttl, state.now}
   end
 
   defp entry(state, key, error) do
     failures =
       case state.held[key] do
-        {{:error, _}, failures, expires} when expires + 900_000 > state.now -> failures
+        {{:error, _}, failures, expires, _} when expires + 900_000 > state.now -> failures
         _ -> 0
       end + 1
 
-    {error, failures, state.now + min(20_000 * 2 ** (failures - 1), 900_000)}
+    {error, failures, state.now + min(20_000 * 2 ** (failures - 1), 900_000), state.now}
   end
 
   def postcondition(state, {:call, _, :lookup, [key, fresh?, n]}, {answers, asked}) do
     if held?(state, key, fresh?) do
-      {answer, _, _} = state.held[key]
+      {answer, _, _, _} = state.held[key]
       asked == 0 and answers == List.duplicate({answer, false}, n)
     else
-      answer = state.github[key] || {:ok, nil}
+      answer = state.github[key] || nothing(key)
       asked == 1 and answers == List.duplicate({answer, true}, n)
     end
   end
@@ -156,15 +189,25 @@ defmodule HalC2.PullRequestBranchesPropTest do
   # --- commands -------------------------------------------------------------------
 
   # `n` readers ask at once: every request is in before GitHub answers.
-  def lookup({cwd, branch}, fresh?, n) do
-    requests =
-      for _ <- 1..n,
-          do: :gen_server.send_request(Branches, {:lookup, {cwd, branch}, fresh?})
+  def lookup(key, fresh, n) do
+    fresh =
+      case fresh do
+        {:since, ms} -> Branches.now() - ms
+        fresh? -> fresh?
+      end
+
+    message =
+      case key do
+        @open -> {:lookup, key, fresh, "/a"}
+        {_cwd, _branch} -> {:lookup, key, fresh}
+      end
+
+    requests = for _ <- 1..n, do: :gen_server.send_request(Branches, message)
 
     # Every request above is handled once this sync call returns: a read under way for
     # the branch is the one they all wait on, and GitHub hears of it once.
     asked =
-      if Map.has_key?(:sys.get_state(Branches).reading, {cwd, branch}) do
+      if Map.has_key?(:sys.get_state(Branches).reading, key) do
         receive do
           {:fetching, pid} -> send(pid, :answer)
         end
@@ -176,7 +219,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
     answers = for r <- requests, do: elem(:gen_server.receive_response(r, 5_000), 1)
 
-    # A second read for the same branch would be a second ask.
+    # A second read for the same key would be a second ask.
     asked =
       receive do
         {:fetching, pid} ->

@@ -71,8 +71,7 @@ defmodule Mix.Tasks.HalC2.Upgrade do
 
         # The commit's version, as `mise run release:mc` builds it: an MC refuses the
         # version it already runs.
-        {version, 0} = System.cmd(Path.expand("scripts/local-version"), [])
-        build(String.trim(version))
+        build(local_version())
         local_release(Mix.Tasks.HalC2.Bundle.bundle(), home)
 
       opts[:dev] && mcs == [] ->
@@ -88,24 +87,35 @@ defmodule Mix.Tasks.HalC2.Upgrade do
         dev(mcs)
 
       true ->
-        build()
+        # A build from this checkout carries its local version (as
+        # `--release` builds), so MCs take it from whoever has it without
+        # a release signature; an operator who sets `HAL_C2_MC_VERSION`
+        # names the build instead, and a published-looking name is then
+        # treated as one (`HalC2.Upgrade.Source`).
+        build(System.get_env("HAL_C2_MC_VERSION") || local_version())
         connect(mcs, opts[:cookie])
         release(mcs, Mix.Tasks.HalC2.Bundle.bundle())
     end
   end
 
-  defp build(version \\ nil) do
+  # This commit's local version, as `mise run release:mc` stamps it.
+  defp local_version do
+    {version, 0} = System.cmd(Path.expand("scripts/local-version"), [])
+    String.trim(version)
+  end
+
+  defp build(version) do
     # Earlier builds leave their lib/hal_c2-<version> behind, and the bundle packs all of lib/.
     # Mix does not recompile the app when only HAL_C2_MC_VERSION changes, so its .app would
     # keep an earlier version: its build goes too when it was another version's.
     File.rm_rf!("_build/prod/rel/hal_c2")
 
-    if built_version("_build/prod/lib/hal_c2") != (version || Mix.Project.config()[:version]),
+    if built_version("_build/prod/lib/hal_c2") != version,
       do: File.rm_rf!("_build/prod/lib/hal_c2")
 
     {_, 0} =
       System.cmd("mix", ~w(release --overwrite),
-        env: [{"MIX_ENV", "prod"}] ++ if(version, do: [{"HAL_C2_MC_VERSION", version}], else: []),
+        env: [{"MIX_ENV", "prod"}, {"HAL_C2_MC_VERSION", version}],
         into: IO.stream(),
         stderr_to_stdout: true
       )
@@ -428,6 +438,25 @@ defmodule Mix.Tasks.HalC2.Upgrade do
       :ok =
         :erpc.call(mc, HalC2.Upgrade.Source, :receive_part, [version, platform, {:chunk, data}])
     end)
+
+    # The bundle's release signature, when it was signed beside it. An MC
+    # from before signatures knows no such piece and refuses it, which
+    # costs nothing: it would not have checked one either.
+    case File.read(path <> ".minisig") do
+      {:ok, signature} ->
+        try do
+          :erpc.call(mc, HalC2.Upgrade.Source, :receive_part, [
+            version,
+            platform,
+            {:minisig, signature}
+          ])
+        catch
+          _, _ -> :ignored
+        end
+
+      _ ->
+        :ok
+    end
 
     sum = (path <> ".sha256") |> File.read!() |> String.split() |> List.first()
 

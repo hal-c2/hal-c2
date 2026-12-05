@@ -57,8 +57,9 @@ ljos_lottie.workspace = true
 # off-screen through CEF. The cef crate fetches CEF's distribution once into
 # CEF_PATH (README, "Browser pages") and copies its runtime beside the
 # binaries; on macOS CEF loads from the app's bundle instead.
-ljos_webengine = { workspace = true, features = ["cef"] }
-cef = { version = "=156.3.0", default-features = false }
+# Without CEF (Android has no build of it) the tabs open in the system
+# browser: see the target table below.
+ljos_webengine.workspace = true
 hal_c2_mc.workspace = true
 # `--audit`: the design audit of what `--render` would draw.
 ljos_audit.workspace = true
@@ -91,6 +92,9 @@ base64 = "0.23"
 # The SnapShot shortcut's portal id (snap_shot/portal.rs), as desktop-qt's
 # QCryptographicHash.
 sha2 = "0.10"
+# The release signatures an update must carry (desktop_update.rs): minisign,
+# the release key compiled in from release/minisign.pub.
+minisign-verify = "=0.3.0"
 # The single-instance socket's name, desktop-qt's SHA-1 of the state directory.
 sha1_smol = "1"
 # The update feed and its downloads (controllers/desktop_update.rs), the
@@ -98,7 +102,6 @@ sha1_smol = "1"
 ureq = { version = "3.4.2", default-features = false, features = ["rustls", "platform-verifier"] }
 # The local folder browser (src/folders): watching folders and moving files to the trash.
 notify = "8"
-trash = "5"
 # The composer's Markdown markers (src/highlighter.rs), as desktop-qt's QRegularExpression.
 fancy-regex = "0.19"
 # Code coloured by its language (src/code_highlighter.rs): the crate
@@ -164,8 +167,21 @@ proptest = "1.11"
 # The fake notification service's signal bodies (tests/notifications.rs).
 serde.workspace = true
 tempfile = "3"
+# Throwaway minisign signatures for the update tests
+# (tests/support/minisign.rs): Ed25519 over a BLAKE2b-512 prehash.
+ring = "=0.17.14"
+blake2 = "=0.10.6"
 # The features runner's fake MC (tests/features/fake_mc.rs): a protocol 3
 # server on loopback, as hal_c2_mc's own tests fake one.
 tokio = { version = "1.53", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
+# CEF where it builds: every desktop. The phone (apps/mobile-ljos) on
+# Android shares this crate without it.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ljos_webengine = { workspace = true, features = ["cef"] }
+cef = { version = "=156.3.0", default-features = false }
+# The local folder browser's trash (src/folders). Android has none, and the
+# phone's folders are never this device's.
+trash = "5"

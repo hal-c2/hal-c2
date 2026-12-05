@@ -21,6 +21,35 @@ defmodule HalC2.Plugins.Host do
   """
   def publish(id, topic, value), do: Plugins.publish(id, topic, value)
 
+  @doc """
+  The phones registered for push on this MC (`HalC2.Push.registrations/0`), by the
+  client session that registered each: `%{session => registration}`, a registration
+  being what the phone sent (`endpoint`, `keys`, `distributor`, `liveActivity`,
+  `mutedThreads`, `quietHours`). Needs `push:deliver`: a registration's keys are
+  what its messages are encrypted with, so only a channel the user granted delivery
+  to reads them. The MC keeps the registrations themselves — a phone registers with
+  the MC it is paired with, whichever channel then carries its alerts.
+  """
+  def push_subscriptions(id) do
+    with :ok <- permit(id, "push:deliver") do
+      if Process.whereis(HalC2.Push),
+        do: {:ok, HalC2.Push.registrations()},
+        else: {:ok, %{}}
+    end
+  end
+
+  @doc """
+  Drops the push registration of client session `session`, as when its endpoint
+  answers that it is gone. Needs `push:deliver`. A session with no registration is
+  left as it is.
+  """
+  def drop_push_subscription(id, session) when is_binary(session) do
+    with :ok <- permit(id, "push:deliver") do
+      if Process.whereis(HalC2.Push), do: HalC2.Push.unregister(session), else: {:ok, %{}}
+      :ok
+    end
+  end
+
   @doc "A directory that is the plugin's own, kept across restarts and updates."
   def data_dir(id) do
     dir = Path.join([HalC2.Paths.data_dir(), "plugin-data", id])
@@ -367,6 +396,57 @@ defmodule HalC2.Plugins.Host do
   defp saved({:error, message}), do: {:error, message}
 
   @doc """
+  The user's browser profiles and the cookies written into them
+  (`HalC2.BrowserProfiles`). Needs `browserProfiles:writeCookies`, the listing
+  included: a plugin lists the profiles to offer them as destinations, and no
+  other read is offered — a profile's cookies are its signed-in sessions, and
+  writing is the whole of what a plugin may do with them.
+
+    * `"list"` → `%{"profiles" => [%{"id", "name", "kind"}], "defaultProfileId"}`,
+      the resolved profiles, built-ins first; the incognito one's `kind` says
+      cookies cannot be kept there.
+    * `"putCookies"` `%{"profileId", "cookies"}` →
+      `%{"imported", "skipped", "skippedDomains"}`. A cookie is `%{"name",
+      "value", "domain", "path" ("/" when left out), "secure", "httpOnly",
+      "hostOnly", "sameSite" ("lax", "strict" or "none"; absent leaves the
+      browser's own default), "expiresAt" (an ISO 8601 time; absent ends with
+      the session)}`. A leading dot in the domain makes it a domain cookie, as
+      the source kept it. One written again under the same name, domain and path
+      replaces it; one already expired, or that does not hold, is skipped and
+      its domain named, up to a cap. The write is refused whole when the profile
+      is not there, is incognito, or carries more than one write may.
+    * `"clearCookies"` `%{"profileId"}` → `%{"cleared" => true}`: the cookies
+      the MC holds for the profile go, held or not; the profile stays.
+  """
+  def browser_profiles(id, "list", _input) do
+    with :ok <- permit(id, "browserProfiles:writeCookies") do
+      settings = HalC2.Settings.settings()
+
+      {:ok,
+       %{
+         "profiles" => HalC2.BrowserProfiles.resolved(settings),
+         "defaultProfileId" => HalC2.BrowserProfiles.default_profile_id(settings)
+       }}
+    end
+  end
+
+  def browser_profiles(id, "putCookies", %{"profileId" => profile_id, "cookies" => cookies})
+      when is_binary(profile_id) do
+    with :ok <- permit(id, "browserProfiles:writeCookies"),
+         do: HalC2.BrowserProfiles.put_cookies(profile_id, cookies)
+  end
+
+  def browser_profiles(id, "clearCookies", %{"profileId" => profile_id})
+      when is_binary(profile_id) do
+    with :ok <- permit(id, "browserProfiles:writeCookies"),
+         :ok <- HalC2.BrowserProfiles.clear_cookies(profile_id),
+         do: {:ok, %{"cleared" => true}}
+  end
+
+  def browser_profiles(_id, method, _input),
+    do: {:error, "browserProfiles has no method #{inspect(method)} taking that input."}
+
+  @doc """
   `pullRequests.<method>` as a client calls it (`HalC2.PullRequests.handle/2`), and on
   Forgejo the reads and the review post a reviewer needs
   (`HalC2.PullRequests.plugin_handle/2`).
@@ -393,6 +473,15 @@ defmodule HalC2.Plugins.Host do
   """
   def pull_request_trust(id, ref) do
     with :ok <- permit(id, "pullRequests:read"), do: HalC2.PullRequests.trust(ref)
+  end
+
+  @doc """
+  The account holding `ref`'s `login` on its project's host now, with its immutable
+  id (`HalC2.PullRequests.login_account/1`), for a plugin that trusts accounts by
+  the logins its settings name. Needs `pullRequests:read`.
+  """
+  def pull_request_account(id, ref) do
+    with :ok <- permit(id, "pullRequests:read"), do: HalC2.PullRequests.login_account(ref)
   end
 
   @doc """
@@ -1058,6 +1147,51 @@ defmodule HalC2.Plugins.Host do
   defp overlaps?(%{"from" => from, "to" => to}, run) do
     is_binary(from) and is_binary(run["completedAt"]) and from <= run["completedAt"] and
       (to == nil or to >= (run["startedAt"] || ""))
+  end
+
+  # --- diagnostics --------------------------------------------------------------------
+
+  @doc """
+  The latest resource sample of everything this MC runs
+  (`ResourceTelemetrySnapshot` from `HalC2.Diagnostics`), or an empty one before
+  the first sample. Needs `diagnostics:read`.
+  """
+  def resource_snapshot(id) do
+    with :ok <- permit(id, "diagnostics:read"), do: {:ok, HalC2.Diagnostics.snapshot()}
+  end
+
+  @doc """
+  The MC's resource history over `window_ms` in buckets of `bucket_ms`
+  (`HalC2.Diagnostics.telemetry_history/1`, held to what the MC keeps). Needs
+  `diagnostics:read`.
+  """
+  def resource_history(id, window_ms, bucket_ms)
+      when is_integer(window_ms) and is_integer(bucket_ms) do
+    with :ok <- permit(id, "diagnostics:read"),
+         do:
+           HalC2.Diagnostics.telemetry_history(%{
+             "windowMs" => window_ms,
+             "bucketMs" => bucket_ms
+           })
+  end
+
+  def resource_history(_id, _window_ms, _bucket_ms),
+    do: {:error, "A resource history window and bucket are whole milliseconds."}
+
+  @doc """
+  Takes a resource sample now and answers it (`HalC2.Diagnostics.retry/1`).
+  Needs `diagnostics:read`.
+  """
+  def retry_resources(id) do
+    with :ok <- permit(id, "diagnostics:read"), do: HalC2.Diagnostics.retry()
+  end
+
+  @doc """
+  This MC's trace diagnostics over its local trace file
+  (`HalC2.Diagnostics.traces/1`). Needs `diagnostics:read`.
+  """
+  def trace_diagnostics(id) do
+    with :ok <- permit(id, "diagnostics:read"), do: HalC2.Diagnostics.traces()
   end
 
   @doc "Whether plugin `id` was granted `permission`."

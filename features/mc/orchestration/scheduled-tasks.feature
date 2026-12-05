@@ -9,6 +9,8 @@
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   apps/server-ex/lib/hal_c2/scheduled_tasks.ex (scheduledTasks.list, scheduledTasks.upsert,
 #     scheduledTasks.delete, scheduledTasks.setEnabled, scheduledTasks.runNow, watchers)
+#   apps/server-ex/lib/hal_c2/flows.ex, flows/nodes/steps.ex (agent.send),
+#     flows/nodes/triggers.ex (trigger.schedule)
 #   apps/server-ex/lib/hal_c2/mcp/tools.ex (list_scheduled_tasks, schedule_task,
 #     update_scheduled_task, delete_scheduled_task, run_scheduled_task_now)
 #   apps/server-ex/config/runtime.exs (HAL_C2_MC_NO_AUTO_ACTIONS)
@@ -24,7 +26,9 @@
 #   https://github.com/pingdotgg/t3code/pull/29620
 Feature: Scheduled tasks
   A scheduled task sends a prompt on a schedule, either into a thread it is bound
-  to or as the first message of a new thread each time.
+  to or as the first message of a new thread each time. It is a flow — a schedule
+  trigger sending its prompt — run by the MC's one timer, the timer every
+  flow's schedule arms.
 
   Background:
     Given an MC with a project "demo"

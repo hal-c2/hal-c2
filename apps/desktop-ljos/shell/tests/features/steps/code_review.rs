@@ -233,7 +233,8 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         review["status"] = json!(if now { "running" } else { "queued" });
         review["elsewhere"] = Json::Null;
     } else if method == "approve" {
-        review["approved"] = input["headSha"].clone();
+        review["approved"] =
+            json!({"headSha": input["headSha"], "baseBranch": input["baseBranch"]});
         review["status"] = json!("queued");
     } else if method == "unapprove" {
         review["approved"] = Json::Null;
@@ -586,7 +587,7 @@ pub fn register(steps: &mut Steps) {
                 .cloned()
                 .unwrap_or(Json::Null);
             expect!(
-                approved == json!({"key": key(number), "headSha": format!("abc{number}")}),
+                approved == json!({"key": key(number), "headSha": format!("abc{number}"), "baseBranch": "main"}),
                 "the MC was asked {}",
                 show(&approved)
             );
@@ -645,7 +646,7 @@ pub fn register(steps: &mut Steps) {
             wait_text(
                 world,
                 "codeReviewApproveCommit",
-                &format!("At commit abc{}", c[0]),
+                &format!("At commit abc{} into main", c[0]),
             )?;
             let number = c[0].parse::<i64>().unwrap_or(0);
             state(&mut world.mc)
@@ -680,7 +681,7 @@ pub fn register(steps: &mut Steps) {
             wait_text(
                 world,
                 "codeReviewApproveCommit",
-                &format!("At commit def{number}"),
+                &format!("At commit def{number} into main"),
             )?;
             expect!(
                 asked(&world.mc, "approve").is_empty(),
@@ -694,7 +695,7 @@ pub fn register(steps: &mut Steps) {
                 .cloned()
                 .unwrap_or(Json::Null);
             expect!(
-                approved == json!({"key": key(number), "headSha": format!("def{number}")}),
+                approved == json!({"key": key(number), "headSha": format!("def{number}"), "baseBranch": "main"}),
                 "the MC was asked {}",
                 show(&approved)
             );

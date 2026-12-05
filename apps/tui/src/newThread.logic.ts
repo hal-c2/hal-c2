@@ -61,20 +61,37 @@ export function resolveNewThreadContext(input: {
   };
 }
 
-/** Prefer explicit context, then the checked-out/default branch, then the first ref. */
+/**
+ * Prefer explicit context, then the checked-out/default branch, then the first ref.
+ * A new worktree started from origin is based on the default branch first.
+ */
 export function resolveInitialBranch(
   refs: ReadonlyArray<VcsRef>,
   preferredBranch: string | null,
+  fromOrigin = false,
 ): string | null {
   if (preferredBranch && refs.some((ref) => ref.name === preferredBranch)) {
     return preferredBranch;
   }
   return (
+    (fromOrigin ? defaultBranchName(refs) : undefined) ??
     refs.find((ref) => ref.current)?.name ??
     refs.find((ref) => ref.isDefault)?.name ??
     refs[0]?.name ??
     preferredBranch
   );
+}
+
+/**
+ * The default branch by its own name: a local branch, else the remote's ref
+ * without its remote (the MC fetches `origin/<name>` for a base from origin).
+ */
+function defaultBranchName(refs: ReadonlyArray<VcsRef>): string | undefined {
+  const local = refs.find((ref) => !ref.isRemote && ref.isDefault);
+  if (local) return local.name;
+  const remote = refs.find((ref) => ref.isRemote && ref.isDefault);
+  if (!remote) return undefined;
+  return remote.remoteName ? remote.name.replace(`${remote.remoteName}/`, "") : remote.name;
 }
 
 export type NewThreadBranchSelection =

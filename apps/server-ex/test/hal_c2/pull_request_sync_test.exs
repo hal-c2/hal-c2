@@ -117,10 +117,7 @@ defmodule HalC2.PullRequestSyncTest do
 
   test "a thread's branch finds its pull request", %{dir: dir} do
     rules!(dir, [
-      %{
-        "args" => ["pr list", "--head feature-5"],
-        "stdout" => [%{"number" => 5, "url" => "#{@url}5", "state" => "OPEN"}]
-      }
+      %{"repository" => "acme/widgets", "pulls" => [open_pull(5, "feature-5")]}
     ])
 
     id = thread!("t-discover", %{"branch" => "feature-5"})
@@ -138,7 +135,201 @@ defmodule HalC2.PullRequestSyncTest do
     # The answer is believed for a while: another sweep does not ask again.
     await_row(id, & &1["branchPullRequest"])
     :ok = Discovery.sweep()
+    assert length(graphql_calls(dir, "PullRequestListOpen")) == 1
+    assert calls(dir, "pr list") == []
+  end
+
+  test "worktrees of one repository share one read of its open pull requests a sweep",
+       %{dir: dir} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    rules!(dir, [
+      %{"args" => ["pr list", "--head feature-9"], "stdout" => []},
+      %{
+        "repository" => "acme/widgets",
+        "pulls" => for(n <- 1..8, do: open_pull(n, "feature-#{n}"))
+      }
+    ])
+
+    ids =
+      for n <- 1..9,
+          do: thread!("t-#{n}", %{"branch" => "feature-#{n}", "worktreePath" => "/wt/#{n}"})
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+    :ok = Discovery.sweep()
+
+    for {id, n} <- Enum.zip(Enum.take(ids, 8), 1..8),
+        do: assert(await_row(id, & &1["branchPullRequest"])["branchPullRequest"]["number"] == n)
+
+    # One read for the repository; the branch with no open pull request is asked about
+    # once, and not again while nothing about its thread changes.
+    assert length(graphql_calls(dir, "PullRequestListOpen")) == 1
     assert length(calls(dir, "pr list")) == 1
+
+    :atomics.add(clock, 1, 61_000)
+    :ok = Discovery.sweep()
+    assert length(graphql_calls(dir, "PullRequestListOpen")) == 2
+    assert length(calls(dir, "pr list")) == 1
+    assert calls(dir, "/pulls") == []
+  end
+
+  test "a branch missing from a truncated open read is asked about again every sweep",
+       %{dir: dir} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    rules!(dir, [%{"args" => ["pr list", "--head feature-9"], "stdout" => []}])
+    thread!("t-truncated", %{"branch" => "feature-9"})
+
+    # More open pull requests than one read takes in: the branch's could be past the cap.
+    truncated = fn _cwd, _host, _repository -> {:ok, %{pulls: [], complete: false}} end
+    start_supervised!({HalC2.PullRequests.Branches, fetch_open: truncated})
+    start_supervised!({Discovery, interval: nil})
+
+    :ok = Discovery.sweep()
+    assert length(calls(dir, "pr list")) == 1
+
+    # Past the branch's held "none": a complete read would let this sweep skip the
+    # unchanged thread.
+    :atomics.add(clock, 1, 5 * 60_000 + 1_000)
+    :ok = Discovery.sweep()
+    assert length(calls(dir, "pr list")) == 2
+  end
+
+  test "a branch whose pull request write is rejected is asked about again", %{dir: dir} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    open = %{"number" => 9, "url" => "#{@url}9", "state" => "OPEN"}
+
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature-9"], "stdout" => [open]}
+    ])
+
+    id = thread!("t-rejected", %{"branch" => "feature-9"})
+    row = await_row(id, & &1)
+
+    # The sweep sees a worktree the thread no longer has, so the write it decides on is
+    # refused as stale.
+    HalC2.Shell.put_row(id, {"thread", Map.put(row, "worktreePath", "/gone")})
+    :ok = HalC2.Shell.sync()
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+
+    :ok = Discovery.sweep()
+    assert length(calls(dir, "pr list")) == 1
+
+    # Past the branch's held answer: nothing was written, so the unchanged thread is not
+    # taken as answered.
+    :atomics.add(clock, 1, 60_000 + 1_000)
+    :ok = Discovery.sweep()
+    assert length(calls(dir, "pr list")) == 2
+  end
+
+  test "a held answer that cannot be confirmed is asked about again the next sweep",
+       %{dir: dir, root: root} do
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000_000)
+    Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :github_clock) end)
+
+    merged = %{
+      "number" => 5,
+      "url" => "#{@url}5",
+      "state" => "MERGED",
+      "mergedAt" => "2026-09-01T00:00:00Z"
+    }
+
+    answering = [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature-5"], "stdout" => [merged]}
+    ]
+
+    rules!(dir, answering)
+    id = thread!("t-unconfirmed", %{"branch" => "feature-5"})
+    start_supervised!(HalC2.PullRequests.Branches)
+
+    # Another reader (a branch status) asked first, so discovery's answer is held, and
+    # the read that would confirm it fails.
+    assert {:ok, %{"number" => 5}} = HalC2.PullRequests.Branches.pull_request(root, "feature-5")
+    :atomics.add(clock, 1, 1)
+
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => []},
+      %{"args" => ["pr list", "--head feature-5"], "stderr" => "error\n", "exit" => 1}
+    ])
+
+    start_supervised!({Discovery, interval: nil})
+    :ok = Discovery.sweep()
+    assert thread(id)["branchPullRequest"] == nil
+
+    # GitHub answers again once the failure's wait has passed.
+    rules!(dir, answering)
+    :atomics.add(clock, 1, 61_000)
+    :ok = Discovery.sweep()
+    assert %{"number" => 5} = thread(id)["branchPullRequest"]
+  end
+
+  test "a fresh branch look-up asks the branch alone, not the repository's open list",
+       %{dir: dir, root: root} do
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => [open_pull(5, "feature-5")]},
+      %{
+        "args" => ["pr list", "--head feature-5"],
+        "stdout" => [%{"number" => 5, "url" => "#{@url}5", "state" => "OPEN"}]
+      }
+    ])
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    {"project", project} = HalC2.Shell.row(node(), "p1")
+    remote = Discovery.remote(root)
+
+    assert {:ok, %{"number" => 5, "state" => "open"}} =
+             Discovery.branch_pull_request(project, remote, root, "feature-5", fresh: true)
+
+    assert graphql_calls(dir, "PullRequestListOpen") == []
+    assert length(calls(dir, "pr list")) == 1
+  end
+
+  test "a branch's own look-up finds the repository's pull request past a fork's of the same name",
+       %{root: root} do
+    fork = %{
+      "number" => 9,
+      "url" => "#{@url}9",
+      "state" => "OPEN",
+      "headRefName" => "feature-5",
+      "isCrossRepository" => true
+    }
+
+    own = %{"number" => 5, "url" => "#{@url}5", "state" => "MERGED", "headRefName" => "feature-5"}
+
+    rules!(Path.dirname(root), [
+      %{"args" => ["pr list", "--head feature-5"], "stdout" => [fork, own]}
+    ])
+
+    {"project", project} = HalC2.Shell.row(node(), "p1")
+    remote = Discovery.remote(root)
+
+    assert {:ok, %{"number" => 5, "state" => "merged"}} =
+             Discovery.branch_pull_request(project, remote, root, "feature-5", fresh: true)
+
+    # A fork's alone is not the branch's.
+    rules!(Path.dirname(root), [
+      %{"args" => ["pr list", "--head feature-5"], "stdout" => [fork]}
+    ])
+
+    assert {:ok, nil} =
+             Discovery.branch_pull_request(project, remote, root, "feature-5", fresh: true)
   end
 
   test "a synced link brings its stack's other layers, but never one the user unlinked", %{
@@ -186,6 +377,31 @@ defmodule HalC2.PullRequestSyncTest do
 
     assert %{"settledOverride" => "settled", "settledAt" => settled_at, "createdAt" => settled_at} =
              thread(id)
+  end
+
+  test "an MC without automatic actions does not poll, and asks when they come back", %{
+    dir: dir
+  } do
+    rules!(dir, [summary_rule("OPEN", nil), stack_rule()])
+    id = thread!("t-nopoll")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([_], &1["pullRequests"]))
+
+    Application.put_env(:hal_c2, :auto_actions, false)
+    on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
+    pid = start_supervised!({Sync, interval: 60_000})
+
+    # The first tick (sent at start) and another: neither sweeps.
+    _ = :sys.get_state(pid, 60_000)
+    send(pid, :tick)
+    _ = :sys.get_state(pid, 60_000)
+    assert [%{"number" => 5}] = pull_requests(id)
+    assert graphql_calls(dir, "PullRequestSummaries") == []
+
+    Application.delete_env(:hal_c2, :auto_actions)
+    send(pid, :tick)
+    _ = :sys.get_state(pid, 60_000)
+    assert [%{"snapshot" => %{"state" => "open"}} | _] = pull_requests(id)
   end
 
   # --- helpers ---------------------------------------------------------------------------
@@ -291,6 +507,18 @@ defmodule HalC2.PullRequestSyncTest do
         []
     end
   end
+
+  defp graphql_calls(dir, operation),
+    do: dir |> calls("graphql") |> Enum.filter(&String.contains?(&1["stdin"], operation))
+
+  defp open_pull(number, branch),
+    do: %{
+      "number" => number,
+      "url" => "#{@url}#{number}",
+      "state" => "OPEN",
+      "headRefName" => branch,
+      "headRefOid" => "sha-#{number}"
+    }
 
   # Every alias answers alike, so the order a batch asks in does not matter.
   defp summary_rule(state, merged_at) do

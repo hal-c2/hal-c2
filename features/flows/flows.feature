@@ -6,7 +6,8 @@
 #     flow.mermaid)
 #   apps/server-ex/lib/hal_c2/flows.ex, apps/server-ex/lib/hal_c2/flows/*.ex
 #   apps/server-ex/lib/hal_c2/space.ex (the stream template a flow copies)
-#   apps/server-ex/lib/hal_c2/scheduled_tasks.ex (the flow target, beside the page target)
+#   apps/server-ex/lib/hal_c2/scheduled_tasks.ex (the timer behind trigger.schedule,
+#     beside its page target; a scheduled task is one of these flows)
 #   apps/server-ex/lib/hal_c2/plugins.ex (the Slack fan-out flows listen on, topics)
 #   apps/server-ex/lib/hal_c2/mcp.ex (tools a flow offers agents)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (dispatch_once: one run per trigger key)
@@ -53,6 +54,7 @@ Feature: Flows the user builds from nodes
         | tool.answer      | sink   |
         | text.template    | step   |
         | agent.run        | step   |
+        | agent.send       | step   |
         | slack.post       | sink   |
         | page.write       | sink   |
         | image.generate   | step   |

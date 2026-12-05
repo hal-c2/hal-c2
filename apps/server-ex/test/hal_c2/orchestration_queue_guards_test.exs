@@ -323,6 +323,32 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert again["limitRecovery"] == recovery["limitRecovery"]
   end
 
+  # Reading every limited thread's stream each sweep kept all of them loaded for as long
+  # as the MC ran, though most needed nothing. The sweep runs in this process, so the
+  # hook sees any read of the stream it makes; the run's end reports read the thread
+  # from their own processes, whenever they get to it, and are not the sweep's doing.
+  test "the recovery sweep leaves unloaded a limited thread that needs nothing",
+       %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1", "usage limit m1", "start_immediately")
+    await_statuses(thread_id, ["failed"])
+
+    for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, thread_id),
+        do: :ok = DynamicSupervisor.terminate_child(HalC2.Codex.Supervisor, pid)
+
+    HalC2.Streams.flush_shell(thread_id)
+    :sys.get_state(HalC2.Shell)
+    assert {"thread", %{"lastErrorClass" => "usage_limit"}} = HalC2.Shell.row(node(), thread_id)
+    HalC2.Test.Env.put_app(:streams_hook, {__MODULE__, :note_read, [self()]})
+
+    # Nobody chose to resume it, nor turned automatic resumes on.
+    assert HalC2.Orchestration.LimitRecovery.sweep() == []
+    refute_received {:read, ^thread_id}
+  end
+
+  # A `:streams_hook`: tells `test` of each stream it asks a server for itself.
+  def note_read(test, :ensured, stream_id) when test == self(), do: send(test, {:read, stream_id})
+  def note_read(_test, _stage, _stream_id), do: :ok
+
   test "a deleted thread refuses messages, updates and queue commands", %{thread_id: thread_id} do
     {:ok, _} = Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => thread_id})
     deleted = "Thread #{thread_id} is deleted."

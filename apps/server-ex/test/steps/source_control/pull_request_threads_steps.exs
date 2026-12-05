@@ -20,6 +20,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
 
   @repository "acme/shop"
   @url "https://github.com/acme/shop/pull/42"
+  @open_list_failure "HTTP 502: Bad Gateway\n"
 
   # --- resolving and preparing ---------------------------------------------------------
 
@@ -859,6 +860,39 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
     |> Map.put(:branch, branch)
   end
 
+  step "{string} works detached in a worktree of its own and shows pull request {int} as its branch's",
+       %{args: [title, number]} = context do
+    context = World.worktree_thread(context, title, @repository, %{"branch" => nil})
+    project = World.project(context, @repository)
+
+    # What an earlier discovery wrote, before the worktree's HEAD came off its branch.
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.pull-request.sync",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, title),
+        "projectId" => project.id,
+        "expected" => %{
+          "workspaceRoot" => project.root,
+          "branch" => nil,
+          "worktreePath" => context.worktree.path,
+          "linkedPullRequest" => nil,
+          "branchPullRequest" => nil
+        },
+        "branchPullRequest" => %{
+          "projectId" => project.id,
+          "repository" => @repository,
+          "number" => number,
+          "url" => "https://github.com/acme/shop/pull/#{number}"
+        }
+      })
+
+    # Discovery reads the sidebar row, which a stream puts after a debounce.
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, title))
+    :ok = GenServer.call(HalC2.Shell, :sync)
+    Map.put(context, :branch, nil)
+  end
+
   step "its own commit was pushed as the open pull request {int} from the branch {string}",
        %{args: [number, head_branch]} = context do
     World.commit!(context.worktree.path, %{"tax.txt" => "10%\n"}, "Charge tax")
@@ -881,14 +915,12 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
   step "the thread's pull requests are looked for", context do
     context = discovery(context)
     :ok = HalC2.PullRequests.Discovery.sweep()
-    assert World.cli_calls(context, "--head #{context.branch}") != []
+    if context.branch, do: assert(World.cli_calls(context, "--head #{context.branch}") != [])
     context
   end
 
-  step "{string} links no pull request and its commit is not asked about",
-       %{args: [title]} = context do
+  step "{string} links no pull request", %{args: [title]} = context do
     assert (World.thread(context, title)["pullRequests"] || []) == []
-    assert World.cli_calls(context, "/pulls") == []
     context
   end
 
@@ -907,6 +939,47 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
 
   step "someone opens a pull request for {string} on GitHub", %{args: [branch]} = context do
     branch_answer(context, branch, 42, "OPEN")
+  end
+
+  step "{string} opens a pull request from their fork's branch {string}",
+       %{args: [owner, branch]} = context do
+    pull = %{
+      "number" => 46,
+      "url" => "https://github.com/acme/shop/pull/46",
+      "state" => "OPEN",
+      "headRefName" => branch,
+      "isCrossRepository" => true,
+      "headRepositoryOwner" => %{"login" => owner}
+    }
+
+    World.cli_rules(context, [
+      %{"args" => ["pr list", "--head #{branch}"], "stdout" => [pull]},
+      %{"repository" => "acme/shop", "stdin" => ["PullRequestListOpen"], "pulls" => [pull]}
+    ])
+  end
+
+  step "GitHub fails to list the repository's open pull requests", context do
+    World.cli_rules(context, %{
+      "args" => ["graphql"],
+      "stdin" => ["PullRequestListOpen"],
+      "stderr" => @open_list_failure,
+      "exit" => 1
+    })
+  end
+
+  # The failure's wait has passed: the rule is gone and nothing is held.
+  step "GitHub lists the repository's open pull requests again", context do
+    rules = context.cli.rules |> File.read!() |> JSON.decode!()
+    kept = Enum.reject(rules, &(&1["stderr"] == @open_list_failure))
+    File.write!(context.cli.rules, JSON.encode!(kept))
+    :ok = HalC2.PullRequests.Branches.forget()
+    context
+  end
+
+  step "{string} still shows pull request {int} as its branch's",
+       %{args: [title, number]} = context do
+    assert %{"number" => ^number} = World.thread(context, title)["branchPullRequest"]
+    context
   end
 
   # The MC sweeps unsettled threads every minute (`Discovery`'s timer); the sweep is
@@ -964,7 +1037,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
   step "the thread's pull requests are checked again", context do
     context = discovery(context)
     :ok = HalC2.PullRequests.Discovery.sweep()
-    assert World.cli_calls(context, "--head feature/tax") != []
+
+    assert World.cli_calls(context, "--head feature/tax") != [] or
+             World.cli_calls(context, "graphql") != []
+
     context
   end
 
@@ -1455,23 +1531,30 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
   end
 
   # `gh pr list --head <branch>`: the branch's latest pull request.
+  # `gh pr list --head` gives the branch's pull request, and the repository's open pull
+  # requests (the read a sweep shares) have it while it is open.
   defp branch_answer(context, branch, number, state) do
-    World.cli_rules(context, %{
-      "args" => ["pr list", "--head #{branch}"],
-      "stdout" => [
-        %{
-          "number" => number,
-          "url" => "https://github.com/acme/shop/pull/#{number}",
-          "state" => state,
-          "mergedAt" => nil,
-          "closedAt" => nil
-        }
-      ]
-    })
+    pull = %{
+      "number" => number,
+      "url" => "https://github.com/acme/shop/pull/#{number}",
+      "state" => state,
+      "mergedAt" => nil,
+      "closedAt" => nil,
+      "headRefName" => branch
+    }
+
+    World.cli_rules(context, [
+      %{"args" => ["pr list", "--head #{branch}"], "stdout" => [pull]},
+      %{
+        "repository" => "acme/shop",
+        "stdin" => ["PullRequestListOpen"],
+        "pulls" => if(state == "OPEN", do: [pull], else: [])
+      }
+    ])
   end
 
-  # `gh pr list --head` finds nothing for the thread's branch; GitHub's pull requests of
-  # the worktree's commit name the open pull request `number` from `head_branch`.
+  # `gh pr list --head` finds nothing for the thread's branch; the repository's open
+  # pull requests have `number` from `head_branch`, headed by the worktree's commit.
   defp head_answer(context, number, head_branch) do
     sha = World.git!(context.worktree.path, ~w(rev-parse HEAD))
 
@@ -1479,13 +1562,15 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
     |> World.cli_rules([
       %{"args" => ["pr list", "--head #{context.branch}"], "stdout" => []},
       %{
-        "args" => ["commits/#{sha}/pulls"],
-        "stdout" => [
+        "repository" => "acme/shop",
+        "stdin" => ["PullRequestListOpen"],
+        "pulls" => [
           %{
             "number" => number,
-            "html_url" => "https://github.com/acme/shop/pull/#{number}",
-            "state" => "open",
-            "head" => %{"sha" => sha, "ref" => head_branch}
+            "url" => "https://github.com/acme/shop/pull/#{number}",
+            "state" => "OPEN",
+            "headRefName" => head_branch,
+            "headRefOid" => sha
           }
         ]
       }

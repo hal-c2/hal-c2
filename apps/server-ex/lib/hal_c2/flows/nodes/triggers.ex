@@ -21,8 +21,13 @@ end
 
 defmodule HalC2.Flows.Nodes.Schedule do
   @moduledoc """
-  Starts a run on a cadence while the flow is on: the flow's scheduled task
-  (`HalC2.ScheduledTasks.put_flow_task/1`) fires it.
+  Starts a run on a cadence while the flow is on: the flow's timer record
+  (`HalC2.ScheduledTasks.put_flow_task/1`) fires it. The cadence is the one
+  scheduled tasks have always had (`packages/contracts/src/scheduledTask.ts`):
+  an interval, or a local time of day on chosen weekdays. A `timeOfDay` in the
+  config picks the second; otherwise the interval is `everyMs` when a client
+  that counts milliseconds set it (the scheduled tasks form does), else
+  `everyMinutes`.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -32,12 +37,19 @@ defmodule HalC2.Flows.Nodes.Schedule do
     spec(%{
       "type" => "trigger.schedule",
       "label" => "On a schedule",
-      "description" => "Starts the flow every so many minutes while it is on.",
+      "description" =>
+        "Starts the flow every so many minutes, or at a local time of day, while it is on.",
       "category" => "trigger",
       "role" => "source",
       "outputs" => [output("event", "Event", "event")],
       "config" => [
-        setting("everyMinutes", "Every (minutes)", "number", %{"default" => 60})
+        setting("everyMinutes", "Every (minutes)", "number", %{"default" => 60}),
+        setting("timeOfDay", "At (HH:MM)", "text", %{
+          "description" => "Run at this local time instead of every so many minutes."
+        }),
+        setting("weekdays", "Weekdays", "list", %{
+          "description" => "For a time of day: 0 is Sunday, 6 is Saturday. Empty is every day."
+        })
       ]
     })
   end
@@ -52,6 +64,65 @@ defmodule HalC2.Flows.Nodes.Schedule do
 
     round(minutes * 60_000)
   end
+
+  @impl true
+  def validate(config) do
+    case text(config, "timeOfDay") do
+      nil ->
+        :ok
+
+      time ->
+        if Regex.match?(~r/^([01]?\d|2[0-3]):([0-5]\d)$/, String.trim(time)),
+          do: :ok,
+          else: {:error, "The time of day must be HH:MM, such as 09:30."}
+    end
+  end
+
+  @doc "The node's schedule, as a timer record and the scheduled tasks form hold it."
+  def schedule(config) do
+    case text(config, "timeOfDay") do
+      nil ->
+        %{"type" => "interval", "everyMs" => interval_ms(config)}
+
+      time ->
+        %{"type" => "fixed_time", "timeOfDay" => time, "weekdays" => weekdays(config)}
+    end
+  end
+
+  # A count an older MC saved under the minute floor still reads back as it
+  # was (the read model keeps it; saving the task again refuses it), so only
+  # a missing or unusable one falls back to the minutes.
+  defp interval_ms(config) do
+    case config["everyMs"] do
+      ms when is_integer(ms) and ms > 0 -> ms
+      _ -> every_ms(config)
+    end
+  end
+
+  # A list setting may hold the weekday numbers as text; anything else is left out.
+  defp weekdays(config) do
+    case config["weekdays"] do
+      days when is_list(days) ->
+        for day <- days,
+            n = weekday(day),
+            n != nil,
+            do: n
+
+      _ ->
+        []
+    end
+  end
+
+  defp weekday(day) when is_integer(day) and day in 0..6, do: day
+
+  defp weekday(day) when is_binary(day) do
+    case Integer.parse(String.trim(day)) do
+      {n, ""} when n in 0..6 -> n
+      _ -> nil
+    end
+  end
+
+  defp weekday(_day), do: nil
 
   @impl true
   def run(_inputs, _config, ctx), do: {:ok, %{"event" => ctx.trigger || %{}}}
@@ -155,6 +226,34 @@ defmodule HalC2.Flows.Nodes.McpTool do
 
   @impl true
   def run(_inputs, _config, ctx), do: {:ok, %{"arguments" => ctx.trigger || %{}}}
+end
+
+defmodule HalC2.Flows.Nodes.Alert do
+  @moduledoc """
+  Starts a run when the MC decides a thread needs the user (`HalC2.Push`): an agent
+  finished, failed, or is waiting on an approval or a question. Its event is the
+  alert (`%{"type" => "alert", "due", "activity", "sentAt"}`), the same one the
+  running notification channels are handed (`HalC2.Plugins.alert/1`), so a channel
+  plugin can carry an alert through a flow of its own — and so can the user.
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "trigger.alert",
+      "label" => "Agent alert",
+      "description" =>
+        "Starts the flow when an agent finishes, fails or needs the user, with the alert the MC decided on.",
+      "category" => "trigger",
+      "role" => "source",
+      "outputs" => [output("event", "Alert", "event")]
+    })
+  end
+
+  @impl true
+  def run(_inputs, _config, ctx), do: {:ok, %{"event" => ctx.trigger || %{}}}
 end
 
 defmodule HalC2.Flows.Nodes.ToolAnswer do

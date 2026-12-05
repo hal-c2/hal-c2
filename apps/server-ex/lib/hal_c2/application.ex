@@ -42,9 +42,14 @@ defmodule HalC2.Application do
       # every program started from here on. It needs only its files, which
       # `prepare_files/0` already made.
       HalC2.Subprocess.Orphans,
+      # What durable programs' dirs have not taken yet; outlives the runtimes' last saves.
+      HalC2.Subprocess.Durable,
       {HalC2.Store, path: HalC2.Store.home_path()},
       HalC2.Auth,
       HalC2.Settings,
+      # Before any agent starts: the sandboxed agents' only way out, listening again
+      # for those an earlier MC left running.
+      HalC2.AgentSandbox.Proxy,
       # Turns for the streams migrating an older MC's long snapshot, one at a time.
       HalC2.Streams.Migrations,
       HalC2.Streams,
@@ -103,7 +108,7 @@ defmodule HalC2.Application do
       HalC2.PullRequests.Sync,
       HalC2.PullRequests.Wakes,
       HalC2.Orchestration.Settlement,
-      # Agent alerts to the phones, through their UnifiedPush distributors.
+      # Agent alerts: registrations and which are due; delivery is a channel plugin's.
       HalC2.Push,
       # Threads stopped on a usage limit resume at the reset, where the user asked.
       HalC2.Orchestration.LimitRecovery,

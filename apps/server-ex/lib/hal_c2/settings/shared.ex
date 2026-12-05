@@ -21,7 +21,7 @@ defmodule HalC2.Settings.Shared do
   # Shared: how the person works, the same on every machine. Everything else in
   # `ServerSettings`, and the `plugins` key the MC adds, stays on its MC: providers,
   # providerInstances and usageLimitSources (binary paths, environments, sealed
-  # secrets), observability endpoints, storage and background activity, device and
+  # secrets), storage and background activity, device and
   # agent access to this machine, environmentIcon, addProjectBaseDirectory,
   # defaultAutoPull and defaultProjectScripts, project overrides, the model selections
   # (they name provider instances, which are this MC's) and defaultTheme (it names

@@ -23,7 +23,11 @@ defmodule HalC2.ScheduledTasksRunsTest do
       Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
     end)
 
+    # A scheduled task is a flow now, so its timer runs beside the flows.
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(HalC2.Streams)
     start_supervised!(ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
     {:ok, _} = ScheduledTasks.subscribe(self())
     :ok
   end
@@ -287,7 +291,8 @@ defmodule HalC2.ScheduledTasksRunsTest do
 
     assert %{^run => backfilled} = :sys.get_state(scheduler).runs
     assert backfilled.thread_id == "th-old"
-    assert backfilled.message_id =~ "scheduled-task-message:t1:"
+    # The run's record is its flow's timer record now, so its fire key names it.
+    assert backfilled.message_id =~ "scheduled-task-message:flow:t1:"
     assert backfilled.message_id =~ ":manual"
     assert is_reference(backfilled.timer)
 

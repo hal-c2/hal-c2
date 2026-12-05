@@ -79,11 +79,17 @@ SettingsPage {
         id: card
 
         required property var plugin
+        // Ships with the MC: it can be turned off, not removed. An MC older
+        // than bundled packages has no flag; its bundled modules say so.
+        readonly property bool bundled: plugin.bundled === true || plugin.source === "bundled"
         readonly property bool running: plugin.status === "running"
         readonly property bool failed: plugin.status === "failed" || plugin.status === "error"
         readonly property bool off: plugin.status === "disabled" || plugin.status === "awaitingConsent"
         // Why a package did not load, else why its MC part last stopped.
         readonly property string reason: plugin.error || plugin.lastError || ""
+        // Running, but a part of it this client draws could not be fetched:
+        // Restart asks for it again.
+        readonly property string partMissing: running ? (plugin.filesError ?? "") : ""
 
         objectName: "mcPlugin:" + plugin.environment + "/" + plugin.id
         Layout.fillWidth: true
@@ -119,7 +125,7 @@ SettingsPage {
                 Label {
                     objectName: "mcPluginByline"
                     Layout.fillWidth: true
-                    text: [card.plugin.version, card.plugin.author?.name ?? ""].filter(part => part.length > 0).join(" · ")
+                    text: [card.plugin.version, card.plugin.author?.name ?? "", card.bundled ? qsTr("Bundled with HAL-C2") : ""].filter(part => part.length > 0).join(" · ")
                     color: page.muted
                     elide: Text.ElideRight
                     font.pixelSize: Theme.type.meta.size
@@ -145,7 +151,7 @@ SettingsPage {
                 objectName: "mcPluginCompile"
                 // Enabling grants what it asks for; this compiles its code alone.
                 text: card.plugin.checking ? qsTr("Checking…") : qsTr("Check that it compiles")
-                visible: card.off && card.plugin.source === "package" && card.plugin.runsCode
+                visible: card.off && (card.plugin.source === "package" || card.bundled) && card.plugin.runsCode
                 enabled: !card.plugin.checking
                 onClicked: Shell.dispatch("mcPlugins.compile", { environment: card.plugin.environment, id: card.plugin.id })
             }
@@ -174,7 +180,7 @@ SettingsPage {
             text: {
                 switch (card.plugin.status) {
                 case "running":
-                    return qsTr("Running");
+                    return card.partMissing.length > 0 ? qsTr("Running, but part of it did not load: %1").arg(card.partMissing) : qsTr("Running");
                 case "disabled":
                     return qsTr("Disabled");
                 case "awaitingConsent":
@@ -185,7 +191,17 @@ SettingsPage {
                     return qsTr("Failed: %1").arg(card.reason);
                 }
             }
-            color: card.failed || card.plugin.status === "incompatible" ? page.errorColor : page.muted
+            color: card.failed || card.plugin.status === "incompatible" || card.partMissing.length > 0 ? page.errorColor : page.muted
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.type.meta.size
+        }
+
+        Label {
+            objectName: "mcPluginBundled"
+            Layout.fillWidth: true
+            visible: card.bundled
+            text: qsTr("Bundled with HAL-C2. It can be turned off, not removed.")
+            color: page.muted
             wrapMode: Text.Wrap
             font.pixelSize: Theme.type.meta.size
         }

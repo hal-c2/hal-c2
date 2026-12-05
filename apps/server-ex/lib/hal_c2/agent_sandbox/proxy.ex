@@ -1,0 +1,450 @@
+defmodule HalC2.AgentSandbox.Proxy do
+  @moduledoc """
+  The egress proxy of the agent sandbox: an HTTP `CONNECT` proxy that lets a sandboxed
+  agent reach the hosts on its allowlist and nothing else. Each allowlist gets its own
+  listener, so what a connection may reach is fixed by where it came in, not by
+  anything the agent says.
+
+  On Linux a listener is a Unix socket `s` in a folder of its own, which the sandbox
+  binds in (`HalC2.AgentSandbox.Bubblewrap`); on macOS a loopback TCP port. The folder
+  keeps the allowlist (`hosts`). A durable agent (`HalC2.Subprocess.Durable`) records
+  the folder it goes out through in its own (`used_by/2`), and a new MC listens again
+  on the folders those name, so an agent that outlived the MC keeps its way out, and
+  removes the rest.
+
+  Each listener's acceptor is linked to the proxy, which traps its exit and listens on
+  that allowlist again: one listener's failure never takes the others down.
+
+  It also keeps which sandbox each thread's provider session was started in
+  (`session/1`), which `HalC2.Orchestration` compares to restart a session whose
+  sandbox changed.
+  """
+
+  use GenServer
+
+  require Logger
+
+  @type endpoint :: %{socket: String.t()} | %{port: pos_integer}
+
+  @sessions :hal_c2_agent_sandbox_sessions
+  @head_limit 8_192
+  @head_timeout 10_000
+  @connect_timeout 10_000
+  # How long an acceptor waits when the system is out of file descriptors.
+  @accept_backoff 200
+  # The file in a durable program's folder naming the listener folder it uses.
+  @egress "egress"
+  # sockaddr_un holds 108 bytes.
+  @max_socket_path 100
+
+  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  @doc """
+  The listener for `hosts` (patterns `host`, `*.domain`, each with an optional `:port`;
+  443 when none), opened if it is not yet.
+  """
+  @spec listen([String.t()]) :: {:ok, endpoint} | {:error, String.t()}
+  def listen(hosts) do
+    GenServer.call(__MODULE__, {:listen, hosts |> Enum.uniq() |> Enum.sort()})
+  catch
+    :exit, reason ->
+      {:error, "The agent sandbox's egress proxy is not running (#{inspect(reason)})."}
+  end
+
+  @doc "The sandbox key `thread_id`'s provider session started in: a key, `:off`, or nil when unknown."
+  @spec session(String.t()) :: String.t() | :off | nil
+  def session(thread_id) do
+    case :ets.lookup(@sessions, thread_id) do
+      [{_, key}] -> key
+      [] -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  @doc "Records the sandbox key (or `:off`) `thread_id`'s provider session starts in."
+  @spec put_session(String.t(), String.t() | :off) :: :ok
+  def put_session(thread_id, key) do
+    :ets.insert(@sessions, {thread_id, key})
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc """
+  Whether `hosts` lets a connection through to `host` on `port`. A pattern without a
+  port means 443; `*.domain` matches the domain's subdomains, not the domain itself.
+  """
+  @spec allowed?([String.t()], String.t(), non_neg_integer) :: boolean
+  def allowed?(hosts, host, port) do
+    host = host |> String.downcase() |> String.trim_trailing(".")
+
+    Enum.any?(hosts, fn entry ->
+      {pattern, allowed_port} = split_port(String.downcase(entry))
+
+      allowed_port == port and
+        case pattern do
+          "*." <> domain -> String.ends_with?(host, "." <> domain)
+          exact -> host == exact
+        end
+    end)
+  end
+
+  defp split_port(entry) do
+    case Regex.run(~r/^(.*):(\d+)$/, entry) do
+      [_, pattern, port] -> {pattern, String.to_integer(port)}
+      nil -> {entry, 443}
+    end
+  end
+
+  @doc """
+  Records in `durable_dir`, a durable program's folder, that it goes out through the
+  listener of `hosts`, so the next MC listens there again for it.
+  """
+  @spec used_by(String.t(), [String.t()]) :: :ok | {:error, File.posix()}
+  # `durable_dir` is a durable program's own folder; the file name is fixed.
+  # sobelow_skip ["Traversal.FileModule"]
+  def used_by(durable_dir, hosts), do: File.write(Path.join(durable_dir, @egress), folder(hosts))
+
+  # The name of the listener folder of `hosts`.
+  defp folder(hosts), do: hash(hosts |> Enum.uniq() |> Enum.sort() |> Enum.join("\n"), 12)
+
+  @doc "The folder the listeners live in."
+  @spec base_dir() :: String.t()
+  def base_dir do
+    Application.get_env(:hal_c2, :agent_sandbox_socket_dir) ||
+      Path.join(
+        System.get_env("XDG_RUNTIME_DIR") || System.tmp_dir!(),
+        "hal-c2-egress-" <> hash(HalC2.Paths.data_dir(), 8)
+      )
+  end
+
+  @impl true
+  # Only folders under `base_dir/0`, and their fixed `hosts` file.
+  # sobelow_skip ["Traversal.FileModule"]
+  def init(_opts) do
+    Process.flag(:trap_exit, true)
+
+    if :ets.whereis(@sessions) == :undefined,
+      do: :ets.new(@sessions, [:named_table, :public, :set, read_concurrency: true])
+
+    base = base_dir()
+    state = %{base: base, listeners: %{}}
+    used = in_use()
+
+    # Listen again where the MC before this one did, for the agents that outlived it;
+    # a folder none of them uses goes.
+    state =
+      base
+      |> Path.join("*")
+      |> Path.wildcard()
+      |> Enum.reduce(state, fn dir, state ->
+        file = Path.join(dir, "hosts")
+
+        with true <- MapSet.member?(used, Path.basename(dir)),
+             {:ok, text} <- File.read(file),
+             {:ok, state, _endpoint} <- open(state, String.split(text, "\n", trim: true)) do
+          state
+        else
+          false ->
+            _ = File.rm_rf(dir)
+            state
+
+          other ->
+            Logger.warning("agent sandbox: no proxy again for #{file}: #{inspect(other)}")
+            state
+        end
+      end)
+
+    {:ok, state}
+  end
+
+  # The listener folders the durable programs on this machine go out through.
+  # Only the fixed `egress` file of folders under the durable programs' root.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp in_use do
+    HalC2.Subprocess.Durable.root()
+    |> Path.join("*/" <> @egress)
+    |> Path.wildcard()
+    |> Enum.flat_map(fn file ->
+      case File.read(file) do
+        {:ok, name} -> [String.trim(name)]
+        _ -> []
+      end
+    end)
+    |> MapSet.new()
+  end
+
+  @impl true
+  def handle_call({:listen, hosts}, _from, state) do
+    case open(state, hosts) do
+      {:ok, state, endpoint} -> {:reply, {:ok, endpoint}, state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  # An acceptor that ended: its allowlist is listened on again, the others untouched.
+  @impl true
+  def handle_info({:EXIT, pid, reason}, state) do
+    case Enum.find(state.listeners, fn {_, listener} -> listener.acceptor == pid end) do
+      {key, listener} ->
+        Logger.warning("agent sandbox: a proxy listener stopped (#{inspect(reason)}); again")
+        state = %{state | listeners: Map.delete(state.listeners, key)}
+
+        case open(state, listener.hosts) do
+          {:ok, state, _endpoint} ->
+            {:noreply, state}
+
+          {:error, why} ->
+            Logger.warning("agent sandbox: no proxy again: #{why}")
+            {:noreply, state}
+        end
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # The folder is `base_dir/0` joined with a hash of the allowlist.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp open(state, hosts) do
+    key = folder(hosts)
+
+    case state.listeners do
+      # Its acceptor may have ended with its exit not yet seen here.
+      %{^key => %{endpoint: endpoint, acceptor: acceptor}} ->
+        if Process.alive?(acceptor),
+          do: {:ok, state, endpoint},
+          else: open(%{state | listeners: Map.delete(state.listeners, key)}, hosts)
+
+      _ ->
+        dir = Path.join(state.base, key)
+
+        with :ok <- mkdir(dir),
+             :ok <- File.write(Path.join(dir, "hosts"), Enum.join(hosts, "\n") <> "\n"),
+             {:ok, socket, endpoint} <- bind(dir) do
+          acceptor = HalC2.Pump.spawn_link(__MODULE__, {:accept, socket, hosts})
+          :ok = :gen_tcp.controlling_process(socket, acceptor)
+          listener = %{endpoint: endpoint, socket: socket, acceptor: acceptor, hosts: hosts}
+          {:ok, put_in(state.listeners[key], listener), endpoint}
+        else
+          {:error, reason} when is_binary(reason) ->
+            {:error, reason}
+
+          {:error, reason} ->
+            {:error, "The agent sandbox's egress proxy could not listen: #{inspect(reason)}"}
+        end
+    end
+  end
+
+  # Linux: a Unix socket the sandbox binds in. Elsewhere: a loopback port, the one the
+  # folder recorded when it is free, so an agent that outlived the MC reaches it again.
+  defp bind(dir) do
+    if Application.get_env(:hal_c2, :os_type, :os.type()) == {:unix, :linux},
+      do: bind_socket(Path.join(dir, "s")),
+      else: bind_port(Path.join(dir, "port"))
+  end
+
+  defp bind_socket(path) when byte_size(path) > @max_socket_path,
+    do: {:error, "The agent sandbox's proxy socket path is too long: #{path}"}
+
+  # `path` is the fixed socket name in a listener folder `open/2` named.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp bind_socket(path) do
+    _ = File.rm(path)
+
+    with {:ok, socket} <- :gen_tcp.listen(0, [{:ifaddr, {:local, path}} | listen_opts()]) do
+      File.chmod(path, 0o600)
+      {:ok, socket, %{socket: path}}
+    end
+  end
+
+  # `file` is the fixed port file in a listener folder `open/2` named.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp bind_port(file) do
+    previous =
+      case File.read(file) do
+        {:ok, text} -> String.to_integer(String.trim(text))
+        _ -> 0
+      end
+
+    opts = [{:ip, {127, 0, 0, 1}} | listen_opts()]
+
+    with {:ok, socket} <-
+           (case :gen_tcp.listen(previous, opts) do
+              {:ok, socket} -> {:ok, socket}
+              {:error, _} -> :gen_tcp.listen(0, opts)
+            end),
+         {:ok, port} <- :inet.port(socket),
+         :ok <- File.write(file, Integer.to_string(port)) do
+      {:ok, socket, %{port: port}}
+    end
+  rescue
+    ArgumentError -> bind_port_fresh(file)
+  end
+
+  # `file` is the fixed port file in a listener folder `open/2` named.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp bind_port_fresh(file) do
+    _ = File.rm(file)
+    bind_port(file)
+  end
+
+  defp mkdir(dir) do
+    HalC2.Paths.mkdir_private!(dir)
+    :ok
+  rescue
+    error in File.Error -> {:error, Exception.message(error)}
+  end
+
+  defp listen_opts, do: [:binary, active: false, packet: :raw, backlog: 128, reuseaddr: true]
+
+  # Every loop here runs on `HalC2.Pump`, which waits for it, so a hot code update
+  # never finds a listener or a connection waiting in this module's code. A listener's
+  # acceptor (`{:accept, ...}`) hands each connection to a process of its own, which
+  # reads the CONNECT head (`{:head, ...}`), connects (`{:connect, ...}`) and relays
+  # (`{:relay, ...}`) until either side closes. A connection's socket closes with its
+  # process, whichever way that ends.
+  @doc false
+  def step({:accept, listener, _hosts} = state, :start),
+    do: {:call, {:gen_tcp, :accept, [listener]}, state}
+
+  def step({:accept, listener, hosts} = state, {:called, {:ok, client}}) do
+    pid = HalC2.Pump.spawn(__MODULE__, {:serve, hosts})
+
+    case :gen_tcp.controlling_process(client, pid) do
+      :ok -> send(pid, {:client, client})
+      _ -> :gen_tcp.close(client)
+    end
+
+    {:call, {:gen_tcp, :accept, [listener]}, state}
+  end
+
+  def step({:accept, _listener, _hosts}, {:called, {:error, :closed}}), do: {:done, :ok}
+
+  # Out of file descriptors: the listener waits for some rather than end.
+  def step({:accept, listener, hosts}, {:called, {:error, reason}})
+      when reason in [:emfile, :enfile, :system_limit],
+      do: {:receive, %{}, @accept_backoff, {:backoff, listener, hosts}}
+
+  # Anything else ends the acceptor, and the proxy listens on its allowlist again.
+  def step({:accept, _listener, _hosts}, {:called, {:error, reason}}),
+    do: exit({:accept, reason})
+
+  def step({:backoff, listener, hosts}, :timeout),
+    do: {:call, {:gen_tcp, :accept, [listener]}, {:accept, listener, hosts}}
+
+  def step({:serve, _hosts} = state, :start), do: {:receive, %{client: true}, 5_000, state}
+  def step({:serve, hosts}, {:message, {:client, client}}), do: head(client, hosts, "")
+  def step({:serve, _hosts}, :timeout), do: {:done, :ok}
+
+  def step({:head, client, hosts, acc}, {:called, {:ok, data}}),
+    do: head(client, hosts, acc <> data)
+
+  def step({:head, client, _hosts, _acc}, {:called, _error}), do: close([client])
+
+  def step({:connect, client, _host, _port, rest}, {:called, {:ok, upstream}}) do
+    :ok = :gen_tcp.send(client, "HTTP/1.1 200 Connection Established\r\n\r\n")
+    if rest != "", do: :gen_tcp.send(upstream, rest)
+    :ok = :inet.setopts(client, active: :once)
+    :ok = :inet.setopts(upstream, active: :once)
+    relay(client, upstream)
+  end
+
+  def step({:connect, client, host, port, _rest}, {:called, {:error, reason}}) do
+    refuse(client, "502 Bad Gateway", "#{host}:#{port} could not be reached: #{inspect(reason)}")
+    close([client])
+  end
+
+  def step({:relay, client, upstream}, {:message, {:tcp, from, data}}) do
+    to = if from == client, do: upstream, else: client
+
+    case :gen_tcp.send(to, data) do
+      :ok ->
+        :inet.setopts(from, active: :once)
+        relay(client, upstream)
+
+      _ ->
+        close([client, upstream])
+    end
+  end
+
+  def step({:relay, client, upstream}, {:message, _closed_or_error}),
+    do: close([client, upstream])
+
+  defp relay(client, upstream),
+    do:
+      {:receive, %{tcp: true, tcp_closed: true, tcp_error: true}, :infinity,
+       {:relay, client, upstream}}
+
+  # The head read so far is `acc`: once whole, the connection is let through or refused.
+  defp head(client, hosts, acc) do
+    case :binary.split(acc, "\r\n\r\n") do
+      [head, rest] ->
+        through(client, hosts, head, rest)
+
+      [_] when byte_size(acc) >= @head_limit ->
+        close([client])
+
+      [_] ->
+        {:call, {:gen_tcp, :recv, [client, 0, @head_timeout]}, {:head, client, hosts, acc}}
+    end
+  end
+
+  defp through(client, hosts, head, rest) do
+    case target(head) do
+      {:ok, host, port} ->
+        if allowed?(hosts, host, port) do
+          {:call,
+           {:gen_tcp, :connect,
+            [String.to_charlist(host), port, [:binary, active: false], @connect_timeout]},
+           {:connect, client, host, port, rest}}
+        else
+          refuse(
+            client,
+            "403 Forbidden",
+            "HAL-C2's agent sandbox does not allow #{host}:#{port}. Add it to the project's allowed hosts in Settings."
+          )
+
+          close([client])
+        end
+
+      {:error, :not_connect} ->
+        refuse(
+          client,
+          "405 Method Not Allowed",
+          "HAL-C2's agent sandbox proxies HTTPS (CONNECT) only."
+        )
+
+        close([client])
+    end
+  end
+
+  defp close(sockets) do
+    Enum.each(sockets, &:gen_tcp.close/1)
+    {:done, :ok}
+  end
+
+  @doc false
+  def target(head) do
+    case Regex.run(~r/\ACONNECT (\[[^\]]+\]|[^\s:]+):(\d{1,5}) HTTP\/1\.[01]\r?(\n|\z)/, head) do
+      [_, host, port | _] ->
+        {:ok, String.trim(host, "[") |> String.trim("]"), String.to_integer(port)}
+
+      nil ->
+        {:error, :not_connect}
+    end
+  end
+
+  defp refuse(client, status, message) do
+    :gen_tcp.send(
+      client,
+      "HTTP/1.1 #{status}\r\nContent-Type: text/plain\r\nContent-Length: #{byte_size(message) + 1}\r\nConnection: close\r\n\r\n#{message}\n"
+    )
+  end
+
+  defp hash(text, size),
+    do: :crypto.hash(:sha256, text) |> Base.encode16(case: :lower) |> binary_part(0, size)
+end

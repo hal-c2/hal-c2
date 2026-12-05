@@ -244,6 +244,14 @@ impl PageCore {
             if !self.exists() {
                 self.at.clear();
                 self.echoes.clear();
+                // Nor does a report of where the page was go after it: one
+                // waiting would be taken for where the page is, and the
+                // tab's echo when it comes back.
+                self.reports += 1;
+                self.reporting = false;
+                self.report_queued = false;
+                self.unsent = false;
+                self.last_report = None;
             }
             return;
         }

@@ -14,13 +14,17 @@ use std::rc::Rc;
 
 use hal_c2_shell::controller;
 use hal_c2_shell::controllers::desktop_update::{
-    Backend, Clock, Event, PREPARED_TTL_MS, Platform, set_platform, update_platform,
+    Backend, Clock, Event, PREPARED_TTL_MS, Platform, set_platform, stage, update_platform,
 };
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::desktop_update::{self as logic, Environment, Release, State};
 use ljos::prelude::Engine;
 use serde_json::{Value, json};
 use sha2::Digest as _;
+
+#[path = "../../support/minisign.rs"]
+mod minisign;
+use minisign::TestKey;
 
 use crate::expect;
 use crate::fake_mc::{FakeMc, Rpc};
@@ -208,7 +212,14 @@ struct Fake {
     backend: Rc<RefCell<FakeBackend>>,
     clock: FakeClock,
     parsed: Vec<Release>,
-    downloaded_bytes: Vec<u8>,
+    /// This build has no release key (the download steps').
+    no_key: bool,
+    /// A Team ID this build trusts (the macOS steps').
+    apple_team: String,
+    /// What staging a download or checking an app concluded, and what
+    /// staging left in its folder.
+    verdict: Option<Result<(), String>>,
+    staged_files: Vec<String>,
     mc_stops: Rc<Cell<i32>>,
     mc_starts: Rc<Cell<i32>>,
     quit: Rc<Cell<bool>>,
@@ -322,7 +333,11 @@ fn release(version: &str, notes: &str) -> Release {
         version: version.to_owned(),
         notes: notes.to_owned(),
         prerelease: version.contains('-'),
-        asset: format!("https://updates.example/HAL-C2-{version}-x86_64.AppImage"),
+        asset: format!("https://updates.example/hal-c2-ljos-{version}-linux-x64.AppImage"),
+        file: format!("hal-c2-ljos-{version}-linux-x64.AppImage"),
+        signature: format!(
+            "https://updates.example/hal-c2-ljos-{version}-linux-x64.AppImage.minisig"
+        ),
         size: 1024,
         sha256: String::new(),
     }
@@ -1239,6 +1254,21 @@ pub fn register(steps: &mut Steps) {
         "the app on Linux is not the AppImage build",
         |world, _, _| given(world, |environment| environment.app_image.clear()),
     );
+    steps.step("this build has no release signing key", |world, _, _| {
+        given(world, |environment| {
+            environment.signing_refusal = logic::signing_refusal(false, "linux", "");
+        })?;
+        fake(world).borrow_mut().no_key = true;
+        Ok(())
+    });
+    steps.step("the macOS build names no Apple team", |world, _, _| {
+        given(world, |environment| {
+            environment.platform = "macos".into();
+            environment.host_arch = "arm64".into();
+            environment.app_arch = "arm64".into();
+            environment.signing_refusal = logic::signing_refusal(true, "macos", "");
+        })
+    });
 
     // The command palette's Check for Updates (this app has no application menu).
     steps.step(
@@ -1845,18 +1875,29 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the update feed lists a release whose asset (.+)",
         |world, c, _| {
-            let https = c[0].contains("https");
-            let mut asset = json!({
-                "name": "HAL-C2.AppImage",
-                "browser_download_url": format!(
-                    "{}://updates.example/HAL-C2.AppImage",
-                    if https { "https" } else { "http" }
-                ),
-            });
-            if !c[0].contains("no digest") {
-                asset["digest"] = json!(format!("sha256:{}", "a".repeat(64)));
+            let arch = if c[0].contains("another architecture") {
+                "arm64"
+            } else {
+                "x64"
+            };
+            let scheme = if c[0].contains("plain http") {
+                "http"
+            } else {
+                "https"
+            };
+            let name = format!("hal-c2-ljos-1.4.0-linux-{arch}.AppImage");
+            let mut assets = vec![json!({
+                "name": name,
+                "browser_download_url": format!("{scheme}://updates.example/{name}"),
+                "digest": format!("sha256:{}", "a".repeat(64)),
+            })];
+            if !c[0].contains("no signature") {
+                assets.push(json!({
+                    "name": format!("{name}.minisig"),
+                    "browser_download_url": format!("{scheme}://updates.example/{name}.minisig"),
+                }));
             }
-            let feed = json!([{"tag_name": "v1.4.0", "assets": [asset]}]);
+            let feed = json!([{"tag_name": "v1.4.0", "assets": assets}]);
             fake(world).borrow_mut().parsed = logic::parse_feed(
                 serde_json::to_vec(&feed).unwrap_or_default().as_slice(),
                 "linux",
@@ -1873,25 +1914,89 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+    // The system backend's staging (controllers::desktop_update::stage)
+    // with a throwaway release key, over bytes instead of the network.
     steps.step(
-        "a download whose bytes (match|do not match) the release's digest",
+        &format!("a download of {Q} signed by the release key as {Q}"),
         |world, c, _| {
-            fake(world).borrow_mut().downloaded_bytes = if c[0] == "match" {
-                b"update".to_vec()
-            } else {
-                b"tampered".to_vec()
+            let published = b"hal-c2-ljos AppImage".to_vec();
+            let signature = TestKey::new(1).sign(&published, &c[1]);
+            stage_download(world, &c[0], &published, &published, signature, None)
+        },
+    );
+    steps.step(
+        "a download (signed by .+|with no signature)",
+        |world, c, _| {
+            let trusted = TestKey::new(1);
+            let published = b"hal-c2-ljos AppImage".to_vec();
+            let file = "hal-c2-ljos-1.4.0-linux-x64.AppImage";
+            let signature = match c[0].as_str() {
+                "signed by another key" => TestKey::new(2).sign(&published, file),
+                "with no signature" => String::new(),
+                "signed by the release key without naming its file" => {
+                    trusted.sign_with(&published, "timestamp:1", true)
+                }
+                _ => trusted.sign(&published, file),
             };
+            let delivered = if c[0].contains("bytes changed") {
+                b"hal-c2-ljos AppImagf".to_vec()
+            } else {
+                published.clone()
+            };
+            let sha256 = c[0]
+                .contains("not matching its digest")
+                .then(|| "0".repeat(64));
+            stage_download(world, "1.4.0", &published, &delivered, signature, sha256)
+        },
+    );
+    steps.step(
+        &format!("this build trusts Apple team {Q}"),
+        |world, c, _| {
+            fake(world).borrow_mut().apple_team = c[0].clone();
+            Ok(())
+        },
+    );
+    steps.step(
+        "the downloaded app (is signed by team .+|is signed ad hoc)",
+        |world, c, _| {
+            // What `codesign -dv --verbose=2` prints for it.
+            let shown = match c[0].strip_prefix("is signed by team ") {
+                Some(team) => format!(
+                    "Identifier=ai.hal-c2.desktop\nTeamIdentifier={}\n",
+                    team.trim_matches('"')
+                ),
+                None => {
+                    "Identifier=ai.hal-c2.desktop\nSignature=adhoc\nTeamIdentifier=not set\n".into()
+                }
+            };
+            let team = fake(world).borrow().apple_team.clone();
+            fake(world).borrow_mut().verdict = Some(logic::check_team(&shown, &team));
             Ok(())
         },
     );
     steps.step("the app (accepts|refuses) it", |world, c, _| {
-        let bytes = fake(world).borrow().downloaded_bytes.clone();
-        let digest = logic::digest_hex(&sha2::Sha256::new_with_prefix(b"update"));
-        expect!(
-            logic::matches_digest(&bytes, &digest) == (c[0] == "accepts"),
-            "{}",
-            c[0]
-        );
+        let verdict = fake(world).borrow().verdict.clone();
+        let Some(verdict) = verdict else {
+            return Err("nothing was checked".into());
+        };
+        expect!(verdict.is_ok() == (c[0] == "accepts"), "{verdict:?}");
+        Ok(())
+    });
+    steps.step("nothing it refuses is staged", |world, _, _| {
+        let fake = fake(world);
+        let fake = fake.borrow();
+        let staged = &fake.staged_files;
+        match &fake.verdict {
+            Some(Ok(())) => expect!(
+                *staged
+                    == [
+                        "hal-c2-ljos-1.4.0-linux-x64.AppImage".to_owned(),
+                        "hal-c2-ljos-1.4.0-linux-x64.AppImage.minisig".to_owned(),
+                    ],
+                "{staged:?}"
+            ),
+            _ => expect!(staged.is_empty(), "{staged:?}"),
+        }
         Ok(())
     });
     steps.step(
@@ -1929,4 +2034,56 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+}
+
+/// The system backend's staging (controllers::desktop_update::stage) of
+/// `version`'s release, published as `published`, arriving as `delivered`,
+/// with a throwaway release key; `sha256` overrides the published digest.
+fn stage_download(
+    world: &mut World,
+    version: &str,
+    published: &[u8],
+    delivered: &[u8],
+    signature: String,
+    sha256: Option<String>,
+) -> Outcome {
+    let trusted = TestKey::new(1);
+    let delivered = delivered.to_vec();
+    let release = Release {
+        sha256: sha256
+            .unwrap_or_else(|| logic::digest_hex(&sha2::Sha256::new_with_prefix(published))),
+        size: published.len() as i64,
+        ..release(version, "")
+    };
+
+    let key = trusted.public();
+    let no_key = fake(world).borrow().no_key;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let target = dir.path().join(version);
+    let verdict = stage(
+        &release,
+        (!no_key).then_some(&key),
+        (signature.as_bytes(), None),
+        || {
+            let length = delivered.len() as u64;
+            Ok((Box::new(std::io::Cursor::new(delivered)), Some(length)))
+        },
+        &target,
+        logic::MAX_ASSET_BYTES,
+        &|_| {},
+    );
+    let mut staged_files: Vec<String> = std::fs::read_dir(&target)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    staged_files.sort();
+    let fake = fake(world);
+    let mut fake = fake.borrow_mut();
+    fake.verdict = Some(verdict);
+    fake.staged_files = staged_files;
+    Ok(())
 }

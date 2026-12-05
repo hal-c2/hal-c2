@@ -105,7 +105,7 @@ Feature: Installing and uninstalling
     Then the user is told to build the server from source
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   # The MC's updater carries this as "A bundle that does not match its checksum is refused" (mc/platform/upgrades.feature).
   @dropped @mc
   Scenario: The install script refuses an archive that does not match its published checksum
@@ -115,7 +115,7 @@ Feature: Installing and uninstalling
     And nothing is installed
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   # The MC's updater carries this as "A download cut off midway leaves no half-installed version" (mc/platform/upgrades.feature).
   @dropped @mc
   Scenario: A download that fails or is cancelled part way leaves nothing installed
@@ -126,7 +126,7 @@ Feature: Installing and uninstalling
     And the hal-c2 command is left as it was
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   # The MC's updater carries this as "A bundle is taken from the MC's own cache first" (mc/platform/upgrades.feature).
   @dropped @mc
   Scenario: Running the install script again for an installed version downloads nothing
@@ -136,7 +136,7 @@ Feature: Installing and uninstalling
     And the hal-c2 command runs "1.2.3"
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   # The MC's updater carries this as "Two installs of one version never run side by side" (mc/platform/upgrades.feature).
   @dropped @mc
   Scenario: A newer install keeps the older version and moves the hal-c2 command to the new one
@@ -146,7 +146,7 @@ Feature: Installing and uninstalling
     And "1.2.3" is still installed
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario: A stable install never picks up a nightly or preview build
     Given the newest nightly and preview builds are newer than the newest stable release
@@ -154,7 +154,7 @@ Feature: Installing and uninstalling
     Then the installer installs the newest stable release
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario Outline: A preview build is installed only when the user asks for it by channel or version
     When the user runs the install script <options>
@@ -167,7 +167,7 @@ Feature: Installing and uninstalling
       | pinned to a preview version | installs that version               |
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario: An unknown release channel is refused before anything downloads
     When the user runs the install script on the "beta" channel
@@ -175,7 +175,7 @@ Feature: Installing and uninstalling
     And nothing is downloaded
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario: A pinned version with no archive for this machine says how to install it another way
     Given release "1.2.3" has no archive for this machine
@@ -183,7 +183,7 @@ Feature: Installing and uninstalling
     Then the installer stops and names "npm install -g hal-c2@1.2.3" as the other way to install it
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario Outline: A machine HAL-C2 has no command-line server for is refused
     Given the machine runs <system>
@@ -197,7 +197,7 @@ Feature: Installing and uninstalling
       | 32-bit Windows | says the architecture is not supported             |
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   # The MC's updater carries this as "The bundle location can be overridden" (mc/platform/upgrades.feature).
   @dropped @mc
   Scenario: An operator installs from a mirror of the release downloads
@@ -206,7 +206,7 @@ Feature: Installing and uninstalling
     Then the archive and its checksums come from the mirror
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario: On Windows the hal-c2 command is a shim that runs the installed version
     Given the user runs the Windows install script
@@ -214,7 +214,7 @@ Feature: Installing and uninstalling
     Then a hal-c2 command in the user's local bin folder runs the installed version
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario: The background service reuses a version the install script already downloaded
     Given the install script downloaded version "1.2.3"
@@ -222,14 +222,14 @@ Feature: Installing and uninstalling
     Then the service runs "1.2.3" without downloading it again
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario: A download shows how much of the archive has arrived
     When the user runs the install script in a terminal
     Then the download shows a percentage and the megabytes received out of the total
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario: Output that is not a terminal is plain lines with no progress bar
     When the user runs the install script with its output going to a file
@@ -237,7 +237,7 @@ Feature: Installing and uninstalling
     And no progress bar is written
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario Outline: The install script stops when a tool it needs is missing
     Given the machine has no <tool>
@@ -251,7 +251,7 @@ Feature: Installing and uninstalling
       | curl or wget        |
 
   # Dropped: scripts/install.sh and install.ps1 are gone and no release publishes what they
-  # installed; releases ship only the single-file MC bundle (.github/workflows/release-mc.yml).
+  # installed; releases ship only the single-file MC bundle (.github/workflows/release.yml).
   @dropped @mc
   Scenario: An old home named in HAL_C2_HOME is not installed into
     Given HAL_C2_HOME is set to the T3 Code home "~/.t3"

@@ -1,0 +1,25 @@
+{
+  "nodes": [
+    {
+      "id": "alert",
+      "type": "trigger.alert",
+      "label": "Agent alert",
+      "config": {},
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "notify",
+      "type": "web-push.notify",
+      "label": "Push to phones",
+      "config": {},
+      "position": { "x": 320, "y": 0 }
+    }
+  ],
+  "edges": [
+    {
+      "id": "alert-notify",
+      "from": { "nodeId": "alert", "port": "event" },
+      "to": { "nodeId": "notify", "port": "event" }
+    }
+  ]
+}

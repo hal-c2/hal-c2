@@ -6,6 +6,8 @@
 # service). Versions the MC upgrades itself to are installed in the same place, so
 # running this file again starts whatever version the MC last moved to.
 set -eu
+# What this unpacks is the MC's own home: nothing other users may read.
+umask 077
 version="@VERSION@"
 erts="@ERTS@"
 

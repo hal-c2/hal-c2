@@ -123,90 +123,10 @@ defmodule HalC2.Push.AlertsTest do
     end
   end
 
-  describe "the alert" do
-    test "one due alert is that thread's" do
-      {seen, []} = observe(%{}, [row("a")])
-      {_, due} = observe(seen, [completed("a", @t0 + 1)])
-
-      assert %{
-               "kind" => "completed",
-               "title" => "Thread a",
-               "body" => "Agent finished",
-               "link" => "hal-c2://threads/env/a",
-               "environmentId" => "env",
-               "threadId" => "a"
-             } = Alerts.alert(due)
-    end
-
-    test "several due alerts group, listing every thread, with a stable id" do
-      ids = ~w(a b c d e)
-      {seen, []} = observe(%{}, Enum.map(ids, &row/1))
-      {_, due} = observe(seen, Enum.map(ids, &completed(&1, @t0 + 1)))
-      alert = Alerts.alert(due)
-
-      assert alert["kind"] == "grouped"
-      assert alert["title"] == "5 agents finished"
-      assert String.split(alert["body"], "\n") == Enum.map(ids, &"Thread #{&1}")
-      assert alert["threadId"] == "a"
-      assert Alerts.alert(due) == alert
-    end
-
-    test "a group's title says what it holds" do
-      approval = %{kind: "approval", id: "1", title: "A", environment_id: "e", thread_id: "a"}
-      input = %{approval | kind: "input", id: "2"}
-      done = %{approval | kind: "completed", id: "3"}
-      assert Alerts.alert([approval, input])["title"] == "2 agents need you"
-      assert Alerts.alert([approval, done])["title"] == "2 agent updates"
-    end
-
-    test "a long title is clipped and a long group is shortened to fit" do
+  describe "a thread's view" do
+    test "a long title is clipped" do
       long = String.duplicate("x", 300)
       assert String.length(thread(row("a", %{"title" => long})).title) == 120
-
-      due =
-        for i <- 1..60,
-            do: %{
-              kind: "completed",
-              id: "#{i}",
-              title: String.duplicate("t", 119) <> "#{rem(i, 10)}",
-              environment_id: "e",
-              thread_id: "t#{i}"
-            }
-
-      json = Alerts.message(Alerts.alert(due), nil, @t0)
-      assert byte_size(json) < 3500
-      %{"alert" => %{"body" => body}} = JSON.decode!(json)
-      assert body =~ ~r/\nand \d+ more$/
-    end
-
-    test "titles that read like the count line are titles" do
-      due =
-        for i <- 1..60,
-            do: %{
-              kind: "completed",
-              id: "#{i}",
-              title: "and #{i} more " <> String.duplicate("t", 100),
-              environment_id: "e",
-              thread_id: "t#{i}"
-            }
-
-      json = Alerts.message(Alerts.alert(due), nil, @t0)
-      assert byte_size(json) < 3500
-      %{"alert" => %{"body" => body}} = JSON.decode!(json)
-      assert String.starts_with?(body, "and 1 more ")
-      assert body =~ ~r/\nand \d+ more$/
-    end
-
-    test "an oversized card loses rows, and a message that cannot fit still goes" do
-      row = &%{"status" => "Working", "title" => String.duplicate(&1, 1000), "project" => "shop"}
-      card = %{"active" => true, "rows" => Enum.map(~w(a b c d e), row), "activeCount" => 5}
-
-      %{"activity" => fitted} = JSON.decode!(Alerts.message(nil, card, @t0))
-      assert length(fitted["rows"]) == 3
-      assert fitted["activeCount"] == 5
-
-      huge = %{card | "rows" => [row.(String.duplicate("x", 4))]}
-      %{"activity" => %{"rows" => [_]}} = JSON.decode!(Alerts.message(nil, huge, @t0))
     end
   end
 
@@ -245,29 +165,6 @@ defmodule HalC2.Push.AlertsTest do
       assert card["expiresAt"] == @t0 + :timer.minutes(15)
       assert Alerts.next_expiry(threads, @t0 + 1) == @t0 + :timer.minutes(15)
       assert Alerts.activity(threads, @t0 + :timer.minutes(15)) == nil
-    end
-  end
-
-  describe "quiet hours" do
-    # 22:00 to 07:00, an hour east of UTC.
-    @quiet %{"start" => 1320, "end" => 420, "allowApprovals" => false, "utcOffsetMinutes" => 60}
-
-    defp at(hour, minute),
-      do: @t0 - rem(@t0, :timer.hours(24)) + :timer.hours(hour) + :timer.minutes(minute)
-
-    test "the window wraps past midnight in local time" do
-      # 21:30 UTC is 22:30 local.
-      assert Alerts.quiet?(@quiet, at(21, 30))
-      assert Alerts.quiet?(@quiet, at(5, 59))
-      refute Alerts.quiet?(@quiet, at(6, 0))
-      refute Alerts.quiet?(@quiet, at(20, 59))
-      refute Alerts.quiet?(nil, at(23, 0))
-      refute Alerts.quiet?(%{@quiet | "end" => 1320}, at(21, 30))
-    end
-
-    test "the window ends at its end in local time" do
-      assert Alerts.quiet_end(@quiet, at(22, 0)) == at(6, 0) + :timer.hours(24)
-      assert Alerts.quiet_end(@quiet, at(2, 0)) == at(6, 0)
     end
   end
 end

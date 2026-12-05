@@ -13,9 +13,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use hal_c2_shell::controllers::navigation::{Navigation, Route};
+use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::controllers::workspace as shell_workspace;
 use serde_json::{Value, json};
 
+use super::settings::save_elsewhere;
 use crate::fake_mc::FakeMc;
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::world::World;
@@ -48,7 +50,9 @@ pub struct FakeGit {
 }
 
 fn local_status(repo: &Repo) -> Value {
-    json!({"isRepo": true, "refName": repo.current, "hasWorkingTreeChanges": false})
+    let default = (!repo.default_branch.is_empty()).then_some(&repo.default_branch);
+    json!({"isRepo": true, "refName": repo.current, "hasWorkingTreeChanges": false,
+           "isDefaultRef": default == Some(&repo.current), "defaultRefName": default})
 }
 
 fn send_status(mc: &mut FakeMc, cwd: &str) {
@@ -541,6 +545,30 @@ fn thread_row(title: &str, project: &str) -> Value {
            "createdAt": "2026-09-23T09:00:00Z", "updatedAt": "2026-09-23T09:00:00Z"})
 }
 
+/// The user starts a thread of `project` (by id) in a new worktree based
+/// on `base`, from its draft.
+pub fn start_in_new_worktree(world: &mut World, project: &str, base: &str) -> Outcome {
+    let branches = &mut world
+        .mc
+        .part::<FakeGit>()
+        .repos
+        .entry(root(project))
+        .or_default()
+        .branches;
+    if !branches.iter().any(|b| b == base) {
+        branches.push(base.to_owned());
+    }
+    open_draft(world, project)?;
+    dispatch(world, "workspace.envMode.set", json!({"mode": "worktree"}))?;
+    dispatch(world, "workspace.branch.search", json!({"query": ""}))?;
+    dispatch(world, "workspace.branch.select", json!({"name": base}))?;
+    dispatch(
+        world,
+        "composer.submit",
+        json!({"text": "Ship the fix", "intent": "foreground"}),
+    )
+}
+
 fn first_project(world: &World) -> String {
     world.mc.projects.keys().next().cloned().unwrap_or_default()
 }
@@ -1003,31 +1031,25 @@ pub fn register(steps: &mut Steps) {
         &format!("the user starts a thread in a new worktree based on {Q}"),
         |world, c, _| {
             let project = first_project(world);
-            let branches = &mut world
-                .mc
-                .part::<FakeGit>()
-                .repos
-                .entry(root(&project))
-                .or_default()
-                .branches;
-            if !branches.contains(&c[0]) {
-                branches.push(c[0].clone());
-            }
-            open_draft(world, &project)?;
-            dispatch(world, "workspace.envMode.set", json!({"mode": "worktree"}))?;
-            dispatch(world, "workspace.branch.search", json!({"query": ""}))?;
-            dispatch(world, "workspace.branch.select", json!({"name": c[0]}))?;
-            dispatch(
-                world,
-                "composer.submit",
-                json!({"text": "Ship the fix", "intent": "foreground"}),
-            )
+            start_in_new_worktree(world, &project, &c[0])
         },
     );
     steps.step(
         "the user chose a new worktree without a base branch",
         |world, _, _| {
-            // A checkout on no branch (a detached head) offers no base to start from.
+            // A checkout on no branch (a detached head) offers no base to start
+            // from, unless the worktree starts from origin's default branch.
+            save_elsewhere(
+                &mut world.mc,
+                "newWorktreesStartFromOrigin",
+                json!(false),
+                false,
+            );
+            world.wait_for("the shell to take the setting", |w| {
+                let engine = w.engine().clone();
+                Settings::of(&engine).setting(&engine, "newWorktreesStartFromOrigin")
+                    == Some(json!(false))
+            })?;
             let project = first_project(world);
             git_repo(world, &project, &["main"], "", "main");
             send_status(&mut world.mc, &root(&project));

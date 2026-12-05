@@ -1,6 +1,13 @@
 defmodule HalC2.PushTest do
-  # Push on a real MC (store, auth, shell, streams), to a phone's endpoint on loopback.
+  # Push end to end on a real MC (store, auth, shell, streams): the core decides
+  # the alerts, the web-push plugin — the real package in `plugins/web-push`,
+  # installed and enabled as a user would — delivers them to a phone's endpoint
+  # on loopback. What is the core's alone (registrations and their rules) and
+  # what is the plugin's (delivery, retries, quiet hours) are both exercised
+  # here, on the only path a phone's alert takes.
   use ExUnit.Case, async: false
+
+  @package Path.expand("../../../../plugins/web-push", __DIR__)
 
   alias HalC2.Push
   alias HalC2.Test.{Mc, PushPhone}
@@ -12,10 +19,19 @@ defmodule HalC2.PushTest do
     mc = Mc.start(dir)
     # The clock and the requests it saw outlast `Mc.restart/1`, as real time does.
     start_supervised!(PushPhone)
-    # Retries say how long they would wait instead of waiting.
+    # The plugin's outside, stood in for: this clock, deliveries to the phone's
+    # loopback endpoint, and retries that say how long they would wait.
     test = self()
-    {Push, opts} = PushPhone.service()
-    Mc.ensure({Push, Keyword.put(opts, :sleep, &send(test, {:slept, &1}))})
+    previous = Application.get_env(:hal_c2, :web_push)
+    on_exit(fn -> Application.put_env(:hal_c2, :web_push, previous || []) end)
+
+    Application.put_env(:hal_c2, :web_push,
+      clock: &PushPhone.clock/0,
+      post: &PushPhone.post/3,
+      sleep: &send(test, {:slept, &1})
+    )
+
+    Mc.ensure(PushPhone.service())
 
     {:ok, access, _, _} =
       HalC2.Auth.exchange(HalC2.Auth.create_pairing_token(mc.store), %{"label" => "Phone"})
@@ -29,7 +45,38 @@ defmodule HalC2.PushTest do
       |> World.create_project("shop")
       |> World.create_thread("Fix checkout", "shop")
 
-    {:ok, context: context, phone: PushPhone.start("/ntfy/up1"), session: session}
+    {:ok,
+     context: enable_web_push(context), phone: PushPhone.start("/ntfy/up1"), session: session}
+  end
+
+  # Installs the web-push package in the MC's plugins directory and enables it
+  # with the permission it asks for, as Settings → Plugins would.
+  defp enable_web_push(context) do
+    dir = Path.join([context.mc.home, "plugins", "web-push"])
+    File.mkdir_p!(Path.dirname(dir))
+    File.cp_r!(@package, dir)
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.Plugins)
+    :sys.get_state(HalC2.Plugins)
+    HalC2.Plugins.rescan()
+
+    {_, context} =
+      World.call!(context, "plugins.enable", %{
+        "id" => "web-push",
+        "acceptPermissions" => ["push:deliver"]
+      })
+
+    context
+  end
+
+  # After a restart, the plugins' first scan has the web-push plugin running
+  # again; this waits for that scan, as the plugin steps' fixtures do.
+  defp plugins_ready, do: :sys.get_state(HalC2.Plugins)
+
+  # The core hands its alert event out, then the plugin's deliveries land.
+  defp drain do
+    :ok = Push.drain()
+    apply(HalC2Plugins.WebPush, :drain, [])
   end
 
   defp register(context, phone, fields \\ %{}) do
@@ -47,7 +94,7 @@ defmodule HalC2.PushTest do
     Process.put(:last_finish, at)
     iso = at |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
     context = World.add_run(context, title, "completed", iso)
-    :ok = Push.drain()
+    :ok = drain()
     context
   end
 
@@ -124,7 +171,7 @@ defmodule HalC2.PushTest do
 
     ids =
       for %{body: body} <- PushPhone.requests(phone) do
-        {:ok, json} = HalC2.Push.WebPush.decrypt(body, phone.private, phone.auth)
+        {:ok, json} = PushPhone.decrypt(phone, body)
         JSON.decode!(json)["alert"]["id"]
       end
 
@@ -157,6 +204,7 @@ defmodule HalC2.PushTest do
   test "a registration survives a restart", %{context: context, phone: phone} do
     context = register(context, phone)
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    plugins_ready()
     assert map_size(Push.registrations()) == 1
     finish(context)
     assert [%{"title" => "Fix checkout"}] = PushPhone.alerts(phone)
@@ -229,17 +277,17 @@ defmodule HalC2.PushTest do
     end
 
     send(Push, {:hal_c2_shell, {:rows, :"peer@push.invalid", [{"far", {"thread", row.("1")}}]}})
-    :ok = Push.drain()
+    :ok = drain()
     assert PushPhone.alerts(phone) == []
 
     send(Push, {:hal_c2_shell, {:rows, :"peer@push.invalid", [{"far", {"thread", row.("2")}}]}})
-    :ok = Push.drain()
+    :ok = drain()
     assert [%{"title" => "Far away"}] = PushPhone.alerts(phone)
 
     # Removed from the cluster and back: its rows are a baseline again.
     send(Push, {:hal_c2_shell, {:mc, :"peer@push.invalid", :removed}})
     send(Push, {:hal_c2_shell, {:rows, :"peer@push.invalid", [{"far", {"thread", row.("3")}}]}})
-    :ok = Push.drain()
+    :ok = drain()
     assert length(PushPhone.alerts(phone)) == 1
   end
 
@@ -261,9 +309,9 @@ defmodule HalC2.PushTest do
 
     # The shell sends a joining member's rows whole, here none.
     send(Push, {:hal_c2_shell, {:rows, :"empty@push.invalid", []}})
-    :ok = Push.drain()
+    :ok = drain()
     send(Push, {:hal_c2_shell, {:rows, :"empty@push.invalid", [{"first", {"thread", row}}]}})
-    :ok = Push.drain()
+    :ok = drain()
     assert [%{"title" => "First there"}] = PushPhone.alerts(phone)
   end
 
@@ -299,7 +347,7 @@ defmodule HalC2.PushTest do
       {:peer_rows, peer, {"empty-run", 1}, 0, [{"first", {"thread", row}, 1}], false}
     )
 
-    :ok = Push.drain()
+    :ok = drain()
     assert [%{"title" => "First there"}] = PushPhone.alerts(phone)
   end
 
@@ -345,7 +393,7 @@ defmodule HalC2.PushTest do
        [{"far", {"thread", row.("1", World.iso_from_now(1000))}, 1}], true}
     )
 
-    :ok = Push.drain()
+    :ok = drain()
     assert PushPhone.alerts(phone) == []
 
     GenServer.cast(
@@ -354,7 +402,7 @@ defmodule HalC2.PushTest do
        [{"far", {"thread", row.("2", World.iso_from_now(2000))}, 2}], false}
     )
 
-    :ok = Push.drain()
+    :ok = drain()
     assert [%{"title" => "Far away"}] = PushPhone.alerts(phone)
   end
 
@@ -364,15 +412,15 @@ defmodule HalC2.PushTest do
   } do
     context = register(context, phone, %{"liveActivity" => true})
     World.add_run(context, "Fix checkout", "running")
-    :ok = Push.drain()
+    :ok = drain()
     assert [%{"activity" => %{"active" => true}}] = PushPhone.messages(phone)
 
     PushPhone.set_clock(System.os_time(:millisecond) + :timer.minutes(59))
-    :ok = Push.drain()
+    :ok = drain()
     assert length(PushPhone.messages(phone)) == 1
 
     PushPhone.set_clock(System.os_time(:millisecond) + :timer.minutes(61))
-    :ok = Push.drain()
+    :ok = drain()
     assert [_, %{"activity" => %{"active" => true} = card}] = PushPhone.messages(phone)
     assert card["expiresAt"] > System.os_time(:millisecond) + :timer.minutes(61)
   end
@@ -394,11 +442,11 @@ defmodule HalC2.PushTest do
       assert PushPhone.requests(phone) == []
 
       PushPhone.set_clock(today(6, 59) + :timer.hours(24))
-      :ok = Push.drain()
+      :ok = drain()
       assert PushPhone.requests(phone) == []
 
       PushPhone.set_clock(today(7, 0) + :timer.hours(24))
-      :ok = Push.drain()
+      :ok = drain()
 
       assert [%{"kind" => "grouped", "title" => "2 agents finished", "body" => body}] =
                PushPhone.alerts(phone)
@@ -415,7 +463,7 @@ defmodule HalC2.PushTest do
       key = "#{context.mc.environment}:#{World.thread_id(context, "Fix checkout")}"
       register(context, phone, %{"quietHours" => @quiet, "mutedThreads" => [key]})
       PushPhone.set_clock(today(7, 0) + :timer.hours(24))
-      :ok = Push.drain()
+      :ok = drain()
 
       assert [%{"kind" => "completed", "title" => "Add search"}] = PushPhone.alerts(phone)
     end
@@ -427,7 +475,8 @@ defmodule HalC2.PushTest do
 
       PushPhone.set_clock(today(7, 0) + :timer.hours(24))
       Mc.restart(context.mc)
-      :ok = Push.drain()
+      plugins_ready()
+      :ok = drain()
       assert [%{"title" => "Fix checkout"}] = PushPhone.alerts(phone)
     end
 
@@ -449,15 +498,49 @@ defmodule HalC2.PushTest do
         }
       })
 
-      :ok = Push.drain()
+      :ok = drain()
       assert [%{"kind" => "approval", "body" => "Approval needed"}] = PushPhone.alerts(phone)
     end
+  end
+
+  test "a batch bigger than the remembered window heard both ways is pushed once", %{
+    context: context,
+    phone: phone
+  } do
+    register(context, phone)
+
+    # One evaluation with more due alerts than the plugin's per-phone dedup
+    # window (256), handed to the plugin as a channel notification and again
+    # through its `web-push.notify` flow node, as the shipped alerts flow does.
+    due =
+      for i <- 1..300 do
+        %{
+          "id" => "batch-#{i}",
+          "kind" => "completed",
+          "key" => "batch:#{i}",
+          "title" => "Batch #{i}",
+          "environmentId" => context.mc.environment,
+          "threadId" => "batch-thread-#{i}"
+        }
+      end
+
+    event = %{"type" => "alert", "due" => due, "activity" => nil, "sentAt" => 0}
+    apply(HalC2Plugins.WebPush, :deliver_event, [event])
+    :ok = drain()
+
+    assert {:ok, %{}} =
+             apply(HalC2Plugins.WebPush.NotifyNode, :run, [%{"event" => event}, %{}, %{}])
+
+    :ok = drain()
+
+    assert [%{"kind" => "grouped", "title" => "300 agents finished"}] = PushPhone.alerts(phone)
+    assert length(PushPhone.requests(phone)) == 1
   end
 
   test "the activity card follows the work and clears once", %{context: context, phone: phone} do
     context = register(context, phone, %{"liveActivity" => true})
     context = World.add_run(context, "Fix checkout", "running")
-    :ok = Push.drain()
+    :ok = drain()
 
     assert [%{"activity" => card} = message] = PushPhone.messages(phone)
     refute Map.has_key?(message, "alert")
@@ -469,20 +552,20 @@ defmodule HalC2.PushTest do
     assert {"urgency", "normal"} in hd(PushPhone.requests(phone)).headers
 
     # Nothing changed: nothing sent.
-    :ok = Push.drain()
+    :ok = drain()
     assert length(PushPhone.requests(phone)) == 1
 
     # The same run completes.
     run = World.row(context, "Fix checkout")["latestRunId"]
     completed = %{"status" => "completed", "completedAt" => World.iso_from_now(0)}
     World.put_entity(context, "Fix checkout", "run", run, %{"s" => completed})
-    :ok = Push.drain()
+    :ok = drain()
     [_, %{"alert" => %{"kind" => "completed"}, "activity" => done}] = PushPhone.messages(phone)
     assert %{"active" => false, "rows" => [%{"status" => "Done"}]} = done
 
     PushPhone.set_clock(System.os_time(:millisecond) + :timer.minutes(16))
-    :ok = Push.drain()
-    :ok = Push.drain()
+    :ok = drain()
+    :ok = drain()
 
     assert [_, _, %{"activity" => %{"active" => false, "rows" => []}}] =
              PushPhone.messages(phone)

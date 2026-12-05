@@ -6,8 +6,10 @@ defmodule HalC2.Traces do
   one `effect-span` record per finished span to `<home>/logs/server.trace.ndjson`,
   rotating at 10 MiB into `.1` … `.10`. Clients post OTLP JSON to
   `/api/observability/v1/traces`; `accept/1` keeps those spans as `otlp-span`
-  records and, when `HAL_C2_OTLP_TRACES_URL` names a collector, forwards the
-  payload there. `diagnostics/0` reads the files back into
+  records and hands the payload to the running trace exporters
+  (`HalC2.Plugins.export_traces/1`): sending spans to the user's own collector is
+  a plugin's job (the observability plugin), and with no exporter running the MC
+  sends nothing anywhere. `diagnostics/0` reads the files back into
   `ServerTraceDiagnosticsResult` (`server.getTraceDiagnostics`).
   """
 
@@ -22,9 +24,6 @@ defmodule HalC2.Traces do
 
   @doc "Whether this MC records spans."
   def enabled?, do: Application.get_env(:hal_c2, :trace, false) == true
-
-  @doc "The collector client spans are forwarded to, if any."
-  def otlp_url, do: Application.get_env(:hal_c2, :otlp_traces_url)
 
   @doc """
   `url` safe to show a client or write to a log: no userinfo, and no query
@@ -143,8 +142,8 @@ defmodule HalC2.Traces do
 
   @doc """
   Client spans (an OTLP JSON `TraceData` payload): kept in the trace file while tracing
-  is on, and forwarded to the configured collector. `:ok`, or `{:error, :export}`
-  when the collector refused them.
+  is on, and handed to the running trace exporters (`HalC2.Plugins.export_traces/1`).
+  `:ok`, or `{:error, :export}` when an exporter refused them.
   """
   def accept(payload) do
     if enabled?() do
@@ -156,30 +155,7 @@ defmodule HalC2.Traces do
       end
     end
 
-    case otlp_url() do
-      nil -> :ok
-      url -> export(url, payload)
-    end
-  end
-
-  defp export(url, payload) do
-    headers =
-      for {key, value} <- Application.get_env(:hal_c2, :otlp_headers, %{}),
-          do: {String.to_charlist(key), String.to_charlist(value)}
-
-    request = {String.to_charlist(url), headers, ~c"application/json", JSON.encode!(payload)}
-
-    case :httpc.request(:post, request, [timeout: 10_000], body_format: :binary) do
-      {:ok, {{_, status, _}, _, _}} when status in 200..299 ->
-        :ok
-
-      other ->
-        Logger.warning(
-          "Failed to export client OTLP traces to #{redacted_url(url)}: #{inspect(other)}"
-        )
-
-        {:error, :export}
-    end
+    HalC2.Plugins.export_traces(payload)
   end
 
   # --- OTLP JSON -> otlp-span records (decodeOtlpTraceRecords) -----------------------
@@ -269,6 +245,11 @@ defmodule HalC2.Traces do
     path = path()
     File.mkdir_p!(Path.dirname(path))
     rotate(path)
+
+    # Traces hold thread and terminal content: a log this MC creates is its
+    # owner's alone (a rotated log keeps the mode it was created with).
+    HalC2.Paths.create_private!(path)
+
     line = [JSON.encode!(record), ?\n]
 
     HalC2.Diagnostics.Attribution.write("server-trace", "append", IO.iodata_length(line), fn ->

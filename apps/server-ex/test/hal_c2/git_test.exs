@@ -82,6 +82,96 @@ defmodule HalC2.GitTest do
     assert {_, 1} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
   end
 
+  # Exile stops its process with `:kill_timeout` when git is gone but its exit status
+  # never arrives; a worktree setup's fetch took the setup down with it.
+  test "git's Exile process stopping abnormally is an error, not the caller's exit",
+       %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    echo started >&2
+    exec sleep 60
+    """)
+
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    # The streaming process is linked to Exile's; stopping that one is what
+    # `:kill_timeout` does.
+    stop_exile = fn _data ->
+      {:links, links} = Process.info(self(), :links)
+
+      for pid <- links,
+          is_pid(pid),
+          match?({Exile.Process, _, _}, initial_call(pid)),
+          do: Process.exit(pid, :kill)
+    end
+
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        send(test, {:result, HalC2.Git.run(dir, ["fetch"], on_stderr: stop_exile)})
+      end)
+
+    assert_receive {:result, {:error, "git fetch exited: " <> _}}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^caller, :normal}
+  end
+
+  test "a shutdown that comes after the task's result still stops a caller" do
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        caller = self()
+
+        HalC2.Git.within(:infinity, fn ->
+          # The caller is held until the result waits for it, so the shutdown comes after.
+          task = self()
+
+          spawn(fn ->
+            :erlang.suspend_process(caller)
+            send(task, :suspended)
+            await_message(caller, &match?({ref, :done} when is_reference(ref), &1))
+            Process.exit(caller, :shutdown)
+            :erlang.resume_process(caller)
+          end)
+
+          receive do: (:suspended -> :done)
+        end)
+
+        send(test, :went_on)
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, ^caller, :shutdown}, 5_000
+    refute_received :went_on
+  end
+
+  defp await_message(pid, match) do
+    {:messages, messages} = Process.info(pid, :messages)
+
+    unless Enum.any?(messages, match) do
+      Process.sleep(1)
+      await_message(pid, match)
+    end
+  end
+
+  defp initial_call(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dictionary} -> dictionary[:"$initial_call"]
+      nil -> nil
+    end
+  end
+
   test "a variable named in unset is not in git's environment", %{tmp_dir: dir} do
     vars = ~w(GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0)
     previous = Map.new(vars, &{&1, System.get_env(&1)})
@@ -242,5 +332,112 @@ defmodule HalC2.GitTest do
       assert {:ok, %{status: 0, out: out}} = HalC2.Git.run(dir, args)
       refute out =~ "\e[", "git #{hd(args)} output holds colour codes: #{inspect(out)}"
     end
+  end
+
+  # #1800: a fetch or checkout a pull request drives may not fill the disk while
+  # it runs inside its deadline.
+  test "a git that writes past its bound is stopped, with what it started", %{tmp_dir: dir} do
+    watched = Path.join(dir, "watched")
+    File.mkdir_p!(watched)
+    git = Path.join(dir, "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    sleep 60 &
+    echo $! > '#{dir}/child'
+    head -c 2097152 /dev/zero > '#{watched}/big'
+    wait
+    """)
+
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    {us, result} =
+      :timer.tc(fn ->
+        HalC2.Git.run(dir, ["fetch"],
+          timeout: 60_000,
+          watch: watched,
+          max_write_bytes: 1_048_576,
+          stop_children: {__MODULE__, dir}
+        )
+      end)
+
+    assert {:error, "git fetch to " <> rest} = result
+    assert String.ends_with?(rest, "wrote more than 1048576 bytes")
+    # The bound, not the deadline, ended it.
+    assert us < 30_000_000
+
+    pid = dir |> Path.join("child") |> File.read!() |> String.trim()
+    assert {_, 1} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
+  end
+
+  # #1800: a diff read for a report is taken as it arrives, and another git's
+  # stdin may be streamed from a file: neither is held whole.
+  test "stdout taken as it arrives is not held, and input may be streamed", %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+    File.write!(git, "#!/bin/sh\nexec cat\n")
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    source = Path.join(dir, "input")
+    File.write!(source, String.duplicate("x", 200_000))
+    {:ok, taken} = Agent.start_link(fn -> [] end)
+
+    assert {:ok, %{status: 0, out: "", truncated: false}} =
+             HalC2.Git.run(dir, ["cat-file"],
+               max_bytes: 1_000_000,
+               input: File.stream!(source, 65_536, []),
+               on_stdout: fn chunk -> Agent.update(taken, &[chunk | &1]) end
+             )
+
+    assert taken |> Agent.get(& &1) |> Enum.reverse() |> IO.iodata_length() == 200_000
+  end
+
+  # A git whose output is taken as it arrives is stopped once it passes `max_bytes`:
+  # the caller is handed no more than the chunk that crossed it, however much git
+  # would go on to write, rather than all of it until the deadline.
+  test "stdout taken as it arrives stops git past max_bytes", %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+    File.write!(git, "#!/bin/sh\nexec yes 'a line of a diff that never ends'\n")
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    max = 65_536
+    {:ok, taken} = Agent.start_link(fn -> [] end)
+
+    assert {:ok, %{status: :stopped, out: "", truncated: true}} =
+             HalC2.Git.run(dir, ["diff"],
+               max_bytes: max,
+               timeout: 120_000,
+               on_stdout: fn chunk -> Agent.update(taken, &[chunk | &1]) end
+             )
+
+    [last | before] = Agent.get(taken, & &1)
+    assert IO.iodata_length(before) <= max
+    assert byte_size(last) <= 65_535
   end
 end

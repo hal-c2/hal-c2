@@ -221,16 +221,41 @@ defmodule HalC2.ClaudeProviderTest do
   end
 
   test "clients are told when the list changes, and only then" do
+    # Other providers' reads (an ACP read an earlier test started, say) tell the
+    # same watchers, so the watch only proves the notice reaches clients. Which
+    # notices a load sent is told by tracing the process it runs in: `load/1`
+    # announces from its caller.
+    notify = {HalC2.Settings, :notify_providers, 0}
+    :erlang.trace_pattern(notify, true, [:global])
+    on_exit(fn -> :erlang.trace_pattern(notify, false, [:global]) end)
+
     HalC2.Settings.watch(self())
     reports(@reported)
 
-    :ok = Provider.load()
+    assert traced_load() == 1
     assert_receive {:hal_c2_providers_changed, _}
 
-    :ok = Provider.load()
-    # A call to the settings server returns once it has handled every notice sent before.
-    HalC2.Settings.watch(self())
-    refute_received {:hal_c2_providers_changed, _}
+    assert traced_load() == 0
+  end
+
+  # Runs `Provider.load/0` in a traced process; how many provider notices it sent.
+  defp traced_load do
+    task = Task.async(fn -> receive(do: (:go -> Provider.load())) end)
+    :erlang.trace(task.pid, true, [:call, {:tracer, self()}])
+    send(task.pid, :go)
+    :ok = Task.await(task, :infinity)
+
+    ref = :erlang.trace_delivered(task.pid)
+    assert_receive {:trace_delivered, _, ^ref}
+    count_notices(task.pid, 0)
+  end
+
+  defp count_notices(pid, n) do
+    receive do
+      {:trace, ^pid, :call, {HalC2.Settings, :notify_providers, []}} -> count_notices(pid, n + 1)
+    after
+      0 -> n
+    end
   end
 
   # A system variable set for one test, put back when it ends.

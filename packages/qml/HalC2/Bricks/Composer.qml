@@ -1616,6 +1616,7 @@ Rectangle {
                                             id: composer.effortOption.id,
                                             value: composer.effortOption.choices[index].id
                                         });
+                                        composer.focusInput();
                                     }
                                 }
 
@@ -1638,10 +1639,13 @@ Rectangle {
                                         currentIndex: (option.choices ?? []).findIndex(choice => choice.id === option.value)
                                         displayText: composer.selectedLabel(option)
                                         Accessible.name: option.label ?? ""
-                                        onActivated: index => Shell.dispatch("composer.option.set", {
+                                        onActivated: index => {
+                                            Shell.dispatch("composer.option.set", {
                                                 id: selectChip.option.id,
                                                 value: selectChip.option.choices[index].id
-                                            })
+                                            });
+                                            composer.focusInput();
+                                        }
                                     }
                                 }
 
@@ -1694,9 +1698,12 @@ Rectangle {
                                     model: composer.ready ? composer.model.runtimeModes.map(mode => mode.label) : []
                                     currentIndex: composer.ready ? composer.model.runtimeModes.findIndex(mode => mode.value === composer.model.runtimeMode) : -1
                                     Accessible.name: qsTr("Permissions")
-                                    onActivated: index => Shell.dispatch("composer.runtimeMode.set", {
+                                    onActivated: index => {
+                                        Shell.dispatch("composer.runtimeMode.set", {
                                             mode: composer.model.runtimeModes[index].value
-                                        })
+                                        });
+                                        composer.focusInput();
+                                    }
                                 }
 
                                 Chip {
@@ -1923,6 +1930,15 @@ Rectangle {
                             name: "composer.actions"
                             mode: "append"
                             visible: shown.length > 0
+                            // What a contribution beside the composer may do
+                            // to the draft: put text where the cursor is, as
+                            // its own undo step (dictation's microphone does).
+                            // It cannot read the draft or send it.
+                            slotData: ({
+                                    insertText: function (text) {
+                                        return composer.insertText(text);
+                                    }
+                                })
                         }
                     }
                 }
@@ -1982,6 +1998,7 @@ Rectangle {
                                 });
                                 // A refused choice (Auto balance with files attached) leaves the machine shown.
                                 currentIndex = Qt.binding(() => contextStrip.wsReady ? contextStrip.ws.environments.findIndex(env => env.current) : -1);
+                                composer.focusInput();
                             }
                         }
 
@@ -2009,6 +2026,7 @@ Rectangle {
                                     Shell.dispatch("workspace.envMode.set", {
                                         mode: index === 1 ? "worktree" : "local"
                                     });
+                                composer.focusInput();
                             }
                         }
 
@@ -2041,6 +2059,49 @@ Rectangle {
                                 objectName: "envModeLockedLabel"
                                 text: contextStrip.wsReady ? contextStrip.ws.envModeLabel : ""
                                 color: composer.secondary
+                                font.pixelSize: Theme.type.meta.size
+                                font.weight: Font.Medium
+                            }
+                        }
+
+                        // The project runs its agents in the sandbox (Settings → Project), as
+                        // the MC that owns it says; with a reason, that MC cannot make it.
+                        RowLayout {
+                            id: sandboxed
+                            objectName: "sandboxed"
+
+                            readonly property string reason: composer.model?.sandboxReason ?? ""
+                            readonly property color warning: Theme.palette.color("warningForeground", "#f59e0b")
+                            readonly property string tier: composer.model?.sandboxTier ?? (composer.model?.sandboxed === true ? "os" : "off")
+                            readonly property string label: tier === "microvm" ? qsTr("MicroVM") : qsTr("OS sandbox")
+                            readonly property string hint: reason.length > 0 ? qsTr("%1 Turns fail until it can.").arg(reason) : tier === "microvm"
+                                ? qsTr("Agents run in a Linux guest with no network device. The workspace crosses checked mounts and egress crosses the MC's proxy over vsock.")
+                                : qsTr("Agents write only to this checkout and reach only the hosts the project allows.")
+
+                            visible: composer.model?.sandboxed === true
+                            spacing: Theme.space.xs
+                            Layout.leftMargin: Theme.space.sm
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: reason.length > 0 ? qsTr("Can't sandbox") : label
+                            Accessible.description: hint
+
+                            HoverHandler {
+                                id: sandboxedHover
+                            }
+
+                            ToolTip.visible: sandboxedHover.hovered
+                            ToolTip.text: hint
+
+                            ShellIcon {
+                                name: sandboxed.reason.length > 0 ? "triangle-alert" : "shield"
+                                size: Theme.icon.sm
+                                color: sandboxed.reason.length > 0 ? sandboxed.warning : composer.iconMuted
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+
+                            Text {
+                                text: sandboxed.reason.length > 0 ? qsTr("Can't sandbox") : sandboxed.label
+                                color: sandboxed.reason.length > 0 ? sandboxed.warning : composer.secondary
                                 font.pixelSize: Theme.type.meta.size
                                 font.weight: Font.Medium
                             }
@@ -2384,9 +2445,13 @@ Rectangle {
                             model: composer.permissionModes.map(mode => mode.label)
                             currentIndex: current
                             Accessible.name: qsTr("Permissions")
-                            onActivated: index => Shell.dispatch("composer.runtimeMode.set", {
+                            onActivated: index => {
+                                Shell.dispatch("composer.runtimeMode.set", {
                                     mode: composer.permissionModes[index].value
-                                })
+                                });
+                                // Focus left on the picker would let the next keys typed pick again.
+                                composer.focusInput();
+                            }
                         }
                     }
                 }

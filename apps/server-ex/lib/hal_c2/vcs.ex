@@ -122,6 +122,7 @@ defmodule HalC2.Vcs do
       "isRepo" => true,
       "hasPrimaryRemote" => Git.primary_remote(cwd) != nil,
       "isDefaultRef" => default_ref?(branch.head, default),
+      "defaultRefName" => default,
       "refName" => branch.head,
       "hasWorkingTreeChanges" => changed != [],
       "workingTree" => %{
@@ -187,6 +188,7 @@ defmodule HalC2.Vcs do
       "isRepo" => false,
       "hasPrimaryRemote" => false,
       "isDefaultRef" => false,
+      "defaultRefName" => nil,
       "refName" => nil,
       "hasWorkingTreeChanges" => false,
       "workingTree" => %{"files" => [], "insertions" => 0, "deletions" => 0}

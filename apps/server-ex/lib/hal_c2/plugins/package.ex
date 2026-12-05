@@ -31,7 +31,19 @@ defmodule HalC2.Plugins.Package do
     "threads:steer" => "Send messages to agents while they work",
     "threads:notice" => "Show notices in threads, with a button to stop the agent",
     "textGeneration" => "Ask your text generation model to write for it",
-    "providers:configure" => "Add provider instances of its own and keep them set up"
+    "providers:configure" => "Add provider instances of its own and keep them set up",
+    "push:deliver" =>
+      "Read the phones registered for push and deliver alerts to them, dropping a registration whose endpoint is gone",
+    "browserProfiles:writeCookies" =>
+      "Write cookies into a browser profile, and list the profiles to offer them",
+    "observability:export" =>
+      "Receive the trace spans clients send this MC, to export them where you point it",
+    "diagnostics:read" =>
+      "Read this MC's resource samples and trace diagnostics: the processes it runs, their CPU and memory, and its recorded spans",
+    "globalShortcuts" =>
+      "Hold shortcuts it declares while another app is in front, and hear when they are pressed",
+    "drafts:attach" =>
+      "Attach what it makes to the draft you are writing, or start one in the current project"
   }
 
   @setting_types ~w(text longText secret boolean number choice list object)
@@ -65,7 +77,10 @@ defmodule HalC2.Plugins.Package do
                         "permissions" => {:list, :text},
                         "pure" => :bool,
                         "module" => :module
-                      }}}
+                      }}},
+                  "globalShortcuts" =>
+                    {:list, {:map, %{"id" => :slug, "label" => :text, "action" => :text}, %{}}},
+                  "attachToDraft" => :bool
                 }}
   @shape {:map, %{},
           %{
@@ -81,7 +96,16 @@ defmodule HalC2.Plugins.Package do
                 %{"label" => :text, "description" => :string, "exec" => :bool}}},
             "execCalls" => {:list, :text},
             "contributes" => @contributes,
-            "threadsStay" => :bool
+            "threadsStay" => :bool,
+            "defaultEnabled" => :bool,
+            "migration" =>
+              {:map, %{},
+               %{
+                 "fromSettingsKeys" => {:list, :text},
+                 "fromStoreMeta" => {:list, :text},
+                 "moveSettings" => {:record, :text},
+                 "grantPermissions" => {:list, :text}
+               }}
           }}
   # `PackagePath`'s pattern: never absolute, never `..`.
   @path ~r/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w.\/-]+$/
@@ -373,10 +397,15 @@ defmodule HalC2.Plugins.Package do
         {:error,
          "plugin.json does not fit its schema: #{at} must differ from the other pages' ids."}
 
-      at = repeated(json, "flows", "id") || repeated(json, "nodeTypes", "type") ->
+      at =
+          repeated(json, "flows", "id") || repeated(json, "nodeTypes", "type") ||
+            repeated(json, "globalShortcuts", "id") ->
         {:error, "plugin.json does not fit its schema: #{at} must differ from the others."}
 
       problem = undeclared_node_permission(json) ->
+        {:error, "plugin.json #{problem}"}
+
+      problem = migration_problem(json) ->
         {:error, "plugin.json #{problem}"}
 
       type = core_node_type(json) ->
@@ -419,6 +448,10 @@ defmodule HalC2.Plugins.Package do
     |> Enum.find_value(fn {item, i} -> misshapen(item, shape, "#{at}[#{i}]") end)
   end
 
+  defp misshapen(value, {:record, shape}, at) when is_map(value) do
+    Enum.find_value(value, fn {key, item} -> misshapen(item, shape, under(at, key)) end)
+  end
+
   defp misshapen(value, :text, _at) when is_binary(value) and value != "", do: nil
 
   defp misshapen(value, :slug, at) when is_binary(value) do
@@ -445,6 +478,7 @@ defmodule HalC2.Plugins.Package do
   defp misshapen(value, :bool, _at) when is_boolean(value), do: nil
   defp misshapen(_value, :bool, at), do: "#{at} must be true or false"
   defp misshapen(_value, {:map, _, _}, at), do: "#{at} must be an object"
+  defp misshapen(_value, {:record, _}, at), do: "#{at} must be an object"
   defp misshapen(_value, {:list, _}, at), do: "#{at} must be a list"
   defp misshapen(_value, :int, at), do: "#{at} must be a whole number"
   defp misshapen(_value, _text, at), do: "#{at} must be text"
@@ -493,6 +527,36 @@ defmodule HalC2.Plugins.Package do
           "gives the node type #{inspect(node_type["type"])} the permission #{inspect(id)}, which the plugin does not ask for."
       end
     end)
+  end
+
+  # A migration may grant only what the plugin asks for, and may move an old
+  # setting only to a setting the plugin declares (`HalC2.Plugins.Migration`).
+  defp migration_problem(json) do
+    migration = json["migration"]
+    asked = MapSet.new(list(json["permissions"]), & &1["id"])
+    declared = MapSet.new(list(json["settings"]), & &1["key"])
+    targets = if is_map(migration), do: Map.values(migration["moveSettings"] || %{}), else: []
+
+    cond do
+      not is_map(migration) ->
+        nil
+
+      id =
+          Enum.find(migration["grantPermissions"] || [], &(not MapSet.member?(asked, &1))) ->
+        "gives its migration the permission #{inspect(id)}, which the plugin does not ask for."
+
+      key =
+          Enum.find_value(migration["moveSettings"] || %{}, fn {_from, to} ->
+            if not MapSet.member?(declared, to), do: to
+          end) ->
+        "moves an old setting to #{inspect(key)}, which is not one of its settings."
+
+      targets != Enum.uniq(targets) ->
+        "moves two old settings to the same setting of its own."
+
+      true ->
+        nil
+    end
   end
 
   # Each shipped flow's file is there and holds a flow (`HalC2.Flows.Overrides.base/1`).
@@ -637,7 +701,37 @@ defmodule HalC2.Plugins.Package do
             reason: permission["reason"]
           }
         end,
+      default_enabled: json["defaultEnabled"] == true,
+      migration: migration(json["migration"]),
       package: json
     }
   end
+
+  # The migration as `HalC2.Plugins.Migration` reads it, or nil.
+  defp migration(%{} = migration) do
+    %{
+      from_settings_keys:
+        if(is_list(migration["fromSettingsKeys"]),
+          do: Enum.filter(migration["fromSettingsKeys"], &is_binary/1),
+          else: []
+        ),
+      from_store_meta:
+        if(is_list(migration["fromStoreMeta"]),
+          do: Enum.filter(migration["fromStoreMeta"], &is_binary/1),
+          else: []
+        ),
+      move_settings:
+        if(is_map(migration["moveSettings"]),
+          do: Map.filter(migration["moveSettings"], fn {_from, to} -> is_binary(to) end),
+          else: %{}
+        ),
+      grant_permissions:
+        if(is_list(migration["grantPermissions"]),
+          do: Enum.filter(migration["grantPermissions"], &is_binary/1),
+          else: []
+        )
+    }
+  end
+
+  defp migration(_), do: nil
 end

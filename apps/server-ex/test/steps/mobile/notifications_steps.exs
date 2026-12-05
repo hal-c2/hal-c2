@@ -1,20 +1,26 @@
 defmodule HalC2.Steps.Mobile.Notifications do
   @moduledoc """
-  The MC's side of `features/mobile/notifications.feature`: `HalC2.Push` alerting a
-  paired phone through its UnifiedPush endpoint.
+  The MC's side of `features/mobile/notifications.feature`: `HalC2.Push` deciding
+  the alerts and the web-push plugin (the real package in `plugins/web-push`,
+  installed and enabled here as a user would) delivering them to a paired phone
+  through its UnifiedPush endpoint.
 
   The phone is a paired client session (`context.clients["phone"]`) whose endpoint is a
   loopback stand-in for its distributor (`HalC2.Test.PushPhone`, `context.phone`); it
   registers over `hal-c2.registerPush` with the fields in `context.push`. "The phone
-  shows" is what the endpoint accepted, decrypted, once `HalC2.Push.drain/0` returned.
-  The service reads `PushPhone.clock/0`, which quiet hours move; nothing waits.
+  shows" is what the endpoint accepted, decrypted, once the core has handed its
+  alert event out and the plugin's deliveries have drained. Both read
+  `PushPhone.clock/0`, which quiet hours move; nothing waits.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
   alias HalC2.Push
+  alias HalC2.Steps.Plugins.Fixtures
   alias HalC2.Test.{Mc, PushPhone}
   alias HalC2.Test.Mc.World
+
+  @package Path.expand("../../../../../plugins/web-push", __DIR__)
 
   @distributors %{
     "ntfy" => "io.heckel.ntfy",
@@ -119,7 +125,7 @@ defmodule HalC2.Steps.Mobile.Notifications do
   step "agents in five threads finish their turns together", context do
     titles = ["Fix checkout", "Add search", "Tidy styles", "Speed up build", "Write docs"]
     context = Enum.reduce(titles, context, &ensure_thread(&2, &1))
-    :ok = Push.drain()
+    :ok = drain()
     PushPhone.answer(context.phone, [503])
     :ok = :sys.suspend(Push)
 
@@ -178,7 +184,7 @@ defmodule HalC2.Steps.Mobile.Notifications do
   step "{string} sends the alert to the phone's endpoint at that distributor",
        %{args: [name]} = context do
     assert name == context.mc_name
-    :ok = Push.drain()
+    :ok = drain()
     requests = PushPhone.requests(context.phone)
     assert requests != []
 
@@ -198,39 +204,39 @@ defmodule HalC2.Steps.Mobile.Notifications do
   end
 
   step "the phone shows an alert for {string}", %{args: [title]} = context do
-    :ok = Push.drain()
+    :ok = drain()
     assert Enum.any?(PushPhone.alerts(context.phone), &(&1["title"] == title))
     context
   end
 
   step "the phone shows an alert", context do
-    :ok = Push.drain()
+    :ok = drain()
     assert [%{"kind" => "approval"}] = PushPhone.alerts(context.phone)
     context
   end
 
   step "the phone shows no alert", context do
-    :ok = Push.drain()
+    :ok = drain()
     assert PushPhone.alerts(context.phone) == []
     context
   end
 
   step "the phone shows no alert until 07:00", context do
-    :ok = Push.drain()
+    :ok = drain()
     assert PushPhone.alerts(context.phone) == []
 
     PushPhone.set_clock(today(6, 59) + :timer.hours(24))
-    :ok = Push.drain()
+    :ok = drain()
     assert PushPhone.alerts(context.phone) == []
 
     PushPhone.set_clock(today(7, 0) + :timer.hours(24))
-    :ok = Push.drain()
+    :ok = drain()
     assert [%{"title" => "Fix checkout", "kind" => "completed"}] = PushPhone.alerts(context.phone)
     context
   end
 
   step "the phone shows one alert titled {string}", %{args: [title]} = context do
-    :ok = Push.drain()
+    :ok = drain()
     assert [%{"kind" => "grouped", "title" => ^title}] = PushPhone.alerts(context.phone)
     context
   end
@@ -252,7 +258,7 @@ defmodule HalC2.Steps.Mobile.Notifications do
   end
 
   step "no alert is pushed for those threads", context do
-    :ok = Push.drain()
+    :ok = drain()
     assert PushPhone.requests(context.phone) == []
     context
   end
@@ -260,15 +266,43 @@ defmodule HalC2.Steps.Mobile.Notifications do
   # --- helpers ------------------------------------------------------------------------
 
   # Registers the phone again with `fields` over what it registered before; the
-  # service is started first, as the application has it running.
+  # service is started first, as the application has it running, with the
+  # web-push plugin on to carry what it decides.
   defp register(context, fields \\ %{}) do
     Mc.ensure(PushPhone.service())
+    context = web_push(context)
     push = Map.merge(context.push, fields)
     distributor = @distributors[context.distributor]
     input = PushPhone.registration(context.phone, Map.put(push, "distributor", distributor))
     {{:ok, %{}}, context} = World.call(context, "hal-c2.registerPush", input, "phone")
-    :ok = Push.drain()
+    :ok = drain()
     %{context | push: push}
+  end
+
+  defp web_push(%{web_push: true} = context), do: context
+
+  defp web_push(context) do
+    PushPhone.stand_in_delivery()
+    dir = Path.join([context.mc.home, "plugins", "web-push"])
+    File.mkdir_p!(Path.dirname(dir))
+    File.cp_r!(@package, dir)
+    context = context |> Fixtures.ensure() |> Fixtures.rescan()
+
+    {_, context} =
+      World.call!(context, "plugins.enable", %{
+        "id" => "web-push",
+        "acceptPermissions" => ["push:deliver"]
+      })
+
+    assert %{"status" => "running"} = Fixtures.entry("web-push")
+    Map.put(context, :web_push, true)
+  end
+
+  # The core hands its alert event out, then the plugin's deliveries land.
+  defp drain do
+    :ok = Push.drain()
+    if Code.ensure_loaded?(HalC2Plugins.WebPush), do: apply(HalC2Plugins.WebPush, :drain, [])
+    :ok
   end
 
   defp quiet_hours(context, quiet) do
@@ -308,7 +342,7 @@ defmodule HalC2.Steps.Mobile.Notifications do
   defp key(context, title), do: "#{context.mc.environment}:#{World.thread_id(context, title)}"
 
   defp alert(context, body) do
-    {:ok, json} = HalC2.Push.WebPush.decrypt(body, context.phone.private, context.phone.auth)
+    {:ok, json} = PushPhone.decrypt(context.phone, body)
     JSON.decode!(json)["alert"]
   end
 

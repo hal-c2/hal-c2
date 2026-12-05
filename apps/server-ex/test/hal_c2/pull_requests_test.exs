@@ -844,32 +844,26 @@ defmodule HalC2.PullRequestsTest do
     assert {:ok, nil} = PullRequests.set_reaction(input)
   end
 
-  test "a commit's pull requests are the open ones it heads; a commit GitHub lacks has none",
-       %{dir: dir} do
-    pr = fn number, state, sha ->
-      %{
-        "number" => number,
-        "html_url" => "https://github.com/acme/widgets/pull/#{number}",
-        "state" => state,
-        "head" => %{"sha" => sha, "ref" => "fix/#{number}"}
-      }
-    end
+  test "a repository's open pull requests are read a page at a time", %{dir: dir} do
+    pulls =
+      for n <- 1..120,
+          do: %{
+            "number" => n,
+            "url" => "https://github.com/acme/widgets/pull/#{n}",
+            "state" => "OPEN",
+            "headRefName" => "fix/#{n}",
+            "headRefOid" => "sha#{n}"
+          }
 
-    # The commit is also an older commit of #3, and the merged #2 was headed by it.
-    rules!(dir, [
-      %{
-        "args" => ["api", "commits/abc/pulls"],
-        "stdout" => [pr.(1, "open", "abc"), pr.(2, "closed", "abc"), pr.(3, "open", "def")]
-      },
-      %{
-        "args" => ["api", "commits/zzz/pulls"],
-        "exit" => 1,
-        "stderr" => "gh: No commit found for SHA: zzz (HTTP 422)\n"
-      }
-    ])
+    rules!(dir, [%{"repository" => "acme/widgets", "pulls" => pulls}])
 
-    assert {:ok, [%{"number" => 1, "state" => "open"}]} = GitHub.head_pull_requests(dir, "abc")
-    assert {:ok, []} = GitHub.head_pull_requests(dir, "zzz")
+    assert {:ok, %{pulls: read, complete: true}} =
+             GitHub.open_pull_requests(dir, "github.com", "acme/widgets")
+
+    assert length(read) == 120
+
+    assert %{"number" => 7, "state" => "open", "headRef" => "fix/7", "headSha" => "sha7"} =
+             Enum.at(read, 6)
   end
 
   test "a pull request opens in a worktree of its own, which is reused", %{dir: dir} do

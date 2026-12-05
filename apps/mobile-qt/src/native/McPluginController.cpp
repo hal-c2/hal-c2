@@ -82,7 +82,7 @@ void McPluginController::follow() {
     if (m_store->environmentOnline(environment)) online.append(environment);
   }
   for (auto it = m_refused.begin(); it != m_refused.end();) it = online.contains(it.key()) ? std::next(it) : m_refused.erase(it);
-  bool dropped = false;
+  QStringList dropped;
   for (auto it = m_subscriptions.begin(); it != m_subscriptions.end();) {
     if (online.contains(it.key())) {
       ++it;
@@ -93,7 +93,7 @@ void McPluginController::follow() {
     // What could not be fetched from it is asked for again once it is back.
     const QString prefix = it.key() + QLatin1Char('/');
     for (auto file = m_files.begin(); file != m_files.end();) file = file.key().startsWith(prefix) ? m_files.erase(file) : std::next(file);
-    dropped = true;
+    dropped.append(it.key());
     it = m_subscriptions.erase(it);
   }
   const quint64 roster = m_store->roster();
@@ -112,12 +112,16 @@ void McPluginController::follow() {
       for (const QJsonValue& entry : plugins) fetch(environment, entry.toObject());
       publish();
       noteRunning();
+      emit listed(environment);
+      emit listingChanged();
     });
     m_subscriptions.insert(environment, {subscription, roster, ask});
   }
-  if (!dropped) return;
+  if (dropped.isEmpty()) return;
   publish();
   noteRunning();
+  for (const QString& environment : dropped) emit listed(environment);
+  emit listingChanged();
 }
 
 void McPluginController::refused(const QString& environment, int ask) {
@@ -128,6 +132,28 @@ void McPluginController::refused(const QString& environment, int ask) {
   m_subscriptions.erase(it);
   // News of the member may have come while the shape was out.
   follow();
+}
+
+QJsonObject McPluginController::pluginEntry(const QString& environment, const QString& id) const {
+  for (const QJsonValue& value : m_plugins.value(environment)) {
+    const QJsonObject entry = value.toObject();
+    if (entry.value(QLatin1String("id")).toString() == id) return entry;
+  }
+  return {};
+}
+
+bool McPluginController::isRunning(const QString& id) const {
+  for (const QSet<QString>& ids : m_running)
+    if (ids.contains(id)) return true;
+  return false;
+}
+
+bool McPluginController::slotReady(const QString& id, const QString& slot) const {
+  for (const QVariant& part : m_slots) {
+    const QVariantMap map = part.toMap();
+    if (map.value(QStringLiteral("pluginId")).toString() == id && map.value(QStringLiteral("slot")).toString() == slot) return true;
+  }
+  return false;
 }
 
 bool McPluginController::keepsUnlisted(const QString& environment, const QString& id) const {
@@ -170,8 +196,9 @@ void McPluginController::fetch(const QString& environment, const QJsonObject& en
   if (id.isEmpty() || revision.isEmpty()) return;
   const QString key = environment + QLatin1Char('/') + id;
   Files& files = m_files[key];
-  // What failed stays failed until the plugin starts, stops or changes version,
-  // so the list's other news does not take a failed page back to loading.
+  // What failed stays failed until the plugin starts, stops or changes version, or
+  // the user restarts it (retry), so the list's other news does not take a failed
+  // page back to loading.
   if (files.revision != revision || files.runs != runs) {
     files = Files{revision, runs, {}, {}, {}};
     // Only what the plugin is at now is kept, or every version it went through would
@@ -224,6 +251,15 @@ void McPluginController::fetch(const QString& environment, const QJsonObject& en
   }
 }
 
+void McPluginController::retry(const QString& environment, const QString& id) {
+  const auto it = m_files.find(environment + QLatin1Char('/') + id);
+  if (it == m_files.end() || it->errors.isEmpty()) return;
+  it->errors.clear();
+  const QJsonObject entry = pluginEntry(environment, id);
+  if (!entry.isEmpty()) fetch(environment, entry);
+  publish();
+}
+
 void McPluginController::publish() {
   if (!m_active) return;
   QVariantList environments;
@@ -255,6 +291,11 @@ void McPluginController::publish() {
       shown.insert(QStringLiteral("screenshotUrls"), shots);
       shown.insert(QStringLiteral("settingsPageUrl"), url(str(contributes(entry).value(QLatin1String("settingsPage")))));
       shown.insert(QStringLiteral("checking"), m_checking.contains(environment + QLatin1Char('/') + id));
+      // Why a part of it could not be fetched, the first by path: a running plugin
+      // can be missing a part this client draws.
+      QStringList failedPaths = files.errors.keys();
+      failedPaths.sort();
+      shown.insert(QStringLiteral("filesError"), failedPaths.isEmpty() ? QString() : failed(failedPaths.first()));
       plugins.append(shown);
       if (!running(entry)) continue;
 
@@ -342,6 +383,10 @@ void McPluginController::publish() {
                                       {QStringLiteral("pages"), pages},
                                       {QStringLiteral("threadKinds"), threadKinds},
                                       {QStringLiteral("slots"), slotParts}});
+  if (slotParts != m_slots) {
+    m_slots = slotParts;
+    emit slotsChanged();
+  }
   if (pages != m_pages) {
     m_pages = pages;
     emit pagesChanged();
@@ -365,6 +410,7 @@ bool McPluginController::handle(const QString& action, const QVariant& payload) 
   } else if (action == QLatin1String("mcPlugins.disable")) {
     request(environment, QStringLiteral("plugins.disable"), input, QStringLiteral("The plugin could not be disabled"));
   } else if (action == QLatin1String("mcPlugins.restart")) {
+    retry(environment, id);
     request(environment, QStringLiteral("plugins.restart"), input, QStringLiteral("The plugin could not be restarted"));
   } else if (action == QLatin1String("mcPlugins.compile")) {
     const QString key = environment + QLatin1Char('/') + id;

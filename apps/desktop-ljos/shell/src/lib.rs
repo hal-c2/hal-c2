@@ -68,6 +68,24 @@ use ljos::prelude::{Engine, Version};
 /// The module's import name.
 pub const MODULE: &str = "HalC2.Shell";
 
+/// A packaged build: the release task sets HAL_C2_RELEASE as it builds
+/// (mise-tasks/release/desktop-ljos), as CMake's Release configuration is
+/// desktop-qt's; any other build is a development shell.
+pub const RELEASE: bool = option_env!("HAL_C2_RELEASE").is_some();
+
+/// The version this app reports and its updater compares against the feed:
+/// the release's, HAL_C2_VERSION (the MC's VERSION, which names the release
+/// and its assets), as the release task builds it; a development build's is
+/// the crate's. A release never reports the crate's: building one without
+/// HAL_C2_VERSION fails.
+pub const APP_VERSION: &str = match option_env!("HAL_C2_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ if RELEASE => {
+        panic!("a release build (HAL_C2_RELEASE) needs HAL_C2_VERSION, the release's version")
+    }
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 /// The shell's QML as build.rs compiled it, with its sources: what the app
 /// runs (`App::source`), and what the user's files in the config dir are
 /// compiled against (`App::user_qml`).

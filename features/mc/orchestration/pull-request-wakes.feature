@@ -27,6 +27,8 @@
 #   apps/server-ex/lib/hal_c2/mcp/tools/pull_requests.ex (list_thread_pull_requests, unlink_pull_request)
 #   packages/contracts/src/settings.ts (pullRequestWakesEnabled)
 #   apps/server-ex/lib/hal_c2/settings.ex (pull_request_wakes?)
+#   apps/server-ex/config/runtime.exs (HAL_C2_MC_NO_AUTO_ACTIONS)
+#   https://github.com/hal-c2/hal-c2/issues/984
 #   packages/contracts/src/orchestration.ts (ThreadPullRequestLink heard, ThreadPullRequestSnapshot activity)
 #   packages/contracts/src/orchestrationV2.ts (OrchestrationV2Notification pull_request source)
 Feature: A thread hears when a pull request it owns needs attention
@@ -108,7 +110,21 @@ Feature: A thread hears when a pull request it owns needs attention
       | the account the MC is signed in as    | is woken once about "acme/app#12"  |
       | Copilot                               | is woken once about "acme/app#12"  |
       | Codex                                 | is woken once about "acme/app#12"  |
+      | CodeRabbit                            | is woken once about "acme/app#12"  |
       | a contributor from outside the repository | is not woken                   |
+
+  # CodeRabbit reviews as the `coderabbitai` app, with no association to the
+  # repository, and on a re-review edits its summary comment in place.
+  @mc
+  Scenario: CodeRabbit's review wakes the thread
+    When CodeRabbit reviews and the MC reads "acme/app#12" again
+    Then the agent of "t1" is woken once about "acme/app#12"
+
+  @mc
+  Scenario: CodeRabbit editing its summary comment on a re-review wakes the thread once
+    Given the agent of "t1" was woken for CodeRabbit's summary comment
+    When CodeRabbit edits its summary comment and the MC reads "acme/app#12" again
+    Then the agent of "t1" is woken once about "acme/app#12"
 
   # Upstream #18120: Forgejo comments keep their edit time, so an edited comment is news
   # once, the way a new comment is.
@@ -285,6 +301,15 @@ Feature: A thread hears when a pull request it owns needs attention
   @mc
   Scenario: With pull request wakes off, news wakes nothing but the link still syncs
     Given the user has turned pull request wakes off
+    When its checks start failing and the MC reads "acme/app#12" again
+    Then the agent of "t1" is not woken
+    And thread "t1" shows "acme/app#12" with failing checks
+
+  # A wake starts a real agent, which a scratch MC on a copy of real data must
+  # never do: without automatic actions it wakes nothing, whatever the switch.
+  @mc
+  Scenario: An MC without automatic actions wakes nothing, but the link still syncs
+    Given the MC runs without automatic actions
     When its checks start failing and the MC reads "acme/app#12" again
     Then the agent of "t1" is not woken
     And thread "t1" shows "acme/app#12" with failing checks

@@ -54,8 +54,9 @@ defmodule HalC2.Settings do
 
   @doc """
   Whether a thread's agent is woken when a pull request it links has news
-  (`pullRequestWakesEnabled`; on unless turned off). Read by
-  `HalC2.PullRequests.Wakes` at every check, so a change applies at once.
+  (`pullRequestWakesEnabled`; on unless turned off). `HalC2.PullRequests.Wakes`
+  reads it through `try_get/0` at every check, so a change applies at once and
+  the gap while this process restarts cannot read as on.
   """
   def pull_request_wakes?, do: settings()["pullRequestWakesEnabled"] != false
 
@@ -67,7 +68,7 @@ defmodule HalC2.Settings do
                      sourceControlWritingStyle threadTitleInstructions pullRequestMergeMethod sidebarAutoSettleOnMerge
                      sidebarAutoSettleAfterDays continueThreadsAfterServerUpdate
                      responseStreamingMode projectEnvironment projectEnvironmentFile
-                     disabledMcpConnectors)
+                     disabledMcpConnectors agentSandbox agentSandboxAllowedHosts)
 
   @doc """
   The settings as they apply to one project: its `projectSettingsOverrides` entry
@@ -341,7 +342,8 @@ defmodule HalC2.Settings do
 
     case invalid do
       [] ->
-        validate_temporary_files_folder(settings)
+        with :ok <- validate_allowed_hosts(settings),
+             do: validate_temporary_files_folder(settings)
 
       [{id, name} | _] ->
         {:error,
@@ -356,6 +358,40 @@ defmodule HalC2.Settings do
                "underscores, not starting with a digit."
          }}
     end
+  end
+
+  # An agent sandbox's allowed host that names no host is refused when it is written;
+  # one the MC already holds is left for the user to fix, not held against other changes.
+  defp validate_allowed_hosts(settings) do
+    held = MapSet.new(allowed_hosts(settings()))
+
+    settings
+    |> allowed_hosts()
+    |> Enum.reject(&MapSet.member?(held, &1))
+    |> Enum.find_value(:ok, fn entry ->
+      case HalC2.AgentSandbox.host_pattern(entry) do
+        {:error, reason} ->
+          {:error,
+           %{
+             "_tag" => "ServerSettingsError",
+             "settingsPath" => path(),
+             "operation" => "normalize",
+             "message" => reason
+           }}
+
+        _ ->
+          nil
+      end
+    end)
+  end
+
+  defp allowed_hosts(settings) do
+    overrides = settings["projectSettingsOverrides"]
+    projects = if is_map(overrides), do: Map.values(overrides), else: []
+
+    for %{} = scope <- [settings | projects],
+        entry <- List.wrap(scope["agentSandboxAllowedHosts"]),
+        do: entry
   end
 
   # Only a folder being chosen is tried: a disk that is away now must not refuse every
@@ -414,6 +450,19 @@ defmodule HalC2.Settings do
   rescue
     # An MC started without settings (tests, tools) has defaults.
     ArgumentError -> {%{}, 0}
+  end
+
+  @doc """
+  `{:ok, {settings, version}}` as `get/0` gives, or `:unavailable` while the
+  settings cannot say: this process between restarts, its table gone with it.
+  One table read, so a caller that must not mistake that gap for the defaults
+  (`HalC2.PullRequests.Wakes`, whose switch defaults to on) fails closed
+  instead of checking for the table and racing its going.
+  """
+  def try_get do
+    {:ok, :ets.lookup_element(__MODULE__, :settings, 2)}
+  rescue
+    ArgumentError -> :unavailable
   end
 
   @doc """
@@ -512,9 +561,14 @@ defmodule HalC2.Settings do
     sealed = HalC2.Plugins.Host.seal_records(settings, settings, false)
     {settings, records_changed} = {sealed, sealed != settings}
     # A key written in plain text (by hand, or before keys were sealed) moves out now.
-    {settings, changed} = HalC2.UsageLimitSources.seal_keys(settings, %{})
-    {settings, secrets_changed} = HalC2.ProviderSecrets.seal(settings, settings)
-    {settings, password_changed} = HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
+    {settings, changed, key_pending} = HalC2.UsageLimitSources.seal_keys(settings, %{})
+
+    {settings, secrets_changed, secret_pending} =
+      HalC2.ProviderSecrets.seal(settings, settings)
+
+    {settings, password_changed, password_pending} =
+      HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
+
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, settings)
     # A value with nowhere to be sealed is dropped from the document without a secret
     # changing: the file must still be rewritten without it.
@@ -523,6 +577,12 @@ defmodule HalC2.Settings do
 
     settings = sealed
     HalC2.Mcp.Connectors.store(connector_secrets)
+
+    HalC2.ProviderSecrets.store(
+      key_pending
+      |> Map.merge(secret_pending)
+      |> Map.merge(password_pending)
+    )
 
     # Taken before the startup write below replaces the file: what changed while this
     # MC was down is stamped at the time its file changed, not at this restart, or an
@@ -944,10 +1004,14 @@ defmodule HalC2.Settings do
     # starts from the file (`disk/1`), and a stale record would hand the id back.
     sealed = HalC2.Plugins.Host.seal_records(settings, state.settings, false)
     {settings, records_changed} = {sealed, sealed != settings}
-    {settings, keys_changed} = HalC2.UsageLimitSources.seal_keys(settings, state.settings)
-    {settings, secrets_changed} = HalC2.ProviderSecrets.seal(settings, state.settings)
 
-    {settings, password_changed} =
+    {settings, keys_changed, key_pending} =
+      HalC2.UsageLimitSources.seal_keys(settings, state.settings)
+
+    {settings, secrets_changed, secret_pending} =
+      HalC2.ProviderSecrets.seal(settings, state.settings)
+
+    {settings, password_changed, password_pending} =
       HalC2.ProviderSecrets.seal_server_passwords(settings, state.settings)
 
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, state.settings)
@@ -957,20 +1021,24 @@ defmodule HalC2.Settings do
 
     settings = sealed
 
-    # A connector's secrets go in first, so the document never names one that is not
-    # there, and come back out if the document cannot be written: the save is refused
-    # and what the old document redacts must still read back.
+    # The secrets go in first, so the document never names one that is not
+    # there, and every one of them — a connector's, a provider variable's, a
+    # server password, a management key — comes back out if the document
+    # cannot be written: the save is refused and what the old document
+    # redacts must still read back.
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
+    pending = key_pending |> Map.merge(secret_pending) |> Map.merge(password_pending)
 
-    if write? or records_changed or keys_changed or secrets_changed or password_changed or
-         connectors_changed do
-      try do
-        write!(state.path, settings)
-      rescue
-        exception ->
-          HalC2.Mcp.Connectors.undo(replaced)
-          reraise exception, __STACKTRACE__
-      end
+    try do
+      HalC2.ProviderSecrets.with_stored(pending, fn ->
+        if write? or records_changed or keys_changed or secrets_changed or password_changed or
+             connectors_changed,
+           do: write!(state.path, settings)
+      end)
+    rescue
+      exception ->
+        HalC2.Mcp.Connectors.undo(replaced)
+        reraise exception, __STACKTRACE__
     end
 
     state =

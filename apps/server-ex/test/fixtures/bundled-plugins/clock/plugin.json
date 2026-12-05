@@ -1,0 +1,17 @@
+{
+  "id": "clock",
+  "name": "Clock",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "description": "A tiny bundled package the bundled-packages tests prove the mechanism with.",
+  "permissions": [{ "id": "threads:read", "reason": "The clock shows what threads did." }],
+  "settings": [{ "key": "color", "label": "Colour", "type": "text", "default": "blue" }],
+  "migration": {
+    "fromSettingsKeys": ["clockEnabled"],
+    "moveSettings": { "clockColor": "color" },
+    "grantPermissions": ["threads:read"]
+  },
+  "contributes": {
+    "pages": [{ "id": "clock", "title": "Clock", "qml": "ui/Clock.qml" }]
+  }
+}

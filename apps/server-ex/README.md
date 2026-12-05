@@ -77,8 +77,16 @@ which `bin/hal-c2-service` provides from this platform's bundle (`HalC2.Upgrade`
 the rules; `docs/internals/server-updates.md` what they ask of the code).
 
 MCs get a version's bundle from a cluster peer that has it, or else from the
-`mc-v<version>` GitHub release (`.github/workflows/release-mc.yml`; set
-`HAL_C2_UPGRADE_URL` to publish elsewhere). From a checkout:
+`v<version>` GitHub release (`.github/workflows/release.yml`; set
+`HAL_C2_UPGRADE_URL` to publish elsewhere).
+A published version's bundle is installed only under a valid minisign
+release signature (the `.minisig` beside it, verified against
+`release/minisign.pub` compiled into the MC), from the release location,
+a peer, or the cache alike; downloads are capped at 1 GiB (4 KiB for a
+checksum or signature). Bundles built from a checkout (`-local.`
+versions), and one an operator puts on an MC from this machine, need no
+signature — and the operator's bundle is never forwarded to a peer as if
+it were signed. From a checkout:
 
 ```sh
 HAL_C2_MC_VERSION=0.0.43-mine mix hal_c2.upgrade hal_c2@host     # build a release, send it, update

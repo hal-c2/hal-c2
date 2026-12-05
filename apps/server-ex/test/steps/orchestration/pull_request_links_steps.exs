@@ -336,6 +336,10 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     assert %{"repository" => ^repository, "number" => ^number} =
              World.thread(context, thread)["branchPullRequest"]
 
+    # A branch set to fail was asked, so the others were found past its failure.
+    if failing = context[:failing_branch],
+      do: assert(World.cli_calls(context, "--head #{failing}") != [])
+
     context
   end
 
@@ -348,7 +352,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   # --- branch discovery (`HalC2.PullRequests.Discovery`) -----------------------------
   #
   # The project is a GitHub checkout of "acme/app" and `gh` is a fake. A look-up is a
-  # `pr list --head <branch>` call in the fake's log, and a sweep is
+  # read of the repository's open pull requests or a `pr list --head <branch>` call in
+  # the fake's log, and a sweep is
   # `Discovery.sweep/0` (the service started without its timer), after the sidebar
   # rows the service reads have been flushed.
 
@@ -432,11 +437,26 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   # What "a minute passes" means here (the step itself lives in the auto-settle
   # steps and delegates for this file): discovery starts and its minute tick lands.
   def minute_passes(context) do
-    context = github_checkout(context)
+    # The rows are in first, so no row the service has not seen asks for a
+    # look-up of its own: what follows is the timer's alone.
+    context = context |> github_checkout() |> flush()
     HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
     pid = HalC2.Test.Mc.ensure({HalC2.PullRequests.Discovery, interval: 60_000})
     context = Map.put(context, :branch_before, branch_calls(context, nil))
     send(pid, :tick)
+    context
+  end
+
+  step "the MC does not look for the pull request of the branch of {string}",
+       %{args: [thread]} = context do
+    branch = World.thread(context, thread)["branch"]
+    # The tick (and the first sweep the service sends itself at start) is handled.
+    _ = :sys.get_state(HalC2.PullRequests.Discovery)
+
+    assert branch_calls(context, branch) == (context[:branch_before] || 0),
+           "gh was asked about #{branch}: #{inspect(World.cli_calls(context))}"
+
+    assert World.row(context, thread)["branchPullRequest"] == nil
     context
   end
 
@@ -468,6 +488,49 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     |> Map.put(:thread, other)
   end
 
+  step "thread {string} exists in {string} on branch {string} in a worktree of its own",
+       %{args: [thread, project, branch]} = context do
+    worktree = HalC2.Test.Mc.tmp_dir(context.mc, "worktree-#{thread}")
+
+    context
+    |> github_checkout()
+    |> World.named_thread(thread, project, %{"branch" => branch, "worktreePath" => worktree})
+  end
+
+  step "{string} has the open pull request {string}", %{args: [branch, pr]} = context do
+    branch_answer(context, branch, pr_entry(pr, "OPEN"))
+  end
+
+  step "the open pull requests of {string} are read once", %{args: [repository]} = context do
+    [owner, name] = String.split(repository, "/")
+
+    reads =
+      for %{"stdin" => stdin} <- World.cli_calls(context),
+          is_binary(stdin) and stdin =~ "PullRequestListOpen",
+          %{"variables" => %{"owner" => ^owner, "name" => ^name}} <- [JSON.decode!(stdin)],
+          do: stdin
+
+    assert length(reads) == 1
+    context
+  end
+
+  step "neither {string} nor {string} is asked about on its own", %{args: branches} = context do
+    for branch <- branches,
+        do: assert(World.cli_calls(context, "--head #{branch}") == [])
+
+    context
+  end
+
+  step "{string} records {string} and {string} records {string} as their branch pull requests",
+       %{args: [a, pr_a, b, pr_b]} = context do
+    for {thread, pr} <- [{a, pr_a}, {b, pr_b}] do
+      {_repository, number} = parse(pr)
+      assert %{"number" => ^number} = World.thread(context, thread)["branchPullRequest"]
+    end
+
+    context
+  end
+
   step "thread {string} is settled and records no branch pull request",
        %{args: [thread]} = context do
     context = context |> command(thread, "thread.settle", %{}) |> ok!()
@@ -492,7 +555,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
 
   step "the MC starts and five look-ups for {string} have failed",
        %{args: [_thread]} = context do
-    # No `pr list` rule answers, so every look-up fails.
+    # No rule answers, so every look-up fails.
     context = if context[:cli], do: context, else: World.fake_cli(context)
     context = github_remote_only(context)
     HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
@@ -553,7 +616,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   step "the pull request of {string} is looked up from the folder of {string}",
        %{args: [branch, project]} = context do
     calls =
-      for call <- World.cli_calls(context, "pr list"), branch in call["args"], do: call
+      for call <- World.cli_calls(context),
+          branch in call["args"] or call["stdin"] =~ "PullRequestListOpen",
+          do: call
 
     assert [_ | _] = calls
     assert Enum.all?(calls, &(&1["cwd"] == World.project(context, project).root))
@@ -617,12 +682,17 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     |> Map.put(:thread, "t1")
   end
 
+  # The branch shows no open pull request, so it is asked about alone, and that fails.
   step "the look-up for {string} fails", %{args: [branch]} = context do
-    World.cli_rules(context, %{
+    context
+    |> Map.update(:open_pulls, %{}, &Map.delete(&1, branch))
+    |> serve_open()
+    |> World.cli_rules(%{
       "args" => ["pr list", "--head #{branch}"],
       "stderr" => "error connecting to api.github.com\n",
       "exit" => 1
     })
+    |> Map.put(:failing_branch, branch)
   end
 
   step "the MC looks for branch pull requests", context do
@@ -747,11 +817,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   # before its write lands.
   defp in_flight_lookup(context) do
     context =
-      World.cli_rules(context, %{
-        "args" => ["pr list", "--head feature/x"],
-        "sleep" => 2,
-        "stdout" => [pr_entry(context.found_pr, "OPEN")]
-      })
+      context
+      |> branch_answer("feature/x", pr_entry(context.found_pr, "OPEN"))
+      |> serve_open(%{"sleep" => 2})
 
     before = branch_calls(context, "feature/x")
     task = Task.async(fn -> HalC2.PullRequests.Discovery.sweep() end)
@@ -1143,6 +1211,27 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   step("the sync sweep runs 15 minutes after the last read", context,
     do: sync_sweep(context, 15 * 60_000)
   )
+
+  # The sweep the timer starts on its own, as the boot set's service runs it
+  # (`interval` set), rather than one asked for with `sweep/0`.
+  step "the sync timer fires a minute after the last read", context do
+    flush(context)
+    pid = HalC2.Test.Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    now = System.system_time(:millisecond)
+
+    :sys.replace_state(pid, fn state ->
+      %{
+        state
+        | interval: 60_000,
+          last_synced: Map.new(state.last_synced, fn {key, _at} -> {key, now - 60_000} end)
+      }
+    end)
+
+    context = Map.put(context, :asked_before, asked_about(context, context.sync_pr))
+    send(pid, :tick)
+    _ = :sys.get_state(pid)
+    context
+  end
 
   step "the host is asked about {string}", %{args: [thing]} = context do
     assert asked_about(context, thing) > (context[:asked_before] || 0)
@@ -1545,8 +1634,10 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   # --- the fake GitHub host -----------------------------------------------------------
 
   # The demo project as a GitHub checkout of "acme/app", `gh` a fake whose
-  # branch look-ups answer #7 and whose stack reads answer none, until a
-  # step answers more specifically (later rules win in `cli_rules/2`).
+  # branch look-ups answer #7, whose repository's open pull request is #7 of
+  # "feature/x" and whose
+  # stack reads answer none, until a step answers more specifically (later rules win
+  # in `cli_rules/2`).
   defp github_checkout(context) do
     context = github_remote_only(context)
 
@@ -1558,7 +1649,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
         %{"args" => ["stacks?pull_request="], "stdout" => []},
         %{"args" => ["pr list"], "stdout" => [pr_entry("acme/app#7", "OPEN")]}
       ])
-      |> Map.put(:gh_rules, true)
+      |> Map.merge(%{gh_rules: true, open_pulls: %{"feature/x" => open_pull("acme/app#7")}})
+      |> serve_open()
     end
   end
 
@@ -1579,11 +1671,46 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     context |> flush() |> Map.put(:branch_before, branch_calls(context, nil))
   end
 
+  # The branch's answer, alone and in its repository's open pull requests.
   defp branch_answer(context, branch, entries) do
-    World.cli_rules(context, %{
-      "args" => ["pr list", "--head #{branch}"],
-      "stdout" => List.wrap(entries)
-    })
+    entries = List.wrap(entries)
+
+    open =
+      for %{"state" => "OPEN", "url" => url} = entry <- entries,
+          url =~ "/acme/app/pull/",
+          do: Map.merge(entry, %{"headRefName" => branch, "headRefOid" => "sha-#{branch}"})
+
+    context
+    |> World.cli_rules(%{"args" => ["pr list", "--head #{branch}"], "stdout" => entries})
+    |> Map.update(:open_pulls, %{branch => open}, &Map.put(&1, branch, open))
+    |> serve_open()
+  end
+
+  defp open_pull(pr) do
+    pr
+    |> pr_entry("OPEN")
+    |> Map.merge(%{"headRefName" => "feature/x", "headRefOid" => "sha-feature/x"})
+    |> List.wrap()
+  end
+
+  # The fake's read of acme/app's open pull requests, from `context.open_pulls`.
+  defp serve_open(context, rule_extra \\ %{}) do
+    rule =
+      Map.merge(
+        %{
+          "repository" => "acme/app",
+          "stdin" => ["PullRequestListOpen"],
+          "pulls" => context |> Map.get(:open_pulls, %{}) |> Map.values() |> Enum.concat(),
+          "pr-open" => true
+        },
+        rule_extra
+      )
+
+    existing =
+      context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(& &1["pr-open"])
+
+    File.write!(context.cli.rules, JSON.encode!([rule | existing]))
+    context
   end
 
   defp pr_entry(pr, state) do
@@ -1645,9 +1772,15 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
     context
   end
 
+  # Look-ups of `branch` (any branch for nil): of the branch alone, or of the open pull
+  # requests of its repository.
   defp branch_calls(context, branch) do
     if context[:cli] do
-      Enum.count(World.cli_calls(context, "pr list"), &(branch == nil or branch in &1["args"]))
+      Enum.count(
+        World.cli_calls(context),
+        &((&1["stdin"] || "") =~ "PullRequestListOpen" or
+            (Enum.join(&1["args"], " ") =~ "pr list" and (branch == nil or branch in &1["args"])))
+      )
     else
       0
     end

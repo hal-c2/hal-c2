@@ -1,0 +1,61 @@
+//! What makes the scenarios' app this surface's: the engine `World`
+//! starts and how it starts the shell on it. The desktop's here; the phone
+//! (apps/mobile-ljos/tests/features) shares world.rs and the steps with a
+//! `surface.rs` of its own.
+
+use std::rc::Rc;
+
+use hal_c2_shell::Launch;
+use hal_c2_shell::mc::Mc;
+use ljos::App;
+use ljos::prelude::Engine;
+
+use crate::world::World;
+
+/// This surface's name in features/ (`@desktop`, `@backlog-desktop`).
+pub const NAME: &str = "desktop";
+
+/// The desktop shell's crate (apps/desktop-ljos/shell), which the steps
+/// find the checkout's files from.
+pub const SHELL_DIR: &str = env!("CARGO_MANIFEST_DIR");
+
+/// The desktop app's binary, which a step runs as the user does.
+pub const DESKTOP_BIN: &str = env!("CARGO_BIN_EXE_hal-c2-ljos");
+
+/// The test window's size until a brick gives it its own (Brick::new).
+pub const WINDOW: (f64, f64) = (1280.0, 800.0);
+
+/// The engine as main.rs builds it; en-US, as desktop-qt's World sets the
+/// sidebar's locale.
+pub fn engine() -> Engine {
+    App::new("features")
+        .locale("en_US")
+        .register(hal_c2_shell::register)
+        .build_engine()
+}
+
+/// What the desktop's launch adds to the world's: the shell runs its own
+/// local MC, so local folders are its to open.
+pub fn launch(launch: &mut Launch) {
+    launch.allow_local_folder_import = true;
+}
+
+/// Starts the shell on `engine`, as main.rs does, for `_world`'s scenario.
+pub fn start(_world: &World, engine: &Engine, launch: &Launch, connection: Rc<dyn Mc>) {
+    hal_c2_shell::start(engine, launch, connection);
+}
+
+/// Once the app is running: nothing more on the desktop.
+pub fn started(_world: &mut World) {}
+
+/// The user is on the page `_page_id` of the open Space: on the desktop,
+/// selecting it shows it. The phone's surface.rs puts it on its screen.
+pub fn show_page(_world: &mut World, _page_id: &str) -> crate::harness::Outcome {
+    Ok(())
+}
+
+/// The Files panel the surface's own screen shows, opened as its user
+/// opens it; the desktop's steps show the panel as a brick instead.
+pub fn files_panel(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    Ok(None)
+}

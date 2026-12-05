@@ -38,9 +38,9 @@ without replaying its transitions.
 
 ## Custom themes
 
-On desktop, choose **Create theme** to adjust a palette, or import a HAL-C2 or VS Code
-theme. The theme editor's color picker lets you select an area of the app to find the color to
-change. Export your theme as JSON to share it.
+Making your own themes — creating, editing, importing, exporting and removing
+them — is the [Theme editor plugin](theme-editor.md)'s, on by default. Your
+themes stay listed here and drawn whether it runs or not.
 
 ## Environment themes
 
@@ -48,7 +48,7 @@ Environment themes and defaults come from the desktop app's main local environme
 Additional connections do not use them.
 
 Select a published theme in **Settings → Appearance** to follow its palette as the server updates
-it. **Duplicate** makes an independent copy you can edit. A saved custom theme with the same ID
+it. With the Theme editor on, **Duplicate** makes an independent copy you can edit. A saved custom theme with the same ID
 takes precedence. If the server stops publishing the selected theme, HAL-C2 falls back to its
 standard theme.
 

@@ -302,6 +302,8 @@ defmodule HalC2.Steps.Settings.ScopesAndInheritance do
   step "a scheduled task runs on {string} in {string}",
        %{args: [_provider, project]} = context do
     Mc.ensure(HalC2.ScheduledTasks)
+    # A task is a flow now: saving one arms it under the flow supervisor.
+    Mc.ensure(HalC2.Flows.Supervisor)
     Mc.ensure(HalC2.WorktreeSetup)
 
     input = %{

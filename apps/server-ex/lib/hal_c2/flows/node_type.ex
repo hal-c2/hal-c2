@@ -33,7 +33,14 @@ defmodule HalC2.Flows.NodeType do
   @callback consent(label :: String.t() | nil, permission :: String.t(), scope :: map) ::
               String.t()
 
-  @optional_callbacks needs: 1, consent: 3
+  @doc """
+  Whether a node's settings may be saved: an edit (`HalC2.Flows.add_node/1`,
+  `update_node/1`) that this refuses is not written. Only a type whose
+  settings have a shape another contract relies on has it.
+  """
+  @callback validate(config :: map) :: :ok | {:error, String.t()}
+
+  @optional_callbacks needs: 1, consent: 3, validate: 1
 
   @doc "An input port; `optional` ones may be left unconnected."
   def input(id, label, type, optional \\ false),

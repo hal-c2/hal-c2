@@ -1,0 +1,12 @@
+# The plugin packages (plugins/<id>/) that ship with every MC, one id per
+# line. HalC2.Plugins.Bundled reads this list; the release stages each
+# package into priv/bundled-plugins/<id>. A feature that moves to a plugin
+# adds its package's line here.
+web-push
+browser-import
+observability
+dictation
+snapshot
+github
+forgejo
+theme-editor

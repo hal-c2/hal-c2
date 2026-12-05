@@ -74,7 +74,7 @@ fn str_of<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn terminal_key(input: &Value) -> String {
+pub fn terminal_key(input: &Value) -> String {
     format!(
         "{}/{}",
         str_of(input, "threadId"),
@@ -172,7 +172,7 @@ pub fn terminal_window(mc: &FakeMc, key: &str) -> Option<Window> {
 
 /// The terminal as it is now; a window restarts here, and counts its
 /// history.
-fn send_snapshot(mc: &mut FakeMc, id: i64, key: &str) {
+pub fn send_snapshot(mc: &mut FakeMc, id: i64, key: &str) {
     let fake = mc.part::<FakeTerminals>();
     let (snapshot, sequence) = {
         let terminal = fake.terminals.entry(key.to_owned()).or_default();
@@ -772,9 +772,7 @@ pub fn register(steps: &mut Steps) {
     steps.step("the user opens a new terminal", |world, _, _| {
         dispatch(world, "terminal.new", json!({}))
     });
-    steps.step(&format!("the user selects {Q}"), |world, c, _| {
-        dispatch(world, "terminal.select", json!({"terminalId": c[0]}))
-    });
+    steps.step(&format!("the user selects {Q}"), selects_terminal);
     steps.step("the user closes the active terminal", |world, _, _| {
         world.dispatch("terminal.close", json!({}))?;
         confirm_terminal_close(world)?;
@@ -1620,4 +1618,13 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+}
+
+/// The user selects the terminal c[0] (the phone defers to it when its review is not up).
+pub fn selects_terminal(
+    world: &mut World,
+    c: &crate::harness::Captures,
+    _: &crate::gherkin::Table,
+) -> Outcome {
+    dispatch(world, "terminal.select", json!({"terminalId": c[0]}))
 }

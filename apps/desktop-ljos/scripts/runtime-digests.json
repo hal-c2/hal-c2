@@ -1,0 +1,45 @@
+{
+  "comment": "Reviewed digests of the runtimes a release build bundles. Release builds (HAL_C2_RELEASE) fail closed when the Node being staged or the CEF archive the build used does not match. When bumping Node in mise.toml or the cef crate in apps/desktop-ljos/Cargo.lock, download the new official archives, verify them (Node: SHASUMS256.txt of the release; CEF: the sha1 in the CEF builds index), and record the new sha256 values here. binNodeSha256 is the sha256 of bin/node inside the verified Node tarball.",
+  "node": {
+    "version": "24.21.0",
+    "source": "https://nodejs.org/dist/v24.21.0/SHASUMS256.txt",
+    "platforms": {
+      "linux-x64": {
+        "tarball": "node-v24.21.0-linux-x64.tar.xz",
+        "tarballSha256": "fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6",
+        "binNodeSha256": "7fde7b8afa198da66257f42ee2001d874c7355631e6d1579a5fb5ef1f246df4c"
+      },
+      "linux-arm64": {
+        "tarball": "node-v24.21.0-linux-arm64.tar.xz",
+        "tarballSha256": "6ad1325edbdb5649c379b75a237147a666c95d4f9ae8d340fef2d1575d289ad2",
+        "binNodeSha256": "0f8949d1028f6d61506b2d5bc57e7e6fe893d7b1997509b7847294fc9c616584"
+      },
+      "darwin-arm64": {
+        "tarball": "node-v24.21.0-darwin-arm64.tar.xz",
+        "tarballSha256": "6239d4cf92d864487ec8cd3615038f7b67e7f58b77b21cd2f09ea9fbd68065fe",
+        "binNodeSha256": "e4b5a3af0e05c75de2eae013904145f40fe7fc2a6e6f17510128bf45cca4e79b"
+      }
+    }
+  },
+  "cef": {
+    "version": "156.0.15",
+    "source": "https://cef-builds.spotifycdn.com/index.json",
+    "platforms": {
+      "linux-x64": {
+        "archive": "cef_binary_156.0.15+gcf671c0+chromium-156.0.8078.80_linux64_minimal.tar.bz2",
+        "sha256": "6873f975bb047316680ea1839980ed5bd4c33c8cd4ce45761c94211856605388",
+        "indexSha1": "09235427222e026a4f34399742df27c5d98a4f8a"
+      },
+      "linux-arm64": {
+        "archive": "cef_binary_156.0.15+gcf671c0+chromium-156.0.8078.80_linuxarm64_minimal.tar.bz2",
+        "sha256": "806663a9eca2a8f7be185480ce7e779c5864b5cdd52bd77489053bdb1933feb8",
+        "indexSha1": "85602db8e813ad824b45ae54218476aa3d91d561"
+      },
+      "darwin-arm64": {
+        "archive": "cef_binary_156.0.15+gcf671c0+chromium-156.0.8078.80_macosarm64_minimal.tar.bz2",
+        "sha256": "a27f1d856e84047657ed2a14caf355fb04480c4fe1963f04249a8a3184af1c30",
+        "indexSha1": "bcdd1877edb300b0fb91d8f71c0b14aae256cd0f"
+      }
+    }
+  }
+}

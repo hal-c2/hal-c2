@@ -7,49 +7,38 @@ name: CI
 # until mc_check has passed, so a formatting slip costs a minute, not every runner the
 # repository may use at once. A job that fails can be re-run alone.
 #
-# A push to a pull request runs only the quick tier (mc_check, unit tests, the TUI): pushes
-# come often and each cancels the last, so a slow job there mostly runs on a commit no one
-# will merge. Properties, proofs and scenarios run once, in the merge queue, on the commit
-# that lands. A merge to main runs only mc_check, to save its build for pull requests.
-# `CI result` is the one check main's ruleset requires.
+# A pull request runs only the quick tier (mc_check, unit tests, the TUI), and its
+# `CI result` is the one check main's ruleset requires. A merge to main runs only mc_check,
+# to save its build for pull requests.
 #
-# The queue builds several entries at once, each on top of the ones ahead, so the last
-# entry's commit holds every change ahead of it. Only that entry tests: the ones ahead park
-# (`park`), holding no runner, and when the last passes it marks them passed too
-# (merge-queue-stamp.sh), so the queue merges them together. When an entry fails, the
-# watchdog starts the tests of every parked entry ahead of it at once (merge-queue-watchdog.sh),
-# so the first of them to fail is the culprit and the rest ahead of it merge; entries behind a
-# failed one park until GitHub rebuilds them without it. A promoted run is a workflow_dispatch
-# run with `queue` set, which then counts as a queue run. The queue can't see that run's
-# checks, so it copies its answer to where the queue looks (ci-result.sh).
+# Properties, proofs and scenarios run on main instead, in the main check: every few hours
+# on what changed since `verified`, the last main commit that passed it, and nightly on
+# everything. A pass moves `verified` to the commit it checked; a failure opens an issue
+# labelled `main-check` (or comments on the open one) naming the failed jobs and the
+# commits since `verified` (main-check.sh).
 
 on:
   pull_request:
-  merge_group:
   push:
     branches:
       - main
-  # Every job, proofs included, whatever changed: what no commit changes (the runner image,
-  # a flake in a proof) still gets looked at. Not Maude's latest release, which `mix proof`
-  # installs only if the build it restored has none.
+  # The nightly run is every job, proofs included, whatever changed: what no commit changes
+  # (the runner image, a flake in a proof) still gets looked at. Not Maude's latest release,
+  # which `mix proof` installs only if the build it restored has none. A dispatch is the
+  # same. The other schedule is the main check of what changed since `verified`.
   schedule:
     - cron: "17 3 * * *"
+    - cron: "47 */3 * * *"
   workflow_dispatch:
-    inputs:
-      queue:
-        description: For the merge queue watchdog only, which sets it to test a parked entry
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  # A promoted entry shares its commit with the parked run, which never ends by itself. Never
-  # cancel a queue run: its `CI result` still runs, and lands on the commit red or green
-  # while another run tests it. The event is in the group because main's push run has the
-  # commit of the entry that merged, whose parked run may still wait.
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}${{ inputs.queue && '-promoted' || '' }}
+  # Main checks run one at a time, and a waiting one gives way to the next. Otherwise the
+  # event is in the group because main's push run has the commit of the pull request's run,
+  # which may not have ended yet.
+  group: ${{ contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && 'ci-main-check' || format('ci-{0}-{1}', github.event_name, github.event.pull_request.number || github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -65,27 +54,22 @@ jobs:
       scenarios: ${{ steps.changes.outputs.scenarios }}
       named: ${{ steps.changes.outputs.named }}
       proofs: ${{ steps.changes.outputs.proofs }}
-      park: ${{ steps.park.outputs.park || 'false' }}
+      skip: ${{ steps.since.outputs.mode == 'skip' }}
+    permissions:
+      actions: read # whether a main check already ran on this commit
+      contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 2
           filter: blob:none
           sparse-checkout: .github
           persist-credentials: false
 
-      # A queue entry's HEAD^1 is the PR's last commit when the queue rebases, and the last
-      # entry tests every entry ahead of it: diff against main instead. Not the merge group's
-      # base_sha, nor the sha in its branch name: past the first entry, both are the entry
-      # ahead's commit. Main only fast-forwards to queue commits, so its tip is an ancestor
-      # of this one, and the entries ahead that have merged since were tested already.
-      - if: github.event_name == 'merge_group' || inputs.queue
-        run: git fetch --no-tags --depth=1 --filter=blob:none origin refs/heads/main && echo "CI_BASE=$(git rev-parse FETCH_HEAD)" >>"$GITHUB_ENV"
-
-      - id: park
-        if: github.event_name == 'merge_group'
+      - id: since
+        if: github.event_name == 'schedule' && github.event.schedule != '17 3 * * *'
         shell: bash
-        run: .github/scripts/merge-queue-park.sh "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+        run: .github/scripts/main-check-base.sh | tee -a "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -93,14 +77,14 @@ jobs:
         # Naming the shell turns on pipefail. Without it a failed script is tee's success:
         # no outputs, every job skipped, and a run that tested nothing looks clean.
         shell: bash
-        run: .github/scripts/ci-changes.sh ${{ steps.park.outputs.park == 'true' && 'parked' || github.event_name == 'pull_request' && 'pr' || (github.event_name == 'merge_group' || inputs.queue) && 'queue' || github.event_name == 'push' && 'merged' || 'all' }} | tee -a "$GITHUB_OUTPUT"
+        run: .github/scripts/ci-changes.sh ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'merged' || steps.since.outputs.mode || 'all' }} | tee -a "$GITHUB_OUTPUT"
 
   pr_assets:
     name: PR assets
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -122,7 +106,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -146,7 +130,7 @@ jobs:
       run:
         working-directory: apps/server-ex
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -182,7 +166,7 @@ jobs:
       # request alone, and fills the repository's 10 GB with copies of main's.
       - name: Save deps, build and Maude
         if: github.ref == 'refs/heads/main' && steps.mc.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             apps/server-ex/deps
@@ -204,7 +188,7 @@ jobs:
       run:
         working-directory: apps/server-ex
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -238,7 +222,7 @@ jobs:
       run:
         working-directory: apps/server-ex
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -264,7 +248,7 @@ jobs:
       # Its own step, so its download's retry budget isn't shared with apt's. The tarball is
       # cached: its release download has broken CI setup with a 403 before (#1769).
       - name: Cache the ripgrep tarball
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/ripgrep
           key: ripgrep-${{ hashFiles('.github/scripts/install-ripgrep.sh') }}
@@ -311,8 +295,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
-      # In the queue one failure decides the entry; on a pull request, see them all.
-      fail-fast: ${{ (github.event_name == 'merge_group' || inputs.queue) && true || false }}
+      fail-fast: false
       matrix:
         shard: [1, 2, 3, planner]
     env:
@@ -321,7 +304,7 @@ jobs:
       run:
         working-directory: apps/server-ex
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -388,8 +371,7 @@ jobs:
     # tags some checks as a shard (ci-changes.sh), which runs in a job of its own.
     timeout-minutes: 60
     strategy:
-      # In the queue one failure decides the entry; on a pull request, see them all.
-      fail-fast: ${{ (github.event_name == 'merge_group' || inputs.queue) && true || false }}
+      fail-fast: false
       matrix:
         proof: ${{ fromJSON(needs.changes.outputs.proofs) }}
     env:
@@ -398,7 +380,7 @@ jobs:
       run:
         working-directory: apps/server-ex
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -428,8 +410,7 @@ jobs:
     # The mc/orchestration shard runs about 1,650 scenarios in about 23 minutes; split it in .github/scripts/ci-changes.sh before this limit is reached.
     timeout-minutes: 40
     strategy:
-      # In the queue one failure decides the entry; on a pull request, see them all.
-      fail-fast: ${{ (github.event_name == 'merge_group' || inputs.queue) && true || false }}
+      fail-fast: false
       matrix:
         dirs: ${{ fromJSON(needs.changes.outputs.scenarios) }}
     env:
@@ -439,7 +420,7 @@ jobs:
       run:
         working-directory: apps/server-ex
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
@@ -447,7 +428,7 @@ jobs:
       # (test/support/contract_keys.ts) when they compile, and drive
       # packages/client-runtime's protocol 3 adapter (v3_unsupported_call.ts).
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
           cache: true
@@ -458,7 +439,7 @@ jobs:
 
       # Keep in step with mise.toml.
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.2"
 
@@ -471,12 +452,63 @@ jobs:
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh fuse3'
 
+      # The agent sandbox runs agents under bubblewrap with socat bridging its proxy in;
+      # Ubuntu's AppArmor blocks the unprivileged user namespaces bubblewrap makes, so
+      # that is lifted for the run. The sandbox's scenarios skip, saying so, without them.
+      - name: Install bubblewrap and socat
+        if: contains(matrix.dirs, 'settings')
+        timeout-minutes: 10
+        run: |
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap socat
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      # x86_64 ubuntu-24.04 exposes KVM (the runner image's Android acceleration
+      # relies on it). Build the pinned image and make the real microVM scenarios
+      # a gate here; elsewhere their runner skips with the missing prerequisite.
+      # The finished image is cached under everything that determines it (the
+      # build script, its pins and checksums, the init and guest agent, the
+      # virtiofsd patch, and the native launcher): building it downloads ~100 MiB
+      # and compiles virtiofsd and the launcher, which only an image change
+      # should pay for again. A hit skips build.sh (which refuses an existing
+      # --output anyway) and is verified against the image's own SHA256SUMS.
+      - name: Cache the agent microVM image
+        id: microvm-image
+        if: contains(matrix.dirs, 'settings')
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/agent-microvm-image
+          key: agent-microvm-image-${{ hashFiles('apps/server-ex/priv/agent-microvm/**', 'native/agent-microvm/**') }}
+
+      - name: Build the agent microVM image on KVM
+        if: contains(matrix.dirs, 'settings') && steps.microvm-image.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        run: |
+          test -c /dev/kvm
+          # virtiofsd links against libseccomp and libcap-ng.
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh libseccomp-dev libcap-ng-dev
+          "$GITHUB_WORKSPACE"/apps/server-ex/priv/agent-microvm/build.sh \
+            --output "$RUNNER_TEMP/agent-microvm-image" \
+            --work "$RUNNER_TEMP/agent-microvm-build"
+
+      - name: Use the agent microVM image
+        if: contains(matrix.dirs, 'settings')
+        env:
+          CACHE_HIT: ${{ steps.microvm-image.outputs.cache-hit }}
+        run: |
+          test -c /dev/kvm
+          if [ "$CACHE_HIT" = "true" ]; then
+            (cd "$RUNNER_TEMP/agent-microvm-image" && sha256sum -c SHA256SUMS)
+          fi
+          echo "HAL_C2_AGENT_MICROVM_IMAGE=$RUNNER_TEMP/agent-microvm-image" >>"$GITHUB_ENV"
+
       # Regex content search needs ripgrep, which the runner image lacks.
       # Its own step, so its download's retry budget isn't shared with apt's. The tarball is
       # cached: its release download has broken CI setup with a 403 before (#1769).
       - name: Cache the ripgrep tarball
         if: contains(matrix.dirs, 'files')
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/ripgrep
           key: ripgrep-${{ hashFiles('.github/scripts/install-ripgrep.sh') }}
@@ -529,12 +561,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
           cache: true
@@ -542,7 +574,7 @@ jobs:
 
       # Keep in step with mise.toml.
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.4.2"
 
@@ -575,107 +607,8 @@ jobs:
           MISE_CONFIG_ROOT: ${{ github.workspace }}
         run: ../../mise-tasks/features/tui/all
 
-  # In the queue the first failure decides the entry: these stop the rest of the run so the
-  # queue drops it now, not when the slowest proof ends. A job that ran into its timeout
-  # ends cancelled, which `failure()` does not see, so they read its result instead; after
-  # their own cancel `cancelled()` holds and the rest stay quiet. They hold the run's only write
-  # permission, as they run no project code and no third-party action: every other job
-  # does, and setup-beam takes the token by default. One per job, since `needs` waits for
-  # every job it lists.
-  stop_assets:
-    name: Stop the queue run (PR assets)
-    needs: pr_assets
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || inputs.queue) && contains(fromJSON('["failure","cancelled"]'), needs.pr_assets.result) }}
-    permissions: &stop-permissions
-      actions: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: &stop-steps
-      - run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-  stop_ledger:
-    name: Stop the queue run (Ledger check)
-    needs: ledger
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || inputs.queue) && contains(fromJSON('["failure","cancelled"]'), needs.ledger.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_audit:
-    name: Stop the queue run (MC audit)
-    needs: mc_audit
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || inputs.queue) && contains(fromJSON('["failure","cancelled"]'), needs.mc_audit.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_tui:
-    name: Stop the queue run (TUI)
-    needs: tui
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || inputs.queue) && contains(fromJSON('["failure","cancelled"]'), needs.tui.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_mc:
-    name: Stop the queue run (MC tests)
-    needs: mc
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || inputs.queue) && contains(fromJSON('["failure","cancelled"]'), needs.mc.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_props:
-    name: Stop the queue run (MC properties)
-    needs: mc_props
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || inputs.queue) && contains(fromJSON('["failure","cancelled"]'), needs.mc_props.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_proofs:
-    name: Stop the queue run (MC proofs)
-    needs: mc_proofs
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || inputs.queue) && contains(fromJSON('["failure","cancelled"]'), needs.mc_proofs.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  stop_scenarios:
-    name: Stop the queue run (MC scenarios)
-    needs: mc_scenarios
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || inputs.queue) && contains(fromJSON('["failure","cancelled"]'), needs.mc_scenarios.result) }}
-    permissions: *stop-permissions
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps: *stop-steps
-
-  # A parked queue entry's stand-in for its answer. No runner has this label, so the job
-  # waits without holding one, and `CI result` waits on it: the entry gets its answer from
-  # the run of an entry behind it (merge-queue-stamp.sh), or from a run of its own the
-  # watchdog starts. GitHub drops the job after 24 hours.
-  park:
-    name: Wait for a later queue entry
-    needs: changes
-    if: needs.changes.outputs.park == 'true'
-    runs-on: [self-hosted, hal-c2-parked]
-    timeout-minutes: 1
-    steps:
-      - run: "true"
-
-  # The check main's ruleset requires, since the jobs above vary with the change and matrix
-  # entries change their names. A skipped job passes; a failed or cancelled one does not,
-  # except in a queue run whose entry has left the queue (ci-result.sh). In the queue it
-  # also answers for the entries ahead, which its commit holds, and in a promoted run for
-  # its own entry. It can write checks, so it runs no project code either.
+  # What the run says as one check: a skipped job passes; a failed or cancelled one does
+  # not, and the check's annotations name it. Main's ruleset requires it.
   result:
     name: CI result
     needs:
@@ -690,17 +623,12 @@ jobs:
         mc_proofs,
         mc_scenarios,
         tui,
-        park,
       ]
-    # Also after a cancel in the queue, which the stop jobs cause: the queue needs an answer.
-    if: ${{ always() && (github.event_name == 'merge_group' || inputs.queue || !cancelled()) }}
-    permissions:
-      contents: read
-      checks: write # answering for queue entries
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
@@ -708,28 +636,27 @@ jobs:
       - run: .github/scripts/ci-result.sh
         env:
           NEEDS: ${{ toJSON(needs) }}
-          QUEUE: ${{ (github.event_name == 'merge_group' || inputs.queue) && 'true' || '' }}
-          GH_TOKEN: ${{ github.token }}
 
-  # GitHub sends no workflow_run when a run GITHUB_TOKEN started ends, so a promoted run
-  # starts the watchdog itself, after `CI result`, and has a failure reported.
-  follow:
-    name: Wake the merge queue watchdog
-    needs: result
-    if: ${{ always() && inputs.queue }}
+  # The main check's answer: a pass moves `verified`, a failure files the issue. Its own job,
+  # so the write token never reaches a pull request's code.
+  report:
+    name: Main check report
+    needs: [changes, result]
+    if: ${{ !cancelled() && contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' && needs.changes.outputs.skip != 'true' }}
     permissions:
-      actions: write # starting the watchdog
+      actions: read # the failed jobs
+      contents: write # moving `verified`
+      issues: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
-      - run: |
-          args=()
-          if [ "$RESULT" != success ]; then
-            args=(-f run="$GITHUB_RUN_ID" -f attempt="$GITHUB_RUN_ATTEMPT" -f branch="$GITHUB_REF_NAME")
-          fi
-          gh workflow run merge-queue-watchdog.yml "${args[@]}" ||
-            echo "::warning::Could not start the merge queue watchdog; its schedule will"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - run: .github/scripts/main-check.sh "${{ needs.result.result }}"
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.result.result }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}

@@ -101,6 +101,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "editor.openFavorite",
   "space.open",
   "space.agent.focus",
+  "flows.open",
   "stage.moveTab",
   "stage.toggleFocus",
   "stage.nextPane",

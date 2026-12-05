@@ -39,13 +39,16 @@ use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::composer;
 use crate::controllers::drafts;
 use crate::controllers::keybindings::Keymap;
+use crate::controllers::mc_plugin;
 use crate::controllers::navigation::{self, Navigation, Route};
 use crate::controllers::settings::Settings;
 use crate::controllers::sidebar;
 use crate::controllers::toasts::{self, Toasts};
 use crate::json::Json;
 use crate::keybindings::{self as keymap, Shortcut as Chord, command_label, qt};
+use crate::mc::McError;
 use crate::snap_shot::config::{self, Applied, Config, Format, Preview, Target, Tools};
+use crate::snap_shot::plugin_settings::{self, PendingSettings};
 use crate::snap_shot::{self, Backend, Captured, Check, Event, Mode, Unavailable};
 use crate::store;
 use crate::thread_view::summary::Obj;
@@ -73,6 +76,10 @@ struct Wizard {
     checked: bool,
     /// What went wrong in setup, shown in it.
     error: String,
+    /// The shortcut it saves is with the plugin's MC: the save that carries
+    /// it (MC, attempt). Setup finishes once the MC takes that save, and
+    /// says so if it does not.
+    saving: Option<(String, u64)>,
 }
 
 impl Wizard {
@@ -82,6 +89,7 @@ impl Wizard {
             was_enabled,
             checked: false,
             error: String::new(),
+            saving: None,
         }
     }
 }
@@ -145,7 +153,32 @@ pub struct SnapShot {
     config: Option<Arc<Mutex<Config>>>,
     job: Option<JoinHandle<Done>>,
     flow: ConfigFlow,
+    /// Plugin settings saved that the MC's listing does not show yet.
+    plugin_pending: PendingSettings,
+    /// The device's old `snapShot*` rows are on their way to the snapshot
+    /// plugin: its settings are being saved, then it is turned on.
+    plugin_migration_sent: bool,
+    plugin_migration: Option<Migration>,
+    /// The MC the take-over last went to: each MC has its own retries.
+    plugin_migration_on: String,
+    /// Take-overs that MC refused in a row, each tried again a little later
+    /// up to [`MIGRATION_RETRIES`]; then a new listing offers it again.
+    plugin_migration_refused: u32,
+    plugin_migration_retry: Option<crate::schedule::Schedule>,
+    /// Each MC's last listing of the snapshot plugin, which stands while
+    /// that MC's plugins are not known (offline, or not listed again yet):
+    /// only an MC that lists its plugins without it gives capture back to
+    /// the device's old rows.
+    plugin_listed: HashMap<String, Json>,
 }
+
+/// The save that carries the take-over (MC, attempt) and the device's rows
+/// it clears once the plugin is on.
+type Migration = (String, u64, Vec<(&'static str, Json)>);
+
+/// How often a refused take-over is tried again unasked, and how long after.
+const MIGRATION_RETRIES: u32 = 3;
+const MIGRATION_RETRY_MS: u64 = 5_000;
 
 /// Runs `f` on the controller once no controller is running: what a
 /// settings or route change sets off while this one is.
@@ -328,6 +361,12 @@ fn app_active(engine: &Engine) -> bool {
 }
 
 impl SnapShot {
+    /// Follows the settings and the plugin's listing again, as a change to
+    /// either does; the tests drive a new listing through it.
+    pub fn follow_now(&mut self, engine: &Engine) {
+        self.follow(engine);
+    }
+
     /// Replaces the backend: main.rs gives the platform's once the shell
     /// runs, and tests a fake. The shortcut the old one held is let go.
     pub fn set_backend(&mut self, engine: &Engine, backend: Box<dyn Backend>) {
@@ -381,6 +420,56 @@ impl SnapShot {
     }
 
     // --- Settings ---------------------------------------------------------------
+    //
+    // Snap Shot is the bundled `snapshot` plugin: capture's switch, shortcut
+    // and cues are that plugin's settings on the MC this device serves, and
+    // this controller is the desktop's handler for its contributed global
+    // shortcut. While that MC lists the plugin, its settings govern and
+    // saves go to it; an MC from before the plugin (a cluster mid-upgrade,
+    // or no MC yet) leaves the device's old `snapShot*` rows governing, as
+    // they did when Snap Shot was core.
+
+    /// The plugin's key for a row of the old core settings.
+    fn plugin_key(key: &str) -> Option<&'static str> {
+        Some(match key {
+            "snapShotEnabled" => "enabled",
+            "snapShotIncludeAccessibility" => "includeAccessibility",
+            "snapShotShortcut" => "shortcut",
+            "snapShotPlaySound" => "playSound",
+            "snapShotSound" => "sound",
+            "snapShotFlash" => "flash",
+            "snapShotAnimations" => "animations",
+            _ => return None,
+        })
+    }
+
+    fn environment(engine: &Engine) -> Option<String> {
+        controller::mc(engine).map(|mc| mc.environment())
+    }
+
+    /// The snapshot plugin's listing on this device's MC, when it has one.
+    /// While the MC's plugins are not known, its last listing stands, as
+    /// not running: capture stays off rather than going back to the
+    /// device's old rows, and the take-over waits.
+    fn plugin(&self, engine: &Engine) -> Option<Json> {
+        let environment = Self::environment(engine)?;
+        mc_plugin::plugin_entry(engine, &environment, "snapshot").or_else(|| {
+            let mut entry = self.plugin_listed.get(&environment)?.clone();
+            entry
+                .as_object_mut()?
+                .insert("status".to_owned(), json!("unlisted"));
+            Some(entry)
+        })
+    }
+
+    fn plugin_governs(&self, engine: &Engine) -> bool {
+        self.plugin(engine).is_some()
+    }
+
+    fn plugin_running(&self, engine: &Engine) -> bool {
+        self.plugin(engine)
+            .is_some_and(|entry| text(&entry, "status") == "running")
+    }
 
     fn setting(&self, engine: &Engine, key: &str) -> Json {
         if key == RESUME {
@@ -388,6 +477,20 @@ impl SnapShot {
                 .setting(engine, key)
                 .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
                 .unwrap_or_else(|| json!(self.resume));
+        }
+        if let Some(plugin_key) = Self::plugin_key(key)
+            && let Some(entry) = self.plugin(engine)
+        {
+            if let Some(environment) = Self::environment(engine)
+                && let Some(saved) = self.plugin_pending.value(&environment, plugin_key)
+            {
+                return saved.clone();
+            }
+            return entry
+                .get("settings")
+                .and_then(|settings| settings.get(plugin_key))
+                .cloned()
+                .unwrap_or_else(|| Settings::of(engine).default_of(key).unwrap_or(Json::Null));
         }
         Settings::of(engine)
             .setting(engine, key)
@@ -398,7 +501,286 @@ impl SnapShot {
         if key == RESUME {
             self.resume = value.as_str().unwrap_or_default().to_owned();
         }
+        if let Some(plugin_key) = Self::plugin_key(key)
+            && self.plugin(engine).is_some()
+            && let Some(environment) = Self::environment(engine)
+        {
+            self.plugin_pending.save(&environment, plugin_key, value);
+            self.send_plugin_saves(engine);
+            // What was saved shows, and binds or lets go, at once, as a
+            // change to a device row does.
+            later(engine, &self.me, |c, e| c.follow(e));
+            return;
+        }
         Settings::of(engine).set(engine, key, value);
+    }
+
+    /// Sends what is queued for the plugin, once the save out is settled.
+    fn send_plugin_saves(&mut self, engine: &Engine) {
+        let Some(save) = self.plugin_pending.next_save() else {
+            return;
+        };
+        let me = self.me.clone();
+        let (environment, attempt) = (save.environment.clone(), save.attempt);
+        mc_plugin::save_plugin_settings(
+            engine,
+            &save.environment,
+            "snapshot",
+            save.settings,
+            save.fill,
+            move |engine, result| {
+                later(engine, &me, move |c, e| {
+                    c.plugin_saved(e, &environment, attempt, result)
+                });
+            },
+        );
+    }
+
+    /// The MC answered save `attempt` on `environment`: the setup or the
+    /// take-over that save carries hears it, and what changed meanwhile goes.
+    fn plugin_saved(
+        &mut self,
+        engine: &Engine,
+        environment: &str,
+        attempt: u64,
+        result: Result<Json, McError>,
+    ) {
+        let taken = result.as_ref().ok().map(plugin_settings::taken);
+        self.plugin_pending.answered(environment, attempt, taken);
+        let refused = result.err().map(|error| error.message);
+        // Setup hears its save only from the MC it captures with now: one
+        // answered after a move to another MC leaves the shortcut to save
+        // there, as following lets setup go on once it is not waited on.
+        let current = Self::environment(engine);
+        let carries = |saving: &(String, u64)| {
+            current.as_deref() == Some(environment)
+                && (saving.0.as_str(), saving.1) == (environment, attempt)
+        };
+        if self
+            .wizard
+            .as_ref()
+            .and_then(|w| w.saving.as_ref())
+            .is_some_and(carries)
+        {
+            self.shortcut_saved(engine, refused.clone());
+        }
+        let migration = self
+            .plugin_migration
+            .take_if(|(on, at, _)| (on.as_str(), *at) == (environment, attempt));
+        self.send_plugin_saves(engine);
+        self.follow(engine);
+        // After following, which offers the take-over again only once it is
+        // no longer out: a refused one is offered again a little later.
+        if let Some((_, _, rows)) = migration {
+            if Self::environment(engine).as_deref() != Some(environment) {
+                return self.migration_left(engine);
+            }
+            match refused {
+                None => self.turn_on_taken_over(engine, environment, rows),
+                Some(refused) => {
+                    eprintln!("Snap Shot's settings did not move to its plugin: {refused}");
+                    self.migration_refused(engine);
+                }
+            }
+        }
+    }
+
+    /// `environment` listed its plugins, or (`None`) they are no longer
+    /// known: what the snapshot plugin's listing shows settles the saves it
+    /// was waiting on. Told of every listing in turn, as the listing a save
+    /// set off may be followed by another before the controller runs.
+    fn plugins_listed(&mut self, engine: &Engine, environment: &str, plugins: Option<&[Json]>) {
+        let entry = plugins
+            .into_iter()
+            .flatten()
+            .find(|entry| text(entry, "id") == "snapshot");
+        let settled = match entry {
+            Some(entry) => {
+                self.plugin_listed
+                    .insert(environment.to_owned(), entry.clone());
+                self.plugin_pending
+                    .listed(environment, plugin_settings::revision(entry))
+            }
+            None => {
+                if plugins.is_some() {
+                    self.plugin_listed.remove(environment);
+                }
+                self.plugin_pending.unlisted(environment);
+                true
+            }
+        };
+        if settled {
+            self.send_plugin_saves(engine);
+            if self.active {
+                self.follow(engine);
+            }
+        }
+    }
+
+    /// The MC answered the save of setup's shortcut: setup finishes, or
+    /// keeps the shortcut to save again and says why it was not.
+    fn shortcut_saved(&mut self, engine: &Engine, refused: Option<String>) {
+        let Some(wizard) = self.wizard.as_mut().filter(|w| w.saving.is_some()) else {
+            return;
+        };
+        wizard.saving = None;
+        if let Some(refused) = refused {
+            wizard.error = format!("Couldn't save the shortcut. {refused}");
+            self.publish(engine);
+            return;
+        }
+        self.reset_candidate();
+        self.follow(engine);
+        let shortcut = self.backend.shortcut();
+        if shortcut.registered || shortcut.pending {
+            self.close_setup(engine, true);
+        } else {
+            self.publish(engine);
+        }
+    }
+
+    /// The device's old rows, by the plugin's key.
+    const LEGACY: [&str; 7] = [
+        "snapShotEnabled",
+        "snapShotIncludeAccessibility",
+        "snapShotShortcut",
+        "snapShotPlaySound",
+        "snapShotSound",
+        "snapShotFlash",
+        "snapShotAnimations",
+    ];
+
+    /// Takes this device's old rows over to the plugin, once: a user who
+    /// had capture on keeps it, with their shortcut and cues. Only a plugin
+    /// never turned on on its MC is taken over (`takes_over`), and it is
+    /// turned on with exactly the two permissions the core feature
+    /// exercised, as the MC's own migration does for settings it held. A
+    /// value already saved on the plugin is kept, so it waits for the MC's
+    /// settings document, which says what was saved. The rows are cleared
+    /// once the MC the device is still on has saved the settings and turned
+    /// the plugin on; a refusal of either leaves them, to be offered again.
+    fn migrate_device_settings(&mut self, engine: &Engine) {
+        let (Some(entry), Some(environment)) = (self.plugin(engine), Self::environment(engine))
+        else {
+            return;
+        };
+        if self.plugin_migration_on != environment {
+            self.plugin_migration_on = environment.clone();
+            self.plugin_migration_refused = 0;
+            if let Some(retry) = self.plugin_migration_retry.take() {
+                retry.cancel(engine);
+            }
+        }
+        let settings = Settings::of(engine);
+        let legacy_on = settings
+            .setting(engine, "snapShotEnabled")
+            .is_some_and(|value| value.as_bool() == Some(true));
+        if !legacy_on || self.plugin_migration_sent || !settings.ready() {
+            return;
+        }
+        let saved = settings
+            .value("plugins.snapshot.settings")
+            .unwrap_or(Json::Null);
+        if !plugin_settings::takes_over(&entry, &saved) {
+            return;
+        }
+        self.plugin_migration_sent = true;
+        let rows: Vec<(&'static str, Json)> = Self::LEGACY
+            .iter()
+            .filter_map(|key| Some((*key, settings.setting(engine, key)?)))
+            .collect();
+        let legacy: Vec<(&str, Json)> = rows
+            .iter()
+            .filter_map(|(key, value)| Some((Self::plugin_key(key)?, value.clone())))
+            .collect();
+        let moved = plugin_settings::taken_over(&saved, &legacy);
+        // It goes with the saves, after the one out, filling only what the
+        // MC holds nothing for then, and gives way to a key saved since: one
+        // saved after it goes after it.
+        match self.plugin_pending.take_over(&environment, &moved) {
+            Some(attempt) => {
+                self.plugin_migration = Some((environment, attempt, rows));
+                self.send_plugin_saves(engine);
+            }
+            None => self.turn_on_taken_over(engine, &environment, rows),
+        }
+    }
+
+    /// The MC holds the take-over's settings: the plugin is turned on, then
+    /// the device's `rows` go.
+    fn turn_on_taken_over(
+        &mut self,
+        engine: &Engine,
+        environment: &str,
+        rows: Vec<(&'static str, Json)>,
+    ) {
+        let me = self.me.clone();
+        let on = environment.to_owned();
+        mc_plugin::enable_plugin(
+            engine,
+            environment,
+            "snapshot",
+            &["globalShortcuts", "drafts:attach"],
+            move |engine, enabled| {
+                later(engine, &me, move |c, e| match enabled {
+                    _ if Self::environment(e).as_deref() != Some(on.as_str()) => {
+                        c.migration_left(e);
+                    }
+                    Ok(_) => {
+                        c.plugin_migration_sent = false;
+                        c.plugin_migration_refused = 0;
+                        c.clear_device_settings(e, &rows);
+                    }
+                    Err(error) => {
+                        eprintln!("Snap Shot's plugin was not turned on: {}", error.message);
+                        c.migration_refused(e);
+                    }
+                });
+            },
+        );
+    }
+
+    /// The take-over was answered by an MC the device has since left: the
+    /// rows stay for the MC it is on now, which is charged nothing for it
+    /// and is offered the take-over at once, with all its retries.
+    fn migration_left(&mut self, engine: &Engine) {
+        self.plugin_migration_sent = false;
+        self.migrate_device_settings(engine);
+    }
+
+    /// The MC refused the take-over: the rows stay, and it is tried again a
+    /// little later, as a new listing would, a few times in a row.
+    fn migration_refused(&mut self, engine: &Engine) {
+        self.plugin_migration_sent = false;
+        if self.plugin_migration_refused >= MIGRATION_RETRIES {
+            return;
+        }
+        self.plugin_migration_refused += 1;
+        let me = self.me.clone();
+        let delay = Duration::from_millis(MIGRATION_RETRY_MS);
+        let retry = crate::schedule::after(engine, "snapshot take-over", None, delay, move |e| {
+            me.run(e, |c, e| {
+                c.plugin_migration_retry = None;
+                c.migrate_device_settings(e);
+            });
+        });
+        if let Some(old) = self.plugin_migration_retry.replace(retry) {
+            old.cancel(engine);
+        }
+    }
+
+    /// The old rows back to their defaults, the plugin holding them now:
+    /// each one still as it was moved (`rows`), so one changed since keeps
+    /// its value.
+    fn clear_device_settings(&mut self, engine: &Engine, rows: &[(&'static str, Json)]) {
+        let settings = Settings::of(engine);
+        for (key, moved) in rows {
+            if settings.setting(engine, key).as_ref() == Some(moved)
+                && let Some(default) = settings.default_of(key)
+            {
+                settings.set(engine, key, default);
+            }
+        }
     }
 
     fn on(&self, engine: &Engine, key: &str) -> bool {
@@ -406,6 +788,11 @@ impl SnapShot {
     }
 
     fn enabled(&self, engine: &Engine) -> bool {
+        // With the plugin listed, capture is on only while it runs and its
+        // own switch is on: turning the plugin off releases the shortcut.
+        if self.plugin_governs(engine) {
+            return self.plugin_running(engine) && self.on(engine, "snapShotEnabled");
+        }
         self.on(engine, "snapShotEnabled")
     }
 
@@ -449,7 +836,13 @@ impl SnapShot {
     }
 
     fn panel_open(&self, engine: &Engine) -> bool {
-        navigation::shown(engine) == Route::Settings(SECTION.to_owned())
+        match navigation::shown(engine) {
+            Route::Settings(section) => {
+                section == SECTION
+                    || (section.starts_with("/settings/plugin/") && section.ends_with("/snapshot"))
+            }
+            _ => false,
+        }
     }
 
     /// Setup is waiting on the desktop and cannot be left or stepped through.
@@ -473,6 +866,30 @@ impl SnapShot {
         if !self.active {
             return;
         }
+        if let Some(environment) = Self::environment(engine)
+            && mc_plugin::plugin_entry(engine, &environment, "snapshot").is_none()
+        {
+            self.plugin_pending.unlisted(&environment);
+        }
+        // A save no longer waited on (another MC, the plugin gone): setup
+        // can be finished or saved again, and the take-over offered again.
+        let pending = &self.plugin_pending;
+        if let Some(wizard) = self.wizard.as_mut()
+            && wizard
+                .saving
+                .as_ref()
+                .is_some_and(|(on, at)| !pending.waiting(on, *at))
+        {
+            wizard.saving = None;
+        }
+        if self
+            .plugin_migration
+            .take_if(|(on, at, _)| !pending.waiting(on, *at))
+            .is_some()
+        {
+            self.plugin_migration_sent = false;
+        }
+        self.migrate_device_settings(engine);
         let include = self.include_accessibility(engine);
         self.backend.set_include_accessibility(include);
         if self.enabled(engine) || self.panel_open(engine) || !self.resume_mark(engine).is_empty() {
@@ -1126,7 +1543,10 @@ impl SnapShot {
     }
 
     fn setup_done(&mut self, engine: &Engine) {
-        if self.wizard.is_none() || !self.access_ready() || self.job.is_some() {
+        if self.wizard.as_ref().is_none_or(|w| w.saving.is_some())
+            || !self.access_ready()
+            || self.job.is_some()
+        {
             return;
         }
         if self.managed() {
@@ -1146,6 +1566,17 @@ impl SnapShot {
             }
             let shortcut = self.candidate.clone().unwrap_or(Json::Null);
             self.set(engine, "snapShotShortcut", shortcut);
+            // Saved on the plugin: setup waits for the MC to take it, and
+            // keeps the shortcut to save again if it does not.
+            if let Some(environment) = Self::environment(engine)
+                && let Some(attempt) = self.plugin_pending.carrier(&environment, "shortcut")
+                && let Some(wizard) = &mut self.wizard
+            {
+                wizard.saving = Some((environment, attempt));
+                wizard.error.clear();
+                self.publish(engine);
+                return;
+            }
             self.reset_candidate();
             // The settings' own hook runs after the action; setup closes on
             // what the desktop says of the binding.
@@ -1685,11 +2116,15 @@ impl SnapShot {
         }
         // A permission can change in System Settings while setup or the
         // panel shows it, and one granted again brings the shortcut back
-        // without a restart.
+        // without a restart. A permission check that failed is tried again
+        // until one works, as its message promises.
         let watch = !self.testing
             && (self.wizard.as_ref().is_some_and(|w| w.step == ACCESS)
                 || (self.enabled(engine)
-                    && (self.panel_open(engine) || !self.backend.session().message.is_empty())));
+                    && (self.panel_open(engine) || {
+                        let session = self.backend.session();
+                        !session.message.is_empty() || !session.permissions_error.is_empty()
+                    })));
         self.backend.watch_permissions(watch);
         let next = self.state(engine);
         if next == self.published {
@@ -1963,7 +2398,7 @@ impl SnapShot {
                 "closeLabel": if wizard.was_enabled { "Close" } else { "Finish later" },
                 "continueLabel": continue_label,
                 "doneLabel": if changed { "Save and finish" } else { "Done" },
-                "doneEnabled": ready && if in_config {
+                "doneEnabled": ready && wizard.saving.is_none() && if in_config {
                     self.flow.saved || same
                 } else if changed {
                     can_save
@@ -1978,6 +2413,9 @@ impl SnapShot {
         json!({
             "ready": session.ready,
             "available": available,
+            // The MC whose plugin this device captures with: its page on
+            // another MC is that MC's.
+            "environment": Self::environment(engine).unwrap_or_default(),
             "mode": session.mode.as_str(),
             "backend": session.backend,
             "desktop": session.desktop,
@@ -2050,6 +2488,13 @@ impl Controller for SnapShot {
             config: None,
             job: None,
             flow: ConfigFlow::default(),
+            plugin_pending: PendingSettings::default(),
+            plugin_migration_sent: false,
+            plugin_migration: None,
+            plugin_migration_on: String::new(),
+            plugin_migration_refused: 0,
+            plugin_migration_retry: None,
+            plugin_listed: HashMap::new(),
         }
     }
 
@@ -2058,6 +2503,31 @@ impl Controller for SnapShot {
             self.active = true;
             let me = self.me.clone();
             Settings::of(engine).on_device_changed(move |e| later(e, &me, |c, e| c.follow(e)));
+            // The take-over waits on the MC's document (what the plugin has saved).
+            let me = self.me.clone();
+            Settings::of(engine).on_settings_changed(move |e| {
+                later(e, &me, |c, e| {
+                    if c.active {
+                        c.migrate_device_settings(e);
+                    }
+                })
+            });
+            // The snapshot plugin's listing (running, its settings) is what
+            // capture follows while the MC has it.
+            let me = self.me.clone();
+            mc_plugin::on_running_changed(engine, move |e| later(e, &me, |c, e| c.follow(e)));
+            let me = self.me.clone();
+            mc_plugin::on_listed(engine, move |e, environment, plugins| {
+                let (environment, plugins) =
+                    (environment.to_owned(), plugins.map(<[Json]>::to_vec));
+                later(e, &me, move |c, e| {
+                    c.plugins_listed(e, &environment, plugins.as_deref())
+                });
+            });
+            let me = self.me.clone();
+            self.bridge.watch(engine, "mcPlugins", move |e, _| {
+                later(e, &me, |c, e| c.follow(e));
+            });
             // Where the window is, and whether the page is open.
             let me = self.me.clone();
             self.bridge.watch(engine, "route", move |e, _| {

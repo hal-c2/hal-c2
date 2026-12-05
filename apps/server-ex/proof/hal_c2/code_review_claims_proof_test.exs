@@ -58,6 +58,9 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:handed, _, _, _}" => ~w(offer elsewhere peer-claims),
       "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _}" =>
         ~w(start-failed sandbox-failed),
+      # The same failure, taking back an approval the checkout found stale (which the
+      # claims do not model).
+      "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _, _}" => "start-failed",
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
       "HalC2Plugins.CodeReview handle_call {:take, _, _}" => ~w(offer takes failedAt taken),
       "HalC2Plugins.CodeReview handle_info :poll" => ~w(look peers),
@@ -103,7 +106,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call :resume" =>
         "the user's ask to end this machine's pause now, which the model's resume does at any time; no cluster claim goes through it",
       "HalC2Plugins.CodeReview handle_call {:dismiss, _, _, _}" => @user,
-      "HalC2Plugins.CodeReview handle_call {:approve, _, _}" => @trust,
+      "HalC2Plugins.CodeReview handle_call {:approve, _, _, _}" => @trust,
       "HalC2Plugins.CodeReview handle_call {:unapprove, _}" => @trust,
       "HalC2Plugins.CodeReview.neutral/1" => @agent,
       "HalC2Plugins.CodeReview.closed/1" =>
@@ -143,8 +146,10 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.Checkout.regular?/3" =>
         "whether a commit has a regular file at a path, which the agent's prompt says of .gitmodules; no claim or run state",
       "HalC2Plugins.CodeReview.Checkout.position/4" => @agent,
-      "HalC2Plugins.CodeReview.Checkout.submodules/3" =>
-        "fills in the submodules of a checkout prepare made, before its claim, and fails nothing; the model's checkout has no files",
+      "HalC2Plugins.CodeReview.Checkout.submodules/4" =>
+        "fills in the submodules of a checkout prepare made that its base branch already reaches, before its claim, and fails nothing; the model's checkout has no files",
+      "HalC2Plugins.CodeReview.Checkout.host_of/1" =>
+        "the host a submodule address names, read from the string alone; no claim or run state",
       "HalC2Plugins.CodeReview.Checkout.start/0" =>
         "the table of the attempt refs a machine's runs hold, made when its plugin starts; no claim or post goes through it",
       "HalC2Plugins.CodeReview.Checkout.same_patch?/4" =>
@@ -154,6 +159,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.Checkout.release/0" =>
         "a run lets its attempt's refs go once its review has started; the model's checkout has one head and no refs",
       "HalC2.Plugins.Host.publish/3" => @shown,
+      "HalC2.Plugins.Host.push_subscriptions/1" => @host,
+      "HalC2.Plugins.Host.drop_push_subscription/2" => @host,
       "HalC2.Plugins.Host.data_dir/1" => @host,
       "HalC2.Plugins.Host.stop_thread/2" => @agent,
       "HalC2.Plugins.Host.projects/1" => @look,
@@ -175,6 +182,13 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:untake, _}" => @stop,
       "HalC2Plugins.CodeReview.untake/1" => @stop,
       "HalC2.Plugins.Host.pull_request_trust/2" => @trust,
+      "HalC2.Plugins.Host.pull_request_account/2" => @trust,
+      "HalC2Plugins.CodeReview handle_call :trusted" => @reads,
+      "HalC2Plugins.CodeReview handle_call {:trusted_at, _, _, _}" =>
+        "whether a running review's suppliers were read at the head its checkout fetched; a read before any claim that only refuses a checkout, which fails as a failed checkout does, and the model's pull request is trusted",
+      "HalC2Plugins.CodeReview state :bindings" => @trust,
+      "HalC2Plugins.CodeReview state :trusted_warnings" => @trust,
+      "HalC2Plugins.CodeReview state :trusted_since" => @trust,
       "HalC2.Plugins.Host.pull_request_fetch/2" =>
         "where a Forgejo checkout fetches from and with what token; read before the checkout, it fails the run before any claim as a failed checkout does, which the model has",
       "HalC2.Plugins.Host.left_cluster?/2" =>
@@ -189,9 +203,14 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.await_feed/2" => @host,
       "HalC2.Plugins.Host.run_active?/3" => @host,
       "HalC2.Plugins.Host.provider_instances/3" => @host,
+      "HalC2.Plugins.Host.browser_profiles/3" => @host,
       "HalC2.Plugins.Host.added_instances/2" => @host,
       "HalC2.Plugins.Host.released_instances/2" => @host,
-      "HalC2.Plugins.Host.seal_records/3" => @host
+      "HalC2.Plugins.Host.seal_records/3" => @host,
+      "HalC2.Plugins.Host.resource_snapshot/1" => @host,
+      "HalC2.Plugins.Host.resource_history/3" => @host,
+      "HalC2.Plugins.Host.retry_resources/1" => @host,
+      "HalC2.Plugins.Host.trace_diagnostics/1" => @host
     },
     environment: %{
       "push" => "a commit is pushed to the pull request",

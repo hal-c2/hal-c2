@@ -124,6 +124,18 @@ void openFile(World& world, const QString& path) {
                 [&] { return describe(world); });
 }
 
+// A button of the open file's header, or its item in the ⋯ menu when the
+// header is too narrow for it.
+void fileButton(World& world, const QString& button, const QString& menuItem) {
+  QQuickItem* shown = world.find(button);
+  if (shown && shown->isVisible()) {
+    world.tap(button);
+    return;
+  }
+  world.tap(S("fileHeaderMenu"));
+  world.tap(menuItem);
+}
+
 QVariantMap viewed(World& world) { return world.state(S("attachmentViewer")).toMap(); }
 
 // A draft's attachment opened from its chip in the composer.
@@ -214,6 +226,33 @@ void expectShowing(World& world, int n) {
       [&] { return S("image %1; the viewer is named %2").arg(n).arg(world.item(S("imageViewerName"))->property("text").toString()); });
 }
 
+// The open file previewed as `kind` (an image, a video, audio, a document or
+// a web page) from what the MC served, not as its text.
+void expectPreviewed(World& world, const QString& kind) {
+  const QString path = files(world).openPath();
+  if (kind == QLatin1String("a web page")) {
+    world.waitFor([&] { return files(world).rendered() && world.find(S("fileOpenPreview")); }, [&] { return describe(world); });
+    return;
+  }
+  if (kind == QLatin1String("a document")) {
+    QQuickItem* document = shownMedia(world, S("documentView"));
+    world.waitFor([&] { return document->property("pageCount").toInt() > 0; }, [&] { return describe(world); });
+  } else if (kind == QLatin1String("an image")) {
+    world.waitFor(
+        [&] {
+          QQuickItem* image = world.find(S("fileImage"));
+          return image && image->property("status").toInt() == 1 && image->property("source").toUrl() == files(world).mediaUrl();
+        },
+        [&] { return describe(world); });
+  } else {
+    QQuickItem* player = shownMedia(world, S("mediaPlayerView"));
+    expect(player->property("video").toBool() == (kind == QLatin1String("a video")), describe(world));
+    world.waitFor([&] { return player->property("loaded").toBool(); }, [&] { return describe(world); });
+  }
+  expect(fakeFiles(world.mc).downloaded.contains(path), describe(world));
+  expect(!world.find(S("fileLines")), S("the file shows as text too"));
+}
+
 const Steps steps([] {
   const QString q = kQuoted;
 
@@ -229,6 +268,19 @@ const Steps steps([] {
   });
   // A path has a dot or a slash; a bare name is a thread.
   step(S("the user opens \"([^\"]*[./][^\"]*)\""), [](World& world, const Captures& c, const Table&) { openFile(world, c[0]); });
+  // A file the MC's search finds, whatever the query: how it matches is
+  // files/search.feature; the phone lists what it found.
+  step(S("the workspace has %1").arg(q), [](World& world, const Captures& c, const Table&) {
+    FakeFiles& fake = fakeFiles(world.mc);
+    fake.files.insert(c[0], S("export const value = 1;\n"));
+    fake.found.insert(c[0]);
+  });
+  step(S("the user searches files for %1").arg(q), [](World& world, const Captures& c, const Table&) {
+    filesScreen(world);
+    world.tap(S("filesSearch"));
+    world.type(c[0]);
+    world.waitFor([&] { return files(world).query() == c[0] && !files(world).searching(); }, [&] { return describe(world); });
+  });
   step(S("the user is told the preview is limited to the first 1 MB of the "
          "file"),
        [](World& world, const Captures&, const Table&) {
@@ -237,32 +289,86 @@ const Steps steps([] {
        });
 
   // --- Media.
-  step(S("the file is previewed as (an image|a video|audio|a document|a web "
-         "page)"),
-       [](World& world, const Captures& c, const Table&) {
-         const QString path = files(world).openPath();
-         if (c[0] == QLatin1String("a web page")) {
-           world.waitFor([&] { return files(world).rendered() && world.find(S("fileOpenPreview")); }, [&] { return describe(world); });
-           return;
-         }
-         if (c[0] == QLatin1String("a document")) {
-           QQuickItem* document = shownMedia(world, S("documentView"));
-           world.waitFor([&] { return document->property("pageCount").toInt() > 0; }, [&] { return describe(world); });
-         } else if (c[0] == QLatin1String("an image")) {
-           world.waitFor(
-               [&] {
-                 QQuickItem* image = world.find(S("fileImage"));
-                 return image && image->property("status").toInt() == 1 && image->property("source").toUrl() == files(world).mediaUrl();
-               },
-               [&] { return describe(world); });
-         } else {
-           QQuickItem* player = shownMedia(world, S("mediaPlayerView"));
-           expect(player->property("video").toBool() == (c[0] == QLatin1String("a video")), describe(world));
-           world.waitFor([&] { return player->property("loaded").toBool(); }, [&] { return describe(world); });
-         }
-         expect(fakeFiles(world.mc).downloaded.contains(path), describe(world));
-         expect(!world.find(S("fileLines")), S("the file shows as text too"));
-       });
+  step(S("the file is previewed as (an image|a video|audio|a document|a web page)"),
+       [](World& world, const Captures& c, const Table&) { expectPreviewed(world, c[0]); });
+  // features/mobile/files.feature's words for the same previews.
+  step(S("%1 is shown as (an image|a playable video|a PDF|a web page)").arg(q), [](World& world, const Captures& c, const Table&) {
+    expect(files(world).openPath() == c[0], describe(world));
+    expectPreviewed(world, c[1] == QLatin1String("a playable video") ? S("a video") : c[1] == QLatin1String("a PDF") ? S("a document") : c[1]);
+  });
+  // A preview is the file drawn (its media, or a page rendered); its source is
+  // its lines.
+  step(S("it is shown as (preview|source)"), [](World& world, const Captures& c, const Table&) {
+    const auto shown = [&](const char* name) {
+      QQuickItem* item = world.find(QLatin1String(name));
+      return item && item->isVisible();
+    };
+    world.waitFor(
+        [&] {
+          if (files(world).fileStatus() != QLatin1String("ready")) return false;
+          // fileMedia is a Loader: on screen for any file, active only for media.
+          QQuickItem* media = world.find(S("fileMedia"));
+          const bool drawn = (media && media->property("active").toBool()) || files(world).rendered();
+          return c[0] == QLatin1String("preview") ? drawn && !shown("fileLines") : !drawn && shown("fileLines");
+        },
+        [&] { return describe(world); });
+  });
+  // Markdown shows as its preview, a CSV file as its table; either flips to
+  // its source by the file's Rendered/Source button.
+  step(S("the user opened %1").arg(q), [](World& world, const Captures& c, const Table&) {
+    const QHash<QString, QString> texts{{S("README.md"), S("# Shop\n\nA *small* shop.\n")},
+                                        {S("prices.csv"), S("item,price\napple,1\npear,2\n")}};
+    if (texts.contains(c[0])) fakeFiles(world.mc).files.insert(c[0], texts.value(c[0]));
+    openFile(world, c[0]);
+  });
+  step(S("the user shows it as (preview|table|source)"), [](World& world, const Captures& c, const Table&) {
+    world.waitFor([&] { return files(world).fileStatus() == QLatin1String("ready"); }, [&] { return describe(world); });
+    if (files(world).rendered() == (c[0] == QLatin1String("source"))) fileButton(world, S("fileRender"), S("fileRenderItem"));
+  });
+  step(S("the file is shown as (preview|table|source)"), [](World& world, const Captures& c, const Table&) {
+    const auto shown = [&](const char* name) {
+      QQuickItem* item = world.find(QLatin1String(name));
+      return item && item->isVisible();
+    };
+    world.waitFor(
+        [&] {
+          WorkspaceFiles& source = files(world);
+          if (c[0] == QLatin1String("source")) return !source.rendered() && shown("fileLines") && !shown("fileRendered");
+          const QString kind = c[0] == QLatin1String("table") ? S("csv") : S("markdown");
+          const bool table = source.renderedText().contains(QLatin1String("| apple | 1 |"));
+          return source.renderKind() == kind && source.rendered() && shown("fileRendered") && !shown("fileLines") &&
+                 table == (kind == QLatin1String("csv"));
+        },
+        [&] { return describe(world); });
+  });
+  step(S("the user opened a source file with long lines"), [](World& world, const Captures&, const Table&) {
+    fakeFiles(world.mc).files.insert(S("src/long.ts"), S("export const prices = [%1];\n").arg(S("1, ").repeated(200)));
+    openFile(world, S("src/long.ts"));
+  });
+  step(S("the user turns word wrap (on|off)"), [](World& world, const Captures& c, const Table&) {
+    if (files(world).wrap() != (c[0] == QLatin1String("on"))) fileButton(world, S("fileWrap"), S("fileWrapItem"));
+  });
+  // Wrapped, the lines are no wider than the view; unwrapped, they run past it
+  // and the view scrolls sideways.
+  step(S("long lines (wrap|scroll sideways)"), [](World& world, const Captures& c, const Table&) {
+    QQuickItem* lines = world.item(S("fileLines"));
+    const bool wrap = c[0] == QLatin1String("wrap");
+    world.waitFor(
+        [&] {
+          const qreal width = lines->property("contentWidth").toReal();
+          return files(world).wrap() == wrap && (wrap ? width <= lines->width() : width > lines->width());
+        },
+        [&] { return S("wrap %1, lines %2 wide in %3").arg(files(world).wrap()).arg(lines->property("contentWidth").toReal()).arg(lines->width()); });
+  });
+  step(S("the user copies the contents"), [](World& world, const Captures&, const Table&) {
+    world.clipboard.clear();
+    world.tap(S("fileCopy"));
+  });
+  step(S("the contents is on the clipboard"), [](World& world, const Captures&, const Table&) {
+    const QString wanted = fakeFiles(world.mc).files.value(files(world).openPath());
+    world.waitFor([&] { return !wanted.isEmpty() && world.clipboard == wanted; },
+                  [&] { return S("the clipboard holds \"%1\"").arg(world.clipboard); });
+  });
   step(S("the thread is on another machine of the cluster"), [](World& world, const Captures&, const Table&) {
     world.mc.join(kPeer, kPeerEnvironment);
     world.mc.sendPeerRow(

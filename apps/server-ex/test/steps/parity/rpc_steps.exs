@@ -771,7 +771,7 @@ defmodule HalC2.Steps.Parity.Fixtures do
           [HalC2.Devices]
 
         "scheduledTasks." <> _ ->
-          [HalC2.ScheduledTasks]
+          [HalC2.ScheduledTasks, HalC2.Flows.Supervisor]
 
         "cluster." <> _ ->
           [HalC2.Cluster]
@@ -864,6 +864,7 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "id" => task_id(),
       "title" => "Nightly",
       "prompt" => "Check the build",
+      "projectId" => "parity-project",
       "enabled" => false,
       "schedule" => %{"type" => "interval", "everyMs" => 600_000}
     }

@@ -1,0 +1,55 @@
+{
+  "id": "dictation",
+  "name": "Dictation",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Voice input for the composer: a microphone beside it records with a transcription helper on your device and puts the words in your draft, and this machine can transcribe recordings other devices send it. Dictation only ever edits the draft; you review and send it yourself. Off until you turn it on, as dictation always was a choice on each device.",
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/dictation",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "settings": [
+    {
+      "key": "program",
+      "exec": true,
+      "label": "Transcription program on this machine",
+      "type": "text",
+      "default": "",
+      "description": "The program this machine transcribes with when a device sends it a recording. It is run with the recording's file as its last argument and must print the transcript and nothing else, such as a whisper.cpp or Parakeet wrapper. Left empty, this machine transcribes nothing and says so."
+    },
+    {
+      "key": "arguments",
+      "exec": true,
+      "label": "Its arguments",
+      "type": "list",
+      "default": [],
+      "description": "Arguments before the recording's file, one a line. {language} is replaced by the recording's language where one was named as a tag such as en or de-DE; anything else is dropped and the Language setting stands instead."
+    },
+    {
+      "key": "language",
+      "label": "Language",
+      "type": "text",
+      "default": "",
+      "description": "The language recordings are in, as a tag such as en or de-DE, offered to devices choosing where to transcribe. Left empty, each recording's own language (or the program's guess) stands."
+    },
+    {
+      "key": "localProgram",
+      "exec": true,
+      "label": "Recording helper on each device",
+      "type": "text",
+      "default": "",
+      "description": "The helper the composer's microphone runs on the device showing it: it records from that device's microphone and transcribes what it heard (see the plugin's README for its line protocol). Left empty, no microphone is offered."
+    },
+    {
+      "key": "localArguments",
+      "exec": true,
+      "label": "The helper's arguments",
+      "type": "list",
+      "default": [],
+      "description": "Arguments for the recording helper, one a line."
+    }
+  ],
+  "contributes": {
+    "slots": [{ "slot": "composer.actions", "qml": "ui/DictationButton.qml" }]
+  }
+}

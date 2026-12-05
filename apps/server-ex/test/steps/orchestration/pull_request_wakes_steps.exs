@@ -25,6 +25,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
        %{args: [title, repository]} = context do
     context = World.create_project(context, title)
     World.github_remote(context, World.project(context, title).root, repository)
+    # A wake reads the user's switch from the settings and wakes nothing
+    # while they cannot say.
+    Mc.ensure(HalC2.Settings)
     Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
     Mc.ensure(HalC2.PullRequests.Wakes)
 
@@ -225,6 +228,13 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context |> change(pr, "the owner comments") |> read() |> woken_once(thread, pr)
   end
 
+  # CodeRabbit's summary comment already woke the thread once, and that wake was counted.
+  step "the agent of {string} was woken for CodeRabbit's summary comment",
+       %{args: [thread]} = context do
+    [pr] = Map.keys(context.prs)
+    context |> change(pr, "CodeRabbit comments") |> read() |> woken_once(thread, pr)
+  end
+
   # --- outcomes ---------------------------------------------------------------------
 
   step "the agent of {string} is woken once about {string}", %{args: [thread, pr]} = context do
@@ -387,6 +397,21 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
         "Codex comments" ->
           comment(pr_state, at, "chatgpt-codex-connector", "Bot", "NONE")
+
+        "CodeRabbit reviews" ->
+          review(pr_state, at, "COMMENTED", "coderabbitai", "Bot", "NONE")
+
+        "CodeRabbit comments" ->
+          comment(pr_state, at, "coderabbitai", "Bot", "NONE")
+
+        "CodeRabbit edits its summary comment" ->
+          update_in(pr_state, ["comments", "nodes"], fn nodes ->
+            Enum.map(nodes, fn node ->
+              if get_in(node, ["author", "login"]) == "coderabbitai",
+                do: Map.put(node, "lastEditedAt", at),
+                else: node
+            end)
+          end)
 
         "a contributor from outside the repository comments" ->
           comment(pr_state, at, "outsider", "User", "CONTRIBUTOR")

@@ -110,6 +110,16 @@ ColumnLayout {
         id: events
     }
 
+    // The Terminal hangs from its cell only while shown, so focus given before
+    // that reaches no scope above it: it takes the keyboard again once it does.
+    Connections {
+        target: screen.term
+        function onParentChanged() {
+            if (screen.term.parent !== null)
+                screen.term.forceActiveFocus();
+        }
+    }
+
     // The keyboard comes and goes under the system's hand too.
     Connections {
         target: Qt.inputMethod

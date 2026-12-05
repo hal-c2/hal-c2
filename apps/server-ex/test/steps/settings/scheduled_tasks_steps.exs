@@ -63,7 +63,10 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
           Enum.any?(frame["tasks"], &(&1["id"] == id and &1["lastRunStatus"] == "running"))
       end)
 
-    [run] = for {pid, %{id: ^id}} <- :sys.get_state(HalC2.ScheduledTasks).runs, do: pid
+    # A run is named by its record, the task's flow's timer record now.
+    [run] =
+      for {pid, %{flow: %{"flowId" => ^id}}} <- :sys.get_state(HalC2.ScheduledTasks).runs,
+          do: pid
 
     context
     |> World.put_client("waiter", waiter)
@@ -94,7 +97,11 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     id = context.task["id"]
     test = self()
 
-    World.put_app_env(:scheduled_tasks_fire, fn task, fire_key ->
+    World.put_app_env(:scheduled_tasks_fire, fn record, fire_key ->
+      # The fake is handed the task's timer record; the task is its flow's.
+      {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
+      task = Enum.find(tasks, &(&1["id"] == record["flow"]["flowId"]))
+
       {:ok, _} =
         HalC2.Orchestration.dispatch(%{
           "type" => "message.dispatch",
@@ -135,7 +142,10 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     end
 
     World.await_runs(context, "Triage", ["completed", "running"])
-    [run] = for {pid, %{id: ^id}} <- :sys.get_state(HalC2.ScheduledTasks).runs, do: pid
+    # A run is named by its record, the task's flow's timer record now.
+    [run] =
+      for {pid, %{flow: %{"flowId" => ^id}}} <- :sys.get_state(HalC2.ScheduledTasks).runs,
+          do: pid
 
     context
     |> World.put_client("waiter", waiter)
@@ -190,7 +200,15 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
 
     assert %{runs: runs, tasks: tasks} = :sys.get_state(HalC2.ScheduledTasks)
     assert map_size(runs) == 1
-    assert tasks[context.task["id"]]["lastRunStatus"] == "running"
+
+    assert Enum.any?(
+             tasks,
+             fn {_id, record} ->
+               (record["flow"] || %{})["flowId"] == context.task["id"] and
+                 record["lastRunStatus"] == "running"
+             end
+           )
+
     context
   end
 
@@ -210,6 +228,9 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
 
   step "a task saved by an older version that runs every 10 seconds", context do
     context = start(context)
+    # An older MC's save is read as this one starts: the timer and the flows
+    # (whose boot makes a flow of it) both start over it.
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.Flows.Supervisor)
     :ok = ExUnit.Callbacks.stop_supervised(HalC2.ScheduledTasks)
     at = iso(now())
 
@@ -230,6 +251,7 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
 
     File.write!(Path.join(context.mc.home, "scheduled-tasks.json"), JSON.encode!([legacy]))
     context = start(context)
+    await_migrated("legacy-task")
     Map.put(context, :task, legacy)
   end
 
@@ -315,6 +337,48 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     thread = new_thread(context)
     assert_prompt_in(thread)
     assert thread != context.threads["Triage"]
+    context
+  end
+
+  # A task's flow, read where a client following it would: the schedule that
+  # starts it and the prompt it sends are the task's own.
+  step "its flow carries its prompt and schedule", context do
+    context = start(context)
+    # The expected values are the record written before the restart
+    # (`context.task`), not a fresh read of the migrated flow: comparing
+    # the flow with its own view would pass whatever migration changed.
+    saved = context.task
+    flow = HalC2.Flows.get(saved["id"])
+    assert flow["name"] == saved["title"]
+
+    nodes =
+      HalC2.Flows.graph(HalC2.Streams.state(HalC2.Flows.stream_id(saved["id"]))).nodes
+      |> Map.values()
+
+    schedule = Enum.find(nodes, &(&1["type"] == "trigger.schedule"))
+
+    send =
+      Enum.find(
+        nodes,
+        &(&1["type"] == "agent.send" and (&1["config"] || %{})["scheduledTask"] == true)
+      )
+
+    assert send["config"]["prompt"] == saved["prompt"]
+
+    assert HalC2.Flows.Nodes.Schedule.schedule(schedule["config"]) == saved["schedule"]
+    context
+  end
+
+  step "the user renames its flow to {string}", %{args: [name]} = context do
+    {reply, context} =
+      World.call(context, "flow.rename", %{"flowId" => context.task["id"], "name" => name})
+
+    assert {:ok, _} = reply
+    context
+  end
+
+  step "the task is listed as {string}", %{args: [name]} = context do
+    assert task(context)["title"] == name
     context
   end
 
@@ -541,6 +605,23 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
 
   # --- helpers ---------------------------------------------------------------------------
 
+  # The flows' boot makes a flow of a saved task and tells the watchers; that
+  # telling (or the view a subscribe is answered with) is the receipt.
+  defp await_migrated(id) do
+    {:ok, tasks} = HalC2.ScheduledTasks.subscribe(self())
+
+    unless Enum.any?(tasks, &(&1["id"] == id)) do
+      receive do
+        {:hal_c2_scheduled_tasks, _mc, tasks} ->
+          unless Enum.any?(tasks, &(&1["id"] == id)), do: await_migrated(id)
+      after
+        5_000 -> flunk("the saved task never became a flow")
+      end
+    end
+
+    HalC2.ScheduledTasks.unsubscribe(self())
+  end
+
   # Starts the service on the scenario's clock.
   defp start(context) do
     unless context[:clock?] do
@@ -550,6 +631,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     end
 
     Mc.ensure(HalC2.ScheduledTasks)
+
+    Mc.ensure(HalC2.Flows.Supervisor)
     Map.put(context, :clock?, true)
   end
 

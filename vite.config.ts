@@ -59,6 +59,7 @@ export default defineConfig({
       "packages/qml/HalC2/Bricks/js/markdown.js",
       "packages/qml/HalC2/Bricks/js/usageChart.js",
       "packages/qml/HalC2/Bricks/js/spaceChart.js",
+      "packages/qml/HalC2/Bricks/js/nodeGraph.js",
       // Exported Lottie animation, kept as the tool wrote it.
       "apps/desktop-ljos/examples/dashboard/cat-playing.json",
       "*.icon/**",

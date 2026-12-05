@@ -183,6 +183,20 @@ defmodule HalC2.Prop do
     :ok
   end
 
+  @doc "Stops the service `id` and leaves it down, for a case that acts while it is gone."
+  def stop_service(id) do
+    sup = Process.get({__MODULE__, :services})
+    :ok = Supervisor.terminate_child(sup, id)
+    :ok
+  end
+
+  @doc "Starts the service `id` again after `stop_service/1`."
+  def start_service(id) do
+    sup = Process.get({__MODULE__, :services})
+    {:ok, _} = Supervisor.restart_child(sup, id)
+    :ok
+  end
+
   @doc """
   The message a failed run prints: the commands, the model and the result of each step,
   and why it failed. For `run_parallel_commands/2`, pass the commands, the sequential

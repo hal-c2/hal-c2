@@ -702,11 +702,20 @@ defmodule HalC2.WorktreeSetup do
 
   # A fetch that lost a ref's lock to another fetch (a background `git fetch` of the
   # editor's, say) is tried once more; one that still cannot update the ref fails the
-  # setup, as starting from the old ref would quietly start from the wrong commit.
+  # setup, as starting from the old ref would quietly start from the wrong commit. A
+  # git whose exit never reached the MC (`HalC2.Git.run/3`'s error) is tried once more
+  # too, and fails the setup the second time: what it did to the ref is unknown.
   defp fetch(root, remote, branch, tries \\ 2) do
     case HalC2.Git.ok(root, ["fetch", remote, branch]) do
       {:ok, _} ->
         :ok
+
+      {:error, reason} when is_binary(reason) and tries > 1 ->
+        Logger.warning("fetching #{branch} from #{remote} for a worktree: #{reason}; retrying")
+        fetch(root, remote, branch, tries - 1)
+
+      {:error, reason} when is_binary(reason) ->
+        fail("Could not fetch \"#{branch}\" from \"#{remote}\": #{reason}. Try again.")
 
       {:error, {_, err}} when is_binary(err) ->
         cond do

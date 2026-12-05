@@ -307,11 +307,19 @@ struct ActionSpec {
     label: &'static str,
     group: &'static str,
     keeps: bool,
+    /// Running it shows a toast titled "after <label>" on the way.
+    follows: bool,
 }
+
+const KINDS: [&str; 3] = ["info", "error", "success"];
+const TEXTS: [&str; 3] = ["", "a", "b"];
 
 #[derive(Clone, Debug)]
 enum Op {
     Show {
+        kind: &'static str,
+        title: &'static str,
+        description: &'static str,
         timeout: i64,
         actions: Vec<ActionSpec>,
     },
@@ -324,13 +332,15 @@ enum Op {
     },
     Dismiss {
         index: usize,
+        by_user: bool,
     },
     Expand(bool),
     Advance(u64),
     RunAction(&'static str),
     Update {
         index: usize,
-        same: bool,
+        title: &'static str,
+        description: &'static str,
     },
     Replace {
         index: usize,
@@ -344,11 +354,13 @@ fn action_spec() -> impl Strategy<Value = ActionSpec> {
         prop_oneof![Just("Undo"), Just("Retry")],
         prop_oneof![Just(""), Just("Settled"), Just("Snoozed")],
         any::<bool>(),
+        prop_oneof![4 => Just(false), 1 => Just(true)],
     )
-        .prop_map(|(label, group, keeps)| ActionSpec {
+        .prop_map(|(label, group, keeps, follows)| ActionSpec {
             label,
             group,
             keeps,
+            follows,
         })
 }
 
@@ -358,16 +370,33 @@ fn timeout() -> impl Strategy<Value = i64> {
 
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
-        4 => (timeout(), proptest::collection::vec(action_spec(), 0..4))
-            .prop_map(|(timeout, actions)| Op::Show { timeout, actions }),
+        4 => (
+            prop_oneof![Just(KINDS[0]), Just(KINDS[1]), Just(KINDS[2])],
+            prop_oneof![Just(TEXTS[0]), Just(TEXTS[1]), Just(TEXTS[2])],
+            prop_oneof![Just(TEXTS[0]), Just(TEXTS[1]), Just(TEXTS[2])],
+            timeout(),
+            proptest::collection::vec(action_spec(), 0..4),
+        )
+            .prop_map(|(kind, title, description, timeout, actions)| Op::Show {
+                kind,
+                title,
+                description,
+                timeout,
+                actions,
+            }),
         2 => prop_oneof![Just(""), Just("Settled"), Just("Snoozed")].prop_map(|group| Op::ShowUndo { group }),
-        3 => (0usize..6, any::<bool>()).prop_map(|(index, secondary)| Op::Click { index, secondary }),
-        2 => (0usize..6).prop_map(|index| Op::Dismiss { index }),
+        3 => (0usize..8, any::<bool>()).prop_map(|(index, secondary)| Op::Click { index, secondary }),
+        2 => (0usize..8, any::<bool>()).prop_map(|(index, by_user)| Op::Dismiss { index, by_user }),
         2 => any::<bool>().prop_map(Op::Expand),
         3 => prop_oneof![Just(1u64), Just(999), Just(1000), Just(2500), Just(5000), Just(7000)].prop_map(Op::Advance),
         2 => prop_oneof![Just("Undo"), Just("Retry")].prop_map(Op::RunAction),
-        1 => (0usize..6, any::<bool>()).prop_map(|(index, same)| Op::Update { index, same }),
-        1 => (0usize..6, timeout(), proptest::collection::vec(action_spec(), 0..3))
+        1 => (
+            0usize..8,
+            prop_oneof![Just(TEXTS[0]), Just(TEXTS[1]), Just(TEXTS[2])],
+            prop_oneof![Just(TEXTS[0]), Just(TEXTS[1]), Just(TEXTS[2])],
+        )
+            .prop_map(|(index, title, description)| Op::Update { index, title, description }),
+        1 => (0usize..8, timeout(), proptest::collection::vec(action_spec(), 0..3))
             .prop_map(|(index, timeout, actions)| Op::Replace { index, timeout, actions }),
     ]
 }
@@ -379,6 +408,9 @@ struct ModelAction {
     keeps: bool,
     /// What clicking it logs, in order.
     runs: Vec<String>,
+    /// The labels of the toasts it shows when run, in order: a joined undo
+    /// runs the ones it joined too.
+    follows: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -401,6 +433,8 @@ struct Model {
     now: u64,
     next_id: u64,
     log: Vec<String>,
+    /// The toasts the user closed, in order.
+    closed_by_user: Vec<String>,
 }
 
 impl Model {
@@ -423,19 +457,47 @@ impl Model {
     }
 
     fn click(&mut self, id: &str, index: usize) {
-        let Some(chosen) = self
+        if let Some(chosen) = self.dismiss_for(id, index) {
+            self.run(chosen);
+        }
+    }
+
+    /// A click takes the toast away; what the action does runs after, once
+    /// every toast it clicks with has gone.
+    fn dismiss_for(&mut self, id: &str, index: usize) -> Option<ModelAction> {
+        let chosen = self
             .toasts
             .iter()
             .find(|t| t.id == id)
             .and_then(|t| t.actions.get(index))
-            .cloned()
-        else {
-            return;
-        };
+            .cloned()?;
         if !chosen.keeps {
             self.toasts.retain(|t| t.id != id);
+            // The last one going collapses the stack before what the action
+            // shows.
+            self.settle();
         }
+        Some(chosen)
+    }
+
+    fn run(&mut self, chosen: ModelAction) {
         self.log.extend(chosen.runs);
+        for label in chosen.follows {
+            let mut toast = ModelToast {
+                id: format!("native:{}", self.next_id),
+                kind: "info".into(),
+                title: format!("after {label}"),
+                description: String::new(),
+                actions: Vec::new(),
+                deadline: None,
+                remaining: 0,
+                revision: 0,
+                count: 1,
+            };
+            self.next_id += 1;
+            self.start_time(&mut toast, 0);
+            self.toasts.insert(0, toast);
+        }
     }
 
     fn settle(&mut self) {
@@ -470,18 +532,26 @@ struct World {
     hub: Hub,
     model: Model,
     log: Log,
+    closed_by_user: Log,
     next_action: u64,
 }
 
 impl World {
     fn new() -> World {
+        let hub = Hub::new();
+        let closed_by_user = Log::default();
+        let closed = closed_by_user.clone();
+        hub.with_controller::<Toasts, _>(|t, _| {
+            t.on_closed_by_user(move |_, id| closed.borrow_mut().push(id.to_owned()));
+        });
         World {
-            hub: Hub::new(),
+            hub,
             model: Model {
                 next_id: 1,
                 ..Model::default()
             },
             log: Log::default(),
+            closed_by_user,
             next_action: 0,
         }
     }
@@ -492,40 +562,62 @@ impl World {
             .map(|spec| {
                 self.next_action += 1;
                 let name = format!("a{}", self.next_action);
-                let mut action =
-                    Action::new(spec.label, logging(&self.log, &name)).in_group(spec.group);
+                let (log, label, follows) = (self.log.clone(), spec.label, spec.follows);
+                let name_run = name.clone();
+                let mut action = Action::new(spec.label, move |engine| {
+                    log.borrow_mut().push(name_run.clone());
+                    if follows {
+                        hal_c2_shell::controller::with::<Toasts, _>(engine, |t, e| {
+                            t.show(e, "info", &format!("after {label}"), "", None, 0)
+                        })
+                        .expect("the stack is free once the toast is dismissed");
+                    }
+                })
+                .in_group(spec.group);
                 action.keeps_toast = spec.keeps;
                 let model = ModelAction {
                     label: spec.label,
                     group: spec.group.into(),
                     keeps: spec.keeps,
                     runs: vec![name],
+                    follows: spec.follows.then_some(spec.label).into_iter().collect(),
                 };
                 (action, model)
             })
             .unzip()
     }
 
+    /// A toast shown; past them, one long gone or never shown.
     fn id_at(&self, index: usize) -> String {
-        self.model
-            .toasts
-            .get(index)
-            .map_or_else(|| "native:0".into(), |t| t.id.clone())
+        let shown = self.model.next_id - 1;
+        match self.model.toasts.get(index) {
+            Some(toast) => toast.id.clone(),
+            None if shown > 0 && !index.is_multiple_of(3) => {
+                format!("native:{}", index as u64 % shown + 1)
+            }
+            None => "native:999".into(),
+        }
     }
 
     fn step(&mut self, op: Op) {
         match op {
-            Op::Show { timeout, actions } => {
+            Op::Show {
+                kind,
+                title,
+                description,
+                timeout,
+                actions,
+            } => {
                 let (actions, model_actions) = self.actions(&actions);
                 let id = self.hub.with_controller::<Toasts, _>(|t, e| {
-                    t.show_actions(e, "info", "shown", "", actions, timeout)
+                    t.show_actions(e, kind, title, description, actions, timeout)
                 });
                 let m = &mut self.model;
                 let mut toast = ModelToast {
                     id: format!("native:{}", m.next_id),
-                    kind: "info".into(),
-                    title: "shown".into(),
-                    description: String::new(),
+                    kind: kind.into(),
+                    title: title.into(),
+                    description: description.into(),
                     actions: model_actions,
                     deadline: None,
                     remaining: 0,
@@ -570,6 +662,7 @@ impl World {
                         group: group.into(),
                         keeps: false,
                         runs,
+                        follows: newest.actions[0].follows.clone(),
                     }];
                     m.start_time(&mut newest, DEFAULT_TIMEOUT_MS);
                     newest.revision += 1;
@@ -586,6 +679,7 @@ impl World {
                             group: group.into(),
                             keeps: false,
                             runs: vec![name],
+                            follows: Vec::new(),
                         }],
                         deadline: None,
                         remaining: 0,
@@ -606,9 +700,17 @@ impl World {
                 );
                 self.model.click(&id, usize::from(secondary));
             }
-            Op::Dismiss { index } => {
+            Op::Dismiss { index, by_user } => {
                 let id = self.id_at(index);
-                self.hub.dispatch("notification.dismiss", json!({"id": id}));
+                if by_user {
+                    self.hub.dispatch("notification.dismiss", json!({"id": id}));
+                    if self.model.toasts.iter().any(|t| t.id == id) {
+                        self.model.closed_by_user.push(id.clone());
+                    }
+                } else {
+                    self.hub
+                        .with_controller::<Toasts, _>(|t, e| t.dismiss(e, &id));
+                }
                 self.model.toasts.retain(|t| t.id != id);
             }
             Op::Expand(expanded) => {
@@ -662,32 +764,31 @@ impl World {
                     chosen.push((t.id.clone(), found));
                 }
                 assert_eq!(ran, !chosen.is_empty());
-                for (id, index) in chosen {
-                    self.model.click(&id, index);
+                let taken: Vec<_> = chosen
+                    .into_iter()
+                    .filter_map(|(id, index)| self.model.dismiss_for(&id, index))
+                    .collect();
+                for action in taken {
+                    self.model.run(action);
                 }
             }
-            Op::Update { index, same } => {
+            Op::Update {
+                index,
+                title,
+                description,
+            } => {
                 let id = self.id_at(index);
-                let title = if same {
-                    self.model
-                        .toasts
-                        .get(index)
-                        .map_or("x".into(), |t| t.title.clone())
-                } else {
-                    format!("updated {}", self.next_action)
-                };
-                self.next_action += 1;
                 let found = self
                     .hub
-                    .with_controller::<Toasts, _>(|t, e| t.update(e, &id, &title, ""));
+                    .with_controller::<Toasts, _>(|t, e| t.update(e, &id, title, description));
                 let m = &mut self.model;
                 let toast = m.toasts.iter_mut().find(|t| t.id == id);
                 assert_eq!(found, toast.is_some());
                 if let Some(t) = toast
-                    && !(t.title == title && t.description.is_empty())
+                    && !(t.title == title && t.description == description)
                 {
-                    t.title = title;
-                    t.description.clear();
+                    t.title = title.into();
+                    t.description = description.into();
                     t.revision += 1;
                 }
             }
@@ -723,6 +824,14 @@ impl World {
     fn check(&self) {
         assert_eq!(self.hub.published("toasts"), self.model.published());
         assert_eq!(*self.log.borrow(), self.model.log);
+        assert_eq!(*self.closed_by_user.borrow(), self.model.closed_by_user);
+        // Every toast ever shown is still up or went by its time, a dismiss
+        // or an action; none is capped away, and none comes back.
+        let ids: Vec<_> = self.model.toasts.iter().map(|t| t.id.clone()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len(), "ids are unique");
     }
 }
 
