@@ -47,6 +47,8 @@ struct Action {
     kind: &'static str,
     run: usize,
     refused: bool,
+    /// The turn a steer goes into: the one running when it was sent.
+    target: Option<String>,
 }
 
 #[derive(Default)]
@@ -54,6 +56,8 @@ struct Model {
     /// The open thread's queued runs, in order.
     queued: Vec<usize>,
     running: bool,
+    /// The running turn's run ID, while one runs.
+    active: Option<String>,
     holding: bool,
     refusing: bool,
     pending: Option<Action>,
@@ -69,6 +73,7 @@ impl Model {
         self.queued.retain(|r| *r != action.run);
         if action.kind == START {
             self.running = true;
+            self.active = Some(format!("run-{}", action.run));
         }
     }
 }
@@ -100,9 +105,17 @@ impl World {
         shell(&self.hub, vec![project(json!({})), row]);
     }
 
-    /// The MC's side of an action it accepts.
-    fn accept(&mut self, command: &Json) {
+    /// The MC's side of an action it accepts. A steer goes into the turn
+    /// it names, which must be the one running when it was sent.
+    fn accept(&mut self, command: &Json, target: Option<&str>) {
         let kind = command["type"].as_str().unwrap_or_default();
+        if kind == STEER {
+            assert_eq!(
+                command["targetRunId"].as_str(),
+                target,
+                "the turn the steer goes into: {command}"
+            );
+        }
         let run = if kind == STEER {
             &command["queuedRunId"]
         } else {
@@ -121,7 +134,7 @@ impl World {
         }
     }
 
-    fn answer_pending(&mut self, refuse: bool) {
+    fn answer_pending(&mut self, refuse: bool, target: Option<&str>) {
         let index = self
             .hub
             .mc
@@ -137,7 +150,7 @@ impl World {
                 Err(failure("The run already started.")),
             );
         } else {
-            self.accept(&command);
+            self.accept(&command, target);
             self.hub.mc.reply(&self.hub.engine, index, Ok(json!({})));
         }
     }
@@ -173,21 +186,22 @@ impl World {
                     },
                     run,
                     refused: m.refusing,
+                    target: m.active.clone(),
                 };
                 m.sent.push((action.kind.to_owned(), run));
                 if m.holding {
                     m.pending = Some(action);
                 } else {
-                    let refused = action.refused;
-                    if !refused {
+                    if !action.refused {
                         m.take(&action);
                     }
-                    self.answer_pending(refused);
+                    self.answer_pending(action.refused, action.target.as_deref());
                 }
             }
             Op::SetRunning => {
                 self.model.running = !self.model.running;
-                self.set_running(self.model.running.then_some("run-active"));
+                self.model.active = self.model.running.then(|| "run-active".to_owned());
+                self.set_running(self.model.active.as_deref());
             }
             Op::Hold if !self.model.holding => self.model.holding = true,
             Op::Refuse => self.model.refusing = !self.model.refusing,
@@ -197,12 +211,14 @@ impl World {
                     if !action.refused {
                         self.model.take(&action);
                     }
-                    self.answer_pending(action.refused);
+                    self.answer_pending(action.refused, action.target.as_deref());
                 }
             }
             Op::Drop => {
-                // The action never reached the MC: the connection fails it.
+                // The action never reached the MC: the connection drops and
+                // fails it, which frees the queue while still offline.
                 self.model.holding = false;
+                self.hub.mc.set_ready(&self.hub.engine, false);
                 if self.model.pending.take().is_some() {
                     let index = self
                         .hub
@@ -215,10 +231,12 @@ impl World {
                         .mc
                         .reply(&self.hub.engine, index, Err(failure("disconnected")));
                 }
-                self.hub.mc.set_ready(&self.hub.engine, false);
+                let turn = self.hub.published("turn");
+                assert_eq!(turn["queueBusy"], false, "queueBusy while offline: {turn}");
                 self.streams.dropped();
                 self.hub.mc.set_ready(&self.hub.engine, true);
-                self.set_running(self.model.running.then_some("run-active"));
+                self.model.active = self.model.running.then(|| "run-active".to_owned());
+                self.set_running(self.model.active.as_deref());
                 self.streams.answer(&self.hub);
             }
             _ => {}
@@ -226,6 +244,8 @@ impl World {
     }
 
     fn check(&self) {
+        // Other commands are not the queue's; a queue action must name its
+        // run.
         let sent: Vec<(String, usize)> = commands(&self.hub)
             .iter()
             .filter_map(|c| {
@@ -235,10 +255,11 @@ impl World {
                     STEER => &c["queuedRunId"],
                     _ => return None,
                 };
-                Some((
-                    kind.to_owned(),
-                    run.as_str()?.strip_prefix("run-")?.parse().ok()?,
-                ))
+                let run = run
+                    .as_str()
+                    .and_then(|r| r.strip_prefix("run-")?.parse().ok())
+                    .unwrap_or_else(|| panic!("a queue action without its run: {c}"));
+                Some((kind.to_owned(), run))
             })
             .collect();
         assert_eq!(sent, self.model.sent, "what was asked of the MC");

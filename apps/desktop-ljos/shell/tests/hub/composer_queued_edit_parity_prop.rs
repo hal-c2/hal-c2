@@ -61,6 +61,11 @@ struct Model {
     files: usize,
     /// The thread lives on another machine now; nothing follows.
     moved: bool,
+    /// The draft's text while no edit is open; the draft's text set aside
+    /// for the edit; the edited message's text, in the composer.
+    text: String,
+    saved: String,
+    shown: String,
 }
 
 impl Model {
@@ -76,11 +81,17 @@ impl Model {
 
     /// The edit ends: the draft set aside comes back.
     fn end(&mut self) {
+        self.text = self.saved.clone();
         self.close();
     }
 
     /// The edited message started: a changed edit stays in an empty composer.
     fn left(&mut self) {
+        self.text = if self.dirty() && self.saved.trim().is_empty() {
+            self.shown.clone()
+        } else {
+            self.saved.clone()
+        };
         self.close();
     }
 
@@ -146,6 +157,13 @@ struct World {
     stored: usize,
     files: usize,
     revision: u64,
+    /// The ids of the composer's own attachments (the draft's, or those
+    /// added to the edit) as last checked, and of the draft's set aside for
+    /// the edit.
+    own: Vec<String>,
+    aside: Vec<String>,
+    /// The ids the draft holds once an edit has just closed.
+    expect_own: Option<Vec<String>>,
 }
 
 impl World {
@@ -160,6 +178,9 @@ impl World {
             stored: 0,
             files: 0,
             revision: 0,
+            own: Vec::new(),
+            aside: Vec::new(),
+            expect_own: None,
         }
     }
 
@@ -254,6 +275,21 @@ impl World {
         if self.model.moved {
             return;
         }
+        let editing = self.model.editing.is_some();
+        // A save takes what was added along; any other close gives it back.
+        let added_back = !matches!(op, Op::Save | Op::SaveWhileSaving(..));
+        self.act(op);
+        if editing && self.model.editing.is_none() && !self.model.moved {
+            let mut draft = std::mem::take(&mut self.aside);
+            if added_back {
+                draft.extend(self.own.iter().cloned());
+            }
+            draft.sort();
+            self.expect_own = Some(draft);
+        }
+    }
+
+    fn act(&mut self, op: Op) {
         match op {
             Op::Enqueue(count) if self.model.queue.len() < 3 => {
                 let n = self.model.counter + 1;
@@ -310,15 +346,19 @@ impl World {
                     None => {
                         m.set_aside = m.draft_images;
                         m.draft_images = 0;
+                        m.saved = m.text.clone();
+                        self.aside = self.own.clone();
                     }
                     Some(open) if *open != m.queue[at].run => {
                         // What was added for the message left goes aside with
                         // the draft.
                         m.set_aside += m.added.len();
                         m.added.clear();
+                        self.aside.extend(self.own.iter().cloned());
                     }
                     Some(_) => {}
                 }
+                m.shown = m.queue[at].text.clone();
                 let run = m.queue[at].run.clone();
                 m.sent = m.queue[at].attachments.clone();
                 m.editing = Some(run.clone());
@@ -432,14 +472,18 @@ impl World {
                 self.open(KEY);
             }
             Op::Move => {
-                // Ending the edit gives back the draft's own text (never typed
-                // here: none); an edit already left behind keeps its text.
-                let text = if self.model.editing.is_some() {
+                // Ending the edit gives back the draft set aside for it, and
+                // what was added to the edit; otherwise the draft is as it was.
+                let mut ids = if self.model.editing.is_some() {
                     self.model.end();
-                    String::new()
+                    let mut ids = std::mem::take(&mut self.aside);
+                    ids.extend(self.own.iter().cloned());
+                    ids
                 } else {
-                    kept::draft(&self.hub.engine, KEY)
+                    self.own.clone()
                 };
+                ids.sort();
+                let text = self.model.text.clone();
                 self.model.queue.clear();
                 self.model.moved = true;
                 let mut row = thread_row("t1");
@@ -453,6 +497,12 @@ impl World {
                     self.model.draft_images,
                     "the draft's attachments follow the thread"
                 );
+                let mut moved: Vec<String> = kept::attachments(&self.hub.engine, there)
+                    .iter()
+                    .map(|a| a["id"].as_str().unwrap_or_default().to_owned())
+                    .collect();
+                moved.sort();
+                assert_eq!(moved, ids, "the draft's own attachments follow the thread");
                 assert!(kept::attachments(&self.hub.engine, KEY).is_empty());
                 assert!(self.hub.published("composer")["editingQueuedRunId"].is_null());
                 assert_eq!(
@@ -467,10 +517,17 @@ impl World {
         }
     }
 
-    fn check(&self) {
+    fn check(&mut self) {
         let m = &self.model;
         if m.moved {
             return;
+        }
+        if m.editing.is_none() {
+            assert_eq!(
+                kept::draft(&self.hub.engine, KEY),
+                m.text,
+                "the draft's text"
+            );
         }
         let composer = self.hub.published("composer");
         let editing = &composer["editingQueuedRunId"];
@@ -479,16 +536,25 @@ impl World {
             None => assert!(editing.is_null(), "{composer}"),
         }
         let mut sent = Vec::new();
-        let mut own = 0;
+        let mut own = Vec::new();
         for attachment in composer["attachments"].as_array().into_iter().flatten() {
+            let id = attachment["id"].as_str().unwrap_or_default().to_owned();
             if attachment["sent"] == true {
-                sent.push(attachment["id"].as_str().unwrap_or_default().to_owned());
+                sent.push(id);
             } else {
-                own += 1;
+                own.push(id);
             }
         }
+        own.sort();
         assert_eq!(sent, m.sent, "what the edit carries: {composer}");
-        assert_eq!(own, m.own(), "what the composer adds: {composer}");
+        assert_eq!(own.len(), m.own(), "what the composer adds: {composer}");
+        if let Some(expected) = self.expect_own.take() {
+            assert_eq!(
+                own, expected,
+                "the draft's own attachments, given back: {composer}"
+            );
+        }
+        self.own = own;
         // The queue card lists what each message carries.
         let turn = self.hub.published("turn");
         let queue = turn["queue"].as_array().cloned().unwrap_or_default();

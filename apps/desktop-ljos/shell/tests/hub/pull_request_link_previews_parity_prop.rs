@@ -254,8 +254,11 @@ impl World {
 
     fn check(&self, model: &Model) {
         assert_eq!(*self.opened.borrow(), model.opened);
-        let in_flight = self.in_flight();
-        assert_eq!(in_flight.len(), model.in_flight.len());
+        // The same reads in flight, of the same links in the same order: a
+        // `Reply(index)` answers the same read on both sides.
+        let asked: Vec<&str> = self.in_flight().iter().map(|(_, url)| *url).collect();
+        let expected: Vec<&str> = model.in_flight.iter().map(|(_, url)| *url).collect();
+        assert_eq!(asked, expected);
         assert_eq!(self.text("address"), model.address);
         assert_eq!(self.text("status"), model.status());
         let card = json::from_value(

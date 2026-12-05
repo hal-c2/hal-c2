@@ -13,20 +13,13 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{TimeDelta, Utc};
 use fake_mc::{Event, FakeMc, Seen, TOKEN};
 use hal_c2_mc::{McClient, Phase};
 use proptest::prelude::*;
 use serde_json::json;
 
 const PATIENCE: Duration = Duration::from_secs(10);
-
-/// What `/api/auth/session/renew` of the fake MC moves the expiry to.
-fn renewed_to() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2027-01-01T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
-}
 
 struct Side {
     client: McClient,
@@ -102,7 +95,7 @@ fn a_bare_token_is_renewed_before_it_reconnects() {
         .set_credential_expiry(Some(Utc::now() + TimeDelta::seconds(60)));
     side.reconnect();
     assert_eq!(side.renewals, 1);
-    assert_eq!(side.client.credential_expiry(), Some(renewed_to()));
+    assert_eq!(side.client.credential_expiry(), Some(side.mc.renewed_to()));
 }
 
 /// A renewal the MC refuses does not keep the client from connecting.
@@ -110,6 +103,22 @@ fn a_bare_token_is_renewed_before_it_reconnects() {
 fn a_refused_renewal_still_reconnects() {
     let mut side = Side::open();
     side.mc.set_refuse_renewals(true);
+    let soon = Utc::now() + TimeDelta::seconds(60);
+    side.client.set_credential_expiry(Some(soon));
+    side.reconnect();
+    assert_eq!(side.renewals, 1);
+    assert_eq!(side.client.credential_expiry(), Some(soon));
+    assert_eq!(side.client.phase(), Phase::Ready);
+}
+
+/// A renewal the MC takes and never answers does not keep the client from
+/// connecting either: it times out like a request of an attempt does, and
+/// reads as refused. `until` waits on the new socket, not on a clock; its
+/// patience only bounds a failure.
+#[test]
+fn an_unanswered_renewal_still_reconnects() {
+    let mut side = Side::open();
+    side.mc.set_hold_renewals(true);
     let soon = Utc::now() + TimeDelta::seconds(60);
     side.client.set_credential_expiry(Some(soon));
     side.reconnect();

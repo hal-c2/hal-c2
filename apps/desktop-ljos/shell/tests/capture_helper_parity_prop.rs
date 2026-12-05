@@ -18,6 +18,10 @@ use image::{Rgba, RgbaImage};
 use proptest::prelude::*;
 use tempfile::TempDir;
 
+/// What the link left where the helper goes points at: a file of its own,
+/// whose bytes show whether an install or remove wrote through the link.
+const SENTINEL: &[u8] = b"not the helper\n";
+
 #[derive(Clone, Default, Debug)]
 struct Model {
     installed: bool,
@@ -72,6 +76,7 @@ impl Sut {
         RgbaImage::from_pixel(8, 8, Rgba([0, 139, 139, 255]))
             .save(dir.join("capture.png"))
             .unwrap();
+        write(&dir.join("sentinel"), SENTINEL, false);
         for tool in ["kbuildsycoca6", "systemd-run"] {
             write(&dir.join("tools").join(tool), b"#!/bin/sh\nexit 0\n", true);
         }
@@ -157,6 +162,11 @@ esac
         prop_assert_eq!(&self.helper.state().status, model.status());
         prop_assert_eq!(link, model.link);
         prop_assert_eq!(present, model.installed || model.link);
+        // Nothing was written through the link, nor did it move.
+        prop_assert_eq!(fs::read(self.path("sentinel")).unwrap(), SENTINEL);
+        if link {
+            prop_assert_eq!(fs::read_link(&executable).unwrap(), self.path("sentinel"));
+        }
         Ok(())
     }
 }
@@ -253,7 +263,7 @@ proptest! {
                     let _ = fs::remove_file(&path);
                     if !sut.linked {
                         fs::create_dir_all(path.parent().unwrap()).unwrap();
-                        symlink(sut.path("capture.png"), &path).unwrap();
+                        symlink(sut.path("sentinel"), &path).unwrap();
                     }
                     sut.linked = !sut.linked;
                 }

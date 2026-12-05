@@ -201,6 +201,17 @@ impl Sut {
         self.hub.published("mcPlugins")
     }
 
+    /// How many times the shell asked `environment` for a plugin file.
+    fn files_asked(&self, environment: &str) -> usize {
+        self.hub
+            .mc
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(env, method, _)| env == environment && method == FILE)
+            .count()
+    }
+
     fn listed(&self, environment: &str) -> bool {
         self.state()["environments"]
             .as_array()
@@ -312,8 +323,10 @@ proptest! {
         prop_assert!(sut.listed("env-1") && sut.listed("env-2"));
         for step in steps {
             let before = sut.heard.borrow().len();
-            // The environment a listing or a drop must be heard from.
-            let mut from: Option<&str> = None;
+            // The environment a listing (true) or a drop (false) must be
+            // heard from.
+            let mut from: Option<(&str, bool)> = None;
+            let files_before = sut.files_asked("env-1");
             match step {
                 Move::Forget => {
                     if !model.known { continue; }
@@ -325,19 +338,19 @@ proptest! {
                     model.known = true;
                     let was = model.listed;
                     model.relist(model.online);
-                    if model.listed && !was { from = Some("env-2"); }
+                    if model.listed && !was { from = Some(("env-2", true)); }
                     sut.known.set(true);
                     announce(&sut);
                 }
                 Move::Announce => {
                     let was = model.listed;
                     model.relist(model.listed || (model.known && model.online));
-                    if model.listed && !was { from = Some("env-2"); }
+                    if model.listed && !was { from = Some(("env-2", true)); }
                     announce(&sut);
                 }
                 Move::Leave => {
                     if !model.online { continue; }
-                    if model.listed { from = Some("env-2"); }
+                    if model.listed { from = Some(("env-2", false)); }
                     model.online = false;
                     model.listed = false;
                     cluster(&sut.hub, false);
@@ -346,13 +359,13 @@ proptest! {
                     if model.online { continue; }
                     model.online = true;
                     model.relist(model.known);
-                    if model.listed { from = Some("env-2"); }
+                    if model.listed { from = Some(("env-2", true)); }
                     cluster(&sut.hub, true);
                 }
                 Move::Change => {
                     model.flash += 1;
                     sut.flash.set(model.flash);
-                    from = Some("env-1");
+                    from = Some(("env-1", true));
                     sut.hub.mc.frame(
                         &sut.hub.engine,
                         "plugins",
@@ -386,11 +399,20 @@ proptest! {
                 !model.listed || model.kept_peer,
                 "after {:?}", step
             );
-            if let Some(from) = from {
+            // A setting changing lists the plugin again without asking
+            // again for a file it was refused: only a restart, or a section
+            // dropped and listed again, does.
+            if matches!(step, Move::Change) {
+                prop_assert_eq!(sut.files_asked("env-1"), files_before, "after {:?}", step);
+            }
+            if let Some((from, listing)) = from {
                 let heard = sut.heard.borrow();
                 prop_assert!(
-                    heard[before..].iter().any(|(environment, _)| environment == from),
-                    "{from} was not heard after {:?}: {:?}", step, &heard[before..]
+                    heard[before..]
+                        .iter()
+                        .any(|(environment, listed)| environment == from && *listed == listing),
+                    "{from} was not heard {} after {:?}: {:?}",
+                    if listing { "listed" } else { "dropped" }, step, &heard[before..]
                 );
             }
         }

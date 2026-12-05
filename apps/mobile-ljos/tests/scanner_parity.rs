@@ -17,15 +17,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use hal_c2_mc::pairing::{Outcome, Pairing as Exchanged};
 use hal_c2_mobile::pairing;
-use hal_c2_mobile::qr_reader::{Frame, FrameFormat};
+use hal_c2_mobile::qr_reader::{self, Frame, FrameFormat};
 use hal_c2_mobile::scan_camera::{
     Access, Answered, Failure, OnFailed, OnFrame, ScanCamera, set_camera,
 };
+use hal_c2_mobile::scanner::{Scanner, set_reader};
 use hal_c2_shell::Launch;
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::json::Json;
@@ -41,6 +43,8 @@ use serde_json::json;
 
 const LINK: &str = "https://devbox.tailnet.ts.net/pair#token=Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA";
 const TOKEN: &str = "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA";
+/// Another machine's code: which run a pairing came from.
+const OTHER_LINK: &str = "https://studio.tailnet.ts.net/pair#token=cXV4YmF6YmFyZm9vOTg3NjU0MzIxMA";
 const MENU: &str = "https://example.com/menu";
 
 const STOPPED: &str = "The camera cannot be used right now. Another app may be using it: close that app and try again, or go back and enter the pairing link.";
@@ -71,6 +75,8 @@ struct FakeCamera {
     stale_frame: RefCell<Option<OnFrame>>,
     /// Failures told on a later turn than the start.
     due: RefCell<Vec<(OnFailed, Failure)>>,
+    /// How many frames reached the scanner.
+    delivered: Cell<u64>,
 }
 
 impl FakeCamera {
@@ -100,6 +106,7 @@ impl FakeCamera {
     fn show(&self, engine: &Engine, frame: Frame) {
         let on_frame = self.on_frame.borrow().clone();
         if let Some(on_frame) = on_frame {
+            self.delivered.set(self.delivered.get() + 1);
             on_frame(engine, frame);
         }
     }
@@ -108,6 +115,7 @@ impl FakeCamera {
     fn show_late(&self, engine: &Engine, frame: Frame) {
         let on_frame = self.stale_frame.borrow().clone();
         if let Some(on_frame) = on_frame {
+            self.delivered.set(self.delivered.get() + 1);
             on_frame(engine, frame);
         }
     }
@@ -163,6 +171,43 @@ impl ScanCamera for FakeCamera {
 
     fn open_settings(&self, _engine: &Engine) {
         self.settings_opened.set(self.settings_opened.get() + 1);
+    }
+}
+
+/// The scanner's reader, held by the test: a reading taken while held
+/// waits until [`Gate::release`], so it is in flight across what the
+/// test does meanwhile.
+#[derive(Default)]
+struct Gate {
+    held: Mutex<bool>,
+    opened: Condvar,
+    /// Readings waiting on the gate.
+    waiting: AtomicU64,
+}
+
+impl Gate {
+    fn reader(gate: Arc<Gate>) -> hal_c2_mobile::scanner::Reader {
+        Arc::new(move |picture| {
+            let mut held = gate.held.lock().unwrap();
+            if *held {
+                gate.waiting.fetch_add(1, Ordering::SeqCst);
+                while *held {
+                    held = gate.opened.wait(held).unwrap();
+                }
+                gate.waiting.fetch_sub(1, Ordering::SeqCst);
+            }
+            drop(held);
+            qr_reader::read(picture)
+        })
+    }
+
+    fn hold(&self) {
+        *self.held.lock().unwrap() = true;
+    }
+
+    fn release(&self) {
+        *self.held.lock().unwrap() = false;
+        self.opened.notify_all();
     }
 }
 
@@ -229,6 +274,7 @@ struct Phone {
     root: ObjectId,
     streams: Pump,
     camera: Rc<FakeCamera>,
+    gate: Arc<Gate>,
     /// What the scanner asked the app to pair with: the link's token.
     paired: Rc<RefCell<Vec<String>>>,
     _home: tempfile::TempDir,
@@ -251,6 +297,8 @@ impl Phone {
         );
         hal_c2_shell::controllers::saved_environments::set_data_dir(&engine, Some(data.clone()));
         set_camera(&engine, camera.clone());
+        let gate = Arc::new(Gate::default());
+        set_reader(&engine, Gate::reader(gate.clone()));
         pairing::set_exchange(
             &engine,
             Arc::new(|link, _| Exchanged {
@@ -308,6 +356,7 @@ impl Phone {
             root,
             streams,
             camera,
+            gate,
             paired,
             _home: home,
         };
@@ -360,18 +409,32 @@ impl Phone {
         assert!(condition(self), "wait_for timed out");
     }
 
-    /// The reading of a frame is done and what it found is handed
-    /// over. The scanner publishes nothing when a stale reading ends,
-    /// so this is the one wait with a bound and no receipt: a reading
-    /// is a few milliseconds.
+    /// How many frames the scanner is done with, read or dropped.
+    fn frames_done(&self) -> u64 {
+        hal_c2_shell::controller::with::<Scanner, _>(&self.engine, |c, _| c.frames_done())
+            .expect("the scanner is free")
+    }
+
+    /// Holds the reading of the frames shown next ([`Phone::taken`]).
+    fn hold(&self) {
+        self.gate.hold();
+    }
+
+    /// Every frame shown is done with or being read behind the gate:
+    /// what happens next happens while it is read.
+    fn taken(&mut self) {
+        self.wait_for(|phone| {
+            phone.frames_done() + phone.gate.waiting.load(Ordering::SeqCst)
+                == phone.camera.delivered.get()
+        });
+    }
+
+    /// Lets every reading land and waits until the scanner is done
+    /// with every frame shown: the receipt for what a frame did, the
+    /// stale ones that do nothing included.
     fn drain(&mut self) {
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(150);
-        while std::time::Instant::now() < until {
-            self.settle();
-            let _ = self.window.advance(16);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        self.settle();
+        self.gate.release();
+        self.wait_for(|phone| phone.frames_done() == phone.camera.delivered.get());
     }
 
     fn state(&self) -> Json {
@@ -555,7 +618,9 @@ fn the_camera_runs_only_while_the_scanner_shows_and_the_app_is_in_front() {
 #[test]
 fn a_frame_read_after_closing_is_dropped() {
     let mut phone = Phone::scanning("scanner-dropped");
+    phone.hold();
     phone.show(frame_of(&[LINK]));
+    phone.taken();
     phone.dispatch("scanner.close");
     phone.drain();
     assert!(phone.paired().is_empty());
@@ -638,7 +703,9 @@ fn a_camera_that_stops_while_scanning_says_so() {
     let mut phone = Phone::scanning("scanner-stops");
     assert!(phone.camera.in_use.get());
     // A frame of a pairing code is being read as it stops.
+    phone.hold();
     phone.show(frame_of(&[LINK]));
+    phone.taken();
     phone.camera.fail(&phone.engine, Failure::Stopped);
     phone.pump();
     assert!(phone.failed());
@@ -694,7 +761,9 @@ fn a_device_with_no_camera_says_so() {
 #[test]
 fn a_frame_read_across_the_app_going_behind_pairs_with_nothing() {
     let mut phone = Phone::scanning("scanner-regress-behind");
+    phone.hold();
     phone.show(frame_of(&[LINK]));
+    phone.taken();
     phone.app(ApplicationState::Inactive);
     phone.app(ApplicationState::Active);
     assert!(phone.camera.in_use.get());
@@ -706,7 +775,11 @@ fn a_frame_read_across_the_app_going_behind_pairs_with_nothing() {
 #[test]
 fn a_frame_read_across_the_scanner_reopening_pairs_with_nothing() {
     let mut phone = Phone::scanning("scanner-regress-reopen");
+    // Read across the reopening, so it lands on the run check, not
+    // on a stopped scanner.
+    phone.hold();
     phone.show(frame_of(&[LINK]));
+    phone.taken();
     phone.dispatch("scanner.close");
     phone.dispatch("scanner.open");
     assert!(phone.camera.in_use.get());
@@ -718,7 +791,9 @@ fn a_frame_read_across_the_scanner_reopening_pairs_with_nothing() {
 #[test]
 fn a_frame_read_across_a_camera_failure_and_retry_pairs_with_nothing() {
     let mut phone = Phone::scanning("scanner-regress-failure");
+    phone.hold();
     phone.show(frame_of(&[LINK]));
+    phone.taken();
     phone.camera.fail(&phone.engine, Failure::Stopped);
     phone.dispatch("scanner.retry");
     assert!(phone.camera.in_use.get());
@@ -731,13 +806,17 @@ fn a_frame_read_across_a_camera_failure_and_retry_pairs_with_nothing() {
 #[test]
 fn a_frame_from_the_new_run_still_pairs() {
     let mut phone = Phone::scanning("scanner-regress-new-run");
+    phone.hold();
     phone.show(frame_of(&[LINK]));
+    phone.taken();
     phone.dispatch("scanner.close");
     phone.dispatch("scanner.open");
     phone.drain();
-    phone.show(frame_of(&[LINK]));
+    assert!(phone.paired().is_empty());
+    phone.show(frame_of(&[OTHER_LINK]));
     phone.wait_for(|phone| !phone.paired().is_empty());
-    assert_eq!(phone.paired(), [LINK.to_owned()]);
+    phone.drain();
+    assert_eq!(phone.paired(), [OTHER_LINK.to_owned()]);
     assert!(!phone.open());
 }
 
@@ -763,7 +842,7 @@ enum Shows {
 /// scanner is closed and opened again, the app goes behind another
 /// and comes back, the camera stops by itself and the user tries
 /// again.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Meanwhile {
     Nothing,
     Reopened,
@@ -850,7 +929,7 @@ impl Model {
         self.update();
     }
 
-    fn to_front(&mut self, active: bool) {
+    fn come_to_front(&mut self, active: bool) {
         if self.active == active {
             return;
         }
@@ -986,7 +1065,7 @@ fn apply(step: &Step, m: &mut Model) {
             m.update();
         }
         Step::Allow(held) => m.held = *held,
-        Step::Front(active) => m.to_front(*active),
+        Step::Front(active) => m.come_to_front(*active),
         Step::Preview => {}
         Step::Fault(fault) => m.fault = *fault,
         Step::Stop => m.stop(),
@@ -1006,8 +1085,8 @@ fn apply(step: &Step, m: &mut Model) {
                 m.do_open();
             }
             Meanwhile::Backgrounded => {
-                m.to_front(false);
-                m.to_front(true);
+                m.come_to_front(false);
+                m.come_to_front(true);
             }
             Meanwhile::Failed => {
                 m.stop();
@@ -1049,9 +1128,14 @@ fn act(step: &Step, phone: &mut Phone) {
             phone.pump();
         }
         Step::Frames(shows, count, meanwhile) => {
+            // Read across what happens meanwhile, so it lands after it.
+            if *meanwhile != Meanwhile::Nothing {
+                phone.hold();
+            }
             for _ in 0..*count {
                 phone.show(picture(*shows));
             }
+            phone.taken();
             match meanwhile {
                 Meanwhile::Nothing => {}
                 Meanwhile::Reopened => {

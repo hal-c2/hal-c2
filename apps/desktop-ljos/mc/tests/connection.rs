@@ -603,8 +603,8 @@ fn a_renewal_reply_for_a_left_session_writes_no_expiry_and_fails_its_waiter() {
     let result = slot.borrow_mut().take().unwrap();
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
-        harness.client.credential_expiry().map(|at| at.to_rfc3339()),
-        Some("2027-01-01T00:00:00+00:00".to_owned())
+        harness.client.credential_expiry(),
+        Some(harness.mc.renewed_to())
     );
     assert_eq!(renewed.borrow().len(), 1);
 }

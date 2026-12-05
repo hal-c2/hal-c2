@@ -35,6 +35,8 @@ use ljos::{App, Engine};
 /// How long anything may take before it counts as never coming. A bound
 /// on failure, never a wait that passing depends on.
 pub const PATIENCE: Duration = Duration::from_secs(20);
+/// How long a held exchange waits for its answer before giving up.
+const HELD_PATIENCE: Duration = Duration::from_secs(60);
 
 /// The MCs a link can name: `a` and `b` answer the exchange as scripted,
 /// `DEAD` is an address nothing answers at.
@@ -201,9 +203,20 @@ impl World {
             }
         };
         if let Some(gate) = gate {
+            // A test that unwinds before releasing never answers; the
+            // deadline lets the worker go as an unreachable MC.
+            let deadline = Instant::now() + HELD_PATIENCE;
             let mut answer = gate.answer.lock().unwrap_or_else(|e| e.into_inner());
             while answer.is_none() {
-                answer = gate.arrived.wait(answer).unwrap_or_else(|e| e.into_inner());
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return unreachable(&origin);
+                }
+                answer = gate
+                    .arrived
+                    .wait_timeout(answer, left)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
             }
             if *answer == Some(true) {
                 return unreachable(&origin);

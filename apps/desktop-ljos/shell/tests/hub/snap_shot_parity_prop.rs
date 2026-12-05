@@ -23,11 +23,8 @@ use proptest::prelude::*;
 use serde_json::json;
 
 use crate::Hub;
-use crate::composer::{launch_in, on_threads_with};
+use crate::composer::on_threads_with;
 use crate::snap_shot::{set, setting};
-
-/// A home of its own for each world: the cases and tests run side by side.
-static HOMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 const SHIFT: i32 = 0x0200_0000;
 const CONTROL: i32 = 0x0400_0000;
@@ -76,6 +73,10 @@ struct Desk {
     paused: bool,
     /// The desktop is being asked again (`Session::checking`).
     working: bool,
+    /// Why the desktop could not say what it allows (`Session::permissions_error`).
+    permissions_error: String,
+    /// The controller asked to watch the permissions.
+    watching: bool,
     arrivals: Vec<Event>,
 }
 
@@ -89,6 +90,7 @@ impl Backend for Portal {
             backend: "screenshot-portal".into(),
             desktop: "gnome".into(),
             checking: self.0.borrow().working,
+            permissions_error: self.0.borrow().permissions_error.clone(),
             ..Session::default()
         }
     }
@@ -134,6 +136,9 @@ impl Backend for Portal {
         }
         desk.paused = paused;
         Ok(())
+    }
+    fn watch_permissions(&mut self, on: bool) {
+        self.0.borrow_mut().watching = on;
     }
     fn arrive(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.0.borrow_mut().arrivals)
@@ -292,15 +297,20 @@ fn late_op() -> impl Strategy<Value = Op> {
 struct World {
     hub: Hub,
     desk: Rc<RefCell<Desk>>,
+    /// A home of its own for each world, removed after the hub drops: the
+    /// cases, tests and test processes run side by side.
+    _home: tempfile::TempDir,
 }
 
 impl World {
     fn new() -> World {
+        let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let hub = on_threads_with(
-            launch_in(&format!(
-                "snap-shot-parity-{}",
-                HOMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            )),
+            hal_c2_shell::Launch {
+                config_dir: Some(home.path().join("config")),
+                data_dir: Some(home.path().join("data")),
+                ..hal_c2_shell::Launch::default()
+            },
             &["t1"],
         );
         hub.engine.set_wall_clock_origin(Some(1_790_000_000_000.0));
@@ -308,7 +318,11 @@ impl World {
         let backend = Portal(desk.clone());
         hub.with_controller::<SnapShot, _>(|c, e| c.set_backend(e, Box::new(backend)));
         set(&hub, "snapShotPlaySound", json!(false));
-        World { hub, desk }
+        World {
+            hub,
+            desk,
+            _home: home,
+        }
     }
 
     fn panel(&self, open: bool) {
@@ -567,4 +581,31 @@ fn a_recorded_shortcut_can_be_saved_after_recording_again_is_cancelled() {
         hub.dispatch("snapShot.shortcut.save", json!({}));
         assert_eq!(setting(hub, "snapShotShortcut")["key"], "f9");
     }
+}
+
+/// A failed permission check says it tries again: the permissions are
+/// watched while it stands, with the panel closed and nothing refused, and
+/// no longer once a check works.
+#[test]
+fn a_failed_permission_check_is_tried_again_until_one_works() {
+    let world = World::new();
+    world.panel(false);
+    let hub = &world.hub;
+    hub.dispatch("snapShot.enable", json!({"on": true}));
+    hub.dispatch("snapShot.setup.close", json!({"completed": true}));
+    assert_eq!(world.page()["enabled"], true);
+    world.arrive(vec![Event::Changed]);
+    assert!(!world.desk.borrow().watching, "nothing to watch for");
+    world.desk.borrow_mut().permissions_error = "Could not check permissions.".into();
+    world.arrive(vec![Event::Changed]);
+    assert!(
+        world.desk.borrow().watching,
+        "a failed check is tried again"
+    );
+    world.desk.borrow_mut().permissions_error.clear();
+    world.arrive(vec![Event::Changed]);
+    assert!(
+        !world.desk.borrow().watching,
+        "a check that works stops the watch"
+    );
 }

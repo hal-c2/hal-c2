@@ -114,6 +114,11 @@ struct Sut {
     now_ms: u64,
     /// When each request was sent, and its time limit.
     sent: Vec<(String, u64, i64)>,
+    /// When each answer reached the MC, by request id, as the clock read
+    /// when it was first seen (at most a step late).
+    arrived: RefCell<Vec<(String, u64)>>,
+    /// The calls already looked through for answers.
+    noted: Cell<usize>,
 }
 
 impl Sut {
@@ -139,6 +144,8 @@ impl Sut {
             requests: 0,
             now_ms: 0,
             sent: Vec::new(),
+            arrived: RefCell::default(),
+            noted: Cell::new(0),
         };
         sut.connect();
         sut
@@ -162,6 +169,28 @@ impl Sut {
             .count()
     }
 
+    /// Notes when the answers the MC got since the last look came.
+    fn note(&self) {
+        let calls = self.mc.calls.borrow();
+        for (_, method, payload) in &calls[self.noted.get()..] {
+            if method == "previewAutomation.respond" {
+                let id = payload["requestId"].as_str().unwrap_or_default().to_owned();
+                self.arrived.borrow_mut().push((id, self.now_ms));
+            }
+        }
+        self.noted.set(calls.len());
+    }
+
+    /// When `id`'s first answer came, if it did.
+    fn arrival(&self, id: &str) -> Option<u64> {
+        self.note();
+        self.arrived
+            .borrow()
+            .iter()
+            .find(|(answered, _)| answered == id)
+            .map(|(_, at)| *at)
+    }
+
     /// The MC gives the host a new connection on its subscription.
     fn connect(&mut self) {
         self.connections += 1;
@@ -174,6 +203,7 @@ impl Sut {
                    "event": {"type": "connected", "connectionId": self.current}}),
         );
         self.window.advance(0).unwrap();
+        self.note();
     }
 
     /// Time passes in steps until `done`, or `max_ms` have.
@@ -181,6 +211,7 @@ impl Sut {
         let mut left = max_ms;
         loop {
             self.window.advance(0).unwrap();
+            self.note();
             if done(self) {
                 return true;
             }
@@ -190,11 +221,13 @@ impl Sut {
             let step = left.min(STEP_MS);
             self.now_ms += step;
             self.window.advance(step).unwrap();
+            self.note();
             left -= step;
         }
     }
 
     fn answers(&self, id: &str) -> Vec<Json> {
+        self.note();
         self.mc
             .calls
             .borrow()
@@ -235,6 +268,7 @@ impl Sut {
                              "request": request}}),
         );
         self.window.advance(0).unwrap();
+        self.note();
     }
 
     fn answered(&mut self, id: &str, max_ms: u64) -> bool {
@@ -267,25 +301,61 @@ impl Sut {
         if let Some(tag) = tag {
             prop_assert_eq!(&response["error"]["_tag"], &json!(tag), "{}", response);
         }
+        self.check_in_time()
+    }
+
+    /// Every request was answered at most once so far, each answer came
+    /// before its limit, and none still waiting is past it.
+    fn check_in_time(&mut self) -> Result<(), TestCaseError> {
+        for (id, sent, timeout) in self.sent.clone() {
+            let answers = self.answers(&id).len();
+            prop_assert!(answers <= 1, "{id} was answered {answers} times");
+            let waited = (self.arrival(&id).unwrap_or(self.now_ms) - sent) as i64;
+            prop_assert!(
+                waited < timeout,
+                "{id} {} after {waited}ms of {timeout}",
+                if answers == 0 {
+                    "still waits"
+                } else {
+                    "was answered"
+                }
+            );
+        }
         Ok(())
     }
 
-    /// Every request answered so far came before its limit, and none still
-    /// waiting is past it.
-    fn check_in_time(&mut self) -> Result<(), TestCaseError> {
-        // The answers' moments are not kept: a request unanswered past its
-        // limit is the failure; one answered in time is checked as it is
-        // answered (`answered` runs `until` from the send).
-        for (id, sent, timeout) in self.sent.clone() {
-            if self.answers(&id).is_empty() {
-                let waited = (self.now_ms - sent) as i64;
-                prop_assert!(
-                    waited < timeout,
-                    "{id} still waits after {waited}ms of {timeout}"
-                );
-            }
+    /// Time runs past every request's limit: each was answered, once.
+    fn drain(&mut self) -> Result<(), TestCaseError> {
+        let end = self
+            .sent
+            .iter()
+            .map(|(_, sent, timeout)| sent + *timeout as u64)
+            .max()
+            .unwrap_or(0);
+        let left = end.saturating_sub(self.now_ms);
+        self.until(left, |_| false);
+        for (id, _, _) in self.sent.clone() {
+            let answers = self.answers(&id).len();
+            prop_assert_eq!(answers, 1, "{} was answered {} times", id, answers);
         }
         Ok(())
+    }
+
+    /// Answers the script the page was last given while hanging, as the page
+    /// finishing it.
+    fn finish_held(&mut self) {
+        let done = self
+            .page
+            .held_done
+            .borrow_mut()
+            .pop()
+            .expect("a held script");
+        done(
+            &self.engine,
+            Some(json!({"done": true, "value": "42"}).to_string()),
+        );
+        self.window.advance(0).unwrap();
+        self.note();
     }
 
     /// The host is registered once, knows its connection, and has told it
@@ -334,7 +404,7 @@ enum Act {
     /// The MC lets the host go: it registers again, and gets a new
     /// connection.
     End,
-    /// The connection comes again with a new id.
+    /// The connection drops, and comes again with a new id.
     Drop,
     Quick(&'static str),
     /// The page never answers: the host gives up before the MC would.
@@ -386,7 +456,17 @@ impl Sut {
                 );
                 self.connect();
             }
-            Act::Drop => self.connect(),
+            Act::Drop => {
+                self.mc.set_ready(&self.engine, false);
+                // Offline, the old connection can answer nothing.
+                prop_assert_eq!(
+                    self.host.connection_id("mc"),
+                    "",
+                    "the dropped connection is forgotten"
+                );
+                self.mc.set_ready(&self.engine, true);
+                self.connect();
+            }
             Act::Quick(operation) => {
                 let connection = self.current.clone();
                 let id = self.ask(operation, 15_000, TAB);
@@ -405,8 +485,21 @@ impl Sut {
             }
             Act::Queue => {
                 let connection = self.current.clone();
+                // The first is still on the page when the second comes.
+                self.page.hanging.set(true);
+                let held = self.page.held.get();
                 let first = self.ask("evaluate", 15_000, TAB);
+                prop_assert!(self.until(2_000, |s| s.page.held.get() > held));
                 let second = self.ask("scroll", 15_000, TAB);
+                self.window.advance(0).unwrap();
+                prop_assert_eq!(
+                    self.page.held.get(),
+                    held + 1,
+                    "the second waits for the first"
+                );
+                prop_assert!(self.answers(&second).is_empty());
+                self.page.hanging.set(false);
+                self.finish_held();
                 self.check_answer(&first, &connection, true, None)?;
                 self.check_answer(&second, &connection, true, None)?;
             }
@@ -464,6 +557,7 @@ proptest! {
             sut.apply(act, &mut focused)?;
             sut.check(focused)?;
         }
+        sut.drain()?;
     }
 
     #[test]
@@ -535,21 +629,17 @@ fn a_resize_during_a_pending_pick_is_refused_at_once() {
         json!({"mode": "fill"}),
     ];
     for input in inputs {
-        let mut sut = Sut::new();
-        sut.page.busy.set(true);
         // The agent's wait is long: only an answer from the host ends this
         // in time.
-        let id = sut.ask("resize", 60_000, TAB);
-        let _ = id;
-        let mut sut2 = Sut::new();
-        sut2.page.busy.set(true);
-        sut2.send(json!({
+        let mut sut = Sut::new();
+        sut.page.busy.set(true);
+        sut.send(json!({
             "requestId": "resize", "threadId": THREAD, "tabId": TAB,
             "tabIdExplicit": true, "operation": "resize", "input": input,
             "timeoutMs": 60_000,
         }));
-        assert!(sut2.answered("resize", 3_000), "{input}");
-        let response = &sut2.answers("resize")[0];
+        assert!(sut.answered("resize", 3_000), "{input}");
+        let response = &sut.answers("resize")[0];
         assert_eq!(response["ok"], json!(false), "{response}");
         assert_eq!(
             response["error"]["_tag"],
@@ -563,6 +653,6 @@ fn a_resize_during_a_pending_pick_is_refused_at_once() {
                 .contains("already in progress"),
             "{response}"
         );
-        assert_eq!(sut2.page.resized.get(), 0);
+        assert_eq!(sut.page.resized.get(), 0);
     }
 }

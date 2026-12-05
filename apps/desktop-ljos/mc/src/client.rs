@@ -291,9 +291,9 @@ impl McClient {
 
     /// Drops the socket and connects again. A credential about to run out
     /// is renewed first, as it is before a request; a renewal that is
-    /// refused does not keep it from connecting (the socket's own answer
-    /// says what the credential is worth), and one for a session since
-    /// left connects nothing.
+    /// refused, or unanswered within the attempt's timeout, does not keep it
+    /// from connecting (the socket's own answer says what the credential is
+    /// worth), and one for a session since left connects nothing.
     pub fn reconnect(&self) {
         if !self.renewal_due() {
             self.inner.handle.reconnect();
@@ -758,9 +758,7 @@ impl McClient {
                 }
             },
         )));
-        self.inner
-            .handle
-            .post(id, "/api/auth/session/renew", Value::Object(Map::new()));
+        self.inner.handle.renew(id);
     }
 
     /// GETs `path` of the MC's origin (its HTTP API, as `/api/auth/session`)

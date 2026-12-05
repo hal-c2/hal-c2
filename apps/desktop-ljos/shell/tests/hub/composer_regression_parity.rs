@@ -349,3 +349,96 @@ fn a_send_storing_its_image_goes_past_own_changes_answered_meanwhile() {
     );
     assert_eq!(sent[0]["selectionBase"], 2, "past the own change");
 }
+
+// The first of two queued sends forgot this client's own change answered
+// while its image was stored once it went: the send behind it, made against
+// the revision before that change, then went out on its old base and was
+// refused as stale, though no other client changed the selection
+// (CodeRabbit on #2122).
+#[test]
+fn a_send_queued_behind_a_storing_one_goes_past_own_changes_answered_meanwhile() {
+    use crate::composer::providers;
+    let hub = on_threads_with(launch_in("storing-image-queued"), &["t1"]);
+    providers(&hub);
+    let mut rev = 1;
+    let mut publish = |access: &str, revision: i64| {
+        rev += 1;
+        let mut thread = thread_row("t1")[3].clone();
+        thread["runtimeMode"] = json!(access);
+        thread["selectionRevision"] = json!(revision);
+        hub.mc.frame(
+            &hub.engine,
+            "shell",
+            "",
+            json!({"t": "shell.rows", "mc": "a", "epoch": "e", "rev": rev,
+                "rows": [["t1", "thread", thread]]}),
+        );
+    };
+    publish("full-access", 1);
+    let model = |slug: &str| {
+        hub.dispatch(
+            "composer.model.select",
+            json!({"instanceId": "codex", "model": slug}),
+        );
+        assert_eq!(hub.published("composer")["selectedModel"], slug);
+    };
+    model("gpt-b");
+    hub.dispatch(
+        "composer.attach",
+        json!({"files": [{"name": "shot.png", "mimeType": "image/png", "base64": PNG}]}),
+    );
+    type_text(&hub, "env-1:t1", "one");
+    hub.dispatch("composer.submit", json!({}));
+    let storing = hub
+        .mc
+        .pending("assets.persistChatAttachments")
+        .expect("the image is being stored");
+    type_text(&hub, "env-1:t1", "two");
+    hub.dispatch("composer.submit", json!({}));
+
+    // Our access change moves the thread to 2, and the row shows it, while
+    // the image is stored; the draft picks another model since.
+    hub.dispatch(
+        "composer.runtimeMode.set",
+        json!({"mode": "approval-required"}),
+    );
+    let change = hub.mc.pending(DISPATCH).expect("the access change");
+    hub.mc.reply(
+        &hub.engine,
+        change,
+        Ok(json!({"sequence": change, "selectionRevision": 2})),
+    );
+    publish("approval-required", 2);
+    model("gpt-a");
+
+    hub.mc.reply(
+        &hub.engine,
+        storing,
+        Ok(
+            json!({"attachments": [{"type": "image", "id": "image-1", "name": "shot.png",
+            "mimeType": "image/png", "sizeBytes": 70}]}),
+        ),
+    );
+    let first = hub
+        .mc
+        .pending_where(DISPATCH, |c| c["type"] == "message.dispatch")
+        .expect("the first send");
+    assert_eq!(hub.mc.calls.borrow()[first].2["selectionBase"], 2);
+    // It moves the thread to gpt-b, revision 3.
+    hub.mc.reply(
+        &hub.engine,
+        first,
+        Ok(json!({"sequence": first, "selectionRevision": 3})),
+    );
+    let sent: Vec<_> = commands(&hub)
+        .into_iter()
+        .filter(|c| c["type"] == "message.dispatch")
+        .collect();
+    assert_eq!(sent.len(), 2, "{:?}", commands(&hub));
+    assert_eq!(sent[1]["text"], "two");
+    assert_eq!(sent[1]["modelSelection"]["model"], "gpt-b");
+    assert_eq!(
+        sent[1]["selectionBase"], 3,
+        "past the own change and the send ahead"
+    );
+}

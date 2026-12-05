@@ -196,6 +196,7 @@ impl World {
             Kind::Page => token == self.live_page,
             Kind::Dead => token == self.live_dead,
         };
+        let before = self.visible();
         if current {
             match kind {
                 Kind::Search => {
@@ -231,8 +232,25 @@ impl World {
         };
         if !current {
             assert!(next.is_none());
+            // An answer to a question since replaced leaves every row as it
+            // was, even one naming the page shown now.
+            assert_eq!(self.visible(), before);
         }
         self.ask(kind, next);
+    }
+
+    /// Every row shown, and whether a failure is.
+    fn visible(&self) -> (Vec<Vec<Entity>>, bool, bool) {
+        (
+            vec![
+                self.search.results(),
+                self.links.outgoing(),
+                self.links.backlinks(),
+                self.links.dead_links(),
+            ],
+            self.search.failed(),
+            self.links.failed(),
+        )
     }
 
     /// What the controller asks after the MC writes. A question already out is
@@ -334,8 +352,8 @@ impl World {
                 // A closed page's rows are kept but hidden (`shown` is false),
                 // and a refresh asks for nothing for them.
                 if !self.shown.is_empty() {
-                    assert_eq!(outgoing, vec![seen]);
-                    assert_eq!(self.links.backlinks().len(), 1);
+                    assert_eq!(outgoing, vec![seen.clone()]);
+                    assert_eq!(column(&self.links.backlinks(), "snippet"), vec![seen]);
                 } else if self.opened.is_empty() {
                     assert!(outgoing.is_empty());
                     assert!(self.links.backlinks().is_empty());

@@ -14,8 +14,9 @@ use crate::{CallError, McEvent};
 /// How long the descriptor and ticket requests may take.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The two agents a connection uses: one with the attempt's timeout, one
-/// without for the owner's own requests (a large diff, an upload).
+/// The two agents a connection uses: one with the attempt's timeout (and a
+/// renewal's, which a reconnect waits on), one without for the owner's own
+/// requests (a large diff, an upload).
 #[derive(Clone)]
 pub(crate) struct Http {
     attempt: Agent,
@@ -62,6 +63,20 @@ impl Http {
                         .header("Authorization", bearer(token))
                         .content_type("application/json")
                         .send(body.to_string()),
+                );
+                McEvent::Reply {
+                    id,
+                    result: posted(answer),
+                }
+            }
+            HttpCall::Renew => {
+                let url = crate::core::at_path(origin, "/api/auth/session/renew");
+                let answer = answer(
+                    self.attempt
+                        .post(url.as_str())
+                        .header("Authorization", bearer(token))
+                        .content_type("application/json")
+                        .send("{}"),
                 );
                 McEvent::Reply {
                     id,

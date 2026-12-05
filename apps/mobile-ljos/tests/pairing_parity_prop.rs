@@ -598,8 +598,8 @@ impl Sut {
             prop_assert!(!phone.path.exists(), "a session is kept of nobody");
             prop_assert_eq!(phone.open_for(), "");
         }
-        for mc in 0..MCS {
-            prop_assert_eq!(self.world.sold(mc), m.sold[mc], "what {} sold", NAMES[mc]);
+        for (mc, name) in NAMES.iter().enumerate().take(MCS) {
+            prop_assert_eq!(self.world.sold(mc), m.sold[mc], "what {} sold", name);
         }
         // Those beside it: listed, each with the session it sold, on a
         // connection of its own.

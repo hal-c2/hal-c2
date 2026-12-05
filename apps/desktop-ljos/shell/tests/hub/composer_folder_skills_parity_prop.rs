@@ -242,17 +242,29 @@ impl Sut {
         );
     }
 
+    /// The refreshes not yet dealt with, by index in `calls`.
+    fn unanswered(&self) -> Vec<usize> {
+        let calls = self.hub.mc.calls.borrow();
+        (0..calls.len())
+            .filter(|&i| {
+                calls[i].1 == REFRESH && !self.held.contains(&i) && self.hub.mc.is_pending(i)
+            })
+            .collect()
+    }
+
     /// Reads, or holds, every refresh not yet dealt with; an answer may make
-    /// the composer ask again.
+    /// the composer ask again. A step asks for each folder at most once, so
+    /// more reads than folders means the composer keeps asking: fail with
+    /// what it still asks for rather than drain forever.
     fn answer_all(&mut self) {
-        loop {
-            let next = {
+        let mut budget = FOLDERS.len();
+        while let Some(index) = self.unanswered().first().copied() {
+            if budget == 0 {
                 let calls = self.hub.mc.calls.borrow();
-                (0..calls.len()).find(|&i| {
-                    calls[i].1 == REFRESH && !self.held.contains(&i) && self.hub.mc.is_pending(i)
-                })
-            };
-            let Some(index) = next else { break };
+                let left: Vec<&Json> = self.unanswered().iter().map(|&i| &calls[i].2).collect();
+                panic!("the composer keeps asking for folders: {left:?}");
+            }
+            budget -= 1;
             if self.holding {
                 self.held.push(index);
             } else {

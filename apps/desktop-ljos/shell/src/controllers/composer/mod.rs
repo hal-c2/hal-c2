@@ -196,9 +196,6 @@ pub struct Composer {
     /// (`dispatch_all`).
     own: HashMap<String, Vec<kept::OwnChange>>,
     after_own: HashMap<String, Vec<AfterOwn>>,
-    /// The threads whose oldest send waits for its images to be stored: it
-    /// goes past this client's own changes answered meanwhile, so they stay.
-    storing: HashSet<String>,
     /// This window's "Not connected: queue not resumed" toast, while it may
     /// still show.
     not_connected_toast: String,
@@ -422,7 +419,6 @@ impl Controller for Composer {
             setting_interaction: HashMap::new(),
             own: HashMap::new(),
             after_own: HashMap::new(),
-            storing: HashSet::new(),
             not_connected_toast: String::new(),
             queue_busy: HashSet::new(),
             page_id: String::new(),
@@ -1109,12 +1105,20 @@ impl Composer {
                 )
             })
             .collect();
-        // A send waiting for this client's own answers is made past every
-        // one of them when it goes, those the row already shows included.
+        // A queued send (one storing its images, or one behind another) is
+        // made past every one of this client's own changes when it goes,
+        // those the row already shows included, so they stay until the
+        // thread's queue is done.
+        let queued: HashSet<String> = kept::read(engine, |d| {
+            d.queues
+                .iter()
+                .filter(|(_, sends)| !sends.is_empty())
+                .map(|(key, _)| key.clone())
+                .collect()
+        });
         let waiting = &self.after_own;
-        let storing = &self.storing;
         self.own.retain(|key, changes| {
-            if storing.contains(key) || waiting.get(key).is_some_and(|sends| !sends.is_empty()) {
+            if queued.contains(key) || waiting.get(key).is_some_and(|sends| !sends.is_empty()) {
                 return true;
             }
             let revision = revisions.get(key).copied().flatten();

@@ -592,7 +592,9 @@ impl World {
         let shown = self.model.next_id - 1;
         match self.model.toasts.get(index) {
             Some(toast) => toast.id.clone(),
-            None if shown > 0 && index % 3 != 0 => format!("native:{}", index as u64 % shown + 1),
+            None if shown > 0 && !index.is_multiple_of(3) => {
+                format!("native:{}", index as u64 % shown + 1)
+            }
             None => "native:999".into(),
         }
     }

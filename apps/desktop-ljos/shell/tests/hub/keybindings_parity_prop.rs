@@ -240,9 +240,12 @@ proptest! {
         second in shortcut(),
     ) {
         let text = sequence(&first, mac);
-        if !text.is_empty() {
-            let (key, meta, ctrl, shift, alt) = pressed(&first, mac);
-            prop_assert!(meta || ctrl || alt);
+        // Every key drawn has a Qt name, so a key registers exactly when it
+        // holds a modifier other than Shift; the rest belong to the control.
+        let (key, meta, ctrl, shift, alt) = pressed(&first, mac);
+        if !(meta || ctrl || alt) {
+            prop_assert_eq!(&text, "");
+        } else {
             // Qt's portable Ctrl is Command on macOS, and its Meta is
             // Control; the names come in Qt's order.
             let mut expected = String::new();
@@ -290,7 +293,13 @@ proptest! {
         let letter = (0x41..=0x5a).contains(&code);
         prop_assume!(modifiers & qt::SHIFT == 0 || !printable || letter);
         let recorded = recorded_key(code, modifiers, mac);
-        prop_assume!(!recorded.is_empty());
+        // Every key drawn is one a keymap can record; with no modifier held
+        // it is typing, not a chord, and nothing is recorded.
+        if modifiers == 0 {
+            prop_assert_eq!(recorded, "");
+            return Ok(());
+        }
+        prop_assert!(!recorded.is_empty(), "{:#x} {:#x} dropped", code, modifiers);
         let parsed = parse_shortcut(&recorded);
         prop_assert!(parsed.is_some(), "{}", recorded);
         let parsed = parsed.unwrap();

@@ -304,7 +304,9 @@ impl Model {
                 if let Some(effort) = shown.effort {
                     self.kept.insert((shown.instance, shown.model), effort);
                 }
-                if shown.instance != self.base[self.open].instance {
+                // The send saves what it shows to the thread: another
+                // account by moving it, the same one by setting it.
+                if shown != self.base[self.open] {
                     self.base.insert(self.open, shown);
                 }
             }
@@ -416,7 +418,7 @@ impl Sut {
     }
 
     /// The MC takes every command not answered yet; a provider change moves
-    /// the thread, as the MC's projection does.
+    /// the thread, and a selection set saves it, as the MC's projection does.
     fn answer_all(&mut self) {
         loop {
             let next = {
@@ -425,7 +427,9 @@ impl Sut {
             };
             let Some(index) = next else { break };
             let command = self.hub.mc.calls.borrow()[index].2.clone();
-            if command["type"] == "provider.switch" {
+            if command["type"] == "provider.switch"
+                || command["type"] == "thread.model-selection.set"
+            {
                 let thread = command["threadId"].as_str().unwrap_or_default().to_owned();
                 self.move_thread(&thread, command["modelSelection"].clone());
             }

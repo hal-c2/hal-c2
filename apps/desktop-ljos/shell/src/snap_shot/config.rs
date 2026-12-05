@@ -1381,11 +1381,10 @@ mod tests {
     fn a_lua_capture_binding_is_still_replaced_not_a_conflict() {
         let source = "hl.bind(\"CTRL + SHIFT + 2\", hl.dsp.global(\"hal-c2:capture-window\"))\n";
         let replaced = edit(source, Format::HyprlandLua, "hal-c2", true, "Ctrl+Alt+K").unwrap();
-        assert!(!replaced.after.contains("SHIFT"), "{}", replaced.after);
-        assert!(
-            replaced.after.contains("CTRL + ALT + K"),
-            "{}",
-            replaced.after
+        // The old binding is gone and the new keys still capture.
+        assert_eq!(
+            replaced.after,
+            "\nhl.bind(\"CTRL + ALT + K\", hl.dsp.global(\"hal-c2:capture-window\"))\n"
         );
     }
 }

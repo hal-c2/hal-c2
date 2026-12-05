@@ -6,18 +6,16 @@
 //! the writes-in-flight commands do not exist; what remains is that a save
 //! writes only its own keys over what the file holds now.
 
-mod common;
-
 use std::rc::Rc;
 
-use common::shell;
+use hal_c2_shell::Launch;
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::mc::Disconnected;
+use ljos::App;
 use ljos::prelude::Engine;
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
 
-const EMPTY: &str = "import QtQuick\nItem {}\n";
 const KEYS: [&str; 3] = ["timestampFormat", "fontSizeInterface", "appearance"];
 const VALUES: [&str; 2] = ["one", "two"];
 
@@ -41,8 +39,17 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// A desktop on `path`: its own engine (its own view and watcher), with no
+/// QML, since only Settings is under test.
 fn desktop(path: &std::path::Path) -> (Engine, Settings) {
-    let (engine, _) = shell(EMPTY, Rc::new(Disconnected::default()));
+    let engine = App::new("test")
+        .register(hal_c2_shell::register)
+        .build_engine();
+    hal_c2_shell::start(
+        &engine,
+        &Launch::default(),
+        Rc::new(Disconnected::default()),
+    );
     let settings = Settings::of(&engine);
     settings.set_device_path(&engine, Some(path.to_owned()));
     (engine, settings)
@@ -95,10 +102,10 @@ proptest! {
                     }
                 }
                 Op::Restart(d) => {
-                    // A file that is gone cannot be read; the next save writes it.
-                    if file.is_none() { continue; }
+                    // A file that is gone reads as empty; the next save
+                    // writes only its own keys.
                     desks[d] = desktop(&path);
-                    base[d] = file.clone().unwrap();
+                    base[d] = file.clone().unwrap_or_default();
                 }
                 Op::Delete => {
                     let _ = std::fs::remove_file(&path);
@@ -166,6 +173,8 @@ enum Cmd {
         entry: usize,
         value: Option<usize>,
     },
+    /// The whole object removed, as against removing its last entry.
+    DropObject(usize),
     Restart(usize),
     Hear,
     Break,
@@ -179,6 +188,7 @@ fn cmd() -> impl Strategy<Value = Cmd> {
             .prop_map(|(d, key, value)| Cmd::Save { d, key, value }),
         3 => (0..2usize, 0..ENTRIES.len(), prop::option::weighted(0.8, 0..VALUES.len()))
             .prop_map(|(d, entry, value)| Cmd::SaveEntry { d, entry, value }),
+        1 => (0..2usize).prop_map(Cmd::DropObject),
         2 => (0..2usize).prop_map(Cmd::Restart),
         3 => Just(Cmd::Hear),
         2 => Just(Cmd::Break),
@@ -263,7 +273,7 @@ proptest! {
 
         for cmd in cmds {
             match cmd {
-                Cmd::Save { .. } | Cmd::SaveEntry { .. } => {
+                Cmd::Save { .. } | Cmd::SaveEntry { .. } | Cmd::DropObject(_) => {
                     let (d, mut next) = match cmd {
                         Cmd::Save { d, key, value } => {
                             let mut next = view[d].clone();
@@ -280,7 +290,16 @@ proptest! {
                                 Some(v) => { entries.insert(ENTRIES[entry].into(), json!(VALUES[v])); }
                                 None => { entries.remove(ENTRIES[entry]); }
                             }
-                            if entries.is_empty() { next.remove(OBJECT); } else { next.insert(OBJECT.into(), Value::Object(entries)); }
+                            // Removing the last known entry still sends the
+                            // object (empty, as Qt's SaveEntry does), so it
+                            // merges entry by entry and keeps what another
+                            // desktop added.
+                            next.insert(OBJECT.into(), Value::Object(entries));
+                            (d, next)
+                        }
+                        Cmd::DropObject(d) => {
+                            let mut next = view[d].clone();
+                            next.remove(OBJECT);
                             (d, next)
                         }
                         _ => unreachable!(),
@@ -343,6 +362,7 @@ proptest! {
             }
             for d in 0..2 {
                 prop_assert_eq!(desks[d].1.device(), view[d].clone());
+                prop_assert_eq!(desks[d].1.device_unreadable(), unreadable[d]);
             }
         }
     }

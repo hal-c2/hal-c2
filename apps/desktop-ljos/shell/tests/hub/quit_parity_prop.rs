@@ -501,6 +501,10 @@ impl World {
                     last = at;
                     at += cadence;
                 }
+                // Q stays down until the hold's end, repeats or not: what
+                // follows comes `duration` after the hold began.
+                self.advance((duration - last) / TICK);
+                self.check();
             }
             Op::QUp { unseen } => {
                 if !self.model.q {

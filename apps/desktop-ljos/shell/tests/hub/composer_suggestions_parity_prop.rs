@@ -27,20 +27,26 @@ const TEXTS: [&str; 11] = [
     "", "hello", "@", "@s", "@sr", "@m", "@ss", "@zz", "hello @", "hello @s", "hello@s",
 ];
 
-fn found(query: &str) -> usize {
+const ENTRIES: [(&str, &str); 2] = [("src", "directory"), ("src/main.cpp", "file")];
+
+/// The paths whose name holds `query`, sorted.
+fn found(query: &str) -> Vec<String> {
     let query = query.to_lowercase();
-    ["src", "main.cpp"]
+    let mut paths: Vec<String> = ENTRIES
         .iter()
-        .filter(|name| name.contains(&query))
-        .count()
+        .filter(|(path, _)| path.rsplit('/').next().unwrap_or(path).contains(&query))
+        .map(|(path, _)| (*path).to_owned())
+        .collect();
+    paths.sort();
+    paths
 }
 
 fn entries(query: &str) -> serde_json::Value {
-    let query = query.to_lowercase();
-    let all = [("src", "directory"), ("src/main.cpp", "file")];
+    let paths = found(query);
     json!(
-        all.iter()
-            .filter(|(path, _)| path.rsplit('/').next().unwrap_or(path).contains(&query))
+        ENTRIES
+            .iter()
+            .filter(|(path, _)| paths.iter().any(|p| p == path))
             .map(|(path, kind)| json!({"path": path, "kind": kind}))
             .collect::<Vec<_>>()
     )
@@ -72,12 +78,23 @@ struct Model {
     holding: bool,
     searched: String,
     answered: bool,
-    asked: usize,
+    /// The checkout each search asked in, in order.
+    asked: Vec<String>,
     online: bool,
     moves: usize,
 }
 
 impl Model {
+    /// The checkout the thread works in: the project's root, then each
+    /// worktree it moves to.
+    fn cwd(&self) -> String {
+        if self.moves > 0 {
+            format!("/work/worktrees/{}", self.moves)
+        } else {
+            "/w/p".to_owned()
+        }
+    }
+
     fn query(&self) -> Option<String> {
         trigger(&self.text, self.text.encode_utf16().count() as i64)
             .filter(|t| t.kind == "path")
@@ -93,7 +110,7 @@ impl Model {
         }
         self.searched = word;
         self.answered = !self.holding;
-        self.asked += 1;
+        self.asked.push(self.cwd());
     }
 }
 
@@ -111,7 +128,7 @@ impl World {
                 holding: false,
                 searched: String::new(),
                 answered: false,
-                asked: 0,
+                asked: Vec::new(),
                 online: true,
                 moves: 0,
             },
@@ -121,7 +138,7 @@ impl World {
     fn rows(&self, online: bool) {
         let mut row = thread_row("t1");
         if self.model.moves > 0 {
-            row[3]["worktreePath"] = json!(format!("/work/worktrees/{}", self.model.moves));
+            row[3]["worktreePath"] = json!(self.model.cwd());
         }
         self.hub.mc.frame(
             &self.hub.engine,
@@ -223,7 +240,17 @@ impl World {
         let m = &self.model;
         let shown = self.hub.published("composer");
         assert_eq!(shown["text"], m.text.as_str());
-        let count = shown["suggestions"].as_array().map_or(0, Vec::len);
+        let mut paths: Vec<String> = shown["suggestions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| {
+                let id = s["id"].as_str().unwrap_or_default();
+                id.splitn(3, ':').nth(2).unwrap_or(id).to_owned()
+            })
+            .collect();
+        paths.sort();
+        let count = paths.len();
         let empty = &shown["suggestionsEmptyText"];
         match m.query() {
             None => {
@@ -243,24 +270,25 @@ impl World {
                     assert_eq!((count, empty), (0, &json!(text)), "{shown}");
                 } else {
                     let found = found(&query);
-                    let expected = if found > 0 {
-                        json!(null)
-                    } else {
+                    let expected = if found.is_empty() {
                         json!(NOTHING)
+                    } else {
+                        json!(null)
                     };
-                    assert_eq!((count, empty), (found, &expected), "{shown}");
+                    assert_eq!((&paths, empty), (&found, &expected), "{shown}");
                 }
             }
         }
-        let asked = self
+        let asked: Vec<String> = self
             .hub
             .mc
             .calls
             .borrow()
             .iter()
             .filter(|(_, method, _)| method == SEARCH)
-            .count();
-        assert_eq!(asked, m.asked, "the searches the MC received");
+            .map(|(_, _, payload)| payload["cwd"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(asked, m.asked, "the searches the MC received, by checkout");
     }
 }
 
@@ -352,7 +380,11 @@ proptest! {
         providers_with_names(&hub);
         type_text(&hub, "fix /");
         let (all, _) = names_shown(&hub);
-        prop_assert!(all.contains(&"review".to_owned()), "{all:?}");
+        // The baseline offers the built-in model command and both
+        // configured skills, so a word that starts one must offer it.
+        for name in ["model", "review", "template"] {
+            prop_assert!(all.contains(&name.to_owned()), "{all:?} lacks {name}");
+        }
         prop_assert!(!all.contains(&"compact".to_owned()), "{all:?}");
         for word in words {
             let text = format!("{lead} /{word}");

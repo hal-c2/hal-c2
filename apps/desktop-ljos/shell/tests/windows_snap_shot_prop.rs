@@ -1,11 +1,13 @@
 //! Snap Shot on Windows (`WindowsSnapShot`) on a fake Windows. Shortcuts are
 //! bound, refused, released and lost; the shortcut is pressed with and
 //! without a window and over a cue; grabs answer, fail, overrun their
-//! deadline and answer late. At most one shortcut is held, and only while
-//! asked for; at most one grab runs; every press that starts or refuses a
-//! capture is answered exactly once, a late answer is never attached, and a
-//! capture plays only the cue the user chose. The port of mobile-qt's
-//! tests/prop/tst_WindowsSnapShotProp.cpp.
+//! deadline and answer late, even with an answer posted before the deadline
+//! and looked at after it, or after the next capture started. At most one
+//! shortcut is held, and only while asked for; at most one grab runs; a
+//! capture's deadline is set while it runs and cancelled when it ends; every
+//! press that starts or refuses a capture is answered exactly once, a late
+//! answer is never attached, and a capture plays only the cue the user chose.
+//! The port of mobile-qt's tests/prop/tst_WindowsSnapShotProp.cpp.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,9 +20,6 @@ use hal_c2_shell::snap_shot::{Backend, Event};
 use image::{Rgba, RgbaImage};
 use proptest::prelude::*;
 use serde_json::{Value, json};
-
-/// The deadline token the backend asks `After` for (windows.rs's DEADLINE).
-const DEADLINE: u64 = 1;
 
 fn shortcut_at(index: usize) -> Value {
     [
@@ -142,13 +141,21 @@ enum Op {
     /// The keyboard hook stops; a chord is not held by one.
     Lost,
     Press,
-    /// The capture's deadline passes.
+    /// The capture's deadline passes: the timer the backend set fires.
     Expire,
     /// The grab ends, with a picture (big or not) or a failure.
     Answer {
         ok: bool,
         big: bool,
     },
+    /// The grab ends and posts its answer, which waits for the app's next
+    /// look at its inbox.
+    Reply {
+        ok: bool,
+        big: bool,
+    },
+    /// The app looks at its inbox.
+    Look,
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -169,6 +176,8 @@ fn op() -> impl Strategy<Value = Op> {
         Just(Op::Expire),
         (any::<bool>(), any::<bool>()).prop_map(|(ok, big)| Op::Answer { ok, big }),
         (any::<bool>(), any::<bool>()).prop_map(|(ok, big)| Op::Answer { ok, big }),
+        (any::<bool>(), any::<bool>()).prop_map(|(ok, big)| Op::Reply { ok, big }),
+        Just(Op::Look),
     ]
 }
 
@@ -183,6 +192,8 @@ struct Model {
     held: bool,
     capturing: bool,
     running: bool,
+    /// The answer posted and not yet looked at: whether it has a picture.
+    queued: Option<bool>,
     attached: usize,
     failed: usize,
     flashes: usize,
@@ -196,6 +207,8 @@ struct Sut {
     attached: usize,
     failed: usize,
     too_big: usize,
+    /// The deadline timer the backend set and has not cancelled.
+    timer: Option<u64>,
 }
 
 impl Sut {
@@ -226,6 +239,7 @@ impl Sut {
             attached: 0,
             failed: 0,
             too_big: 0,
+            timer: None,
         }
     }
 
@@ -239,6 +253,11 @@ impl Sut {
                     }
                 }
                 Event::Failed(_) => self.failed += 1,
+                Event::After { token, .. } => {
+                    assert!(self.timer.is_none(), "one deadline at a time");
+                    self.timer = Some(token);
+                }
+                Event::Cancel(token) if self.timer == Some(token) => self.timer = None,
                 _ => {}
             }
         }
@@ -263,11 +282,47 @@ fn check(model: &Model, sut: &Sut) -> Result<(), TestCaseError> {
     }
     prop_assert_eq!(sut.backend.capturing(), model.capturing);
     prop_assert_eq!(machine.running, model.running);
+    prop_assert_eq!(
+        sut.timer.is_some(),
+        model.capturing,
+        "a deadline while capturing"
+    );
     prop_assert_eq!(sut.attached, model.attached);
     prop_assert_eq!(sut.failed, model.failed);
     prop_assert_eq!(machine.flashes, model.flashes);
     prop_assert_eq!(machine.flights, model.flights);
     Ok(())
+}
+
+impl Model {
+    /// The grab's answer reaches the app; without a capture waiting it is a
+    /// late one.
+    fn answer(&mut self, ok: bool) {
+        if !self.capturing {
+            return;
+        }
+        self.capturing = false;
+        if !ok {
+            self.failed += 1;
+        } else {
+            self.attached += 1;
+            if self.animations && self.system_animations {
+                self.flights += 1;
+            } else if self.flash {
+                self.flashes += 1;
+            }
+        }
+    }
+}
+
+/// What a grab posts when it ends.
+fn answer(ok: bool, big: bool) -> Signal {
+    if ok {
+        let width = if big { 5000 } else { 10 };
+        Signal::Grabbed(Some(RgbaImage::from_pixel(width, 10, Rgba([0, 0, 0, 255]))))
+    } else {
+        Signal::GrabFailed
+    }
 }
 
 fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
@@ -283,6 +338,7 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
         held: false,
         capturing: false,
         running: false,
+        queued: None,
         attached: 0,
         failed: 0,
         flashes: 0,
@@ -327,6 +383,9 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 if model.bound.is_some_and(|bound| bound != 2) {
                     model.held = false;
                 }
+                if let Some(ok) = model.queued.take() {
+                    model.answer(ok);
+                }
                 sut.inbox.post(Signal::WatchLost);
                 sut.arrive();
             }
@@ -343,32 +402,40 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 sut.count(events);
             }
             Op::Expire => {
+                // Only a timer the backend set can fire.
+                let Some(token) = sut.timer.take() else {
+                    continue;
+                };
+                // An answer posted before the deadline is not attached.
+                model.queued = None;
                 if model.capturing {
                     model.capturing = false;
                     model.failed += 1;
                 }
-                let events = sut.backend.timeout(DEADLINE);
+                let events = sut.backend.timeout(token);
                 sut.count(events);
+            }
+            Op::Reply { ok, big } => {
+                if !model.running || sut.machine.borrow().cancelled {
+                    continue;
+                }
+                model.running = false;
+                model.queued = Some(ok);
+                sut.machine.borrow_mut().running = false;
+                sut.inbox.post(answer(ok, big));
+            }
+            Op::Look => {
+                if let Some(ok) = model.queued.take() {
+                    model.answer(ok);
+                }
+                sut.arrive();
             }
             Op::Answer { ok, big } => {
                 if !model.running {
                     continue;
                 }
                 model.running = false;
-                // Without a capture waiting, the answer is a late one.
-                if model.capturing {
-                    model.capturing = false;
-                    if !ok {
-                        model.failed += 1;
-                    } else {
-                        model.attached += 1;
-                        if model.animations && model.system_animations {
-                            model.flights += 1;
-                        } else if model.flash {
-                            model.flashes += 1;
-                        }
-                    }
-                }
+                model.answer(ok);
                 // The grab ends; what the native one drops once cancelled is
                 // dropped here too.
                 let dropped = {
@@ -377,13 +444,7 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                     machine.cancelled
                 };
                 if !dropped {
-                    if ok {
-                        let width = if big { 5000 } else { 10 };
-                        let image = RgbaImage::from_pixel(width, 10, Rgba([0, 0, 0, 255]));
-                        sut.inbox.post(Signal::Grabbed(Some(image)));
-                    } else {
-                        sut.inbox.post(Signal::GrabFailed);
-                    }
+                    sut.inbox.post(answer(ok, big));
                     sut.arrive();
                 }
             }
@@ -401,5 +462,47 @@ proptest! {
         ops in proptest::collection::vec(op(), 1..60),
     ) {
         run(ops)?;
+    }
+}
+
+/// Answers that miss their capture, as plain cases through the same model.
+mod regressions {
+    use super::*;
+
+    /// An answer posted before the deadline and looked at after it is
+    /// dropped: the capture fails once, with nothing attached.
+    #[test]
+    fn an_answer_looked_at_after_the_deadline_is_dropped() {
+        run(vec![
+            Op::Press,
+            Op::Reply {
+                ok: true,
+                big: false,
+            },
+            Op::Expire,
+            Op::Look,
+        ])
+        .unwrap();
+    }
+
+    /// The answer of a grab that timed out does not become the next
+    /// capture's picture.
+    #[test]
+    fn a_timed_out_grabs_answer_is_not_the_next_captures_picture() {
+        run(vec![
+            Op::Press,
+            Op::Reply {
+                ok: true,
+                big: false,
+            },
+            Op::Expire,
+            Op::Press,
+            Op::Look,
+            Op::Answer {
+                ok: true,
+                big: false,
+            },
+        ])
+        .unwrap();
     }
 }

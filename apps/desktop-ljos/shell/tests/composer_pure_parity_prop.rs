@@ -19,9 +19,9 @@ fn obj(value: Value) -> Obj {
     value.as_object().cloned().unwrap_or_default()
 }
 
-fn pick<'a, T: Clone>(items: &'a [T]) -> impl Strategy<Value = T> + 'a
+fn pick<'a, T>(items: &'a [T]) -> impl Strategy<Value = T> + 'a
 where
-    T: std::fmt::Debug + 'static,
+    T: Clone + std::fmt::Debug + 'static,
 {
     prop::sample::select(items.to_vec())
 }

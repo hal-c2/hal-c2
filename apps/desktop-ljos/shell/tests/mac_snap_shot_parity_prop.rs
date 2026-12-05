@@ -3,7 +3,8 @@
 //! and revokes permissions behind the app's back, checks of them fail,
 //! shortcuts are bound, tried, refused and lost, captures finish, and the
 //! permission panel opens and closes. A shortcut is held exactly when it is
-//! asked for, what the app last read allows it and the system lets it; it is
+//! asked for, what the app last read allows it and the system lets it (a loss
+//! of a shortcut already let go of takes nothing away); it is
 //! never taken twice without letting go (nor let go of when not held); each
 //! capture ends once; the panel is open only while its permission was missing.
 //!
@@ -47,6 +48,9 @@ struct Machine {
     panel: bool,
     /// A capture was asked and not yet answered.
     asked_captures: usize,
+    /// macOS lost the held shortcut and the app has not heard yet: it lets
+    /// go of it when the app does, unless the app lets go first.
+    lost_queued: bool,
 }
 
 impl Machine {
@@ -83,6 +87,7 @@ impl MacPlatform for FakeMac {
             machine.wrong = true;
         }
         machine.held = false;
+        machine.lost_queued = false;
     }
     fn capture(&mut self, _include_text: bool) -> Option<Capture> {
         self.0.borrow_mut().asked_captures += 1;
@@ -114,7 +119,10 @@ impl MacPlatform for FakeMac {
 
 #[derive(Clone, Debug)]
 enum Op {
-    SetPermissions { screen: bool, accessibility: bool },
+    SetPermissions {
+        screen: bool,
+        accessibility: bool,
+    },
     SetReadable(bool),
     SetRefuses(bool),
     Refresh,
@@ -125,6 +133,9 @@ enum Op {
     Configure,
     Try(usize),
     Lost,
+    /// macOS loses the shortcut, and the app hears of it at its next look
+    /// at the inbox, after whatever comes first.
+    LostLater,
     Press,
     Shoot,
     TestCapture,
@@ -157,6 +168,7 @@ fn op() -> impl Strategy<Value = Op> {
         Just(Op::Configure),
         (0usize..3).prop_map(Op::Try),
         Just(Op::Lost),
+        Just(Op::LostLater),
         Just(Op::Press),
         Just(Op::Shoot),
         Just(Op::TestCapture),
@@ -178,10 +190,13 @@ struct Model {
     include_text: bool,
     asked: Option<usize>,
     held: bool,
+    /// A loss of the held shortcut waits in the inbox.
+    lost_queued: bool,
     watching: bool,
     /// The capture out, if any: true for a test capture.
     pending: Option<bool>,
-    ended: usize,
+    captured: usize,
+    failed: usize,
     tested: usize,
     presses: usize,
     panel: Option<&'static str>,
@@ -202,10 +217,18 @@ impl Model {
         }
     }
 
+    /// The held shortcut is let go: a loss still queued for it is moot.
+    fn let_go(&mut self) {
+        if self.held {
+            self.lost_queued = false;
+        }
+        self.held = false;
+    }
+
     /// What an unforced pass over the shortcut leaves.
     fn settle(&mut self) {
         if self.asked.is_none() || self.missing() {
-            self.held = false;
+            self.let_go();
         } else if !self.held {
             self.held = !self.refuses;
         }
@@ -213,7 +236,15 @@ impl Model {
 
     /// The shortcut is taken again even if held.
     fn retake(&mut self) {
+        self.let_go();
         self.held = self.asked.is_some() && !self.missing() && !self.refuses;
+    }
+
+    /// The app looks at its inbox: a queued loss takes the shortcut away.
+    fn arrive(&mut self) {
+        if std::mem::take(&mut self.lost_queued) {
+            self.held = false;
+        }
     }
 
     fn refresh(&mut self) {
@@ -238,7 +269,8 @@ struct Sut {
     machine: Rc<RefCell<Machine>>,
     backend: MacSnapShot,
     inbox: Inbox,
-    ended: usize,
+    captured: usize,
+    failed: usize,
     tested: usize,
     presses: usize,
 }
@@ -263,7 +295,8 @@ impl Sut {
             machine,
             backend,
             inbox,
-            ended: 0,
+            captured: 0,
+            failed: 0,
             tested: 0,
             presses: 0,
         }
@@ -272,11 +305,11 @@ impl Sut {
     fn count(&mut self, events: Vec<Event>) {
         for event in events {
             match event {
-                Event::Captured(_) => self.ended += 1,
+                Event::Captured(_) => self.captured += 1,
                 // The shortcut being lost says so through the same event.
                 Event::Failed(message) => {
                     if !message.contains("not available") && !message.contains("already used") {
-                        self.ended += 1;
+                        self.failed += 1;
                     }
                 }
                 Event::Tested(_) => self.tested += 1,
@@ -287,6 +320,13 @@ impl Sut {
     }
 
     fn arrive(&mut self) {
+        {
+            // The loss macOS queued lands with the app's look at it.
+            let mut machine = self.machine.borrow_mut();
+            if std::mem::take(&mut machine.lost_queued) {
+                machine.held = false;
+            }
+        }
         let events = self.backend.arrive();
         self.count(events);
     }
@@ -313,7 +353,8 @@ fn check(model: &Model, sut: &Sut) -> Result<(), TestCaseError> {
         prop_assert!(!shortcut.message.is_empty());
     }
     prop_assert_eq!(machine.asked_captures, model.pending.map_or(0, |_| 1));
-    prop_assert_eq!(sut.ended, model.ended);
+    prop_assert_eq!(sut.captured, model.captured);
+    prop_assert_eq!(sut.failed, model.failed);
     prop_assert_eq!(sut.tested, model.tested);
     prop_assert_eq!(sut.presses, model.presses);
     prop_assert_eq!(sut.backend.helper().open(), model.panel.is_some());
@@ -360,6 +401,7 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                     model.refresh();
                 }
                 model.watching = on;
+                model.arrive();
                 sut.backend.watch_permissions(on);
                 sut.arrive();
             }
@@ -370,6 +412,7 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                         model.settle();
                     }
                 }
+                model.arrive();
                 sut.backend.set_include_accessibility(on);
                 sut.arrive();
             }
@@ -396,6 +439,7 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 // Setup tries a shortcut: whatever is held comes back
                 // afterwards if it can.
                 if model.held {
+                    model.let_go();
                     model.held = !model.refuses;
                 }
                 let answer = sut
@@ -416,12 +460,24 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                     continue;
                 }
                 model.held = false;
+                model.lost_queued = false;
                 sut.machine.borrow_mut().held = false;
                 sut.inbox.post(Signal::WatchLost);
                 sut.arrive();
             }
+            Op::LostLater => {
+                // A loss of a shortcut let go of before the app hears of it
+                // cannot take away the one held after.
+                if !model.held || model.lost_queued {
+                    continue;
+                }
+                model.lost_queued = true;
+                sut.machine.borrow_mut().lost_queued = true;
+                sut.inbox.post(Signal::WatchLost);
+            }
             Op::Press => {
                 model.presses += 1;
+                model.arrive();
                 sut.inbox.post(Signal::Pressed);
                 sut.arrive();
             }
@@ -445,9 +501,12 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 };
                 if test {
                     model.tested += 1;
+                } else if ok {
+                    model.captured += 1;
                 } else {
-                    model.ended += 1;
+                    model.failed += 1;
                 }
+                model.arrive();
                 sut.machine.borrow_mut().asked_captures = 0;
                 let capture = if ok {
                     Capture {
@@ -472,6 +531,7 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 };
                 model.panel = (!model.has(permission)).then_some(permission);
                 model.refresh();
+                model.arrive();
                 sut.backend.allow(permission);
                 sut.arrive();
             }
@@ -480,11 +540,13 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 if model.panel.is_some_and(|permission| model.has(permission)) {
                     model.panel = None;
                 }
+                model.arrive();
                 sut.inbox.post(Signal::CheckHelper);
                 sut.arrive();
             }
             Op::PanelDismissed => {
                 model.panel = None;
+                model.arrive();
                 sut.inbox.post(Signal::HelperDismissed);
                 sut.arrive();
             }
@@ -524,6 +586,20 @@ mod regressions {
             Op::Refresh,
             Op::Lost,
             Op::IncludeText(false),
+        ])
+        .unwrap();
+    }
+
+    /// A loss macOS queued for a shortcut replaced before the app heard of
+    /// it leaves the replacement held, and releasing it lets it go.
+    #[test]
+    fn a_stale_loss_does_not_take_away_the_replacement() {
+        run(vec![
+            Op::Bind(1),
+            Op::LostLater,
+            Op::Bind(2),
+            Op::Press,
+            Op::Release,
         ])
         .unwrap();
     }

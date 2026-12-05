@@ -129,14 +129,14 @@ impl World {
     fn snapshot(&mut self) {
         self.rev += 1;
         let mut rows = Vec::new();
-        for which in 0..2 {
-            let mut row = json!({"id": PROJECTS[which], "title": PROJECTS[which],
-                "workspaceRoot": format!("/work/{}", PROJECTS[which]),
+        for (project, flag) in PROJECTS.iter().zip(self.flags) {
+            let mut row = json!({"id": project, "title": project,
+                "workspaceRoot": format!("/work/{project}"),
                 "createdAt": AT, "updatedAt": AT, "scripts": [script()]});
-            if let Some(flag) = self.flags[which] {
+            if let Some(flag) = flag {
                 row["trusted"] = json!(flag);
             }
-            rows.push(json!(["a", PROJECTS[which], "project", row]));
+            rows.push(json!(["a", project, "project", row]));
         }
         for which in 0..3 {
             rows.push(json!(["a", THREADS[which], "thread", {

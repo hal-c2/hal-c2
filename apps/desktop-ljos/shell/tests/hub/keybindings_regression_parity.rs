@@ -66,16 +66,35 @@ fn removes(hub: &Hub) -> Vec<Json> {
 #[test]
 fn a_row_removes_the_rule_as_written() {
     let (hub, keymap) = linux();
-    push(
-        &hub,
-        json!([{"command": "thread.next", "key": "shift+mod+y"}]),
-    );
+    let rules = json!([{"command": "thread.next", "key": "shift+mod+y"}]);
+    push(&hub, rules.clone());
     assert_eq!(keymap.custom_count(), 1);
     let shown = row(&keymap, "thread.next", "mod+shift+y");
     keymap.remove(&hub.engine, &shown);
+    let asked = removes(&hub);
     assert_eq!(
-        removes(&hub),
+        asked,
         [json!({"command": "thread.next", "key": "shift+mod+y"})]
+    );
+    // The MC drops the rules equal to the one asked for, answers and
+    // publishes what is left: the rule is gone from the keymap too.
+    let kept: Vec<Json> = rules
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| **rule != asked[0])
+        .cloned()
+        .collect();
+    hub.mc
+        .answer(&hub.engine, REMOVE, Ok(json!({"rules": kept.clone()})));
+    push(&hub, Json::Array(kept));
+    assert_eq!(keymap.custom_count(), 0);
+    assert!(
+        !keymap
+            .rows()
+            .iter()
+            .any(|r| r["command"] == "thread.next" && r["key"] == "mod+shift+y"),
+        "the removed rule still binds"
     );
 }
 
@@ -100,6 +119,7 @@ fn saving_changes_only_when_it_does() {
 
     hub.mc.answer(&hub.engine, REMOVE, Ok(json!({})));
     assert!(keymap.saving());
+    assert_eq!(saving.get(), 1);
     hub.mc.answer(&hub.engine, REMOVE, Ok(json!({})));
     assert!(!keymap.saving());
     assert_eq!(saving.get(), 2);

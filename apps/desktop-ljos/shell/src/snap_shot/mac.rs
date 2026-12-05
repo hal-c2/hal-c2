@@ -95,7 +95,9 @@ pub struct SettingsWindow {
 pub enum Signal {
     /// The capture shortcut was pressed.
     Pressed,
-    /// macOS stopped letting the shortcut's keys through.
+    /// macOS stopped letting the shortcut's keys through. One still queued
+    /// when its shortcut is let go belongs to that registration and is
+    /// dropped: it cannot take away the next one.
     WatchLost,
     /// The user closed the helper panel.
     HelperDismissed,
@@ -134,6 +136,13 @@ impl Inbox {
         }
     }
 
+    /// Drops the losses queued for a registration just let go.
+    fn forget_lost(&self) {
+        if let Ok(mut signals) = self.signals.lock() {
+            signals.retain(|signal| !matches!(signal, Signal::WatchLost));
+        }
+    }
+
     fn take(&self) -> Vec<Signal> {
         self.signals
             .lock()
@@ -158,7 +167,8 @@ pub trait MacPlatform {
     fn watch_pair(&mut self, modifier: &str) -> bool;
     /// Holds a key chord ({key, metaKey, ...}) as a hot key.
     fn hold_chord(&mut self, shortcut: &Json) -> bool;
-    /// Lets the watched pair or held chord go.
+    /// Lets the watched pair or held chord go; no [`Signal::WatchLost`] for
+    /// it is posted once this returns.
     fn let_go(&mut self);
     /// Captures the window in front: the capture now, or none when it
     /// arrives later as [`Signal::Captured`].
@@ -471,6 +481,7 @@ impl MacSnapShot {
     fn let_go(&mut self) {
         if self.holding {
             self.platform.let_go();
+            self.inbox.forget_lost();
         }
         self.holding = false;
     }
@@ -753,6 +764,7 @@ impl Backend for MacSnapShot {
         };
         if available {
             self.platform.let_go();
+            self.inbox.forget_lost();
         }
         if was_holding {
             self.apply(true);

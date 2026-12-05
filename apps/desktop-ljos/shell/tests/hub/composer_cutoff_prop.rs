@@ -4,7 +4,9 @@
 //! connection under the one in flight, having got it or not. Each prompt
 //! reaches the MC once, or comes back as the draft (or behind a toast when
 //! the draft has newer typing), unless a newer user message from elsewhere
-//! is in the thread by then: the user moved on, so it is dropped.
+//! is in the thread by then: the user moved on, so it is dropped. Each send
+//! is measured from the user message before it: the thread's newest as it
+//! was sent, or, once the send ahead of it is taken, that one.
 
 use std::collections::VecDeque;
 
@@ -49,8 +51,9 @@ fn op() -> impl Strategy<Value = Op> {
 #[derive(Clone, Debug)]
 struct Sent {
     text: String,
-    /// A newer user message from elsewhere reached the thread after it.
-    superseded: bool,
+    /// The user message it follows: it comes back only while that is still
+    /// the thread's newest.
+    after: String,
 }
 
 struct World {
@@ -66,6 +69,9 @@ struct World {
     dispatched: Vec<String>,
     /// The clock of the thread's messages, in seconds.
     clock: u32,
+    /// The thread's newest user message, other than the sends cut off
+    /// (empty while it has none).
+    newest: String,
 }
 
 fn at(clock: u32) -> String {
@@ -87,6 +93,7 @@ impl World {
             typed: 0,
             dispatched: Vec::new(),
             clock: 0,
+            newest: String::new(),
         }
     }
 
@@ -129,7 +136,7 @@ impl World {
                 self.draft.clear();
                 self.queue.push_back(Sent {
                     text,
-                    superseded: false,
+                    after: self.newest.clone(),
                 });
                 if self.queue.len() == 1 {
                     self.dispatched.push(self.queue[0].text.clone());
@@ -147,6 +154,11 @@ impl World {
                 let sent = self.queue.pop_front().expect("a send in flight");
                 self.land(&id, &sent.text, "user");
                 self.hub.mc.reply(&self.hub.engine, index, Ok(json!({})));
+                // The sends behind it follow it in the thread now.
+                self.newest = id;
+                for sent in &mut self.queue {
+                    sent.after = self.newest.clone();
+                }
                 if let Some(next) = self.queue.front() {
                     self.dispatched.push(next.text.clone());
                 }
@@ -173,9 +185,12 @@ impl World {
                 let back: Vec<&Sent> = cut
                     .iter()
                     .enumerate()
-                    .filter(|(i, sent)| !(received && *i == 0) && !sent.superseded)
+                    .filter(|(i, sent)| !(received && *i == 0) && sent.after == self.newest)
                     .map(|(_, sent)| sent)
                     .collect();
+                if received {
+                    self.newest = id;
+                }
                 if back.is_empty() {
                     return;
                 }
@@ -190,20 +205,11 @@ impl World {
                     self.offers += 1;
                 }
             }
-            // Not with sends queued behind the one in flight: when that one is
-            // taken the sends behind are measured from it, which is newer than
-            // the message from elsewhere, so they are restored rather than
-            // dropped (found by this property; see the report).
             Op::Elsewhere => {
-                if self.queue.len() > 1 {
-                    return;
-                }
                 self.clock += 1;
                 let id = format!("elsewhere-{}", self.clock);
                 self.land(&id, "from another device", "user");
-                for sent in &mut self.queue {
-                    sent.superseded = true;
-                }
+                self.newest = id;
             }
         }
     }

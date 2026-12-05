@@ -299,6 +299,11 @@ struct SidebarModel {
     dismissed: HashSet<String>,
     notice: Option<Notice>,
     deadline: Option<i64>,
+    /// Worked out without `notice`, for the success notice: the first
+    /// providers' latest check, and every set of succeeded updates past it
+    /// seen so far.
+    cutoff: Option<&'static str>,
+    successes: HashSet<Vec<(&'static str, &'static str, &'static str)>>,
 }
 
 impl SidebarModel {
@@ -331,6 +336,51 @@ impl SidebarModel {
 struct SidebarSut {
     sidebar: Sidebar,
     now: i64,
+}
+
+/// The success notice by its own rules, not `notice`'s: none while an
+/// update runs or for a success finished before the providers were first
+/// checked; and a new set of successes past that, with nothing else past it
+/// to announce, shows at once with its own few seconds.
+fn check_success(model: &mut SidebarModel, sut: &SidebarSut) -> Result<(), TestCaseError> {
+    if model.cutoff.is_none() {
+        model.cutoff = model.specs.values().map(|spec| spec.checked_at).max();
+    }
+    let cutoff = model.cutoff.unwrap_or_default();
+    let past = |spec: &ProviderSpec| spec.finished_at >= cutoff;
+    let running = model.specs.values().any(|spec| spec.status == "running");
+    let succeeded: Vec<_> = model
+        .specs
+        .iter()
+        .filter(|(_, spec)| spec.status == "succeeded" && past(spec))
+        .map(|(driver, spec)| (*driver, spec.finished_at, spec.message))
+        .collect();
+    let others = model
+        .specs
+        .values()
+        .any(|spec| matches!(spec.status, "failed" | "unchanged") && past(spec));
+    let shown = sut.sidebar.current().as_ref();
+    let success = shown.is_some_and(|notice| notice.tone == "success");
+    if running || succeeded.is_empty() {
+        prop_assert!(!success, "a success shown with none to show: {:?}", shown);
+        prop_assert_eq!(sut.sidebar.deadline(), None);
+    }
+    let fresh = !succeeded.is_empty() && model.successes.insert(succeeded.clone());
+    if fresh && !running && !others {
+        let shown = shown.expect("a new success is shown");
+        prop_assert_eq!(shown.tone.as_str(), "success");
+        prop_assert_eq!(
+            shown.title.clone(),
+            match succeeded.len() {
+                1 if succeeded[0].0 == "codex" => "Codex updated".to_owned(),
+                1 => "Claude updated".to_owned(),
+                n => format!("{n} providers updated"),
+            }
+        );
+        prop_assert!(!shown.dismissible);
+        prop_assert_eq!(sut.sidebar.deadline(), Some(at(model.now + 3_000)));
+    }
+    Ok(())
 }
 
 fn check_sidebar(expected: &SidebarModel, sut: &SidebarSut) -> Result<(), TestCaseError> {
@@ -426,6 +476,7 @@ fn run_sidebar(
             sut.sidebar.expire(at(sut.now));
         }
     }
+    check_success(model, sut)?;
     check_sidebar(model, sut)
 }
 

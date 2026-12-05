@@ -204,20 +204,24 @@ proptest! {
             prop_assert!(at.windows(2).all(|w| w[1] == w[0] + 1), "dragged folders are apart: {next:?}");
             let in_order: Vec<String> = order.iter().filter(|k| dragged.contains(k)).cloned().collect();
             prop_assert_eq!(&dragged, &in_order);
+            // Beside the target's first folder: after it when the drag came
+            // from above it (a dragged folder preceded it), before it otherwise.
             let (first, last) = (at[0], at[at.len() - 1]);
-            let beside = (first > 0 && target.contains(&next[first - 1]))
-                || (last + 1 < next.len() && target.contains(&next[last + 1]));
-            prop_assert!(beside, "dragged folders are not beside a target: {next:?}");
+            let anchor = order.iter().position(|k| target.contains(k)).unwrap();
+            let downward = dragged.iter().any(|k| order.iter().position(|o| o == k).unwrap() < anchor);
+            let landed = next.iter().position(|n| *n == order[anchor]).unwrap();
+            if downward {
+                prop_assert_eq!(first, landed + 1, "not dropped after {}: {:?}", &order[anchor], &next);
+            } else {
+                prop_assert_eq!(last + 1, landed, "not dropped before {}: {:?}", &order[anchor], &next);
+            }
         }
     }
 
-    /// "clampThreadPreviewCount": within 1..15, and a count in range stays.
+    /// "clampThreadPreviewCount": saturates to 1..15, as `std::clamp` does.
     #[test]
     fn the_preview_count_clamps_to_one_through_fifteen(count in -1000i64..1000) {
         let clamped = clamp_thread_preview_count(count);
-        prop_assert!((1..=15).contains(&clamped));
-        if (1..=15).contains(&count) {
-            prop_assert_eq!(clamped, count);
-        }
+        prop_assert_eq!(clamped, count.clamp(1, 15));
     }
 }

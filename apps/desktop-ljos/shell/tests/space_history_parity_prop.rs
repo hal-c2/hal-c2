@@ -69,10 +69,13 @@ struct World {
     versions: HashMap<&'static str, Vec<i64>>,
     seq: i64,
     shown: String,
-    /// Reads asked for and not yet answered, the one on screen, and whether it came.
-    reads: Vec<i64>,
+    /// Reads asked for and not yet answered (each read's id and the version
+    /// it asked for), the one on screen, the version it asked for, and
+    /// whether it came.
+    reads: Vec<(i64, i64)>,
     next_read: i64,
     reading: i64,
+    reading_version: i64,
     arrived: bool,
     // The history and what is out.
     history: History,
@@ -117,6 +120,7 @@ impl World {
             reads: Vec::new(),
             next_read: 0,
             reading: -1,
+            reading_version: -1,
             arrived: false,
             history: History::new(),
             address: RefCell::new(String::new()),
@@ -179,6 +183,12 @@ impl World {
         assert_eq!(self.history.reading(), self.reading >= 0);
         assert_eq!(self.history.version().is_empty(), !self.arrived);
         assert_eq!(self.blocks().len(), usize::from(self.arrived));
+        if self.arrived {
+            // The version on screen is the latest read's, not a late one's.
+            let version = self.history.version();
+            assert_eq!(version["version"], json!(self.reading_version));
+            assert_eq!(version["title"], json!(format!("Read {}", self.reading)));
+        }
         // The image of the version being read wants an address only while it is read.
         let images = self.history.images_read();
         assert_eq!(
@@ -217,6 +227,10 @@ impl World {
             self.history.receive(waiting.token, &waiting.answer)
         };
         self.ask(next);
+        // An answer to something since replaced changes nothing.
+        if !live {
+            assert_eq!(self.rows(), held);
+        }
         if keeps {
             assert!(self.rows().len() >= held.len());
         }
@@ -285,8 +299,9 @@ impl World {
                 if self.shown.is_empty() {
                     return;
                 }
-                self.reads.push(self.next_read);
+                self.reads.push((self.next_read, pick as i64));
                 self.reading = self.next_read;
+                self.reading_version = pick as i64;
                 self.arrived = false;
                 let request = self.history.read(pick as i64);
                 self.read_tokens.insert(self.next_read, request.token);
@@ -311,7 +326,7 @@ impl World {
                     return;
                 }
                 let at = pick % self.reads.len();
-                let read = self.reads.remove(at);
+                let (read, version) = self.reads.remove(at);
                 if read == self.reading {
                     self.arrived = !refuse;
                     if refuse {
@@ -323,9 +338,9 @@ impl World {
                     self.history.failed_version(token);
                 } else {
                     let answer = json!({
-                        "version": read,
+                        "version": version,
                         "at": "2026-09-23T10:00:00Z",
-                        "title": "Roadmap",
+                        "title": format!("Read {read}"),
                         "blocks": [{"id": "b1", "kind": "image", "imageId": IMAGE}],
                     });
                     self.history

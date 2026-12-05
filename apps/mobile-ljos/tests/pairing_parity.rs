@@ -208,10 +208,12 @@ fn an_address_is_completed_with_a_scheme() {
     }
 }
 
-// An address typed without a scheme is tried over HTTPS, then plain HTTP,
-// and the phone is paired at the one that answered.
+// An address typed without a scheme hands the exchange both HTTPS and plain
+// HTTP, and the phone is paired at the origin the exchange says answered.
+// The exchange trying each in turn is `an_origin_that_does_not_answer_passes_to_the_next`
+// in apps/desktop-ljos/mc/tests/pairing.rs, against a fake MC over sockets.
 #[test]
-fn an_address_without_a_scheme_falls_back_to_http() {
+fn an_address_without_a_scheme_tries_https_then_http() {
     let home = Home::new();
     let tried = Arc::new(AtomicUsize::new(0));
     let seen = tried.clone();
@@ -650,8 +652,14 @@ fn a_forget_that_fails_keeps_a_pairing_in_flight() {
     rig.home.writable(true);
     assert!(rig.phone.text("error").contains("could not be forgotten"));
     assert_eq!(rig.phone.phase(), "pairing");
-    rig.world.release(1, 0, true);
+
+    // The pairing finishes: the second lands beside the first, which stays
+    // the shell's.
+    rig.world.release(1, 0, false);
     rig.phone.settle(0);
+    assert_eq!(rig.beside(), ["env-b"]);
+    assert_eq!(rig.kept().expect("kept")["environmentId"], "env-a");
+    assert_eq!(rig.phone.open_for(), "env-a");
 }
 
 // A session that cannot be saved on the device is not reported as paired:

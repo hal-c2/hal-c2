@@ -4,6 +4,9 @@
 //! the record file damaged as a crash leaves it, and no credential in any
 //! file), with the two regressions that property found.
 
+// A disk that stops taking writes is a Unix permission bit here.
+#![cfg(unix)]
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -101,6 +104,22 @@ impl Records {
     }
 }
 
+/// Whether taking a directory's write bit stops writes into it: not for
+/// root (or a CAP_DAC_OVERRIDE container), where the cases that need a disk
+/// that takes no writes skip rather than pass on a write that went through.
+fn locking_holds() -> bool {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let records = Records(dir.path().join("probe"));
+    std::fs::create_dir_all(&records.0).unwrap();
+    records.lock(true);
+    let wrote = std::fs::write(records.0.join("probe"), b"").is_ok();
+    records.lock(false);
+    if wrote {
+        eprintln!("skipped: a directory without its write bit still takes writes here (root?)");
+    }
+    !wrote
+}
+
 impl Drop for Records {
     fn drop(&mut self) {
         self.lock(false);
@@ -138,6 +157,9 @@ proptest! {
     fn the_catalog_lists_what_was_saved_sets_a_damaged_file_aside_and_keeps_credentials_off_disk(
         ops in prop::collection::vec(op(), 1..40),
     ) {
+        if !locking_holds() {
+            return Ok(());
+        }
         let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let records = Records(home.path().join("records"));
         std::fs::create_dir_all(&records.0).unwrap();
@@ -303,6 +325,9 @@ fn locked_catalog() -> (
 
 #[test]
 fn one_not_saved_again_keeps_its_credential() {
+    if !locking_holds() {
+        return;
+    }
     let (_dir, records, _keys, mut catalog) = locked_catalog();
     let studio = environment("studio", "Studio", true);
     catalog.save(studio.clone(), "first").unwrap();
@@ -315,6 +340,9 @@ fn one_not_saved_again_keeps_its_credential() {
 
 #[test]
 fn one_not_saved_again_on_an_unreadable_keyring_keeps_a_credential() {
+    if !locking_holds() {
+        return;
+    }
     let (_dir, records, keys, mut catalog) = locked_catalog();
     let studio = environment("studio", "Studio", true);
     catalog.save(studio.clone(), "first").unwrap();

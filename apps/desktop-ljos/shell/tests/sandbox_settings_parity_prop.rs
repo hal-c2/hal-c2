@@ -233,6 +233,24 @@ impl Model {
         }
     }
 
+    /// The MC's operation ends; on the page, an outcome it asked for may
+    /// want a yes, and the status is read again.
+    fn finish(&mut self, outcome: Outcome) {
+        self.mc_operation.running = false;
+        self.mc_operation.outcome = outcome;
+        if self.open {
+            self.shown = self.mc_operation.clone();
+            if !self.asked_for.is_empty() && self.asked_for == self.mc_operation.name {
+                self.asked_for.clear();
+                if asks(outcome) {
+                    self.confirm = self.mc_operation.name.clone();
+                    self.drain = named(outcome);
+                }
+            }
+            self.ask();
+        }
+    }
+
     fn ask(&mut self) {
         self.loading = true;
         self.asked += 1;
@@ -471,6 +489,26 @@ impl World {
     fn run_count(&self) -> usize {
         self.runs.len()
     }
+
+    fn read_count(&self) -> usize {
+        self.mc
+            .calls
+            .borrow()
+            .iter()
+            .filter(|call| call.1 == "server.getOpenShellStatus")
+            .count()
+    }
+
+    /// Answers the status reads out, unless the MC holds them, and nothing
+    /// else: a run still waiting for its reply stays waiting.
+    fn answer_reads(&self) {
+        if self.holding {
+            return;
+        }
+        while let Some(index) = self.mc.pending("server.getOpenShellStatus") {
+            self.reply_read(index);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -494,6 +532,9 @@ enum Step {
     Elsewhere(&'static str),
     Missed(&'static str, Outcome, Answer),
     Finish(Outcome),
+    /// The user runs an operation, and the MC says it ran and ended before
+    /// its reply names the run.
+    FramesFirst(&'static str, Outcome),
     Confirm,
     Cancel,
 }
@@ -527,6 +568,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => operation().prop_map(Step::Elsewhere),
         1 => (operation(), ending(), answer()).prop_map(|(o, e, a)| Step::Missed(o, e, a)),
         2 => ending().prop_map(Step::Finish),
+        1 => (operation(), ending()).prop_map(|(o, e)| Step::FramesFirst(o, e)),
         1 => Just(Step::Confirm),
         1 => Just(Step::Cancel),
     ]
@@ -798,23 +840,56 @@ fn run_step(model: &mut Model, world: &mut World, step: &Step) -> Result<(), Tes
             if !model.mc_operation.running {
                 return Ok(());
             }
-            model.mc_operation.running = false;
-            model.mc_operation.outcome = *outcome;
-            if model.open {
-                model.shown = model.mc_operation.clone();
-                if !model.asked_for.is_empty() && model.asked_for == model.mc_operation.name {
-                    model.asked_for.clear();
-                    if asks(*outcome) {
-                        model.confirm = model.mc_operation.name.clone();
-                        model.drain = named(*outcome);
-                    }
-                }
-                model.ask();
-            }
+            model.finish(*outcome);
+            let reads = world.read_count();
             let mut ended = world.operation.clone();
             ended.running = false;
             ended.outcome = *outcome;
             world.emit(ended);
+            world.pump();
+            check(model, world, step)?;
+            // The status is read once for the run's end, on the page.
+            prop_assert_eq!(world.read_count(), reads + usize::from(model.open));
+            return Ok(());
+        }
+        Step::FramesFirst(operation, outcome) => {
+            // Finish is the control: there the reply lands first.
+            if !model.runs(operation) {
+                return Ok(());
+            }
+            model.run(operation);
+            model.finish(*outcome);
+            let reads = world.read_count();
+            let before = world.run_count();
+            world.dispatch("sandboxSettings.run", json!({"operation": operation}));
+            let index = world
+                .mc
+                .pending("server.runOpenShellOperation")
+                .expect("the run goes to the MC");
+            world.runs.push(world.mc.calls.borrow()[index].2.clone());
+            let started = world.start(operation);
+            world.emit(started.clone());
+            let mut ended = started.clone();
+            ended.running = false;
+            ended.outcome = *outcome;
+            world.emit(ended);
+            world.answer_reads();
+            // The run is not named yet: the page shows the frame and reads
+            // the status for its end, but stays busy and asks nothing.
+            let mut waiting = model.expected();
+            waiting["busy"] = json!(true);
+            waiting["confirm"] = json!(false);
+            prop_assert_eq!(world.shown(), waiting, "before the reply of {:?}", step);
+            prop_assert_eq!(world.read_count(), reads + 1);
+            world
+                .mc
+                .reply(&world.engine, index, Ok(operation_json(&started)));
+            world.pump();
+            check(model, world, step)?;
+            prop_assert_eq!(world.read_count(), reads + 1);
+            prop_assert_eq!(world.run_count(), before + 1);
+            prop_assert_eq!(world.runs.last().unwrap(), &json!({"operation": operation}));
+            return Ok(());
         }
         Step::Confirm => {
             let confirm = model.confirm.clone();

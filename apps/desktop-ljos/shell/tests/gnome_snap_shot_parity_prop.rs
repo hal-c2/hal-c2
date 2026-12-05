@@ -184,15 +184,22 @@ impl Sut {
         gnome::metadata(&self.target()).map_or(0.0, |found| found.version)
     }
 
-    fn backups(&self) -> usize {
-        fs::read_dir(self.home.path().join("hal-c2/extension-backups"))
+    /// The versions kept under capture-*/<UUID>/, lowest first; a backup
+    /// without the extension in it counts as version 0.
+    fn backups(&self) -> Vec<f64> {
+        let mut kept: Vec<f64> = fs::read_dir(self.home.path().join("hal-c2/extension-backups"))
             .map(|entries| {
                 entries
                     .flatten()
                     .filter(|entry| entry.file_name().to_string_lossy().starts_with("capture-"))
-                    .count()
+                    .map(|entry| {
+                        gnome::metadata(&entry.path().join(UUID)).map_or(0.0, |found| found.version)
+                    })
+                    .collect()
             })
-            .unwrap_or(0)
+            .unwrap_or_default();
+        kept.sort_by(f64::total_cmp);
+        kept
     }
 }
 
@@ -277,7 +284,8 @@ struct Model {
     enabling: bool,
     working: bool,
     installed: f64,
-    backups: usize,
+    /// The versions an install replaced, lowest first.
+    backups: Vec<f64>,
     setup_failed: usize,
     capturing: bool,
     captured: usize,
@@ -328,7 +336,8 @@ impl Model {
                     return self.settled(true);
                 }
                 if self.installed != 0.0 {
-                    self.backups += 1;
+                    self.backups.push(self.installed);
+                    self.backups.sort_by(f64::total_cmp);
                 }
                 self.installed = BUNDLED;
                 self.settled(false);
@@ -349,7 +358,7 @@ fn check(model: &Model, sut: &Sut) -> Result<(), TestCaseError> {
         model.working || (model.status.is_some() && model.inspects > 0)
     );
     prop_assert_eq!(sut.installed(), model.installed);
-    prop_assert_eq!(sut.backups(), model.backups);
+    prop_assert_eq!(sut.backups(), model.backups.clone());
     prop_assert_eq!(sut.setup_failed, model.setup_failed);
     prop_assert_eq!(shell.captures, usize::from(model.capturing));
     prop_assert_eq!(shell.enables, usize::from(model.enabling));
@@ -377,7 +386,7 @@ fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
         enabling: false,
         working: false,
         installed: 0.0,
-        backups: 0,
+        backups: Vec::new(),
         setup_failed: 0,
         capturing: false,
         captured: 0,

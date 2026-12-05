@@ -102,6 +102,10 @@ pub(crate) enum HttpCall {
     Post { path: String, body: Value },
     /// GETs JSON from `path`, with the access token.
     Get { path: String },
+    /// POSTs `/api/auth/session/renew` with the access token, bounded like
+    /// an attempt's own requests: a reconnect waits on it, and one the MC
+    /// never answers must not keep the client from connecting.
+    Renew,
     /// POSTs bytes to a signed URL; the URL is its own authorization.
     Upload {
         relative_url: String,
