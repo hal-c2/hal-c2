@@ -40,6 +40,9 @@ pub struct FakeFiles {
     downloads: Arc<Mutex<Downloads>>,
     /// The name searches (projects.searchEntries) the MC has received.
     pub searches: usize,
+    /// Files a name search finds whatever its query, as the MC's fuzzy
+    /// matching (files/search.feature) may.
+    pub found: BTreeSet<String>,
     /// A file larger than the MC reads whole, by its full size in bytes.
     pub truncated: HashMap<String, i64>,
     /// The machine's folders, absolute, for filesystem.browse; "~" is
@@ -64,6 +67,7 @@ impl Default for FakeFiles {
             unsignable: String::new(),
             downloads: Arc::default(),
             searches: 0,
+            found: BTreeSet::new(),
             truncated: HashMap::new(),
             home: "/home/sam".into(),
             folders: BTreeSet::new(),
@@ -332,7 +336,7 @@ fn extension(mc: &mut FakeMc) {
             for key in fake.files.keys() {
                 for path in with_folders(key) {
                     // The MC's rank: by name, else anywhere in the path.
-                    if path.to_lowercase().contains(&query) {
+                    if path.to_lowercase().contains(&query) || fake.found.contains(key) {
                         matches.insert(path);
                     }
                 }

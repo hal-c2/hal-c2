@@ -192,6 +192,26 @@ mobile/composer.feature: The user picks the model's other options from the compo
 mobile/composer.feature: The user removes an attachment from the draft
 mobile/composer.feature: The user stops the agent from the composer
 mobile/composer.feature: Typing after dictation reaches the draft
+mobile/files.feature: A file opens in the view that suits it [demo.mp4, preview]
+mobile/files.feature: A file opens in the view that suits it [index.html, preview]
+mobile/files.feature: A file opens in the view that suits it [shot.png, preview]
+mobile/files.feature: A file opens in the view that suits it [song.mp3, preview]
+mobile/files.feature: A file opens in the view that suits it [src/cart.ts, source]
+mobile/files.feature: A file search lists the files the MC's search found [cart total]
+mobile/files.feature: A file search lists the files the MC's search found [cart totla]
+mobile/files.feature: A file search lists the files the MC's search found [crttl]
+mobile/files.feature: A file search lists the files the MC's search found [src cart]
+mobile/files.feature: A file search lists the files the MC's search found [total]
+mobile/files.feature: Media files open in a native preview [demo.mp4, a playable video]
+mobile/files.feature: Media files open in a native preview [index.html, a web page]
+mobile/files.feature: Media files open in a native preview [shot.png, an image]
+mobile/files.feature: Media files open in a native preview [spec.pdf, a PDF]
+mobile/files.feature: The user copies from a file [contents]
+mobile/files.feature: The user switches how a file is shown [README.md, preview]
+mobile/files.feature: The user switches how a file is shown [README.md, source]
+mobile/files.feature: The user switches how a file is shown [prices.csv, source]
+mobile/files.feature: The user switches how a file is shown [prices.csv, table]
+mobile/files.feature: The user toggles word wrap
 mobile/home-and-thread-list.feature: A failed archive load can be tried again
 mobile/home-and-thread-list.feature: A project that is gone stops narrowing the list
 mobile/home-and-thread-list.feature: Archived threads are fetched again each time the user opens them
@@ -208,6 +228,7 @@ mobile/home-and-thread-list.feature: No archived threads says where they will ap
 mobile/home-and-thread-list.feature: Opening a finished thread on another device clears its Done label on the phone
 mobile/home-and-thread-list.feature: The user narrows the list to one project and back
 mobile/home-and-thread-list.feature: The user unarchives a thread from the phone
+mobile/navigation-and-deep-links.feature: A bare app link does not reset where the user was
 mobile/navigation-and-deep-links.feature: Opening a thread keeps the home screen one step back
 mobile/notifications.feature: A card that needs the user offers the action that answers it [is asking the user a question, Answer]
 mobile/notifications.feature: A card that needs the user offers the action that answers it [is waiting for approval, Approve]
@@ -377,6 +398,7 @@ mobile/tablet-and-hardware-keyboard.feature: A project action on a phone runs in
 mobile/tablet-and-hardware-keyboard.feature: A split tablet keeps the full thread list [1024, 768]
 mobile/tablet-and-hardware-keyboard.feature: A split tablet keeps the full thread list [736, 480]
 mobile/tablet-and-hardware-keyboard.feature: A tablet paired with an empty environment is walked through setting it up
+mobile/tablet-and-hardware-keyboard.feature: A thread chosen in the split sidebar opens over another screen [a new task]
 mobile/tablet-and-hardware-keyboard.feature: A thread's menu opens beside the thread for a finger and for a mouse [holds a finger on]
 mobile/tablet-and-hardware-keyboard.feature: A thread's menu opens beside the thread for a finger and for a mouse [right-clicks]
 mobile/tablet-and-hardware-keyboard.feature: Choosing the thread already shown does nothing
@@ -969,6 +991,9 @@ timeline/tool-calls.feature: A command is shown without the shell the provider w
 timeline/tool-calls.feature: A command is shown without the shell the provider wrapped it in ["zsh -lc 'echo $1' name value", "zsh -lc 'echo $1' name value"]
 timeline/tool-calls.feature: A command is shown without the shell the provider wrapped it in ["zsh -lc 'pwd'; git status", "zsh -lc 'pwd'; git status"]
 timeline/tool-calls.feature: A command is shown without the shell the provider wrapped it in ["zsh script.sh", "zsh script.sh"]
+timeline/tool-calls.feature: A command that exited 0 is a success whatever its text says [command, "rg \"ENOENT\""]
+timeline/tool-calls.feature: A command that exited 0 is a success whatever its text says [output, "ENOENT: no such file or directory"]
+timeline/tool-calls.feature: A command that exited 0 is a success whatever its text says [output, "exit code 2"]
 timeline/tool-calls.feature: A command the provider called finished is shown as failed when its output says it failed ["Cannot find path 'C:\x' because it does not exist"]
 timeline/tool-calls.feature: A command the provider called finished is shown as failed when its output says it failed ["No such file or directory"]
 timeline/tool-calls.feature: A command the provider called finished is shown as failed when its output says it failed ["command not found"]

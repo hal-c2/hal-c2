@@ -205,7 +205,7 @@ Feature: Navigating the phone app and opening links into it
     When the user chooses to go to the threads list
     Then the home screen is shown in place of the thread
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario: A bare app link does not reset where the user was
     Given the user is reading "Fix checkout"
     When the phone opens the app with a link that has no path

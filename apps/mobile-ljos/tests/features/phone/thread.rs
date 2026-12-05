@@ -154,6 +154,15 @@ pub fn register(steps: &mut Steps) {
         thread_row(world, &c[1]).map(|_| ())
     });
 
+    // The app's scheme alone, as a launcher or another app may open it.
+    steps.step(
+        "the phone opens the app with a link that has no path",
+        |world, _, _| {
+            world.follow_link("hal-c2://")?;
+            world.sync()
+        },
+    );
+
     steps.step(
         &format!("the environment has the thread {Q}"),
         |world, c, _| {
