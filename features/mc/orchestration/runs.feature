@@ -306,6 +306,24 @@ Feature: Runs and turns
     And the database recovers
     Then the left-over provider turn reads as interrupted
 
+  # hal-c2#1436: a runtime that crashed while the store refused the thread's writes took
+  # the left-over turn's end with it, heard or not, and the turn read as running until
+  # the next boot, its run long failed.
+  @mc
+  Scenario: A left-over provider turn whose runtime crashes while the MC cannot record it reads as interrupted once storage recovers
+    Given an earlier run of "t1" failed while its provider turn kept running
+    When the Codex runtime of "t1" crashes while the MC cannot record it
+    And the database recovers
+    Then the left-over provider turn reads as interrupted
+
+  @mc
+  Scenario: A left-over provider turn's refused end still records once storage recovers after its runtime crashes
+    Given an earlier run of "t1" failed while its provider turn kept running
+    When Codex ends the left-over turn while the MC cannot record it
+    And the Codex runtime of "t1" crashes while the MC cannot record it
+    And the database recovers
+    Then the left-over provider turn reads as interrupted
+
   # hal-c2#1398: the follow-up held for that turn's end could not start either, and its
   # runtime stopped with the left-over turn's end still unrecorded.
   @mc

@@ -2380,6 +2380,18 @@ defmodule HalC2.Steps.Orchestration.Runs do
     |> tap(fn _ -> :sys.get_state(pid) end)
   end
 
+  # The runtime goes without its terminate/2, as a crashed one does, while the store
+  # refuses the thread's writes.
+  step "the Codex runtime of {string} crashes while the MC cannot record it",
+       %{args: [thread]} = context do
+    {pid, _runtime} = World.codex_runtime(context, thread)
+    unrecordable(context)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}, 5_000
+    context
+  end
+
   # Codex keeps the left-over turn past the follow-up's stop, so the follow-up is held
   # for its end (`stop_leftover/1`), which comes while the store refuses the writes.
   step "the user sends {string} another message and the left-over turn ends while the MC cannot record it",

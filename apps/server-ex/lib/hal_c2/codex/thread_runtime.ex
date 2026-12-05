@@ -332,6 +332,10 @@ defmodule HalC2.Codex.ThreadRuntime do
         Process.send_after(self(), {:interrupt_deadline, restored.interrupting}, deadline)
       end
 
+      # A left-over turn is watched again, so a crash of this runtime still ends it.
+      with %{leftover: %{provider_turn: id}} when is_binary(id) <- restored,
+           do: TurnWatch.watch_leftover(restored.thread_id, id)
+
       # A turn held for a left-over one waits its deadline again.
       restored =
         case restored do
@@ -836,12 +840,16 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Codex may go on running the turn: the next one stops it first (`stop_leftover/1`),
   # and a turn the store failed leaves its provider turn reading as running until then.
+  # TurnWatch watches it until its end records, so a crash here still ends it.
   def handle_info({:interrupt_deadline, turn_id}, %{turn: %{native_turn_id: turn_id}} = state) do
     leftover = %{
       turn: turn_id,
       thread: state.native_thread_id,
       provider_turn: state.turn.ids[:provider_turn]
     }
+
+    if is_binary(leftover.provider_turn),
+      do: TurnWatch.watch_leftover(state.thread_id, leftover.provider_turn)
 
     state =
       case Map.put(state, :leftover, leftover) do
@@ -867,6 +875,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   def handle_info({:leftover_deadline, _hold}, state), do: {:noreply, state}
 
+  # A retry an MC upgraded in place armed before TurnWatch took them.
   def handle_info({:leftover_ended, id, status}, state) do
     record_leftover_end(state, id, status)
     {:noreply, state}
@@ -2991,8 +3000,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp leftover_ended(state, _status), do: state
 
   # Nothing else ends the left-over turn's provider turn, its run long over: an end the
-  # store refuses, or that a turn it failed drops (`Unrecorded`), is tried again until
-  # it records.
+  # store refuses, or that a turn it failed drops (`Unrecorded`), goes to TurnWatch,
+  # which tries it again until it records, whether or not this runtime lives (#1436).
   defp record_leftover_end(state, id, status) do
     recorded? =
       not Map.has_key?(state, :unrecorded) and
@@ -3004,10 +3013,9 @@ defmodule HalC2.Codex.ThreadRuntime do
             false
         end
 
-    unless recorded? do
-      retry = Application.get_env(:hal_c2, :unrecorded_retry_ms, 1_000)
-      Process.send_after(self(), {:leftover_ended, id, status}, retry)
-    end
+    if recorded?,
+      do: TurnWatch.leftover_recorded(state.thread_id, id),
+      else: TurnWatch.leftover_ended(state.thread_id, id, status)
   end
 
   # `stream` is `:ended` when the turn ends because its app-server (and with
