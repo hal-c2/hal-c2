@@ -426,8 +426,7 @@ def describe(retag, ambiguous, unmatched, stale, unrun, unclaimed) -> list[str]:
         if unmatched.get(surface):
             out.append(
                 f"@{surface}: {len(unmatched[surface])} glob(s) name no scenario "
-                f"(a typo or a renamed scenario; the phone's runner fails on these, "
-                f"the desktop's silently runs nothing):"
+                f"(a typo or a renamed scenario; the Ljós runners silently run nothing for it):"
             )
             for g in unmatched[surface]:
                 out.append(f"  {g}")
