@@ -319,7 +319,10 @@ fn pick(world: &mut World, label: &str) -> Outcome {
     };
     let row = move |w: &World| match w.read(popup, "contentItem") {
         Js::Object(list) => w.find_under(list, |engine, item| {
-            engine.to_js_string(&engine.read_by_name(item, "text")).to_string() == label
+            engine
+                .to_js_string(&engine.read_by_name(item, "text"))
+                .to_string()
+                == label
         }),
         _ => None,
     };
@@ -1450,7 +1453,11 @@ pub fn register(steps: &mut Steps) {
             expect!(status(world) == "ready", "{}", describe(world));
             let seen = paths(world);
             let lines = patch_lines(world);
-            expect!(!lines.is_empty(), "the diff drew no patch lines; {}", describe(world));
+            expect!(
+                !lines.is_empty(),
+                "the diff drew no patch lines; {}",
+                describe(world)
+            );
             fake(world).seen_paths = seen;
             fake(world).seen_lines = lines;
             // And left it for the thread, as "earlier" says.

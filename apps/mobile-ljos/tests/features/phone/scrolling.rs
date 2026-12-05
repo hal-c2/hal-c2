@@ -328,7 +328,10 @@ pub fn register(steps: &mut Steps) {
         // And the composer itself has left its one-line rest.
         let composer = world.item("composer")?;
         world.wait_until(
-            move |w| PhoneWorld::flag(w, composer, "visible") && !PhoneWorld::flag(w, composer, "resting"),
+            move |w| {
+                PhoneWorld::flag(w, composer, "visible")
+                    && !PhoneWorld::flag(w, composer, "resting")
+            },
             move |w| {
                 format!(
                     "the composer to leave its rest; it is resting {}, scrolled {}",

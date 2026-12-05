@@ -58,9 +58,9 @@ fn extension(mc: &mut FakeMc) {
             Some(terminal)
                 if !refused
                     && matches!(
-                    text(&terminal.summary["status"]).as_str(),
-                    "exited" | "error"
-                ) =>
+                        text(&terminal.summary["status"]).as_str(),
+                        "exited" | "error"
+                    ) =>
             {
                 terminal.summary["status"] = json!("running");
                 terminal.history.clear();
@@ -1258,12 +1258,15 @@ fn register_several(steps: &mut Steps) {
                 move |w| {
                     !drawer_open(w)
                         || (live.contains(&active_terminal(w))
-                            && w.find("terminalScreen").is_some_and(|s| w.flag(s, "visible")))
+                            && w.find("terminalScreen")
+                                .is_some_and(|s| w.flag(s, "visible")))
                 },
                 |w| {
                     format!(
                         "the terminal to be left for {:?} or the thread; {} is on; {}",
-                        w.peek_part::<Seen>().map(|s| s.live_before.clone()).unwrap_or_default(),
+                        w.peek_part::<Seen>()
+                            .map(|s| s.live_before.clone())
+                            .unwrap_or_default(),
                         active_terminal(w),
                         describe_screen(w)
                     )
@@ -1649,13 +1652,16 @@ fn register_keys(steps: &mut Steps) {
             move |w| {
                 drawer_open(w)
                     && active_terminal(w) == cleared
-                    && w.find("terminalScreen").is_some_and(|s| w.flag(s, "visible"))
+                    && w.find("terminalScreen")
+                        .is_some_and(|s| w.flag(s, "visible"))
                     && read(w).is_some_and(|text| text.trim().is_empty())
             },
             move |w| {
                 format!(
                     "{} shown and empty; it shows {:?} on {}; {}",
-                    w.peek_part::<Seen>().map(|s| s.cleared.clone()).unwrap_or_default(),
+                    w.peek_part::<Seen>()
+                        .map(|s| s.cleared.clone())
+                        .unwrap_or_default(),
                     read(w),
                     active_terminal(w),
                     describe_screen(w)
@@ -2801,8 +2807,8 @@ fn register_selecting(steps: &mut Steps) {
         world.sync()
     });
 
-    // The terminal holds only the fill, whose first row has scrolled off:
-    // Select All takes all of it, every row whole.
+    // The terminal holds only the fill: Select All takes all of it, every
+    // row whole.
     steps.step("the whole terminal screen is selected", |world, _, _| {
         let terminal = ensure_shown(world)?;
         let rows = number(world, terminal, "rows") as i64;
