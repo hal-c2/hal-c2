@@ -63,3 +63,23 @@ pub fn start(world: &World, engine: &Engine, launch: &Launch, connection: Rc<dyn
     hal_c2_mobile::start(engine);
     hal_c2_shell::theme::set_application_font(engine);
 }
+
+/// The user is on the page `page_id` of the open Space. The phone counts
+/// a page as shown only while its Space screen is on it (SpaceScreen's
+/// `pageOnShow`, `space.pageShown`): with that screen up, the page opens
+/// on it as a touch on its row opens it; with none (a scenario that
+/// drives the shell, not the phone's screens), the step says so in its
+/// place, as the screen would on that page.
+pub fn show_page(world: &mut World, page_id: &str) -> crate::harness::Outcome {
+    use crate::phone::PhoneWorld;
+    match world.find("spaceScreen") {
+        Some(screen) => {
+            let engine = world.engine().clone();
+            engine
+                .invoke_by_name(screen, "openPage", &[ljos::prelude::Value::from(page_id)])
+                .map_err(|e| crate::harness::Failure(format!("openPage: {e:?}")))?;
+        }
+        None => world.dispatch("space.pageShown", serde_json::json!({"shown": true}))?,
+    }
+    world.sync()
+}

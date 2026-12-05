@@ -6,8 +6,18 @@
 //! another way than the desktop registers with `Steps::surface_step`,
 //! which wins over the shared definition.
 
+mod agents;
+mod approvals;
+mod files;
 mod pairing;
+mod project;
+mod pull_requests;
+mod review;
+mod scrolling;
+mod space;
 mod thread;
+mod timeline;
+mod worktree;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,8 +34,18 @@ use crate::{expect, fail};
 pub const PHONE: (f64, f64) = (412.0, 915.0);
 
 pub fn register(steps: &mut Steps) {
+    agents::register(steps);
+    approvals::register(steps);
+    files::register(steps);
     pairing::register(steps);
+    project::register(steps);
+    pull_requests::register(steps);
+    review::register(steps);
+    scrolling::register(steps);
+    space::register(steps);
     thread::register(steps);
+    timeline::register(steps);
+    worktree::register(steps);
 }
 
 /// The phone's own state in a scenario (a World part).

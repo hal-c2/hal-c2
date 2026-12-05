@@ -44,3 +44,9 @@ pub fn launch(launch: &mut Launch) {
 pub fn start(_world: &World, engine: &Engine, launch: &Launch, connection: Rc<dyn Mc>) {
     hal_c2_shell::start(engine, launch, connection);
 }
+
+/// The user is on the page `_page_id` of the open Space: on the desktop,
+/// selecting it shows it. The phone's surface.rs puts it on its screen.
+pub fn show_page(_world: &mut World, _page_id: &str) -> crate::harness::Outcome {
+    Ok(())
+}

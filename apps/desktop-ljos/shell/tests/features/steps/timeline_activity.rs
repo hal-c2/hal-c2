@@ -24,7 +24,7 @@ use crate::{expect, fail};
 
 const SEND: &str = "mcp__hal-c2__hal_c2_thread_send";
 
-fn entries(world: &World) -> Outcome<Vec<Value>> {
+pub fn entries(world: &World) -> Outcome<Vec<Value>> {
     let row = last_row_of(world, "work")?;
     Ok(role(world, row, "entries")
         .as_array()
@@ -32,13 +32,13 @@ fn entries(world: &World) -> Outcome<Vec<Value>> {
         .unwrap_or_default())
 }
 
-fn summary(world: &World) -> Outcome<String> {
+pub fn summary(world: &World) -> Outcome<String> {
     let row = last_row_of(world, "work")?;
     Ok(text(&role(world, row, "summary")))
 }
 
 /// The open thread's timeline as the Timeline brick draws it.
-fn timeline_brick(world: &mut World) -> Outcome<Brick> {
+pub fn timeline_brick(world: &mut World) -> Outcome<Brick> {
     if world.part::<brick::Shown>().0.is_none() {
         let brick = Brick::new(
             world,
@@ -57,7 +57,7 @@ fn timeline_brick(world: &mut World) -> Outcome<Brick> {
 }
 
 /// The visible item named `name` the brick drew last.
-fn drawn(world: &mut World, name: &str) -> Outcome<ObjectId> {
+pub fn drawn(world: &mut World, name: &str) -> Outcome<ObjectId> {
     let brick = timeline_brick(world)?;
     let wanted = format!("the timeline to draw {name}");
     world.wait_for(&wanted, |w| {
@@ -69,7 +69,7 @@ fn drawn(world: &mut World, name: &str) -> Outcome<ObjectId> {
     }
 }
 
-fn click(world: &mut World, item: ObjectId) -> Outcome {
+pub fn click(world: &mut World, item: ObjectId) -> Outcome {
     let brick = timeline_brick(world)?;
     let (x, y) = brick.at(world, item, 0.3, 0.5)?;
     world.click_at(x, y)
@@ -93,7 +93,7 @@ fn send_message(world: &mut World, thread: &str, n: i64, failed: bool) -> Outcom
 }
 
 /// The turn's reply, and its end: the work folds behind how long it took.
-fn finish_turn(world: &mut World) -> Outcome {
+pub fn finish_turn(world: &mut World) -> Outcome {
     add_item(world, "assistant_message", json!({"text": "Done."}))?;
     settle_run(world, "completed", 30)
 }
@@ -107,7 +107,7 @@ fn toggle(world: &World, row_id: &str) -> Outcome {
     Ok(())
 }
 
-fn open_fold(world: &mut World) -> Outcome {
+pub fn open_fold(world: &mut World) -> Outcome {
     let fold = last_row_of(world, "fold")?;
     if role(world, fold, "expanded") != json!(true) {
         toggle(world, &text(&role(world, fold, "rowId")))?;
@@ -121,7 +121,7 @@ fn approvals(world: &World) -> usize {
         .map_or(0, Vec::len)
 }
 
-fn toggle_group(world: &mut World) -> Outcome {
+pub fn toggle_group(world: &mut World) -> Outcome {
     // The line the user clicks: the group's summary.
     let item = drawn(world, "workGroupToggle")?;
     click(world, item)
@@ -139,7 +139,7 @@ fn group_line(world: &World) -> Outcome<String> {
 }
 
 /// The latest call the group shows.
-fn last_call(world: &World) -> Outcome<Value> {
+pub fn last_call(world: &World) -> Outcome<Value> {
     match entries(world)?.pop() {
         Some(call) => Ok(call),
         None => fail!("the group shows no call; {}", describe(world)),
@@ -165,7 +165,7 @@ fn unescaped(quoted: &str) -> String {
 
 /// A call to one of HAL-C2's own tools, as Codex names it, that returned
 /// `result`.
-fn hal_c2_call(tool: &str, input: Value, result: Value) -> Value {
+pub fn hal_c2_call(tool: &str, input: Value, result: Value) -> Value {
     json!({"toolName": format!("mcp__hal-c2__{tool}"), "input": input,
            "output": {"structuredContent": result}})
 }
@@ -464,7 +464,7 @@ fn call_tool(world: &mut World, name: &str) -> Outcome {
 }
 
 /// Waits for the timeline brick to draw `line`.
-fn draws(world: &mut World, line: &str) -> Outcome {
+pub fn draws(world: &mut World, line: &str) -> Outcome {
     let brick = timeline_brick(world)?;
     let line = line.to_owned();
     world.wait_for(&format!("the timeline to draw \"{line}\""), move |w| {

@@ -545,6 +545,30 @@ fn thread_row(title: &str, project: &str) -> Value {
            "createdAt": "2026-09-23T09:00:00Z", "updatedAt": "2026-09-23T09:00:00Z"})
 }
 
+/// The user starts a thread of `project` (by id) in a new worktree based
+/// on `base`, from its draft.
+pub fn start_in_new_worktree(world: &mut World, project: &str, base: &str) -> Outcome {
+    let branches = &mut world
+        .mc
+        .part::<FakeGit>()
+        .repos
+        .entry(root(project))
+        .or_default()
+        .branches;
+    if !branches.iter().any(|b| b == base) {
+        branches.push(base.to_owned());
+    }
+    open_draft(world, project)?;
+    dispatch(world, "workspace.envMode.set", json!({"mode": "worktree"}))?;
+    dispatch(world, "workspace.branch.search", json!({"query": ""}))?;
+    dispatch(world, "workspace.branch.select", json!({"name": base}))?;
+    dispatch(
+        world,
+        "composer.submit",
+        json!({"text": "Ship the fix", "intent": "foreground"}),
+    )
+}
+
 fn first_project(world: &World) -> String {
     world.mc.projects.keys().next().cloned().unwrap_or_default()
 }
@@ -1007,25 +1031,7 @@ pub fn register(steps: &mut Steps) {
         &format!("the user starts a thread in a new worktree based on {Q}"),
         |world, c, _| {
             let project = first_project(world);
-            let branches = &mut world
-                .mc
-                .part::<FakeGit>()
-                .repos
-                .entry(root(&project))
-                .or_default()
-                .branches;
-            if !branches.contains(&c[0]) {
-                branches.push(c[0].clone());
-            }
-            open_draft(world, &project)?;
-            dispatch(world, "workspace.envMode.set", json!({"mode": "worktree"}))?;
-            dispatch(world, "workspace.branch.search", json!({"query": ""}))?;
-            dispatch(world, "workspace.branch.select", json!({"name": c[0]}))?;
-            dispatch(
-                world,
-                "composer.submit",
-                json!({"text": "Ship the fix", "intent": "foreground"}),
-            )
+            start_in_new_worktree(world, &project, &c[0])
         },
     );
     steps.step(

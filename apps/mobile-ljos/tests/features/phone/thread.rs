@@ -5,11 +5,11 @@
 use ljos::prelude::ObjectId;
 use serde_json::{Value as Json, json};
 
-use crate::harness::{Outcome, Q, Steps, show};
-use crate::phone::pairing::{pair_with_environment, thread_list};
-use crate::phone::PhoneWorld;
-use crate::world::World;
 use crate::expect;
+use crate::harness::{Outcome, Q, Steps, show};
+use crate::phone::PhoneWorld;
+use crate::phone::pairing::{pair_with_environment, thread_list};
+use crate::world::World;
 
 fn screen_texts(world: &World) -> String {
     world.texts().join(" | ")
@@ -57,7 +57,12 @@ pub fn thread_row(world: &mut World, title: &str) -> Outcome<ObjectId> {
     };
     world.wait_until(
         |world| find(world).is_some(),
-        |world| format!("{title} in the thread list; the screen says: {}", screen_texts(world)),
+        |world| {
+            format!(
+                "{title} in the thread list; the screen says: {}",
+                screen_texts(world)
+            )
+        },
     )?;
     find(world).ok_or_else(|| crate::harness::Failure(format!("no row for {title}")))
 }
@@ -67,7 +72,10 @@ pub fn shown_thread(world: &World) -> String {
     if let Some(screen) = world.find("threadScreen") {
         return world
             .find_under(screen, |engine, item| {
-                engine.to_js_string(&engine.read_by_name(item, "objectName")).to_string() == "title"
+                engine
+                    .to_js_string(&engine.read_by_name(item, "objectName"))
+                    .to_string()
+                    == "title"
             })
             .map(|title| world.text_of(title, "text"))
             .unwrap_or_default();
@@ -85,15 +93,29 @@ pub fn open_thread(world: &mut World, title: &str) -> Outcome {
     world.touch_item(row)?;
     world.wait_until(
         |world| shown_thread(world) == title,
-        |world| format!("the thread {title}; the screen says: {}", screen_texts(world)),
+        |world| {
+            format!(
+                "the thread {title}; the screen says: {}",
+                screen_texts(world)
+            )
+        },
     )
 }
 
 /// The composer's text field, once it takes text.
 pub fn editor(world: &mut World) -> Outcome<ObjectId> {
     world.wait_until(
-        |world| world.find("input").is_some_and(|input| world.flag(input, "enabled")),
-        |world| format!("the composer to take text; it is {}", show(&world.state("composer"))),
+        |world| {
+            world
+                .find("input")
+                .is_some_and(|input| world.flag(input, "enabled"))
+        },
+        |world| {
+            format!(
+                "the composer to take text; it is {}",
+                show(&world.state("composer"))
+            )
+        },
     )?;
     world.item("input")
 }
@@ -161,4 +183,20 @@ pub fn register(steps: &mut Steps) {
         expect!(route["kind"] == "home", "the route is {}", show(&route));
         Ok(())
     });
+    // The MC settled it: the phone's list moves it under Settled, and the
+    // phone did not settle it itself.
+    steps.step(
+        &format!("{Q} is shown as settled on the phone"),
+        |world, c, _| {
+            crate::steps::thread_list::wait_for_section(world, &c[0], "settled")?;
+            let settles = world
+                .mc
+                .commands
+                .iter()
+                .filter(|command| command["type"] == "thread.settle")
+                .count();
+            expect!(settles == 0, "the phone settled {} itself", c[0]);
+            Ok(())
+        },
+    );
 }
