@@ -2004,7 +2004,7 @@ defmodule HalC2Plugins.CodeReview do
     do: state
 
   defp apply_look(state, found) do
-    state = state |> bind(found) |> flag_mismatches(found)
+    state = bind(state, found)
     state = %{state | machines: learn(state.machines, Map.get(found, :peers, []))}
     settings = state.settings
     label = String.trim(settings["label"] || "")
@@ -4400,10 +4400,12 @@ defmodule HalC2Plugins.CodeReview do
   # MC has a project of the host on, where it is not bound to an account yet or is
   # warned of (`bind/2`): `%{server => %{login, downcased => account}}`, a login no
   # account holds as `%{"login", "dead" => true}`. Of the logins bound to their
-  # accounts and not warned of, one a look picks at random is read again on each
-  # server, so a login that changes hands is warned of within a few looks at one
-  # read more per server. A login that could not be read is left out, to be read by
-  # the next look.
+  # accounts and not warned of, those the look saw another account act under
+  # (`suspects/3`) are read again, and one more it picks at random on each server, so
+  # a login that changes hands is warned of within a few looks at one read more per
+  # server. Only a read warns: a comment or event its earlier holder left is not
+  # who holds the login now. A login that could not be read is left out, to be read
+  # by the next look.
   defp bind_logins(found, settings, projects) do
     held = settings["trustedBindings"] || %{}
     warned = settings["trustedWarnings"] || %{}
@@ -4423,11 +4425,47 @@ defmodule HalC2Plugins.CodeReview do
             not is_binary(bound[key]["id"]) or Map.has_key?(flagged, key)
           end)
 
-        again = if settled == [], do: [], else: [Enum.random(settled)]
-        {project["host"], resolve_logins(project, (logins -- settled) ++ again)}
+        suspect = suspects(found, project["host"], bound)
+        {reread, rest} = Enum.split_with(settled, &(String.downcase(&1) in suspect))
+        again = if rest == [], do: [], else: [Enum.random(rest)]
+        {project["host"], resolve_logins(project, (logins -- settled) ++ reread ++ again)}
       end)
 
     Map.put(found, :bindings, bindings)
+  end
+
+  # The trusted logins, of those `bound` on `server`, that the look saw another account
+  # of their kind act under: who opened, pushed, labeled, asked for a review of or
+  # committed to a pull request read, or commented on it. A `name[bot]` login matches
+  # the bare name GraphQL gives the bot. Each is only a reason to read who holds the
+  # login now (`bind_logins/3`): the actor may be its earlier holder.
+  defp suspects(found, server, bound) do
+    for {^server, %{"login" => login, "id" => id} = actor} <- actors(found),
+        is_binary(login) and is_binary(id),
+        {key, binding} <- bound,
+        is_binary(binding["id"]) and binding["id"] != id,
+        same?(bare(binding["login"]), bare(login)),
+        binding["type"] in [nil, actor["type"]] or actor["type"] == nil,
+        into: MapSet.new(),
+        do: key
+  end
+
+  # Everyone a look read acting on a pull request, with the server it acted on.
+  defp actors(found) do
+    Enum.flat_map(found.entries, fn pr ->
+      trust = pr["trust"] || %{}
+
+      ([trust["author"], trust["pusher"], trust["labeled"], trust["requested"]] ++
+         (trust["committers"] || []) ++
+         Enum.flat_map([trust["labeled"], trust["requested"], trust["pusher"]], fn actor ->
+           if is_map(actor), do: List.wrap(actor["tied"]), else: []
+         end))
+      |> Enum.map(&{trust["host"], &1})
+    end) ++
+      Enum.flat_map(Map.values(found.asked || %{}), fn
+        %{"comments" => comments} = asked -> Enum.map(comments, &{asked["host"], &1})
+        _ -> []
+      end)
   end
 
   # Each login is read as entered, and binds only an account of the kind it names
@@ -4515,7 +4553,7 @@ defmodule HalC2Plugins.CodeReview do
 
   # What to warn of `login`, bound to `binding`, now that `holder` holds it, or
   # :unknown when the read says nothing of it: an account of another kind holds a
-  # name of its own (`flag_mismatches/2`), not the one bound.
+  # name of its own, not the one bound.
   defp warning(%{"dead" => true, "kind" => "Bot"}, _holder, login, server),
     do:
       "Trusted login #{login} is a bot's on #{server}, and a login without [bot] trusts only a user. Enter #{login}[bot] to trust the bot."
@@ -4596,52 +4634,6 @@ defmodule HalC2Plugins.CodeReview do
       nil -> false
       since -> not is_integer(begun) or since > begun
     end
-  end
-
-  # Flags a trusted login the look just read in another account's hands on the same
-  # server: the account bound for it keeps the trust (under whatever login it has
-  # now), this one does not have it, and the user is told until a later look reads
-  # the login back in its account's hands or nobody's (`bind/2`). An account of
-  # another kind under the same name — a bot and a user — is a different name, not a
-  # taken one. A login the look read the holder of (`bind_logins/3`) is not flagged
-  # from activity: the host's answer of who holds it now outranks a comment or event
-  # its earlier holder left.
-  defp flag_mismatches(state, found) do
-    read = Map.get(found, :bindings, %{})
-
-    actors =
-      Enum.flat_map(found.entries, fn pr ->
-        trust = pr["trust"] || %{}
-
-        ([trust["author"], trust["pusher"], trust["labeled"], trust["requested"]] ++
-           (trust["committers"] || []) ++
-           Enum.flat_map([trust["labeled"], trust["requested"], trust["pusher"]], fn actor ->
-             if is_map(actor), do: List.wrap(actor["tied"]), else: []
-           end))
-        |> Enum.map(&{trust["host"], &1})
-      end) ++
-        Enum.flat_map(Map.values(found.asked || %{}), fn
-          %{"comments" => comments} = asked -> Enum.map(comments, &{asked["host"], &1})
-          _ -> []
-        end)
-
-    warnings =
-      Enum.reduce(actors, state.trusted_warnings, fn {server, actor}, warnings ->
-        with %{"login" => login, "id" => id} when is_binary(login) and is_binary(id) <- actor,
-             {key, binding} <-
-               Enum.find(state.bindings[server] || %{}, fn {key, binding} ->
-                 not Map.has_key?(read[server] || %{}, key) and
-                   is_binary(binding["id"]) and binding["id"] != id and
-                   same?(bare(binding["login"]), bare(login)) and
-                   (binding["type"] in [nil, actor["type"]] or actor["type"] == nil)
-               end) do
-          put_per_server(warnings, server, key, taken(binding))
-        else
-          _ -> warnings
-        end
-      end)
-
-    put_trust(state, state.bindings, warnings)
   end
 
   # Whether whoever made a label or review request event did so trusted: its actor, and

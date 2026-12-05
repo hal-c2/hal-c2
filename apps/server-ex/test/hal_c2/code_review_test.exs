@@ -1876,6 +1876,51 @@ defmodule HalC2.CodeReviewTest do
     assert {:ok, %{"trustedAccounts" => [%{"id" => "id-hubot"}]}} = call("settings", %{})
   end
 
+  # Activity under a trusted login by another account is only a reason to read who
+  # holds the login now: once its account holds it again, an old comment its earlier
+  # holder left, read again, has the look read the login, at one read more, and
+  # does not bring the warning back however the look picks among the other logins.
+  test "an old comment by a trusted login's earlier holder has it read, not warned of",
+       context do
+    save_settings(%{"trustedLogins" => ["hubot[bot]", "custodian", "stranger", "octocat"]})
+    refresh()
+
+    recycled = %{
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-recycled"},
+      "authorAssociation" => "NONE",
+      "body" => "/review",
+      "createdAt" => "2026-09-01T00:00:00Z"
+    }
+
+    rules!(context,
+      head: 1,
+      comments: [recycled],
+      updated: "2026-09-05T00:00:00Z",
+      accounts: %{"hubot" => "id-recycled"}
+    )
+
+    refresh()
+    warned = fn -> GenServer.call(@server, :snapshot)["trustedWarnings"] end
+    assert [%{"login" => "hubot[bot]"}] = warned.()
+
+    for {updated, look} <- Enum.with_index(~w(06 07 08), 1) do
+      rules!(context, head: 1, comments: [recycled], updated: "2026-09-#{updated}T00:00:00Z")
+      before = length(account_reads(context))
+      refresh()
+      read = Enum.drop(account_reads(context), before)
+
+      assert warned.() == [], "look #{look} warned of hubot[bot] from the old comment"
+      assert "hubot" in read
+      # The login warned of at the first of these looks, or seen acted under after,
+      # and one other picked at random: no more.
+      assert length(read) == 2
+      assert %{"status" => "ready"} = review()
+    end
+
+    assert {:ok, %{"trustedAccounts" => accounts}} = call("settings", %{})
+    assert %{"id" => "id-hubot"} = Enum.find(accounts, &(&1["entered"] == "hubot[bot]"))
+  end
+
   # A bare login trusts only a user of that name; a bot is trusted by its `name[bot]`.
   test "a bare trusted login a bot holds trusts nobody, and is flagged", context do
     save_settings(%{"trustedLogins" => ["hubot"]})
@@ -4303,6 +4348,17 @@ defmodule HalC2.CodeReviewTest do
       closed: [],
       elsewhere: %{}
     }
+  end
+
+  # The logins the fake GitHub was asked for the account of, in order, by bare name.
+  defp account_reads(context) do
+    Path.join(context.dir, "gh.log")
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.flat_map(fn line ->
+      for "users/" <> login <- JSON.decode!(line)["args"],
+          do: login |> URI.decode() |> String.replace_suffix("[bot]", "")
+    end)
   end
 
   # How many times the fake GitHub listed the pull requests.

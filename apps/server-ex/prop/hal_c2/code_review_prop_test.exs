@@ -1384,31 +1384,14 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
-  # A look that reads hubot's login acting for another account than the one bound
-  # warns of it: as the trigger label's adder or the review command's commenter on a
-  # pull request it read again.
-  defp flag(m, read_label) do
-    seen =
-      Enum.any?(@keys, fn key ->
-        pr = m.prs[key]
-
-        pr.open and read_again?(m, key, read_label) and
-          (read_label == "ship-it" or pr.comment != nil)
-      end)
-
-    if seen and m.binding in [:hubot, :impostor] and m.holder != :nobody and
-         acting(m) != m.binding,
-       do: %{m | warning: :held},
-       else: m
-  end
-
   # What a look at the open pull requests does, in the listing's order. `read_label`:
   # the trigger label as the look began.
   #
   # A look that began trusting hubot reads its login, settled or not: a settled
   # login is read again in turn, and hubot is the only one. It binds nothing when
-  # hubot went off the trusted logins and back on while it read (`relisted`), and
-  # the login it read is not flagged from activity.
+  # hubot went off the trusted logins and back on while it read (`relisted`). Only a
+  # read warns: another account seen acting under the login only has it read, so a
+  # look that did not read it warns of nothing.
   defp look(m, read_label \\ nil, began_trusting \\ nil, relisted \\ false) do
     read_label = read_label || m.settings.label
     began_trusting = if began_trusting == nil, do: m.settings.trusted_logins, else: began_trusting
@@ -1418,7 +1401,6 @@ defmodule HalC2.CodeReviewPropTest do
         do: rebind(m),
         else: m
 
-    m = if began_trusting, do: m, else: flag(m, read_label)
     automatic = m.settings.activation == "automatic"
     reviews = Map.reject(m.reviews, fn {key, r} -> r.status == :ready and not m.prs[key].open end)
 
