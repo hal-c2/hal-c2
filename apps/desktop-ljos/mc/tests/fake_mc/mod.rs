@@ -82,6 +82,7 @@ struct Shared {
     /// and needs a ticket.
     token_on_socket: AtomicBool,
     refuse_tickets: AtomicBool,
+    refuse_renewals: AtomicBool,
     tickets: Mutex<Vec<String>>,
     paired: AtomicBool,
     sockets: Mutex<HashMap<u64, UnboundedSender<Control>>>,
@@ -99,6 +100,7 @@ impl FakeMc {
             protocol: AtomicI64::new(3),
             token_on_socket: AtomicBool::new(true),
             refuse_tickets: AtomicBool::new(false),
+            refuse_renewals: AtomicBool::new(false),
             tickets: Mutex::default(),
             paired: AtomicBool::new(false),
             sockets: Mutex::default(),
@@ -139,6 +141,11 @@ impl FakeMc {
 
     pub fn set_refuse_tickets(&self, refuse: bool) {
         self.shared.refuse_tickets.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Whether a renewal is refused (401).
+    pub fn set_refuse_renewals(&self, refuse: bool) {
+        self.shared.refuse_renewals.store(refuse, Ordering::SeqCst);
     }
 
     pub fn send(&self, socket: u64, frame: Value) {
@@ -280,6 +287,9 @@ fn answer(path: &str, request: &str, shared: &Shared) -> (u16, String) {
             shared.saw(Seen::Renew {
                 authorization: header(request, "authorization"),
             });
+            if shared.refuse_renewals.load(Ordering::SeqCst) {
+                return (401, json!({"reason": "auth_invalid"}).to_string());
+            }
             (
                 200,
                 json!({"expiresAt": "2027-01-01T00:00:00Z"}).to_string(),

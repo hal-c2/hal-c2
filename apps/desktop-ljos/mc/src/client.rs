@@ -289,9 +289,33 @@ impl McClient {
         self.inner.handle.close();
     }
 
-    /// Drops the socket and connects again.
+    /// Drops the socket and connects again. A credential about to run out
+    /// is renewed first, as it is before a request; a renewal that is
+    /// refused does not keep it from connecting (the socket's own answer
+    /// says what the credential is worth), and one for a session since
+    /// left connects nothing.
     pub fn reconnect(&self) {
-        self.inner.handle.reconnect();
+        if !self.renewal_due() {
+            self.inner.handle.reconnect();
+            return;
+        }
+        let client = self.downgrade();
+        let session = {
+            let state = self.state();
+            (state.origin.clone(), state.token.clone())
+        };
+        self.renew(Box::new(move |_| {
+            let Some(client) = client.upgrade() else {
+                return;
+            };
+            let same = {
+                let state = client.state();
+                state.open_for.is_some() && (state.origin.clone(), state.token.clone()) == session
+            };
+            if same {
+                client.inner.handle.reconnect();
+            }
+        }));
     }
 
     /// Whether this device has a network. Offline, a drop is not retried until

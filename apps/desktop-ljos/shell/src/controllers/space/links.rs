@@ -212,6 +212,8 @@ impl Links {
 
     fn request_page(&mut self) -> Option<Request> {
         self.page_again = false;
+        // Asking again is not failing: the old failure goes with the new question.
+        self.failed = false;
         if self.page_id.is_empty() {
             self.page_token = 0;
             self.outgoing.clear();

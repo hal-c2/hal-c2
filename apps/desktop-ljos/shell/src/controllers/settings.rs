@@ -917,7 +917,8 @@ impl Settings {
     /// show what it holds. One that cannot be read keeps the preferences
     /// last read and refuses saves until it reads again or is deleted;
     /// one that is gone is written whole by the next save.
-    fn device_file_changed(&self, engine: &Engine) {
+    #[doc(hidden)] // `deliver` is the way in; the parity property calls it directly.
+    pub fn device_file_changed(&self, engine: &Engine) {
         {
             let mut s = self.0.state.borrow_mut();
             watch_paths(&mut s);

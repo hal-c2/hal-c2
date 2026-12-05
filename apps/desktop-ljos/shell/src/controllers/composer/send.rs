@@ -595,13 +595,18 @@ impl Composer {
             "attachments": image_records(&send.attachments),
         });
         let environment_id = send.environment_id.clone();
+        self.storing.insert(send.target.clone());
         self.mc.call(
             &environment_id,
             "assets.persistChatAttachments",
             payload,
             back(&self.me, move |c, engine, result| match result {
-                Err(error) => c.finish_send(engine, &send.target, Some(error)),
+                Err(error) => {
+                    c.storing.remove(&send.target);
+                    c.finish_send(engine, &send.target, Some(error))
+                }
                 Ok(result) => {
+                    c.storing.remove(&send.target);
                     let mut carried = send;
                     if let Some(message) = carried.commands.last_mut() {
                         message.insert("attachments".into(), stored(&result, &files));
