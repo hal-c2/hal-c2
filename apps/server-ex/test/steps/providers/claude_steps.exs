@@ -8293,13 +8293,6 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  defp release_claude(context) do
-    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
-    ref = Process.monitor(runtime)
-    :ok = GenServer.call(runtime, :release)
-    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
-  end
-
   defp native_session(context) do
     World.stream(context, @thread)
     |> StreamState.list("provider-thread")
