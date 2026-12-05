@@ -379,6 +379,31 @@ defmodule HalC2.PullRequestSyncTest do
              thread(id)
   end
 
+  test "an MC without automatic actions does not poll, and asks when they come back", %{
+    dir: dir
+  } do
+    rules!(dir, [summary_rule("OPEN", nil), stack_rule()])
+    id = thread!("t-nopoll")
+    {:ok, _} = link(id, 5, "manual")
+    await_row(id, &match?([_], &1["pullRequests"]))
+
+    Application.put_env(:hal_c2, :auto_actions, false)
+    on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
+    pid = start_supervised!({Sync, interval: 60_000})
+
+    # The first tick (sent at start) and another: neither sweeps.
+    _ = :sys.get_state(pid, 60_000)
+    send(pid, :tick)
+    _ = :sys.get_state(pid, 60_000)
+    assert [%{"number" => 5}] = pull_requests(id)
+    assert graphql_calls(dir, "PullRequestSummaries") == []
+
+    Application.delete_env(:hal_c2, :auto_actions)
+    send(pid, :tick)
+    _ = :sys.get_state(pid, 60_000)
+    assert [%{"snapshot" => %{"state" => "open"}} | _] = pull_requests(id)
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   defp thread!(id, fields \\ %{}) do

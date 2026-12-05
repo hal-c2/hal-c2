@@ -437,11 +437,26 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   # What "a minute passes" means here (the step itself lives in the auto-settle
   # steps and delegates for this file): discovery starts and its minute tick lands.
   def minute_passes(context) do
-    context = github_checkout(context)
+    # The rows are in first, so no row the service has not seen asks for a
+    # look-up of its own: what follows is the timer's alone.
+    context = context |> github_checkout() |> flush()
     HalC2.Test.Mc.ensure(HalC2.PullRequests.Branches)
     pid = HalC2.Test.Mc.ensure({HalC2.PullRequests.Discovery, interval: 60_000})
     context = Map.put(context, :branch_before, branch_calls(context, nil))
     send(pid, :tick)
+    context
+  end
+
+  step "the MC does not look for the pull request of the branch of {string}",
+       %{args: [thread]} = context do
+    branch = World.thread(context, thread)["branch"]
+    # The tick (and the first sweep the service sends itself at start) is handled.
+    _ = :sys.get_state(HalC2.PullRequests.Discovery)
+
+    assert branch_calls(context, branch) == (context[:branch_before] || 0),
+           "gh was asked about #{branch}: #{inspect(World.cli_calls(context))}"
+
+    assert World.row(context, thread)["branchPullRequest"] == nil
     context
   end
 
@@ -1196,6 +1211,27 @@ defmodule HalC2.Steps.Orchestration.PullRequestLinks do
   step("the sync sweep runs 15 minutes after the last read", context,
     do: sync_sweep(context, 15 * 60_000)
   )
+
+  # The sweep the timer starts on its own, as the boot set's service runs it
+  # (`interval` set), rather than one asked for with `sweep/0`.
+  step "the sync timer fires a minute after the last read", context do
+    flush(context)
+    pid = HalC2.Test.Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    now = System.system_time(:millisecond)
+
+    :sys.replace_state(pid, fn state ->
+      %{
+        state
+        | interval: 60_000,
+          last_synced: Map.new(state.last_synced, fn {key, _at} -> {key, now - 60_000} end)
+      }
+    end)
+
+    context = Map.put(context, :asked_before, asked_about(context, context.sync_pr))
+    send(pid, :tick)
+    _ = :sys.get_state(pid)
+    context
+  end
 
   step "the host is asked about {string}", %{args: [thing]} = context do
     assert asked_about(context, thing) > (context[:asked_before] || 0)
