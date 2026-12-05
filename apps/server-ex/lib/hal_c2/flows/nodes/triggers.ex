@@ -356,11 +356,18 @@ defmodule HalC2.Flows.Nodes.GitHub do
   def hears?(config, %{"kind" => kind} = event) do
     heard = events(config)
 
-    kind in heard and labelled?(config, event) and
+    hears_kind?(config, kind) and labelled?(config, event) and
       not (kind == "labelled" and "opened" in heard and at_opening?(event))
   end
 
   def hears?(_config, _event), do: false
+
+  @doc """
+  Whether the node hears events of `kind` at all ("opened", "labelled" or
+  "commented"), before its label is looked at: the poller asks GitHub for a
+  comment's item only when some node would.
+  """
+  def hears_kind?(config, kind), do: kind in events(config)
 
   defp events(config) do
     case config["events"] do

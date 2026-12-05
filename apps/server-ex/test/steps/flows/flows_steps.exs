@@ -860,7 +860,7 @@ defmodule HalC2.Steps.Flows.Flows do
       DateTime.from_unix!(github_unix(seq) + 30)
     end)
 
-    Application.put_env(:hal_c2, :flow_github_api, fn repo, endpoint ->
+    Application.put_env(:hal_c2, :flow_github_api, fn repo, endpoint, _etag ->
       Agent.get_and_update(HalC2FlowFakeGitHub, &fake_answer(&1, repo, endpoint))
     end)
   end

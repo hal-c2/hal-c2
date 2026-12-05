@@ -28,8 +28,9 @@ defmodule HalC2.Flows.GitHubPoll do
   of a `gh` run.
 
   In tests `:flow_github_api` in the app env stands in for GitHub: a fun of the
-  repository (`%{"host", "owner", "name"}`) and the REST endpoint asked,
-  answering `{:ok, decoded JSON}` or `{:error, reason}`. `:flow_github_clock`
+  repository (`%{"host", "owner", "name"}`), the REST endpoint asked and the
+  ETag it is asked with (or nil), answering `{:ok, decoded JSON}`,
+  `{:ok, decoded JSON, etag}`, `:not_modified` or `{:error, reason}`. `:flow_github_clock`
   is a fun answering the time now (a `DateTime`) and `:flow_github_poll_ms` how
   often the poller wakes to look for a repository that is due.
   """
@@ -238,6 +239,7 @@ defmodule HalC2.Flows.GitHubPoll do
         )
 
       deliver(repo, watch, watching, events)
+      cursor = read_past(cursor, page["events"])
       state = put_watch(state, key, %{watch | "cursor" => cursor})
       %{state | etags: Map.put(state.etags, key, etags)}
     else
@@ -251,6 +253,14 @@ defmodule HalC2.Flows.GitHubPoll do
     end
   end
 
+  # The issue events endpoint takes no `since`, so only the cursor ends its
+  # paging: it passes every event read, not just the labels heard, or a busy
+  # repository whose last label is old reads every page on every look.
+  defp read_past(cursor, events) do
+    ids = for %{"id" => id} <- [%{"id" => cursor["event"]} | events], is_integer(id), do: id
+    %{cursor | "event" => Enum.max(ids, fn -> nil end)}
+  end
+
   # Each event to each member that joined before it and whose settings hear it.
   # A comment's item GitHub did not send with the look is asked for on its own,
   # once, and only when someone would hear the comment.
@@ -260,6 +270,7 @@ defmodule HalC2.Flows.GitHubPoll do
         for {flow_id, node_id, config} <- watching,
             since <- [watch["members"][GitHubEvents.member(flow_id, node_id)]],
             since && GitHubEvents.heard_since?(event, since),
+            Nodes.GitHub.hears_kind?(config, event["kind"]),
             do: {flow_id, node_id, config}
 
       {event, items} = whole(repo, event, listeners, items)
@@ -413,8 +424,11 @@ defmodule HalC2.Flows.GitHubPoll do
 
   defp api(repo, endpoint, etag) do
     case Application.get_env(:hal_c2, :flow_github_api) do
-      fake when is_function(fake, 2) ->
-        with {:ok, value} <- fake.(repo, endpoint), do: {:ok, value, nil}
+      fake when is_function(fake, 3) ->
+        case fake.(repo, endpoint, etag) do
+          {:ok, value} -> {:ok, value, nil}
+          answer -> answer
+        end
 
       _ ->
         gh(repo, endpoint, etag)
