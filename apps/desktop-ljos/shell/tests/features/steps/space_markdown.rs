@@ -882,6 +882,9 @@ fn register_markdown(steps: &mut Steps) {
                 )
             },
         )?;
+        // The page shows the edit before the MC has it: a round trip
+        // behind the edit's call lands it there.
+        world.sync()?;
         let block = find_block(world, &edited)?;
         expect!(
             text(&block["kind"]) == "raw",
