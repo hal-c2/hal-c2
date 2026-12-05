@@ -202,8 +202,15 @@ pub fn register(steps: &mut Steps) {
             for id in ["first", "final", "notice"] {
                 row_showing(world, id)?;
             }
-            draws(world, "I will look at the cart first.")?;
-            draws(world, "The cart now shows tax.")
+            // On the phone's own thread screen, the notice drawn too.
+            for said in [
+                "I will look at the cart first.",
+                "The cart now shows tax.",
+                "Nightly checks finished",
+            ] {
+                on_screen(world, said)?;
+            }
+            Ok(())
         },
     );
     steps.step(

@@ -8,8 +8,10 @@
 use serde_json::{Value, json};
 
 use crate::harness::{Outcome, Q, Steps, text};
+use crate::phone::PhoneWorld;
+use crate::phone::thread::shown_thread;
 use crate::steps::stream::{
-    add_command, add_item, describe, now, role, set, settle_run, start_run,
+    THREAD, add_command, add_item, describe, look, now, role, set, settle_run, start_run,
 };
 use crate::steps::timeline::{last_row_of, rows_of};
 use crate::steps::timeline_activity::{
@@ -172,19 +174,6 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the activity log shows the error's title, its message and when it happened",
         |world, _, _| {
-            failure_row(world)?;
-            // A phone has no pointer to hover with: its rows show their
-            // time always (Timeline.qml's alwaysShowMeta on Android).
-            let brick = timeline_brick(world)?;
-            if let Some(root) = brick.root(world) {
-                brick.write(
-                    world,
-                    root,
-                    "alwaysShowMeta",
-                    ljos::prelude::Value::Bool(true),
-                )?;
-            }
-            draws(world, STOPPED)?;
             let row = last_row_of(world, "error")?;
             let title = text(&role(world, row, "title"));
             expect!(
@@ -192,14 +181,33 @@ pub fn register(steps: &mut Steps) {
                 "the failure has no title; {}",
                 describe(world)
             );
-            draws(world, &title)?;
             let stamp = text(&role(world, row, "time"));
             expect!(
                 !stamp.is_empty(),
                 "the failure says not when; {}",
                 describe(world)
             );
-            draws(world, &stamp)
+            // The phone's own thread screen draws them: a finger has no
+            // hover, so it shows a row's time always, as it is set up to.
+            let thread = world
+                .mc
+                .threads
+                .get(THREAD)
+                .map(|row| text(&row["title"]))
+                .unwrap_or_default();
+            // The shell is on the thread already; the phone's screen shows
+            // once the app is.
+            world.open()?;
+            let key = format!("{}:{THREAD}", world.mc.environment_id);
+            look(world, &key, false)?;
+            world.wait_until(
+                |w| shown_thread(w) == thread,
+                |w| format!("the thread; the screen says: {}", w.texts().join(" | ")),
+            )?;
+            for line in [STOPPED, title.as_str(), stamp.as_str()] {
+                on_screen(world, line)?;
+            }
+            Ok(())
         },
     );
     steps.step(
@@ -672,4 +680,12 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+}
+
+/// `said` is on the phone's screen.
+fn on_screen(world: &mut World, said: &str) -> Outcome {
+    world.wait_until(
+        |world| world.texts().iter().any(|t| t.contains(said)),
+        |world| format!("\"{said}\"; the screen says: {}", world.texts().join(" | ")),
+    )
 }

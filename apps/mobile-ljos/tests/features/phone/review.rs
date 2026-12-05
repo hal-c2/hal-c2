@@ -90,6 +90,8 @@ struct FakeMobileReview {
     asked: Vec<Value>,
     /// The files of the diff the user reviewed earlier.
     seen_paths: Vec<String>,
+    /// The patch lines the earlier read drew.
+    seen_lines: Vec<String>,
 }
 
 fn fake(world: &mut World) -> &mut FakeMobileReview {
@@ -308,10 +310,39 @@ fn pick(world: &mut World, label: &str) -> Outcome {
             )
         },
     )?;
+    // The user opens the picker and touches the choice, as its
+    // onActivated is what selects it.
+    world.touch("diffTurnPicker")?;
+    let picker = world.item("diffTurnPicker")?;
+    let Js::Object(popup) = world.read(picker, "popup") else {
+        fail!("the picker has no popup");
+    };
+    let row = move |w: &World| match w.read(popup, "contentItem") {
+        Js::Object(list) => w.find_under(list, |engine, item| {
+            engine.to_js_string(&engine.read_by_name(item, "text")).to_string() == label
+        }),
+        _ => None,
+    };
+    world.wait_until(
+        |w| w.flag(popup, "opened") && row(w).is_some(),
+        |w| {
+            format!(
+                "the picker to show {label}; the screen says: {}",
+                w.texts().join(" | ")
+            )
+        },
+    )?;
+    let Some(item) = row(world) else {
+        fail!("{label} went away");
+    };
     let Some(value) = find(world) else {
         fail!("{label} went away");
     };
-    act(world, |t| t.select(value))?;
+    world.touch_item(item)?;
+    world.wait_until(
+        move |w| tab(w, |t| t.selection()) == Some(value),
+        |w| format!("{label} to be selected; {}", describe(w)),
+    )?;
     wait_loaded(world)
 }
 
@@ -370,6 +401,17 @@ fn text(value: &Js) -> String {
         Js::String(s) => s.to_string(),
         _ => String::new(),
     }
+}
+
+/// The text of every patch line the diff has rows for.
+fn patch_lines(world: &World) -> Vec<String> {
+    diff(world, |d| {
+        (0..d.row_count())
+            .filter(|row| text(&d.data(*row, "kind")) == "line")
+            .map(|row| text(&d.data(row, "text")))
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// The model rows that are lines of `path`.
@@ -1407,7 +1449,10 @@ pub fn register(steps: &mut Steps) {
             review_screen(world)?;
             expect!(status(world) == "ready", "{}", describe(world));
             let seen = paths(world);
+            let lines = patch_lines(world);
+            expect!(!lines.is_empty(), "the diff drew no patch lines; {}", describe(world));
             fake(world).seen_paths = seen;
+            fake(world).seen_lines = lines;
             // And left it for the thread, as "earlier" says.
             world.back()?;
             world.wait_until(
@@ -1422,16 +1467,21 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step("the earlier diff is still shown below", |world, _, _| {
         let seen = fake(world).seen_paths.clone();
+        let lines = fake(world).seen_lines.clone();
         expect!(
-            status(world) == "ready" && paths(world) == seen,
-            "{}",
+            status(world) == "ready" && paths(world) == seen && patch_lines(world) == lines,
+            "{}; it had the lines {lines:?}",
             describe(world)
         );
         world.item("diffRows").map(|_| ())
     });
     steps.step("the earlier diff is shown", |world, _, _| {
         let seen = fake(world).seen_paths.clone();
-        world.wait_until(move |w| status(w) == "ready" && paths(w) == seen, describe)?;
+        let lines = fake(world).seen_lines.clone();
+        world.wait_until(
+            move |w| status(w) == "ready" && paths(w) == seen && patch_lines(w) == lines,
+            describe,
+        )?;
         world.item("diffRows").map(|_| ())
     });
     steps.step("the user is told it may be out of date", |world, _, _| {

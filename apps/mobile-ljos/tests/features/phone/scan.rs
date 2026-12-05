@@ -46,6 +46,9 @@ pub struct FakeCamera {
     on_frame: RefCell<Option<OnFrame>>,
     on_failed: RefCell<Option<OnFailed>>,
     failing: Held,
+    /// Each start and stop begins a new run: a failure scheduled for an
+    /// older one is dropped, as ScanCamera::start promises.
+    run: Rc<Cell<u64>>,
     settings_opened: Cell<usize>,
 }
 
@@ -104,12 +107,14 @@ impl ScanCamera for FakeCamera {
         self.failed.set(false);
         *self.on_frame.borrow_mut() = Some(on_frame);
         *self.on_failed.borrow_mut() = Some(failed.clone());
-        // A camera that cannot start says so on a later turn.
+        self.run.set(self.run.get() + 1);
+        // A camera that cannot start says so on a later turn, unless it
+        // was stopped (or started again) first.
         if let Some(fault) = self.fault.get() {
-            let me = self.on_failed.borrow().clone();
+            let (run, current) = (self.run.get(), self.run.clone());
             let timer = schedule::after(engine, "fake camera failed", None, Duration::ZERO, {
                 move |engine| {
-                    if let Some(failed) = me {
+                    if current.get() == run {
                         failed(engine, fault);
                     }
                 }
@@ -119,6 +124,7 @@ impl ScanCamera for FakeCamera {
     }
 
     fn stop(&self) {
+        self.run.set(self.run.get() + 1);
         self.in_use.set(false);
         self.failed.set(false);
         *self.on_frame.borrow_mut() = None;
@@ -190,6 +196,8 @@ fn expect_on_screen(world: &mut World, object_name: &str) -> Outcome {
     let (screen_width, screen_height) = world.part::<Scan>().size;
     expect!(
         world.flag(item, "visible")
+            && width > 0.0
+            && height > 0.0
             && x >= 0.0
             && y >= 0.0
             && x + width <= screen_width + 0.5

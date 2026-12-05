@@ -226,10 +226,7 @@ fn open_page(world: &mut World) -> Outcome {
             world.dispatch("flows.open", json!({}))?;
         }
     }
-    world.wait_until(
-        |w| w.find("flowsList").is_some(),
-        |w| format!("the list of flows; the screen says: {}", says(w)),
-    )?;
+    // A phone hides the list while a flow is open: Back to it first.
     if !text(&world.state("flows")["openFlowId"]).is_empty() {
         world.back()?;
         world.wait_until(
@@ -237,7 +234,10 @@ fn open_page(world: &mut World) -> Outcome {
             |w| format!("the flow to close; flows {}", show(&w.state("flows"))),
         )?;
     }
-    Ok(())
+    world.wait_until(
+        |w| w.find("flowsList").is_some(),
+        |w| format!("the list of flows; the screen says: {}", says(w)),
+    )
 }
 
 /// The user opens the flow `name` from the list, and it loads.
@@ -336,9 +336,9 @@ pub fn register(steps: &mut Steps) {
         world.touch("flows")
     });
     steps.surface_step("the Flows page is shown", |world, _, _| {
-        if !ours(world) {
-            return desktop::page_shown(world);
-        }
+        // editor.feature's @mobile scenarios reach the page their own way
+        // (the palette, a keybinding); either way the phone shows it.
+        world.open()?;
         world.wait_until(
             |w| w.state("route")["kind"] == "flows" && w.find("flowsList").is_some(),
             |w| format!("the list of flows; the screen says: {}", says(w)),
@@ -485,11 +485,24 @@ pub fn register(steps: &mut Steps) {
                 .map(|(_, data)| data["inputs"].as_array().map_or(0, Vec::len))
                 .sum()
         };
+        // The outline must be there and the MC's edges known: no outline
+        // or no edges is not zero wires.
         world.wait_until(
             |w| {
-                w.state("flows")["edges"].as_array().map_or(0, Vec::len) == count && fed(w) == count
+                w.find("flowOutline").is_some()
+                    && w.state("flows")["edges"]
+                        .as_array()
+                        .is_some_and(|edges| edges.len() == count)
+                    && fed(w) == count
             },
-            |w| format!("{count} wires; the outline shows {}", fed(w)),
+            |w| {
+                format!(
+                    "{count} wires; the outline shows {} (outline there: {}), the MC's edges are {}",
+                    fed(w),
+                    w.find("flowOutline").is_some(),
+                    show(&w.state("flows")["edges"])
+                )
+            },
         )
     });
 

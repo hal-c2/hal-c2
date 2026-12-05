@@ -35,6 +35,10 @@ const OWN_WORDS: &str = "Tax totals are done";
 #[derive(Default)]
 struct Seeded(Vec<String>);
 
+/// The thread the user was reading before switching away.
+#[derive(Default)]
+struct Reading(String);
+
 /// The frames sent before the step that is checked.
 #[derive(Default)]
 struct Sent(usize);
@@ -61,6 +65,11 @@ fn seed_long(world: &mut World, id: &str) -> Outcome {
     seeded
 }
 
+/// What marks the seeded history of the thread `id` as its own.
+fn mark(id: &str) -> String {
+    format!("({id})")
+}
+
 fn seed_turns(world: &mut World) -> Outcome {
     fn next(world: &mut World) -> i64 {
         let fake = world.mc.part::<FakeStreams>();
@@ -71,6 +80,7 @@ fn seed_turns(world: &mut World) -> Outcome {
         fields["id"] = json!(id);
         change_quietly(world, kind, id, json!({"s": fields}), true)
     }
+    let thread = world.mc.part::<FakeStreams>().thread.clone();
     for n in 1..=TURNS {
         let started = now() - Duration::seconds(3600 - n * 60);
         let run = format!("run-{}", world.mc.part::<FakeStreams>().ordinal + 1);
@@ -97,7 +107,7 @@ fn seed_turns(world: &mut World) -> Outcome {
         item(
             world,
             "user_message",
-            json!({"text": format!("Question {n}")}),
+            json!({"text": format!("Question {n} {}", mark(&thread))}),
         )?;
         for call in 1..=CALLS {
             item(
@@ -109,7 +119,7 @@ fn seed_turns(world: &mut World) -> Outcome {
         item(
             world,
             "assistant_message",
-            json!({"text": format!("Answer {n}")}),
+            json!({"text": format!("Answer {n} {}", mark(&thread))}),
         )?;
     }
     let run = format!("run-{}", world.mc.part::<FakeStreams>().ordinal + 1);
@@ -315,7 +325,18 @@ pub fn register(steps: &mut Steps) {
             "the view counts as scrolled away; {}",
             describe_list(world, list)
         );
-        Ok(())
+        // And the composer itself has left its one-line rest.
+        let composer = world.item("composer")?;
+        world.wait_until(
+            move |w| PhoneWorld::flag(w, composer, "visible") && !PhoneWorld::flag(w, composer, "resting"),
+            move |w| {
+                format!(
+                    "the composer to leave its rest; it is resting {}, scrolled {}",
+                    PhoneWorld::flag(w, composer, "resting"),
+                    PhoneWorld::flag(w, composer, "conversationScrolled")
+                )
+            },
+        )
     });
 
     // A tall reply that arrived while the user was elsewhere (upstream
@@ -443,6 +464,7 @@ pub fn register(steps: &mut Steps) {
             // would show.
             let reading = shown_thread(world);
             let current = have_thread(world, &reading);
+            world.part::<Reading>().0 = current.clone();
             seed_long(world, &current)?;
             rewrite_reply(world, &current, OWN_WORDS)?;
             forget_thread(world, &current)?;
@@ -485,8 +507,19 @@ pub fn register(steps: &mut Steps) {
                 c[1],
                 world.texts().join(" | ")
             );
-            let foreign = (0..row_count(world)?)
-                .any(|row| text(&role(world, row, "text")).contains("Tax totals"));
+            // Neither its last reply nor any earlier message of its own.
+            let old = mark(&world.part::<Reading>().0);
+            expect!(
+                !world.texts().iter().any(|t| t.contains(&old)),
+                "{}'s history is shown under {}; the screen says: {}",
+                c[0],
+                c[1],
+                world.texts().join(" | ")
+            );
+            let foreign = (0..row_count(world)?).any(|row| {
+                let said = text(&role(world, row, "text"));
+                said.contains("Tax totals") || said.contains(&old)
+            });
             expect!(
                 !foreign,
                 "the open thread holds {}'s messages; {}",

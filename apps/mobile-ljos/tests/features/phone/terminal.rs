@@ -33,6 +33,10 @@ struct Seen {
     too_many_lines: bool,
     /// Where the keyboard was before the last key of the row (a diagnostic).
     focus_before_key: String,
+    /// The terminal the user cleared.
+    cleared: String,
+    /// The thread's other live terminals before a shell exited under a screen.
+    live_before: Vec<String>,
 }
 
 /// The MC's `terminal.close` answers waiting for "the MC closes".
@@ -48,9 +52,12 @@ struct HeldCloses {
 fn extension(mc: &mut FakeMc) {
     mc.on_rpc("terminal.open", |mc, rpc| {
         let key = terminal_key(&rpc.payload);
+        // A refused open starts nothing: the shared handler refuses it.
+        let refused = !mc.part::<FakeTerminals>().refuse_open.is_empty();
         let restarted = match mc.part::<FakeTerminals>().terminals.get_mut(&key) {
             Some(terminal)
-                if matches!(
+                if !refused
+                    && matches!(
                     text(&terminal.summary["status"]).as_str(),
                     "exited" | "error"
                 ) =>
@@ -89,6 +96,19 @@ fn extension(mc: &mut FakeMc) {
         }
         mc.pass_on(rpc)
     });
+}
+
+/// The ids of the thread's terminals whose shells are running.
+fn live_terminals(world: &mut World) -> Vec<String> {
+    let prefix = format!("{}/", world.phone().thread);
+    world
+        .mc
+        .part::<FakeTerminals>()
+        .terminals
+        .iter()
+        .filter(|(_, t)| text(&t.summary["status"]) == "running")
+        .filter_map(|(key, _)| key.strip_prefix(&prefix).map(str::to_owned))
+        .collect()
 }
 
 /// The thread's terminal `id` with `status`, in the shop's folder.
@@ -291,19 +311,27 @@ fn wait_for_output(world: &mut World, wanted: &str) -> Outcome {
     )
 }
 
+/// The lines of `fill`: a word as wide as the rest of the row, so the
+/// middle of the terminal is on one.
+fn fill_lines(rows: i64, columns: i64, extra: i64) -> Vec<String> {
+    (0..rows + extra)
+        .map(|row| {
+            let line = format!("row {} 3 tests failed ", row + 1);
+            let pad = (columns - 1 - line.len() as i64).max(1) as usize;
+            format!("{line}{}", "x".repeat(pad))
+        })
+        .collect()
+}
+
 /// Enough output to fill the terminal, and `extra` rows more.
 fn fill(world: &mut World, extra: i64) -> Outcome {
     let terminal = ensure_shown(world)?;
     let rows = number(world, terminal, "rows") as i64;
     let columns = number(world, terminal, "columns") as i64;
-    let mut output = String::new();
-    // A word as wide as the rest of the row, so the middle of the terminal
-    // is on one.
-    for row in 0..rows + extra {
-        let line = format!("row {} 3 tests failed ", row + 1);
-        let pad = (columns - 1 - line.len() as i64).max(1) as usize;
-        output += &format!("{line}{}\r\n", "x".repeat(pad));
-    }
+    let output: String = fill_lines(rows, columns, extra)
+        .iter()
+        .map(|line| format!("{line}\r\n"))
+        .collect();
     let active = active_terminal(world);
     print_to(world, &active, &output);
     wait_for_output(world, &format!("row {}", rows + extra))
@@ -433,6 +461,27 @@ fn press_row_key(world: &mut World, name: &str) -> Outcome {
 
 fn joined_writes(world: &World) -> String {
     terminal_writes(world, &active_terminal(world)).concat()
+}
+
+/// What the active terminal was sent after its first `from` writes is `data`.
+fn wait_written_since(world: &mut World, from: usize, data: &str) -> Outcome {
+    let since = move |w: &World| {
+        terminal_writes(w, &active_terminal(w))
+            .get(from..)
+            .map(|writes| writes.concat())
+            .unwrap_or_default()
+    };
+    let wanted = data.to_owned();
+    world.wait_until(
+        move |w| since(w) == wanted,
+        move |w| {
+            format!(
+                "the terminal to be sent exactly {data:?}; it got {:?}, and the MC has {}",
+                since(w),
+                describe_terminal_calls(w)
+            )
+        },
+    )
 }
 
 fn wait_written(world: &mut World, data: &str) -> Outcome {
@@ -1169,6 +1218,10 @@ fn register_several(steps: &mut Steps) {
         |world, c, _| {
             have(world, &[&c[0]])?;
             open_on(world, &c[0])?;
+            seen(world).live_before = live_terminals(world)
+                .into_iter()
+                .filter(|id| *id != c[0])
+                .collect();
             world.with::<Navigation, _>(|n, engine| {
                 n.open(engine, Route::Settings(String::new()))
             })?;
@@ -1200,9 +1253,21 @@ fn register_several(steps: &mut Steps) {
     steps.step(
         "the terminal is left for the previous live session or the thread",
         |world, _, _| {
+            let live = seen(world).live_before.clone();
             world.wait_until(
-                |w| !drawer_open(w),
-                |w| format!("the terminal to be left; {}", describe_screen(w)),
+                move |w| {
+                    !drawer_open(w)
+                        || (live.contains(&active_terminal(w))
+                            && w.find("terminalScreen").is_some_and(|s| w.flag(s, "visible")))
+                },
+                |w| {
+                    format!(
+                        "the terminal to be left for {:?} or the thread; {} is on; {}",
+                        w.peek_part::<Seen>().map(|s| s.live_before.clone()).unwrap_or_default(),
+                        active_terminal(w),
+                        describe_screen(w)
+                    )
+                },
             )
         },
     );
@@ -1551,8 +1616,9 @@ fn register_keys(steps: &mut Steps) {
     });
 
     steps.step(&format!("typing {Q} sends a plain {Q}"), |world, c, _| {
+        let from = terminal_writes(world, &active_terminal(world)).len();
         world.type_text(&c[0])?;
-        wait_written(world, &c[1])
+        wait_written_since(world, from, &c[1])
     });
 
     // Into whatever has the keyboard: the terminal, or the palette's field.
@@ -1562,6 +1628,7 @@ fn register_keys(steps: &mut Steps) {
 
     steps.step("the user clears the terminal", |world, _, _| {
         ensure_shown(world)?;
+        seen(world).cleared = active_terminal(world);
         press_row_key(world, "clear")
     });
 
@@ -1569,10 +1636,31 @@ fn register_keys(steps: &mut Steps) {
         print_lines(world, 3)
     });
 
+    // The same terminal, still shown, reads as empty: a closed one reads as
+    // "" too, so the screen and the read are checked as well.
     steps.step("the terminal screen is empty", |world, _, _| {
+        let cleared = seen(world).cleared.clone();
+        let read = |w: &World| {
+            let terminal = terminal_item(w)?;
+            let value = w.engine().invoke_by_name(terminal, "text", &[]).ok()?;
+            Some(w.engine().to_js_string(&value).to_string())
+        };
         world.wait_until(
-            |w| terminal_text(w).trim().is_empty(),
-            |w| format!("nothing on the terminal, which shows: {}", terminal_text(w)),
+            move |w| {
+                drawer_open(w)
+                    && active_terminal(w) == cleared
+                    && w.find("terminalScreen").is_some_and(|s| w.flag(s, "visible"))
+                    && read(w).is_some_and(|text| text.trim().is_empty())
+            },
+            move |w| {
+                format!(
+                    "{} shown and empty; it shows {:?} on {}; {}",
+                    w.peek_part::<Seen>().map(|s| s.cleared.clone()).unwrap_or_default(),
+                    read(w),
+                    active_terminal(w),
+                    describe_screen(w)
+                )
+            },
         )
     });
 
@@ -1580,19 +1668,17 @@ fn register_keys(steps: &mut Steps) {
     steps.surface_step(
         &format!("the user presses {Q} in the terminal"),
         |world, c, _| {
+            // Opened the way the user does, from the phone's bar or the
+            // tablet's strip; the terminal must take the keyboard on its own.
             ensure_thread(world)?;
             if !drawer_open(world) {
-                world.dispatch("terminal.toggle", json!({}))?;
+                let toggle = if world.find("threadTerminal").is_some() {
+                    "threadTerminal"
+                } else {
+                    "terminalToggle"
+                };
+                world.touch(toggle)?;
             }
-            world.wait_until(
-                |w| terminal_item(w).is_some(),
-                |w| format!("the terminal; {}", describe_screen(w)),
-            )?;
-            let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
-            world
-                .engine()
-                .invoke_by_name(terminal, "forceActiveFocus", &[])
-                .map_err(|e| Failure(format!("{e:?}")))?;
             world.wait_until(
                 |w| {
                     terminal_item(w).is_some_and(|t| w.flag(t, "activeFocus"))
@@ -1676,11 +1762,13 @@ fn register_paste(steps: &mut Steps) {
     steps.step(
         "the phone's clipboard holds more than 65,000 characters",
         |world, _, _| {
-            // An emoji every few characters, so a cut falls on one sooner or later.
-            let mut pasted = String::new();
-            while pasted.encode_utf16().count() < 66000 {
-                pasted.push_str("abc\u{1F600}");
-            }
+            // An emoji straddles the 65,536-unit limit, so the first cut must
+            // move off it; more of them after.
+            let pasted = format!(
+                "{}\u{1F600}{}",
+                "x".repeat(65_535),
+                "abc\u{1F600}".repeat(200)
+            );
             world.set_clipboard(&pasted);
             seen(world).clipboard = pasted;
             Ok(())
@@ -1702,8 +1790,15 @@ fn register_paste(steps: &mut Steps) {
                     )
                 },
             )?;
-            let count = terminal_writes(world, &active_terminal(world)).len();
-            expect!(count > 1, "it came in one write");
+            let writes = terminal_writes(world, &active_terminal(world));
+            expect!(writes.len() > 1, "it came in one write");
+            for write in &writes {
+                let units = write.encode_utf16().count();
+                expect!(
+                    units <= 65_536,
+                    "a write of {units} UTF-16 units is over the limit"
+                );
+            }
             Ok(())
         },
     );
@@ -2706,14 +2801,25 @@ fn register_selecting(steps: &mut Steps) {
         world.sync()
     });
 
+    // The terminal holds only the fill, whose first row has scrolled off:
+    // Select All takes all of it, every row whole.
     steps.step("the whole terminal screen is selected", |world, _, _| {
-        let selected = selected_text(world);
-        let rows = terminal_item(world)
-            .map(|t| number(world, t, "rows") as i64)
-            .unwrap_or(0);
+        let terminal = ensure_shown(world)?;
+        let rows = number(world, terminal, "rows") as i64;
+        let columns = number(world, terminal, "columns") as i64;
+        let lines = fill_lines(rows, columns, 0);
+        let wanted = lines.join("\n");
+        let normal = |text: &str| {
+            let lines: Vec<&str> = text
+                .split('\n')
+                .map(|line| line.trim_end_matches(['\r', ' ']))
+                .collect();
+            lines.join("\n").trim_end_matches('\n').to_owned()
+        };
+        let selected = normal(&selected_text(world));
         expect!(
-            selected.contains("row 2 ") && selected.contains(&format!("row {rows}")),
-            "selected: {selected}"
+            selected == wanted,
+            "selected {selected:?}, not all of {wanted:?}"
         );
         Ok(())
     });
