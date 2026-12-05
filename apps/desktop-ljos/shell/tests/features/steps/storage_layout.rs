@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use hal_c2_shell::runtime::USER_SHELL;
 use hal_c2_shell::single_instance;
 use hal_c2_shell::storage::{Platform, Profile, StoragePaths, resolve};
 
@@ -289,6 +290,25 @@ pub fn register(steps: &mut Steps) {
         expect!(
             reached.is_ok(),
             "nothing can listen at {listening}: {reached:?}"
+        );
+        Ok(())
+    });
+    // What the user writes to change the app is the config home's `shell`
+    // (main.rs hands it to the engine as the config dir): the shell
+    // (runtime.rs), theme.json (theme.rs) and QML modules (qml.rs).
+    steps.step(&format!("it keeps (.+) at {Q}"), |world, c, _| {
+        let started = layout(world).started.first().cloned().unwrap_or_default();
+        let kept = match c[0].as_str() {
+            "the user's shell" => started.shell.join(USER_SHELL),
+            "the user's shell theme" => started.shell.join("theme.json"),
+            "the user's extra QML modules" => started.shell.join("qml"),
+            what => fail!("the desktop app keeps no {what}"),
+        };
+        expect!(
+            display(&kept) == expand(&c[1]),
+            "{} is at {}",
+            c[0],
+            display(&kept)
         );
         Ok(())
     });

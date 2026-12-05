@@ -452,6 +452,57 @@ jobs:
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh fuse3'
 
+      # The agent sandbox runs agents under bubblewrap with socat bridging its proxy in;
+      # Ubuntu's AppArmor blocks the unprivileged user namespaces bubblewrap makes, so
+      # that is lifted for the run. The sandbox's scenarios skip, saying so, without them.
+      - name: Install bubblewrap and socat
+        if: contains(matrix.dirs, 'settings')
+        timeout-minutes: 10
+        run: |
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap socat
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      # x86_64 ubuntu-24.04 exposes KVM (the runner image's Android acceleration
+      # relies on it). Build the pinned image and make the real microVM scenarios
+      # a gate here; elsewhere their runner skips with the missing prerequisite.
+      # The finished image is cached under everything that determines it (the
+      # build script, its pins and checksums, the init and guest agent, the
+      # virtiofsd patch, and the native launcher): building it downloads ~100 MiB
+      # and compiles virtiofsd and the launcher, which only an image change
+      # should pay for again. A hit skips build.sh (which refuses an existing
+      # --output anyway) and is verified against the image's own SHA256SUMS.
+      - name: Cache the agent microVM image
+        id: microvm-image
+        if: contains(matrix.dirs, 'settings')
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/agent-microvm-image
+          key: agent-microvm-image-${{ hashFiles('apps/server-ex/priv/agent-microvm/**', 'native/agent-microvm/**') }}
+
+      - name: Build the agent microVM image on KVM
+        if: contains(matrix.dirs, 'settings') && steps.microvm-image.outputs.cache-hit != 'true'
+        timeout-minutes: 15
+        run: |
+          test -c /dev/kvm
+          # virtiofsd links against libseccomp and libcap-ng.
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh libseccomp-dev libcap-ng-dev
+          "$GITHUB_WORKSPACE"/apps/server-ex/priv/agent-microvm/build.sh \
+            --output "$RUNNER_TEMP/agent-microvm-image" \
+            --work "$RUNNER_TEMP/agent-microvm-build"
+
+      - name: Use the agent microVM image
+        if: contains(matrix.dirs, 'settings')
+        env:
+          CACHE_HIT: ${{ steps.microvm-image.outputs.cache-hit }}
+        run: |
+          test -c /dev/kvm
+          if [ "$CACHE_HIT" = "true" ]; then
+            (cd "$RUNNER_TEMP/agent-microvm-image" && sha256sum -c SHA256SUMS)
+          fi
+          echo "HAL_C2_AGENT_MICROVM_IMAGE=$RUNNER_TEMP/agent-microvm-image" >>"$GITHUB_ENV"
+
       # Regex content search needs ripgrep, which the runner image lacks.
       # Its own step, so its download's retry budget isn't shared with apt's. The tarball is
       # cached: its release download has broken CI setup with a 403 before (#1769).

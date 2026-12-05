@@ -56,6 +56,50 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
   @assignment Regex.compile!("(^|[\\s;&|(`])([A-Za-z_]\\w*)=#{@value}*")
   # A here-string's text, `<<< '...'`.
   @here_string Regex.compile!("<<<\\s*#{@value}+")
+  # What names a secret when a flag, a header or a query pair carries one: the
+  # word itself or a longer name it is part of (`--api-key`, `--client-secret`,
+  # `--auth-token`). Over-masking a word that only looks like one loses a word
+  # of the digest; under-masking sends the secret to the judge.
+  @secret_word ~S{(?:password|passwd|pass(?![a-z])|token|secret|api[-_]?key|auth(?![a-z])|credential|cookie|session|bearer|private[-_]?key|access[-_]?key)}
+  @flag_equals Regex.compile!("(?i)(--[\\w-]*#{@secret_word}[\\w-]*=)#{@value}+")
+  @flag_space Regex.compile!("(?i)(--[\\w-]*#{@secret_word}[\\w-]*\\s+)#{@value}+")
+  # A header that may carry one, by any name with a secret's word in it
+  # (`-H "Authorization: Bearer ..."`, a cookie, `X-Custom-Token: ...`,
+  # `X-Session-Id: ...`): everything after its colon. Inside a quoted word that
+  # is the rest of the word (a Digest header's every field); unquoted, every word
+  # up to the next flag or the end of the command. Broader than `@secret_word` on
+  # purpose (`key`, `auth` and `pass` anywhere in the name), since a custom header
+  # names its secret freely. `@header` matches each quoted word whole, so an
+  # unquoted header is never looked for inside one; `@header_quoted` masks the
+  # header in a quoted word's text.
+  @header_name ~S{\b([\w-]*(?:token|key|secret|auth|session|cookie|pass)[\w-]*)}
+  @header Regex.compile!(
+            "(?i)(#{@quoted})|#{@header_name}([ \\t]*:[ \\t]*)#{@value}+(?:[ \\t]+(?!-)#{@value}+)*"
+          )
+  @header_quoted Regex.compile!("(?is)#{@header_name}(\\s*:\\s*)\\S.*")
+  @bearer ~r{(?i)\b(Bearer\s+)[^\s"']+}
+  # Credentials in a URL (`https://user:token@host/...`) and in its query.
+  @userinfo ~r{(\b[a-zA-Z][a-zA-Z0-9+.\-]*://)[^\s/@'"]+@}
+  @query_secret Regex.compile!("(?i)([?&][\\w-]*#{@secret_word}[\\w-]*=)[^\\s&'\"]+")
+  # Short flags that carry a secret only for the programs that read one there: a
+  # word as a program (`mysql`, `/usr/bin/curl`), then anything short of the
+  # command's end, then the flag. Elsewhere `-u` and `-p` are other things (`sort
+  # -u`, `ssh -p2222`, `docker run -u 1000`), and a user name is no secret
+  # (`mysql -u alice`), so they keep their values and the digest tells them apart.
+  @in_command "(^|[\\s;&|(/])("
+  @to_flag "\\s(?:[^;&|\\n]*?\\s)?"
+  # The mysql family's password, only ever attached (`-p secret` asks, and
+  # `secret` is the database): `mysql -u root -phunter2`, `mysqldump -phunter2`.
+  @mysql_password Regex.compile!(
+                    "#{@in_command}(?:mysql\\w*|mariadb[\\w-]*)#{@to_flag}-p)#{@value}+"
+                  )
+  # `sshpass -p hunter2 ssh host`.
+  @sshpass_password Regex.compile!("#{@in_command}sshpass#{@to_flag}-p\\s*)#{@value}+")
+  # `user:password` (`user,password` for lftp, `user%password` for smbclient):
+  # `curl -u user:hunter2`, `curl --proxy-user ...`, `lftp -u user,hunter2`.
+  @user_password Regex.compile!(
+                   "#{@in_command}(?:curl|lftp|smbclient)#{@to_flag}(?:-[uU]\\s*|--(?:proxy-)?user[=\\s]\\s*))#{@value}+"
+                 )
 
   def test_run_re, do: @test_run
   def error_re, do: @error
@@ -268,7 +312,9 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
   # What the action log keeps of a command: nothing of one whose every character this
   # does not read as the shell does (`ShellEdits.legible?/1`), for any of its words may
   # be what it writes; never a heredoc's body, a here-string's text, a quoted string over
-  # several lines or the value a variable is set to (`API_TOKEN=... pytest`); and of a
+  # several lines, the value a variable is set to (`API_TOKEN=... pytest`) or a secret
+  # a flag, a header or a URL carries (`--password=...`, `-H "Authorization: ..."`,
+  # `https://user:token@host`); and of a
   # command that writes a file, source or not, or runs code this does not read
   # (`ShellEdits.opaque?/1`: `node -e '...'`, `sh -c '...'`, `... | python3`), only the programs it
   # runs, for any of its words may be what it writes (`printf '...' > a.py`, `echo
@@ -298,7 +344,26 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
       end)
 
     shell = Regex.replace(@here_string, shell, "<<< …")
-    Regex.replace(@assignment, shell, "\\1\\2=…")
+    shell = Regex.replace(@assignment, shell, "\\1\\2=…")
+    shell = Regex.replace(@userinfo, shell, "\\1…@")
+    shell = Regex.replace(@header, shell, &mask_header/4)
+    shell = Regex.replace(@bearer, shell, "\\1…")
+    shell = Regex.replace(@flag_equals, shell, "\\1…")
+    shell = Regex.replace(@flag_space, shell, "\\1…")
+    shell = Regex.replace(@query_secret, shell, "\\1…")
+    shell = Regex.replace(@mysql_password, shell, "\\1\\2…")
+    shell = Regex.replace(@sshpass_password, shell, "\\1\\2…")
+    Regex.replace(@user_password, shell, "\\1\\2…")
+  end
+
+  # A quoted word keeps its quotes, and of its text all but a header's value.
+  defp mask_header(word, "", name, sep), do: if(name == "", do: word, else: name <> sep <> "…")
+
+  defp mask_header(word, _quoted, _, _) do
+    open = if String.starts_with?(word, "$'"), do: 2, else: 1
+    {head, rest} = String.split_at(word, open)
+    {text, close} = String.split_at(rest, -1)
+    head <> Regex.replace(@header_quoted, text, "\\1\\2…") <> close
   end
 
   defp text(nil), do: ""

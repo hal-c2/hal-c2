@@ -191,7 +191,12 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
-  defp wakes_on?, do: known_wakes() == true
+  # An MC started without automatic actions (`HAL_C2_MC_NO_AUTO_ACTIONS`)
+  # wakes nothing either, whatever the switch: a wake starts a real agent,
+  # which is exactly what such an MC — a scratch copy of real data, say —
+  # must never do. Its news waits unheard, as with the switch off.
+  defp wakes_on?,
+    do: Application.get_env(:hal_c2, :auto_actions, true) and known_wakes() == true
 
   defp check_all(known) do
     for {{_mc, id}, {"thread", row}} <-

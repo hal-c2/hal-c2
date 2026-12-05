@@ -260,6 +260,26 @@ defmodule HalC2.PluginsTest do
     assert {:ok, %{"enabled" => true}} = Plugins.handle("enable", %{"id" => "notes"})
   end
 
+  test "a toggle while Settings is down is refused, and the host stays" do
+    package("notes", "1")
+    Plugins.handle("rescan", %{})
+    assert {:ok, %{"enabled" => true}} = Plugins.handle("enable", %{"id" => "notes"})
+    host = Process.whereis(Plugins)
+
+    :ok = stop_supervised!(HalC2.Settings)
+
+    assert {:error, %{"_tag" => "ServerSettingsError"}} =
+             Plugins.handle("disable", %{"id" => "notes"})
+
+    assert {:error, %{"_tag" => "ServerSettingsError"}} = save("notes", %{"count" => 3})
+    assert Process.whereis(Plugins) == host
+
+    start_supervised!(HalC2.Settings)
+    # The refused toggle saved nothing: the plugin is still on.
+    assert listed("notes")["enabled"]
+    assert {:ok, %{"enabled" => false}} = Plugins.handle("disable", %{"id" => "notes"})
+  end
+
   @operator ~w(orchestration:read orchestration:operate)
 
   test "a save without the shell's scope cannot change a setting the manifest marks exec" do
@@ -777,6 +797,28 @@ defmodule HalC2.PluginsTest do
     assert %{"compileCheck" => %{"ok" => false}} = listed("thrown")
 
     assert {:ok, %{"ok" => false, "error" => "mc/a.ex:3: ** (exit) " <> _}} = compile("exited")
+  end
+
+  test "enabling code that throws or exits as it compiles fails the package, not the host" do
+    code_package("thrown", "1", [
+      {"a.ex", "defmodule HalC2PluginsTest.ThrownOnEnable do\n  throw(:not_today)\nend\n"}
+    ])
+
+    code_package("exited", "1", [
+      {"a.ex",
+       "defmodule HalC2PluginsTest.ExitedOnEnable do\n  def x, do: 1\n  exit(:nope)\nend\n"}
+    ])
+
+    Plugins.handle("rescan", %{})
+    host = Process.whereis(Plugins)
+
+    for id <- ["thrown", "exited"] do
+      assert {:error, %{"_tag" => "PluginUnavailable"}} =
+               Plugins.handle("enable", %{"id" => id, "acceptPermissions" => []})
+
+      assert Process.whereis(Plugins) == host
+      refute listed(id)["running"]
+    end
   end
 
   test "what a package's code does to the VM as it compiles stays in the check" do

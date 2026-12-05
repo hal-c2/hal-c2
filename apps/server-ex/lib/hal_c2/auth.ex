@@ -50,7 +50,7 @@ defmodule HalC2.Auth do
   # `{{:socket, pid}, session_id}`, `{{:watcher, pid}, entry}` (`HalC2.Watchers`) and
   # `{:revision, n}`, the last access-list event's.
   @live __MODULE__.Live
-  @tables [@tickets, HalC2.Auth.Dpop.table(), @live]
+  @tables [@tickets, HalC2.Auth.Dpop.table(), @live, HalC2.Auth.ExchangeLimit.table()]
   @heir __MODULE__.Heir
 
   @schema [
@@ -314,12 +314,15 @@ defmodule HalC2.Auth do
   end
 
   @doc """
-  A WebSocket ticket for an access token, or for a session `request_session/1` found.
-  `use` names the route it opens: `:rpc` (the client socket, `/ws`), `:media` (the
-  device hub's streams and images, `ticket_scopes/1`), or nil for either, as clients
-  that predate routes buy them. A DPoP session's RPC or legacy ticket is bound to its
-  key, so the socket needs a fresh proof from it (`take_ticket/3`). Media redemption
-  stays unbound: one ticket serves every image and stream of a panel.
+  A WebSocket ticket for a session `request_session/1` found, or for a bearer
+  access token. A DPoP-bound token alone buys nothing (#1040): its session's
+  tickets are issued only through the session form, where `request_session/1`
+  has checked the proof. `use` names the route it opens: `:rpc` (the client socket, `/ws`),
+  `:media` (the device hub's streams and images, `ticket_scopes/1`), or nil for
+  either, as clients that predate routes buy them. A DPoP session's RPC or legacy
+  ticket is bound to its key, so the socket needs a fresh proof from it
+  (`take_ticket/3`). Media redemption stays unbound: one ticket serves every
+  image and stream of a panel.
   """
   @spec issue_ticket(String.t() | map, nil | :rpc | :media) ::
           {:ok, String.t(), integer} | :error
@@ -342,8 +345,10 @@ defmodule HalC2.Auth do
     end
   end
 
-  def issue_ticket(access_token, use) do
-    with {:ok, session} <- session(access_token), do: issue_ticket(session, use)
+  def issue_ticket(access_token, use) when is_binary(access_token) do
+    with {:ok, %{proof_jkt: nil} = session} <- session(access_token),
+         do: issue_ticket(session, use),
+         else: (_ -> :error)
   end
 
   @doc """
@@ -546,6 +551,27 @@ defmodule HalC2.Auth do
   def cluster_invite?(id), do: GenServer.call(__MODULE__, {:cluster_invite, id})
 
   @doc """
+  Whether `exchange/2` could grant `token` now: the dev or desktop credential, or a
+  live pairing credential, whatever key it is bound to. It reads and spends nothing,
+  so the router can let a known grant through a limited client (#1037). Auth answers
+  the dev and desktop credentials from memory. A pairing credential is read by the
+  caller on a short-lived connection of its own: one indexed select, plus the
+  open and close that `session/1` already pays on every bearer request. So a
+  limited client's guesses cost what any bad bearer token costs, run in parallel,
+  and never queue store work on Auth. No cache of pairing hashes: links are also
+  created and revoked from outside the MC (`create_pairing_token/2`,
+  `revoke_pairing_link/2`), so it would miss them.
+  """
+  def grant_known?(token) when is_binary(token) do
+    case GenServer.call(__MODULE__, {:grant_known, token}) do
+      :store -> with_db(HalC2.Store.path(), &live_pairing?(&1, token))
+      known -> known
+    end
+  end
+
+  def grant_known?(_token), do: false
+
+  @doc """
   Consumes a cluster invite when its HMAC matches `message`. Verification and deletion
   happen in one transaction; an ordinary pairing exchange cannot consume the row.
   """
@@ -588,6 +614,11 @@ defmodule HalC2.Auth do
     held = HalC2.Heir.claim(@heir, @tables)
     options = [:named_table, :public, write_concurrency: true] ++ HalC2.Heir.option(@heir)
     for name <- @tables, name not in held, do: :ets.new(name, options)
+
+    # A replay table created fresh means a new VM: proofs it could have accepted
+    # before booting are refused, since nothing remembers claiming them (#1034).
+    if HalC2.Auth.Dpop.table() not in held,
+      do: HalC2.Auth.Dpop.note_boot(div(now(), 1000))
 
     # Sockets and watchers of the last run stay registered.
     for [pid] <- :ets.match(@live, {{:socket, :"$1"}, :_}), do: Process.monitor(pid)
@@ -681,6 +712,22 @@ defmodule HalC2.Auth do
       end)
 
     {:reply, found, state}
+  end
+
+  def handle_call({:grant_known, token}, _from, state) do
+    known =
+      cond do
+        state.dev != nil and :crypto.hash_equals(hash(token), state.dev.hash) ->
+          true
+
+        state.desktop != nil and :crypto.hash_equals(hash(token), state.desktop.hash) ->
+          state.desktop.expires_at > now()
+
+        true ->
+          :store
+      end
+
+    {:reply, known, state}
   end
 
   def handle_call({:consume_cluster_invite, id, proof, message}, _from, state)
@@ -917,7 +964,8 @@ defmodule HalC2.Auth do
       pairing: pairing,
       sessions: sessions,
       tickets: tickets,
-      proofs: HalC2.Auth.Dpop.prune()
+      proofs: HalC2.Auth.Dpop.prune(),
+      exchange_failures: HalC2.Auth.ExchangeLimit.prune()
     }
 
     # The ids come back so the caller tells watchers each client is gone: the closed
@@ -991,6 +1039,17 @@ defmodule HalC2.Auth do
             {:error, []}
         end
     end
+  end
+
+  defp live_pairing?(db, token) do
+    query(
+      db,
+      """
+      SELECT 1 FROM auth_pairing
+      WHERE token_hash = ?1 AND (kind IS NULL OR kind = 'pairing-link') AND expires_at > ?2
+      """,
+      [hash(typed(token)), now()]
+    ) != []
   end
 
   defp create_session(db, scopes, subject, client, state) do

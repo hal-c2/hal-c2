@@ -1441,6 +1441,8 @@ defmodule HalC2.Codex.ThreadRuntime do
              env: env,
              log: turn.ids.thread,
              durable: turn.ids.thread,
+             # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
+             contain: Map.get(turn, :contain),
              program: "Codex App Server",
              stderr_tail: true,
              # One that closes its output and runs on fails its calls now (upstream #24600).

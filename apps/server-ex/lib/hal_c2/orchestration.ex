@@ -1786,8 +1786,60 @@ defmodule HalC2.Orchestration do
         })
 
       true ->
-        start_turn_now(thread_id, turn)
+        case contain(turn) do
+          {:ok, turn} ->
+            start_turn_now(thread_id, turn)
+
+          # The project runs its agents in a sandbox this machine cannot make: the turn
+          # fails rather than run the agent bare.
+          {:error, reason} ->
+            HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+              "class" => "provider_error",
+              "code" => "sandbox_unavailable",
+              "message" => reason,
+              "retryable" => false
+            })
+        end
     end
+  end
+
+  # The agent sandbox the turn's project asks for (`HalC2.AgentSandbox`), as
+  # `turn.contain`, which the built-in runtimes launch their provider in. A provider
+  # plugin with a runtime of its own cannot be contained yet, so it is refused.
+  defp contain(turn) do
+    case HalC2.AgentSandbox.for_turn(turn) do
+      nil ->
+        {:ok, Map.put(turn, :contain, nil)}
+
+      {:ok, spec} ->
+        if session_registry(runtime(turn.ids.instance)),
+          do: {:ok, Map.put(turn, :contain, spec)},
+          else:
+            {:error,
+             "#{HalC2.ThreadMove.provider_name(turn.ids.instance)} cannot run in the agent sandbox yet."}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # A session runs in the sandbox it started in, so one whose sandbox changed (turned
+  # on or off, or its allowlist or folders changed) stops while idle, and the turn
+  # starts it again in the new one. A session nothing recorded (one an earlier MC
+  # started) restarts when the turn wants a sandbox.
+  defp reseat(thread_id, turn) do
+    wanted = if spec = Map.get(turn, :contain), do: spec.key, else: :off
+    started = HalC2.AgentSandbox.Proxy.session(thread_id)
+
+    result =
+      cond do
+        started == wanted or (started == nil and wanted == :off) -> :ok
+        release_runtimes(thread_id) == :ok -> :ok
+        true -> {:error, "the provider's session is busy"}
+      end
+
+    if result == :ok, do: HalC2.AgentSandbox.Proxy.put_session(thread_id, wanted)
+    result
   end
 
   # The failure of a bare `/compact` with no provider conversation to compact: no fork
@@ -1861,9 +1913,23 @@ defmodule HalC2.Orchestration do
           do: :ok = HalC2.Checkpoint.baseline(turn.cwd, turn.scope_id, turn.run_ordinal - 1)
 
         # A run that starts a new conversation first stops the provider's idle session,
-        # which would go on in the conversation it holds.
-        :ok = leave_conversation(thread_id, turn)
-        :ok = start_turn(thread_id, turn)
+        # which would go on in the conversation it holds. A session that does not stop
+        # (busy after all) keeps its work, and the run fails saying so.
+        with :ok <- leave_conversation(thread_id, turn),
+             :ok <- reseat(thread_id, turn) do
+          :ok = start_turn(thread_id, turn)
+        else
+          {:error, why} ->
+            HalC2.Orchestration.TurnWriter.abandon(
+              thread_id,
+              turn.ids.run,
+              "failed",
+              HalC2.Orchestration.TurnWriter.start_failure(
+                HalC2.ThreadMove.provider_name(turn.ids.instance),
+                why
+              )
+            )
+        end
 
       # The agent must not start in a folder that is not there; the next message tries
       # to make it again.

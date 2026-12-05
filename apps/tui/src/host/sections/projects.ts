@@ -70,14 +70,39 @@ function environmentOf(settings: Settings, projectId: string) {
   };
 }
 
+const SANDBOX_TIERS = ["off", "os", "microvm"] as const;
+const SANDBOX_LABEL = { off: "Off", os: "OS sandbox", microvm: "MicroVM" } as const;
+type SandboxTier = (typeof SANDBOX_TIERS)[number];
+
+/** The project's containment tier and the more hosts its agents may reach. */
+function sandboxOf(settings: Settings, projectId: string) {
+  const own = record(overridesOf(settings)[projectId]);
+  const saved = own.agentSandbox ?? settings.agentSandbox;
+  const tier: SandboxTier =
+    saved === true || saved === "os" ? "os" : saved === "microvm" ? "microvm" : "off";
+  const hosts = own.agentSandboxAllowedHosts ?? settings.agentSandboxAllowedHosts;
+  return {
+    tier,
+    hosts: Array.isArray(hosts)
+      ? hosts.filter((host): host is string => typeof host === "string")
+      : [],
+  };
+}
+
+/** The hosts a typed list names: split on commas, spaces and lines, each once. */
+export function parseHosts(typed: string): string[] {
+  return [...new Set(typed.split(/[,\s]+/).filter((host) => host !== ""))];
+}
+
 /** Run the row's project action in the open thread's terminal (`project.action.run`). */
 export const RUN_PROJECT_ACTION = "project.action.run";
 
 /**
  * Projects: each one's folder and workspace trust, where its new threads start,
- * where its agent sessions load its environment from (the MC's settings), its
- * actions (named commands, run in the open thread's terminal after the trust
- * check) with what its hal-c2.json offers to import, and removing it from HAL-C2. Changes go to the MC as
+ * where its agent sessions load its environment from and whether they run in
+ * the sandbox (the MC's settings), its actions (named commands, run in the open
+ * thread's terminal after the trust check) with what its hal-c2.json offers to
+ * import, and removing it from HAL-C2. Changes go to the MC as
  * `project.update`; the page follows the shell snapshot. Removing a project and
  * the palette's run entries are the workspace feature's (`features/workspace.ts`).
  */
@@ -208,6 +233,61 @@ export function projectsSection(
     rows.push({
       kind: "note",
       text: "Gives agents the variables a terminal in the thread's checkout would have. Loading runs the checkout's own mise, direnv or dotenv configuration, so turn it on only for a checkout you trust.",
+    });
+    return rows;
+  };
+
+  // The owning MC's row decides what is active, including on another machine;
+  // the settings here are the fallback for an older MC and while edits land.
+  const sandboxRows = (target: ShellProject): SectionItem[] => {
+    if (!settings) return [];
+    const own = sandboxOf(settings, target.id);
+    const state = target.agentSandbox;
+    const tier: SandboxTier =
+      state?.on === undefined ? own.tier : state.on ? (state.tier ?? "os") : "off";
+    const reason = tier === "off" ? "" : (state?.reason ?? "");
+    const { hosts } = own;
+    const listed = hosts.join(", ");
+    const rows: SectionItem[] = [
+      {
+        kind: "row",
+        id: "sandbox",
+        label: "Agent sandbox",
+        value: SANDBOX_LABEL[tier],
+        run: () =>
+          changeEnvironment(target, {
+            agentSandbox: SANDBOX_TIERS[(SANDBOX_TIERS.indexOf(tier) + 1) % SANDBOX_TIERS.length]!,
+          }),
+      },
+    ];
+    if (tier !== "off") {
+      rows.push({
+        kind: "row",
+        id: "sandbox-hosts",
+        label: "Allowed hosts",
+        value: listed === "" ? "None" : listed,
+        run: () =>
+          host.ask(
+            {
+              label: "Allowed hosts",
+              value: listed,
+              placeholder: "example.com, *.example.com, host:8443",
+            },
+            (text) => {
+              const next = parseHosts(text);
+              if (next.join(", ") !== listed) {
+                changeEnvironment(target, { agentSandboxAllowedHosts: next });
+              }
+            },
+          ),
+      });
+    }
+    rows.push({
+      kind: "note",
+      text:
+        reason !== ""
+          ? `${reason} Its turns fail until it can.`
+          : "Agents write only to the thread's checkout and reach only their provider, the git forges over HTTPS and the hosts you allow. A machine that cannot sandbox fails the turn and says why.",
     });
     return rows;
   };
@@ -350,6 +430,7 @@ export function projectsSection(
       },
       workspaceRow(target),
       ...environmentRows(target),
+      ...sandboxRows(target),
       { kind: "blank" },
       { kind: "heading", text: "Actions" },
     ];
