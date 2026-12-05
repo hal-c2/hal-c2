@@ -129,7 +129,8 @@ defmodule HalC2.ClusterProofTest do
     },
     environment: %{
       "crash" => "a cluster process dies, and its mailbox with it; its connections stay",
-      "disconnect" => "a connection drops, and the casts in flight on it",
+      "disconnect" =>
+        "a connection drops and loses the casts in flight on it; a cast already in a mailbox is the one commit's sever keeps",
       "clock" => "time passes",
       "move" => "an MC that is down comes back at other addresses",
       "pick" => "draws entries for the laws of merge/3"
