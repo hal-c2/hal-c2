@@ -307,6 +307,63 @@ defmodule HalC2.ThreadMoveTest do
     assert holders(context, id) == ["desktop"]
   end
 
+  # A restart of the destination's plugin host left it with no providers until its
+  # first scan finished, so a move arriving in that window was refused as if the
+  # machine had no Codex. Found by prop/hal_c2/thread_move_prop_test.exs
+  # (`restart(:c, :plugins)`, `create("t2", :b)`, `hold("t2", :b, :c, :letting_go)`).
+  test "a move to a machine whose plugin host just restarted reaches letting go", %{
+    context: context
+  } do
+    context = Machines.cluster(context, "laptop", ["desktop"])
+    Mc.ensure(HalC2.ThreadMove)
+    root = Path.join(context.mc.home, "shop")
+    Machines.shop_checkout(root)
+    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
+    peer_root = Path.join(Machines.home(context, "desktop"), "shop")
+    Machines.on(context, "desktop", Machines, :shop_checkout, [peer_root])
+    Machines.on(context, "desktop", Machines, :create_project, ["shop", "shop", peer_root])
+    context = World.create_thread(context, "Plan", "shop")
+    id = World.thread_id(context, "Plan")
+
+    # The destination's plugin host has scanned once (a call to it answers only
+    # after its first scan), so it has Codex.
+    {:ok, _} = Machines.on(context, "desktop", HalC2.Plugins, :handle, ["list", %{}])
+    assert Machines.on(context, "desktop", HalC2.ThreadMove, :agent, ["codex"]) == :ok
+
+    # The destination's plugin host starts again, as after a crash. While it
+    # rescans, the destination still has Codex, so the move is not refused.
+    :ok =
+      Machines.on(context, "desktop", Supervisor, :terminate_child, [
+        HalC2.Supervisor,
+        HalC2.Plugins
+      ])
+
+    {:ok, _} =
+      Machines.on(context, "desktop", Supervisor, :restart_child, [
+        HalC2.Supervisor,
+        HalC2.Plugins
+      ])
+
+    assert Machines.on(context, "desktop", HalC2.ThreadMove, :agent, ["codex"]) == :ok
+
+    Application.put_env(:hal_c2, :thread_move_hook, {Machines, :hold_move, [self(), :letting_go]})
+    on_exit(fn -> Application.delete_env(:hal_c2, :thread_move_hook) end)
+    test = self()
+    spawn(fn -> send(test, {:moved, HalC2.ThreadMove.move(id, "desktop", confirmed: true)}) end)
+
+    receive do
+      {:move_held, mover, :letting_go, ^id} ->
+        send(mover, :release)
+        assert_receive {:moved, {:ok, %{"status" => "moved"}}}, 30_000
+        assert holders(context, id) == ["desktop"]
+
+      {:moved, result} ->
+        flunk("the move ended before letting go: #{inspect(result)}")
+    after
+      30_000 -> flunk("the move never reached letting go")
+    end
+  end
+
   # `fit/1` read the destination's agents from the plugin host's table, which a
   # restart leaves empty until its scan re-registers the bundled providers: a move
   # in that window was refused as if Codex were not installed there.

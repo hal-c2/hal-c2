@@ -2711,13 +2711,10 @@ settings/updates.feature: The user switches update track [Stable]
 settings/updates.feature: Updating a server run by a desktop app says the app relaunched
 settings/updates.feature: Updating every machine confirms desktop hosts first
 settings/updates.feature: Windows and WSL are offered their updates separately
-settings/usage-limit-sources.feature: A hub cannot be added without a URL and key
 settings/usage-limit-sources.feature: A hub that cannot be read is named in limits
 settings/usage-limit-sources.feature: A hub's accounts are pooled into limits
 settings/usage-limit-sources.feature: A reset credit a hub also reports is spent through the hub
 settings/usage-limit-sources.feature: An account both a hub and this machine report counts once
-settings/usage-limit-sources.feature: The user adds a hub
-settings/usage-limit-sources.feature: The user removes a hub
 settings/usage.feature: A banked reset credit is spent once the user confirms
 settings/usage.feature: A provider whose limits could not be read is named
 settings/usage.feature: A refresh still under way keeps every provider on the chart

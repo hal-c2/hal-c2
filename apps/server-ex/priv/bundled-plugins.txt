@@ -10,3 +10,4 @@ snapshot
 github
 forgejo
 theme-editor
+cliproxyapi

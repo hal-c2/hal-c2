@@ -3,9 +3,12 @@
 #   https://github.com/pingdotgg/t3code/pull/18168
 #   https://github.com/pingdotgg/t3code/pull/11368
 #   https://github.com/pingdotgg/t3code/pull/27760
-#   docs/user/usage.md (CLIProxyAPI hub)
-#   apps/server-ex/lib/hal_c2/usage_limit_sources.ex (reading hubs, errors, refresh)
-#   apps/server-ex/lib/hal_c2/usage_limit_sources/cliproxy.ex (accounts, reset credit redemption)
+#   docs/user/plugins.md (CLIProxyAPI hubs)
+#   plugins/cliproxyapi/mc/usage_limits.ex (reading hubs, accounts, reset credit redemption)
+#   plugins/cliproxyapi/mc/hubs.ex (the plugin's hubs and their keys)
+#   plugins/cliproxyapi/ui/CliProxyApiPage.qml (adding and removing hubs)
+#   apps/server-ex/lib/hal_c2/plugins/kinds.ex (the generic UsageLimitSource kind)
+#   apps/server-ex/lib/hal_c2/usage_limit_sources.ex (pooling plugins' sources, refresh)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (usageLimitSources subscription)
 #   packages/contracts/src/usageLimitSourceId.ts
 #   apps/web/src/components/settings/UsageProviderSettings.tsx
@@ -16,10 +19,13 @@
 #   apps/desktop-qt/tests/tst_ProvidersSettings.qml (the add and remove dialogs)
 #   apps/tui/src/host/sections/usageHubs.ts, apps/tui/src/host/sections/usageLimits.ts
 
-@priority-low
+@priority-low @plugin-cliproxyapi
 Feature: Usage limit sources
-  A CLIProxyAPI hub pools many provider accounts. Adding it as a usage source
-  puts its accounts' limits next to the machine's own in Limits.
+  A CLIProxyAPI hub pools many provider accounts. The CLIProxyAPI plugin adds
+  its hubs as usage sources, putting their accounts' limits next to the
+  machine's own in Limits. Without the plugin there are no hubs; the MC's own
+  providers report as they always did. Hubs are managed on the plugin's page,
+  which phones and the terminal client do not show yet.
 
   Background:
     Given an MC the user administers
@@ -34,8 +40,38 @@ Feature: Usage limit sources
   Scenario: The management key is kept secret
     Given the user added a hub with its management key
     When a client reads the settings
-    Then the settings hold only a marker in place of the key
-    And saving the settings back with the marker keeps the key
+    Then the settings do not hold the key
+
+  # Hubs are managed on the plugin's page; proved by
+  # plugins/cliproxyapi/test/tst_CliProxyApiPage.qml until this file's desktop
+  # runner drives plugin pages.
+  @desktop @backlog-desktop
+  Scenario: The plugin's page shows a hub without its key
+    Given the user added a hub with its management key
+    When the user opens the CLIProxyAPI page
+    Then the plugin's page shows the hub without its key
+
+  @mc
+  Scenario: With the CLIProxyAPI plugin off, its hubs leave limits
+    Given a hub "Team hub" whose accounts appear in limits
+    When the user turns the CLIProxyAPI plugin off
+    Then its accounts leave limits
+    And no usage limit sources are reported
+
+  @mc
+  Scenario: Hubs configured in core settings move to the plugin
+    Given settings written before hubs moved, with a hub and its key sealed by the MC
+    When the CLIProxyAPI plugin first runs
+    Then the hub is the plugin's, with its label, address and key
+    And the hub's accounts appear in limits
+    And core settings no longer hold the hub
+
+  # Phones and the terminal client show no plugin pages yet, so hubs cannot be
+  # managed there; their accounts still appear in Limits (the scenarios below).
+  @backlog @mobile @tui
+  Scenario: Hubs are managed from a phone and the terminal client
+    When the user opens the CLIProxyAPI page
+    Then the user can add and remove hubs
 
   # Upstream #27760: teams keeping credentials in 1Password had to paste the management key in.
   @backlog @mc @shared
@@ -106,7 +142,10 @@ Feature: Usage limit sources
     When the user uses the reset credit and confirms
     Then the credit is spent through the hub
 
-  @shared @backlog-mobile
+  # Hubs are managed on the plugin's page; proved by
+  # plugins/cliproxyapi/test/tst_CliProxyApiPage.qml until this file's desktop
+  # runner drives plugin pages.
+  @desktop @backlog-desktop
   Scenario: The user adds a hub
     When the user adds a hub with a URL and management key but no label
     Then the hub is listed under the hub's host name
@@ -126,12 +165,12 @@ Feature: Usage limit sources
     Then it reads them from under "/cliproxy"
     And the hub's accounts appear in limits
 
-  @shared @backlog-mobile
+  @desktop @backlog-desktop
   Scenario: A hub cannot be added without a URL and key
     When the user fills in a URL but no management key
     Then the user cannot add the hub
 
-  @shared @backlog-mobile
+  @desktop @backlog-desktop
   Scenario: The user removes a hub
     Given a hub "Team hub"
     When the user removes "Team hub" and confirms
@@ -140,7 +179,7 @@ Feature: Usage limit sources
     And the hub itself is untouched
 
   # The desktop does not know what its own session may do yet.
-  @shared @backlog-desktop @backlog-mobile
+  @backlog @desktop
   Scenario: A read-only connection cannot add hubs
     Given the user is connected with read-only access
     When the user opens usage providers
@@ -164,7 +203,7 @@ Feature: Usage limit sources
       | is labelled "Team hub" and is disabled | Team hub | CLI Proxy · Disabled · https://hub.example.ts.net:8318 |
 
     # Dropped: contradicts the passing "The user adds a hub" (a hub with no label is listed under
-    # its host name, the label apps/server-ex/lib/hal_c2/usage_limit_sources.ex gives it). The web
+    # its host name, the label plugins/cliproxyapi/mc/usage_limits.ex gives it). The web
     # showed the full URL (apps/web/src/components/settings/UsageProviderSettings.tsx).
     @dropped
     Examples:

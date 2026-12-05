@@ -244,16 +244,16 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   @moduledoc """
   Steps for features/providers/usage-limits.feature: Codex and Claude subscription
   windows read by `HalC2.ProviderUsageLimits` from the fake CLIs, and CLIProxyAPI hubs
-  read by `HalC2.UsageLimitSources` from a fake hub served in the scenario.
+  read by the CLIProxyAPI plugin (`HalC2.Steps.HubSetup`) from a fake hub served in
+  the scenario.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Steps.HubSetup
   alias HalC2.Steps.Providers.UsageLimits.{Hub, Vendor}
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
-
-  @marker "••••••"
 
   # --- setup -----------------------------------------------------------------------
 
@@ -359,7 +359,7 @@ defmodule HalC2.Steps.Providers.UsageLimits do
            }
 
     assert_received {:hub, "/v0/management/auth-files", _}
-    assert [%{"id" => "hub", "accounts" => [_, _]}] = HalC2.UsageLimitSources.current()
+    assert [%{"accounts" => [_, _]}] = HalC2.UsageLimitSources.current()
     context
   end
 
@@ -502,8 +502,8 @@ defmodule HalC2.Steps.Providers.UsageLimits do
 
         "a hub that is disabled" ->
           context = add_hub(context, %{"enabled" => false})
-          assert HalC2.UsageLimitSources.key("hub") == "hub-key"
-          {%{"sourceId" => "hub", "accountId" => "codex-a", "creditId" => "c1"}, context}
+          assert HubSetup.hub_key(context.hub.id) == "hub-key"
+          {%{"sourceId" => context.hub.id, "accountId" => "codex-a", "creditId" => "c1"}, context}
 
         "a hub without naming a credit" ->
           {%{"sourceId" => "hub", "accountId" => "codex-a"}, context}
@@ -528,7 +528,8 @@ defmodule HalC2.Steps.Providers.UsageLimits do
       )
 
     context = World.put_client(context, client)
-    assert [%{"id" => "hub", "kind" => "cliproxy", "accounts" => accounts}] = frame["sources"]
+    assert [%{"id" => id, "kind" => "cliproxyapi", "accounts" => accounts}] = frame["sources"]
+    assert id == context.hub.id
 
     assert %{"driver" => "codex", "email" => "a@example.com", "usageLimits" => codex} =
              Enum.find(accounts, &(&1["id"] == "codex-a"))
@@ -549,48 +550,41 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     add_hub(context)
   end
 
-  step "the settings show the key only as hidden", context do
-    {%{"settings" => settings}, context} = World.call!(context, "hal-c2.readSettings")
-    assert %{"hub" => %{"managementKey" => @marker}} = settings["usageLimitSources"]
-    refute File.read!(Path.join(context.mc.home, "settings.json")) =~ "hub-key"
-    context
-  end
-
-  step "the key is kept in the environment's secret store", context do
-    assert HalC2.UsageLimitSources.key("hub") == "hub-key"
+  step "the key is kept in the plugin's own store", context do
+    assert HubSetup.hub_key(context.hub.id) == "hub-key"
     assert File.exists?(key_path(context))
+    refute File.read!(Path.join(context.mc.home, "settings.json")) =~ "hub-key"
     context
   end
 
   step "a hub with a saved management key", context do
     context = add_hub(context)
-    assert [%{"id" => "hub", "accounts" => [_, _]}] = read_hubs()
+    assert [%{"accounts" => [_, _]}] = read_hubs()
     context
   end
 
   step "a hub is connected", context do
     context = context |> limits() |> add_hub()
-    assert [%{"id" => "hub", "accounts" => [_, _]}] = read_hubs()
+    assert [%{"accounts" => [_, _]}] = read_hubs()
     context
   end
 
-  step "the user renames the hub and saves", context do
-    write_sources(context, fn sources ->
-      # The client sends back the hidden key as it got it.
-      assert %{"managementKey" => @marker} = sources["hub"]
-      put_in(sources, ["hub", "label"], "Team hub")
-    end)
+  step "the user adds the same hub again as {string} with its key",
+       %{args: [label]} = context do
+    {_id, context} = HubSetup.add_hub(context, context.hub.url, "hub-key", %{"label" => label})
+    context
   end
 
   step "the hub still reads with its saved key", context do
     assert [%{"label" => "Team hub", "accounts" => [_, _]} = hub] = read_hubs()
     refute Map.has_key?(hub, "error")
-    assert HalC2.UsageLimitSources.key("hub") == "hub-key"
+    assert HubSetup.hub_key(context.hub.id) == "hub-key"
     context
   end
 
   step "the user removes the hub", context do
-    write_sources(context, &Map.delete(&1, "hub"))
+    {_, context} = HubSetup.call!(context, "removeHub", %{"id" => context.hub.id})
+    context
   end
 
   step "its accounts are no longer reported", context do
@@ -599,7 +593,7 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   end
 
   step "its key is removed from the secret store", context do
-    assert HalC2.UsageLimitSources.key("hub") == ""
+    assert HubSetup.hub_key(context.hub.id) == ""
     refute File.exists?(key_path(context))
     context
   end
@@ -636,7 +630,8 @@ defmodule HalC2.Steps.Providers.UsageLimits do
 
   step "the hub is reported with no accounts and the error {string}",
        %{args: [error]} = context do
-    assert [%{"id" => "hub", "accounts" => [], "error" => ^error}] = context.hubs
+    assert [%{"id" => id, "accounts" => [], "error" => ^error}] = context.hubs
+    assert id == context.hub.id
     context
   end
 
@@ -654,7 +649,12 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   step "the user uses that reset credit", context do
     drain_hub()
     %{account: account, credit: credit} = context.hub_credit
-    consume(context, %{"sourceId" => "hub", "accountId" => account["id"], "creditId" => credit})
+
+    consume(context, %{
+      "sourceId" => context.hub.id,
+      "accountId" => account["id"],
+      "creditId" => credit
+    })
   end
 
   step "the hub redeems it and the account's limits are read again", context do
@@ -705,7 +705,11 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     settle_hub()
 
     context =
-      consume(context, %{"sourceId" => "hub", "accountId" => "codex-off", "creditId" => "c1"})
+      consume(context, %{
+        "sourceId" => context.hub.id,
+        "accountId" => "codex-off",
+        "creditId" => "c1"
+      })
 
     assert {:error, "The Codex hub account is missing or disabled.", _} = context.reply
 
@@ -790,7 +794,12 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context = put_hub(context, :answer, code)
     drain_hub()
     %{account: account, credit: credit} = context.hub_credit
-    consume(context, %{"sourceId" => "hub", "accountId" => account["id"], "creditId" => credit})
+
+    consume(context, %{
+      "sourceId" => context.hub.id,
+      "accountId" => account["id"],
+      "creditId" => credit
+    })
   end
 
   step ~r/^the user is told (?<outcome>the reset was applied|there was nothing to reset right now|the account has no reset credit left|the credit was already redeemed)$/,
@@ -821,7 +830,12 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context = put_hub(context, :cooldown_fails, true)
     drain_hub()
     %{account: account, credit: credit} = context.hub_credit
-    consume(context, %{"sourceId" => "hub", "accountId" => account["id"], "creditId" => credit})
+
+    consume(context, %{
+      "sourceId" => context.hub.id,
+      "accountId" => account["id"],
+      "creditId" => credit
+    })
   end
 
   step "the reset is reported as applied", context do
@@ -954,7 +968,7 @@ defmodule HalC2.Steps.Providers.UsageLimits do
 
   step "the health check interval is set to never", context do
     context = context |> limits() |> add_hub()
-    assert [%{"id" => "hub", "accounts" => [_, _]}] = read_hubs()
+    assert [%{"accounts" => [_, _]}] = read_hubs()
     World.merge_settings(%{"backgroundActivity" => %{"profile" => "balanced"}})
     report_activity(context, true)
 
@@ -1033,7 +1047,7 @@ defmodule HalC2.Steps.Providers.UsageLimits do
 
   step "the user uses a reset credit naming an account the hub does not list", context do
     settle_hub()
-    consume(context, %{"sourceId" => "hub", "accountId" => "ghost", "creditId" => "c1"})
+    consume(context, %{"sourceId" => context.hub.id, "accountId" => "ghost", "creditId" => "c1"})
   end
 
   # "Nothing upstream" is about the redemption: a usage read the MC makes for its
@@ -1241,24 +1255,16 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     path
   end
 
-  # Serves the fake hub (once per scenario) and adds it as "hub" through the settings
-  # a client writes.
+  # Serves the fake hub (once per scenario) and adds it to the CLIProxyAPI
+  # plugin, as its page does. `extra` may switch it off, or drop its key
+  # after adding (a hub whose key the plugin has lost).
   defp add_hub(context, extra \\ %{}) do
     context = serve_hub(context)
-    Mc.ensure(HalC2.UsageLimitSources)
+    {id, context} = HubSetup.add_hub(context, context.hub.url, "hub-key", extra)
+    context = Map.put(context, :hub, Map.put(context.hub, :id, id))
 
-    source =
-      Map.merge(
-        %{
-          "kind" => "cliproxy",
-          "enabled" => true,
-          "url" => context.hub.url,
-          "managementKey" => "hub-key"
-        },
-        extra
-      )
-
-    write_sources(context, &Map.put(&1, "hub", source))
+    if extra["managementKey"] == "", do: HubSetup.drop_hub_key(id)
+    context
   end
 
   defp serve_hub(%{hub: _} = context), do: context
@@ -1286,18 +1292,6 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context
   end
 
-  defp write_sources(context, fun) do
-    {%{"settings" => settings, "version" => version}, context} =
-      World.call!(context, "hal-c2.readSettings")
-
-    settings = Map.put(settings, "usageLimitSources", fun.(settings["usageLimitSources"] || %{}))
-
-    {_, context} =
-      World.call!(context, "hal-c2.writeSettings", %{"settings" => settings, "version" => version})
-
-    context
-  end
-
   # Reads every hub now and returns what clients are shown.
   defp read_hubs do
     :ok = HalC2.UsageLimitSources.refresh()
@@ -1312,9 +1306,9 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   defp key_path(context),
     do:
       Path.join([
-        context.mc.home,
-        "secrets",
-        "usage-limit-source-#{Base.url_encode64("hub", padding: false)}.bin"
+        HubSetup.dir(),
+        "hub-keys",
+        Base.url_encode64(context.hub.id, padding: false) <> ".key"
       ])
 
   defp drain_hub do

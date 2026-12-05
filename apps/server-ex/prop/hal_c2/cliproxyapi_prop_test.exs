@@ -1,9 +1,10 @@
 Code.require_file("../../../../plugins/cliproxyapi/mc/usage.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/proxy.ex", __DIR__)
+Code.require_file("../../../../plugins/cliproxyapi/mc/hubs.ex", __DIR__)
 
 defmodule HalC2.CliProxyApiPropTest do
   @moduledoc """
-  The CLIProxyAPI plugin's two stateful parts, in `plugins/cliproxyapi/mc`.
+  The CLIProxyAPI plugin's stateful parts, in `plugins/cliproxyapi/mc`.
 
   Usage (`HalC2Plugins.CliProxyApi.Usage`): batches of usage records, well formed or
   not, added as the days pass. After every step it holds, for each day × account ×
@@ -35,7 +36,7 @@ defmodule HalC2.CliProxyApiPropTest do
   use PropCheck
   use PropCheck.StateM
 
-  alias HalC2Plugins.CliProxyApi.{Proxy, Usage}
+  alias HalC2Plugins.CliProxyApi.{Hubs, Proxy, Usage}
 
   @today ~D[2026-11-19]
   @accounts ["a1", "a2", "k1", "unknown"]
@@ -162,6 +163,98 @@ defmodule HalC2.CliProxyApiPropTest do
     Enum.reduce(kept, %{}, fn {key, totals}, sums ->
       Map.update(sums, key, totals, &Map.merge(&1, totals, fn _field, a, b -> a + b end))
     end)
+  end
+
+  # -- Hubs ----------------------------------------------------------------------
+
+  @hub_urls ["https://a.example", "https://b.example:8318", "http://127.0.0.1:8317"]
+  @hub_keys ["key-1-secret", "key-2-secret"]
+
+  property "the hub ledger is what was added, keys beside it and never in it",
+    numtests: HalC2.Prop.numtests(200) do
+    forall ops <- list(hub_op()) do
+      dir =
+        Path.join(
+          HalC2.Prop.scratch_home("cliproxyapi-hubs"),
+          "case-#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(dir)
+
+      model =
+        Enum.reduce(ops, [], fn op, model ->
+          model = hub_step(dir, op, model)
+          true = hubs_match?(dir, model)
+          model
+        end)
+
+      hubs_match?(dir, model)
+    end
+  end
+
+  defp hub_op do
+    oneof([
+      {:add, oneof(@hub_urls), oneof(@hub_keys), oneof([nil, "Team hub", "  Ops  "])},
+      {:remove, oneof(@hub_urls)},
+      {:toggle, oneof(@hub_urls), boolean()},
+      {:drop_key, oneof(@hub_urls)}
+    ])
+  end
+
+  # The model: [{id, hub, key}] in the order `Hubs.list/1` answers. Adding a
+  # hub at an address already there updates it and moves it last, switched on.
+  defp hub_step(dir, {:add, url, key, label}, model) do
+    input = %{"url" => url, "key" => key}
+    input = if label, do: Map.put(input, "label", label), else: input
+    {:ok, hub} = Hubs.add(dir, input)
+    true = hub["id"] == Hubs.id_for_url(url)
+    model = Enum.reject(model, fn {id, _, _} -> id == hub["id"] end)
+    model ++ [{hub["id"], hub, key}]
+  end
+
+  defp hub_step(dir, {:remove, url}, model) do
+    id = Hubs.id_for_url(url)
+    :ok = Hubs.remove(dir, id)
+
+    Enum.reject(model, fn
+      {^id, _, _} -> true
+      _ -> false
+    end)
+  end
+
+  defp hub_step(dir, {:toggle, url, enabled}, model) do
+    id = Hubs.id_for_url(url)
+    :ok = Hubs.set_enabled(dir, id, enabled)
+
+    Enum.map(model, fn
+      {^id, hub, key} -> {id, Map.put(hub, "enabled", enabled), key}
+      other -> other
+    end)
+  end
+
+  defp hub_step(dir, {:drop_key, url}, model) do
+    id = Hubs.id_for_url(url)
+    File.rm(Path.join([dir, "hub-keys", Base.url_encode64(id, padding: false) <> ".key"]))
+
+    Enum.map(model, fn
+      {^id, hub, _key} -> {id, hub, ""}
+      other -> other
+    end)
+  end
+
+  defp hubs_match?(dir, model) do
+    listed = Hubs.list(dir)
+    expected = Enum.map(model, fn {_, hub, _} -> hub end)
+    enabled = Enum.reject(expected, &(&1["enabled"] == false))
+
+    keys_kept_out =
+      case File.read(Path.join(dir, "hubs.json")) do
+        {:ok, text} -> Enum.all?(@hub_keys, &(not String.contains?(text, &1)))
+        _ -> model == []
+      end
+
+    listed == expected and Hubs.enabled(dir) == enabled and
+      Enum.all?(model, fn {id, _, key} -> Hubs.key(dir, id) == key end) and keys_kept_out
   end
 
   # -- The supervisor ------------------------------------------------------------

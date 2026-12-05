@@ -305,6 +305,28 @@ the proxy's log.
   plugin's settings, or click **Retry** on the page.
 - Errors from the proxy, such as a key it refuses, show its own message.
 
+#### Usage limit hubs
+
+A CLIProxyAPI hub pools many provider accounts. Under **Usage limit hubs** on
+the plugin's page, click **Add hub**, choose the machine that will connect to
+the hub, and enter its URL and management key (a label is optional; without
+one the hub is listed under its host name). The key is kept on that machine
+and never shown again.
+
+The hub's accounts appear under **Usage → Limits**, pooled next to the
+machine's own providers; the same account reported both ways counts once.
+Codex accounts show banked reset credits; select an account and choose **Use
+reset** to redeem one through the hub. Switch a hub off to take its accounts
+out of Limits without forgetting it, or remove it to delete its key from the
+machine; the hub itself is untouched either way. Adding the same address
+again updates that hub's key and label.
+
+A hub only supplies usage information. To send agent requests through it,
+use the plugin's **Claude via CLIProxyAPI** and **Codex via CLIProxyAPI**
+instances above, pointing the plugin at that proxy. Hubs you added in
+**Settings → Providers** before they moved here are kept: the first time the
+plugin runs, they become its hubs with their labels and keys.
+
 ## Connect Slack for plugins
 
 Plugins on an MC reach Slack through that MC's one Slack connection, and only
