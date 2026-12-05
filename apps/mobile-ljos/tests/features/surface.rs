@@ -55,6 +55,9 @@ pub fn start(world: &World, engine: &Engine, launch: &Launch, connection: Rc<dyn
         .and_then(|p| p.exchange.clone())
         .unwrap_or_else(phone::default_exchange);
     hal_c2_mobile::pairing::set_exchange(engine, exchange);
+    if phone.is_some_and(|p| p.no_terminal) {
+        hal_c2_shell::controllers::terminals::set_supported(engine, false);
+    }
     if let Some(path) = phone.and_then(|p| p.pairing_path.clone()) {
         hal_c2_mobile::pairing::set_path(engine, Some(path));
     }

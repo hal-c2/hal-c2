@@ -1201,6 +1201,21 @@ impl World {
         Ok(taken)
     }
 
+    /// The user's fingers do what `events` makes of the window's time: what
+    /// refuses the mouse (`MultiPointTouchArea { mouseEnabled: false }`)
+    /// still takes them. Whether an item took them.
+    pub fn fingers(
+        &mut self,
+        events: impl FnOnce(ljos::prelude::Time) -> Vec<ljos::item::TouchEvent>,
+    ) -> Outcome<bool> {
+        let Some(shell) = &mut self.shell else {
+            return Err(Failure("the app is not running".into()));
+        };
+        let taken = shell.window.touch(&events(shell.window.now()));
+        self.pump()?;
+        Ok(taken)
+    }
+
     /// The user turns the mouse wheel `notches` over (x, y) of the window
     /// (positive: away from the user, showing what is further up). Whether
     /// an item used it.

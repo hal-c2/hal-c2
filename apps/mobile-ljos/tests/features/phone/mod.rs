@@ -6,7 +6,12 @@
 //! another way than the desktop registers with `Steps::surface_step`,
 //! which wins over the shared definition.
 
+mod composer;
+mod composer_phone;
+mod question;
 mod pairing;
+mod tablet;
+mod terminal;
 mod thread;
 
 use std::path::PathBuf;
@@ -26,6 +31,11 @@ pub const PHONE: (f64, f64) = (412.0, 915.0);
 pub fn register(steps: &mut Steps) {
     pairing::register(steps);
     thread::register(steps);
+    terminal::register(steps);
+    tablet::register(steps);
+    composer::register(steps);
+    composer_phone::register(steps);
+    question::register(steps);
 }
 
 /// The phone's own state in a scenario (a World part).
@@ -45,6 +55,22 @@ pub struct Phone {
     pub link: String,
     /// The thread the scenario is about, by id.
     pub thread: String,
+    /// The window's size when a step chose one; it outlasts a restart.
+    pub size: Option<(f64, f64)>,
+    /// The app was built without the terminal.
+    pub no_terminal: bool,
+    /// The environment has nothing yet: pairing seeds no project.
+    pub empty: bool,
+}
+
+/// The window at `width` by `height`, now and whenever the app starts
+/// again.
+pub fn set_size(world: &mut World, width: f64, height: f64) -> Outcome {
+    world.phone().size = Some((width, height));
+    if world.running() {
+        world.resize(width, height)?;
+    }
+    Ok(())
 }
 
 /// The root the phone shows in this engine, once the app is open.
@@ -128,6 +154,9 @@ impl PhoneWorld for World {
         engine.extension::<Root>().0.set(Some(item));
         self.with_window(|_, window| window.show(item))?
             .map_err(|e| Failure(e.to_string()))?;
+        if let Some((width, height)) = self.phone().size {
+            self.resize(width, height)?;
+        }
         self.pump()
     }
 

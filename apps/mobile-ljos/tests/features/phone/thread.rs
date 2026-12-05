@@ -8,6 +8,7 @@ use serde_json::{Value as Json, json};
 use crate::harness::{Outcome, Q, Steps, show};
 use crate::phone::pairing::{pair_with_environment, thread_list};
 use crate::phone::PhoneWorld;
+use crate::steps::stream::FakeStreams;
 use crate::world::World;
 use crate::expect;
 
@@ -28,7 +29,12 @@ pub fn have_thread(world: &mut World, title: &str) -> String {
     if let Some(id) = known {
         return id;
     }
-    let id = format!("thread-{}", world.mc.threads.len() + 1);
+    // The first free `thread-<n>`: the scenario's first thread is
+    // stream.rs's THREAD, as the desktop's turn steps name it.
+    let id = (1..)
+        .map(|n| format!("thread-{n}"))
+        .find(|id| !world.mc.threads.contains_key(id))
+        .unwrap_or_default();
     let row = json!({
         "id": id, "title": title, "projectId": "shop",
         "createdAt": "2026-09-23T09:00:00Z", "updatedAt": "2026-09-23T09:00:00Z",
@@ -105,7 +111,12 @@ pub fn be_in_thread(world: &mut World, title: &str) -> Outcome {
         pair_with_environment(world, true)?;
     }
     let id = have_thread(world, title);
-    world.phone().thread = id;
+    world.phone().thread = id.clone();
+    // The thread's stream is the one stream.rs's changes go to.
+    let environment = world.mc.environment_id.clone();
+    let fake = world.mc.part::<FakeStreams>();
+    fake.thread = id;
+    fake.environment = environment;
     open_thread(world, title)
 }
 
