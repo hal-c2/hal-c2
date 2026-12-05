@@ -126,7 +126,8 @@ const FakeMc::Extension extension([](FakeMc& mc) {
           const int rank = name.startsWith(query, Qt::CaseInsensitive) ? 0
                            : name.contains(query, Qt::CaseInsensitive) ? 1
                            : query.contains(QLatin1Char('/')) && path.contains(query, Qt::CaseInsensitive) ? 2
-                                                                                                       : -1;
+                           : fake.found.contains(path)                                                     ? 3
+                                                                                                           : -1;
           if (rank >= 0) matches.insert({rank, path}, path);
         }
       }

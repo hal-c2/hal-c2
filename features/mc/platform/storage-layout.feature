@@ -433,16 +433,20 @@ Feature: Where HAL-C2 keeps its files
     Background:
       Given a Linux user with no XDG variables and no HAL-C2 home configured
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: Each of the desktop app's files lives in the kind it belongs to
       When the user starts the desktop app
       Then it keeps <what> at "<path>"
 
       Examples:
+        | what                         | path                              |
+        | the user's shell             | ~/.config/hal-c2/shell/shell.qml  |
+        | the user's shell theme       | ~/.config/hal-c2/shell/theme.json |
+        | the user's extra QML modules | ~/.config/hal-c2/shell/qml        |
+
+      @backlog
+      Examples:
         | what                           | path                                   |
-        | the user's shell               | ~/.config/hal-c2/shell/shell.qml       |
-        | the user's shell theme         | ~/.config/hal-c2/shell/theme.json      |
-        | the user's extra QML modules   | ~/.config/hal-c2/shell/qml             |
         | its desktop settings           | ~/.config/hal-c2/desktop-settings.json |
         | its web profile and page cache | ~/.cache/hal-c2/shell-web              |
         | its logs                       | ~/.local/state/hal-c2/logs             |
