@@ -34,6 +34,11 @@
 
 namespace {
 
+// The exit code the provider reported for the command a scenario is about.
+struct ReportedExit {
+  bool zero = false;
+};
+
 using S = QString;
 
 const QString kTitle = QStringLiteral("Tax line");
@@ -707,11 +712,22 @@ const Steps steps([] {
     sendMessage(world, S("thread-2"), 1, true);
     finishTurn(world);
   });
-  step(S("the provider reported a command as completed"), [](World& world, const Captures&, const Table&) { startRun(world, 30); });
-  step(S("the command's output says %1").arg(q), [](World& world, const Captures& c, const Table&) {
-    // The wire carries only what the MC made of the output (orchestration/command_output.ex).
-    QJsonObject fields{{S("input"), S("npm test")}, {S("status"), S("completed")}};
-    if (c[0] != QLatin1String("exited with exit code 0")) fields.insert(S("outputIndicatesFailure"), true);
+  step(S("the provider reported a command as completed( with exit code 0)?"), [](World& world, const Captures& c, const Table&) {
+    world.mc.part<ReportedExit>().zero = !c[0].isEmpty();
+    startRun(world, 30);
+  });
+  step(S("the command's (output|command) says \"(.*)\""), [](World& world, const Captures& c, const Table&) {
+    // The wire carries only what the MC made of the output
+    // (orchestration/command_output.ex): with an exit code of 0 it drops the
+    // flag the output's text would set (web/wire.ex).
+    const bool exitZero = world.mc.part<ReportedExit>().zero;
+    QJsonObject fields{{S("input"), c[0] == QLatin1String("command") ? QString(c[1]).replace(S("\\\""), S("\"")) : S("npm test")},
+                       {S("status"), S("completed")}};
+    if (exitZero) {
+      fields.insert(S("exitCode"), 0);
+    } else if (c[1] != QLatin1String("exited with exit code 0")) {
+      fields.insert(S("outputIndicatesFailure"), true);
+    }
     addItem(world, S("command_execution"), fields);
     finishTurn(world);
   });

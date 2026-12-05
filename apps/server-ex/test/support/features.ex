@@ -39,7 +39,7 @@ defmodule HalC2.Test.Features do
       # Module names come from the file path: `Features.Threads.SettleTest`.
       |> Enum.map(&%{&1 | file: Path.relative_to(&1.file, Path.dirname(@root))})
       |> Enum.map(&skip_without_fuse/1)
-      |> Enum.map(&skip_without_bwrap/1)
+      |> Enum.map(&skip_without_sandbox/1)
 
     Cucumber.RunCoordinator.ensure_started()
 
@@ -143,20 +143,30 @@ defmodule HalC2.Test.Features do
     end
   end
 
-  # These run a plugin's pure code in its sandbox (`HalC2.Plugins.Sandbox`); a machine
-  # without bubblewrap and unprivileged user namespaces skips them, saying why
-  # (Ubuntu 24.04's AppArmor refuses the namespaces, hal-c2/hal-c2#1909).
-  @bwrap ~w(features/flows/sandbox.feature)
+  # These run in a real sandbox: agents in `HalC2.AgentSandbox.Bubblewrap` or a
+  # microVM (`HalC2.AgentSandbox.MicroVM`), a plugin's pure code in
+  # `HalC2.Plugins.Sandbox`. A machine that cannot make one skips them, saying why
+  # (no KVM; or Ubuntu 24.04's AppArmor refusing user namespaces, hal-c2/hal-c2#1909).
+  defp skip_without_sandbox(feature) do
+    case sandbox_check(feature.file) do
+      {:error, reason} ->
+        IO.puts(:stderr, "skipping #{feature.file}: #{reason}")
+        %{feature | tags: ["skip" | feature.tags]}
 
-  defp skip_without_bwrap(feature) do
-    with true <- feature.file in @bwrap,
-         {:error, reason} <- HalC2.Plugins.Sandbox.check() do
-      IO.puts(:stderr, "skipping #{feature.file}: #{reason}")
-      %{feature | tags: ["skip" | feature.tags]}
-    else
-      _ -> feature
+      _ ->
+        feature
     end
   end
+
+  defp sandbox_check("features/settings/agent-sandbox.feature"),
+    do: HalC2.AgentSandbox.Bubblewrap.check()
+
+  defp sandbox_check("features/flows/sandbox.feature"), do: HalC2.Plugins.Sandbox.check()
+
+  defp sandbox_check("features/settings/agent-microvm.feature"),
+    do: HalC2.AgentSandbox.MicroVM.check()
+
+  defp sandbox_check(_file), do: :ok
 
   # Example tables carry tags too; an outline runs when any of its tables is a
   # MC table. (No feature uses per-table surface tags today.)

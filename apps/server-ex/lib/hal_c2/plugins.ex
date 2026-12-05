@@ -150,8 +150,15 @@ defmodule HalC2.Plugins do
   def handle("restart", %{"id" => id}, _scopes),
     do: GenServer.call(__MODULE__, {:restart, id}, @compiles)
 
-  def handle("saveSettings", %{"id" => id, "settings" => %{} = settings}, scopes),
-    do: GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)}, @compiles)
+  # `fillMissing` saves only the keys the plugin has nothing saved for, as the MC holds
+  # them when it takes the save: a one-time take-over of older settings that must not
+  # replace what a client saved since it read the document.
+  def handle("saveSettings", %{"id" => id, "settings" => %{} = settings} = input, scopes) do
+    settings =
+      if input["fillMissing"] == true, do: {:fill_missing, settings}, else: settings
+
+    GenServer.call(__MODULE__, {:save_settings, id, settings, shell?(scopes)}, @compiles)
+  end
 
   # Plugin code runs in the caller, so a slow plugin holds up only its own request.
   def handle("call", %{"id" => id, "method" => method} = input, scopes) do
@@ -1159,16 +1166,28 @@ defmodule HalC2.Plugins do
   @impl true
   def init(nil) do
     {:ok, supervisor} = DynamicSupervisor.start_link(strategy: :one_for_one)
-    :ets.new(@providers, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@stays, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@node_types, [:named_table, :protected, :set, read_concurrency: true])
     :ets.new(@flows, [:named_table, :protected, :set, read_concurrency: true])
     :ok = HalC2.Settings.watch(self())
     dir = Path.join(HalC2.Paths.data_dir(), "plugins")
 
-    # Watchers of the last run stay registered.
-    if HalC2.Heir.claim(@heir, [@watchers]) == [],
+    # Watchers of the last run stay registered, and its provider registrations
+    # stay listed until this run's scan replaces them (`sync/1` drops the keys
+    # it does not re-register): a reader in the restart window sees the agents
+    # that were there, not none.
+    claimed = HalC2.Heir.claim(@heir, [@watchers, @providers])
+
+    if @watchers not in claimed,
       do: :ets.new(@watchers, [:named_table, :protected, :set] ++ HalC2.Heir.option(@heir))
+
+    if @providers not in claimed,
+      do:
+        :ets.new(
+          @providers,
+          [:named_table, :protected, :set, read_concurrency: true] ++
+            HalC2.Heir.option(@heir)
+        )
 
     # A topic's last value has no watcher (`nil` filters it out) and stays as it was.
     for {key, entry} <- :ets.tab2list(@watchers),
@@ -1335,8 +1354,15 @@ defmodule HalC2.Plugins do
     case state.plugins[id] do
       %{module: module, package: package} = plugin when module != nil or package != nil ->
         fields = fields(plugin)
-        input = Map.take(input, Enum.map(fields, & &1["key"]))
         current = config(id)["settings"] || %{}
+
+        input =
+          case input do
+            {:fill_missing, input} -> Map.drop(input, Map.keys(current))
+            input -> input
+          end
+
+        input = Map.take(input, Enum.map(fields, & &1["key"]))
 
         # The marker a secret field shows keeps what is stored for it, if anything.
         input =
@@ -1352,7 +1378,7 @@ defmodule HalC2.Plugins do
              :ok <- validate(module, Map.merge(defaults(fields), reveal(id, fields, next))),
              old = settings(plugin),
              {sealed, store_secrets} = seal(id, fields, next),
-             {:saved, :ok} <- {:saved, update_config(id, &Map.put(&1, "settings", sealed))} do
+             {:saved, :ok} <- {:saved, update_config(id, &put_settings(&1, sealed))} do
           store_secrets.()
           state = state |> apply_settings(plugin, old) |> push()
           {:reply, {:ok, entry(state.plugins[id])}, state}
@@ -2025,6 +2051,10 @@ defmodule HalC2.Plugins do
           {:ok, Code.compile_file(file)}
         rescue
           e -> {:error, Exception.message(e)}
+        catch
+          # A module body or macro that throws or exits as it compiles is a
+          # package that does not load, not a reason to take the host down.
+          kind, reason -> {:error, Exception.format_banner(kind, reason)}
         end
       end)
 
@@ -2553,7 +2583,9 @@ defmodule HalC2.Plugins do
   defp config(id), do: get_in(HalC2.Settings.settings(), ["plugins", id]) || %{}
 
   # `:ok`, or the settings document's `{:error, error}` when it refuses the save (a
-  # settings.json it cannot read): nothing is saved then.
+  # settings.json it cannot read): nothing is saved then. Settings between a crash
+  # and its restart refuses the same way: the toggle is answered with that error
+  # and the host keeps running, instead of the `noproc` exit taking it down too.
   defp update_config(id, fun) do
     {settings, version} = HalC2.Settings.get()
     plugins = settings["plugins"] || %{}
@@ -2564,7 +2596,22 @@ defmodule HalC2.Plugins do
       {:error, :stale} -> update_config(id, fun)
       {:error, error} -> {:error, error}
     end
+  catch
+    :exit, {:noproc, _} ->
+      {:error,
+       %{
+         "_tag" => "ServerSettingsError",
+         "settingsPath" => Path.join(HalC2.Paths.config_dir(), "settings.json"),
+         "operation" => "write",
+         "message" => "Settings are not running right now, so this change was not saved."
+       }}
   end
+
+  # Each accepted save moves the plugin's `settingsRevision` on, kept with its settings
+  # so it survives restarts: a client tells the listing a save set off, or a later one,
+  # from an older listing that arrives after the save's answer.
+  defp put_settings(config, sealed),
+    do: config |> Map.put("settings", sealed) |> Map.update("settingsRevision", 1, &(&1 + 1))
 
   defp fields(plugin) do
     for field <- plugin.manifest[:settings] || [] do
@@ -2742,6 +2789,7 @@ defmodule HalC2.Plugins do
       "restarts" => plugin.restarts,
       "settingsSchema" => fields(plugin),
       "settings" => Map.merge(defaults(fields(plugin)), config["settings"] || %{}),
+      "settingsRevision" => config["settingsRevision"] || 0,
       "permissions" =>
         for(
           permission <- permissions(plugin),

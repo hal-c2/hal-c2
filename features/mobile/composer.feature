@@ -194,12 +194,12 @@ Feature: Writing to an agent from a phone
       | the agent is working and the follow-up setting is steer             | Steer                  |
       | the user is editing a queued message                                | Update queued message  |
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: The send control reads Queue when the message must wait for a connection
     Given the agent is idle but the message must wait for a connection
     Then the send control reads "Queue"
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: An agent that cannot take a steer is only offered the queue
     Given the agent is working on a turn
     And the agent's provider cannot steer a running turn
@@ -433,7 +433,7 @@ Feature: Writing to an agent from a phone
     When the user chooses a file from the files app whose provider reports no name
     Then the file is attached named "file"
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: Upload progress is shown until the attachment is ready
     When the user attaches a large video
     Then the attachment shows how much has uploaded
@@ -445,7 +445,7 @@ Feature: Writing to an agent from a phone
     When the user retries the upload
     Then the attachment uploads to "My MacBook"
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A message sent while an attachment is still uploading goes out when the upload finishes
     Given the draft has a large video attached that is still uploading
     When the user sends the message
@@ -472,7 +472,7 @@ Feature: Writing to an agent from a phone
     When the user sends the message to a project on another environment
     Then "bug.png" is uploaded to that environment
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A waiting message the user deletes takes its uploads with it
     Given a message with "design.pdf" is waiting to send and its upload has started
     When the user deletes the waiting message
@@ -790,7 +790,7 @@ Feature: Writing to an agent from a phone
     Then "/plan" and "/default" are not offered
     And "/model" is still offered
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: Another thread or a pull request is attached as context from the composer
     Given the environment has the thread "Auth refactor"
     When the user chooses "Auth refactor" after typing "@" in the composer
@@ -959,7 +959,7 @@ Feature: Writing to an agent from a phone
     Then "add a test" is back in the composer
     And the user is pointed to the project's provider settings rather than to setting the provider up
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A message written with no connection is sent once the connection returns
     Given "My MacBook" is unreachable
     When the user sends "add a test"
@@ -968,7 +968,7 @@ Feature: Writing to an agent from a phone
     Then the message is sent
   # Upstream #26739: a delivered message left the loaded history of a long thread and came back
   # at the bottom as waiting to send; the phone now knows by the thread's position in its history.
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A delivered message does not come back at the bottom of a long thread
     Given the user sent "add a test" from the phone in a thread longer than the history the phone loads
     And the MC has received it
@@ -977,7 +977,7 @@ Feature: Writing to an agent from a phone
 
   # Upstream #31182: a delivered message was dropped only on the next send, so a long thread
   # reopened from its start showed it again below the agent's latest reply.
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A delivered message does not come back when a long thread is reopened
     Given the user sent "add a test" from the phone in a thread with more than 10 of their messages
     And the thread has caught up to it
@@ -1135,14 +1135,14 @@ Feature: Writing to an agent from a phone
     Then nothing is sent
     And the user is told to wait for uploads to finish or retry failed uploads
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A message with more attachments than one message can carry is not sent
     Given the draft has more than 100 attachments
     When the user sends the message
     Then nothing is sent
     And the user is told to remove attachments until there are at most 100
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A message whose context is too large is not sent
     Given the draft carries more referenced context than a message can hold
     When the user sends the message
@@ -1156,14 +1156,14 @@ Feature: Writing to an agent from a phone
     Then the user is told to remove some context from the draft
     And the comment is not added
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A model that has not been set up cannot be sent to
     Given the thread uses an Antigravity model that "My MacBook" has not set up
     When the user sends "add a test"
     Then nothing is sent
     And the user is told to set Antigravity up on the desktop or choose another model
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: Attaching files is refused by an environment that takes none
     Given "My MacBook" does not accept file attachments
     When the user attaches a file

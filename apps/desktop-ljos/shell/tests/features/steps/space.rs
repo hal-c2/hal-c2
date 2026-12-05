@@ -248,7 +248,8 @@ pub fn look_at_page(world: &mut World, id: &str) -> Outcome {
     expect_shown(world, "the page to open", move |w| {
         w.with::<Space, _>(|s, _| s.page_id() == page && s.deck_id().is_empty())
             .unwrap_or(false)
-    })
+    })?;
+    crate::surface::show_page(world, id)
 }
 
 pub fn act(world: &mut World, action: &str, payload: Value) -> Outcome {

@@ -118,6 +118,7 @@ const QStringList CommandPaletteController::kRootCommands{
     QStringLiteral("usage.open"),
     QStringLiteral("space.open"),
     QStringLiteral("space.pageFromThread"),
+    QStringLiteral("flows.open"),
     QStringLiteral("settings.open"),
     QStringLiteral("projectSettings.open"),
 };

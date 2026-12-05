@@ -22,7 +22,8 @@ class ShellStore;
 // from its own files and an unchanged one is not fetched again.
 //
 // Publishes `mcPlugins`: {environments [{id, label, plugins [PluginEntry +
-// {iconUrl, screenshotUrls [{url, caption}], settingsPageUrl, checking}]}], pages [{key
+// {iconUrl, screenshotUrls [{url, caption}], settingsPageUrl, checking, filesError
+// (why one of its files could not be fetched; a restart asks again)}]}], pages [{key
 // ("<plugin>/<page>"), pluginId, pageId, title, iconUrl, url, error,
 // environments [ids]}], one per page whatever runs it, threadKinds
 // {"<environment>/<plugin>/<kind>": {label, rowMark, header}} of running
@@ -57,6 +58,20 @@ public:
   // runs on `environment`, or until that environment's plugins are known. Once
   // the plugin stops or goes, its threads are listed like any other.
   bool keepsUnlisted(const QString& environment, const QString& id) const;
+  // One environment's listing of plugin `id` (PluginEntry), for a native
+  // handler of a plugin contribution (the snapshot plugin's global shortcut
+  // is this client's to hold): empty while that environment's plugins are
+  // not known, or when it has no such plugin.
+  QJsonObject pluginEntry(const QString& environment, const QString& id) const;
+  // Whether `environment`'s plugins are known: it listed them, and is online.
+  bool pluginsKnown(const QString& environment) const { return m_plugins.contains(environment); }
+  // Whether plugin `id` runs on any environment: what a core entry point the
+  // plugin owns (a command, a settings row) follows.
+  bool isRunning(const QString& id) const;
+  // Whether plugin `id`'s part for `slot` is loaded on any environment: what a
+  // core entry point that opens that part follows, as a plugin can run while its
+  // part could not be fetched.
+  bool slotReady(const QString& id, const QString& slot) const;
 
   // Asks plugin `id` on `environment` (`plugins.call`); the answer comes as
   // `answered(request, result, error)`.
@@ -74,6 +89,14 @@ signals:
   void pagesChanged();
   // What keepsUnlisted answers has changed.
   void runningChanged();
+  // The published slot parts changed: what slotReady answers may have.
+  void slotsChanged();
+  // An environment's listing came or went: what pluginEntry answers may have
+  // changed.
+  void listingChanged();
+  // `environment` sent a listing, or its plugins were dropped: emitted for
+  // each, in the order the MC sent them, before listingChanged.
+  void listed(const QString& environment);
   void answered(int request, const QVariant& result, const QString& error);
   void published(int watch, const QVariant& value);
 
@@ -100,6 +123,10 @@ private:
   // environment then.
   void refused(const QString& environment, int ask);
   void fetch(const QString& environment, const QJsonObject& entry);
+  // Asks again for the files of plugin `id` on `environment` that could not be
+  // fetched: a restart is the way out its failure offers, and the MC lists a
+  // restarted plugin as it was.
+  void retry(const QString& environment, const QString& id);
   QString cachePath(const QString& environment, const QString& id, const QString& revision, bool runs, const QString& path) const;
   void publish();
   void noteRunning();
@@ -134,5 +161,6 @@ private:
   int m_nextWatch = 1;
   int m_nextRequest = 1;
   QVariantList m_pages;
+  QVariantList m_slots;                    // the published slot parts
   QHash<QString, QString> m_pageUrls;      // page key → the url its tab shows
 };

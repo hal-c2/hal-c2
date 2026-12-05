@@ -86,6 +86,14 @@ impl Inbox {
         }
     }
 
+    /// Drops the answers of a grab just cancelled: one posted before the
+    /// cancel would otherwise land on the next capture.
+    fn forget_grab(&self) {
+        if let Ok(mut signals) = self.signals.lock() {
+            signals.retain(|signal| !matches!(signal, Signal::Grabbed(_) | Signal::GrabFailed));
+        }
+    }
+
     fn take(&self) -> Vec<Signal> {
         self.signals
             .lock()
@@ -101,7 +109,8 @@ pub trait WindowsSystem {
     /// answers, even after a cancel.
     fn grab(&mut self, bounds: Rect) -> Grab;
     fn grabbing(&self) -> bool;
-    /// The caller stopped waiting; a late answer is dropped.
+    /// The caller stopped waiting; a late answer is dropped: none is posted
+    /// once this returns.
     fn cancel_grab(&mut self);
     /// A key chord as a system hot key (RegisterHotKey): MOD_* flags and a
     /// virtual key. One at a time.
@@ -609,6 +618,7 @@ impl Backend for WindowsSnapShot {
             return Vec::new();
         }
         self.system.cancel_grab();
+        self.inbox.forget_grab();
         self.capturing = false;
         vec![Event::Failed(COULD_NOT_CAPTURE.into())]
     }

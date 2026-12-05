@@ -25,11 +25,12 @@ deletes the file.
 
 A plugin names the places it adds to:
 
-| Place              | Where it shows                  |
-| ------------------ | ------------------------------- |
-| `sidebar.footer`   | Under the thread list           |
-| `composer.actions` | With the composer's own actions |
-| `statusbar`        | Along the bottom of the window  |
+| Place              | Where it shows                                 |
+| ------------------ | ---------------------------------------------- |
+| `sidebar.footer`   | Under the thread list                          |
+| `composer.actions` | With the composer's own actions                |
+| `statusbar`        | Along the bottom of the window                 |
+| `window.overlays`  | Over the whole window (desktop and phone apps) |
 
 ```qml
 import OpenTUI
@@ -89,7 +90,9 @@ Some plugins do work on a machine rather than in one app, such as
 [office](office.md), [memory](memory.md), [observability](observability.md),
 [CLIProxyAPI](#cliproxyapi), [browser import](browser-import.md),
 [dictation](dictation.md), [web push](web-push.md), which carries the MC's
-alerts to your phones, and [devices](devices.md), the simulators and
+alerts to your phones, [SnapShots](snapshot.md) (the bundled Snap Shot
+plugin), [GitHub](github.md) and [Forgejo](forgejo.md) hosting, the
+[theme editor](theme-editor.md), and [devices](devices.md), the simulators and
 emulators beside a thread. They are
 folders with a `plugin.json`, and each MC runs its own: put the folder in
 `plugins` under the MC's data directory

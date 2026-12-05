@@ -60,6 +60,8 @@ export const PluginPermissionId = Schema.Literals([
   "browserProfiles:writeCookies",
   "observability:export",
   "diagnostics:read",
+  "globalShortcuts",
+  "drafts:attach",
 ]);
 export type PluginPermissionId = typeof PluginPermissionId.Type;
 
@@ -165,9 +167,11 @@ export type PluginThreadKind = typeof PluginThreadKind.Type;
 
 /**
  * Content for one of the shell's named slots (`statusbar`, `sidebar.sections`,
- * `composer.actions`, `thread.sidePanel`, ...). A part in `thread.sidePanel`
- * shows in a thread's side panel and is given `slotData` `{threadKey, threadId}`
- * naming the thread it is shown for.
+ * `sidebar.footer`, `composer.actions`, `thread.sidePanel`, `window.overlays`).
+ * A part in `thread.sidePanel` shows in a thread's side panel and is given
+ * `slotData` `{threadKey, threadId}` naming the thread it is shown for. A part in
+ * `window.overlays` fills the whole window, over the layout and under the
+ * menus and dialogs, where the others take a place in a row.
  */
 export const PluginSlotContribution = Schema.Struct({
   slot: NonEmpty,
@@ -219,6 +223,28 @@ export const PluginNodeTypeContribution = Schema.Struct({
 export type PluginNodeTypeContribution = typeof PluginNodeTypeContribution.Type;
 
 /**
+ * A shortcut the plugin asks the client to hold while the plugin runs, even
+ * while another app is in front (the `globalShortcuts` permission). `id` is
+ * what the client reports when the keys are pressed, to the plugin's MC part
+ * as a `plugins.call` of method `shortcut` (input `{id}`) and to its UI parts
+ * on the `shortcut` topic; a client with a native handler for the action (a
+ * capture it can take itself) runs that instead and reports it the same way.
+ * Which keys are held is the plugin's own settings (for Snap Shot, its
+ * `shortcut` setting); a client that cannot hold them says why in the
+ * plugin's settings page rather than silently holding nothing.
+ */
+export const PluginGlobalShortcut = Schema.Struct({
+  id: Slug.annotate({
+    description:
+      "Lowercase letters, digits and dashes, starting with a letter. Unique among the plugin's shortcuts.",
+  }),
+  label: NonEmpty,
+  /** The plugin-defined action name the client dispatches, such as `capture`. */
+  action: NonEmpty,
+});
+export type PluginGlobalShortcut = typeof PluginGlobalShortcut.Type;
+
+/**
  * What a running plugin adds to its environment's clients. Each part is one
  * self-contained QML file: clients fetch only the files named here, so a part
  * cannot import the package's other files.
@@ -240,6 +266,25 @@ export const PluginContributions = Schema.Struct({
   settingsPage: Schema.optionalKey(PackagePath),
   flows: Schema.optionalKey(Schema.Array(PluginFlowContribution)),
   nodeTypes: Schema.optionalKey(Schema.Array(PluginNodeTypeContribution)),
+  /** Shortcuts the client holds for the plugin while it runs (`globalShortcuts`). */
+  globalShortcuts: Schema.optionalKey(
+    Schema.Array(PluginGlobalShortcut).check(
+      Schema.makeFilter((shortcuts) => {
+        const at = shortcuts.findIndex(
+          (shortcut, i) => shortcuts.findIndex((other) => other.id === shortcut.id) < i,
+        );
+        return at < 0 || { path: [at, "id"], issue: "must differ from the other shortcuts' ids" };
+      }),
+    ),
+  ),
+  /**
+   * The plugin may attach what its action produced (an image, a file) to the
+   * draft the user is writing, or start one in the current project when none
+   * is open (the `drafts:attach` permission). The attachment arrives as an
+   * ordinary composer attachment the user can remove before sending; nothing
+   * is sent for them.
+   */
+  attachToDraft: Schema.optionalKey(Schema.Boolean),
 });
 export type PluginContributions = typeof PluginContributions.Type;
 
@@ -390,6 +435,11 @@ export const PluginEntry = Schema.Struct({
   sandboxed: Schema.optionalKey(Schema.Boolean),
   settingsSchema: Schema.Array(Schema.Unknown),
   settings: Schema.Record(Schema.String, Schema.Unknown),
+  /**
+   * Moves on with every accepted `plugins.saveSettings`, and survives restarts: a
+   * listing at or past a save's answer shows that save. Absent from an MC older than it.
+   */
+  settingsRevision: Schema.optionalKey(NonNegativeInt),
   permissions: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -448,6 +498,8 @@ export const PluginIdInput = Schema.Struct({ id: TrimmedNonEmptyString });
 export const PluginSaveSettingsInput = Schema.Struct({
   id: TrimmedNonEmptyString,
   settings: Schema.Record(Schema.String, Schema.Unknown),
+  /** Saves only the keys nothing is saved for yet: a take-over of older settings. */
+  fillMissing: Schema.optionalKey(Schema.Boolean),
 });
 
 /** Asks a running plugin's MC part (`HalC2.Plugins.Extension.call/3`). */

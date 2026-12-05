@@ -712,7 +712,12 @@ defmodule HalC2.ScheduledTasksPropTest do
     generation = GenServer.call(ScheduledTasks, :view_generation)
     snapshot = :sys.get_state(ScheduledTasks).view
     snapshot_title = snapshot |> Enum.find(&(&1["id"] == id)) |> then(&(&1 && &1["title"]))
-    {:ok, _} = HalC2.Flows.rename(id, "Renamed #{generation}")
+    # The new name never repeats one this case renamed to before. The
+    # generation cannot name it: a restart counts it from nought again, so
+    # a later rename could land on the title the snapshot already holds —
+    # a rename to the same name changes nothing, stales nothing, and the
+    # snapshot below would rightly be answered `:ok`, not `:stale`.
+    {:ok, _} = HalC2.Flows.rename(id, "Renamed #{System.unique_integer([:positive])}")
     flush()
     reply = GenServer.call(ScheduledTasks, {:refresh_view, generation, snapshot})
     told = told?()

@@ -1330,6 +1330,13 @@ Rectangle {
                 onClicked: Shell.dispatch("space.open")
             }
 
+            FooterButton {
+                objectName: "flowsButton"
+                iconName: "git-fork"
+                Accessible.name: qsTr("Flows")
+                onClicked: Shell.dispatch("flows.open")
+            }
+
             Item {
                 Layout.fillWidth: true
             }

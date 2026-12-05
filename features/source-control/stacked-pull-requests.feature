@@ -23,6 +23,7 @@
 #   apps/server/src/pullRequest/githubStackActions.ts
 #   apps/server/src/pullRequest/GitHubPullRequestCli.ts (getPullRequestStack)
 
+@plugin-github
 Feature: Stacked pull requests
   GitHub stacks are pull requests layered on one another. HAL-C2 shows the layers,
   merges a layer with everything below it, and rebases the whole stack bottom up.

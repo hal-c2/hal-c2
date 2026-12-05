@@ -1,0 +1,160 @@
+# Sources:
+#   hal-c2/hal-c2#1970 (contain agent processes: workspace-only writes, allowlisted egress)
+#   hal-c2/hal-c2#1971 and features/settings/agent-microvm.feature (microVM tier)
+#   "Clean-Room Requirements and System Design" (Tiered Containment Broker, the OS tier)
+#   docs/user/project-settings.md (Agent sandbox)
+#   apps/server-ex/lib/hal_c2/agent_sandbox.ex, agent_sandbox/bubblewrap.ex,
+#     agent_sandbox/seatbelt.ex, agent_sandbox/proxy.ex, apps/server-ex/lib/hal_c2/bwrap.ex
+#   apps/server-ex/lib/hal_c2/subprocess.ex (:contain)
+#   packages/contracts/src/settings.ts (agentSandbox, agentSandboxAllowedHosts)
+#   Decisions:
+#   - Off by default, per project. It applies from the provider session that starts next: turning
+#     it on or off restarts the thread's idle session before its next turn.
+#   - Linux uses bubblewrap: the whole system read-only, the home folder hidden but for the
+#     toolchains on PATH and the provider's own folders, writes only to the thread's checkout
+#     (and its repository's git folder), the provider's folders and the thread's temp folder.
+#   - The network is the sandbox's own: the only way out is the MC's egress proxy, which allows
+#     the provider's API hosts, the git forges over HTTPS, the MC itself and the project's own
+#     hosts. socat carries the proxy into the sandbox.
+#   - A turn the machine cannot sandbox fails and says why; it never runs unsandboxed.
+#   - A provider's own sandbox (Codex, Cursor, Claude, Muse) still runs inside HAL-C2's.
+#   - Windows has no OS sandbox yet; macOS writes a Seatbelt profile, not yet proven on a Mac.
+#   - The MC that owns a project names its sandbox on the project's row (agentSandbox: on, the
+#     driver, or why that machine cannot sandbox; HalC2.AgentSandbox.state/3,
+#     test/hal_c2/shell_agent_sandbox_test.exs, prop/hal_c2/shell_agent_sandbox_prop_test.exs).
+#     Clients read the chip from the row, never from their own MC's settings, so a project on
+#     another MC of the cluster shows that MC's sandbox.
+
+Feature: Running agents in a sandbox
+  A project can run its agents contained: they write only to the thread's checkout and reach
+  only the hosts they need.
+
+  Background:
+    Given a connected environment "laptop" with the project "shop"
+
+  @mc
+  Scenario: A sandboxed agent writes in its checkout and nowhere else
+    Given "shop" runs its agents in a sandbox
+    When a sandboxed agent of "shop" writes a file in its checkout and one outside it
+    Then the file in the checkout is written
+    And the file outside the checkout is not
+
+  @mc
+  Scenario: A sandboxed agent does not see the user's home folder
+    Given "shop" runs its agents in a sandbox
+    When a sandboxed agent of "shop" lists the user's home folder
+    Then it sees only the folders the sandbox gives it
+
+  @mc
+  Scenario: A sandboxed agent reaches an allowed host through the MC's proxy
+    Given "shop" runs its agents in a sandbox
+    And "shop" allows its agents to reach a test host
+    When a sandboxed agent of "shop" connects to the test host
+    Then the connection is made
+
+  @mc
+  Scenario: A sandboxed agent cannot reach a host that is not allowed
+    Given "shop" runs its agents in a sandbox
+    When a sandboxed agent of "shop" connects to the test host
+    Then the proxy refuses it
+    And connecting directly fails too
+
+  @mc
+  Scenario: Agents are not sandboxed unless the project turns it on
+    When a Codex thread in "shop" runs a turn
+    Then the Codex session ran outside the sandbox
+
+  @mc
+  Scenario: A sandboxed project's Codex turn runs in the sandbox
+    Given "shop" runs its agents in a sandbox
+    When a Codex thread in "shop" runs a turn
+    Then the Codex session ran in the sandbox
+
+  @mc
+  Scenario: Turning the sandbox off applies to the thread's next turn
+    Given "shop" runs its agents in a sandbox
+    And a Codex thread in "shop" has run a turn
+    When the user turns off the sandbox of "shop"
+    And the Codex thread runs another turn
+    Then the Codex session ran outside the sandbox
+
+  @mc
+  Scenario Outline: A turn the machine cannot sandbox fails and says why
+    Given "shop" runs its agents in a sandbox
+    And this machine <lacks>
+    When a Codex thread in "shop" runs a turn
+    Then the turn fails saying the sandbox <reason>
+    And the Codex agent did not start
+
+    Examples:
+      | lacks                                  | reason                             |
+      | has no bubblewrap                      | needs bubblewrap                   |
+      | has no socat                           | needs socat                        |
+      | blocks unprivileged user namespaces    | needs unprivileged user namespaces |
+      | runs Windows                           | is not supported on Windows        |
+
+  # The profile is generated and unit-tested (test/hal_c2/agent_sandbox_test.exs), but no Mac has
+  # run an agent under it yet.
+  @mc @backlog
+  Scenario: A sandboxed agent on a Mac runs under a Seatbelt profile
+    Given an MC on macOS
+    And "shop" runs its agents in a sandbox
+    When a Codex thread in "shop" runs a turn
+    Then the Codex session ran under sandbox-exec with a profile that allows writes only to its checkout
+
+  # CLIENT SCENARIOS (settings row, composer indicator) go below this line.
+
+  # Desktop: apps/desktop-ljos/shell/tests/features (steps/project_settings.rs). The phone shows
+  # the same ProjectSettings brick from its own controller (apps/mobile-qt ProjectSettingsController),
+  # which no test drives yet. The TUI's rows: apps/tui/src/host/sections/projects.test.ts.
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  Scenario: The user turns a project's agent sandbox on and back off
+    When the user turns on the agent sandbox in the project settings of "shop"
+    Then the project settings of "shop" show the agent sandbox on
+    And the user can list more hosts the agents of "shop" may reach
+    When the user turns off the agent sandbox in the project settings of "shop"
+    Then the project settings of "shop" show the agent sandbox off
+    And the allowed hosts of "shop" are not offered
+
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  Scenario: The user lets a sandboxed project's agents reach more hosts
+    Given "shop" runs its agents in a sandbox
+    When the user allows "example.com, *.example.org host:8443" in the project settings of "shop"
+    Then "shop" lets its agents reach "example.com", "*.example.org" and "host:8443"
+
+  # The composer shows "OS sandbox" or "MicroVM", or "Can't sandbox" with the reason,
+  # from the owning MC's project row (packages/qml Composer.qml and the TUI footer).
+  # steps/project_settings.rs. TUI: apps/tui/src/host/host.test.ts.
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  Scenario: The composer says when the project's agents run in the sandbox
+    Given "shop" runs its agents in a sandbox
+    When the user starts a new thread in "shop"
+    Then the composer says the thread is sandboxed
+    When the user turns off the sandbox of "shop"
+    Then the composer no longer says the thread is sandboxed
+
+  # The other MC's row says it sandboxes "farm"; this MC's own settings leave the sandbox off.
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  Scenario: A project on another MC shows that MC's sandbox
+    Given the project "farm" lives on "attic", another MC of the cluster, which runs its agents in a sandbox
+    When the user starts a new thread in "farm"
+    Then the composer says the thread is sandboxed
+
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  Scenario: The composer says why the project's MC cannot sandbox its agents
+    Given the project "farm" lives on "attic", another MC of the cluster, which runs its agents in a sandbox but needs socat
+    When the user starts a new thread in "farm"
+    Then the composer says the thread cannot be sandboxed because it needs socat
+
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  Scenario: The user chooses the microVM tier and the composer names it
+    When the user picks the "microvm" agent sandbox tier in the project settings of "shop"
+    Then the project settings of "shop" show the "microvm" agent sandbox tier
+    And the user can list more hosts the agents of "shop" may reach
+    When the user starts a new thread in "shop"
+    Then the composer says the thread uses the "microvm" tier
+    When the user picks the "off" agent sandbox tier in the project settings of "shop"
+    Then the project settings of "shop" show the "off" agent sandbox tier
+    And the allowed hosts of "shop" are not offered
+    When the user starts a new thread in "shop"
+    Then the composer no longer says the thread is sandboxed

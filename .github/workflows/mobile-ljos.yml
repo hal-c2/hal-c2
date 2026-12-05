@@ -1,11 +1,11 @@
 name: mobile-ljos
 
 # The phone shell on Ljós (apps/mobile-ljos): mobile-qt's QML over
-# desktop-ljos's shell, in a Cargo workspace of its own. One job, because
-# runners are scarce: it builds in desktop-ljos's target directory, restored
-# from desktop-ljos.yml's `test` cache (the two lockfiles pin the same
-# crates), so only the phone's own crate and what its features change build
-# cold. It never saves a cache of its own.
+# desktop-ljos's shell, in a Cargo workspace of its own. Its jobs build in
+# desktop-ljos's target directory, restored from desktop-ljos.yml's `test`
+# cache (the two lockfiles pin the same crates), so only the phone's own
+# crate and what its features change build cold. They never save a cache
+# of their own.
 
 on:
   push:
@@ -13,14 +13,13 @@ on:
       - main
     paths: &paths
       - "apps/mobile-ljos/**"
-      # The shell, controllers and MC client the phone runs on, the bricks
-      # and the phone's QML it compiles, and the scenarios its RATCHET holds.
+      # The shell, controllers and MC client the phone runs on (and the
+      # features World and steps its runner shares), the bricks and the
+      # phone's QML it compiles, and the scenarios its RATCHET holds.
       - "apps/desktop-ljos/**"
       - "packages/qml/**"
       - "apps/mobile-qt/qml/**"
-      - "features/mobile/**"
-      # The default globs the features runner reads (kDefaultGlobs).
-      - "apps/mobile-qt/tests/tst_Features.cpp"
+      - "features/**"
       - ".github/workflows/mobile-ljos.yml"
   pull_request:
     paths: *paths
@@ -47,11 +46,12 @@ defaults:
 
 jobs:
   phone:
-    name: Unit tests, QML check and features
+    name: Unit tests and QML check
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           sparse-checkout: |
             /*
@@ -61,7 +61,8 @@ jobs:
 
       # The same toolchain desktop-ljos pins (apps/mobile-ljos/mise.toml
       # follows it), read where desktop-ljos.yml reads it.
-      - name: Setup Rust
+      - &rust
+        name: Setup Rust
         run: |
           version="$(sed -n 's/^rust = .*version = "\([0-9.]*\)".*/\1/p' mise.toml)"
           rustup toolchain install "$version" --profile minimal --component rustfmt
@@ -71,7 +72,8 @@ jobs:
         working-directory: apps/mobile-ljos
         run: cargo fmt --check
 
-      - name: Setup Zig
+      - &zig
+        name: Setup Zig
         id: zig
         run: |
           version="$(sed -n 's/^zig = "\([0-9.]*\)"/\1/p' mise.toml)"
@@ -82,18 +84,21 @@ jobs:
           echo "ghostty=$(grep -o 'libghostty-rs?rev=[0-9a-f]*' Cargo.lock | head -1 | cut -d= -f2)" >> "$GITHUB_OUTPUT"
 
       # desktop-ljos.yml's caches, restored only.
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - &zig-packages
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/zig/p
           key: zig-packages-${{ steps.zig.outputs.ghostty }}
 
-      - name: CEF version
+      - &cef-version
+        name: CEF version
         id: cef-version
         run: |
           echo "version=$(sed -n '/^name = "cef-dll-sys"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)" >> "$GITHUB_OUTPUT"
           echo "CEF_PATH=$HOME/cef" >> "$GITHUB_ENV"
 
-      - name: Restore CEF
+      - &cef
+        name: Restore CEF
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/cef
@@ -101,11 +106,13 @@ jobs:
 
       # The build's (fontconfig, ALSA) and the tests' (a session bus, a
       # software Vulkan, a font), as desktop-ljos.yml's `test` job.
-      - name: Install system packages
+      - &packages
+        name: Install system packages
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh pkg-config libfontconfig1-dev libasound2-dev dbus mesa-vulkan-drivers fonts-dejavu-core'
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - &rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: apps/desktop-ljos
           shared-key: test
@@ -113,7 +120,8 @@ jobs:
 
       # As desktop-ljos.yml's: a restored target leaves out the libcef.so
       # the cef crate's build script copies beside the binaries.
-      - name: CEF beside the binaries
+      - &cef-beside
+        name: CEF beside the binaries
         run: |
           dist=$(dirname "$(ls "$CEF_PATH"/*/*/archive.json 2>/dev/null | head -1)")
           dir=target/debug
@@ -127,7 +135,7 @@ jobs:
           fi
 
       # Every step builds in the dev profile into desktop-ljos's target, so
-      # the three share one build (`mise run mobile-ljos:check` uses release
+      # the two share one build (`mise run mobile-ljos:check` uses release
       # locally; the compile check is the same).
       - name: Unit and property tests
         working-directory: apps/mobile-ljos
@@ -137,8 +145,36 @@ jobs:
         working-directory: apps/mobile-ljos
         run: cargo run -q --target-dir ../desktop-ljos/target -p hal_c2_mobile -- --check
 
-      # The scenarios tests/features/RATCHET holds fail the run when one
+  features:
+    name: Features (${{ matrix.shard }}/3)
+    # The phone's proof (tests/features/RATCHET, about 1,100 scenarios of
+    # default-globs.txt) is too long for one job, so it runs in three
+    # shares split by a hash of each scenario's id (HAL_C2_FEATURES_SHARD):
+    # every scenario is in exactly one, whatever default-globs.txt gains.
+    # Two at a time, so they do not hold every runner. One failing does not
+    # cancel the rest.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - *checkout
+      - *rust
+      - *zig
+      - *zig-packages
+      - *cef-version
+      - *cef
+      - *packages
+      - *rust-cache
+      - *cef-beside
+
+      # The scenarios RATCHET holds in this share fail the run when one
       # stops passing.
-      - name: Features
+      - name: Run scenarios
         working-directory: apps/mobile-ljos
+        env:
+          HAL_C2_FEATURES_SHARD: ${{ matrix.shard }}/3
         run: cargo test -q --target-dir ../desktop-ljos/target -p hal_c2_mobile --test features

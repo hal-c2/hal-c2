@@ -95,7 +95,9 @@ pub struct SettingsWindow {
 pub enum Signal {
     /// The capture shortcut was pressed.
     Pressed,
-    /// macOS stopped letting the shortcut's keys through.
+    /// macOS stopped letting the shortcut's keys through. One still queued
+    /// when its shortcut is let go belongs to that registration and is
+    /// dropped: it cannot take away the next one.
     WatchLost,
     /// The user closed the helper panel.
     HelperDismissed,
@@ -134,6 +136,13 @@ impl Inbox {
         }
     }
 
+    /// Drops the losses queued for a registration just let go.
+    fn forget_lost(&self) {
+        if let Ok(mut signals) = self.signals.lock() {
+            signals.retain(|signal| !matches!(signal, Signal::WatchLost));
+        }
+    }
+
     fn take(&self) -> Vec<Signal> {
         self.signals
             .lock()
@@ -158,7 +167,8 @@ pub trait MacPlatform {
     fn watch_pair(&mut self, modifier: &str) -> bool;
     /// Holds a key chord ({key, metaKey, ...}) as a hot key.
     fn hold_chord(&mut self, shortcut: &Json) -> bool;
-    /// Lets the watched pair or held chord go.
+    /// Lets the watched pair or held chord go; no [`Signal::WatchLost`] for
+    /// it is posted once this returns.
     fn let_go(&mut self);
     /// Captures the window in front: the capture now, or none when it
     /// arrives later as [`Signal::Captured`].
@@ -452,6 +462,11 @@ impl MacSnapShot {
 
     /// Why the shortcut cannot be held yet; empty when macOS allows it.
     fn permission_message(&self) -> &'static str {
+        // What macOS allows is not known until it has been read once: the
+        // shortcut is not refused for it (desktop-qt's permissionMessage).
+        if self.permissions.is_none() {
+            return "";
+        }
         let screen = self.granted(SCREEN_RECORDING);
         let text = !self.include || self.granted(ACCESSIBILITY);
         match (screen, text) {
@@ -462,9 +477,20 @@ impl MacSnapShot {
         }
     }
 
+    /// Lets the held shortcut go; nothing is let go of when none is held.
     fn let_go(&mut self) {
-        self.platform.let_go();
+        if self.holding {
+            self.platform.let_go();
+            self.inbox.forget_lost();
+        }
         self.holding = false;
+    }
+
+    /// Whether macOS allows `permission` as it is asked now, for the helper
+    /// panel: a failed read counts as not allowed, and what the session
+    /// reports is left as it was (the next `refresh` reads it again).
+    fn granted_now(&mut self, permission: &str) -> bool {
+        granted(self.platform.permissions(), permission)
     }
 
     /// Holds the asked shortcut when macOS allows it; `force` takes it
@@ -541,7 +567,7 @@ impl MacSnapShot {
     fn show_helper(&mut self, permission: &str) {
         self.close_helper();
         self.helper.permission = permission.to_owned();
-        if self.granted(permission) {
+        if self.granted_now(permission) {
             self.helper.permission.clear();
             return;
         }
@@ -581,8 +607,8 @@ impl MacSnapShot {
         if !self.helper.open() {
             return;
         }
-        self.read();
-        if self.granted(&self.helper.permission.clone()) {
+        let permission = self.helper.permission.clone();
+        if self.granted_now(&permission) {
             self.finish_helper();
         }
     }
@@ -736,7 +762,10 @@ impl Backend for MacSnapShot {
         } else {
             self.platform.hold_chord(shortcut)
         };
-        self.platform.let_go();
+        if available {
+            self.platform.let_go();
+            self.inbox.forget_lost();
+        }
         if was_holding {
             self.apply(true);
         }
@@ -751,6 +780,12 @@ impl Backend for MacSnapShot {
     }
 
     fn set_include_accessibility(&mut self, include: bool) {
+        // Asked for what is already asked for, nothing is looked at again
+        // (desktop-qt's setIncludeAccessibility): a shortcut the system took
+        // away stays refused until the next look.
+        if include == self.include {
+            return;
+        }
         self.include = include;
         if self.probed {
             self.apply(false);

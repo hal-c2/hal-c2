@@ -677,8 +677,9 @@ step(
 
 step("the table is shown as a table and not as a run-on paragraph", async (ctx: MarkdownWorld) => {
   const lines = linesOf(reply(ctx));
-  // Boxed as a table (borders and cells), never the raw pipe rows.
-  expect(lines.some((line) => line.startsWith("┌"))).toBe(true);
+  // Boxed as a table (borders and cells), never the raw pipe rows. Inside a
+  // quote the box sits behind the quote's bar.
+  expect(lines.some((line) => line.startsWith("┌") || line.startsWith("│ ┌"))).toBe(true);
   expect(tableRows(ctx).length).toBeGreaterThan(0);
   expect(lines.join("\n")).not.toContain("| Region | Rate |");
   expect(await snapshot(ctx)).toContain("EU");

@@ -47,6 +47,13 @@ Dialog {
     Overlay.modal: Rectangle {
         color: Qt.rgba(0, 0, 0, 0.5)
     }
+
+    // As SpaceSheet's: the system's back cancels it.
+    Shortcut {
+        sequences: ["Back"]
+        enabled: dialog.opened
+        onActivated: dialog.reject()
+    }
     header: Label {
         text: dialog.title
         padding: 20

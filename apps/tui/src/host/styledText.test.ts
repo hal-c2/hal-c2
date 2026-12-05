@@ -76,6 +76,30 @@ describe("markdownLines", () => {
     expect(lines[1]!.chunks.find((part) => part.text === "A")!.fg).toEqual(THEME.accent);
   });
 
+  it("boxes a pipe table inside a quote behind the quote's bar", () => {
+    const lines = markdownLines("> Rates\n> | A | B |\n> |---|---|\n> | 1 | 2 |", THEME, 13);
+    expect(lines.map(plainText)).toEqual([
+      "│ Rates",
+      "│ ┌────┬────┐",
+      "│ │A   │B   │",
+      "│ ├────┼────┤",
+      "│ │1   │2   │",
+      "│ └────┴────┘",
+    ]);
+  });
+
+  it("keeps the quote's bar unbroken when the quote goes on after its table", () => {
+    const lines = markdownLines("> | A | B |\n> |---|---|\n> | 1 | 2 |\n> Total", THEME, 13);
+    expect(lines.map(plainText)).toEqual([
+      "│ ┌────┬────┐",
+      "│ │A   │B   │",
+      "│ ├────┼────┤",
+      "│ │1   │2   │",
+      "│ └────┴────┘",
+      "│ Total",
+    ]);
+  });
+
   it("aligns each column as its divider says and draws the cells' inline Markdown", () => {
     const lines = markdownLines(
       "| L | C | R |\n|:--|:-:|--:|\n| **a** | `b` | a \\| b |",

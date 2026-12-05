@@ -184,7 +184,7 @@ defmodule HalC2.PullRequests.GitHub do
             comments(first: 10) {
               totalCount
               pageInfo { hasNextPage endCursor }
-              nodes { id author { __typename login avatarUrl } authorAssociation body createdAt url #{@reaction_groups} }
+              nodes { id author { __typename login avatarUrl ... on Node { id } } authorAssociation body createdAt url #{@reaction_groups} }
             }
           }
         }
@@ -221,7 +221,7 @@ defmodule HalC2.PullRequests.GitHub do
         pullRequest { id }
         comments(first: #{@page}, after: $cursor) {
           pageInfo { hasNextPage endCursor }
-          nodes { id author { __typename login avatarUrl } authorAssociation body createdAt url #{@reaction_groups} }
+          nodes { id author { __typename login avatarUrl ... on Node { id } } authorAssociation body createdAt url #{@reaction_groups} }
         }
       }
     }
@@ -286,29 +286,43 @@ defmodule HalC2.PullRequests.GitHub do
   }
   """
 
-  # Who opened a pull request and who asked for its review, with the standing GitHub
-  # gives each in the repository (`trust/2`). Named, so a fake GitHub can tell it apart.
+  # Who opened a pull request, who supplied its head and who asked for its review,
+  # with the standing GitHub gives each in the repository (`trust/2`). Every actor
+  # carries its account's node `id` and kind, which a rename does not change, beside
+  # its login, which one does. GitHub's `Actor` has no `id` of its own, so it is read
+  # from the node behind it. Named, so a fake GitHub can tell it apart.
+  @trust_actor "__typename login ... on Node { id }"
   @trust_query """
   query PullRequestTrust($owner: String!, $name: String!, $number: Int!) {
-    viewer { login }
+    viewer { login id }
     repository(owner: $owner, name: $name) {
       pullRequest(number: $number) {
-        author { __typename login }
+        author { #{@trust_actor} }
         authorAssociation
         isCrossRepository
         headRefOid
-        headRepositoryOwner { login }
-        comments(last: 100) { nodes { author { __typename login } authorAssociation body createdAt } }
-        timelineItems(last: 100, itemTypes: [LABELED_EVENT, REVIEW_REQUESTED_EVENT]) {
+        baseRefName
+        baseRef { target { oid } }
+        headRepositoryOwner { __typename login id }
+        commits(first: 100) {
+          pageInfo { hasNextPage }
+          nodes { commit {
+            committer { user { __typename login id } }
+            author { user { __typename login id } }
+          } }
+        }
+        comments(last: 100) { nodes { author { #{@trust_actor} } authorAssociation body createdAt } }
+        timelineItems(last: 100, itemTypes: [LABELED_EVENT, REVIEW_REQUESTED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) {
           pageInfo { hasPreviousPage }
           nodes {
             __typename
-            ... on LabeledEvent { createdAt actor { __typename login } label { name } }
+            ... on LabeledEvent { createdAt actor { #{@trust_actor} } label { name } }
             ... on ReviewRequestedEvent {
               createdAt
-              actor { __typename login }
+              actor { #{@trust_actor} }
               requestedReviewer { ... on User { login } }
             }
+            ... on HeadRefForcePushedEvent { createdAt actor { #{@trust_actor} } }
           }
         }
       }
@@ -1949,7 +1963,7 @@ defmodule HalC2.PullRequests.GitHub do
   defp nodes(pr, path, key), do: for(n <- get_in(pr, path) || [], n, do: n[key])
 
   # The author carries the facts the code review plugin trusts a comment by (`trust/2`'s
-  # `isUser` and `association`).
+  # `isUser`, `association`, `id` and `type`).
   defp thread_comment(c, viewer),
     do: %{
       "id" => c["id"],
@@ -1960,6 +1974,8 @@ defmodule HalC2.PullRequests.GitHub do
             author
             |> put_present("isUser", if(c["author"]["__typename"] == "User", do: true))
             |> put_present("association", up(c["authorAssociation"]))
+            |> put_present("id", trimmed(c["author"]["id"]))
+            |> put_present("type", trimmed(c["author"]["__typename"]))
         ),
       "body" => c["body"] || "",
       "createdAt" => c["createdAt"],
@@ -2486,20 +2502,35 @@ defmodule HalC2.PullRequests.GitHub do
 
   @doc """
   Who stands behind a pull request, for deciding whether to act on it: `%{"viewer",
-  "author", "isCrossRepository", "headOwner", "headSha", "comments", "labeled",
-  "requested"}`. An actor is `%{"login", "isBot", "association", "role"}`:
-  `association` is GitHub's `authorAssociation` (`OWNER`, `MEMBER`, `COLLABORATOR`,
-  `CONTRIBUTOR`, `NONE`, ...), known for the author and each commenter; `role` is the
-  actor's permission on the repository (`admin`, `maintain`, `write`, `triage`, `read`),
-  read for whoever last added `label` and last asked the viewer for a review, and nil
-  where GitHub would not say. `comments` are the last hundred, each an actor with its
-  `body` and `createdAt`; `labeled` and `requested` are that event's actor with its
-  `createdAt`, or nil, and when other events matched at the same time, `tied` lists
-  their actors who are someone else (an unreadable one, or one the last hundred events
-  may have left out at that time, with a nil `login`). `isUser`
-  says the account is a user's: a bot or a mannequin of an import may have a user's
-  login, so only a user's login can name the viewer or a user, and only a user has a
-  `role` read.
+  "viewerId", "author", "isCrossRepository", "headOwner", "headOwnerId",
+  "headOwnerType", "headSha", "baseRef", "baseSha", "mergeBase", "committers",
+  "committersComplete", "pusher", "comments", "labeled", "requested"}`. An actor is
+  `%{"login", "id", "type", "isBot", "isUser", "association", "role"}`: `id` is the
+  account's immutable node id and `type` its kind (`User`, `Bot`, `Organization`,
+  `Mannequin`), so a renamed account keeps its identity and a recycled login does
+  not take it. `association` is GitHub's `authorAssociation` (`OWNER`, `MEMBER`,
+  `COLLABORATOR`, `CONTRIBUTOR`, `NONE`, ...), known for the author and each
+  commenter; `role` is the actor's permission on the repository (`admin`, `maintain`,
+  `write`, `triage`, `read`), read for whoever last added `label`, last asked the
+  viewer for a review, last force-pushed the head and supplied its commits, and nil
+  where GitHub would not say. `committers` are the distinct accounts GitHub links
+  to the head's commits as their committer — for a commit GitHub itself made
+  (`web-flow`, the update-branch button), the account it made it for — never Git's
+  own author or committer fields; a commit GitHub links to no account is an actor
+  with a nil `login`. `committersComplete` is false when the head has more commits
+  than one read holds. `pusher` is whoever last force-pushed the head, or nil; an
+  actor with a nil `login` when the last hundred events may have left it out or its
+  account is gone.
+  `baseRef` and `baseSha` are the base branch and its tip as read, and `mergeBase`
+  the merge-base of that tip and the head (nil where GitHub would not compare
+  them). `comments` are
+  the last hundred, each an actor with its `body` and `createdAt`; `labeled` and
+  `requested` are that event's actor with its `createdAt`, or nil, and when other
+  events matched at the same time, `tied` lists their actors who are someone else
+  (an unreadable one, or one the last hundred events may have left out at that time,
+  with a nil `login`). `isUser` says the account is a user's: a bot or a mannequin
+  of an import may have a user's login, so only a user's login can name the viewer
+  or a user, and only a user has a `role` read.
   """
   def trust(ctx, label \\ nil) do
     with {:ok, data} <- graphql(ctx, @trust_query, vars(ctx)),
@@ -2538,13 +2569,49 @@ defmodule HalC2.PullRequests.GitHub do
             ),
           else: {nil, []}
 
+      pushed = last_event(events, cut, "HeadRefForcePushedEvent", fn _ -> true end)
+
+      # A full page that may have left older events out and shows no force-push says
+      # nothing of the last one: whoever made it is unknown, never no one.
+      pusher =
+        case pushed do
+          {nil, _} when cut != nil -> %{"login" => nil}
+          {nil, _} -> nil
+          # A force-push by an account since deleted has no actor: someone unknown.
+          _ -> event_actors(ctx, pushed, author) || %{"login" => nil}
+        end
+
+      {committers, complete} = trust_committers(ctx, pr["commits"], author)
+
+      # The merge-base the diff is taken from, as GitHub compares the base's tip
+      # with the head: it moves only when the head is rebased onto the base or the
+      # base is rewritten, where the base's tip moves with every merge into it.
+      merge_base =
+        with base when is_binary(base) <- trimmed(get_in(pr, ["baseRef", "target", "oid"])),
+             head when is_binary(head) <- trimmed(pr["headRefOid"]),
+             {:ok, %{"merge_base_commit" => %{"sha" => sha}}} <-
+               rest(ctx, "compare/#{base}...#{head}?per_page=1") do
+          trimmed(sha)
+        else
+          _ -> nil
+        end
+
       {:ok,
        %{
          "viewer" => viewer,
+         "viewerId" => trimmed(get_in(data, ["viewer", "id"])),
          "author" => author,
          "isCrossRepository" => pr["isCrossRepository"] == true,
          "headOwner" => trimmed(get_in(pr, ["headRepositoryOwner", "login"])),
+         "headOwnerId" => trimmed(get_in(pr, ["headRepositoryOwner", "id"])),
+         "headOwnerType" => trimmed(get_in(pr, ["headRepositoryOwner", "__typename"])),
          "headSha" => trimmed(pr["headRefOid"]),
+         "baseRef" => trimmed(pr["baseRefName"]),
+         "baseSha" => trimmed(get_in(pr, ["baseRef", "target", "oid"])),
+         "mergeBase" => merge_base,
+         "committers" => committers,
+         "committersComplete" => complete,
+         "pusher" => pusher,
          "comments" => trust_comments(get_in(pr, ["comments", "nodes"]) || []),
          "labeled" => event_actors(ctx, labeled, author),
          "requested" => event_actors(ctx, requested, author)
@@ -2565,11 +2632,124 @@ defmodule HalC2.PullRequests.GitHub do
     with %{"login" => login} = actor <- actor(raw) do
       %{
         "login" => login,
+        "id" => trimmed(raw["id"]),
+        "type" => trimmed(raw["__typename"]),
         "isBot" => actor["isBot"] == true,
         "isUser" => raw["__typename"] == "User",
         "association" => up(association),
         "role" => nil
       }
+    end
+  end
+
+  # How many distinct suppliers of a head have their permission read: each is a call
+  # of its own, and one past them keeps no role, which only keeps it untrusted.
+  @committer_roles 10
+
+  # The distinct accounts that supplied the head's commits, as GitHub links them
+  # (`trust/2`), each with its standing in the repository, and whether every commit
+  # was read. No `commits` at all reads as none read.
+  defp trust_committers(ctx, %{"nodes" => nodes} = commits, author) when is_list(nodes) do
+    suppliers =
+      nodes
+      |> Enum.filter(&is_map/1)
+      |> Enum.map(&supplier(get_in(&1, ["commit"]) || %{}))
+      |> Enum.uniq_by(&account_key/1)
+
+    committers =
+      suppliers
+      |> Enum.with_index()
+      |> Enum.map(fn
+        {nil, _index} ->
+          %{"login" => nil}
+
+        {raw, index} ->
+          case trust_actor(raw, nil) do
+            nil -> %{"login" => nil}
+            actor -> if index < @committer_roles, do: standing(actor, ctx, author), else: actor
+          end
+      end)
+
+    {committers, get_in(commits, ["pageInfo", "hasNextPage"]) != true}
+  end
+
+  defp trust_committers(_ctx, _commits, _author), do: {[], false}
+
+  # Who supplied one commit: the account GitHub links to its committer, or, for a
+  # commit GitHub made itself (`web-flow`), the account it links to its author, who
+  # had GitHub make it. Nil when it links the committer to no account: whoever
+  # GitHub links its author to did not commit it.
+  defp supplier(commit) do
+    committer = get_in(commit, ["committer", "user"])
+
+    cond do
+      not is_map(committer) -> nil
+      same_login?(committer["login"], "web-flow") -> get_in(commit, ["author", "user"])
+      true -> committer
+    end
+  end
+
+  # One account, told apart from another that shares its login: its kind and its
+  # immutable id where GitHub gave one, else its login.
+  defp account_key(nil), do: nil
+  defp account_key(raw), do: {raw["__typename"], raw["id"] || String.downcase(raw["login"] || "")}
+
+  # The same account as `author`, by id where both have one, else by kind and login.
+  defp same_account?(%{"id" => id}, %{"id" => other}) when is_binary(id) and is_binary(other),
+    do: id == other
+
+  defp same_account?(actor, author),
+    do:
+      is_map(author) and actor["type"] == author["type"] and
+        same_login?(actor["login"], author["login"])
+
+  # `actor` with its standing in the repository: the author's association when it is
+  # the author, else a user's permission read by login. Only a user's is read, and a
+  # user goes by no other account's: a bot, a mannequin of an import or any other
+  # kind of account may share its login with a user it is not. The permission is
+  # read by login, so it is the actor's only when GitHub says it is of the account
+  # with the actor's id: the login may have changed hands since the actor was read.
+  defp standing(actor, ctx, author) do
+    cond do
+      same_account?(actor, author) and match?(%{"isUser" => true}, actor) ->
+        %{actor | "association" => author["association"]}
+
+      actor["isUser"] != true ->
+        actor
+
+      true ->
+        own = actor["id"]
+
+        case rest(ctx, "collaborators/#{encode(actor["login"])}/permission") do
+          {:ok, %{"user" => %{"node_id" => ^own}} = answer} when is_binary(own) ->
+            %{actor | "role" => collaborator_role(answer)}
+
+          _ ->
+            actor
+        end
+    end
+  end
+
+  @doc """
+  The account holding `login` on the pull request's host now, as
+  `{:ok, %{"login", "id", "type"}}` with its immutable node id and kind, `{:ok, nil}`
+  when no account holds it, or an error when it could not be read. For binding a
+  trusted login to the account that holds it (`trust/2`'s actors carry the same id).
+  """
+  def account(ctx, login) do
+    case gh_json(ctx.cwd, ["api", "--hostname", ctx.host, "users/#{encode(login)}"]) do
+      {:ok, %{"login" => name} = user} when is_binary(name) ->
+        {:ok,
+         %{"login" => name, "id" => trimmed(user["node_id"]), "type" => trimmed(user["type"])}}
+
+      {:ok, _} ->
+        {:error, {:failed, "GitHub answered in an unexpected shape."}}
+
+      {:error, {:not_found, _}} ->
+        {:ok, nil}
+
+      error ->
+        error
     end
   end
 
@@ -2618,39 +2798,12 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
-  # The event's actor with their permission on the repository: GitHub gives events no
-  # association. A user who is the author has their association already. Only a user's
-  # is read, and a user goes by no other account's: the permission is read by login,
-  # and a bot, a mannequin of an import or any other kind of account may share its
-  # login with a user it is not. Unreadable, nil.
+  # The event's actor with their standing on the repository (`standing/3`): GitHub
+  # gives events no association. Unreadable, nil.
   defp event_actor(ctx, event, author) do
     case trust_actor(event["actor"], nil) do
-      nil ->
-        nil
-
-      %{"login" => login} = actor ->
-        user? = get_in(event, ["actor", "__typename"]) == "User"
-
-        actor =
-          cond do
-            user? and match?(%{"isUser" => true}, author) and
-                same_login?(login, author["login"]) ->
-              %{actor | "association" => author["association"]}
-
-            not user? ->
-              actor
-
-            true ->
-              case rest(ctx, "collaborators/#{encode(login)}/permission") do
-                {:ok, %{} = answer} ->
-                  %{actor | "role" => collaborator_role(answer)}
-
-                _ ->
-                  actor
-              end
-          end
-
-        Map.put(actor, "createdAt", event["createdAt"])
+      nil -> nil
+      actor -> actor |> standing(ctx, author) |> Map.put("createdAt", event["createdAt"])
     end
   end
 

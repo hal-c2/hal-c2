@@ -283,7 +283,7 @@ jobs:
           - name: threads
             globs: "threads/* preview/* providers/* space/*"
           - name: composer
-            globs: "composer/* files/* mc/* plugins/*"
+            globs: "composer/* files/* mc/* plugins/* flows/*"
           - name: timeline
             globs: "timeline/* source-control/* terminal/* planning/*"
     steps:

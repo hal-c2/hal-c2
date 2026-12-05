@@ -68,7 +68,7 @@ impl Default for ShellRuntime {
             last_error: Atom::from(""),
             generation: 0,
             hot_reload_enabled: false,
-            app_version: Atom::from(env!("CARGO_PKG_VERSION")),
+            app_version: Atom::from(crate::APP_VERSION),
         }
     }
 }

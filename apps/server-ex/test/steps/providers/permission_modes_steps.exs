@@ -502,6 +502,16 @@ defmodule HalC2.Steps.Providers.PermissionModes do
       "decision_reason_type" => "subcommandResults",
       "decision_reason_code" => "outside_reads_blocked"
     },
+    "a kind of ask a newer Claude Code added" => %{"decision_reason_type" => "futureCheck"},
+    "a reason code a newer Claude Code added" => %{
+      "decision_reason_type" => "other",
+      "decision_reason_code" => "memory_paused"
+    },
+    "a safety check inside a compound command" => %{
+      "decision_reason" => "rm -rf on a path Claude could not verify always asks",
+      "decision_reason_type" => "subcommandResults",
+      "classifier_approvable" => false
+    },
     "a compound command" => %{"decision_reason_type" => "subcommandResults"},
     "a path outside the working directories" => %{
       "decision_reason_type" => "workingDir",
@@ -510,6 +520,11 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     "a shell operator Claude asks about" => %{
       "decision_reason" => "This command uses shell operators that require approval for safety",
       "decision_reason_type" => "other"
+    },
+    "the permission mode itself" => %{"decision_reason_type" => "mode"},
+    "the auto-mode classifier" => %{
+      "decision_reason" => "Auto mode held this command for review",
+      "decision_reason_type" => "classifier"
     }
   }
 

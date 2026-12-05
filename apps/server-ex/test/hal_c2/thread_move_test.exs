@@ -13,6 +13,47 @@ defmodule HalC2.ThreadMoveTest do
     {:ok, context: %{mc: Mc.start(dir), clients: %{}, projects: %{}, threads: %{}}}
   end
 
+  # #1039: `read/3` serves only what a move in flight carries, so a cluster
+  # member cannot turn it into a read of any file on this machine.
+  test "a file no move in flight carries cannot be read through a move", %{tmp_dir: dir} do
+    Mc.ensure(HalC2.ThreadMove)
+    secret = Path.join(dir, "secret.txt")
+    File.write!(secret, "s3cret")
+
+    assert_raise ArgumentError, fn -> HalC2.ThreadMove.read(secret, 0, 6) end
+    assert_raise ArgumentError, fn -> HalC2.ThreadMove.read("/etc/hostname", 0, 4) end
+  end
+
+  # A mover killed mid-transfer skips its `after`, which took its offers back: the
+  # files it offered stayed readable through `read/3` with no move in flight.
+  test "a killed mover's files can no longer be read through a move", %{
+    tmp_dir: dir,
+    context: context
+  } do
+    Mc.ensure(HalC2.ThreadMove)
+    root = Path.join(dir, "shop")
+    File.mkdir_p!(root)
+    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
+    context = World.create_thread(context, "Plan", "shop")
+    id = World.thread_id(context, "Plan")
+    carried = Path.join(dir, "carried.txt")
+    other = Path.join(dir, "other.txt")
+    for path <- [carried, other], do: File.write!(path, "files")
+
+    # As `transfer/6` offers what its archive carries, for this move and another.
+    :ets.insert(HalC2.ThreadMove.Offered, [{carried, "move-1"}, {other, "move-2"}])
+    mover = spawn(fn -> Process.sleep(:infinity) end)
+    :ok = GenServer.call(HalC2.ThreadMove, {:watch, mover, id, "move-1"})
+    assert {:ok, "files"} = HalC2.ThreadMove.read(carried, 0, 5)
+
+    Process.exit(mover, :kill)
+    # Its `:DOWN` is handled before this call is answered.
+    :sys.get_state(HalC2.ThreadMove)
+
+    assert_raise ArgumentError, fn -> HalC2.ThreadMove.read(carried, 0, 5) end
+    assert {:ok, "files"} = HalC2.ThreadMove.read(other, 0, 5)
+  end
+
   # A restart of `HalC2.ThreadMove` alone used to empty incoming-moves and the archive
   # scratch, taking the files of moves still staging or sending.
   test "a restart of ThreadMove keeps the files of moves in flight" do
@@ -263,6 +304,99 @@ defmodule HalC2.ThreadMoveTest do
 
     moves = Machines.on(context, "desktop", HalC2.ThreadArchive, :local_thread, [id])["moves"]
     assert map_size(moves) == 2
+    assert holders(context, id) == ["desktop"]
+  end
+
+  # `fit/1` read the destination's agents from the plugin host's table, which a
+  # restart leaves empty until its scan re-registers the bundled providers: a move
+  # in that window was refused as if Codex were not installed there.
+  # Found by prop/hal_c2/thread_move_prop_test.exs.
+  test "a move waits for a destination whose plugin host is still scanning", %{
+    context: context
+  } do
+    context = Machines.cluster(context, "laptop", ["desktop", "server"])
+    Mc.ensure(HalC2.ThreadMove)
+    root = Path.join(context.mc.home, "shop")
+    Machines.shop_checkout(root)
+    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
+
+    for label <- ["desktop", "server"] do
+      peer_root = Path.join(Machines.home(context, label), "shop")
+      Machines.on(context, label, Machines, :shop_checkout, [peer_root])
+      Machines.on(context, label, Machines, :create_project, ["shop", "shop", peer_root])
+    end
+
+    context = World.create_thread(context, "Plan", "shop")
+    id = World.thread_id(context, "Plan")
+
+    assert {:ok, %{"status" => "moved"}} =
+             HalC2.ThreadMove.move(id, "server", confirmed: true)
+
+    # A plugin file on "desktop" whose compile waits for this test, so the scan a
+    # restart of its plugin host runs stays open until the test lets it through.
+    gate = :"hal_c2_tm_gate#{System.unique_integer([:positive])}"
+    :yes = :global.register_name(gate, self())
+    on_exit(fn -> :global.unregister_name(gate) end)
+
+    dir =
+      context
+      |> Machines.on("desktop", HalC2.Paths, :data_dir, [])
+      |> Path.join("plugins")
+
+    File.mkdir_p!(dir)
+
+    File.write!(Path.join(dir, "gate.ex"), """
+    :global.send(#{inspect(gate)}, {:compiling, self()})
+
+    receive do
+      :go -> :ok
+    end
+
+    defmodule HalC2.Test.GatePlugin do
+      @behaviour HalC2.Plugins.Extension
+
+      @impl true
+      def manifest,
+        do: %{id: "gate", name: "Gate", version: "1.0.0", api_version: 1, permissions: []}
+
+      @impl true
+      def call(_method, _input, _context), do: {:error, "nothing to call"}
+    end
+    """)
+
+    :ok =
+      Machines.on(context, "desktop", Supervisor, :terminate_child, [
+        HalC2.Supervisor,
+        HalC2.Plugins
+      ])
+
+    {:ok, _} =
+      Machines.on(context, "desktop", Supervisor, :restart_child, [
+        HalC2.Supervisor,
+        HalC2.Plugins
+      ])
+
+    assert_receive {:compiling, compiling}, 30_000
+
+    test = self()
+
+    spawn(fn ->
+      moved =
+        Machines.on(context, "server", HalC2.ThreadMove, :move, [
+          id,
+          "desktop",
+          [confirmed: true]
+        ])
+
+      send(test, {:moved, moved})
+    end)
+
+    # The move does not answer while the scan is held: it waits for the agents it
+    # would otherwise report missing.
+    refute_receive {:moved, _}, 1_000
+    send(compiling, :go)
+
+    assert_receive {:moved, {:ok, %{"status" => "moved"}}}, 30_000
     assert holders(context, id) == ["desktop"]
   end
 

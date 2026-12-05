@@ -6,4 +6,8 @@ web-push
 browser-import
 observability
 dictation
+snapshot
+github
+forgejo
+theme-editor
 devices

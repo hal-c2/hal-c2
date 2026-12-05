@@ -2,7 +2,7 @@
 #   apps/desktop-qt/parity/features.backlog.test.ts (screen-snap-shot)
 #   packages/qml/HalC2/Bricks/Composer.qml
 #   docs/user/keybindings.md (send shortcut, follow-up behaviour)
-#   docs/user/snap-shot.md
+#   docs/user/snapshot.md
 #   apps/web/src/components/settings/SnapShotSettings.tsx
 #   apps/web/src/components/desktop/SnapShotCoordinator.tsx (delivery target, errors, sound, animation)
 #   apps/web/src/lib/snapShotSource.ts, snapShotSetupResume.ts, snapShotShortcut.ts, snapShotAnimation.ts

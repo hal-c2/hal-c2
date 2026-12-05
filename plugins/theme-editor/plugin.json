@@ -1,0 +1,16 @@
+{
+  "id": "theme-editor",
+  "name": "Theme editor",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Making your own themes: create, edit, duplicate, import, export and remove them in Settings → Appearance, pick a colour straight off the app, and toggle the editor from the command palette or its shortcut. Picking a theme stays HAL-C2's own, so your themes are listed and drawn with this plugin off or not installed; only editing them goes. On because the editor was part of HAL-C2 for everyone; it has no code on the MC and asks for nothing there — themes live on this device.",
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/theme-editor",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "permissions": [],
+  "defaultEnabled": true,
+  "contributes": {
+    "slots": [{ "slot": "window.overlays", "qml": "ui/ThemeEditorOverlay.qml" }]
+  }
+}

@@ -172,6 +172,12 @@ describe("PluginEntry", () => {
     expect(decode({ ...entry, source: "bundled", bundled: true }).bundled).toBe(true);
     expect(decode(entry).bundled).toBeUndefined();
   });
+
+  it("takes the settings revision, and an entry from an MC older than it", () => {
+    expect(decode({ ...entry, settingsRevision: 3 }).settingsRevision).toBe(3);
+    expect(decode(entry).settingsRevision).toBeUndefined();
+    expect(() => decode({ ...entry, settingsRevision: -1 })).toThrow();
+  });
 });
 
 describe("ThreadPluginMark", () => {

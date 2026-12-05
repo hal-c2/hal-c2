@@ -862,8 +862,13 @@ fn register_pages(steps: &mut Steps) {
         |world, c, _| {
             let worktree = fake::fake(&mut world.mc).on_worktree;
             browse_files(world, PROJECT, worktree)?;
-            filesteps::choose(world, &c[0], "fileEntryEditAsPage")?;
+            // What the entry says, read before it is picked: picking it
+            // leaves the files for the page (the phone's screen goes).
             let brick = brick::shown(world)?;
+            let Some(menu) = brick.find(world, "fileEntryMenu")? else {
+                fail!("the Files tab has no entry menu");
+            };
+            brick.write(world, menu, "path", Qml::from(c[0].as_str()))?;
             let item = menu_entry(world, brick, "fileEntryMenu", "fileEntryEditAsPage")?;
             let said = item
                 .map(|i| brick.text_of(world, i, "text"))
@@ -872,6 +877,7 @@ fn register_pages(steps: &mut Steps) {
                 said == "Edit the project's copy as a page",
                 "the entry did not say it edits the project's copy: {said}"
             );
+            filesteps::choose(world, &c[0], "fileEntryEditAsPage")?;
             world.sync()
         },
     );

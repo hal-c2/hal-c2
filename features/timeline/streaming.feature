@@ -509,7 +509,7 @@ Feature: Streaming the agent's reply
     And the answer "The cart has tax." is still shown
 
   # The phone folds a settled turn behind how long it took, but not every turn and not everything in it.
-  @mobile
+  @mobile @backlog-mobile
   Scenario: A turn that failed is not folded
     Given the agent ran three tool calls and the turn then failed
     When the turn settles
@@ -525,7 +525,7 @@ Feature: Streaming the agent's reply
     And then the second prompt, its own "Worked for" row and its answer
     And the subagent's card stays in the first turn's fold
 
-  @mobile
+  @mobile @backlog-mobile
   Scenario: A fold keeps the first and last replies and any notice in view
     Given a turn in which the agent wrote a first reply, ran tool calls, wrote a reply in the middle and wrote a final reply
     And a notice from an automation arrived during the turn

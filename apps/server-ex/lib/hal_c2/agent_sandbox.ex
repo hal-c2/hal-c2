@@ -1,0 +1,445 @@
+defmodule HalC2.AgentSandbox do
+  @moduledoc """
+  The containment a project's agents run in (#1970, #1971): `off`, the `os`
+  sandbox, or a `microvm`. Contained providers write only to the thread's
+  checkout, their own folders and the thread's temp folder, and reach the network
+  only through the MC's egress proxy (`HalC2.AgentSandbox.Proxy`).
+
+  `for_turn/1` returns nil, `{:ok, spec}`, or `{:error, reason}` before a turn;
+  a machine that cannot make the selected tier fails instead of running bare.
+  `HalC2.Subprocess.start/2` takes the spec as `:contain` and launches through
+  `wrap/3`, preserving provider stdio and durable sessions.
+
+  Drivers implement the same two callbacks: Bubblewrap and Seatbelt for the OS
+  tier, Cloud Hypervisor on KVM for the Linux microVM tier.
+  """
+
+  alias HalC2.AgentSandbox.Proxy
+
+  @typedoc """
+  What a contained launch needs: the `driver`, the checkout (`workspace`), the folders
+  the provider may write (`writable`) and read (`readable`) beyond the system, those
+  inside them that stay read-only (`protected`), the egress proxy's `endpoint`, and a
+  `key` that changes whenever any of it does.
+  """
+  @type spec :: %{
+          driver: module,
+          tier: String.t(),
+          provider: String.t(),
+          workspace: String.t(),
+          writable: [String.t()],
+          readable: [String.t()],
+          protected: [String.t()],
+          no_delete: [String.t()],
+          hosts: [String.t()],
+          endpoint: Proxy.endpoint(),
+          mc_port: pos_integer,
+          key: String.t()
+        }
+
+  @doc "Whether this machine can make the sandbox: `:ok` or `{:error, reason}`."
+  @callback check() :: :ok | {:error, String.t()}
+
+  @doc """
+  The argv that runs `argv` contained by `spec`, given the program's environment `env`
+  (the variables `HalC2.Subprocess` adds to the MC's own).
+  """
+  @callback wrap(argv :: [String.t()], env :: [{String.t(), String.t()}], spec) :: [String.t()]
+
+  # Hosts every sandboxed agent may reach: the git forges, over HTTPS.
+  @forges ~w(github.com *.github.com *.githubusercontent.com gitlab.com *.gitlab.com
+             bitbucket.org *.bitbucket.org codeberg.org)
+
+  # The hosts each provider signs in and talks to. A multi-provider agent (OpenCode, Pi)
+  # gets the common model APIs; others it is set up for go in the project's list.
+  @common_apis ~w(api.openai.com api.anthropic.com generativelanguage.googleapis.com
+                  openrouter.ai)
+  @provider_hosts %{
+    "codex" => ~w(api.openai.com chatgpt.com *.chatgpt.com auth.openai.com),
+    "claudeAgent" =>
+      ~w(api.anthropic.com *.anthropic.com claude.ai *.claude.ai claude.com *.claude.com),
+    "cursor" => ~w(cursor.com *.cursor.com *.cursor.sh),
+    "grok" => ~w(x.ai *.x.ai),
+    "antigravity" => ~w(*.googleapis.com accounts.google.com oauth2.googleapis.com),
+    "opencode" => ~w(opencode.ai *.opencode.ai models.dev) ++ @common_apis,
+    "pi" => @common_apis,
+    "muse" => ~w(meta.ai *.meta.ai *.facebook.com graph.facebook.com)
+  }
+
+  @doc """
+  The sandbox `turn` runs in: nil when its project does not ask for one (or its agent
+  runs in a review sandbox elsewhere, `turn.sandbox`), `{:ok, spec}`, or `{:error,
+  reason}` when this machine cannot make it.
+  """
+  @spec for_turn(map) :: nil | {:ok, spec} | {:error, String.t()}
+  def for_turn(turn) do
+    settings = HalC2.Settings.for_project(Map.get(turn, :project_id))
+
+    tier = tier(settings["agentSandbox"])
+
+    if tier != "off" and not Map.get(turn, :sandbox, false) do
+      spec(%{
+        provider: provider(turn.ids.instance),
+        workspace: turn.cwd,
+        thread_id: turn.ids.thread,
+        tier: tier,
+        extra_hosts: List.wrap(settings["agentSandboxAllowedHosts"])
+      })
+    end
+  end
+
+  @doc """
+  Whether this machine can make `tier`: `{:ok, driver}`, or `{:error, reason}`.
+  The OS check runs bubblewrap once; the microVM check reads its pinned files.
+  """
+  @spec machine(String.t()) :: {:ok, module} | {:error, String.t()}
+  def machine(tier \\ "os") do
+    with {:ok, driver} <- driver(tier), :ok <- driver.check(), do: {:ok, driver}
+  end
+
+  @typedoc "Whether this machine can make one tier: its driver, or why it cannot."
+  @type machine_answer :: {:ok, module} | {:error, String.t()}
+
+  @typedoc "The already-checked `machine_answer` of each tier; a missing tier is unknown."
+  @type machines :: %{optional(String.t()) => machine_answer}
+
+  @doc """
+  What `project`'s row says of its containment (`agentSandbox`, put there by
+  `HalC2.Shell`): `"on"`, its `"tier"`, and while on the `"driver"` this machine
+  makes it with or the `"reason"` it cannot. `machines` holds the already-checked
+  answer of each tier (checked off the Shell, beside the provider list); a tier
+  without an answer yet says only that it is on. This does no I/O: the real check
+  runs again at turn start (`spec/1`), which stays fail-closed.
+  """
+  @spec state(map, map, machines | nil) :: map
+  def state(project, settings, machines) do
+    resolved = HalC2.Settings.resolve(settings, project["id"])
+    tier = tier(resolved["agentSandbox"])
+    machine = Map.get(machines || %{}, tier)
+
+    if tier != "off" do
+      state = %{"on" => true, "tier" => tier}
+
+      case {workspace_allowed(project["workspaceRoot"]), machine} do
+        {{:error, reason}, _} -> Map.put(state, "reason", reason)
+        {:ok, {:error, reason}} -> Map.put(state, "reason", reason)
+        {:ok, {:ok, driver}} -> Map.put(state, "driver", driver_id(driver))
+        {:ok, nil} -> state
+      end
+    else
+      %{"on" => false, "tier" => "off"}
+    end
+  end
+
+  @doc """
+  A spec for one launch: `provider` (a driver id such as `"codex"`) in `workspace`, with
+  `thread_id`'s temp folder and the project's `extra_hosts`.
+  """
+  @spec spec(map) :: {:ok, spec} | {:error, String.t()}
+  def spec(%{provider: provider, workspace: workspace} = args) do
+    tier = tier(Map.get(args, :tier, "os"))
+
+    with {:ok, driver} <- driver(tier),
+         :ok <- workspace_allowed(workspace),
+         :ok <- driver.check(),
+         hosts = hosts(provider, Map.get(args, :extra_hosts, [])),
+         {:ok, endpoint} <- Proxy.listen(hosts) do
+      git = HalC2.AgentSandbox.Paths.git(workspace)
+
+      spec = %{
+        driver: driver,
+        tier: tier,
+        provider: provider,
+        workspace: Path.expand(workspace),
+        writable: Enum.reject([thread_dir(args[:thread_id]) | git.writable], &is_nil/1),
+        readable: HalC2.AgentSandbox.Paths.readable(),
+        protected: git.protected,
+        no_delete: [],
+        hosts: hosts,
+        endpoint: endpoint,
+        mc_port: HalC2.Web.port()
+      }
+
+      {:ok, Map.put(spec, :key, key(spec))}
+    end
+  end
+
+  @doc """
+  The argv and environment that launch `argv` (with the variables `env`) inside `spec`.
+  """
+  @spec wrap([String.t()], [{String.t(), String.t()}], spec) ::
+          {[String.t()], [{String.t(), String.t()}]}
+  def wrap(argv, env, spec) do
+    env = env(env, spec)
+    {spec.driver.wrap(argv, env, spec), env}
+  end
+
+  @doc """
+  The variables a contained program gets in place of `env`: the proxy's, through the
+  usual variables (Node reads them only when told to), and a private temp folder where
+  `env`'s is hidden.
+  """
+  @spec env([{String.t(), String.t()}], spec) :: [{String.t(), String.t()}]
+  def env(env, spec) do
+    env = Enum.map(env, fn {name, value} -> {to_string(name), value} end)
+    proxy = "http://127.0.0.1:#{spec.driver.proxy_port(spec)}"
+
+    added =
+      for(
+        name <- ~w(HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy),
+        do: {name, proxy}
+      ) ++
+        [
+          {"NO_PROXY", "127.0.0.1,localhost"},
+          {"no_proxy", "127.0.0.1,localhost"},
+          {"NODE_USE_ENV_PROXY", "1"}
+        ]
+
+    names = MapSet.new(added, &elem(&1, 0))
+
+    env
+    |> Enum.reject(fn {name, _} -> MapSet.member?(names, name) end)
+    |> Enum.concat(added)
+    |> private_tmp(spec)
+  end
+
+  # A temp folder the sandbox hides (one under the home folder, say) would leave the
+  # agent nowhere to write: the private /tmp takes its place.
+  defp private_tmp(env, spec) do
+    lookup = lookup(env)
+    writable = [spec.workspace | spec.writable] ++ provider_dirs(spec.provider, lookup)
+
+    Enum.reduce(~w(TMPDIR TMP TEMP CLAUDE_CODE_TMPDIR), env, fn name, env ->
+      case lookup.(name) do
+        nil ->
+          env
+
+        dir ->
+          if Enum.any?(writable, &within?(dir, &1)),
+            do: env,
+            else: List.keystore(env, name, 0, {name, "/tmp"})
+      end
+    end)
+  end
+
+  @doc """
+  The folders `provider` keeps its sign-in, settings and sessions in, which it must be
+  able to write, from its environment `env` (the launch's variables over the MC's).
+  """
+  @spec provider_dirs(String.t(), (String.t() -> String.t() | nil)) :: [String.t()]
+  def provider_dirs(provider, lookup) do
+    home = lookup.("HOME") || HalC2.Paths.user_home()
+    at = &Path.join(home, &1)
+    xdg = fn var, default, name -> Path.join(lookup.(var) || at.(default), name) end
+
+    case provider do
+      "codex" ->
+        [lookup.("CODEX_HOME") || at.(".codex")]
+
+      "claudeAgent" ->
+        [lookup.("CLAUDE_CONFIG_DIR") || at.(".claude"), at.(".claude.json")]
+
+      "cursor" ->
+        [at.(".cursor"), xdg.("XDG_CONFIG_HOME", ".config", "cursor")]
+
+      "grok" ->
+        [lookup.("GROK_HOME") || at.(".grok")]
+
+      # Its Google profile is the MC's (`HalC2.Acp.Antigravity.profile/1`), named by
+      # GEMINI_HOME.
+      "antigravity" ->
+        [lookup.("GEMINI_HOME"), Path.join(lookup.("GEMINI_CLI_HOME") || home, ".gemini")]
+
+      "opencode" ->
+        [
+          xdg.("XDG_DATA_HOME", ".local/share", "opencode"),
+          xdg.("XDG_CONFIG_HOME", ".config", "opencode"),
+          xdg.("XDG_CACHE_HOME", ".cache", "opencode"),
+          xdg.("XDG_STATE_HOME", ".local/state", "opencode")
+        ]
+
+      "pi" ->
+        [lookup.("PI_CODING_AGENT_DIR") || at.(".pi")]
+
+      "muse" ->
+        [at.(".muse"), xdg.("XDG_CONFIG_HOME", ".config", "muse")]
+
+      # An agent from the ACP registry: nothing is known about it, so it keeps only its
+      # checkout. What it needs goes in through the project's settings (a follow-up).
+      _ ->
+        []
+    end
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&Path.expand/1)
+    |> Enum.reject(&unsafe_writable?(&1, home))
+  end
+
+  # Never the home folder, anything above it, or the MC's own folders, but for the
+  # provider profiles the MC keeps for its agents.
+  defp unsafe_writable?(path, home) do
+    profiles = Path.join(HalC2.Paths.data_dir(), "providers")
+
+    within?(home, path) or
+      Enum.any?(Map.values(HalC2.Paths.dirs()), &within?(&1, path)) or
+      (Enum.any?(Map.values(HalC2.Paths.dirs()), &within?(path, &1)) and
+         not (within?(path, profiles) and path != profiles))
+  end
+
+  @doc "The hosts `provider` may reach, with the forges, the MC and `extra` (the project's)."
+  @spec hosts(String.t(), [String.t()]) :: [String.t()]
+  def hosts(provider, extra) do
+    mc = ["127.0.0.1:#{HalC2.Web.port()}", "localhost:#{HalC2.Web.port()}"]
+
+    extra = for entry <- extra, {:ok, pattern} <- [host_pattern(entry)], do: pattern
+
+    (Map.get(@provider_hosts, provider, []) ++ @forges ++ mc ++ extra)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  @doc """
+  An allowed-hosts entry as the proxy matches it, from what a user may type or paste:
+  `{:ok, pattern}`, a bare `host` or `*.domain` with any `:port` kept and a URL's scheme,
+  user, path, query and fragment dropped; `:blank`; or `{:error, reason}` when it names
+  no host.
+  """
+  @spec host_pattern(term) :: {:ok, String.t()} | :blank | {:error, String.t()}
+  def host_pattern(entry) when is_binary(entry) do
+    authority =
+      entry
+      |> String.trim()
+      |> String.downcase()
+      |> String.replace(~r{\A[a-z][a-z0-9+.-]*://}, "")
+      |> String.split(["/", "?", "#"], parts: 2)
+      |> hd()
+      |> String.split("@")
+      |> List.last()
+
+    {host, port} =
+      case Regex.run(~r/\A(.*):(\d{1,5})\z/, authority) do
+        [_, host, port] -> {host, String.to_integer(port)}
+        nil -> {authority, nil}
+      end
+
+    host = String.trim_trailing(host, ".")
+
+    cond do
+      String.trim(entry) == "" ->
+        :blank
+
+      (port != nil and port not in 1..65_535) or
+          not (host =~ ~r/\A(\*\.)?[a-z0-9_-]+(\.[a-z0-9_-]+)*\z/) ->
+        {:error,
+         "#{inspect(String.trim(entry))} is not a host the agent sandbox can allow: " <>
+           "write a name such as example.com, *.example.com or example.com:8443."}
+
+      port ->
+        {:ok, "#{host}:#{port}"}
+
+      true ->
+        {:ok, host}
+    end
+  end
+
+  def host_pattern(entry),
+    do:
+      {:error,
+       "#{inspect(entry)} is not a host the agent sandbox can allow: write a name such as example.com."}
+
+  @doc "A variable from `env` (a launch's own), else from the MC's environment."
+  @spec lookup([{String.t(), String.t()}]) :: (String.t() -> String.t() | nil)
+  def lookup(env) do
+    given = Map.new(env, fn {name, value} -> {to_string(name), value} end)
+
+    fn name ->
+      case Map.fetch(given, name) do
+        {:ok, value} when value not in [nil, ""] -> value
+        {:ok, _blank} -> nil
+        :error -> System.get_env(name)
+      end
+    end
+  end
+
+  @doc "Whether `path` is `dir` or inside it."
+  @spec within?(String.t(), String.t()) :: boolean
+  def within?(path, dir) do
+    path = Path.expand(path)
+    dir = Path.expand(dir)
+    path == dir or String.starts_with?(path, String.trim_trailing(dir, "/") <> "/")
+  end
+
+  @doc "The containment tier saved by a current or older settings file."
+  @spec tier(term) :: String.t()
+  def tier(true), do: "os"
+  def tier(value) when value in [false, nil, "off"], do: "off"
+  def tier(value) when value in ["os", "microvm"], do: value
+  def tier(_unknown), do: "off"
+
+  # The driver of this OS and tier.
+  defp driver("microvm") do
+    case Application.get_env(:hal_c2, :os_type, :os.type()) do
+      {:unix, :linux} -> {:ok, HalC2.AgentSandbox.MicroVM}
+      _ -> {:error, "The agent microVM is supported only on Linux."}
+    end
+  end
+
+  defp driver("os") do
+    case Application.get_env(:hal_c2, :os_type, :os.type()) do
+      {:unix, :linux} -> {:ok, HalC2.AgentSandbox.Bubblewrap}
+      {:unix, :darwin} -> {:ok, HalC2.AgentSandbox.Seatbelt}
+      {:win32, _} -> {:error, "The agent sandbox is not supported on Windows yet."}
+      other -> {:error, "The agent sandbox does not support this system (#{inspect(other)})."}
+    end
+  end
+
+  # A checkout that is the whole system or holds the home folder would leave nothing
+  # contained.
+  defp workspace_allowed(nil), do: :ok
+
+  defp workspace_allowed(workspace) do
+    home = HalC2.Paths.user_home()
+
+    if within?(home, workspace) or Path.expand(workspace) == "/",
+      do:
+        {:error,
+         "The agent sandbox cannot contain a project rooted at #{workspace}: it holds your home folder."},
+      else: :ok
+  end
+
+  # The id clients see: "bubblewrap", "seatbelt".
+  defp driver_id(driver), do: driver |> Module.split() |> List.last() |> String.downcase()
+
+  defp thread_dir(nil), do: nil
+  defp thread_dir(thread_id), do: HalC2.Scratch.thread_dir(thread_id)
+
+  defp key(spec) do
+    spec
+    |> Map.take([
+      :driver,
+      :tier,
+      :provider,
+      :workspace,
+      :writable,
+      :readable,
+      :protected,
+      :no_delete,
+      :hosts,
+      :endpoint
+    ])
+    |> :erlang.term_to_binary()
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
+    |> binary_part(0, 16)
+  end
+
+  # The driver id the provider instance runs on, which names its folders and hosts.
+  defp provider("claudeAgent"), do: "claudeAgent"
+
+  defp provider(instance) do
+    cond do
+      driver = HalC2.Acp.driver(instance) -> driver
+      HalC2.Settings.known_instance?(instance, "claudeAgent") -> "claudeAgent"
+      true -> "codex"
+    end
+  end
+end

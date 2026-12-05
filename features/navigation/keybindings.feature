@@ -25,7 +25,8 @@
 #   threadPanel.toggle, rightPanel.toggleMaximized, rightPanel.close, pullRequest.copyNumber,
 #   diff.toggle, preview.toggle, preview.refresh, preview.focusUrl, preview.zoomIn,
 #   preview.zoomOut, preview.resetZoom, commandPalette.toggle, filePicker.toggle,
-#   projectSearch.toggle, theme.select, appearance.cycle, themeEditor.toggle, composer.stash,
+#   projectSearch.toggle, theme.select, appearance.cycle,
+#   themeEditor.toggle (plugins/theme-editor.feature), composer.stash,
 #   composer.sendAlternate, composer.sendBackground, composer.host, composer.effort,
 #   composer.increaseEffort, composer.decreaseEffort,
 #   composer.mode, composer.workspace, composer.previousWorktree, composer.branch, chat.new,
@@ -90,7 +91,6 @@ Feature: Keybindings
         | rightPanel.close             | mod+w               | outside a terminal         | aligned |
         | pullRequest.copyNumber       | mod+shift+k         | outside a terminal         | aligned |
         | appearance.cycle             | mod+alt+shift+a     | outside a terminal         | aligned |
-        | themeEditor.toggle           | mod+alt+shift+t     | anywhere                   | aligned |
         | thread.steerQueuedMessage    | mod+shift+enter     | outside a terminal         | aligned |
         | chat.new                     | mod+shift+o         | outside a terminal         | aligned |
         | composer.host                | mod+shift+h         | outside a terminal         | aligned |
@@ -367,7 +367,7 @@ Feature: Keybindings
       Then no shortcut is shown for it
       And "chat.new" shows mod+shift+y
 
-    @backlog @desktop @priority-low
+    @desktop
     Scenario Outline: Shortcuts are written the way the platform writes them
       Given the user is on <platform>
       When a shortcut for <chord> is displayed

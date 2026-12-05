@@ -82,6 +82,12 @@ struct Shared {
     /// and needs a ticket.
     token_on_socket: AtomicBool,
     refuse_tickets: AtomicBool,
+    refuse_renewals: AtomicBool,
+    /// Whether a renewal is taken and never answered.
+    hold_renewals: AtomicBool,
+    /// What a renewal moves the expiry to: a month past the fake's start,
+    /// so it is ahead of the test's clock whatever the date.
+    renewed_to: chrono::DateTime<chrono::Utc>,
     tickets: Mutex<Vec<String>>,
     paired: AtomicBool,
     sockets: Mutex<HashMap<u64, UnboundedSender<Control>>>,
@@ -99,6 +105,13 @@ impl FakeMc {
             protocol: AtomicI64::new(3),
             token_on_socket: AtomicBool::new(true),
             refuse_tickets: AtomicBool::new(false),
+            refuse_renewals: AtomicBool::new(false),
+            hold_renewals: AtomicBool::new(false),
+            renewed_to: chrono::DurationRound::duration_trunc(
+                chrono::Utc::now() + chrono::TimeDelta::days(30),
+                chrono::TimeDelta::seconds(1),
+            )
+            .unwrap(),
             tickets: Mutex::default(),
             paired: AtomicBool::new(false),
             sockets: Mutex::default(),
@@ -141,6 +154,25 @@ impl FakeMc {
         self.shared.refuse_tickets.store(refuse, Ordering::SeqCst);
     }
 
+    /// Whether a renewal is refused (401).
+    // Only renewal_parity renews; connection includes this module too.
+    #[allow(dead_code)]
+    pub fn set_refuse_renewals(&self, refuse: bool) {
+        self.shared.refuse_renewals.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Whether a renewal is taken and never answered (seen, then held open).
+    // Only renewal_parity renews; connection includes this module too.
+    #[allow(dead_code)]
+    pub fn set_hold_renewals(&self, hold: bool) {
+        self.shared.hold_renewals.store(hold, Ordering::SeqCst);
+    }
+
+    /// What a renewal this MC answers moves the expiry to.
+    pub fn renewed_to(&self) -> chrono::DateTime<chrono::Utc> {
+        self.shared.renewed_to
+    }
+
     pub fn send(&self, socket: u64, frame: Value) {
         self.control(socket, Control::Send(frame));
     }
@@ -181,6 +213,10 @@ async fn serve(mut stream: TcpStream, shared: Arc<Shared>) {
     } else {
         let request = read_request(&mut stream).await;
         let (status, body) = answer(&path, &request, &shared);
+        if path == "/api/auth/session/renew" && shared.hold_renewals.load(Ordering::SeqCst) {
+            // Taken, never answered: the connection stays open.
+            std::future::pending::<()>().await;
+        }
         let response = format!(
             "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
@@ -280,9 +316,12 @@ fn answer(path: &str, request: &str, shared: &Shared) -> (u16, String) {
             shared.saw(Seen::Renew {
                 authorization: header(request, "authorization"),
             });
+            if shared.refuse_renewals.load(Ordering::SeqCst) {
+                return (401, json!({"reason": "auth_invalid"}).to_string());
+            }
             (
                 200,
-                json!({"expiresAt": "2027-01-01T00:00:00Z"}).to_string(),
+                json!({"expiresAt": shared.renewed_to.to_rfc3339()}).to_string(),
             )
         }
         // The session's own scopes, for the bearer that asks.

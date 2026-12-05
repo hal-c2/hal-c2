@@ -88,10 +88,20 @@ fn markers_are_dimmed_and_the_text_between_is_not() {
     assert_eq!(marked("a **b** c"), ["**", "**"]);
     assert_eq!(marked("`code` and `more`"), ["`", "`", "`", "`"]);
     assert_eq!(marked("~~gone~~"), ["~~", "~~"]);
-    assert_eq!(marked("*it* and _it_"), ["*", "*", "_", "_"]);
+    assert_eq!(marked("*it* and _it_"), ["*", "*"]);
     assert_eq!(marked("# Title"), ["#"]);
     assert_eq!(marked("  ### Title"), ["  ###"]);
     assert_eq!(marked("with **bold *and* nested**"), ["**", "*", "*", "**"]);
+}
+
+#[test]
+fn typed_underscores_never_italicise() {
+    for text in ["_old_name_", "snake_case_name", "a _b_ c", "__init__"] {
+        assert!(
+            highlight(text, None, "").iter().all(|s| !s.italic),
+            "{text}"
+        );
+    }
 }
 
 #[test]

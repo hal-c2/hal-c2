@@ -100,6 +100,48 @@ describe("ServerSettings native subagents", () => {
   });
 });
 
+describe("ServerSettings agent sandbox", () => {
+  it("is off with no extra hosts for settings saved before it existed", () => {
+    const settings = decodeServerSettings({});
+    expect(settings.agentSandbox).toBe("off");
+    expect(settings.agentSandboxAllowedHosts).toEqual([]);
+    expect(DEFAULT_SERVER_SETTINGS.agentSandbox).toBe("off");
+    expect(DEFAULT_SERVER_SETTINGS.agentSandboxAllowedHosts).toEqual([]);
+  });
+
+  it("decodes the legacy boolean as the OS tier or off", () => {
+    expect(decodeServerSettings({ agentSandbox: true }).agentSandbox).toBe("os");
+    expect(decodeServerSettings({ agentSandbox: false }).agentSandbox).toBe("off");
+    expect(
+      Object.values(
+        decodeServerSettings({ projectSettingsOverrides: { p1: { agentSandbox: true } } })
+          .projectSettingsOverrides,
+      )[0]?.agentSandbox,
+    ).toBe("os");
+  });
+
+  it.each(["off", "os", "microvm"] as const)("round-trips the %s tier", (agentSandbox) => {
+    const input = { agentSandbox };
+    expect(decodeServerSettings(input).agentSandbox).toBe(agentSandbox);
+    expect(encodeServerSettings(decodeServerSettings(input))).toMatchObject(input);
+    expect(decodeServerSettingsPatch(input)).toEqual(input);
+  });
+
+  it("takes the tier and allowed hosts as a project's override", () => {
+    const overrides = {
+      p1: {
+        agentSandbox: "microvm" as const,
+        agentSandboxAllowedHosts: ["example.com", "*.example.org", "host:8443"],
+      },
+    };
+    const settings = decodeServerSettings({ projectSettingsOverrides: overrides });
+    expect(settings.projectSettingsOverrides).toEqual(overrides);
+    expect(decodeServerSettingsPatch({ projectSettingsOverrides: overrides })).toEqual({
+      projectSettingsOverrides: overrides,
+    });
+  });
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();
@@ -455,86 +497,22 @@ describe("ClientSettings word wrap", () => {
 });
 
 describe("ClientSettings window capture", () => {
-  it("defaults capture off while keeping its feedback enabled", () => {
-    const settings = decodeClientSettings({});
-
-    expect(settings.snapShotEnabled).toBe(false);
-    expect(settings.snapShotIncludeAccessibility).toBe(true);
-    expect(settings.snapShotShortcut).toEqual({ kind: "both-shift-keys" });
-    expect(settings.snapShotPlaySound).toBe(true);
-    expect(settings.snapShotSound).toBe("soft-pop");
-    expect(settings.snapShotFlash).toBe(true);
-    expect(settings.snapShotAnimations).toBe(true);
-  });
-
-  it("accepts capture preference updates", () => {
-    expect(
-      decodeClientSettingsPatch({
-        snapShotEnabled: true,
-        snapShotIncludeAccessibility: false,
-        snapShotShortcut: {
-          key: "w",
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: true,
-          altKey: true,
-          modKey: false,
-        },
-        snapShotPlaySound: false,
-        snapShotSound: "camera-shutter",
-        snapShotFlash: false,
-        snapShotAnimations: false,
-      }),
-    ).toEqual({
+  it("drops the old Snap Shot keys, which are the snapshot plugin's now", () => {
+    const settings = decodeClientSettings({
       snapShotEnabled: true,
       snapShotIncludeAccessibility: false,
-      snapShotShortcut: {
-        key: "w",
-        metaKey: false,
-        ctrlKey: false,
-        shiftKey: true,
-        altKey: true,
-        modKey: false,
-      },
+      snapShotShortcut: { kind: "both-shift-keys" },
       snapShotPlaySound: false,
       snapShotSound: "camera-shutter",
       snapShotFlash: false,
       snapShotAnimations: false,
     });
-  });
 
-  it("rejects unknown capture sounds", () => {
-    expect(() => decodeClientSettingsPatch({ snapShotSound: "doorbell" })).toThrow();
-  });
-
-  it("accepts modifier pair shortcuts", () => {
-    expect(
-      decodeClientSettingsPatch({
-        snapShotShortcut: { kind: "modifier-pair", modifier: "meta" },
-      }),
-    ).toEqual({
-      snapShotShortcut: { kind: "modifier-pair", modifier: "meta" },
-    });
-    expect(() =>
-      decodeClientSettingsPatch({
-        snapShotShortcut: { kind: "modifier-pair", modifier: "hyper" },
-      }),
-    ).toThrow();
-  });
-
-  it("rejects a capture shortcut with no modifier", () => {
-    expect(() =>
-      decodeClientSettingsPatch({
-        snapShotShortcut: {
-          key: "w",
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          modKey: false,
-        },
-      }),
-    ).toThrow();
+    expect(settings).not.toHaveProperty("snapShotEnabled");
+    expect(settings).not.toHaveProperty("snapShotShortcut");
+    expect(decodeClientSettingsPatch({ snapShotEnabled: true })).not.toHaveProperty(
+      "snapShotEnabled",
+    );
   });
 });
 

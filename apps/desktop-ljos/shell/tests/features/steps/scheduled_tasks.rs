@@ -593,6 +593,51 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step(
+        r"a task that runs (?:every (\d+) (minutes|seconds)|at (\d\d:\d\d) (on every day|from Monday to Friday|on Saturday and Sunday))",
+        |world, c, _| {
+            let schedule = if !c[0].is_empty() {
+                let count: i64 = c[0].parse().unwrap_or(0);
+                let unit = if c[1] == "minutes" { 60_000 } else { 1_000 };
+                json!({"type": "interval", "everyMs": count * unit})
+            } else {
+                let weekdays = match c[3].as_str() {
+                    "from Monday to Friday" => json!([1, 2, 3, 4, 5]),
+                    // The MC keeps weekdays sorted (scheduled_tasks.ex).
+                    "on Saturday and Sunday" => json!([0, 6]),
+                    _ => Value::Null,
+                };
+                let mut fixed = json!({"type": "fixed_time", "timeOfDay": c[2]});
+                if !weekdays.is_null() {
+                    fixed["weekdays"] = weekdays;
+                }
+                fixed
+            };
+            seed(
+                world,
+                task("task-1", "Check Sentry", "api", json!({"schedule": schedule})),
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the selected environment and project have no scheduled tasks",
+        |world, _, _| {
+            let environment = world.mc.environment_id.clone();
+            world
+                .mc
+                .part::<FakeTasks>()
+                .tasks
+                .insert(environment, Vec::new());
+            // The page on screen, for what it tells the user.
+            crate::brick::Brick::show(
+                world,
+                "import QtQuick\nimport HalC2.Bricks\nScheduledTasksSettings {}\n",
+                800.0,
+                1200.0,
+            )
+        },
+    );
     steps.step("an enabled task that has no next run", |world, _, _| {
         seed(
             world,
@@ -614,9 +659,9 @@ pub fn register(steps: &mut Steps) {
         let wanted = c[0].clone();
         world.wait_for_with(
             |w| {
-                only_row(w)["when"]
-                    .as_str()
-                    .is_some_and(|when| when.ends_with(wanted.as_str()))
+                // The row reads "<schedule> · <when>".
+                let row = only_row(w);
+                text(&row["schedule"]) == wanted || text(&row["when"]).ends_with(wanted.as_str())
             },
             |w| format!("the task to say {wanted:?}; it is {}", show(&only_row(w))),
         )?;

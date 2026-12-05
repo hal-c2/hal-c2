@@ -211,11 +211,7 @@ impl Phone {
             if depth > 64 {
                 return None;
             }
-            if engine
-                .to_js_string(&engine.read_by_name(item, "objectName"))
-                .to_string()
-                == name
-            {
+            if engine.to_js_string(&engine.read_by_name(item, "objectName")) == name {
                 return Some(item);
             }
             for child in engine.children(item) {

@@ -23,6 +23,7 @@ pub mod gnome;
 pub mod helper;
 pub mod mac;
 pub mod niri;
+pub mod plugin_settings;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub mod portal;
 mod sound;

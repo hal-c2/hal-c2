@@ -314,7 +314,12 @@ fn compile(qml: &str, width: f64, height: f64) -> Outcome<MapSource> {
 /// in the world's part `Shown`, which the next brick replaces.
 #[derive(Clone, Copy)]
 pub struct Brick {
+    /// The probe the document was shown in, or, for a brick `over` an
+    /// item already on screen, that item.
     probe: ObjectId,
+    /// A brick found in the app's own screen (`Brick::over`), not shown in
+    /// a probe: its items are looked up from Rust.
+    over: bool,
     /// The scenario's key presses ("the user presses Escape") go to this
     /// brick's window, to whatever has its keyboard focus.
     pub takes_keys: bool,
@@ -332,6 +337,7 @@ impl Brick {
         let probe = world.show_root(source, "BrickProbe")?;
         let brick = Brick {
             probe,
+            over: false,
             takes_keys: false,
         };
         let Some(root) = brick.root(world) else {
@@ -354,8 +360,22 @@ impl Brick {
         Ok(())
     }
 
+    /// The brick the app itself shows at `item` (a surface's own screen
+    /// holding the brick, as the phone's thread holds its FilesPanel), in
+    /// its place and at its size: nothing replaces the window's content.
+    pub fn over(item: ObjectId) -> Brick {
+        Brick {
+            probe: item,
+            over: true,
+            takes_keys: false,
+        }
+    }
+
     /// The document's root item.
     pub fn root(&self, world: &World) -> Option<ObjectId> {
+        if self.over {
+            return world.engine().is_alive(self.probe).then_some(self.probe);
+        }
         match world.engine().read_by_name(self.probe, "brickRoot") {
             Value::Object(root) => Some(root),
             _ => None,
@@ -363,6 +383,9 @@ impl Brick {
     }
 
     fn call(&self, world: &World, function: &str, args: &[Value]) -> Outcome<Value> {
+        if self.over {
+            return over::call(world, self.probe, function, args);
+        }
         world
             .engine()
             .invoke_by_name(self.probe, function, args)
@@ -745,6 +768,7 @@ impl Brick {
 
 impl Brick {
     /// The size of the window the brick is shown in.
+    /// Over an item already on screen, that item's size.
     pub fn size(&self, world: &World) -> (f64, f64) {
         let read = |name: &str| match world.engine().read_by_name(self.probe, name) {
             Value::Int(n) => f64::from(n),
@@ -771,5 +795,141 @@ impl Brick {
                 _ => None,
             },
         )
+    }
+}
+
+/// The probe's functions for a brick `over` an item the app shows: the
+/// same lookups, walking the engine's tree of owners (where a Loader's
+/// item, a delegate and a declared popup all are) instead of a probe's.
+mod over {
+    use ljos::prelude::{Engine, ObjectId, Value};
+
+    use crate::fail;
+    use crate::harness::{Failure, Outcome};
+    use crate::world::World;
+
+    fn name_of(engine: &Engine, item: ObjectId) -> String {
+        engine
+            .to_js_string(&engine.read_by_name(item, "objectName"))
+            .to_string()
+    }
+
+    fn hidden(engine: &Engine, item: ObjectId) -> bool {
+        matches!(engine.read_by_name(item, "visible"), Value::Bool(false))
+    }
+
+    /// Every item at or under `item`, depth first; under a hidden one
+    /// nothing when `visible_only`.
+    fn walk(engine: &Engine, item: ObjectId, visible_only: bool, out: &mut Vec<ObjectId>) {
+        if visible_only && hidden(engine, item) {
+            return;
+        }
+        out.push(item);
+        for child in engine.children(item) {
+            walk(engine, child, visible_only, out);
+        }
+    }
+
+    fn first(
+        engine: &Engine,
+        from: ObjectId,
+        visible_only: bool,
+        matches: impl Fn(ObjectId) -> bool,
+    ) -> Value {
+        let mut items = Vec::new();
+        walk(engine, from, visible_only, &mut items);
+        items
+            .into_iter()
+            .find(|item| matches(*item))
+            .map_or(Value::Null, Value::Object)
+    }
+
+    fn holds(engine: &Engine, item: ObjectId, text: &str, visible_only: bool) -> bool {
+        let mut items = Vec::new();
+        walk(engine, item, visible_only, &mut items);
+        items.into_iter().any(|each| {
+            let shown = engine.read_by_name(each, "text");
+            !matches!(shown, Value::Undefined | Value::Null)
+                && engine.to_js_string(&shown).to_string() == text
+        })
+    }
+
+    fn map(engine: &Engine, item: ObjectId, x: f64, y: f64) -> Outcome<Value> {
+        engine
+            .invoke_by_name(
+                item,
+                "mapToItem",
+                &[Value::Null, Value::from(x), Value::from(y)],
+            )
+            .map_err(|e| Failure(format!("mapToItem: {e:?}")))
+    }
+
+    fn size(engine: &Engine, item: ObjectId) -> (f64, f64) {
+        (
+            engine.read_by_name(item, "width").to_number(),
+            engine.read_by_name(item, "height").to_number(),
+        )
+    }
+
+    pub fn call(world: &World, root: ObjectId, function: &str, args: &[Value]) -> Outcome<Value> {
+        let engine = world.engine();
+        let object = |i: usize| match args.get(i) {
+            Some(Value::Object(item)) => Ok(*item),
+            other => fail!("{function} takes an item, not {other:?}"),
+        };
+        let text = |i: usize| {
+            args.get(i)
+                .map(|v| engine.to_js_string(v).to_string())
+                .unwrap_or_default()
+        };
+        let number = |i: usize| args.get(i).map_or(0.0, Value::to_number);
+        Ok(match function {
+            "brickFind" => first(engine, root, false, |i| name_of(engine, i) == text(0)),
+            "brickFindIn" => first(engine, object(0)?, false, |i| name_of(engine, i) == text(1)),
+            "brickFindVisible" => first(engine, root, true, |i| name_of(engine, i) == text(0)),
+            "brickVisibleIn" | "brickFindVisibleIn" => {
+                first(engine, object(0)?, true, |i| name_of(engine, i) == text(1))
+            }
+            "brickVisibleBeside" => match engine.visual_parent(object(0)?) {
+                Some(parent) => first(engine, parent, true, |i| name_of(engine, i) == text(1)),
+                None => Value::Null,
+            },
+            "brickFindVisibleNth" => {
+                let mut items = Vec::new();
+                walk(engine, root, true, &mut items);
+                items
+                    .into_iter()
+                    .filter(|i| name_of(engine, *i) == text(0))
+                    .nth(number(1) as usize)
+                    .map_or(Value::Null, Value::Object)
+            }
+            "brickShows" => Value::Bool(holds(engine, root, &text(0), true)),
+            "brickShowsIn" => Value::Bool(holds(engine, object(0)?, &text(1), true)),
+            "brickFindHolding" => first(engine, root, false, |i| {
+                name_of(engine, i) == text(0) && holds(engine, i, &text(1), false)
+            }),
+            "brickFocused" => Value::Bool(!matches!(
+                first(engine, root, false, |i| {
+                    engine.read_by_name(i, "activeFocus") == Value::Bool(true)
+                        && name_of(engine, i).starts_with(&text(0))
+                }),
+                Value::Null
+            )),
+            "brickAt" => {
+                let item = object(0)?;
+                let (width, height) = size(engine, item);
+                map(engine, item, width * number(1), height * number(2))?
+            }
+            "brickAtPx" => map(engine, object(0)?, number(1), number(2))?,
+            "brickTopIndex" => {
+                let view = object(0)?;
+                let x = engine.read_by_name(view, "contentX").to_number();
+                let y = engine.read_by_name(view, "contentY").to_number();
+                engine
+                    .invoke_by_name(view, "indexAt", &[Value::from(x), Value::from(y + 1.0)])
+                    .map_err(|e| Failure(format!("indexAt: {e:?}")))?
+            }
+            other => fail!("{other} is a probe's, not found over the app's own screen"),
+        })
     }
 }

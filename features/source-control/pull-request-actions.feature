@@ -49,6 +49,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30453
 #   https://github.com/pingdotgg/t3code/pull/25761
 
+@plugin-github @plugin-forgejo
 Feature: Acting on a pull request
   From the review the user can merge, change draft state, close and reopen, update the
   branch, arrange auto-merge, revert, approve fork workflows, ask for reviews and set labels.

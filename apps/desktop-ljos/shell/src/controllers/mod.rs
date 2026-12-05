@@ -16,6 +16,7 @@ pub mod device_settings;
 pub mod diagnostics;
 pub mod drafts;
 pub mod file_actions;
+pub mod flows;
 pub mod folders;
 pub mod git;
 pub mod identity;
@@ -139,6 +140,7 @@ pub fn registrations() -> Vec<Registration> {
         ),
         Registration::new::<drafts::DraftController>("drafts", &["landing"], Scope::Window),
         Registration::new::<file_actions::FileActions>("fileActions", &[], Scope::Window),
+        Registration::new::<flows::Flows>("flows", &["flows"], Scope::Window),
         Registration::new::<folders::Folders>("folders", &["folders"], Scope::Window),
         Registration::new::<git::Git>("git", &["git"], Scope::Window),
         Registration::new::<identity::Identity>(
@@ -248,7 +250,11 @@ pub fn registrations() -> Vec<Registration> {
             &["slackSettings"],
             Scope::Window,
         ),
-        Registration::new::<slow_requests::SlowRequests>("slowRequests", &[], Scope::Window),
+        Registration::new::<slow_requests::SlowRequests>(
+            "slowRequests",
+            &["slowRequests"],
+            Scope::Window,
+        ),
         Registration::new::<snap_shot::SnapShot>("snapShot", &["snapShot"], Scope::Shared),
         Registration::new::<source_control_settings::SourceControlSettings>(
             "sourceControlSettings",

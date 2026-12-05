@@ -108,7 +108,7 @@ const imageProps = {
   async function load() {
     try {
       const release = await fetchLatestRelease();
-      versionLabel.textContent = release.tag_name.replace(/^mc-v/, "");
+      versionLabel.textContent = release.tag_name.replace(/^v/, "");
       if (release.html_url) changelogLink.href = release.html_url;
       cards.forEach((card) => {
         const match = (release.assets ?? []).find((a) => a.name.endsWith(`-${card.dataset.asset}`));

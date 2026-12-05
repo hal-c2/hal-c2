@@ -1,0 +1,14 @@
+{
+  "id": "github",
+  "name": "GitHub",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "defaultEnabled": true,
+  "description": "GitHub hosting for your projects: the pull request list, review screens, checks, stacks, actions and thread wakes for repositories on GitHub, through this machine's gh sign-in. Local git, worktrees, checkpoints and commits are core and keep working with this plugin off; linked pull requests and subscriptions are kept while it is off.",
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/github",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "permissions": [],
+  "settings": []
+}

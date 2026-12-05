@@ -401,6 +401,32 @@ fn a_send_during_a_turn_steers_and_the_alternate_queues() {
 }
 
 #[test]
+fn the_send_menus_ways_name_their_mode_and_a_restart_names_its_run() {
+    let hub = on_threads(&["t1"]);
+    let mut row = thread_row("t1");
+    row[3]["activeRunId"] = json!("r1");
+    shell(&hub, vec![project(json!({})), row]);
+    for intent in ["restart", "steer", "queue"] {
+        hub.dispatch(
+            "composer.text.set",
+            json!({"target": "env-1:t1", "text": intent, "cursor": intent.len()}),
+        );
+        hub.dispatch("composer.submit", json!({"intent": intent}));
+        hub.mc.answer(&hub.engine, DISPATCH, Ok(json!({})));
+    }
+    let sent = commands(&hub);
+    // The MC refuses a restart whose run has ended, rather than
+    // restarting the run that followed it.
+    assert_eq!(sent[0]["deliveryIntent"], "restart");
+    assert_eq!(
+        sent[0]["dispatchMode"],
+        json!({"type": "restart_active", "targetRunId": "r1"})
+    );
+    assert_eq!(sent[1]["deliveryIntent"], "steer");
+    assert_eq!(sent[2]["dispatchMode"]["type"], "queue_after_active");
+}
+
+#[test]
 fn slash_plan_switches_the_mode_without_sending() {
     let hub = on_threads_with(launch_in("slash-plan"), &["t1"]);
     providers(&hub);

@@ -27,8 +27,8 @@ Path pathOf(const QJsonObject& capabilities);
 
 // The channel a HAL-C2 version is on: "nightly", "preview" or "stable".
 QString channelOf(const QString& version);
-// The newest release of the index page on `channel` (tags `mc-v<version>`,
-// drafts skipped), or nothing when the page has none.
+// The newest release of the index page on `channel` (tags `v<version>`,
+// drafts skipped, prereleases skipped on stable), or nothing when the page has none.
 std::optional<QString> newestOn(const QJsonArray& releases, const QString& channel);
 
 // A provider the phone offers to update (canUpdateEnvironmentProvider):

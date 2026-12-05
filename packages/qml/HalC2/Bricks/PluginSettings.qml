@@ -106,14 +106,19 @@ SettingsPage {
     }
 
     RowLayout {
+        id: failure
+
+        // Running, but a part of it this client draws could not be fetched.
+        readonly property bool partMissing: page.entry?.status === "running" && (page.entry?.filesError ?? "").length > 0
+
         Layout.fillWidth: true
-        visible: page.entry !== null && (page.entry.status === "failed" || page.entry.status === "error")
+        visible: page.entry !== null && (page.entry.status === "failed" || page.entry.status === "error" || failure.partMissing)
         spacing: Theme.space.md
 
         Label {
             objectName: "pluginSettingsFailure"
             Layout.fillWidth: true
-            text: qsTr("Failed: %1").arg(page.entry?.error || page.entry?.lastError || "")
+            text: failure.partMissing ? qsTr("Part of it did not load: %1").arg(page.entry.filesError) : qsTr("Failed: %1").arg(page.entry?.error || page.entry?.lastError || "")
             color: page.errorColor
             wrapMode: Text.Wrap
             font.pixelSize: Theme.type.meta.size
@@ -122,8 +127,9 @@ SettingsPage {
         ShellButton {
             objectName: "pluginSettingsRestart"
             text: qsTr("Restart")
-            // A package that did not load is fixed in its files, not by a restart.
-            visible: page.entry?.status === "failed"
+            // A package that did not load is fixed in its files, not by a
+            // restart; a part that did not load is asked for again by one.
+            visible: page.entry?.status === "failed" || failure.partMissing
             onClicked: Shell.dispatch("mcPlugins.restart", { environment: page.environment, id: page.pluginId })
         }
     }

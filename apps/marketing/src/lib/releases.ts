@@ -2,10 +2,11 @@ const REPO = "hal-c2/hal-c2";
 
 export const RELEASES_URL = `https://github.com/${REPO}/releases`;
 
-// The MC publishes its releases as prereleases tagged mc-v<version> (.github/workflows/release-mc.yml),
-// which the `latest` endpoint skips. GitHub returns the list newest first, so the first mc-v tag in
-// a small page is the current build.
-const LIST_API_URL = `https://api.github.com/repos/${REPO}/releases?per_page=10`;
+// HAL-C2 publishes one release per version, tagged v<version> (.github/workflows/release.yml),
+// and release candidates (v<version>-rc.N) as prereleases. The `latest` endpoint answers the
+// newest published release that is neither a draft nor a prerelease, however many release
+// candidates came after it, and 404s until there is one (the page then links to all releases).
+const LATEST_API_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
 const CACHE_KEY = "hal-c2-mc-release";
 
 export interface ReleaseAsset {
@@ -17,6 +18,7 @@ export interface Release {
   tag_name: string;
   html_url: string;
   published_at: string;
+  prerelease?: boolean;
   assets: ReleaseAsset[];
 }
 
@@ -24,11 +26,11 @@ export async function fetchLatestRelease(): Promise<Release> {
   const cached = sessionStorage.getItem(CACHE_KEY);
   if (cached) return JSON.parse(cached);
 
-  const list: Release[] = await fetch(LIST_API_URL).then((r) => r.json());
-  const release = Array.isArray(list)
-    ? list.find((candidate) => candidate.tag_name?.startsWith("mc-v"))
-    : undefined;
-  if (!release) throw new Error("No MC release in the latest page");
+  const response = await fetch(LATEST_API_URL);
+  const release: Release | undefined = response.ok ? await response.json() : undefined;
+  if (!release?.tag_name?.startsWith("v") || release.prerelease) {
+    throw new Error("No published HAL-C2 release yet");
+  }
 
   sessionStorage.setItem(CACHE_KEY, JSON.stringify(release));
   return release;

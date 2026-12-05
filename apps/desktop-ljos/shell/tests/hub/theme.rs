@@ -584,8 +584,15 @@ fn the_palette_changes_the_theme_and_the_appearance() {
     assert_eq!(themes(&hub, |t, _| t.mode()), Mode::Dark);
     assert!(commands.choices(&hub.engine, "appearance.select")[2].current);
 
-    assert!(commands.run(&hub.engine, "themeEditor.toggle"));
-    assert!(themes(&hub, |t, _| t.editor_open()));
+    // The editor is the Theme editor plugin's: while no environment runs
+    // it, its toggle is neither listed nor run (the scenarios in
+    // features/plugins/theme-editor.feature cover it running).
+    let toggle = commands
+        .rows()
+        .into_iter()
+        .find(|r| r.command == "themeEditor.toggle")
+        .unwrap();
+    assert!(!toggle.listed && !toggle.enabled);
     assert!(commands.run(&hub.engine, "themeEditor.toggle"));
     assert!(!themes(&hub, |t, _| t.editor_open()));
 }

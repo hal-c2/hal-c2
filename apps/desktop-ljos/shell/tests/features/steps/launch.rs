@@ -94,7 +94,7 @@ pub fn launch_calls(world: &mut World) -> Vec<Value> {
     world.mc.part::<FakeLaunches>().calls.clone()
 }
 
-fn last_launch(world: &mut World) -> Outcome<Value> {
+pub fn last_launch(world: &mut World) -> Outcome<Value> {
     world.wait_for_with(
         |w| {
             !w.mc
@@ -110,11 +110,11 @@ fn message(launch: &Value) -> &Value {
     &launch["initialMessage"]
 }
 
-fn strategy(launch: &Value) -> &Value {
+pub fn strategy(launch: &Value) -> &Value {
     &launch["workspaceStrategy"]
 }
 
-fn describe(launch: &Value) -> String {
+pub fn describe(launch: &Value) -> String {
     show(launch)
 }
 

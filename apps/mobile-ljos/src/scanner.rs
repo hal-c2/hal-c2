@@ -19,8 +19,9 @@
 //! `scanner.openSettings` are kept as aliases of the asking and
 //! the settings.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::controller::{Controller, Init, Me};
@@ -28,10 +29,33 @@ use hal_c2_shell::json::Json;
 use ljos::prelude::{Application, Engine, ObjectId, Value};
 use serde_json::json;
 
-use crate::qr_reader::{self, Frame};
+use crate::qr_reader::{self, Frame, Gray};
 use crate::scan_camera::{self, Access, Failure, ScanCamera};
 
 const KEY: &str = "scanner";
+
+/// What reads a frame's picture, off the event loop: [`qr_reader::read`],
+/// or a test's that holds a reading to land it when the test says.
+pub type Reader = Arc<dyn Fn(&Gray) -> Vec<String> + Send + Sync>;
+
+#[derive(Default)]
+struct Reading {
+    reader: RefCell<Option<Reader>>,
+}
+
+/// Lets a test read frames its own way. Before start.
+pub fn set_reader(engine: &Engine, reader: Reader) {
+    *engine.extension::<Reading>().reader.borrow_mut() = Some(reader);
+}
+
+fn reader(engine: &Engine) -> Reader {
+    engine
+        .extension::<Reading>()
+        .reader
+        .borrow()
+        .clone()
+        .unwrap_or_else(|| Arc::new(qr_reader::read))
+}
 
 pub struct Scanner {
     bridge: Bridge,
@@ -52,6 +76,9 @@ pub struct Scanner {
     run: u64,
     /// A frame is being read.
     reading: Rc<Cell<bool>>,
+    /// How many frames the camera handed over are done with: read and
+    /// acted on, or dropped. A test's receipt ([`Scanner::frames_done`]).
+    frames_done: Rc<Cell<u64>>,
 }
 
 impl Controller for Scanner {
@@ -89,6 +116,7 @@ impl Controller for Scanner {
             message: String::new(),
             run: 0,
             reading: Rc::new(Cell::new(false)),
+            frames_done: Rc::new(Cell::new(0)),
         }
     }
 
@@ -111,6 +139,12 @@ impl Controller for Scanner {
 }
 
 impl Scanner {
+    /// How many frames the camera handed over are done with, read or
+    /// dropped: what a test waits on before it looks at what one did.
+    pub fn frames_done(&self) -> u64 {
+        self.frames_done.get()
+    }
+
     pub fn open(&mut self, engine: &Engine) {
         if self.open {
             return;
@@ -209,17 +243,21 @@ impl Scanner {
             let run = self.run;
             let me = self.me.clone();
             let reading = self.reading.clone();
+            let frames_done = self.frames_done.clone();
             self.camera.start(
                 engine,
                 self.sink,
                 Rc::new(move |engine, frame| {
                     let me = me.clone();
                     let reading = reading.clone();
+                    let frames_done = frames_done.clone();
                     // A camera may deliver its first frame from
                     // inside start: take it after update returns.
                     me.run_after(engine, move |c: &mut Scanner, engine| {
                         if c.started && run == c.run {
                             c.frame(engine, frame, &reading, run);
+                        } else {
+                            frames_done.set(frames_done.get() + 1);
                         }
                     });
                 }),
@@ -242,18 +280,20 @@ impl Scanner {
     }
 
     fn frame(&mut self, engine: &Engine, frame: Frame, reading: &Rc<Cell<bool>>, run: u64) {
-        if !self.started || reading.get() {
-            return;
-        }
-        let Some(picture) = qr_reader::luminance(&frame) else {
+        let picture = (self.started && !reading.get())
+            .then(|| qr_reader::luminance(&frame))
+            .flatten();
+        let Some(picture) = picture else {
+            self.frames_done.set(self.frames_done.get() + 1);
             return;
         };
         reading.set(true);
         let me = self.me.clone();
         let done = reading.clone();
+        let read = reader(engine);
         let spawned = ljos::task::spawn(
             engine,
-            move || qr_reader::read(&picture),
+            move || read(&picture),
             move |engine, texts| {
                 done.set(false);
                 let texts = texts.unwrap_or_default();
@@ -263,11 +303,13 @@ impl Scanner {
                     if c.started && run == c.run {
                         c.found(engine, texts);
                     }
+                    c.frames_done.set(c.frames_done.get() + 1);
                 });
             },
         );
         if spawned.is_err() {
             reading.set(false);
+            self.frames_done.set(self.frames_done.get() + 1);
         }
     }
 

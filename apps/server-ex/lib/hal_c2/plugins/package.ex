@@ -39,7 +39,11 @@ defmodule HalC2.Plugins.Package do
     "observability:export" =>
       "Receive the trace spans clients send this MC, to export them where you point it",
     "diagnostics:read" =>
-      "Read this MC's resource samples and trace diagnostics: the processes it runs, their CPU and memory, and its recorded spans"
+      "Read this MC's resource samples and trace diagnostics: the processes it runs, their CPU and memory, and its recorded spans",
+    "globalShortcuts" =>
+      "Hold shortcuts it declares while another app is in front, and hear when they are pressed",
+    "drafts:attach" =>
+      "Attach what it makes to the draft you are writing, or start one in the current project"
   }
 
   @setting_types ~w(text longText secret boolean number choice list object)
@@ -73,7 +77,10 @@ defmodule HalC2.Plugins.Package do
                         "permissions" => {:list, :text},
                         "pure" => :bool,
                         "module" => :module
-                      }}}
+                      }}},
+                  "globalShortcuts" =>
+                    {:list, {:map, %{"id" => :slug, "label" => :text, "action" => :text}, %{}}},
+                  "attachToDraft" => :bool
                 }}
   @shape {:map, %{},
           %{
@@ -390,7 +397,9 @@ defmodule HalC2.Plugins.Package do
         {:error,
          "plugin.json does not fit its schema: #{at} must differ from the other pages' ids."}
 
-      at = repeated(json, "flows", "id") || repeated(json, "nodeTypes", "type") ->
+      at =
+          repeated(json, "flows", "id") || repeated(json, "nodeTypes", "type") ||
+            repeated(json, "globalShortcuts", "id") ->
         {:error, "plugin.json does not fit its schema: #{at} must differ from the others."}
 
       problem = undeclared_node_permission(json) ->

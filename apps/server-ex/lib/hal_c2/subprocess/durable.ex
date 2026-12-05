@@ -14,7 +14,12 @@ defmodule HalC2.Subprocess.Durable do
     * `status`, and a last line in `out`, once the program has ended;
     * `alive`, which the attached helper touches; a shim that sees it go stale ends
       the program, so one whose MC never comes back does not run on for good;
-    * `meta`, `snapshot`: who it is, and the runtime's state as of an offset in `out`.
+    * `meta`, `snapshot`: who it is, and the runtime's state as of an offset in `out`;
+    * `revoked`, the MCP credentials revoked since, which a restore never hands back
+      (`revoked/2`); and `mcp`, there from the start and gone once a revocation could
+      not be written to `revoked`: a program without it gets no credential back.
+      A revocation neither took yet, and what a restore holds back while `revoked` cannot
+      be read, wait in memory (`start_link/1`).
 
   An MC talks to the dir through an ordinary tracked Exile program, the helper
   (`attach_args/2`), so `HalC2.Subprocess` reads and writes it as any other. The MC
@@ -45,6 +50,12 @@ defmodule HalC2.Subprocess.Durable do
   @pending {__MODULE__, :pending}
   @timer {__MODULE__, :timer}
   @last {__MODULE__, :last}
+  @mcp {__MODULE__, :mcp}
+  # By program dir, what its files have not taken yet: `{dir, {:held, credential}}` for a
+  # credential restored while the dir's revocations could not be read, handed to no one
+  # until a restore can read them, and `{dir, {:unsaved, token}}` for a revocation
+  # neither of its files took (`revoked/2`).
+  @memory __MODULE__.Memory
   # Bumped when the snapshot's outer shape changes; an older one is not adopted.
   @format 1
   @runtimes [
@@ -126,6 +137,18 @@ defmodule HalC2.Subprocess.Durable do
   kill "$out" $err "$beat" 2>/dev/null
   """
 
+  @doc """
+  Owns what program dirs have not taken yet (`revoked/2`). Started before the runtimes,
+  so it is still there for the saves they make on the way down.
+  """
+  def start_link(_opts \\ []) do
+    Agent.start_link(fn -> :ets.new(@memory, [:named_table, :public, :bag]) end,
+      name: __MODULE__
+    )
+  end
+
+  def child_spec(opts), do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}}
+
   @doc "Whether a program may be started durable here."
   def enabled?,
     do:
@@ -141,7 +164,7 @@ defmodule HalC2.Subprocess.Durable do
   launch files can live and be removed with it. `opts`: `:cd` and `:env` as for a program.
   """
   def launch(thread_id, cmd, opts) do
-    dir = Path.join(root(), "#{hash(thread_id)}-#{System.unique_integer([:positive])}-#{now()}")
+    dir = new_dir(thread_id)
     {mark, entry} = Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
 
@@ -178,6 +201,10 @@ defmodule HalC2.Subprocess.Durable do
     end
   end
 
+  @doc "Where a new program of `thread_id` runs: a fresh dir under `root/0`, not yet made."
+  def new_dir(thread_id),
+    do: Path.join(root(), "#{hash(thread_id)}-#{System.unique_integer([:positive])}-#{now()}")
+
   defp command(cmd, dir) when is_function(cmd, 1), do: cmd.(dir)
   defp command(cmd, _dir), do: cmd
 
@@ -190,7 +217,8 @@ defmodule HalC2.Subprocess.Durable do
   defp touch_files(dir) do
     with {_, 0} <- shell("mkfifo", [Path.join(dir, "in")]),
          :ok <- File.touch(Path.join(dir, "out")),
-         :ok <- File.touch(Path.join(dir, "err")) do
+         :ok <- File.touch(Path.join(dir, "err")),
+         :ok <- File.touch(Path.join(dir, "mcp")) do
       :ok
     else
       other -> {:error, {:durable, other}}
@@ -318,6 +346,25 @@ defmodule HalC2.Subprocess.Durable do
   end
 
   defp save(%{dir: dir} = checkpoint, runtime, state) do
+    # The MC stops `HalC2.Mcp` before the runtimes that save here as it goes, and its
+    # table goes with it: the credentials this program was given are kept from its
+    # last save then, or the next MC would refuse its every HAL-C2 tool call (#840).
+    # One revoked since is kept from the next MC by `revoked/2`, and from this save
+    # while its revocation is still unsaved. Only this program's own save counts: one
+    # before a relaunch may hold a credential rotated away.
+    revoked = record(dir)
+
+    live =
+      case {HalC2.Mcp.credentials(state.thread_id), Process.get(@mcp)} do
+        {nil, {^dir, kept}} -> kept
+        {nil, _other} -> []
+        {credentials, _} -> credentials
+      end
+      |> Enum.reject(fn {token, _caller, _at} -> MapSet.member?(revoked, token) end)
+
+    Process.put(@mcp, {dir, live})
+    mcp = live ++ remembered(dir, :held)
+
     snapshot = %{
       format: @format,
       dir: dir,
@@ -325,7 +372,7 @@ defmodule HalC2.Subprocess.Durable do
       state: state,
       offset: checkpoint.offset,
       channel: checkpoint.channel,
-      mcp: HalC2.Mcp.credentials(state.thread_id)
+      mcp: mcp
     }
 
     path = Path.join(dir, "snapshot")
@@ -342,7 +389,10 @@ defmodule HalC2.Subprocess.Durable do
   program: what timers it held are gone, so what they guarded runs now.
   """
   def restored(state, field, channel, snapshot) do
-    HalC2.Mcp.restore(snapshot.mcp)
+    {mcp, held} = unrevoked(snapshot.mcp, snapshot.dir)
+    HalC2.Mcp.restore(mcp)
+    Process.put(@mcp, {snapshot.dir, mcp})
+    hold(snapshot.dir, held)
 
     if turn = state[:turn],
       do: HalC2.Orchestration.TurnWatch.claim(state.thread_id, turn.ids.run)
@@ -356,6 +406,146 @@ defmodule HalC2.Subprocess.Durable do
     # `text_at` is the old VM's monotonic time, which means nothing here: kept, it would
     # hold back every paragraph until this VM had been up as long as that one.
     state |> Map.put(field, channel) |> Map.put(:flush_timer, nil) |> Map.delete(:text_at)
+  end
+
+  @doc """
+  `HalC2.Mcp` revoked `tokens` of `thread_id`: none is restored with its programs
+  (`restored/4`). The save a program's credentials are restored from can come after
+  the revocation, from what the save before it held (`save/3`), so the revocation is
+  kept on disk beside it, where no shutdown order can lose it. A dir the tokens cannot
+  be written to loses its `mcp` instead, which a full disk still allows: its program
+  is then restored with no credential at all, as before #840, never a revoked one.
+
+  The credentials a program's dir holds back (`restored/4`) are unknown to `HalC2.Mcp`,
+  so any revocation of the thread revokes them too. A dir that takes neither write (a
+  read-only disk) keeps the revocation in memory, where `save/3` writes it once it can
+  and leaves its tokens out of every save until then: `{:error, reason}`. An MC that
+  stops before then leaves the save already on disk to the next one, revoked tokens and all.
+  """
+  def revoked(thread_id, tokens) do
+    held = held(thread_id)
+
+    if tokens == [] and held == [] do
+      :ok
+    else
+      prefix = hash(thread_id) <> "-"
+
+      results =
+        for dir <- dirs(), String.starts_with?(Path.basename(dir), prefix) do
+          hold(dir, [])
+          tokens = tokens ++ for({^dir, {token, _caller, _at}} <- held, do: token)
+
+          case tombstone(dir, tokens) do
+            :ok ->
+              :ok
+
+            {:dropped, reason} ->
+              Logger.error(
+                "durable #{dir}: revocation not saved (#{inspect(reason)}), " <>
+                  "its program keeps no MCP credential"
+              )
+
+            {:error, reason} ->
+              Logger.error(
+                "durable #{dir}: revocation not saved nor MCP credentials dropped " <>
+                  "(#{inspect(reason)}), it waits in memory for the program's next save"
+              )
+
+              remember(dir, for(token <- tokens, do: {:unsaved, token}))
+              {:error, reason}
+          end
+        end
+
+      Enum.find(results, :ok, &match?({:error, _}, &1))
+    end
+  end
+
+  # Records the revocation of `tokens` in `dir`: in `revoked`, or else by dropping `mcp`.
+  # Writes only those fixed names in the MC's own program dirs.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp tombstone(dir, tokens) do
+    with {:error, reason} <-
+           File.write(Path.join(dir, "revoked"), Enum.map(tokens, &[&1, ?\n]), [:append]) do
+      case File.rm(Path.join(dir, "mcp")) do
+        :ok -> {:dropped, reason}
+        {:error, :enoent} -> {:dropped, reason}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  # Records the revocations of `dir` its files refused before (`revoked/2`), and answers
+  # their tokens, which no save keeps whether or not they took now.
+  defp record(dir) do
+    tokens = remembered(dir, :unsaved)
+
+    if tokens != [] and not match?({:error, _}, tombstone(dir, tokens)),
+      do: Enum.each(tokens, &:ets.delete_object(@memory, {dir, {:unsaved, &1}}))
+
+    MapSet.new(tokens)
+  end
+
+  # What a restore may hand back of `credentials` now, and what it holds back for a later
+  # one: none once `mcp` is gone (`revoked/2`), never one revoked and still unsaved, and
+  # while the revocations cannot be read, none now but the rest later, when they can.
+  defp unrevoked(credentials, dir) do
+    unsaved = MapSet.new(remembered(dir, :unsaved))
+    credentials = Enum.reject(credentials, &MapSet.member?(unsaved, elem(&1, 0)))
+
+    with true <- File.exists?(Path.join(dir, "mcp")),
+         {:ok, revoked} <- tombstones(dir) do
+      {Enum.reject(credentials, &MapSet.member?(revoked, elem(&1, 0))), []}
+    else
+      false -> {[], []}
+      :error -> {[], credentials}
+    end
+  end
+
+  defp memory?, do: :ets.whereis(@memory) != :undefined
+
+  defp remembered(dir, kind) do
+    if memory?(), do: for({_dir, {^kind, item}} <- :ets.lookup(@memory, dir), do: item), else: []
+  end
+
+  defp remember(dir, items) do
+    if memory?(), do: :ets.insert(@memory, for(item <- items, do: {dir, item}))
+  end
+
+  defp hold(dir, credentials) do
+    if memory?() do
+      :ets.match_delete(@memory, {dir, {:held, :_}})
+      remember(dir, for(credential <- credentials, do: {:held, credential}))
+    end
+  end
+
+  defp held(thread_id) do
+    if memory?() do
+      for {dir, {:held, credential}} <-
+            :ets.match_object(@memory, {:_, {:held, {:_, %{thread_id: thread_id}, :_}}}),
+          do: {dir, credential}
+    else
+      []
+    end
+  end
+
+  # Reads only the fixed `revoked` name in a program dir the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp tombstones(dir) do
+    case File.read(Path.join(dir, "revoked")) do
+      {:ok, text} ->
+        {:ok, MapSet.new(String.split(text, "\n", trim: true))}
+
+      {:error, :enoent} ->
+        {:ok, MapSet.new()}
+
+      {:error, reason} ->
+        Logger.error(
+          "durable #{dir}: revocations unreadable (#{inspect(reason)}), " <>
+            "its program's MCP credentials wait until they can be read"
+        )
+
+        :error
+    end
   end
 
   @doc """
@@ -528,6 +718,8 @@ defmodule HalC2.Subprocess.Durable do
   # gone nothing could name it. A dir whose commands could not all be killed stays, so
   # the next boot's `survivors/0` comes here again.
   defp remove(dir) do
+    if memory?(), do: :ets.delete(@memory, dir)
+
     with %{"group" => group, "mark" => mark} <- meta(dir),
          :kept <- sweep(Path.join(dir, "meta"), group, mark) do
       :ok

@@ -18,7 +18,7 @@
 - [Nodes](./user/flows.md)
 - [Charts on a page](./user/charts.md)
 - [Publishing a page as a site](./user/sites.md)
-- [SnapShots](./user/snap-shot.md)
+- [SnapShots](./user/snapshot.md)
 - [Browser import](./user/browser-import.md)
 - [Devices](./user/devices.md)
 - [MCP connectors](./user/mcp-connectors.md)

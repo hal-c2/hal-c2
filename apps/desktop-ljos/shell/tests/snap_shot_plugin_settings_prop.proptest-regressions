@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 962d79fdcb3b6695531cbd8dddc79a8546558259f1fefa861b4737b61fd46050 # shrinks to ops = [Save { key: 0, value: 1 }, Handle { env: 0, ok: true }, Deliver { env: 0, answer: true }], answers_first = false
+cc aa1f6231096844bb18bdff10a1172db2a1c691e906794c601e23c5ace69eab8c # shrinks to ops = [Save { key: 0, value: 0 }, Handle { env: 0, ok: true }, Deliver { env: 0, answer: false }], answers_first = false
+cc a2b428e44123416126228ad95505b0326a9a8bc74ffe69d7e2677a79eecdb71f # shrinks to ops = [Handle { env: 0, ok: false }, Save { key: 0, value: 0 }, Save { key: 0, value: 0 }, TakeOver { rows: [0, 0, 0] }], answers_first = false
+cc 6bdf86186050e434a4200f550fc7a8d0ebb74a6732d30380ca09f133fad45f2f # shrinks to ops = [Save { key: 0, value: 0 }, Save { key: 0, value: 0 }, TakeOver { rows: [0, 0, 0] }], answers_first = false
+cc cc984b37b0fa044fd9e7646ff42a6a93b133c31f25f19a93c77e354d614c9a0d # shrinks to ops = [Save { key: 1, value: 0 }, Save { key: 1, value: 0 }, TakeOver { rows: [0, 0, 0] }, Save { key: 0, value: 0 }, Handle { env: 0, ok: true }, Deliver { env: 0, answer: true }, Save { key: 0, value: 0 }, Save { key: 0, value: 0 }, Save { key: 0, value: 0 }, Save { key: 0, value: 0 }, Deliver { env: 0, answer: false }, Handle { env: 0, ok: true }, Elsewhere { env: 0, key: 0, value: 3 }, Deliver { env: 0, answer: false }, Deliver { env: 0, answer: false }, Deliver { env: 0, answer: true }, Save { key: 0, value: 0 }, Save { key: 0, value: 0 }, Save { key: 0, value: 0 }, Save { key: 0, value: 0 }], answers_first = false
+cc 66f4b85beed21ba227d4439b1aaee03444d8685cee08181deefeca832d761dd0 # shrinks to ops = [Save { key: 1, value: 0 }, Save { key: 1, value: 0 }, TakeOver { rows: [0, 0, 0] }, Save { key: 0, value: 0 }, Handle { env: 0, ok: false }, Save { key: 0, value: 0 }, Deliver { env: 0, answer: true }, Handle { env: 0, ok: true }, Deliver { env: 0, answer: false }, Elsewhere { env: 0, key: 0, value: 3 }, Deliver { env: 0, answer: false }, Deliver { env: 0, answer: true }], answers_first = false
