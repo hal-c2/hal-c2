@@ -326,9 +326,16 @@ defmodule HalC2.OpenShell.Review do
   for `review`. `owner`, a plugin's id, is the only one that may close it
   (`opener/1`); one another owner opened or closed is refused.
   `{:ok, %{sandbox, deadline}}` once the agent can start, or `{:error, message}`
-  with nothing left behind.
+  with nothing left behind. A caller that ends before it returns leaves nothing
+  either: the review process deletes what it made (`handle_info({:DOWN, ...})`).
   """
   def open(%{thread_id: thread_id} = spec) do
+    opening(spec)
+  after
+    GenServer.cast(__MODULE__, {:opened, thread_id, self()})
+  end
+
+  defp opening(%{thread_id: thread_id} = spec) do
     # The driver its turns run on, from this MC's settings, so a provider with no CLI
     # installed on this machine reviews as one with it does.
     driver = HalC2.Orchestration.driver_for(spec.instance)
@@ -531,7 +538,7 @@ defmodule HalC2.OpenShell.Review do
     Broker.table()
     # No binding outlives an MC, so whatever review sandbox is left goes.
     reconcile()
-    {:ok, %{conn: nil, broker: nil, listener: nil, timers: %{}, spent: %{}}}
+    {:ok, %{conn: nil, broker: nil, listener: nil, timers: %{}, spent: %{}, openers: %{}}}
   end
 
   @impl true
@@ -568,8 +575,9 @@ defmodule HalC2.OpenShell.Review do
   def handle_call(:broker, _from, state), do: {:reply, {:ok, state.broker}, state}
 
   # Each run has a thread of its own, so a thread closed before or while its sandbox
-  # is made (its review stopped) gets none.
-  def handle_call({:opening, thread_id, owner}, _from, state) do
+  # is made (its review stopped) gets none. The caller is watched until its open
+  # returns (`{:opened, ...}`), as one that ends first cannot delete what it made.
+  def handle_call({:opening, thread_id, owner}, {pid, _tag}, state) do
     cond do
       not claim(thread_id, owner) ->
         {:reply, {:error, theirs(thread_id)}, state}
@@ -578,7 +586,8 @@ defmodule HalC2.OpenShell.Review do
         {:reply, {:error, "The review was stopped before its sandbox was made."}, state}
 
       true ->
-        {:reply, :ok, state}
+        ref = Process.monitor(pid)
+        {:reply, :ok, put_in(state.openers[ref], {pid, thread_id})}
     end
   end
 
@@ -612,6 +621,17 @@ defmodule HalC2.OpenShell.Review do
   end
 
   @impl true
+  def handle_cast({:opened, thread_id, pid}, state) do
+    case Enum.find(state.openers, fn {_ref, opener} -> opener == {pid, thread_id} end) do
+      {ref, _} ->
+        Process.demonitor(ref, [:flush])
+        {:noreply, %{state | openers: Map.delete(state.openers, ref)}}
+
+      nil ->
+        {:noreply, state}
+    end
+  end
+
   def handle_cast({:spent, thread_id, key, tokens}, state) do
     case binding(thread_id) do
       %{tokens: budget} ->
@@ -685,6 +705,30 @@ defmodule HalC2.OpenShell.Review do
   def handle_info({:EXIT, _pid, _reason}, state) do
     if state.conn, do: Client.disconnect(state.conn)
     {:noreply, %{state | conn: nil}}
+  end
+
+  # A caller that ended while it opened a sandbox (its run stopped, its plugin
+  # restarted): its token goes, and its sandbox and provider.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{openers: openers} = state)
+      when is_map_key(openers, ref) do
+    {{_pid, thread_id}, openers} = Map.pop(openers, ref)
+    state = %{state | openers: openers}
+
+    # One bound, or opened again by another caller since, is not its to delete.
+    if binding(thread_id) || Enum.any?(Map.values(openers), &(elem(&1, 1) == thread_id)) do
+      {:noreply, state}
+    else
+      Broker.revoke(thread_id)
+
+      case state.conn || connected() do
+        nil ->
+          {:noreply, state}
+
+        conn ->
+          later(fn -> remove(conn, name(thread_id)) end)
+          {:noreply, %{state | conn: conn}}
+      end
+    end
   end
 
   def handle_info(_message, state), do: {:noreply, state}

@@ -12,7 +12,8 @@ defmodule HalC2.CodeReviewPropTest do
   out, keep every review in a sandbox or review trusted pull requests here (the
   sandbox, which this MC with no OpenShell cannot open, fails the review once it is
   checked out and never runs it here), hold checkouts at the fetch and posts at
-  GitHub, refuse posts, look
+  GitHub, end a run held at its fetch (it exits, or runs past its start's deadline,
+  which a run that began already ignores), refuse posts, look
   for pull requests, start, retry, stop (once as a run reads the pull request), report,
   dismiss, discard and publish reviews, end turns (one of them stopped by the
   provider's usage limit, which parks its review in the queue and starts nothing else
@@ -39,6 +40,9 @@ defmodule HalC2.CodeReviewPropTest do
     Codex, turned off, refused, and one stopped later keeps
     its thread but not its checkout nor a turn running, and its agent's report is
     refused;
+  - a run that ends before it begins, or runs past its deadline, fails its review, which
+    can be retried, frees its place among the `concurrency` runs and keeps no
+    checkout; its deadline once it began, or after a restart, changes nothing;
   - a new run stops the thread it replaces before its checkout goes, and a report from
     a thread the review moved past, or whose review is published, is refused;
   - turning the plugin off or restarting it calls off the checkouts and posts in flight,
@@ -635,6 +639,8 @@ defmodule HalC2.CodeReviewPropTest do
         {2, {:call, __MODULE__, :discard, [key]}},
         {if(running == [], do: 1, else: 2), {:call, __MODULE__, :stop, [stopped]}},
         {1, {:call, __MODULE__, :start_stop, [key]}},
+        {if(m.held_runs == [], do: 1, else: 2),
+         {:call, __MODULE__, :end_start, [stopped, oneof([:exit, :deadline])]}},
         {relists, {:call, __MODULE__, :relist_discard, [finished, relisted]}},
         {if(waiting == [], do: 2, else: 10),
          {:call, __MODULE__, :publish, [published, frequency([{6, true}, {1, false}])]}},
@@ -721,7 +727,7 @@ defmodule HalC2.CodeReviewPropTest do
   defp mid_read_setting,
     do: oneof([trust_setting(), {"trustedLogins", :relisted}])
 
-  @plugin_commands ~w(refresh poll start start_stop retry resume approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read)a
+  @plugin_commands ~w(refresh poll start start_stop end_start retry resume approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read)a
 
   def precondition(m, call), do: allowed?(m, call) and not contested?(m, call)
 
@@ -744,6 +750,10 @@ defmodule HalC2.CodeReviewPropTest do
       Enum.sort(running.(after_start)) == Enum.sort([key | running.(m)]) and
       Enum.at(after_start.runs[key], after_start.reviews[key].run - 1) == true
   end
+
+  # Only a run held at its fetch has an exit to give; any run has a deadline.
+  defp allowed?(m, {:call, _, :end_start, [key, :exit]}),
+    do: m.enabled and held_start?(m, key)
 
   # Shrinking can drop the save that made `heading` differ; saving the same one
   # leaves the preview current, so the command no longer tests staleness.
@@ -912,6 +922,19 @@ defmodule HalC2.CodeReviewPropTest do
     {m, stopped} = step(m, {:call, c, :stop, [key]})
     {m, :ok} = step(m, {:call, c, :hold, [false]})
     {m, {started, stopped}}
+  end
+
+  # A run held at its fetch that exits there, or runs past its start's deadline, fails
+  # its review as a failed fetch does, and the next queued review starts; the deadline
+  # of a run that began already, or of none, changes nothing.
+  defp step(m, {:call, _, :end_start, [key, _how]}) do
+    if held_start?(m, key) do
+      r = m.reviews[key]
+      m = %{m | held_runs: List.delete(m.held_runs, {key, r.run})}
+      {m |> put_review(key, %{r | status: :failed}) |> fail() |> pump(), nil}
+    else
+      {m, nil}
+    end
   end
 
   # Stop fails a running review and takes its checkout; a run stopped while its
@@ -1211,6 +1234,15 @@ defmodule HalC2.CodeReviewPropTest do
   end
 
   defp put_review(m, key, review), do: %{m | reviews: Map.put(m.reviews, key, review)}
+
+  # Whether the review of `key` runs, held at its fetch.
+  defp held_start?(m, key) do
+    case m.reviews[key] do
+      %{status: :running, run: k} -> {key, k} in m.held_runs
+      _ -> false
+    end
+  end
+
   defp update_pr(m, key, fun), do: %{m | prs: Map.update!(m.prs, key, fun)}
 
   defp fresh(m, key) do
@@ -1934,6 +1966,37 @@ defmodule HalC2.CodeReviewPropTest do
     stopped = call("stop", %{"key" => key})
     File.rm(fx_path("read.hold"))
     observe({started, stopped})
+  end
+
+  # Ends the start of the run of `key`, held at its fetch: with an exit, as a run that
+  # crashed, or with its deadline (`@start_ms`), sent now. The deadline names the
+  # review's thread, whatever became of its run, as a timer armed at its start would.
+  def end_start(key, how) do
+    server = Process.whereis(@server)
+    %{reviews: reviews, runs: runs} = :sys.get_state(server)
+    thread = get_in(reviews, [key, "threadId"])
+
+    case how do
+      :deadline ->
+        if thread, do: send(server, {:start_deadline, thread})
+
+      :exit ->
+        for {pid, %{review: %{"threadId" => ^thread}}} <- runs,
+            do: Process.exit(pid, {:shutdown, :end_start})
+    end
+
+    observed = observe(nil)
+
+    # The markers its git left, which a later wait for a held fetch would take for one.
+    holds = fx_path("holds")
+
+    for name <- File.ls!(holds),
+        name =~ ~r/^\d+$/,
+        {:ok, text} <- [File.read(Path.join(holds, name))],
+        not running?(String.trim(text)),
+        do: File.rm(Path.join(holds, name))
+
+    observed
   end
 
   # The bound only ends a wait that went wrong: a busy machine can take seconds to
@@ -2744,7 +2807,8 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
-  # The git pid of each fetch the hold keeps waiting.
+  # The git pid of each fetch the hold keeps waiting. A run that ended at its fetch
+  # took its git with it (`HalC2.Git.stop_children/1`), and left its marker.
   defp markers do
     holds = fx_path("holds")
 
@@ -2753,7 +2817,19 @@ defmodule HalC2.CodeReviewPropTest do
         {:ok, text} <- [File.read(Path.join(holds, name))],
         git = String.trim(text),
         not File.exists?(Path.join(holds, "go-" <> git)),
+        running?(git),
         do: git
+  end
+
+  defp running?(pid) do
+    case File.read("/proc/#{pid}/stat") do
+      {:ok, stat} ->
+        [_, rest] = String.split(stat, ") ", parts: 2)
+        not String.starts_with?(rest, "Z")
+
+      _ ->
+        false
+    end
   end
 
   # The fake gh processes GitHub holds a post in.

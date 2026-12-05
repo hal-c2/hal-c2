@@ -419,6 +419,47 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "running", "reviewedSha" => ^second, "headSha" => ^second} = review()
   end
 
+  # #2007: a run that ended before its agent started left its review running, holding
+  # its place among the `concurrency` runs, with nothing left to end it.
+  test "a run that ends at its fetch fails its review, which can be retried at once", context do
+    hold = Path.join(context.dir, "fetch.hold")
+    File.write!(hold, "")
+    on_exit(fn -> File.rm(hold) end)
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    await_file(Path.join(context.dir, "fetch.held"))
+    thread_id = review()["threadId"]
+
+    [run] =
+      for {pid, %{review: %{"threadId" => ^thread_id}}} <- :sys.get_state(@server).runs,
+          do: pid
+
+    Process.exit(run, :boom)
+    settle()
+
+    assert %{"status" => "failed", "error" => error} = review()
+    assert error =~ "ended before its agent started"
+    checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
+    assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
+
+    File.rm!(hold)
+    {:ok, _} = call("retry", %{"key" => @key})
+    settle()
+    assert %{"status" => "running", "checkout" => checkout} = review()
+    assert File.dir?(checkout)
+  end
+
+  # A run that has its claim, here where no sandbox is made, began: its deadline,
+  # arriving after, fails nothing.
+  test "the deadline of a run that began already changes nothing", _context do
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    settle()
+    assert %{"status" => "running", "threadId" => thread_id, "checkout" => checkout} = review()
+    send(Process.whereis(@server), {:start_deadline, thread_id})
+    settle()
+    assert %{"status" => "running", "threadId" => ^thread_id} = review()
+    assert File.dir?(checkout)
+  end
+
   test "a checkout drops the refs of attempts whose holder ended and keeps those still held",
        context do
     checkout = HalC2Plugins.CodeReview.Checkout
@@ -4008,6 +4049,34 @@ defmodule HalC2.CodeReviewTest do
       assert %{"status" => "failed", "error" => "Stopped."} = review()
       checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
       assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
+    end
+
+    # #2007: a run blocked as its sandbox was made held its review running for good.
+    # Past its deadline it fails, and its checkout goes; the sandbox made after is
+    # never made, as it was closed first.
+    @tag sandbox: [hold: :checkout]
+    test "a review whose sandbox is not made in time fails, keeps no checkout and can be retried",
+         _context do
+      start_untrusted()
+      assert_receive {:sandbox_held, handler}, 15_000
+      checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
+      assert [_made] = Path.wildcard(Path.join(checkouts, "*/pr-1/*"))
+      send(Process.whereis(@server), {:start_deadline, review()["threadId"]})
+      await_review(&(&1["status"] == "failed"))
+      # Its run was stopped mid-open; the sandbox and provider it made go anyway.
+      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteProvider", _}, 15_000
+      send(handler, :release)
+      settle()
+
+      assert review()["error"] =~ "did not start within"
+      assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
+
+      {:ok, _} = call("retry", %{"key" => @key})
+      assert_receive {:sandbox_held, handler}, 15_000
+      assert review()["status"] == "running"
+      send(handler, :release)
+      settle()
     end
 
     @tag sandbox: [report: nil, tokens: 1_000]
