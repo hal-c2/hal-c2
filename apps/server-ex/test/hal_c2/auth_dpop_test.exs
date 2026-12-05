@@ -236,7 +236,8 @@ defmodule HalC2.AuthDpopTest do
 
   # #1037: past the address limit a known grant is still verified, but only ten
   # bad proofs on it per window, however they arrive; another grant has its own
-  # budget, so a valid pairing from the same address still completes.
+  # budget, so a valid pairing from the same address still completes. A spent
+  # budget refuses even a valid proof on that grant until the window passes.
   test "bad proofs on a known grant are limited per grant", %{mc: mc} do
     key = dpop_key()
     proof = dpop_proof(key, "POST", url(mc, "/oauth/token"))

@@ -1,7 +1,8 @@
 defmodule HalC2.AuthPropTest do
   @moduledoc """
   `HalC2.Auth` against a model of what it promises: a pairing token redeems once and
-  grants the scopes it was minted with; a session authenticates until it expires or is
+  grants the scopes it was minted with, and `grant_known?/1` knows it until then
+  while it is live; a session authenticates until it expires or is
   revoked, as a bearer or by DPoP proof (each proof accepted once, for the key and
   token it names), and renewing it while valid moves its expiry to now plus its
   lifetime, never earlier; a WebSocket ticket opens one socket for a session that is still
@@ -154,7 +155,9 @@ defmodule HalC2.AuthPropTest do
                {:call, __MODULE__, :exchange, [lh, n, requested_scopes(), key]}
              end},
             {2,
-             {:call, __MODULE__, :revoke_link, [pick(Map.keys(state.links), state.links_seen)]}}
+             {:call, __MODULE__, :revoke_link, [pick(Map.keys(state.links), state.links_seen)]}},
+            {2,
+             {:call, __MODULE__, :grant_known, [pick(Map.keys(state.links), state.links_seen)]}}
           ]
         end ++
         if state.sessions_seen == [] do
@@ -575,6 +578,12 @@ defmodule HalC2.AuthPropTest do
   def postcondition(state, {:call, _, :revoke_link, [h]}, result),
     do: result == Map.has_key?(state.links, h)
 
+  # Known while the link is live, whatever key it is bound to; read, not spent.
+  def postcondition(state, {:call, _, :grant_known, [h]}, result) do
+    link = state.links[h]
+    result == (link != nil and link.expires > state.clock)
+  end
+
   def postcondition(state, {:call, _, :exchange, [lh, _sh, req, key]}, result) do
     link = state.links[lh]
 
@@ -755,6 +764,11 @@ defmodule HalC2.AuthPropTest do
   def revoke_link(h) do
     {id, _} = Reg.get({:link, h})
     Auth.revoke_pairing_link(id)
+  end
+
+  def grant_known(h) do
+    {_, cred} = Reg.get({:link, h})
+    Auth.grant_known?(cred)
   end
 
   def exchange(lh, sh, req, key) do

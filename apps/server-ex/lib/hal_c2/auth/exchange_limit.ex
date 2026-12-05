@@ -8,13 +8,14 @@ defmodule HalC2.Auth.ExchangeLimit do
   until `succeeded/1` clears its address, so a burst of concurrent attempts is
   counted as it arrives rather than after it has been verified. Attempts are
   counted per remote address in a fixed window; past the limit the router verifies
-  only attempts that name a grant Auth knows, so a valid pairing always completes
-  while guesses are refused with 429 for the price of one lookup. Those known-grant
+  only attempts that name a grant Auth knows, so a valid pairing completes (unless
+  that grant's own budget below is spent) while guesses are refused with 429 for the price of a credential lookup
+  (`HalC2.Auth.grant_known?/1`), with no proof verification. Those known-grant
   attempts are then reserved against the grant itself (`reserve_grant/2`), so bad
   proofs on a live grant are bounded too. The table is bounded: expired windows go
   on `HalC2.Auth`'s pruning and whenever it fills, and past the cap the
-  longest-held windows go first. `HalC2.Auth` creates the table
-  and keeps it across its restarts; without it every attempt is allowed (the
+  longest-held windows go first. `HalC2.Auth` creates the table and keeps it
+  across its restarts; without it every attempt is allowed (the
   exchange then fails for want of an Auth server anyway).
   """
 
@@ -24,9 +25,14 @@ defmodule HalC2.Auth.ExchangeLimit do
   # Failed proofs on one known grant, past its address's limit. A client holding
   # the grant fails only for transient reasons (clock skew, a retried proof), and
   # a few retries a minute cover that, while ten ES256 verifications a minute per
-  # live grant cost nothing. The accepted trade-off: someone who holds the grant
-  # and shares the owner's limited address can lock the owner out for one window,
-  # but they could as well redeem the grant themselves.
+  # live grant cost nothing.
+  #
+  # The accepted trade-off: a sender who holds the grant secret and shares the
+  # owner's already-limited address can spend this budget and delay the owner's
+  # valid pairing by one window (60 s), even for a grant bound to the owner's DPoP
+  # key that the sender cannot redeem. It needs both the secret and that address,
+  # it lasts one window at a time, and the alternative is unbounded ES256 work for
+  # anyone holding a live grant.
   @max_grant_failures 10
   @max_entries 1024
 

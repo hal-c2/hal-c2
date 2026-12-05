@@ -553,10 +553,21 @@ defmodule HalC2.Auth do
   @doc """
   Whether `exchange/2` could grant `token` now: the dev or desktop credential, or a
   live pairing credential, whatever key it is bound to. It reads and spends nothing,
-  so the router can let a known grant through a limited client (#1037).
+  so the router can let a known grant through a limited client (#1037). Auth answers
+  the dev and desktop credentials from memory. A pairing credential is read by the
+  caller on a short-lived connection of its own: one indexed select, plus the
+  open and close that `session/1` already pays on every bearer request. So a
+  limited client's guesses cost what any bad bearer token costs, run in parallel,
+  and never queue store work on Auth. No cache of pairing hashes: links are also
+  created and revoked from outside the MC (`create_pairing_token/2`,
+  `revoke_pairing_link/2`), so it would miss them.
   """
-  def grant_known?(token) when is_binary(token),
-    do: GenServer.call(__MODULE__, {:grant_known, token})
+  def grant_known?(token) when is_binary(token) do
+    case GenServer.call(__MODULE__, {:grant_known, token}) do
+      :store -> with_db(HalC2.Store.path(), &live_pairing?(&1, token))
+      known -> known
+    end
+  end
 
   def grant_known?(_token), do: false
 
@@ -713,7 +724,7 @@ defmodule HalC2.Auth do
           state.desktop.expires_at > now()
 
         true ->
-          with_db(state.path, &live_pairing?(&1, token))
+          :store
       end
 
     {:reply, known, state}
