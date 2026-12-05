@@ -4811,7 +4811,9 @@ defmodule HalC2.CodeReviewTest do
     FakeOpenShell.install!(gateway)
 
     start_supervised!(HalC2.OpenShell.Review)
-    :sys.get_state(HalC2.OpenShell.Review)
+    # Waits out the boot reconcile, which connects to the gateway: on a loaded machine
+    # that outlasts get_state's 5 s default, and the test's own timeout still bounds it.
+    :sys.get_state(HalC2.OpenShell.Review, :infinity)
     %{gateway: gateway, sandbox_root: root}
   end
 
