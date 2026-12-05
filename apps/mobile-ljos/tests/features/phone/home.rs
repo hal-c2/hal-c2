@@ -38,6 +38,21 @@ fn listed_row(world: &World, title: &str) -> Option<ObjectId> {
     })
 }
 
+/// The status of each row on screen titled `title`.
+fn rows_of(world: &World, title: &str) -> Vec<String> {
+    let rows = std::cell::RefCell::new(Vec::new());
+    world.find_where(|engine, item| {
+        if engine.to_js_string(&engine.read_by_name(item, "objectName")).to_string().starts_with("threadRow:") {
+            let data = data_of(world, item, "item");
+            if data["title"] == title {
+                rows.borrow_mut().push(data["status"].to_string());
+            }
+        }
+        false
+    });
+    rows.into_inner()
+}
+
 /// A running thread moves into the Working section, which starts folded
 /// (threads/sidebar-list.feature); the user unfolds it to see the row.
 fn unfold_working(world: &mut World, title: &str) -> Outcome {
@@ -53,11 +68,16 @@ fn unfold_working(world: &mut World, title: &str) -> Outcome {
         },
     )?;
     world.pump()?;
-    if listed_row(world, title).is_none() {
+    // The row of the thread as it was can outlast the move for a while:
+    // only a row that is working counts as there.
+    let working = |world: &World| {
+        listed_row(world, title).is_some_and(|row| data_of(world, row, "item")["status"] == "working")
+    };
+    if !working(world) {
         world.touch("header:working")?;
     }
     world.wait_until(
-        |world| listed_row(world, title).is_some(),
+        |world| working(world),
         |world| {
             format!(
                 "{title} under Working; the screen says: {}",
@@ -142,10 +162,10 @@ fn await_word(world: &mut World, wanted: impl Fn(&str) -> bool, what: &str) -> O
                 .is_some_and(|row| wanted(&world.text_of(row, "statusWord")))
         },
         |world| {
-            let word = listed_row(world, "Fix cart")
-                .map(|row| world.text_of(row, "statusWord"))
-                .unwrap_or_default();
-            format!("the row to {what}; it reads \"{word}\"")
+            let row = listed_row(world, "Fix cart");
+            let word = row.map(|row| world.text_of(row, "statusWord")).unwrap_or_default();
+            let item = row.map(|row| data_of(world, row, "item")).unwrap_or_default();
+            format!("the row to {what}; it reads \"{word}\", from {}", show(&item))
         },
     )
 }
@@ -385,7 +405,11 @@ pub fn register(steps: &mut Steps) {
         await_word(world, |word| word == c[0], &format!("read \"{}\"", c[0]))?;
         let word = status_word(world)?;
         expect!(word == c[0], "the row reads \"{word}\"");
-        Ok(())
+        // One row for the thread: none left behind as it was.
+        world.wait_until(
+            |world| rows_of(world, "Fix cart").len() == 1,
+            |world| format!("one row for Fix cart; the list has {:?}", rows_of(world, "Fix cart")),
+        )
     });
 
     steps.surface_step(
