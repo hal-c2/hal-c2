@@ -6,6 +6,10 @@
 //! another way than the desktop registers with `Steps::surface_step`,
 //! which wins over the shared definition.
 
+mod connection;
+mod home;
+pub mod notifications;
+mod offline;
 mod pairing;
 mod thread;
 
@@ -13,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hal_c2_mobile::pairing::Exchange;
-use ljos::item::{KeyEvent, PointerEvent, key};
+use ljos::item::{KeyEvent, PointerEvent, PointerId, PointerSource, key};
 use ljos::prelude::{Engine, ObjectId, Value};
 
 use crate::harness::{Failure, Outcome, Steps};
@@ -25,6 +29,10 @@ pub const PHONE: (f64, f64) = (412.0, 915.0);
 
 pub fn register(steps: &mut Steps) {
     pairing::register(steps);
+    notifications::register(steps);
+    home::register(steps);
+    connection::register(steps);
+    offline::register(steps);
     thread::register(steps);
 }
 
@@ -45,6 +53,8 @@ pub struct Phone {
     pub link: String,
     /// The thread the scenario is about, by id.
     pub thread: String,
+    /// How long the phone's connection checks wait, as it set it at start.
+    pub probe_timeout: Option<std::time::Duration>,
 }
 
 /// The root the phone shows in this engine, once the app is open.
@@ -62,6 +72,7 @@ pub trait PhoneWorld {
     fn phone(&mut self) -> &mut Phone;
     fn is_open(&self) -> bool;
     fn open(&mut self) -> Outcome;
+    fn close(&mut self) -> Outcome;
     fn set_exchange(&mut self, exchange: Exchange);
     fn fill_storage(&mut self);
     fn pairing_file(&self) -> PathBuf;
@@ -81,6 +92,7 @@ pub trait PhoneWorld {
     fn flag(&self, item: ObjectId, name: &str) -> bool;
     fn touch(&mut self, object_name: &str) -> Outcome;
     fn touch_item(&mut self, item: ObjectId) -> Outcome;
+    fn hold(&mut self, item: ObjectId, until: impl Fn(&World) -> bool, what: &str) -> Outcome;
     fn wait_until(
         &mut self,
         condition: impl FnMut(&World) -> bool,
@@ -115,7 +127,10 @@ impl PhoneWorld for World {
         if self.is_open() && !self.phone().changed {
             return self.pump();
         }
-        if self.phone().changed {
+        if !self.running() {
+            self.phone().changed = false;
+            self.launch();
+        } else if self.phone().changed {
             self.phone().changed = false;
             self.restart()?;
         }
@@ -129,6 +144,15 @@ impl PhoneWorld for World {
         self.with_window(|_, window| window.show(item))?
             .map_err(|e| Failure(e.to_string()))?;
         self.pump()
+    }
+
+    /// The user closes the app: its process goes, and with it its
+    /// connection; what it keeps on disk stays.
+    fn close(&mut self) -> Outcome {
+        self.quit()?;
+        // The process that knew it was in front is gone.
+        hal_c2_mobile::push_inbox::set_foreground(false);
+        Ok(())
     }
 
     fn set_exchange(&mut self, exchange: Exchange) {
@@ -155,10 +179,15 @@ impl PhoneWorld for World {
             .unwrap_or_else(|| self.home_dir().join("data/pairing.json"))
     }
 
-    /// A `hal-c2:` link the system opens the app with.
+    /// A `hal-c2:` link the system opens the app with, opening it first
+    /// when it is not running: a thread link shows that thread, others go
+    /// to pairing (main.rs's `notifications::open_link`).
     fn follow_link(&mut self, link: &str) -> Outcome {
+        if !self.is_open() {
+            self.open()?;
+        }
         let engine = self.engine().clone();
-        hal_c2_mobile::pairing::offer_link(&engine, link);
+        hal_c2_mobile::notifications::open_link(&engine, link);
         self.pump()
     }
 
@@ -176,7 +205,8 @@ impl PhoneWorld for World {
         PhoneWorld::find_under(self, root(self.engine())?, matches)
     }
 
-    /// The first item under `from` (itself included) that `matches`.
+    /// The first item on screen under `from` (itself included) that
+    /// `matches`.
     fn find_under(
         &self,
         from: ObjectId,
@@ -189,7 +219,8 @@ impl PhoneWorld for World {
             matches: &dyn Fn(&Engine, ObjectId) -> bool,
             depth: usize,
         ) -> Option<ObjectId> {
-            if depth > 64 {
+            // What is hidden is not on screen, nor anything under it.
+            if depth > 64 || matches!(engine.read_by_name(item, "visible"), Value::Bool(false)) {
                 return None;
             }
             if matches(engine, item) {
@@ -262,8 +293,7 @@ impl PhoneWorld for World {
     /// A finger on the item named `object_name`, at its centre: a press
     /// and release through the window, as a tap reaches it. The events are
     /// the mouse's, which one finger is to what is under it in Qt and in
-    /// Ljós both; naming them a finger's (`PointerSource::FINGER`) is not
-    /// in the Ljós facade yet (hal-c2/ljos-ui#623).
+    /// Ljós both. A hold is a finger's: a long press is a touch screen's.
     fn touch(&mut self, object_name: &str) -> Outcome {
         let item = PhoneWorld::item(self, object_name)?;
         self.touch_item(item)
@@ -271,34 +301,29 @@ impl PhoneWorld for World {
 
     /// A finger on `item`, at its centre.
     fn touch_item(&mut self, item: ObjectId) -> Outcome {
-        let object_name = name_of(self.engine(), item);
-        let (visible, enabled) = (
-            PhoneWorld::flag(self, item, "visible"),
-            PhoneWorld::flag(self, item, "enabled"),
-        );
-        expect!(
-            visible && enabled,
-            "{object_name} cannot be touched (visible {visible}, enabled {enabled})"
-        );
-        let engine = self.engine().clone();
-        let (width, height) = (
-            engine.read_by_name(item, "width").to_number(),
-            engine.read_by_name(item, "height").to_number(),
-        );
-        let (x, y) = match engine.invoke_by_name(
-            item,
-            "mapToItem",
-            &[
-                Value::Null,
-                Value::from(width / 2.0),
-                Value::from(height / 2.0),
-            ],
-        ) {
-            Ok(Value::Point(point)) => (point.x, point.y),
-            other => fail!("no point for {object_name}: {other:?}"),
-        };
+        let (x, y) = centre(self, item)?;
         self.pointer(|now| PointerEvent::press(x, y, now))?;
         self.pointer(|now| PointerEvent::release(x, y, now))?;
+        Ok(())
+    }
+
+    /// A finger held on `item` until `until` holds (a long press's menu),
+    /// then lifted.
+    fn hold(&mut self, item: ObjectId, until: impl Fn(&World) -> bool, what: &str) -> Outcome {
+        let (x, y) = centre(self, item)?;
+        let finger = |event: PointerEvent| {
+            event
+                .with_source(PointerSource::FINGER)
+                .with_id(PointerId(1))
+        };
+        self.pointer(|now| finger(PointerEvent::press(x, y, now)))?;
+        let mut held = 0;
+        while !until(self) && held < 3000 {
+            self.advance(100)?;
+            held += 100;
+        }
+        self.pointer(|now| finger(PointerEvent::release(x, y, now)))?;
+        expect!(until(self), "{what} after holding for {held} ms");
         Ok(())
     }
 
@@ -309,6 +334,36 @@ impl PhoneWorld for World {
         what: impl Fn(&World) -> String,
     ) -> Outcome {
         self.wait_for_with(condition, what)
+    }
+}
+
+/// The centre of `item` in the window, if a finger can reach it.
+fn centre(world: &World, item: ObjectId) -> Outcome<(f64, f64)> {
+    let engine = world.engine();
+    let object_name = name_of(engine, item);
+    let (visible, enabled) = (
+        PhoneWorld::flag(world, item, "visible"),
+        PhoneWorld::flag(world, item, "enabled"),
+    );
+    expect!(
+        visible && enabled,
+        "{object_name} cannot be touched (visible {visible}, enabled {enabled})"
+    );
+    let (width, height) = (
+        engine.read_by_name(item, "width").to_number(),
+        engine.read_by_name(item, "height").to_number(),
+    );
+    match engine.invoke_by_name(
+        item,
+        "mapToItem",
+        &[
+            Value::Null,
+            Value::from(width / 2.0),
+            Value::from(height / 2.0),
+        ],
+    ) {
+        Ok(Value::Point(point)) => Ok((point.x, point.y)),
+        other => fail!("no point for {object_name}: {other:?}"),
     }
 }
 

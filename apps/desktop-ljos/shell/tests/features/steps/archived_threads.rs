@@ -14,17 +14,20 @@ use crate::world::World;
 use crate::{expect, fail};
 
 /// The MC's side: `orchestration.getArchivedShellSnapshot`, held while the
-/// scenario says the environments are still being checked.
+/// scenario says the environments are still being checked, and how often
+/// it was asked.
 #[derive(Default)]
-struct FakeArchive {
-    refusal: String,
+pub struct FakeArchive {
+    pub refusal: String,
+    pub asked: usize,
 }
 
-const HOLD: &str = "archive";
+pub const HOLD: &str = "archive";
 const ARCHIVED_AT: &str = "2026-09-23T09:30:00Z";
 
 fn extension(mc: &mut FakeMc) {
     mc.on_rpc("orchestration.getArchivedShellSnapshot", |mc, rpc| {
+        mc.part::<FakeArchive>().asked += 1;
         let rpc = rpc.clone();
         let answer = move |mc: &mut FakeMc| {
             let refusal = mc.part::<FakeArchive>().refusal.clone();

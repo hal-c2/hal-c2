@@ -44,3 +44,6 @@ pub fn launch(launch: &mut Launch) {
 pub fn start(_world: &World, engine: &Engine, launch: &Launch, connection: Rc<dyn Mc>) {
     hal_c2_shell::start(engine, launch, connection);
 }
+
+/// Once the app is running: nothing more on the desktop.
+pub fn started(_world: &mut World) {}

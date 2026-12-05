@@ -444,6 +444,7 @@ impl World {
             streams,
             frames: Vec::new(),
         });
+        crate::surface::started(self);
         let now = self.now;
         self.set_time(now);
     }

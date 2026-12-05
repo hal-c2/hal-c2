@@ -47,9 +47,11 @@ pub fn launch(launch: &mut Launch) {
 
 /// Starts the shell with the phone's controllers, as main.rs does
 /// (`hal_c2_mobile::install`, `start_with`, `hal_c2_mobile::start`), with
-/// the scenario's pairing exchange and where its session goes.
-pub fn start(world: &World, engine: &Engine, launch: &Launch, connection: Rc<dyn Mc>) {
+/// the scenario's pairing exchange, where its session goes, and the
+/// scenario's push system.
+pub fn start(world: &mut World, engine: &Engine, launch: &Launch, connection: Rc<dyn Mc>) {
     hal_c2_mobile::install(engine, launch.data_dir.clone(), launch.config_dir.clone());
+    phone::notifications::install(world, engine);
     let phone = world.peek_part::<Phone>();
     let exchange = phone
         .and_then(|p| p.exchange.clone())
@@ -62,4 +64,11 @@ pub fn start(world: &World, engine: &Engine, launch: &Launch, connection: Rc<dyn
     Bridge::of(engine).set_local_folder_import_enabled(engine, false);
     hal_c2_mobile::start(engine);
     hal_c2_shell::theme::set_application_font(engine);
+}
+
+/// Once the app is running: how long its connection checks wait, as the
+/// phone chose at its start (a step may shorten it later).
+pub fn started(world: &mut World) {
+    let probe = world.client().probe_timeout();
+    world.part::<Phone>().probe_timeout = Some(probe);
 }
