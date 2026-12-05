@@ -268,7 +268,372 @@ pub(crate) fn last_dispatch(world: &mut World) -> Outcome<Json> {
         })
 }
 
+/// A model at three reasoning levels; Opus, as Claude lists it, also offers
+/// fast mode and a 200k or 1M context window.
+fn claude_model(slug: &str, name: &str) -> Json {
+    let levels: Vec<Json> = ["Low", "Medium", "High"]
+        .iter()
+        .map(|level| json!({"id": level.to_lowercase(), "label": level}))
+        .collect();
+    let mut descriptors = vec![json!({"id": "reasoningEffort", "label": "Reasoning",
+                                      "type": "select", "options": levels, "currentValue": "low"})];
+    if slug == "claude-opus" {
+        descriptors.push(json!({"id": "fastMode", "label": "Fast Mode", "type": "boolean"}));
+        descriptors.push(json!({"id": "contextWindow", "label": "Context Window", "type": "select",
+                                "options": [{"id": "200k", "label": "200k"}, {"id": "1m", "label": "1M"}],
+                                "currentValue": "200k"}));
+    }
+    json!({"slug": slug, "name": name, "capabilities": {"optionDescriptors": descriptors}})
+}
+
+/// The model the picker lists under `name`: its provider instance and slug.
+fn listed_model(world: &World, name: &str) -> Outcome<(String, String)> {
+    let instances = world.state("modelPicker")["instances"].clone();
+    for instance in instances.as_array().into_iter().flatten() {
+        for entry in instance["models"].as_array().into_iter().flatten() {
+            if entry["name"] == name {
+                return Ok((text(&instance["instanceId"]), text(&entry["slug"])));
+            }
+        }
+    }
+    fail!(
+        "no provider offers {name}; the picker offers {}",
+        show(&instances)
+    )
+}
+
+/// Claude offers Sonnet and Opus, and the thread runs on neither: the user
+/// picks `name` from the model picker.
+fn pick_model(world: &mut World, name: &str) -> Outcome {
+    crate::steps::settings::publish_providers(
+        &mut world.mc,
+        vec![
+            json!({"instanceId": "claudeAgent", "driver": "claudeAgent", "displayName": "Claude",
+                    "enabled": true, "installed": true, "status": "ready",
+                    "models": [claude_model("claude-sonnet", "Sonnet"), claude_model("claude-opus", "Opus")]}),
+        ],
+    );
+    world.sync()?;
+    editor(world)?;
+    world.wait_until(
+        |w| listed_model(w, name).is_ok(),
+        |w| {
+            format!(
+                "{name} to be offered; the picker is {}",
+                show(&w.state("modelPicker"))
+            )
+        },
+    )?;
+    let (instance, slug) = listed_model(world, name)?;
+    expect!(
+        world.state("composer")["selectedModel"] != json!(slug),
+        "the thread already runs on {name}"
+    );
+    world.touch("modelPicker")?;
+    let row = format!("modelPickerRow:{instance}:{slug}");
+    let rail = format!("modelPickerProvider:{instance}");
+    world.wait_until(
+        |w| w.find(&row).is_some() || w.find(&rail).is_some(),
+        |w| format!("the picker; the screen says: {}", screen_texts(w)),
+    )?;
+    if world.find(&row).is_none() {
+        world.touch(&rail)?;
+    }
+    world.wait_until(
+        |w| w.find(&row).is_some(),
+        |w| format!("{name} in the picker; the screen says: {}", screen_texts(w)),
+    )?;
+    world.touch(&row)?;
+    world.wait_until(
+        |w| w.state("composer")["selectedModel"] == json!(slug),
+        |w| {
+            format!(
+                "the composer to choose {name}; it is {}",
+                show(&w.state("composer"))
+            )
+        },
+    )?;
+    world.wait_until(
+        |w| w.find(&row).is_none(),
+        |_| "the model picker to close".into(),
+    )
+}
+
+/// The value of the chosen model's option `id`, as the composer has it.
+fn option_value(world: &World, id: &str) -> Json {
+    world.state("composer")["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|option| option["id"] == id)
+        .map_or(Json::Null, |option| option["value"].clone())
+}
+
+fn shown(world: &World, name: &str) -> bool {
+    world
+        .find(name)
+        .is_some_and(|item| world.flag(item, "visible"))
+}
+
+/// A row of an open list or menu reading `label`.
+fn menu_row(world: &World, label: &str) -> Option<ljos::prelude::ObjectId> {
+    world.find_where(|engine, item| {
+        engine
+            .to_js_string(&engine.read_by_name(item, "text"))
+            .to_string()
+            .eq_ignore_ascii_case(label)
+            && matches!(
+                engine.read_by_name(item, "highlighted"),
+                ljos::prelude::Value::Bool(_)
+            )
+    })
+}
+
+/// The open overflow menu's row named `name`, and the submenu it opens.
+fn overflow_row(
+    world: &World,
+    name: &str,
+) -> Option<(ljos::prelude::ObjectId, Option<ljos::prelude::ObjectId>)> {
+    use ljos::prelude::Value;
+    let composer = world.find("composer")?;
+    let Value::Object(menu) = world.read(composer, "overflowMenu") else {
+        return None;
+    };
+    let engine = world.engine();
+    let count = world.read(menu, "count").to_number() as usize;
+    (0..count).find_map(|at| {
+        let Ok(Value::Object(item)) =
+            engine.invoke_by_name(menu, "itemAt", &[Value::from(at as f64)])
+        else {
+            return None;
+        };
+        let sub = match world.read(item, "subMenu") {
+            Value::Object(sub) => Some(sub),
+            _ => None,
+        };
+        let named = engine
+            .to_js_string(&engine.read_by_name(sub.unwrap_or(item), "objectName"))
+            .to_string();
+        (named == name).then_some((item, sub))
+    })
+}
+
+/// The row of the menu `sub` reading `label`, once it shows.
+fn sub_row(
+    world: &World,
+    sub: ljos::prelude::ObjectId,
+    label: &str,
+) -> Option<ljos::prelude::ObjectId> {
+    let engine = world.engine();
+    let count = world.read(sub, "count").to_number() as usize;
+    (0..count).find_map(|at| {
+        match engine.invoke_by_name(sub, "itemAt", &[ljos::prelude::Value::from(at as f64)]) {
+            Ok(ljos::prelude::Value::Object(item))
+                if world.flag(item, "visible")
+                    && engine
+                        .to_js_string(&engine.read_by_name(item, "text"))
+                        .to_string()
+                        .eq_ignore_ascii_case(label) =>
+            {
+                Some(item)
+            }
+            _ => None,
+        }
+    })
+}
+
+/// The user touches the choice `label` of the list a picker opened.
+fn choose(world: &mut World, label: Option<&str>) -> Outcome {
+    let Some(label) = label else {
+        return Ok(());
+    };
+    world.wait_until(
+        |w| menu_row(w, label).is_some(),
+        |w| {
+            format!(
+                "{label} to be offered; the screen says: {}",
+                screen_texts(w)
+            )
+        },
+    )?;
+    let Some(item) = menu_row(world, label) else {
+        fail!("{label} is not offered");
+    };
+    world.touch_item(item)
+}
+
+/// The user sets the option `id` to `value` from its toolbar chip `chip`,
+/// or from the overflow chip's menu where the phone folded it: a picker's
+/// choice by its `label`, a toggle by a touch.
+fn set_option(
+    world: &mut World,
+    chip: &str,
+    label: Option<&str>,
+    id: &str,
+    value: Json,
+) -> Outcome {
+    world.wait_until(
+        |w| shown(w, chip) || shown(w, "composerOverflow"),
+        |w| {
+            format!(
+                "the composer's {chip}; the screen says: {}",
+                screen_texts(w)
+            )
+        },
+    )?;
+    if !shown(world, chip) {
+        close_overflow(world)?;
+        world.touch("composerOverflow")?;
+        // The menu's rows are made without a parent, outside the phone's
+        // tree: they are read from the menu itself, a toggle's row by its
+        // name and a picker's by its submenu's.
+        let row = format!("composerOverflow:{chip}");
+        world.wait_until(
+            |w| overflow_row(w, &row).is_some(),
+            |w| {
+                format!(
+                    "{chip} in the overflow menu; the screen says: {}",
+                    screen_texts(w)
+                )
+            },
+        )?;
+        let Some((item, sub)) = overflow_row(world, &row) else {
+            fail!("{chip} is not in the overflow menu");
+        };
+        world.touch_item(item)?;
+        if let Some(sub) = sub {
+            let label = label.unwrap_or_default();
+            world.wait_until(
+                |w| sub_row(w, sub, label).is_some(),
+                |w| {
+                    format!(
+                        "{label} in the {chip} menu; the screen says: {}",
+                        screen_texts(w)
+                    )
+                },
+            )?;
+            let Some(choice) = sub_row(world, sub, label) else {
+                fail!("{label} is not offered");
+            };
+            world.touch_item(choice)?;
+        }
+    } else {
+        world.touch(chip)?;
+        choose(world, label)?;
+    }
+    world.wait_until(
+        |w| option_value(w, id) == value,
+        |w| {
+            format!(
+                "{id} to be {value}; the composer has {}",
+                show(&w.state("composer")["options"])
+            )
+        },
+    )?;
+    close_overflow(world)
+}
+
+/// The overflow chip's menu, open while the chip is checked, closes.
+fn close_overflow(world: &mut World) -> Outcome {
+    let open = |w: &World| {
+        w.find("composerOverflow")
+            .is_some_and(|chip| w.flag(chip, "checked"))
+    };
+    if open(world) {
+        world.touch("composerOverflow")?;
+    }
+    world.wait_until(|w| !open(w), |_| "the overflow menu to close".into())
+}
+
+/// The user sends "next turn"; the message the MC got runs on `name` with
+/// the options `options` has.
+fn next_message_runs(world: &mut World, name: &str, options: &[(&str, Json)]) -> Outcome {
+    let (instance, slug) = listed_model(world, name)?;
+    let before = commands_of(world, "message.dispatch")?.len();
+    type_message(world, "next turn")?;
+    world.touch("primaryAction")?;
+    world.wait_until(
+        |w| {
+            w.mc.commands
+                .iter()
+                .filter(|command| command["type"] == "message.dispatch")
+                .count()
+                > before
+        },
+        |w| format!("the message; the MC has {}", w.describe_commands()),
+    )?;
+    let message = last_dispatch(world)?;
+    let selection = &message["modelSelection"];
+    let has = |id: &str, value: &Json| {
+        selection["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|option| option["id"] == id && option["value"] == *value)
+    };
+    expect!(
+        message["threadId"] == json!(thread_id(world))
+            && selection["instanceId"] == json!(instance)
+            && selection["model"] == json!(slug)
+            && options.iter().all(|(id, value)| has(id, value)),
+        "the message was {}",
+        show(&message)
+    );
+    Ok(())
+}
+
 pub fn register(steps: &mut Steps) {
+    // Each model has three reasoning levels and the thread runs at low:
+    // picking Opus and high changes both.
+    steps.step(
+        &format!("the user picks the model {Q} with (low|medium|high) reasoning"),
+        |world, c, _| {
+            pick_model(world, &c[0])?;
+            set_option(
+                world,
+                "effortPicker",
+                Some(&c[1]),
+                "reasoningEffort",
+                json!(c[1]),
+            )
+        },
+    );
+    steps.step(
+        &format!("the next message is sent to {Q} with (low|medium|high) reasoning"),
+        |world, c, _| next_message_runs(world, &c[0], &[("reasoningEffort", json!(c[1]))]),
+    );
+    // Opus's other options, from the toolbar beside its reasoning picker.
+    steps.step(
+        &format!("the user picks the model {Q} with the 1M context window and fast mode on"),
+        |world, c, _| {
+            pick_model(world, &c[0])?;
+            set_option(
+                world,
+                "optionPicker:contextWindow",
+                Some("1M"),
+                "contextWindow",
+                json!("1m"),
+            )?;
+            set_option(
+                world,
+                "optionToggle:fastMode",
+                None,
+                "fastMode",
+                json!(true),
+            )
+        },
+    );
+    steps.step(
+        &format!("the next message is sent to {Q} with the 1M context window and fast mode on"),
+        |world, c, _| {
+            next_message_runs(
+                world,
+                &c[0],
+                &[("contextWindow", json!("1m")), ("fastMode", json!(true))],
+            )
+        },
+    );
+
     steps.step("the agent is working on a turn", |world, _, _| {
         working(world)
     });

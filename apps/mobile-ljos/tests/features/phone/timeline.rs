@@ -13,7 +13,8 @@ use crate::steps::stream::{
 };
 use crate::steps::timeline::{last_row_of, rows_of};
 use crate::steps::timeline_activity::{
-    drawn, draws, entries, finish_turn, hal_c2_call, open_fold, timeline_brick, toggle_group,
+    drawn, draws, entries, finish_turn, hal_c2_call, last_call, open_fold, timeline_brick,
+    toggle_group,
 };
 use crate::world::World;
 use crate::{expect, fail};
@@ -611,4 +612,64 @@ pub fn register(steps: &mut Steps) {
         expect!(!brick.shows(world, &c[0])?, "the timeline draws {}", c[0]);
         Ok(())
     });
+
+    // The one live row of a running turn.
+    steps.step("the agent is working", |world, _, _| {
+        start_run(world, 30, "running").map(drop)
+    });
+    steps.step("it has not made a tool call yet", |_, _, _| Ok(()));
+    steps.step("its latest tool call failed", |world, _, _| {
+        add_command(world, 1, "failed").map(drop)
+    });
+    steps.step("its latest tool call was stopped", |world, _, _| {
+        add_command(world, 1, "interrupted").map(drop)
+    });
+    steps.step("its latest tool call is still running", |world, _, _| {
+        add_command(world, 1, "running").map(drop)
+    });
+    steps.step(
+        "its latest tool call succeeded and none followed",
+        |world, _, _| add_command(world, 1, "completed").map(drop),
+    );
+    steps.step(
+        &format!("the last row of the activity log reads {Q}"),
+        |world, c, _| {
+            let count = crate::steps::stream::row_count(world)?;
+            expect!(count > 0, "the timeline has no rows");
+            let kind = text(&role(world, count - 1, "kind"));
+            let thinking = rows_of(world, "thinking")?;
+            if c[0] == "Thinking" {
+                expect!(
+                    kind == "thinking" && thinking.len() == 1,
+                    "the last row is not Thinking; {}",
+                    describe(world)
+                );
+                let row = drawn(world, "thinkingRow")?;
+                let brick = timeline_brick(world)?;
+                let label = brick.text_of(world, row, "label");
+                expect!(label == "Thinking", "the live row reads \"{label}\"");
+                return Ok(());
+            }
+            // What the call is doing ("Running bun") or did ("Ran bun").
+            let verb = if c[0] == "what that call is doing" {
+                "Running "
+            } else {
+                "Ran "
+            };
+            expect!(
+                kind == "work" && thinking.is_empty(),
+                "the last row is not the call; {}",
+                describe(world)
+            );
+            let label = text(&last_call(world)?["label"]);
+            expect!(label.starts_with(verb), "the live row reads \"{label}\"");
+            draws(world, &label)?;
+            let brick = timeline_brick(world)?;
+            expect!(
+                brick.find_visible(world, "thinkingRow")?.is_none(),
+                "the phone draws a Thinking row too"
+            );
+            Ok(())
+        },
+    );
 }

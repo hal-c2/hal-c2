@@ -432,8 +432,11 @@ pub fn register(steps: &mut Steps) {
     // The thread open, beside the list on a wide window; its own page on a
     // phone, from the list.
     steps.surface_step(&format!("the user is reading {Q}"), |world, c, _| {
-        if !world.is_open() || world.state("connection")["phase"] != "connected" {
+        if world.state("connection")["phase"] != "connected" {
             pair_with_environment(world, true)?;
+        } else {
+            // Connected by the scenario's background: the app only opens.
+            world.open()?;
         }
         let id = have_thread(world, &c[0]);
         if world.find("phoneLayout").is_some() && world.find("homeScreen").is_none() {
