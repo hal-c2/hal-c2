@@ -66,6 +66,9 @@ ShellWindow {
     // AppKit keeps the traffic lights, window corners and resizing; the shell
     // draws under its transparent title bar and treats it as the top band.
     flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
+    // AppKit would draw the title over the toolbar; Qt has no way to hide
+    // it alone, so under the title bar the window goes untitled.
+    title: root.underTitleBar ? "" : (root.route !== null && root.route.title ? qsTr("%1 — %2").arg(root.route.title).arg(root.appName) : root.appName)
     height: 860
     width: 1360
 
@@ -92,12 +95,19 @@ ShellWindow {
         property string glyph
 
         Accessible.name: text
-        ToolTip.delay: 500
-        ToolTip.text: text
-        ToolTip.visible: hovered || visualFocus
         flat: true
         implicitWidth: 32
         implicitHeight: 28
+
+        // Below the button, as a Mac toolbar's are: Qt's default goes above,
+        // which in the title band is off the top of the window.
+        ToolTip {
+            delay: 500
+            text: toolbarButton.text
+            visible: toolbarButton.hovered || toolbarButton.visualFocus
+            x: Math.round((toolbarButton.width - width) / 2)
+            y: toolbarButton.height + 6
+        }
 
         contentItem: Item {
             ShellIcon {
