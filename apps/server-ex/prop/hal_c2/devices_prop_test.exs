@@ -366,4 +366,35 @@ defmodule HalC2.DevicesPropTest do
       30_000 -> raise "no devices state matched"
     end
   end
+
+  # Agent access (`HalC2.Devices.agent_access?/1`) over a resolved settings
+  # document: a plugin recorded off refuses whatever else the document says;
+  # a boolean top-level value (a project's resolved override, or the old key
+  # before the migration) decides; otherwise the plugin's own setting does,
+  # and anything that is not exactly true is off.
+  property "agent access is the override's, else the plugin setting's, and never the plugin off's",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {plugin_on, top, own} <-
+             {oneof([true, false, nil]), oneof([true, false, nil, "yes"]),
+              oneof([true, false, nil, 1])} do
+      plugin =
+        %{"settings" => if(own == nil, do: %{}, else: %{"agentAccessEnabled" => own})}
+        |> then(fn p -> if plugin_on == nil, do: p, else: Map.put(p, "enabled", plugin_on) end)
+
+      settings =
+        %{"plugins" => %{"devices" => plugin}}
+        |> then(fn s ->
+          if top == nil, do: s, else: Map.put(s, "enableAgentDeviceAccess", top)
+        end)
+
+      expected =
+        cond do
+          plugin_on == false -> false
+          is_boolean(top) -> top
+          true -> own == true
+        end
+
+      Devices.agent_access?(settings) == expected
+    end
+  end
 end
