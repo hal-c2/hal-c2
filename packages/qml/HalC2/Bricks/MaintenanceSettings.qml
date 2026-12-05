@@ -6,7 +6,7 @@ import QtQuick.Layouts
 import HalC2.Shell
 
 // Settings → Maintenance, in a client that maintains its environments itself
-// (`maintenance`, apps/mobile-qt's Maintenance): each machine's HAL-C2
+// (`maintenance`, apps/mobile-ljos's maintenance): each machine's HAL-C2
 // version, the newest release on its channel and the update to it, and its
 // enabled providers with theirs. A machine the client cannot operate says why
 // instead. Providers and permissions are read while the page shows.

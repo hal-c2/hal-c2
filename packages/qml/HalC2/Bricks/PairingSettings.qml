@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import HalC2.Shell
 
 // Settings → Pairing, in a client that paired itself with its environments
-// (`pairing`, apps/mobile-qt's Pairing): which environment the shell connects
+// (`pairing`, apps/mobile-ljos's pairing): which environment the shell connects
 // to and how that connection stands, the others paired beside it
 // (SavedEnvironmentsGroup), the way to pair with one more (`pairing.add`, the
 // client's own pairing screen), and the way out of each, which asks first

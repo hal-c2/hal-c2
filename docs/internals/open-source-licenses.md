@@ -3,11 +3,9 @@
 License notices are generated independently for each client that ships them. The Ljós desktop
 stages its own beside its binary (`apps/desktop-ljos/scripts/third-party-licenses.ts`).
 
-- The Qt mobile client compiles its manifest into the binary when an APK is built
-  (`apps/mobile-qt/cmake/Licenses.cmake`), since an APK has no directory beside the binary. It holds
-  the `mobile-qt` custom notices and no packages: what an APK ships is native code (Qt, OpenSSL, the
-  NDK's C++ library, the libraries Qt's Android activity is built with) and the icons, so writing it
-  needs no installed npm packages.
+- The phone (mobile-ljos) has no manifest yet. The custom notices tagged `mobile-ljos` are what
+  it ships of the shared ones; an APK has no directory beside the binary, so its manifest will
+  have to be compiled in.
 
 No path depends on the connected environment or an RPC.
 
@@ -15,7 +13,7 @@ No path depends on the connected environment or an RPC.
 
 The generator follows installed production and optional dependencies, including dependencies of
 workspace packages, and omits first-party `@hal-c2/*` packages. The Ljós desktop's manifest starts
-from the `packages/cursor-acp` package manifest and its Cargo.lock; the mobile manifest starts from none.
+from the `packages/cursor-acp` package manifest and its Cargo.lock.
 
 The build fails when a collected package has no distributable license identifier or contains no
 license or notice text. Generated notices use license templates from the pinned SPDX License List.
@@ -28,7 +26,7 @@ preventing incomplete release artifacts.
 
 The repository-level `third-party-licenses.config.json` holds manually maintained exceptions for
 all clients. Add an entry to `customNotices` for adapted icons, fonts, media, native modules, or
-another asset that did not come from an npm package. The clients are `desktop-ljos` and `mobile-qt`:
+another asset that did not come from an npm package. The clients are `desktop-ljos` and `mobile-ljos`:
 
 ```json
 {
@@ -41,7 +39,7 @@ another asset that did not come from an npm package. The clients are `desktop-lj
     }
   ],
   "sourceUrl": "https://example.com/source",
-  "bundles": ["assets", "mobile-qt"]
+  "bundles": ["assets", "mobile-ljos"]
 }
 ```
 

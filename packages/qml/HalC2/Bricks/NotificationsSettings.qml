@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import HalC2.Shell
 
 // Settings → Notifications, in a client that receives its MC's pushes
-// (`notifications`, apps/mobile-qt's Notifications): alerts on this device,
+// (`notifications`, apps/mobile-ljos's notifications): alerts on this device,
 // which UnifiedPush distributor carries them, the ongoing activity card, and
 // quiet hours. The system owns the permission, so turning alerts off opens
 // its settings.

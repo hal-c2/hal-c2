@@ -1,20 +1,19 @@
 # mobile-ljos
 
-The phone app on [Ljós](https://github.com/hal-c2/ljos-ui): mobile-qt's
-`HalC2.Mobile` (`MobileShell.qml`, in `apps/mobile-qt/qml`) over
+The phone app on [Ljós](https://github.com/hal-c2/ljos-ui):
+`HalC2.Mobile` (`MobileShell.qml`, in `packages/qml/HalC2/Mobile`) over
 desktop-ljos's Rust shell, controllers and MC client
-(`apps/desktop-ljos/shell`, `apps/desktop-ljos/mc`), as mobile-qt is
-the shared Qt shell with another root. It runs on Android (below), and as
-a window on Linux (and macOS where it costs nothing) to develop and test
-the phone's QML. Why the phone is shaped as it is:
-`docs/internals/mobile-qt.md`.
+(`apps/desktop-ljos/shell`, `apps/desktop-ljos/mc`): the desktop's shell
+with another root. It runs on Android (below), and as a window on Linux
+(and macOS where it costs nothing) to develop and test the phone's QML.
+Why the phone is shaped as it is: `docs/internals/mobile.md`.
 
 - `src/main.rs` is the thin binary (`hal-c2-mobile-ljos`): it registers
   desktop-ljos's `HalC2.Shell`, starts its controllers with the phone's
   beside them, and loads `qml/Main.qml` (the phone's root) instead of the
   desktop's.
-- `src/` is what is the phone's alone, each naming the mobile-qt C++ it
-  ports or stands in for: `pairing.rs` (Pairing, ported: the pairing
+- `src/` is what is the phone's alone, each naming the Qt client's C++
+  it ports or stands in for: `pairing.rs` (Pairing, ported: the pairing
   screen's exchange, `pairing.json`, environments beside the first),
   `scanner.rs` with `scan_camera.rs` and `qr_reader.rs` (Scanner,
   ScanCamera and QrReader, ported; the device's camera frames wait
@@ -36,12 +35,11 @@ the phone's QML. Why the phone is shaped as it is:
 
 The crate is its own cargo workspace beside desktop-ljos's (a member
 outside that root cannot inherit from it), so its Ljós pin is spelled out
-in `Cargo.toml` and follows desktop-ljos's when it moves. The phone's QML
-is read where it lives (`apps/mobile-qt/qml`), so both clients show the
-same files; the bricks are the shared ones in packages/qml.
+in `Cargo.toml` and follows desktop-ljos's when it moves. The phone's QML,
+`HalC2.Mobile`, lives beside the bricks in packages/qml.
 
 As desktop-ljos, the app runs the QML its `build.rs` compiled into it
-(its pack: the bricks, `qml/` and mobile-qt's `HalC2.Mobile`), with the
+(its pack: packages/qml's bricks and `HalC2.Mobile`, and `qml/`), with the
 user's `<config>/qml` and `<config>/shell.qml` laid over it; `qml/Main.qml`
 is a ShellLoader of `shell.qml`, else the built-in `MobileShell`. A build
 with `--features dev-qml` compiles the checkout's directories at
@@ -55,14 +53,14 @@ on disk, on a phone either.
 Ljós needs rustc 1.98; `mise.toml` here pins it, as desktop-ljos's does.
 
 ```sh
-mise run mobile-ljos            # the window; pairs with the running MC the first time
+mise run mobile                 # the window; pairs with the running MC the first time
 mise run mobile-ljos:check      # compile every phone QML file; fails when one does not
 mise run mobile-ljos:render     # .hal-c2/mobile-ljos.png without a window
 mise run mobile-ljos:render -- --size 412x915 --home-dir <dir>
 ```
 
-The phone pairs itself, as mobile-qt does: no host and no MC of its own.
-`mise run mobile-ljos` spends a pairing link from the running MC
+The phone pairs itself: no host and no MC of its own.
+`mise run mobile` spends a pairing link from the running MC
 (`mise run mc:pair`) the first time, as entering it in the app does, and
 opens the remembered environment after that; `--url LINK` pairs with
 another, and a `hal-c2://pair?...` argument is shown on the pairing
@@ -85,7 +83,7 @@ the library with cargo-ndk and packs it into Ljós's Android template, as
 `io.github.halc2.mobile`, labelled HAL-C2.
 
 ```sh
-mise run mobile-ljos:android                        # build; install and start on the one device attached
+mise run mobile:android                             # build; install and start on the one device attached
 mise run mobile-ljos:android -- --abi x86_64        # an emulator's ABI only
 mise run mobile-ljos:android -- --mcp inspect       # with Ljós's inspector; then ljos android connect
 ```
@@ -113,7 +111,8 @@ icons, and a release-signed package (with #1632's signing decision).
 
 ```sh
 cd apps/mobile-ljos && mise exec -- cargo test -p hal_c2_mobile
-mise run features:mobile-ljos -- mobile/pairing-and-environments.feature
+mise run features:mobile -- mobile/pairing-and-environments.feature
+mise run prop:mobile                                   # the property tests alone
 ```
 
 The unit and property tests cover the phone's own state machines (the
@@ -121,6 +120,4 @@ pairing's phases, the terminal's key row and chosen lines, the resume
 decision). The features harness (`tests/features/`, in desktop-ljos's
 shape: `main.rs`, a World that is a phone with touch steps, and a
 RATCHET) runs `@mobile` scenarios headlessly; what it passes is what the
-RATCHET holds, and the rest reports the steps it waits for — pairing
-with a real environment's rows wants the fake pairable MC mobile-qt has,
-which is its next piece.
+RATCHET holds, and the rest reports the steps it waits for.

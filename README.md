@@ -41,8 +41,8 @@ We have a qml desktop app which allows for customising your app as much as you w
   the QML bricks in [`packages/qml`](./packages/qml). Its QML can be rearranged and themed
   live from `~/.config/hal-c2/shell/`.
 - **The TUI** is QML too, rendered in the terminal by OpenTUI, in [`apps/tui`](./apps/tui).
-- **The phone app** is the desktop's QML with a phone layout, in
-  [`apps/mobile-qt`](./apps/mobile-qt). Android first.
+- **The phone app** is the desktop's shell and QML with a phone layout, on Ljós, in
+  [`apps/mobile-ljos`](./apps/mobile-ljos). Android first.
 - **Plugins** under [`plugins/`](./plugins) extend the MC and the clients. See
   [Plugins](./docs/user/plugins.md).
 
@@ -55,20 +55,20 @@ in [`mise.toml`](./mise.toml). Besides mise you need:
 
 - `vp`, the [Vite+](https://viteplus.dev/guide/) CLI, which installs the TUI's packages:
   `curl -fsSL https://vite.plus | bash`.
-- For the phone app: Qt 6.9+ and cmake from your system package manager. The phone's
-  [README](./apps/mobile-qt/README.md) lists the Qt modules and the optional FFmpeg.
+- For the desktop and the phone app: [rustup](https://rustup.rs). The phone's
+  [README](./apps/mobile-ljos/README.md) lists what its Android build needs.
 
 ```sh
 mise install          # Erlang, Elixir, Node and Bun
 mise run install      # the TUI's packages and the MC's Elixir deps
-mise run deps:check   # what is installed and what is missing, Qt and cmake included
+mise run deps:check   # what is installed and what is missing
 ```
 
 Then start the MC and a client against it:
 
 ```sh
 mise run mc           # terminal 1: the MC in the foreground, on 127.0.0.1:3780
-mise run desktop      # terminal 2: build the Qt desktop, pair it with that MC, launch it
+mise run desktop      # terminal 2: build the desktop, pair it with that MC, launch it
 mise run tui          # or the terminal client on the same MC
 mise run mobile       # or the phone app, in a window on this machine
 ```
@@ -134,7 +134,7 @@ Behaviour is specified as Gherkin under [`features/`](./features) (read its
 mise run features:mc threads/*.feature   # MC scenarios, by glob relative to features/
 mise run features:tui tui/*.feature      # TUI scenarios
 mise run features:desktop                # the desktop's native and QML tests
-mise run features:mobile                 # the phone app's tests
+mise run features:mobile                 # the phone app's scenarios
 ```
 
 [docs/operations/development.md](./docs/operations/development.md) has the rest: state and ports,

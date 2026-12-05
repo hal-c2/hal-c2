@@ -1,6 +1,6 @@
 name: mobile-ljos
 
-# The phone shell on Ljós (apps/mobile-ljos): mobile-qt's QML over
+# The phone shell on Ljós (apps/mobile-ljos): HalC2.Mobile over
 # desktop-ljos's shell, in a Cargo workspace of its own. Its jobs build in
 # desktop-ljos's target directory, restored from desktop-ljos.yml's `test`
 # cache (the two lockfiles pin the same crates), so only the phone's own
@@ -18,7 +18,6 @@ on:
       # phone's QML it compiles, and the scenarios its RATCHET holds.
       - "apps/desktop-ljos/**"
       - "packages/qml/**"
-      - "apps/mobile-qt/qml/**"
       - "features/**"
       - ".github/workflows/mobile-ljos.yml"
   pull_request:

@@ -85,15 +85,15 @@ var sections = [
       settings: [{ title: "Load balancing", targetId: "load-balancing", requires: "loadBalancing",
                    keywords: "automatic machine environment resources cpu memory capacity preference weight shared projects" }],
       keywords: "connections pairing link code clients revoke access remote" },
-    // Only a client that receives its MC's pushes (apps/mobile-qt) publishes `notifications`.
+    // Only a client that receives its MC's pushes (apps/mobile-ljos) publishes `notifications`.
     { to: "/settings/notifications", label: "Notifications", brick: "NotificationsSettings", requires: "notifications",
       detail: "Alerts, ongoing agent activity and quiet hours",
       keywords: "notifications notification alerts push unifiedpush ntfy distributor live activity ongoing card lock screen live update quiet hours do not disturb permission" },
-    // Only a client that paired itself (apps/mobile-qt) publishes `pairing`.
+    // Only a client that paired itself (apps/mobile-ljos) publishes `pairing`.
     { to: "/settings/pairing", label: "Pairing", brick: "PairingSettings", requires: "pairing",
       detail: "The environment this device is paired with",
       keywords: "pairing paired environment machine address connection forget unpair sign out disconnect this device" },
-    // Only a client that maintains its environments itself (apps/mobile-qt) publishes `maintenance`.
+    // Only a client that maintains its environments itself (apps/mobile-ljos) publishes `maintenance`.
     { to: "/settings/maintenance", label: "Maintenance", brick: "MaintenanceSettings", requires: "maintenance",
       detail: "Environment and provider updates",
       keywords: "maintenance update updates upgrade version release channel server environment provider providers refresh codex claude" },

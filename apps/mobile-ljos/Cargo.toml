@@ -6,7 +6,7 @@
 
 [package]
 name = "hal_c2_mobile"
-description = "The HAL-C2 phone shell on Ljós: mobile-qt's HalC2.Mobile over desktop-ljos's HalC2.Shell."
+description = "The HAL-C2 phone shell on Ljós: HalC2.Mobile over desktop-ljos's HalC2.Shell."
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.98"
@@ -51,7 +51,7 @@ dev-qml = ["hal_c2_shell/dev-qml", "ljos/dev-qml"]
 [dependencies]
 # The desktop shell as it is: its controllers, its MC client and the
 # native HalC2.Shell under the bricks. The phone adds its own controllers
-# (src/) and its QML root (qml/, over apps/mobile-qt/qml).
+# (src/) and its QML entry (qml/, over packages/qml).
 hal_c2_shell = { path = "../desktop-ljos/shell" }
 hal_c2_mc = { path = "../desktop-ljos/mc" }
 # The app, its window and `--render`, as the desktop shell's main uses
