@@ -754,38 +754,6 @@ fn the_health_interval_saves_and_resets() {
     assert_eq!(page(&hub)["health"]["seconds"], preset);
 }
 
-#[test]
-fn a_hub_is_named_after_its_host_and_removed_by_its_id() {
-    let (hub, _dir) = codex_and_claude();
-    hub.dispatch(
-        "providerSettings.addHub",
-        json!({"url": "https://proxy.example:8317", "key": ""}),
-    );
-    assert_eq!(writes(&hub), 0);
-    hub.dispatch(
-        "providerSettings.addHub",
-        json!({"url": "https://proxy.example:8317", "key": "k-1"}),
-    );
-    let sources = written(&hub)["usageLimitSources"].clone();
-    let (id, saved) = sources.as_object().unwrap().iter().next().unwrap();
-    assert_eq!(
-        saved,
-        &json!({"kind": "cliproxy", "url": "https://proxy.example:8317",
-                "managementKey": "k-1", "enabled": true})
-    );
-    let id = id.clone();
-    accept_write(&hub, 2);
-    let hubs = &page(&hub)["hubs"];
-    assert_eq!(hubs[0]["label"], "proxy.example:8317");
-    assert_eq!(
-        hubs[0]["description"],
-        "CLI Proxy · https://proxy.example:8317"
-    );
-
-    hub.dispatch("providerSettings.removeHub", json!({"id": id}));
-    assert_eq!(written(&hub)["usageLimitSources"], json!({}));
-}
-
 // ---- Sign-in ---------------------------------------------------------------
 
 #[test]

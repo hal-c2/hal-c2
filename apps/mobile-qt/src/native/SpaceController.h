@@ -376,7 +376,8 @@ private:
 //   trash    {id, title, trashedAt}: trashed pages, the latest first
 //   blocks   {id, kind, text, level, checked, linkedPageId, linkedTitle,
 //            byAgent, openComments, imageId, imageState, imageUrl, imageWidth,
-//            imageHeight}: the page's blocks by their `order`; level is a
+//            imageHeight, revision, editSummary, conflictText,
+//            conflictSummary}: the page's blocks by their `order`; level is a
 //            heading's, 1 to 6 (2 when the MC sends none); imageState is
 //            shown, trashed or deleted on an image block, else ""
 //   comments {id, blockId, blockText, blockGone, body, resolved, byAgent,
@@ -699,7 +700,9 @@ private:
 // {pageId}` (the file in the Files tab of the project's latest thread),
 // `space.block.insert {pageId, kind, text, checked, linkedPageId, imageId, afterBlockId}`
 // (afterBlockId: "" first, absent last), `space.block.visualize {pageId, request,
-// blockId (the chart it replaces), afterBlockId}`, `space.block.update {blockId, text}`,
+// blockId (the chart it replaces), afterBlockId}`, `space.block.update {blockId, text,
+// baseRevision, baseText}`, `space.block.resolveConflict {blockId, text (the other
+// edit's words, absent to keep the block's)}`,
 // `space.block.setChecked {blockId, checked}`, `space.block.move {blockId,
 // afterBlockId}`, `space.block.delete {blockId}`, `space.comment.add {pageId,
 // blockId, body}`, `space.comment.resolve {commentId}`, `space.comment.reopen

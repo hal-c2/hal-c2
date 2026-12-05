@@ -1733,41 +1733,6 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
-    // A hub the user added, its key sealed on the MC, its account in limits.
-    steps.step(&format!("a hub {Q}"), |world, c, _| {
-        let config = fake_config(&mut world.mc);
-        config.settings.insert(
-            "usageLimitSources".into(),
-            json!({"team-hub": {
-                "kind": "cliproxy",
-                "label": c[0],
-                "url": "https://hub.example",
-                "managementKey": "••••••",
-                "enabled": true,
-            }}),
-        );
-        config
-            .secrets
-            .insert("hub/team-hub".into(), "hub-key".into());
-        let account = hub_account(world, "", false);
-        set_hub(world, &c[0], vec![account], "");
-        show_usage(world, "limits", 0)?;
-        world.wait_for_with(
-            |w| !codex_accounts(w).is_empty(),
-            |w| {
-                format!(
-                    "the hub's account in limits; the page is {}",
-                    show(&usage(w))
-                )
-            },
-        )
-    });
-    steps.step("its accounts leave limits", |world, _, _| {
-        world.wait_for_with(
-            |w| codex_accounts(w).is_empty(),
-            |w| format!("no hub account in limits; the page is {}", show(&usage(w))),
-        )
-    });
     steps.step("the credit is spent through the hub", |world, _, _| {
         world.wait_for("a credit to be spent", |w| {
             !recorded(w).redeemed().is_empty()

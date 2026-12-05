@@ -273,6 +273,10 @@ defmodule HalC2.Space do
   def edit_block(space_id, id, changes, author \\ @user),
     do: transact(space_id, &Blocks.edit(&1, id, changes, author))
 
+  @doc "Settles a block's conflict with chosen words, as `Blocks.resolve_conflict/4`."
+  def resolve_block_conflict(space_id, id, resolution, author \\ @user),
+    do: transact(space_id, &Blocks.resolve_conflict(&1, id, resolution, author))
+
   def edit_table(space_id, id, edit, author \\ @user),
     do: transact(space_id, &Blocks.edit_table(&1, id, edit, author))
 

@@ -83,7 +83,17 @@ defmodule HalC2.Space.History do
   """
   def restore(state, page_id, version, author, at \\ Entities.now()) do
     with {:ok, page} <- Pages.fetch_live(state, page_id) do
-      stamp = &Map.merge(&1, %{"updatedBy" => author, "updatedAt" => at})
+      # A restore is a new edit of each block it writes: a new revision, and
+      # no conflict a version (or the present) was carrying comes back.
+      stamp = fn block ->
+        block
+        |> Map.delete("conflict")
+        |> Map.merge(%{
+          "updatedBy" => author,
+          "updatedAt" => at,
+          "revision" => (block["revision"] || 0) + 1
+        })
+      end
 
       current =
         for block <- Space.Blocks.of_page(state, page_id),
@@ -103,7 +113,11 @@ defmodule HalC2.Space.History do
 
             now ->
               next = now |> Map.drop(@content) |> Map.merge(Map.take(block, @content))
-              if next == now, do: [], else: [{"block", now["id"], Patch.diff(now, stamp.(next))}]
+
+              # Words that already match still settle a pending conflict.
+              if next == now and is_nil(now["conflict"]),
+                do: [],
+                else: [{"block", now["id"], Patch.diff(now, stamp.(next))}]
           end
         end)
 

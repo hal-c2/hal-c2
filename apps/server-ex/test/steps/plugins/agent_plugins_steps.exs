@@ -272,7 +272,10 @@ defmodule HalC2.Steps.Plugins.Fixtures do
     "ntfy" => "NotificationChannel",
     "broken" => "NotificationChannel",
     "local-llama" => "TextGeneration",
-    "parrot" => "SpeechBackend"
+    "parrot" => "SpeechBackend",
+    "acme-limits" => "UsageLimitSource",
+    "other-limits" => "UsageLimitSource",
+    "broken-limits" => "UsageLimitSource"
   }
 
   @api %{"old-host" => 0, "future-tools" => 2}
@@ -284,6 +287,7 @@ defmodule HalC2.Steps.Plugins.Fixtures do
   def kind("notification channel"), do: "notificationChannel"
   def kind("text-generation backend"), do: "textGeneration"
   def kind("speech backend"), do: "speechBackend"
+  def kind("usage limit source"), do: "usageLimitSource"
 
   @doc "The fixture's plugin module."
   def module(id),
@@ -503,6 +507,56 @@ defmodule HalC2.Steps.Plugins.Fixtures do
 
         {:ok, %{"text" => "run the tests", "language" => recording["language"] || "en"}}
       end
+    """
+  end
+
+  defp callbacks(id) when id in ["acme-limits", "other-limits"] do
+    """
+      def usage_limit_sources(_settings) do
+        if probe = Process.whereis(:hal_c2_plugin_probe),
+          do: send(probe, {:limits_read, #{inspect(id)}})
+
+        {:ok,
+         [
+           %{
+             "id" => #{inspect(id <> "-source")},
+             "label" => #{inspect(id)},
+             "accounts" => [
+               %{
+                 "id" => #{inspect(id <> "-account")},
+                 "driver" => "codex",
+                 "email" => #{inspect(id <> "@example.com")},
+                 "usageLimits" => %{
+                   "checkedAt" => "2026-09-24T15:00:00.000Z",
+                   "windows" => [
+                     %{
+                       "id" => "primary",
+                       "kind" => "session",
+                       "label" => "Session",
+                       "usedPercent" => 10,
+                       "windowDurationMins" => 300
+                     }
+                   ],
+                   "resetCredits" => %{"availableCount" => 1, "nextCreditId" => "credit-1"}
+                 }
+               }
+             ]
+           }
+         ]}
+      end
+
+      def consume_reset_credit(source_id, account_id, credit_id, _settings) do
+        if probe = Process.whereis(:hal_c2_plugin_probe),
+          do: send(probe, {:credit_redeemed, #{inspect(id)}, source_id, account_id, credit_id})
+
+        {:ok, %{"outcome" => "reset"}}
+      end
+    """
+  end
+
+  defp callbacks("broken-limits") do
+    ~S"""
+      def usage_limit_sources(_settings), do: raise("the limits service is down")
     """
   end
 

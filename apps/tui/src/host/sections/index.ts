@@ -20,7 +20,6 @@ import { pullRequestWakesSection } from "./pullRequestWakes.ts";
 import { subagentsSection } from "./subagents.ts";
 import { updatesSection } from "./updates.ts";
 import { usageSection } from "./usage.ts";
-import { usageHubsSection } from "./usageHubs.ts";
 import { usageLimitsSection } from "./usageLimits.ts";
 
 export function registerSettingsSections(
@@ -67,7 +66,6 @@ export function registerSettingsSections(
   sections.register("plugins", (host) => pluginsSection(host, options.plugins));
   sections.register("usage", usageSection);
   sections.register("usageLimits", usageLimitsSection);
-  sections.register("usageHubs", usageHubsSection);
   sections.register("updates", (host) =>
     updatesSection(host, { appVersion: options.appVersion, updated: options.serverUpdated }),
   );

@@ -358,6 +358,15 @@ impl History {
             );
             row.insert("byAgent".into(), json!(by_agent(block.get("updatedBy"))));
             row.insert("openComments".into(), json!(0));
+            // A version's blocks carry no live conflict to settle; the roles
+            // are the page's, so they are said plainly.
+            row.insert(
+                "revision".into(),
+                json!(block.get("revision").and_then(Value::as_i64).unwrap_or(0)),
+            );
+            row.insert("editSummary".into(), json!(text(block, "editSummary")));
+            row.insert("conflictText".into(), json!(""));
+            row.insert("conflictSummary".into(), json!(""));
             row.insert(
                 "chart".into(),
                 block.get("chart").cloned().unwrap_or_else(|| json!({})),
