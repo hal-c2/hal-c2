@@ -1005,6 +1005,63 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
                "Accept: application/json"
     end
 
+    test "a header's whole value is masked, however many words it has" do
+      for cmd <- [
+            ~s(curl -H 'Authorization: Digest username="a", realm="b", nonce="hunter2"' https://api.example.com/x),
+            ~s(curl -H "Authorization: Digest username=\\"a\\", realm=\\"b\\", nonce=\\"hunter2\\"" https://api.example.com/x),
+            ~s(http https://api.example.com/x Authorization:Digest username="a", realm="b", nonce="hunter2"),
+            "curl -H 'X-Custom-Token: one two hunter2' https://api.example.com/x",
+            "http https://api.example.com/x X-Api-Key:one two hunter2"
+          ] do
+        text = digest(cmd)
+        refute text =~ "hunter2", "#{inspect(cmd)} showed #{inspect(text)}"
+        refute text =~ "realm", "#{inspect(cmd)} showed #{inspect(text)}"
+      end
+
+      # What follows the header is kept: the rest of the command after a quoted one,
+      # from the next flag after an unquoted one.
+      assert digest(
+               "curl -H 'X-Custom-Token: one two hunter2' --compressed https://api.example.com/x"
+             ) =~ "curl -H 'X-Custom-Token: …' --compressed https://api.example.com/x"
+
+      assert digest("http https://api.example.com/x X-Api-Key:one two hunter2 --check-status") =~
+               "http https://api.example.com/x X-Api-Key:… --check-status"
+    end
+
+    test "-u and -p are masked only for the programs that take a credential there" do
+      for {cmd, shown} <- [
+            {"mysql -u root -phunter2 app", "mysql -u root -p… app"},
+            {"mysqldump -u root -phunter2 app", "mysqldump -u root -p… app"},
+            {"docker exec db mariadb -u root -phunter2", "mariadb -u root -p…"},
+            {"curl -u user:hunter2 https://api.example.com/x",
+             "curl -u … https://api.example.com/x"},
+            {"curl -fsS --user user:hunter2 https://x.example.com",
+             "curl -fsS --user … https://"},
+            {"/usr/bin/curl -uuser:hunter2 https://x.example.com", "/usr/bin/curl -u… https://"},
+            {"lftp -u user,hunter2 ftp.example.com", "lftp -u … ftp.example.com"},
+            {"sshpass -p hunter2 ssh host", "sshpass -p … ssh host"}
+          ] do
+        text = digest(cmd)
+        refute text =~ "hunter2", "#{inspect(cmd)} showed #{inspect(text)}"
+        assert text =~ shown, "#{inspect(cmd)} showed #{inspect(text)}"
+      end
+
+      # Elsewhere they are other flags, and their values tell the commands apart.
+      for cmd <- [
+            "sort -u names.txt",
+            "ssh -p2222 host",
+            "docker compose run -u 1000 app",
+            "docker run -u 1000:1000 image",
+            "mysql -u alice app",
+            "mysql -p app; ls -p2 x",
+            "psql -U alice -W app"
+          ] do
+        assert digest(cmd) =~ cmd
+      end
+
+      refute digest("mysql -u alice app") == digest("mysql -u bob app")
+    end
+
     test "ends a heredoc where the shell does, and hides the rest when nothing ends it" do
       for cmd <- [
             # Any word is a delimiter.
