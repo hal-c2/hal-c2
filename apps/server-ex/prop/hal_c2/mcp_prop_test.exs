@@ -8,8 +8,12 @@ defmodule HalC2.McpPropTest do
   durable program; `reattach_restart` takes the MC down with those programs saving as
   they go, after the server's table went, and the next MC restores what they saved —
   never a credential revoked since the save before; `break_tombstone` makes a program's
-  record of revocations unwritable or unreadable, and the program then restores none
-  once a revocation missed it, or at all when unreadable). Code loaded over the
+  record of revocations unwritable, unreadable, or its whole dir read-only (`:frozen`),
+  and `heal` undoes it. A program then restores none once a revocation missed it; while
+  unreadable, none until a later restore can read it, its saves keeping them meanwhile;
+  and while frozen, the revocation waits in memory, kept out of every save until one
+  can write it. An MC stopping before then is the gap `Durable.revoked/2` names, so a
+  reattach waits for it). Code loaded over the
   running server (`reload`, a `code_change` as a release upgrade runs) and a server
   whose sessions table was never made (`lose_sessions_table`, as one started
   before sessions were kept) must not break the handshake: sessions are lost,
@@ -41,6 +45,7 @@ defmodule HalC2.McpPropTest do
         HalC2.Prop.start_services([
           {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
           HalC2.Streams,
+          Durable,
           HalC2.Mcp
         ])
 
@@ -50,6 +55,7 @@ defmodule HalC2.McpPropTest do
         Process.put(:mcp_registry, registry)
         {history, state, result} = run_commands(__MODULE__, cmds)
         Enum.each(programs(), fn {_thread, pid} -> Agent.stop(pid) end)
+        heal_all()
         Agent.stop(registry)
         HalC2.Prop.stop_services()
 
@@ -138,12 +144,14 @@ defmodule HalC2.McpPropTest do
   def restart do
     Enum.each(programs(), fn {_thread, pid} -> Agent.stop(pid) end)
     Agent.update(registry(), &%{&1 | programs: %{}})
-    HalC2.Prop.restart_service(HalC2.Mcp)
+    heal_all()
+    HalC2.Prop.restart_service(HalC2.Mcp, fn -> HalC2.Prop.restart_service(Durable) end)
   end
 
   defp programs, do: Agent.get(registry(), & &1.programs)
 
-  # A durable program of `thread` checkpoints: its runtime saves, with the server up.
+  # A durable program of `thread` checkpoints: its runtime saves, with the server up,
+  # answering whose credentials the save on disk holds.
   # Each program is an Agent holding its runtime's state and dir, so what `Durable`
   # keeps in the runtime's process stays in it.
   def save(thread) do
@@ -153,18 +161,32 @@ defmodule HalC2.McpPropTest do
           Agent.update(registry(), &put_in(&1.programs[thread], pid))
         end)
 
-    Agent.update(pid, fn {state, dir} ->
+    Agent.get_and_update(pid, fn {state, dir} ->
       point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
-      {Durable.checkpoint(point, __MODULE__, state, & &1), dir}
+      state = Durable.checkpoint(point, __MODULE__, state, & &1)
+      {saved(dir), {state, dir}}
     end)
   end
 
+  # Whose credentials a program's save on disk holds.
+  defp saved(dir) do
+    case File.read(Path.join(dir, "snapshot")) do
+      {:ok, binary} ->
+        MapSet.new(:erlang.binary_to_term(binary).mcp, fn {_, c, _} ->
+          {c.thread_id, c.instance}
+        end)
+
+      {:error, _} ->
+        MapSet.new()
+    end
+  end
+
   # The MC stops with its durable programs: each runtime saves again on the way down,
-  # after the server (and its table) went, and the next MC reattaches to it, restoring
-  # the credentials that save holds.
+  # after the server (and its table) went, and the next MC, which remembers nothing of
+  # this one, reattaches to it, restoring the credentials that save holds. The programs
+  # run on.
   def reattach_restart do
     runtimes = Map.values(programs())
-    Agent.update(registry(), &%{&1 | programs: %{}})
 
     HalC2.Prop.restart_service(HalC2.Mcp, fn ->
       HalC2.Orchestration.Recovery.leaving(true)
@@ -172,6 +194,7 @@ defmodule HalC2.McpPropTest do
       Enum.each(runtimes, &leave/1)
 
       HalC2.Orchestration.Recovery.leaving(false)
+      HalC2.Prop.restart_service(Durable)
     end)
 
     Enum.each(runtimes, fn pid ->
@@ -182,8 +205,6 @@ defmodule HalC2.McpPropTest do
         receive(do: (:flush -> :ok), after: (0 -> :ok))
         {state, dir}
       end)
-
-      Agent.stop(pid)
     end)
   end
 
@@ -203,13 +224,37 @@ defmodule HalC2.McpPropTest do
     pid
   end
 
-  # The disk under a program's record of revocations fails: `:unwritable` (a full disk)
-  # or `:unreadable`.
+  # The disk under a program's record of revocations fails: `:unwritable` (a full disk),
+  # `:unreadable`, or `:frozen`, its whole dir read-only.
   def break_tombstone(thread, how) do
-    dir = Agent.get(programs()[thread], &elem(&1, 1))
+    dir = program_dir(thread)
+    heal_dir(dir)
     path = Path.join(dir, "revoked")
     unless File.exists?(path), do: File.write!(path, "")
-    File.chmod!(path, if(how == :unwritable, do: 0o444, else: 0o000))
+
+    case how do
+      :unwritable -> File.chmod!(path, 0o444)
+      :unreadable -> File.chmod!(path, 0o000)
+      :frozen -> with :ok <- File.chmod(path, 0o444), do: File.chmod!(dir, 0o555)
+    end
+  end
+
+  def heal(thread), do: heal_dir(program_dir(thread))
+
+  defp program_dir(thread), do: Agent.get(programs()[thread], &elem(&1, 1))
+
+  defp heal_dir(dir) do
+    File.chmod!(dir, 0o755)
+    path = Path.join(dir, "revoked")
+    if File.exists?(path), do: File.chmod!(path, 0o644), else: :ok
+  end
+
+  # So the scratch home can be removed, and an earlier program's dir takes revocations.
+  defp heal_all do
+    case File.ls(Durable.root()) do
+      {:ok, names} -> Enum.each(names, &heal_dir(Path.join(Durable.root(), &1)))
+      {:error, _} -> :ok
+    end
   end
 
   # --- the model -------------------------------------------------------------------
@@ -221,8 +266,11 @@ defmodule HalC2.McpPropTest do
       next: 1,
       kept: true,
       programs: %{},
+      last: %{},
+      held: %{},
       broken: %{},
-      dropped: MapSet.new()
+      dropped: MapSet.new(),
+      unsaved: MapSet.new()
     }
 
   defp caller, do: {oneof(@threads), oneof(@instances)}
@@ -240,10 +288,12 @@ defmodule HalC2.McpPropTest do
       {1, {:call, __MODULE__, :lose_sessions_table, []}},
       {1, {:call, __MODULE__, :reload, []}},
       {1, {:call, __MODULE__, :restart, []}},
-      {2, {:call, __MODULE__, :save, [oneof(@threads)]}},
-      {2, {:call, __MODULE__, :reattach_restart, []}},
+      {3, {:call, __MODULE__, :save, [oneof(@threads)]}},
+      {3, {:call, __MODULE__, :reattach_restart, []}},
       {3,
-       {:call, __MODULE__, :break_tombstone, [oneof(@threads), oneof([:unwritable, :unreadable])]}}
+       {:call, __MODULE__, :break_tombstone,
+        [oneof(@threads), oneof([:unwritable, :unreadable, :frozen])]}},
+      {2, {:call, __MODULE__, :heal, [oneof(@threads)]}}
     ])
   end
 
@@ -252,6 +302,14 @@ defmodule HalC2.McpPropTest do
 
   def precondition(state, {:call, _, :break_tombstone, [thread, _how]}),
     do: Map.has_key?(state.programs, thread)
+
+  def precondition(state, {:call, _, :heal, [thread]}),
+    do: Map.has_key?(state.programs, thread)
+
+  # The gap `Durable.revoked/2` leaves open: an MC that stops while a program's dir is
+  # still read-only leaves the revocation it holds in memory only.
+  def precondition(state, {:call, _, :reattach_restart, []}),
+    do: not Enum.any?(state.unsaved, &(state.broken[&1] == :frozen))
 
   def precondition(_state, _call), do: true
 
@@ -272,17 +330,34 @@ defmodule HalC2.McpPropTest do
   end
 
   # A revoked credential is gone for good: no program that saved it before restores it,
-  # and one whose record of it failed restores none.
+  # one whose record of it failed restores none, and one whose dir is read-only keeps
+  # it in memory until a save can record it. Credentials a program holds back go with
+  # any revocation of its thread.
   def next_state(state, _result, {:call, _, :revoke, [thread]}) do
-    missed? =
-      Map.has_key?(state.broken, thread) and Enum.any?(state.creds, &(elem(&1, 0) == thread))
+    revoked? =
+      Map.has_key?(state.programs, thread) and
+        (Enum.any?(state.creds, &(elem(&1, 0) == thread)) or
+           MapSet.size(Map.get(state.held, thread, MapSet.new())) > 0)
+
+    state =
+      case revoked? && state.broken[thread] do
+        how when how in [:unwritable, :unreadable] ->
+          %{state | dropped: MapSet.put(state.dropped, thread)}
+
+        :frozen ->
+          %{state | unsaved: MapSet.put(state.unsaved, thread)}
+
+        _recorded ->
+          state
+      end
 
     %{
       state
       | creds: MapSet.reject(state.creds, &(elem(&1, 0) == thread)),
-        dropped: if(missed?, do: MapSet.put(state.dropped, thread), else: state.dropped),
         sessions: Map.reject(state.sessions, fn {_, {t, _}} -> t == thread end),
-        programs: Map.new(state.programs, fn {t, saved} -> {t, forget(saved, thread)} end)
+        programs: Map.new(state.programs, fn {t, saved} -> {t, forget(saved, thread)} end),
+        last: Map.new(state.last, fn {t, kept} -> {t, forget(kept, thread)} end),
+        held: Map.delete(state.held, thread)
     }
   end
 
@@ -298,33 +373,62 @@ defmodule HalC2.McpPropTest do
         sessions: %{},
         kept: true,
         programs: %{},
+        last: %{},
+        held: %{},
         broken: %{},
-        dropped: MapSet.new()
+        dropped: MapSet.new(),
+        unsaved: MapSet.new()
     }
 
-  # A program saves the thread's live credentials.
-  def next_state(state, _result, {:call, _, :save, [thread]}),
-    do: put_in(state.programs[thread], MapSet.filter(state.creds, &(elem(&1, 0) == thread)))
+  # A program saves the thread's live credentials and those it holds back, unless its
+  # dir is read-only; its runtime keeps the live ones for its last save either way.
+  def next_state(state, _result, {:call, _, :save, [thread]}) do
+    state = settle(state, thread)
+    live = MapSet.filter(state.creds, &(elem(&1, 0) == thread))
+    state = put_in(state.last[thread], live)
+
+    if state.broken[thread] == :frozen,
+      do: state,
+      else: put_in(state.programs[thread], MapSet.union(live, held(state, thread)))
+  end
 
   def next_state(state, _result, {:call, _, :break_tombstone, [thread, how]}),
     do: put_in(state.broken[thread], how)
 
-  # The next MC holds what its reattached programs saved, and nothing else.
+  def next_state(state, _result, {:call, _, :heal, [thread]}),
+    do: %{state | broken: Map.delete(state.broken, thread)}
+
+  # Each program saves what its runtime kept on the way down, unless its dir is
+  # read-only; the next MC holds what they saved and can hand back, and nothing else.
   def next_state(state, _result, {:call, _, :reattach_restart, []}) do
-    creds =
-      for {thread, saved} <- state.programs,
-          thread not in state.dropped and state.broken[thread] != :unreadable,
-          reduce: MapSet.new(),
-          do: (acc -> MapSet.union(acc, saved))
+    state = Enum.reduce(Map.keys(state.programs), state, &settle(&2, &1))
+
+    saved =
+      Map.new(state.programs, fn {thread, saved} ->
+        if state.broken[thread] == :frozen,
+          do: {thread, saved},
+          else: {thread, MapSet.union(state.last[thread] || MapSet.new(), held(state, thread))}
+      end)
+
+    restored =
+      Map.new(saved, fn {thread, saved} ->
+        cond do
+          thread in state.dropped -> {thread, {MapSet.new(), MapSet.new()}}
+          state.broken[thread] == :unreadable -> {thread, {MapSet.new(), saved}}
+          true -> {thread, {saved, MapSet.new()}}
+        end
+      end)
 
     %{
       state
-      | creds: creds,
+      | creds:
+          Enum.reduce(restored, MapSet.new(), fn {_, {now, _}}, acc -> MapSet.union(acc, now) end),
         sessions: %{},
         kept: true,
-        programs: %{},
-        broken: %{},
-        dropped: MapSet.new()
+        programs: saved,
+        last: Map.new(restored, fn {thread, {now, _}} -> {thread, now} end),
+        held: Map.new(restored, fn {thread, {_, later}} -> {thread, later} end),
+        unsaved: MapSet.new()
     }
   end
 
@@ -342,9 +446,40 @@ defmodule HalC2.McpPropTest do
   def postcondition(state, {:call, _, :end_session, _} = call, result),
     do: result == if(may_end?(state, call), do: :ok, else: :error)
 
+  # A save holds the thread's live credentials and those its program holds back.
+  def postcondition(state, {:call, _, :save, [thread]}, result) do
+    state = settle(state, thread)
+    live = MapSet.filter(state.creds, &(elem(&1, 0) == thread))
+    state.broken[thread] == :frozen or result == MapSet.union(live, held(state, thread))
+  end
+
   def postcondition(_state, _call, result), do: result == :ok
 
   defp forget(saved, thread), do: MapSet.reject(saved, &(elem(&1, 0) == thread))
+
+  defp held(state, thread), do: Map.get(state.held, thread, MapSet.new())
+
+  # A save first retries the revocation its dir refused: recorded once its dir is
+  # writable, or by dropping `mcp` once only `revoked` is broken.
+  defp settle(state, thread) do
+    case thread in state.unsaved && state.broken[thread] do
+      false ->
+        state
+
+      :frozen ->
+        state
+
+      nil ->
+        %{state | unsaved: MapSet.delete(state.unsaved, thread)}
+
+      _broken ->
+        %{
+          state
+          | unsaved: MapSet.delete(state.unsaved, thread),
+            dropped: MapSet.put(state.dropped, thread)
+        }
+    end
+  end
 
   # Only a live credential ends a session, and only one it opened: a session this
   # MC no longer has ends for any live credential.

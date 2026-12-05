@@ -42,6 +42,8 @@ defmodule HalC2.Application do
       # every program started from here on. It needs only its files, which
       # `prepare_files/0` already made.
       HalC2.Subprocess.Orphans,
+      # What durable programs' dirs have not taken yet; outlives the runtimes' last saves.
+      HalC2.Subprocess.Durable,
       {HalC2.Store, path: HalC2.Store.home_path()},
       HalC2.Auth,
       HalC2.Settings,

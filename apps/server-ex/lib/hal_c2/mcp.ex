@@ -151,7 +151,10 @@ defmodule HalC2.Mcp do
   defp forget(thread_id, pattern) do
     tokens = for {token, _caller, _at} <- :ets.match_object(@table, pattern), do: token
     :ets.match_delete(@table, pattern)
-    HalC2.Subprocess.Durable.revoked(thread_id, tokens)
+
+    with {:error, reason} <- HalC2.Subprocess.Durable.revoked(thread_id, tokens),
+         do:
+           Logger.error("#{thread_id}: an MCP revocation is in memory only (#{inspect(reason)})")
   end
 
   # Sessions outlive nothing: a revoked (or lapsed) credential's are dropped
