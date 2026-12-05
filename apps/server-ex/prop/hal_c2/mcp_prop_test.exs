@@ -7,7 +7,9 @@ defmodule HalC2.McpPropTest do
   restarts, except one a reattached program holds (`save` checkpoints a thread's
   durable program; `reattach_restart` takes the MC down with those programs saving as
   they go, after the server's table went, and the next MC restores what they saved —
-  never a credential revoked since the save before). Code loaded over the
+  never a credential revoked since the save before; `break_tombstone` makes a program's
+  record of revocations unwritable or unreadable, and the program then restores none
+  once a revocation missed it, or at all when unreadable). Code loaded over the
   running server (`reload`, a `code_change` as a release upgrade runs) and a server
   whose sessions table was never made (`lose_sessions_table`, as one started
   before sessions were kept) must not break the handshake: sessions are lost,
@@ -194,16 +196,34 @@ defmodule HalC2.McpPropTest do
       Agent.start(fn ->
         dir = Durable.new_dir(thread)
         File.mkdir_p!(dir)
+        File.touch!(Path.join(dir, "mcp"))
         {%{thread_id: thread, buffer: %{}}, dir}
       end)
 
     pid
   end
 
+  # The disk under a program's record of revocations fails: `:unwritable` (a full disk)
+  # or `:unreadable`.
+  def break_tombstone(thread, how) do
+    dir = Agent.get(programs()[thread], &elem(&1, 1))
+    path = Path.join(dir, "revoked")
+    unless File.exists?(path), do: File.write!(path, "")
+    File.chmod!(path, if(how == :unwritable, do: 0o444, else: 0o000))
+  end
+
   # --- the model -------------------------------------------------------------------
 
   def initial_state,
-    do: %{creds: MapSet.new(), sessions: %{}, next: 1, kept: true, programs: %{}}
+    do: %{
+      creds: MapSet.new(),
+      sessions: %{},
+      next: 1,
+      kept: true,
+      programs: %{},
+      broken: %{},
+      dropped: MapSet.new()
+    }
 
   defp caller, do: {oneof(@threads), oneof(@instances)}
 
@@ -221,12 +241,17 @@ defmodule HalC2.McpPropTest do
       {1, {:call, __MODULE__, :reload, []}},
       {1, {:call, __MODULE__, :restart, []}},
       {2, {:call, __MODULE__, :save, [oneof(@threads)]}},
-      {2, {:call, __MODULE__, :reattach_restart, []}}
+      {2, {:call, __MODULE__, :reattach_restart, []}},
+      {3,
+       {:call, __MODULE__, :break_tombstone, [oneof(@threads), oneof([:unwritable, :unreadable])]}}
     ])
   end
 
   def precondition(state, {:call, _, :initialize, [caller]}),
     do: MapSet.member?(state.creds, caller)
+
+  def precondition(state, {:call, _, :break_tombstone, [thread, _how]}),
+    do: Map.has_key?(state.programs, thread)
 
   def precondition(_state, _call), do: true
 
@@ -246,11 +271,16 @@ defmodule HalC2.McpPropTest do
       else: state
   end
 
-  # A revoked credential is gone for good: no program that saved it before restores it.
+  # A revoked credential is gone for good: no program that saved it before restores it,
+  # and one whose record of it failed restores none.
   def next_state(state, _result, {:call, _, :revoke, [thread]}) do
+    missed? =
+      Map.has_key?(state.broken, thread) and Enum.any?(state.creds, &(elem(&1, 0) == thread))
+
     %{
       state
       | creds: MapSet.reject(state.creds, &(elem(&1, 0) == thread)),
+        dropped: if(missed?, do: MapSet.put(state.dropped, thread), else: state.dropped),
         sessions: Map.reject(state.sessions, fn {_, {t, _}} -> t == thread end),
         programs: Map.new(state.programs, fn {t, saved} -> {t, forget(saved, thread)} end)
     }
@@ -262,16 +292,40 @@ defmodule HalC2.McpPropTest do
   def next_state(state, _result, {:call, _, :reload, []}), do: %{state | kept: true}
 
   def next_state(state, _result, {:call, _, :restart, []}),
-    do: %{state | creds: MapSet.new(), sessions: %{}, kept: true, programs: %{}}
+    do: %{
+      state
+      | creds: MapSet.new(),
+        sessions: %{},
+        kept: true,
+        programs: %{},
+        broken: %{},
+        dropped: MapSet.new()
+    }
 
   # A program saves the thread's live credentials.
   def next_state(state, _result, {:call, _, :save, [thread]}),
     do: put_in(state.programs[thread], MapSet.filter(state.creds, &(elem(&1, 0) == thread)))
 
+  def next_state(state, _result, {:call, _, :break_tombstone, [thread, how]}),
+    do: put_in(state.broken[thread], how)
+
   # The next MC holds what its reattached programs saved, and nothing else.
   def next_state(state, _result, {:call, _, :reattach_restart, []}) do
-    creds = state.programs |> Map.values() |> Enum.reduce(MapSet.new(), &MapSet.union/2)
-    %{state | creds: creds, sessions: %{}, kept: true, programs: %{}}
+    creds =
+      for {thread, saved} <- state.programs,
+          thread not in state.dropped and state.broken[thread] != :unreadable,
+          reduce: MapSet.new(),
+          do: (acc -> MapSet.union(acc, saved))
+
+    %{
+      state
+      | creds: creds,
+        sessions: %{},
+        kept: true,
+        programs: %{},
+        broken: %{},
+        dropped: MapSet.new()
+    }
   end
 
   def next_state(state, _result, _call), do: state

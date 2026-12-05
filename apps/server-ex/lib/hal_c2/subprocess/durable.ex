@@ -14,7 +14,10 @@ defmodule HalC2.Subprocess.Durable do
     * `status`, and a last line in `out`, once the program has ended;
     * `alive`, which the attached helper touches; a shim that sees it go stale ends
       the program, so one whose MC never comes back does not run on for good;
-    * `meta`, `snapshot`: who it is, and the runtime's state as of an offset in `out`.
+    * `meta`, `snapshot`: who it is, and the runtime's state as of an offset in `out`;
+    * `revoked`, the MCP credentials revoked since, which a restore never hands back
+      (`revoked/2`); and `mcp`, there from the start and gone once a revocation could
+      not be written to `revoked`: a program without it gets no credential back.
 
   An MC talks to the dir through an ordinary tracked Exile program, the helper
   (`attach_args/2`), so `HalC2.Subprocess` reads and writes it as any other. The MC
@@ -195,7 +198,8 @@ defmodule HalC2.Subprocess.Durable do
   defp touch_files(dir) do
     with {_, 0} <- shell("mkfifo", [Path.join(dir, "in")]),
          :ok <- File.touch(Path.join(dir, "out")),
-         :ok <- File.touch(Path.join(dir, "err")) do
+         :ok <- File.touch(Path.join(dir, "err")),
+         :ok <- File.touch(Path.join(dir, "mcp")) do
       :ok
     else
       other -> {:error, {:durable, other}}
@@ -383,28 +387,61 @@ defmodule HalC2.Subprocess.Durable do
   `HalC2.Mcp` revoked `tokens` of `thread_id`: none is restored with its programs
   (`restored/4`). The save a program's credentials are restored from can come after
   the revocation, from what the save before it held (`save/3`), so the revocation is
-  kept on disk beside it, where no shutdown order can lose it.
+  kept on disk beside it, where no shutdown order can lose it. A dir the tokens cannot
+  be written to loses its `mcp` instead, which a full disk still allows: its program
+  is then restored with no credential at all, as before #840, never a revoked one.
   """
   def revoked(_thread_id, []), do: :ok
 
+  # Writes only the fixed `revoked` and `mcp` names in the MC's own program dirs.
+  # sobelow_skip ["Traversal.FileModule"]
   def revoked(thread_id, tokens) do
     prefix = hash(thread_id) <> "-"
 
-    for dir <- dirs(),
-        String.starts_with?(Path.basename(dir), prefix),
-        do: File.write(Path.join(dir, "revoked"), Enum.map(tokens, &[&1, ?\n]), [:append])
+    for dir <- dirs(), String.starts_with?(Path.basename(dir), prefix) do
+      with {:error, reason} <-
+             File.write(Path.join(dir, "revoked"), Enum.map(tokens, &[&1, ?\n]), [:append]) do
+        Logger.error(
+          "durable #{dir}: revocation not saved (#{inspect(reason)}), " <>
+            "its program keeps no MCP credential"
+        )
+
+        with {:error, reason} when reason != :enoent <- File.rm(Path.join(dir, "mcp")),
+             do: Logger.error("durable #{dir}: MCP credentials not dropped (#{inspect(reason)})")
+      end
+    end
 
     :ok
   end
 
+  # What a restore may hand back of `credentials`: none once a revocation went unrecorded
+  # (`revoked/2`) or the revocations cannot be read.
   defp unrevoked(credentials, dir) do
+    with true <- File.exists?(Path.join(dir, "mcp")),
+         {:ok, revoked} <- tombstones(dir) do
+      Enum.reject(credentials, fn {token, _caller, _at} -> MapSet.member?(revoked, token) end)
+    else
+      _ -> []
+    end
+  end
+
+  # Reads only the fixed `revoked` name in a program dir the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp tombstones(dir) do
     case File.read(Path.join(dir, "revoked")) do
       {:ok, text} ->
-        revoked = MapSet.new(String.split(text, "\n", trim: true))
-        Enum.reject(credentials, fn {token, _caller, _at} -> MapSet.member?(revoked, token) end)
+        {:ok, MapSet.new(String.split(text, "\n", trim: true))}
 
-      {:error, _} ->
-        credentials
+      {:error, :enoent} ->
+        {:ok, MapSet.new()}
+
+      {:error, reason} ->
+        Logger.error(
+          "durable #{dir}: revocations unreadable (#{inspect(reason)}), " <>
+            "its program keeps no MCP credential"
+        )
+
+        :error
     end
   end
 
