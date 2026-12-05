@@ -11,7 +11,9 @@ defmodule HalC2.Orchestration.IdleSessions do
   stopped without ending it, leaving only the run's record), so the send fails
   explicitly and the thread takes its next message. And it settles the delegated task of
   a subagent thread no process drives that went quiet without its task hearing (a
-  report lost or given up on: `HalC2.Orchestration.Delegation.settle_if_quiet/1`).
+  report lost or given up on: `HalC2.Orchestration.Delegation.settle_if_quiet/1`), ending
+  first the background work its gone process left marked running
+  (`HalC2.Orchestration.Recovery.end_orphaned_work/1`).
   """
 
   use GenServer
@@ -55,17 +57,21 @@ defmodule HalC2.Orchestration.IdleSessions do
   end
 
   # Runs of this MC's threads that started, and that neither a provider process nor
-  # anything else drives.
+  # anything else drives. Each thread is checked on its own (`guarded/2`): one too
+  # busy to answer is left to the next check, not the end of this one (hal-c2#541).
   defp end_abandoned do
     for {{_mc, thread_id}, {"thread", %{"activeRunId" => run_id}}} <-
           HalC2.Shell.query(mc: :local, kind: "thread", present: "activeRunId"),
-        is_binary(run_id),
-        run =
-          HalC2.Streams.state(thread_id)
-          |> HalC2.StreamState.get("run")
-          |> Map.get(run_id),
-        run != nil and run["status"] in ~w(running waiting),
-        not live?(thread_id) and not HalC2.Orchestration.TurnWatch.driven?(run_id) do
+        is_binary(run_id) do
+      guarded(thread_id, fn -> end_abandoned(thread_id, run_id) end)
+    end
+  end
+
+  defp end_abandoned(thread_id, run_id) do
+    run = thread_id |> HalC2.Streams.state() |> HalC2.StreamState.get("run") |> Map.get(run_id)
+
+    if run != nil and run["status"] in ~w(running waiting) and not live?(thread_id) and
+         not HalC2.Orchestration.TurnWatch.driven?(run_id) do
       HalC2.Orchestration.TurnWriter.abandon(
         thread_id,
         run_id,
@@ -116,7 +122,17 @@ defmodule HalC2.Orchestration.IdleSessions do
     for {child_id, row} <- children do
       cond do
         MapSet.member?(open, child_id) ->
-          guarded(child_id, fn -> HalC2.Orchestration.Delegation.settle_if_quiet(child_id) end)
+          guarded(child_id, fn ->
+            # Work it owes went with its process (hal-c2#525); a monitor it never
+            # marked does not hold the task, so it is not cut short for it.
+            if Enum.any?(
+                 row["runningBackgroundTasks"] || [],
+                 &HalC2.Orchestration.Delegation.owed_work?/1
+               ),
+               do: HalC2.Orchestration.Recovery.end_orphaned_work(child_id)
+
+            HalC2.Orchestration.Delegation.settle_if_quiet(child_id)
+          end)
 
         HalC2.Projection.PullRequests.visible(row["pullRequests"] || []) != [] ->
           guarded(child_id, fn ->
@@ -134,12 +150,14 @@ defmodule HalC2.Orchestration.IdleSessions do
   end
 
   # A thread whose check fails is left to the next check: it neither
-  # stops the others' tasks settling nor the sessions' release.
+  # stops the others' checks nor the sessions' release.
   defp guarded(thread_id, fun) do
     fun.()
   catch
-    _kind, reason ->
-      Logger.warning("quiet check of delegated task for #{thread_id} failed: #{inspect(reason)}")
+    kind, reason ->
+      Logger.warning(
+        "idle check of #{thread_id} failed: #{Exception.format(kind, reason, __STACKTRACE__)}"
+      )
   end
 
   defp waiting?(nil), do: false

@@ -74,6 +74,8 @@ defmodule HalC2.DelegationProofTest do
         "tells the caller its child is left with only a held queue, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model lacks as it lacks the held queue: its child has none, and a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
       "HalC2.Orchestration.Delegation.open_tasks/1" =>
         "reads which of the caller's tasks have not ended, so the periodic check settles only those (the model's sweep, which acts only on a task not ended); changes nothing",
+      "HalC2.Orchestration.Delegation.owed_work?/1" =>
+        "reads whether a background task holds its delegated task, as the model's owed work does; changes nothing",
       "HalC2.Orchestration.Delegation.quiet?/1" =>
         "reads whether the child has a run or owed work; changes nothing",
       "HalC2.Orchestration.Delegation.hand_over_pull_requests/1" =>
@@ -87,6 +89,8 @@ defmodule HalC2.DelegationProofTest do
         "tells the MC is shutting down; the model has crash",
       "HalC2.Orchestration.Recovery.cut_off?/1" =>
         "reads whether a restart ended an item, which names a task that ended as interrupted rather than completed; the model's task ends without telling the two apart",
+      "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>
+        "ends the background work of a child whose provider process went without ending it, as recover-settle does at boot; the model's child process lives as long as the MC, so its work ends by bg-end or crash, and the sweep that follows is sweep",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>
         "checks a continuation is still wanted when its effect runs; the model's continue decides and sends in one step, and one not wanted is skip-continue",
       "HalC2.Orchestration.Delegation hook(:handed_over)" =>
