@@ -19,13 +19,14 @@
 // overridingProjects: [{projectId, environmentId, title, value}]}},
 // and the others' {options: [{value, label, description}]}, the environment's
 // also {file} (the dotenv file, relative to the checkout)}, and sandbox:
-// {value, mixed, resettable, hosts: [host], hostsMixed}.
+// {value, label, options, mixed, resettable, hosts: [host], hostsMixed, reason}.
 //
 // Actions (`projectSettings.`): `rename {title}`, `icon {emoji | icon |
 // faviconPath}` (without one, back to automatic), `remove {key}` (one checkout, else every
 // checkout in the scope), `model {key}` ("" for automatic), `permissions
 // {value}`, `workspace {value}`, `submodules {value}`, `environment {value}`,
-// `environmentFile {file}` ("" for .env), `sandbox {value}` (a bool),
+// `environmentFile {file}` ("" for .env), `sandbox {value}` ("off", "os" or
+// "microvm"; legacy booleans accepted),
 // `allowedHosts {hosts}` (one text, hosts separated by commas, spaces or
 // lines), `reset {key}` (model | permissions | workspace | submodules |
 // environment | sandbox), `inspect {key}` ("model" shows where
@@ -229,7 +230,12 @@ public:
     } else if (name == QLatin1String("model")) {
       setModel(input.value(QStringLiteral("key")).toString());
     } else if (name == QLatin1String("sandbox")) {
-      set(kSandbox, input.value(QStringLiteral("value")).toBool());
+      const QVariant saved = input.value(QStringLiteral("value"));
+      const QString named = saved.toString();
+      const QString tier = named == QLatin1String("microvm") ? QStringLiteral("microvm")
+                           : named == QLatin1String("off") || (named.isEmpty() && !saved.toBool()) ? QStringLiteral("off")
+                                                                                                  : QStringLiteral("os");
+      set(kSandbox, tier);
     } else if (name == QLatin1String("allowedHosts")) {
       set(kAllowedHosts, parseHosts(input.value(QStringLiteral("hosts")).toString()));
     } else if (name == QLatin1String("environmentFile")) {
@@ -388,7 +394,7 @@ private:
       key = kModel;
     } else if (name == QLatin1String("sandbox")) {
       key = kSandbox;
-      value = false;
+      value = QStringLiteral("off");
     } else if (choices().contains(name)) {
       const Choice& choice = choices().value(name);
       key = choice.key;
@@ -436,13 +442,21 @@ private:
             {QStringLiteral("options"), options}};
   }
 
-  // Whether agents run in the sandbox, the more hosts they reach, and why a
-  // checkout's MC cannot make it (reason, empty when each can), as that MC
-  // names on its project row.
+  // The saved containment tier, its allowed hosts, and why a checkout's
+  // owning MC cannot make it, as that MC names on its project row.
   QVariantMap sandboxRow(const QList<sidebar::Project>& checkouts) const {
-    const auto on = scope()->read([](const QJsonObject& settings, const QString& projectId) {
-      return QJsonValue(effective(settings, projectId, kSandbox).toBool(false));
+    const auto reading = scope()->read([](const QJsonObject& settings, const QString& projectId) {
+      const QJsonValue saved = effective(settings, projectId, kSandbox);
+      const QString tier = saved.toBool() || saved == QJsonValue(QStringLiteral("os")) ? QStringLiteral("os")
+                           : saved == QJsonValue(QStringLiteral("microvm")) ? QStringLiteral("microvm")
+                                                                            : QStringLiteral("off");
+      return QJsonValue(tier);
     });
+    const QString value = reading.mixed ? QString() : reading.value.toString(QStringLiteral("off"));
+    const QString label = reading.mixed ? QStringLiteral("Mixed")
+                          : value == QLatin1String("os") ? QStringLiteral("OS sandbox")
+                          : value == QLatin1String("microvm") ? QStringLiteral("MicroVM")
+                                                              : QStringLiteral("Off");
     const auto hosts = scope()->read([](const QJsonObject& settings, const QString& projectId) {
       const QJsonValue value = effective(settings, projectId, kAllowedHosts);
       return value.isArray() ? value : QJsonValue(QJsonArray());
@@ -453,10 +467,17 @@ private:
       reason = state.value(QLatin1String("on")).toBool() ? state.value(QLatin1String("reason")).toString() : QString();
       if (!reason.isEmpty()) break;
     }
-    return {{QStringLiteral("value"), !on.mixed && on.value.toBool()},
-            {QStringLiteral("mixed"), on.mixed},
+    const QVariantList options{
+        QVariantMap{{QStringLiteral("value"), QStringLiteral("off")}, {QStringLiteral("label"), QStringLiteral("Off")}},
+        QVariantMap{{QStringLiteral("value"), QStringLiteral("os")}, {QStringLiteral("label"), QStringLiteral("OS sandbox")}},
+        QVariantMap{{QStringLiteral("value"), QStringLiteral("microvm")}, {QStringLiteral("label"), QStringLiteral("MicroVM")}},
+    };
+    return {{QStringLiteral("value"), value},
+            {QStringLiteral("label"), label},
+            {QStringLiteral("options"), options},
+            {QStringLiteral("mixed"), reading.mixed},
             {QStringLiteral("reason"), reason},
-            {QStringLiteral("resettable"), resettable(kSandbox, QJsonValue(false))},
+            {QStringLiteral("resettable"), resettable(kSandbox, QJsonValue(QStringLiteral("off")))},
             {QStringLiteral("hosts"), hosts.mixed ? QVariantList() : hosts.value.toArray().toVariantList()},
             {QStringLiteral("hostsMixed"), hosts.mixed}};
   }

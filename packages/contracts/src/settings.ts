@@ -1134,6 +1134,19 @@ export type WorktreeCleanup = typeof WorktreeCleanup.Type;
 export const ProjectEnvironmentSource = Schema.Literals(["off", "auto", "dotenv"]);
 export type ProjectEnvironmentSource = typeof ProjectEnvironmentSource.Type;
 
+export const AgentSandboxTier = Schema.Literals(["off", "os", "microvm"]);
+export type AgentSandboxTier = typeof AgentSandboxTier.Type;
+const LegacyAgentSandboxTier = Schema.Boolean.pipe(
+  Schema.decodeTo(
+    AgentSandboxTier,
+    SchemaTransformation.transform({
+      decode: (enabled): AgentSandboxTier => (enabled ? "os" : "off"),
+      encode: (tier) => tier === "os",
+    }),
+  ),
+);
+const AgentSandboxTierSetting = Schema.Union([AgentSandboxTier, LegacyAgentSandboxTier]);
+
 /**
  * One env variable (stdio) or header (HTTP) of an MCP connector. A `sensitive`
  * value lives in the MC's secret store: the document a client reads carries
@@ -1229,7 +1242,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   projectEnvironmentFile: Schema.optionalKey(TrimmedString),
   /** Ids of environment MCP connectors turned off for this project's agents. */
   disabledMcpConnectors: Schema.optionalKey(Schema.Array(Schema.String)),
-  agentSandbox: Schema.optionalKey(Schema.Boolean),
+  agentSandbox: Schema.optionalKey(AgentSandboxTierSetting),
   agentSandboxAllowedHosts: Schema.optionalKey(Schema.Array(TrimmedString)),
 } satisfies Record<ProjectScopedServerSettingKey, unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
@@ -1363,13 +1376,15 @@ export const ServerSettings = Schema.Struct({
   ),
   projectEnvironmentFile: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(".env"))),
   /**
-   * Whether agents run in the OS sandbox, set per project: writes only to the
-   * thread's checkout, the provider's own folders and a private temp folder,
-   * and the network only to the provider's hosts, the git forges and
-   * `agentSandboxAllowedHosts` through the MC's egress proxy. Applied when the
-   * provider session starts; a turn that cannot be sandboxed fails saying why.
+   * The containment tier for a project's agents. The OS sandbox limits writes
+   * and egress with host mechanisms; the microVM also puts the guest kernel
+   * outside the provider's reach. Legacy booleans decode as `os` and `off`.
+   * Applied when the provider session starts; failure to make the tier fails
+   * the turn instead of running it uncontained.
    */
-  agentSandbox: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  agentSandbox: AgentSandboxTierSetting.pipe(
+    Schema.withDecodingDefault(Effect.succeed("off" as const)),
+  ),
   /**
    * More hosts a sandboxed agent may reach: `example.com`, `*.example.com`
    * for its subdomains, or `host:port`. HTTPS (port 443) unless a port is given.
@@ -1762,7 +1777,7 @@ export const ServerSettingsPatch = Schema.Struct({
   enableAgentDeviceAccess: Schema.optionalKey(Schema.Boolean),
   projectEnvironment: Schema.optionalKey(Schema.NullOr(ProjectEnvironmentSource)),
   projectEnvironmentFile: Schema.optionalKey(TrimmedString),
-  agentSandbox: Schema.optionalKey(Schema.Boolean),
+  agentSandbox: Schema.optionalKey(AgentSandboxTierSetting),
   agentSandboxAllowedHosts: Schema.optionalKey(Schema.Array(TrimmedString)),
   enableDeviceSupport: Schema.optionalKey(Schema.Boolean),
   deviceOnboardingCompleted: Schema.optionalKey(Schema.Boolean),

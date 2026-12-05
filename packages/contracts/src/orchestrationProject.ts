@@ -7,14 +7,14 @@ import { RuntimeMode } from "./providerPolicy.ts";
 import { ProjectIconOverride, ProjectScript } from "./project.ts";
 
 /**
- * Whether a project's agents run in the OS sandbox, resolved by the MC that owns the
- * project (its settings and what its machine can do), so a client of any MC in the
- * cluster shows that MC's state. While `on`: the `driver` that makes it there
- * ("bubblewrap", "seatbelt"), or the `reason` that machine cannot, in which case its
- * turns fail saying so. Neither while the MC has not checked its machine yet.
+ * The project's containment tier, resolved by the MC that owns it so every
+ * client in the cluster shows that MC's state. While `on`: `tier` is `os` or
+ * `microvm` (absent means `os` on older MCs), with the `driver` there or the
+ * `reason` it cannot make the tier. Turns fail saying that reason.
  */
 export const ProjectAgentSandbox = Schema.Struct({
   on: Schema.Boolean,
+  tier: Schema.optional(Schema.Literals(["off", "os", "microvm"])),
   driver: Schema.optional(TrimmedNonEmptyString),
   reason: Schema.optional(TrimmedNonEmptyString),
 });

@@ -317,21 +317,20 @@ fn new_thread_runtime_mode(engine: &Engine, environment_id: &str, project_id: &s
     "full-access".into()
 }
 
-/// The project's sandbox as the MC that runs its agents names it on the
-/// project row (`agentSandbox`): whether they run in it, and why that MC
-/// cannot make it ("" when it can). An MC that names nothing never
-/// sandboxes.
-fn sandbox(engine: &Engine, environment_id: &str, project_id: &str) -> (bool, String) {
+/// The project's containment as the owning MC names it: on, the reason it
+/// cannot be made, and its tier. An older MC that names no tier means `os`.
+fn sandbox(engine: &Engine, environment_id: &str, project_id: &str) -> (bool, String, String) {
     store::with(engine, |s| {
         let state = s
             .project_row(environment_id, project_id)
             .and_then(|row| row.get("agentSandbox"));
         let field = |key: &str| state.and_then(|state| state.get(key));
         if field("on").and_then(Json::as_bool) != Some(true) {
-            return (false, String::new());
+            return (false, String::new(), "off".into());
         }
         let reason = field("reason").and_then(Json::as_str).unwrap_or_default();
-        (true, reason.to_owned())
+        let tier = field("tier").and_then(Json::as_str).unwrap_or("os");
+        (true, reason.to_owned(), tier.to_owned())
     })
 }
 
@@ -954,9 +953,8 @@ impl Composer {
         new_thread_runtime_mode(engine, "", "")
     }
 
-    /// The target's project's sandbox ([`sandbox`]), for the composer's
-    /// Sandboxed chip.
-    fn sandbox_of(&self, engine: &Engine, target: &str) -> (bool, String) {
+    /// The target's project's containment ([`sandbox`]), for the composer's chip.
+    fn sandbox_of(&self, engine: &Engine, target: &str) -> (bool, String, String) {
         let (environment_id, project_id) =
             if self.on_page() && target == page::page_key(&self.page_id) {
                 (self.mc.environment(), self.page_project(engine))
@@ -965,7 +963,7 @@ impl Composer {
             } else if drafts::draft(engine, target).is_some() {
                 draft_launch_place(engine, target)
             } else {
-                return (false, String::new());
+                return (false, String::new(), "off".into());
             };
         sandbox(engine, &environment_id, &project_id)
     }

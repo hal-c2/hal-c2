@@ -1982,6 +1982,7 @@ providers/usage.feature: Usage can be filtered by environment
 settings/agent-sandbox.feature: A project on another MC shows that MC's sandbox
 settings/agent-sandbox.feature: The composer says when the project's agents run in the sandbox
 settings/agent-sandbox.feature: The composer says why the project's MC cannot sandbox its agents
+settings/agent-sandbox.feature: The user chooses the microVM tier and the composer names it
 settings/agent-sandbox.feature: The user lets a sandboxed project's agents reach more hosts
 settings/agent-sandbox.feature: The user turns a project's agent sandbox on and back off
 settings/background-service.feature: Clients report what the user is looking at

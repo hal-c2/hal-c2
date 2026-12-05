@@ -47,8 +47,14 @@ def netns():
     except OSError:
         return None
 
+def boot_id():
+    try:
+        return open("/proc/sys/kernel/random/boot_id").read().strip()
+    except OSError:
+        return None
+
 trace({"argv": sys.argv[1:], "home": os.environ.get("CODEX_HOME"), "netns": netns(),
-       "proxy": os.environ.get("HTTPS_PROXY")})
+       "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY")})
 
 send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.

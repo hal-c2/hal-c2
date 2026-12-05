@@ -17,14 +17,16 @@
 //! providers), models: [{key, label}], inheritance (while inspected):
 //! {layers: [{key, label, value, effective}], overridingProjects:
 //! [{projectId, environmentId, title, value}]}}, and the others' {options:
-//! [{value, label, description}]}}, and sandbox: {value, mixed, resettable,
-//! hosts: [host], hostsMixed, reason} (why a checkout's MC cannot sandbox).
+//! [{value, label, description}]}}, and sandbox: {value, label, options, mixed,
+//! resettable, hosts: [host], hostsMixed, reason} (why a checkout's MC cannot
+//! make the selected tier).
 //!
 //! Actions (`projectSettings.`): `rename {title}`, `icon {emoji | icon |
 //! faviconPath}` (without one, back to automatic), `remove {key}` (one
 //! checkout, else every checkout in the scope), `model {key}` ("" for
 //! automatic), `permissions {value}`, `workspace {value}`, `submodules
-//! {value}`, `sandbox {value}` (a bool), `allowedHosts {hosts}` (one text,
+//! {value}`, `sandbox {value}` ("off", "os" or "microvm"; legacy booleans
+//! accepted), `allowedHosts {hosts}` (one text,
 //! hosts separated by commas, spaces or lines), `reset {key}` (model |
 //! permissions | workspace | submodules | sandbox),
 //! `inspect {key}` ("model" shows where the default model comes from,
@@ -356,8 +358,14 @@ impl Controller for ProjectSettings {
             }
             "clearOverride" => self.clear_override(engine, payload),
             "sandbox" => {
-                let on = payload.get("value").and_then(Json::as_bool) == Some(true);
-                self.set(engine, SANDBOX, Some(Json::Bool(on)), "");
+                let value = payload.get("value");
+                let tier = match value.and_then(Json::as_str) {
+                    Some("microvm") => "microvm",
+                    Some("off") => "off",
+                    _ if value.and_then(Json::as_bool) == Some(false) => "off",
+                    _ => "os",
+                };
+                self.set(engine, SANDBOX, Some(Json::from(tier)), "");
             }
             "allowedHosts" => {
                 let hosts = parse_hosts(text(payload, "hosts"));
@@ -606,7 +614,7 @@ impl ProjectSettings {
         let (key, value) = if name == "model" {
             (MODEL, Json::Null)
         } else if name == "sandbox" {
-            (SANDBOX, Json::Bool(false))
+            (SANDBOX, Json::from("off"))
         } else if let Some(choice) = choice(name) {
             // The permissions have a default of their own; the others defer
             // to the checkout's hal-c2.json when unset.
@@ -723,16 +731,37 @@ impl ProjectSettings {
         })
     }
 
-    /// Whether agents run in the sandbox, the more hosts they reach, and
-    /// why a checkout's MC cannot make it (`reason`, "" when each can), as
-    /// that MC names on its project row.
+    /// The saved containment tier, its allowed hosts, and why a checkout's
+    /// owning MC cannot make it, as that MC names on its project row.
     fn sandbox_row(&self, engine: &Engine, checkouts: &[Project]) -> Json {
         let scope = SettingsScope::of(engine);
-        let on = scope.read(|settings, project_id| {
-            Some(Json::Bool(
-                effective(settings, project_id, SANDBOX).and_then(|v| v.as_bool()) == Some(true),
-            ))
+        let reading = scope.read(|settings, project_id| {
+            let tier = match effective(settings, project_id, SANDBOX) {
+                Some(value) if value.as_bool() == Some(true) => "os",
+                Some(value) if value.as_str() == Some("microvm") => "microvm",
+                Some(value) if value.as_str() == Some("os") => "os",
+                _ => "off",
+            };
+            Some(Json::from(tier))
         });
+        let value = if reading.mixed {
+            ""
+        } else {
+            reading
+                .value
+                .as_ref()
+                .and_then(Json::as_str)
+                .unwrap_or("off")
+        };
+        let label = if reading.mixed {
+            "Mixed"
+        } else {
+            match value {
+                "os" => "OS sandbox",
+                "microvm" => "MicroVM",
+                _ => "Off",
+            }
+        };
         let hosts = scope.read(|settings, project_id| {
             Some(match effective(settings, project_id, ALLOWED_HOSTS) {
                 Some(value) if value.is_array() => value,
@@ -753,10 +782,16 @@ impl ProjectSettings {
             })
             .unwrap_or_default();
         json!({
-            "value": !on.mixed && on.value == Some(Json::Bool(true)),
-            "mixed": on.mixed,
+            "value": value,
+            "label": label,
+            "options": [
+                {"value": "off", "label": "Off"},
+                {"value": "os", "label": "OS sandbox"},
+                {"value": "microvm", "label": "MicroVM"},
+            ],
+            "mixed": reading.mixed,
             "reason": reason,
-            "resettable": self.resettable(engine, SANDBOX, Json::Bool(false)),
+            "resettable": self.resettable(engine, SANDBOX, Json::from("off")),
             "hosts": if hosts.mixed { json!([]) } else { hosts.value.unwrap_or(json!([])) },
             "hostsMixed": hosts.mixed,
         })

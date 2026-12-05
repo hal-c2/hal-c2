@@ -72,7 +72,7 @@ Item {
             objectName: "composerSandboxed"
             visible: !footer.compact && footer.composer.sandboxed === true
             flexShrink: 0
-            text: (footer.composer.sandboxReason ?? "") !== "" ? "can't sandbox" : "sandboxed"
+            text: (footer.composer.sandboxReason ?? "") !== "" ? "can't sandbox" : footer.composer.sandboxTier === "microvm" ? "microVM" : "OS sandbox"
             color: (footer.composer.sandboxReason ?? "") !== "" ? Theme.colors.warning : Theme.colors.dim
         }
         Item { flexGrow: 1 }

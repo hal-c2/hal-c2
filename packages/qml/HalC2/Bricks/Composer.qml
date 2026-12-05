@@ -2072,13 +2072,17 @@ Rectangle {
 
                             readonly property string reason: composer.model?.sandboxReason ?? ""
                             readonly property color warning: Theme.palette.color("warningForeground", "#f59e0b")
-                            readonly property string hint: reason.length > 0 ? qsTr("%1 Turns fail until it can.").arg(reason) : qsTr("Agents write only to this checkout and reach only the hosts the project allows.")
+                            readonly property string tier: composer.model?.sandboxTier ?? (composer.model?.sandboxed === true ? "os" : "off")
+                            readonly property string label: tier === "microvm" ? qsTr("MicroVM") : qsTr("OS sandbox")
+                            readonly property string hint: reason.length > 0 ? qsTr("%1 Turns fail until it can.").arg(reason) : tier === "microvm"
+                                ? qsTr("Agents run in a Linux guest with no network device. The workspace crosses checked mounts and egress crosses the MC's proxy over vsock.")
+                                : qsTr("Agents write only to this checkout and reach only the hosts the project allows.")
 
                             visible: composer.model?.sandboxed === true
                             spacing: Theme.space.xs
                             Layout.leftMargin: Theme.space.sm
                             Accessible.role: Accessible.StaticText
-                            Accessible.name: reason.length > 0 ? qsTr("Can't sandbox") : qsTr("Sandboxed")
+                            Accessible.name: reason.length > 0 ? qsTr("Can't sandbox") : label
                             Accessible.description: hint
 
                             HoverHandler {
@@ -2096,7 +2100,7 @@ Rectangle {
                             }
 
                             Text {
-                                text: sandboxed.reason.length > 0 ? qsTr("Can't sandbox") : qsTr("Sandboxed")
+                                text: sandboxed.reason.length > 0 ? qsTr("Can't sandbox") : sandboxed.label
                                 color: sandboxed.reason.length > 0 ? sandboxed.warning : composer.secondary
                                 font.pixelSize: Theme.type.meta.size
                                 font.weight: Font.Medium

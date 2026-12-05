@@ -1,20 +1,17 @@
 defmodule HalC2.AgentSandbox do
   @moduledoc """
-  The OS sandbox a project's agents run in when its `agentSandbox` setting is on
-  (#1970): the provider and everything it starts write only to the thread's checkout,
-  the provider's own folders and the thread's temp folder, and reach the network only
-  through the MC's egress proxy (`HalC2.AgentSandbox.Proxy`), which lets through the
-  provider's API hosts, the git forges, the MC itself and the hosts the project adds.
+  The containment a project's agents run in (#1970, #1971): `off`, the `os`
+  sandbox, or a `microvm`. Contained providers write only to the thread's
+  checkout, their own folders and the thread's temp folder, and reach the network
+  only through the MC's egress proxy (`HalC2.AgentSandbox.Proxy`).
 
-  `for_turn/1` decides, before a turn starts, whether its provider runs contained and in
-  what: `nil` (not contained), `{:ok, spec}`, or `{:error, reason}` when the project wants
-  a sandbox this machine cannot make, which fails the turn rather than run it bare.
-  `HalC2.Subprocess.start/2` takes the spec as `:contain` and launches the provider
-  through `wrap/3`.
+  `for_turn/1` returns nil, `{:ok, spec}`, or `{:error, reason}` before a turn;
+  a machine that cannot make the selected tier fails instead of running bare.
+  `HalC2.Subprocess.start/2` takes the spec as `:contain` and launches through
+  `wrap/3`, preserving provider stdio and durable sessions.
 
-  A driver is the OS mechanism, one per platform: `HalC2.AgentSandbox.Bubblewrap` on
-  Linux and `HalC2.AgentSandbox.Seatbelt` on macOS. Another tier (a microVM, #1971)
-  is another driver with the same two callbacks.
+  Drivers implement the same two callbacks: Bubblewrap and Seatbelt for the OS
+  tier, Cloud Hypervisor on KVM for the Linux microVM tier.
   """
 
   alias HalC2.AgentSandbox.Proxy
@@ -27,11 +24,13 @@ defmodule HalC2.AgentSandbox do
   """
   @type spec :: %{
           driver: module,
+          tier: String.t(),
           provider: String.t(),
           workspace: String.t(),
           writable: [String.t()],
           readable: [String.t()],
           protected: [String.t()],
+          no_delete: [String.t()],
           hosts: [String.t()],
           endpoint: Proxy.endpoint(),
           mc_port: pos_integer,
@@ -76,45 +75,59 @@ defmodule HalC2.AgentSandbox do
   def for_turn(turn) do
     settings = HalC2.Settings.for_project(Map.get(turn, :project_id))
 
-    if settings["agentSandbox"] == true and not Map.get(turn, :sandbox, false) do
+    tier = tier(settings["agentSandbox"])
+
+    if tier != "off" and not Map.get(turn, :sandbox, false) do
       spec(%{
         provider: provider(turn.ids.instance),
         workspace: turn.cwd,
         thread_id: turn.ids.thread,
+        tier: tier,
         extra_hosts: List.wrap(settings["agentSandboxAllowedHosts"])
       })
     end
   end
 
   @doc """
-  Whether this machine can make the sandbox: `{:ok, driver}`, or `{:error, reason}`.
-  It runs the driver's check, which for bubblewrap starts `bwrap` once.
+  Whether this machine can make `tier`: `{:ok, driver}`, or `{:error, reason}`.
+  The OS check runs bubblewrap once; the microVM check reads its pinned files.
   """
-  @spec machine() :: {:ok, module} | {:error, String.t()}
-  def machine do
-    with {:ok, driver} <- driver(), :ok <- driver.check(), do: {:ok, driver}
+  @spec machine(String.t()) :: {:ok, module} | {:error, String.t()}
+  def machine(tier \\ "os") do
+    with {:ok, driver} <- driver(tier), :ok <- driver.check(), do: {:ok, driver}
   end
 
-  @doc """
-  What `project`'s row says of its sandbox (`agentSandbox`, put there by `HalC2.Shell`),
-  so a client on any machine shows the state of the MC that runs the project's agents:
-  `"on"`, and while it is on, the `"driver"` this machine makes it with or the
-  `"reason"` it cannot. `machine` is `machine/0`'s answer, or nil until it is known
-  (then only `"on"`). `settings` are this MC's.
-  """
-  @spec state(map, map, nil | {:ok, module} | {:error, String.t()}) :: map
-  def state(project, settings, machine) do
-    resolved = HalC2.Settings.resolve(settings, project["id"])
+  @typedoc "Whether this machine can make one tier: its driver, or why it cannot."
+  @type machine_answer :: {:ok, module} | {:error, String.t()}
 
-    if resolved["agentSandbox"] == true do
+  @typedoc "The already-checked `machine_answer` of each tier; a missing tier is unknown."
+  @type machines :: %{optional(String.t()) => machine_answer}
+
+  @doc """
+  What `project`'s row says of its containment (`agentSandbox`, put there by
+  `HalC2.Shell`): `"on"`, its `"tier"`, and while on the `"driver"` this machine
+  makes it with or the `"reason"` it cannot. `machines` holds the already-checked
+  answer of each tier (checked off the Shell, beside the provider list); a tier
+  without an answer yet says only that it is on. This does no I/O: the real check
+  runs again at turn start (`spec/1`), which stays fail-closed.
+  """
+  @spec state(map, map, machines | nil) :: map
+  def state(project, settings, machines) do
+    resolved = HalC2.Settings.resolve(settings, project["id"])
+    tier = tier(resolved["agentSandbox"])
+    machine = Map.get(machines || %{}, tier)
+
+    if tier != "off" do
+      state = %{"on" => true, "tier" => tier}
+
       case {workspace_allowed(project["workspaceRoot"]), machine} do
-        {{:error, reason}, _} -> %{"on" => true, "reason" => reason}
-        {:ok, {:error, reason}} -> %{"on" => true, "reason" => reason}
-        {:ok, {:ok, driver}} -> %{"on" => true, "driver" => driver_id(driver)}
-        {:ok, nil} -> %{"on" => true}
+        {{:error, reason}, _} -> Map.put(state, "reason", reason)
+        {:ok, {:error, reason}} -> Map.put(state, "reason", reason)
+        {:ok, {:ok, driver}} -> Map.put(state, "driver", driver_id(driver))
+        {:ok, nil} -> state
       end
     else
-      %{"on" => false}
+      %{"on" => false, "tier" => "off"}
     end
   end
 
@@ -124,7 +137,9 @@ defmodule HalC2.AgentSandbox do
   """
   @spec spec(map) :: {:ok, spec} | {:error, String.t()}
   def spec(%{provider: provider, workspace: workspace} = args) do
-    with {:ok, driver} <- driver(),
+    tier = tier(Map.get(args, :tier, "os"))
+
+    with {:ok, driver} <- driver(tier),
          :ok <- workspace_allowed(workspace),
          :ok <- driver.check(),
          hosts = hosts(provider, Map.get(args, :extra_hosts, [])),
@@ -133,11 +148,13 @@ defmodule HalC2.AgentSandbox do
 
       spec = %{
         driver: driver,
+        tier: tier,
         provider: provider,
         workspace: Path.expand(workspace),
         writable: Enum.reject([thread_dir(args[:thread_id]) | git.writable], &is_nil/1),
         readable: HalC2.AgentSandbox.Paths.readable(),
         protected: git.protected,
+        no_delete: [],
         hosts: hosts,
         endpoint: endpoint,
         mc_port: HalC2.Web.port()
@@ -351,8 +368,22 @@ defmodule HalC2.AgentSandbox do
     path == dir or String.starts_with?(path, String.trim_trailing(dir, "/") <> "/")
   end
 
-  # The driver of this OS.
-  defp driver do
+  @doc "The containment tier saved by a current or older settings file."
+  @spec tier(term) :: String.t()
+  def tier(true), do: "os"
+  def tier(value) when value in [false, nil, "off"], do: "off"
+  def tier(value) when value in ["os", "microvm"], do: value
+  def tier(_unknown), do: "off"
+
+  # The driver of this OS and tier.
+  defp driver("microvm") do
+    case Application.get_env(:hal_c2, :os_type, :os.type()) do
+      {:unix, :linux} -> {:ok, HalC2.AgentSandbox.MicroVM}
+      _ -> {:error, "The agent microVM is supported only on Linux."}
+    end
+  end
+
+  defp driver("os") do
     case Application.get_env(:hal_c2, :os_type, :os.type()) do
       {:unix, :linux} -> {:ok, HalC2.AgentSandbox.Bubblewrap}
       {:unix, :darwin} -> {:ok, HalC2.AgentSandbox.Seatbelt}
@@ -385,11 +416,13 @@ defmodule HalC2.AgentSandbox do
     spec
     |> Map.take([
       :driver,
+      :tier,
       :provider,
       :workspace,
       :writable,
       :readable,
       :protected,
+      :no_delete,
       :hosts,
       :endpoint
     ])

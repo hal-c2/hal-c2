@@ -869,22 +869,60 @@ pub fn register(steps: &mut Steps) {
         &format!("the project settings of {Q} show the agent sandbox (on|off)"),
         |world, c, _| {
             let (project, on) = (c[0].clone(), c[1] == "on");
+            let tier = if on { "os" } else { "off" };
             world.wait_for_with(
                 move |w| {
-                    row(w, "sandbox")["value"] == json!(on)
-                        && override_of(w, &project, "agentSandbox") == json!(on)
+                    row(w, "sandbox")["value"] == json!(tier)
+                        && override_of(w, &project, "agentSandbox") == json!(tier)
                 },
                 |w| format!("the sandbox {}; the panel is {}", c[1], show(&panel(w))),
             )
         },
     );
-    // ProjectSettings.qml shows the hosts while the sandbox is on.
+    steps.step(
+        &format!("the user picks the {Q} agent sandbox tier in the project settings of {Q}"),
+        |world, c, _| {
+            let (tier, project) = (c[0].clone(), c[1].clone());
+            manage(world, &project, "")?;
+            act(world, "sandbox", json!({"value": tier}))?;
+            let state = if tier == "off" {
+                json!({"on": false, "tier": "off"})
+            } else {
+                json!({"on": true, "tier": tier, "driver": tier})
+            };
+            sandbox_on_row(world, &project, state)
+        },
+    );
+    steps.step(
+        &format!("the project settings of {Q} show the {Q} agent sandbox tier"),
+        |world, c, _| {
+            let (project, tier) = (c[0].clone(), c[1].clone());
+            world.wait_for_with(
+                move |w| {
+                    row(w, "sandbox")["value"] == json!(tier)
+                        && override_of(w, &project, "agentSandbox") == json!(tier)
+                },
+                |w| format!("the sandbox tier; the panel is {}", show(&panel(w))),
+            )
+        },
+    );
+    steps.step(
+        &format!("the composer says the thread uses the {Q} tier"),
+        |world, c, _| {
+            let tier = c[0].clone();
+            world.wait_for_with(
+                move |w| w.state("composer")["sandboxTier"] == json!(tier),
+                |w| format!("the composer is {}", show(&w.state("composer"))),
+            )
+        },
+    );
+    // ProjectSettings.qml shows the hosts for either active tier.
     steps.step(
         &format!("the user can list more hosts the agents of {Q} may reach"),
         |world, _, _| {
             let sandbox = row(world, "sandbox");
             expect!(
-                sandbox["value"] == json!(true) && sandbox["hosts"].is_array(),
+                sandbox["value"] != json!("off") && sandbox["hosts"].is_array(),
                 "the panel is {}",
                 show(&panel(world))
             );
@@ -895,7 +933,7 @@ pub fn register(steps: &mut Steps) {
         &format!("the allowed hosts of {Q} are not offered"),
         |world, _, _| {
             expect!(
-                row(world, "sandbox")["value"] == json!(false),
+                row(world, "sandbox")["value"] == json!("off"),
                 "the panel is {}",
                 show(&panel(world))
             );
@@ -961,7 +999,7 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| {
             manage(world, &c[1], "")?;
             world.wait_for_with(
-                |w| row(w, "sandbox")["value"] == json!(true),
+                |w| row(w, "sandbox")["value"] != json!("off"),
                 |w| format!("the sandbox on; the panel is {}", show(&panel(w))),
             )?;
             act(world, "allowedHosts", json!({"hosts": c[0]}))

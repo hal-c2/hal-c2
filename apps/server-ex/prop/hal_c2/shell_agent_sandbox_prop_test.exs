@@ -3,13 +3,16 @@ defmodule HalC2.ShellAgentSandboxPropTest do
   The sandbox state on this MC's project rows (`agentSandbox`, `HalC2.Shell` with
   `HalC2.AgentSandbox.state/3`), which clients anywhere in the cluster show as the
   composer's Sandboxed chip: the environment's setting and each project's override
-  turn on and off, the machine check answers, a project's row is written again, and
-  an answer from a read the shell has since replaced arrives late, in any order.
+  pick a tier (`off`, `os` or `microvm`, the legacy `true` included), each tier's
+  machine check answers (both are checked off the shell and cached there, so a row
+  never runs a check itself), a project's row is written again, and an answer from
+  a read the shell has since replaced arrives late, in any order.
 
   The invariant is that each project's row always says what its settings and the
-  newest machine answer say: off while the project resolves it off; on, with the
-  driver or the reason this machine cannot sandbox, while it is on; only on before
-  any answer. A late answer never changes a row.
+  newest cached answer of its own tier say: off while the project resolves it off;
+  on, with the driver or the reason this machine cannot make that tier, while it is
+  on; only on (with its tier) before that tier has an answer. One tier's answer
+  never stands in for the other's, and a late answer never changes a row.
   """
 
   use ExUnit.Case, async: false
@@ -21,11 +24,20 @@ defmodule HalC2.ShellAgentSandboxPropTest do
   @moduletag timeout: :infinity
 
   @projects ~w(p1 p2)
-  @answers [
+  # What a setting may hold: the legacy booleans, the tier names, or unset.
+  @settings [true, false, nil, "os", "microvm", "off"]
+  @os_answers [
+    nil,
     {:ok, HalC2.AgentSandbox.Bubblewrap},
     {:ok, HalC2.AgentSandbox.Seatbelt},
     {:error, "needs socat"},
     {:error, "needs bubblewrap"}
+  ]
+  @microvm_answers [
+    nil,
+    {:ok, HalC2.AgentSandbox.MicroVM},
+    {:error, "needs /dev/kvm"},
+    {:error, "has no cloud-hypervisor"}
   ]
 
   property "a project's row says what its settings and the newest machine check say",
@@ -41,12 +53,11 @@ defmodule HalC2.ShellAgentSandboxPropTest do
           Shell
         ])
 
-        # The shell's own check is no longer listened to (and an answer it already gave
-        # is forgotten: on a machine that lacks socat it answers before this runs): the
-        # case gives every answer.
+        # The shell's own checks are no longer listened to (and any answer they
+        # already gave is forgotten): the case gives every answer.
         :sys.replace_state(
           Shell,
-          &(&1 |> Map.put(:providers_read, make_ref()) |> Map.delete(:sandbox))
+          &(&1 |> Map.put(:providers_read, make_ref()) |> Map.delete(:sandbox_machines))
         )
 
         for id <- @projects, do: put_project(id)
@@ -64,15 +75,16 @@ defmodule HalC2.ShellAgentSandboxPropTest do
   # --- model ------------------------------------------------------------------
 
   # environment: the environment-wide `agentSandbox` (nil unset); overrides: each
-  # project's (absent unset); machine: the newest answer, nil before one.
-  def initial_state, do: %{environment: nil, overrides: %{}, machine: nil}
+  # project's (absent unset); machines: the newest cached answer of each tier
+  # (absent before that tier has one).
+  def initial_state, do: %{environment: nil, overrides: %{}, machines: %{}}
 
   def command(_state) do
     frequency([
-      {3, {:call, __MODULE__, :set_override, [oneof(@projects), oneof([true, false, nil])]}},
-      {2, {:call, __MODULE__, :set_environment, [oneof([true, false, nil])]}},
-      {3, {:call, __MODULE__, :answer, [oneof(@answers)]}},
-      {2, {:call, __MODULE__, :late_answer, [oneof(@answers)]}},
+      {3, {:call, __MODULE__, :set_override, [oneof(@projects), oneof(@settings)]}},
+      {2, {:call, __MODULE__, :set_environment, [oneof(@settings)]}},
+      {3, {:call, __MODULE__, :answer, [oneof(@os_answers), oneof(@microvm_answers)]}},
+      {2, {:call, __MODULE__, :late_answer, [oneof(@os_answers), oneof(@microvm_answers)]}},
       {2, {:call, __MODULE__, :put_project, [oneof(@projects)]}}
     ])
   end
@@ -88,8 +100,18 @@ defmodule HalC2.ShellAgentSandboxPropTest do
   def next_state(state, _result, {:call, _, :set_environment, [on]}),
     do: %{state | environment: on}
 
-  def next_state(state, _result, {:call, _, :answer, [answer]}), do: %{state | machine: answer}
+  def next_state(state, _result, {:call, _, :answer, [os, microvm]}),
+    do: %{state | machines: machines(os, microvm)}
+
   def next_state(state, _result, _call), do: state
+
+  # The cached answers a check read reports: a tier it has no answer for (nil
+  # here) is absent, which a row reads as not known yet.
+  defp machines(os, microvm) do
+    %{"os" => os, "microvm" => microvm}
+    |> Enum.reject(fn {_tier, answer} -> answer == nil end)
+    |> Map.new()
+  end
 
   # Every command returns both rows' states once the shell has taken it in.
   def postcondition(state, call, rows) do
@@ -98,17 +120,34 @@ defmodule HalC2.ShellAgentSandboxPropTest do
   end
 
   defp expected(state, id) do
-    if Map.get(state.overrides, id, state.environment) == true do
-      case state.machine do
-        nil -> %{"on" => true}
-        {:ok, HalC2.AgentSandbox.Bubblewrap} -> %{"on" => true, "driver" => "bubblewrap"}
-        {:ok, HalC2.AgentSandbox.Seatbelt} -> %{"on" => true, "driver" => "seatbelt"}
-        {:error, reason} -> %{"on" => true, "reason" => reason}
-      end
+    tier = tier(Map.get(state.overrides, id, state.environment))
+
+    if tier == "off" do
+      %{"on" => false, "tier" => "off"}
     else
-      %{"on" => false}
+      case Map.get(state.machines, tier) do
+        nil ->
+          %{"on" => true, "tier" => tier}
+
+        {:ok, HalC2.AgentSandbox.Bubblewrap} ->
+          %{"on" => true, "tier" => tier, "driver" => "bubblewrap"}
+
+        {:ok, HalC2.AgentSandbox.Seatbelt} ->
+          %{"on" => true, "tier" => tier, "driver" => "seatbelt"}
+
+        {:ok, HalC2.AgentSandbox.MicroVM} ->
+          %{"on" => true, "tier" => tier, "driver" => "microvm"}
+
+        {:error, reason} ->
+          %{"on" => true, "tier" => tier, "reason" => reason}
+      end
     end
   end
+
+  # The tier a saved setting names (`HalC2.AgentSandbox.tier/1`).
+  defp tier(true), do: "os"
+  defp tier(value) when value in ["os", "microvm"], do: value
+  defp tier(_other), do: "off"
 
   # --- the real thing -----------------------------------------------------------
 
@@ -132,17 +171,17 @@ defmodule HalC2.ShellAgentSandboxPropTest do
     end)
   end
 
-  # The answer of the read the shell waits on.
-  def answer(answer) do
+  # The answers of the read the shell waits on.
+  def answer(os, microvm) do
     ref = make_ref()
     :sys.replace_state(Shell, &%{&1 | providers_read: ref})
-    send(Shell, {:agent_sandbox_machine, ref, answer})
+    send(Shell, {:agent_sandbox_machine, ref, machines(os, microvm)})
     rows()
   end
 
-  # The answer of a read the shell no longer waits on.
-  def late_answer(answer) do
-    send(Shell, {:agent_sandbox_machine, make_ref(), answer})
+  # The answers of a read the shell no longer waits on.
+  def late_answer(os, microvm) do
+    send(Shell, {:agent_sandbox_machine, make_ref(), machines(os, microvm)})
     rows()
   end
 

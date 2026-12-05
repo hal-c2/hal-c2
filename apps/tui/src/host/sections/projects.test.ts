@@ -102,11 +102,10 @@ describe("project environment", () => {
   });
 });
 
-// features/settings/agent-sandbox.feature: the project's page turns the agent
-// sandbox on and off as the project's override, and takes the more hosts its
-// agents may reach while it is on.
+// features/settings/agent-sandbox.feature: the project's page cycles through
+// the containment tiers and takes the more hosts its agents may reach.
 describe("agent sandbox", () => {
-  it("is off until turned on, takes allowed hosts, and turns back off", async () => {
+  it("cycles through off, OS and microVM, takes allowed hosts, and turns back off", async () => {
     const { fake, host, document, text } = boot();
     fake.connect();
     host.dispatch("section.open", { id: "projects", projectId: "p1" });
@@ -116,9 +115,14 @@ describe("agent sandbox", () => {
 
     host.dispatch("section.activate", { id: "sandbox" });
     await host.settled();
-    expect(overrides(document)).toEqual({ agentSandbox: true });
-    expect(text()).toMatch(/Agent sandbox\s+On/);
+    expect(overrides(document)).toEqual({ agentSandbox: "os" });
+    expect(text()).toMatch(/Agent sandbox\s+OS sandbox/);
     expect(text()).toMatch(/Allowed hosts\s+None/);
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(document)).toEqual({ agentSandbox: "microvm" });
+    expect(text()).toMatch(/Agent sandbox\s+MicroVM/);
 
     host.dispatch("section.activate", { id: "sandbox-hosts" });
     expect(host.state.get("mode")).toBe("sectionInput");
@@ -127,26 +131,26 @@ describe("agent sandbox", () => {
     });
     await host.settled();
     expect(overrides(document)).toEqual({
-      agentSandbox: true,
+      agentSandbox: "microvm",
       agentSandboxAllowedHosts: ["example.com", "*.example.org", "host:8443"],
     });
     expect(text()).toMatch(/Allowed hosts\s+example\.com, \*\.example\.org, host:8443/);
 
     host.dispatch("section.activate", { id: "sandbox" });
     await host.settled();
-    expect(overrides(document)?.agentSandbox).toBe(false);
+    expect(overrides(document)?.agentSandbox).toBe("off");
     expect(text()).toMatch(/Agent sandbox\s+Off/);
     expect(text()).not.toContain("Allowed hosts");
     host.destroy();
   });
 
-  it("follows the environment's value when the project has no override", async () => {
+  it("reads a legacy environment boolean as the OS tier", async () => {
     const { fake, host, document, text } = boot();
     document.settings = { agentSandbox: true, agentSandboxAllowedHosts: ["intranet:8080"] };
     fake.connect();
     host.dispatch("section.open", { id: "projects", projectId: "p1" });
     await host.settled();
-    expect(text()).toMatch(/Agent sandbox\s+On/);
+    expect(text()).toMatch(/Agent sandbox\s+OS sandbox/);
     expect(text()).toMatch(/Allowed hosts\s+intranet:8080/);
     host.destroy();
   });
@@ -169,8 +173,22 @@ describe("agent sandbox", () => {
     );
     host.dispatch("section.open", { id: "projects", projectId: "p1" });
     await host.settled();
-    expect(text()).toMatch(/Agent sandbox\s+On/);
+    expect(text()).toMatch(/Agent sandbox\s+OS sandbox/);
     expect(text()).toContain("needs socat, which this machine lacks. Its turns fail until it can.");
+    host.destroy();
+  });
+
+  it("shows the microVM tier named by the MC that owns the project", async () => {
+    const { fake, host, text } = boot();
+    fake.connect();
+    fake.emitShell(
+      shell(undefined, [
+        { ...project, agentSandbox: { on: true, tier: "microvm", driver: "microvm" } },
+      ] as never),
+    );
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+MicroVM/);
     host.destroy();
   });
 });

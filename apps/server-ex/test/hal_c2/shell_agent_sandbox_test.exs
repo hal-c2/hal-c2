@@ -25,12 +25,12 @@ defmodule HalC2.ShellAgentSandboxTest do
     :ok = Shell.sync()
   end
 
-  # The answer of a machine check the test stands in for: the shell's own read is no
-  # longer listened to.
-  defp machine(answer) do
+  # The answers of the machine checks the test stands in for, by tier: the shell's
+  # own read is no longer listened to.
+  defp machines(answers) do
     ref = make_ref()
     :sys.replace_state(Shell, &%{&1 | providers_read: ref})
-    send(Shell, {:agent_sandbox_machine, ref, answer})
+    send(Shell, {:agent_sandbox_machine, ref, answers})
     :ok = Shell.sync()
   end
 
@@ -46,20 +46,57 @@ defmodule HalC2.ShellAgentSandboxTest do
     )
 
     :ok = Shell.sync()
-    assert sandbox_of("p1") == %{"on" => false}
+    assert sandbox_of("p1") == %{"on" => false, "tier" => "off"}
 
-    machine({:ok, HalC2.AgentSandbox.Bubblewrap})
+    machines(%{"os" => {:ok, HalC2.AgentSandbox.Bubblewrap}})
     put_settings(%{"projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => true}}})
-    assert sandbox_of("p1") == %{"on" => true, "driver" => "bubblewrap"}
+    assert sandbox_of("p1") == %{"on" => true, "tier" => "os", "driver" => "bubblewrap"}
 
-    machine({:error, "The agent sandbox needs socat, which this machine lacks."})
+    machines(%{"os" => {:error, "The agent sandbox needs socat, which this machine lacks."}})
 
     assert sandbox_of("p1") == %{
              "on" => true,
+             "tier" => "os",
              "reason" => "The agent sandbox needs socat, which this machine lacks."
            }
 
     put_settings(%{"projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => false}}})
-    assert sandbox_of("p1") == %{"on" => false}
+    assert sandbox_of("p1") == %{"on" => false, "tier" => "off"}
+  end
+
+  test "a microVM project's row follows the cached microVM answer, not the OS one" do
+    Shell.put_row(
+      "p1",
+      {"project", %{"id" => "p1", "title" => "shop", "workspaceRoot" => "/srv"}}
+    )
+
+    # No tier checked yet (this also stops the shell listening to its own read).
+    machines(%{})
+    put_settings(%{"projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => "microvm"}}})
+
+    # No answer yet, then an OS answer alone: only that the tier is on. The row
+    # never runs the microVM check itself (which would name this machine's KVM
+    # and image); it waits for the check read beside the providers.
+    assert sandbox_of("p1") == %{"on" => true, "tier" => "microvm"}
+
+    machines(%{"os" => {:ok, HalC2.AgentSandbox.Bubblewrap}})
+    assert sandbox_of("p1") == %{"on" => true, "tier" => "microvm"}
+
+    machines(%{
+      "os" => {:ok, HalC2.AgentSandbox.Bubblewrap},
+      "microvm" => {:error, "The agent microVM needs /dev/kvm, which this machine lacks."}
+    })
+
+    assert sandbox_of("p1") == %{
+             "on" => true,
+             "tier" => "microvm",
+             "reason" => "The agent microVM needs /dev/kvm, which this machine lacks."
+           }
+
+    machines(%{"microvm" => {:ok, HalC2.AgentSandbox.MicroVM}})
+    assert sandbox_of("p1") == %{"on" => true, "tier" => "microvm", "driver" => "microvm"}
+
+    put_settings(%{"projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => false}}})
+    assert sandbox_of("p1") == %{"on" => false, "tier" => "off"}
   end
 end
