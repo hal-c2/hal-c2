@@ -124,11 +124,11 @@ fn view(mc: &mut FakeMc) -> Json {
     json!({"status": status(mc), "accounts": accounts(mc),
            "signIn": state(mc).sign_in.clone(), "usage": usage(mc),
            "usageNote": state(mc).usage_note.clone(),
-           "logs": logs(mc), "keys": keys(mc)})
+           "logs": logs(mc), "keys": keys(mc), "hubs": []})
 }
 
 fn publish(mc: &mut FakeMc) -> Outcome {
-    let topics: [(&str, Json); 5] = [
+    let topics: [(&str, Json); 6] = [
         ("status", status(mc)),
         (
             "accounts",
@@ -139,6 +139,7 @@ fn publish(mc: &mut FakeMc) -> Outcome {
             json!({"rows": usage(mc), "days": 7, "note": state(mc).usage_note.clone()}),
         ),
         ("keys", json!({"keys": keys(mc)})),
+        ("hubs", json!({"hubs": []})),
         ("logs", json!({"lines": logs(mc)})),
     ];
     let names: Vec<String> = topics.iter().map(|(name, _)| name.to_string()).collect();

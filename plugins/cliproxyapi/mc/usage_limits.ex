@@ -1,15 +1,19 @@
-defmodule HalC2.UsageLimitSources.Cliproxy do
+defmodule HalC2Plugins.CliProxyApi.UsageLimits do
   @moduledoc """
-  A CLIProxyAPI hub's management API: `auth-files` lists the pooled accounts, and
-  `api-call` makes a request with one account's own token, which is how each account's
-  usage and a Codex account's reset credits are read and redeemed. The hub makes the
-  upstream request, not this MC.
+  The plugin's hubs (`HalC2Plugins.CliProxyApi.Hubs`) as usage limit sources:
+  a hub's management API lists its pooled accounts (`auth-files`), and
+  `api-call` makes a request with one account's own token, which is how each
+  account's usage and a Codex account's reset credits are read and redeemed.
+  The hub makes the upstream request, not this MC. A reading becomes windows
+  through `HalC2.Plugins.Host.provider_usage_limits/3`, mapped the way the
+  account's own provider maps them, so a hub account pools with the same
+  account read natively.
 
   Every failure is a short message fit for the source's `error` row.
   """
 
-  alias HalC2.ProviderUsageLimits, as: Limits
-  alias HalC2.ProviderUsageLimits.{Claude, Codex}
+  alias HalC2.Plugins.Host
+  alias HalC2Plugins.CliProxyApi.Hubs
 
   @codex_base "https://chatgpt.com/backend-api/wham"
   @credit_url @codex_base <> "/rate-limit-reset-credits"
@@ -22,6 +26,75 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
   }
   # Makes a redemption's request id the same from every HAL-C2 environment.
   @redeem_namespace Base.decode16!("6f1c2a9e2d4b4c1e9a7f3b8d5e0c1a42", case: :lower)
+
+  @doc """
+  Every enabled hub as a usage limit source snapshot. A hub that cannot be
+  read keeps its row with `error` set; reads run a few at a time.
+  """
+  def sources(dir) do
+    dir
+    |> Hubs.enabled()
+    |> Task.async_stream(&read_source(dir, &1),
+      max_concurrency: 4,
+      timeout: 120_000,
+      on_timeout: :kill_task,
+      zip_input_on_exit: true
+    )
+    |> Enum.map(fn
+      {:ok, snapshot} -> snapshot
+      {:exit, {hub, _}} -> failed(hub, "The hub management request failed.")
+    end)
+  end
+
+  @doc "Redeems a reset credit of a hub account, for `provider.consumeResetCredit`."
+  def consume_source(dir, source_id, account_id, credit_id) do
+    hub = Hubs.get(dir, source_id)
+    key = if hub, do: Hubs.key(dir, source_id), else: ""
+
+    if hub == nil or hub["enabled"] == false or key == "" do
+      {:error, "The usage limit source is missing or disabled."}
+    else
+      consume(hub, key, account_id, credit_id)
+    end
+  end
+
+  defp read_source(dir, hub) do
+    case Hubs.key(dir, hub["id"]) do
+      "" ->
+        failed(hub, "No management key configured.")
+
+      key ->
+        case read_accounts(hub, key) do
+          {:ok, accounts} -> Map.put(base(hub), "accounts", accounts)
+          {:error, detail} -> failed(hub, detail)
+        end
+    end
+  end
+
+  defp failed(hub, error),
+    do: base(hub) |> Map.merge(%{"accounts" => [], "error" => error})
+
+  defp base(hub),
+    do: %{"id" => hub["id"], "label" => label(hub), "checkedAt" => now()}
+
+  @doc "A hub's display label: its configured one, else its host, else its id."
+  def label(hub) do
+    with nil <- non_empty(hub["label"]),
+         %URI{host: host, port: port, scheme: scheme} when host not in [nil, ""] <-
+           URI.parse(hub["url"] || "") do
+      if port && port != URI.default_port(scheme || ""),
+        do: "#{host}:#{port}",
+        else: host
+    else
+      label when is_binary(label) -> label
+      _ -> hub["id"]
+    end
+  end
+
+  defp non_empty(value) when is_binary(value),
+    do: if(String.trim(value) == "", do: nil, else: value)
+
+  defp non_empty(_), do: nil
 
   @doc "`UsageLimitSourceAccount`s for the hub's enabled Codex and Claude accounts."
   def read_accounts(config, key) do
@@ -39,7 +112,7 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
           |> Enum.map(fn
             {:ok, account} -> account
             # A hub too slow to answer keeps the account's row, as a failed read.
-            {:exit, {account, _}} -> read_failed(account, HalC2.Orchestration.Entities.now())
+            {:exit, {account, _}} -> read_failed(account, now())
           end)
 
         {:ok, accounts}
@@ -119,7 +192,7 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
   end
 
   defp read_account(config, key, account) do
-    checked_at = HalC2.Orchestration.Entities.now()
+    checked_at = now()
 
     case read_usage(config, key, account, checked_at) do
       {:ok, fields} -> Map.merge(account_base(account), fields)
@@ -127,14 +200,14 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
     end
   rescue
     # Usage in a shape this reader does not know fails that account, not the hub.
-    _ -> read_failed(account, HalC2.Orchestration.Entities.now())
+    _ -> read_failed(account, now())
   end
 
   defp read_failed(account, checked_at) do
     Map.put(
       account_base(account),
       "usageLimits",
-      Limits.unavailable(
+      Host.usage_limits_unavailable(
         checked_at,
         "probeFailed",
         "The hub could not read this account's usage."
@@ -144,7 +217,7 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
 
   defp account_base(account) do
     %{"id" => account["id"], "driver" => driver(account)}
-    |> Limits.put_present("email", present(account["email"]))
+    |> put_present("email", present(account["email"]))
   end
 
   defp read_usage(config, key, %{"provider" => "claude"} = account, checked_at) do
@@ -162,8 +235,9 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
               "resets_at" => limit["resets_at"]
             }
 
-      {limits, _} =
-        Claude.limits(
+      {:ok, limits} =
+        Host.provider_usage_limits(
+          "claudeAgent",
           %{
             "rate_limits_available" => true,
             "rate_limits" => %{
@@ -187,8 +261,9 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
       # a Free or Go plan's one allowance is a monthly window, not a session.
       plan_type = usage["plan_type"] || get_in(account, ["id_token", "chatgpt_plan_type"])
 
-      limits =
-        Codex.limits(
+      {:ok, limits} =
+        Host.provider_usage_limits(
+          "codex",
           %{
             "rateLimits" => %{
               "planType" => plan_type,
@@ -198,12 +273,15 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
           },
           checked_at
         )
+
+      limits =
+        limits
         # A credits outage must not hide windows that were read.
-        |> Limits.put_present("resetCredits", credits(config, key, account))
+        |> put_present("resetCredits", credits(config, key, account))
 
-      plan = Codex.plan_label(plan_type)
+      plan = Host.provider_plan_label("codex", plan_type)
 
-      {:ok, Limits.put_present(%{"usageLimits" => limits}, "plan", plan)}
+      {:ok, put_present(%{"usageLimits" => limits}, "plan", plan)}
     end
   end
 
@@ -216,7 +294,7 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
       end
 
     %{"usedPercent" => used, "resetsAt" => window["reset_at"]}
-    |> Limits.put_present("windowDurationMins", mins)
+    |> put_present("windowDurationMins", mins)
   end
 
   defp codex_window(_), do: nil
@@ -240,7 +318,7 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
           %{
             "availableCount" => length(available),
             "nextCreditId" => id,
-            "nextExpiresAt" => Limits.iso(DateTime.to_iso8601(expires))
+            "nextExpiresAt" => iso(DateTime.to_iso8601(expires))
           }
 
         [] ->
@@ -281,7 +359,7 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
             "OpenAI-Beta" => "codex-1",
             "Originator" => "Codex Desktop"
           }
-          |> Limits.put_present(
+          |> put_present(
             "Chatgpt-Account-Id",
             get_in(account, ["id_token", "chatgpt_account_id"])
           )
@@ -297,7 +375,7 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
         "url" => url,
         "header" => header
       }
-      |> Limits.put_present("data", data && JSON.encode!(data))
+      |> put_present("data", data && JSON.encode!(data))
 
     case management(config, key, "api-call", request) do
       {:ok, %{"status_code" => status, "body" => body}}
@@ -352,4 +430,23 @@ defmodule HalC2.UsageLimitSources.Cliproxy do
   end
 
   defp url(_, _), do: {:error, "The hub URL is not valid."}
+
+  defp now, do: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  # An ISO timestamp normalised to UTC milliseconds, or nil.
+  defp iso(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, dt, _} ->
+        {us, _} = dt.microsecond
+        DateTime.to_iso8601(%{dt | microsecond: {div(us, 1000) * 1000, 3}})
+
+      _ ->
+        nil
+    end
+  end
+
+  defp iso(_), do: nil
 end

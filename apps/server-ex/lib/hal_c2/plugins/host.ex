@@ -58,6 +58,50 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  One provider account's usage `reading` as `ServerProviderUsageLimits`, mapped
+  the way that provider's own limits are (`HalC2.ProviderUsageLimits`), so a
+  usage limit source's account pools with the same account read natively.
+  `driver` is `"codex"` or `"claudeAgent"`; `reading` is the shape that
+  provider's own probe answers (Codex's `account/rateLimits/read`, Claude's
+  `get_usage`). A driver the MC does not map answers `{:error, message}`.
+  """
+  def provider_usage_limits(driver, reading, checked_at) do
+    case driver do
+      "codex" ->
+        {:ok, HalC2.ProviderUsageLimits.Codex.limits(reading, checked_at)}
+
+      "claudeAgent" ->
+        {limits, _overage} = HalC2.ProviderUsageLimits.Claude.limits(reading, checked_at)
+        {:ok, limits}
+
+      _ ->
+        {:error, "The MC does not map #{driver} usage readings."}
+    end
+  end
+
+  @doc "Limits that could not be read, as a source's account reports them."
+  def usage_limits_unavailable(checked_at, reason, message \\ nil),
+    do: HalC2.ProviderUsageLimits.unavailable(checked_at, reason, message)
+
+  @doc "The plan label the account's own provider gives `plan`, or nil."
+  def provider_plan_label("codex", plan),
+    do: HalC2.ProviderUsageLimits.Codex.plan_label(plan)
+
+  def provider_plan_label(_driver, _plan), do: nil
+
+  @doc """
+  The sources plugin `id` reports changed outside a limits read (the user
+  edited them on its page): read every plugin's sources again soon
+  (`HalC2.UsageLimitSources`).
+  """
+  def usage_limit_sources_changed(_id) do
+    if Process.whereis(HalC2.UsageLimitSources),
+      do: HalC2.UsageLimitSources.refresh_async()
+
+    :ok
+  end
+
+  @doc """
   This MC's projects that have a git remote:
   `%{"id", "title", "root", "host", "repository", "kind"}`.
   """

@@ -30,10 +30,12 @@
 #   https://github.com/pingdotgg/t3code/pull/28097
 #   https://github.com/hal-c2/hal-c2/pull/1712 (a usage percentage that is not a number is not read as unused)
 #   https://github.com/pingdotgg/t3code/pull/25579
-#   docs/user/usage.md (Track subscription limits, Connect a CLIProxyAPI hub, Subscription usage widget)
+#   docs/user/usage.md (Track subscription limits, Subscription usage widget)
+#   docs/user/plugins.md (CLIProxyAPI usage limit hubs)
 #   apps/server-ex/lib/hal_c2/provider_usage_limits.ex, apps/server-ex/lib/hal_c2/provider_usage_limits/codex.ex,
 #   apps/server-ex/lib/hal_c2/provider_usage_limits/claude.ex (probes, probeFailed, unsupported, provider.consumeResetCredit)
-#   apps/server-ex/lib/hal_c2/usage_limit_sources.ex, apps/server-ex/lib/hal_c2/usage_limit_sources/cliproxy.ex (hubs, sealed keys)
+#   apps/server-ex/lib/hal_c2/usage_limit_sources.ex (pooling plugins' sources),
+#   plugins/cliproxyapi/mc/usage_limits.ex, plugins/cliproxyapi/mc/hubs.ex (the CLIProxyAPI plugin's hubs and their keys)
 #   apps/server-ex/lib/hal_c2/background_policy.ex (providerHealthRefreshInterval, client leases)
 #   apps/web/src/components/usage/UsageLimits.tsx, apps/web/src/components/usage/UsageLimitsPooled.tsx
 #   apps/web/src/components/settings/UsageProviderSettings.tsx, apps/web/src/components/settings/AddUsageLimitSourceDialog.tsx
@@ -111,7 +113,7 @@ Feature: Subscription limits
     When the user turns Claude back on
     Then Claude's limits are read again at once
 
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: Refreshing checks every provider and hub again
     Given a hub is connected
     When the user refreshes the providers
@@ -139,7 +141,7 @@ Feature: Subscription limits
     Then Codex and Claude are not checked
 
   # Upstream #10310: switching background checks off also stops reading the usage hubs
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: Background checks switched off do not read the usage hubs either
     Given the health check interval is set to never
     When a minute passes and the MC runs its periodic checks
@@ -231,14 +233,14 @@ Feature: Subscription limits
       | a hub that is disabled        | The usage limit source is missing or disabled.        |
       | a hub without naming a credit | The reset credit request is incomplete.               |
 
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: Adding a CLIProxyAPI hub shows its pooled accounts
     When the user adds a hub with its URL and management key
     Then the hub's accounts are reported with their limits
 
   # Upstream #25579: a hub saved as the address of its web panel, where users copy the key from,
   # was asked for ".../management.html/v0/management/..." and lost every account to a 404.
-  @backlog @mc @priority-low
+  @backlog @mc @priority-low @plugin-cliproxyapi
   Scenario Outline: A hub saved as its management panel's address still shows its accounts
     When the user adds a hub at "<address>" with its management key
     Then the hub's accounts are read from "<api>"
@@ -249,34 +251,34 @@ Feature: Subscription limits
       | https://tools.example/cliproxy/management.html | https://tools.example/cliproxy/v0/management |
       | https://tools.example/cliproxy                 | https://tools.example/cliproxy/v0/management |
 
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: A hub's management key is kept out of the settings
     When the user adds a hub with a management key
-    Then the settings show the key only as hidden
-    And the key is kept in the environment's secret store
+    Then the settings do not hold the key
+    And the key is kept in the plugin's own store
 
-  @mc
-  Scenario: Saving a hub without changing its hidden key keeps the key
+  @mc @plugin-cliproxyapi
+  Scenario: Adding a hub again with a new label relabels it and keeps it reading
     Given a hub with a saved management key
-    When the user renames the hub and saves
+    When the user adds the same hub again as "Team hub" with its key
     Then the hub still reads with its saved key
 
   # Upstream #23767: two hubs on one host and port got the same settings key, so the second replaced the first.
-  @backlog @shared @mc @priority-low
+  @backlog @shared @mc @priority-low @plugin-cliproxyapi
   Scenario: Two hubs on the same host are both kept
     Given a hub at "http://proxy.test:8318/hub-a" with its own management key
     When the user adds a hub at "http://proxy.test:8318/hub-b"
     Then both hubs are listed, each with its own address, label and key
     But adding "http://proxy.test:8318/hub-a" again updates that hub
 
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: Removing a hub forgets its key
     Given a hub with a saved management key
     When the user removes the hub
     Then its accounts are no longer reported
     And its key is removed from the secret store
 
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario Outline: A hub that cannot be read keeps its row with the reason
     Given a hub <problem>
     When the MC reads the hub
@@ -287,20 +289,20 @@ Feature: Subscription limits
       | without a management key      | No management key configured.    |
       | that cannot list its accounts | The hub could not list accounts. |
 
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: An account the hub cannot read keeps its row with the reason
     Given a hub whose Codex account reports usage the MC cannot read
     When the MC reads the hub
     Then the Codex account is reported as not read, beside the hub's other accounts
 
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: A hub's Codex account reset credit is redeemed through the hub
     Given a hub account with a banked Codex reset credit
     When the user uses that reset credit
     Then the hub redeems it and the account's limits are read again
 
   # Legacy: apps/server/src/usage/cliproxyApi.ts (readAccounts: enabled codex and claude auth files only)
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: A hub's disabled accounts and other providers are left out
     Given a hub that lists a disabled Codex account, an enabled Claude account and a Gemini account
     When the MC reads the hub
@@ -308,14 +310,14 @@ Feature: Subscription limits
     And a reset credit cannot be redeemed on the disabled Codex account
 
   # Legacy: apps/server/src/usage/cliproxyApi.ts (credits endpoint failure keeps usage)
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: A hub's credit lookup failing keeps the account's windows
     Given a hub whose Codex account reports its windows but whose credit lookup fails
     When the MC reads the hub
     Then the account shows its windows with no reset credits
 
   # Legacy: apps/server/src/usage/cliproxyApi.ts (failed account never publishes the upstream body)
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: What a hub's upstream said is not shown to clients
     Given a hub account whose upstream request fails with a message that holds a secret
     When the MC reads the hub
@@ -323,7 +325,7 @@ Feature: Subscription limits
     And the secret text is not in anything sent to clients
 
   # Legacy: apps/server/src/usage/cliproxyApi.ts (Claude weekly scoped windows)
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: A hub's Claude account shows its per-model weekly limits
     Given a hub Claude account that reports a weekly limit scoped to one model
     When the MC reads the hub
@@ -331,7 +333,7 @@ Feature: Subscription limits
 
   # Upstream #23435: reading Claude usage through CLIProxyAPI dropped the account's monthly spending
   # limit before it was mapped.
-  @mc @backlog @plugin-claude
+  @mc @backlog @plugin-claude @plugin-cliproxyapi
   Scenario: A hub's Claude account keeps its monthly spending limit
     Given a hub Claude account with a monthly spending limit, 40 percent used
     When the MC reads the hub
@@ -339,7 +341,7 @@ Feature: Subscription limits
     But a hub Claude account whose spending limit is turned off shows no monthly spending window
 
   # Upstream #21413: a hub Codex account keeps its plan when the usage response leaves it out
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: A hub's Codex account keeps its plan when the usage report leaves it out
     Given a hub Codex account on the Free plan whose usage report names no plan
     When the MC reads the hub
@@ -347,7 +349,7 @@ Feature: Subscription limits
     And its quota is shown as that plan's window, not as a session window
 
   # Legacy: apps/server/src/usage/cliproxyApi.ts (consume outcomes)
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario Outline: A hub answers a reset credit redemption with what happened
     Given a hub account with a banked Codex reset credit
     When the hub answers the redemption with <answer>
@@ -362,7 +364,7 @@ Feature: Subscription limits
       | already redeemed    | the credit was already redeemed         | cleared           |
 
   # Legacy: apps/server/src/usage/cliproxyApi.ts (cooldown clearing failure is a warning)
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: A reset applied through a hub whose cooldown cannot be cleared still succeeds
     Given a hub account with a banked Codex reset credit
     When the user uses the reset credit and the hub cannot clear the account's cooldown
@@ -370,7 +372,7 @@ Feature: Subscription limits
     And the user is warned that routing may resume only after the hub's cooldown expires
 
   # Legacy: apps/server/src/usage/cliproxyApi.ts (account in a redemption must be one the hub listed)
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: A redemption for an account the hub does not list is not forwarded
     Given a hub that lists two accounts
     When the user uses a reset credit naming an account the hub does not list
@@ -474,7 +476,7 @@ Feature: Subscription limits
 
   # Upstream #28065: a Claude instance routed through a hub merged with the hub's account but kept
   # the default name "Claude" instead of the e-mail every other hub account shows.
-  @backlog @desktop @mobile @priority-low
+  @backlog @desktop @mobile @priority-low @plugin-cliproxyapi
   Scenario Outline: An instance merged with a hub account is named <shown>
     Given a Claude instance <named> is routed through a hub that reports the account "sam@example.com"
     When the user opens Limits
@@ -574,7 +576,7 @@ Feature: Subscription limits
     When a client that does not answer "/usage-limits" itself reads the providers
     Then no provider offers "/usage-limits"
 
-  @mc
+  @mc @plugin-cliproxyapi
   Scenario: A hub that cannot be read offers /usage-limits for every provider
     Given Pi, which reports no limits, is set up too
     And a client that answers "/usage-limits" itself reads the providers
@@ -616,7 +618,7 @@ Feature: Subscription limits
     And the user can hide it again
 
   # Upstream #28065: the /usage-limits rows kept the hub's auth file name, ".json" and all.
-  @backlog @desktop @mobile @tui @priority-low
+  @backlog @desktop @mobile @tui @priority-low @plugin-cliproxyapi
   Scenario: The /usage-limits answer names hub accounts without the auth file's extension
     Given a hub "CLIProxyAPI" reports the account "team-seat.json"
     When the user sends "/usage-limits"

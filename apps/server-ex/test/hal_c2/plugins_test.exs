@@ -33,6 +33,44 @@ defmodule HalC2.PluginsTest do
     :ok
   end
 
+  test "a usage limit source plugin reporting nonsense contributes nothing and cannot crash the aggregator" do
+    code_package("badlimits", "1", [
+      {"bad.ex",
+       """
+       defmodule HalC2PluginsTest.BadLimits do
+         @behaviour HalC2.Plugins.Extension
+         @behaviour HalC2.Plugins.UsageLimitSource
+         use GenServer
+
+         def start_link(settings), do: GenServer.start_link(__MODULE__, settings)
+         def init(settings), do: {:ok, settings}
+         def call(method, _input, _context), do: {:error, "no method " <> method}
+         def usage_limit_sources(_settings), do: {:ok, nil}
+
+         def consume_reset_credit(_source, _account, _credit, _settings),
+           do: {:ok, %{"pid" => self()}}
+       end
+       """}
+    ])
+
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "badlimits", "acceptPermissions" => []})
+
+    # A non-list report contributes nothing, and an unencodable redemption
+    # result is an error, not a crash after the credit was redeemed.
+    assert Plugins.usage_limit_sources() == []
+
+    assert {:error, message} =
+             Plugins.consume_usage_limit_reset_credit("badlimits", "src", "acct", "credit")
+
+    assert message =~ "may already be applied"
+
+    start_supervised!(HalC2.UsageLimitSources)
+    assert :ok = HalC2.UsageLimitSources.refresh()
+    assert HalC2.UsageLimitSources.current() == []
+    assert Process.alive?(Process.whereis(HalC2.UsageLimitSources))
+  end
+
   test "a second client following a topic adds one monitor, not two" do
     [a, b] = for _ <- 1..2, do: follower()
 
