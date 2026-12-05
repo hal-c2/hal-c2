@@ -62,8 +62,9 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       # claims do not model).
       "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _, _}" => "start-failed",
       # A run that ended, or ran past its time to start, before it began (`begun/3`):
-      # before its claim it fails as a failed checkout does, after it as a sandbox that
-      # could not open, its claim standing. The lister's exit, the same message, only
+      # before its claim, at any step to it, the lock too, it fails as a failed checkout
+      # does; after it, as a sandbox that could not open, its claim standing. A run
+      # without a sandbox begins with its claim. The lister's exit, the same message, only
       # changes what is shown.
       "HalC2Plugins.CodeReview handle_info {:EXIT, _, _}" => ~w(start-failed sandbox-failed),
       "HalC2Plugins.CodeReview handle_info {:EXIT, _, {:start_failed, _, _, _}}" =>

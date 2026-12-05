@@ -1250,18 +1250,12 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call({:run, key, thread_id}, _from, state),
     do: {:reply, run_status(state, key, thread_id), state}
 
-  # The run calling has its sandbox, or its claim for a review on this machine: its
-  # start is over, and so is its deadline, unless the deadline came first and failed
-  # it (`:finished`). Answers as `{:run, key, thread_id}` does.
+  # The run calling has its sandbox: its start is over, and so is its deadline, unless
+  # the deadline or Stop came first (`:finished`, `:over`). Such a run stays tracked, so
+  # its exit still clears up after it. Answers as `{:run, key, thread_id}` does.
   def handle_call({:begun, key, thread_id}, {pid, _tag}, state) do
-    case Map.pop(state.runs, pid) do
-      {%{timer: timer}, runs} ->
-        Process.cancel_timer(timer)
-        {:reply, run_status(state, key, thread_id), %{state | runs: runs}}
-
-      {nil, _runs} ->
-        {:reply, run_status(state, key, thread_id), state}
-    end
+    status = run_status(state, key, thread_id)
+    {:reply, status, if(status == :running, do: begin(state, pid), else: state)}
   end
 
   # Whether `sha` is the head the run of `thread_id` may check out as trusted: the
@@ -1319,8 +1313,9 @@ defmodule HalC2Plugins.CodeReview do
     end
   end
 
-  # Answered once the claim is shared, so the lock it was made under covers it.
-  def handle_call({:started, key, thread_id, checkout}, _from, state) do
+  # Answered once the claim is shared, so the lock it was made under covers it. A run
+  # without a sandbox has begun with its claim (`begun/3`).
+  def handle_call({:started, key, thread_id, checkout}, {pid, _tag}, state) do
     case state.reviews[key] do
       %{"threadId" => ^thread_id, "status" => "running"} = review ->
         # A look while the checkout was fetched saw a newer head than the run began with.
@@ -1333,6 +1328,7 @@ defmodule HalC2Plugins.CodeReview do
           |> Map.put("claimed", true)
 
         state = %{state | claimed_at: Map.put(state.claimed_at, key, System.monotonic_time())}
+        state = if checkout["sandboxed"] == true, do: state, else: begin(state, pid)
         {:reply, :ok, state |> put(review) |> changed()}
 
       # Stopped, or started again, while its checkout was fetched: this run is over.
@@ -2503,6 +2499,19 @@ defmodule HalC2Plugins.CodeReview do
     end)
   end
 
+  # The run `pid` has begun: its deadline is over, and its exit no longer fails its
+  # review.
+  defp begin(state, pid) do
+    case Map.pop(state.runs, pid) do
+      {%{timer: timer}, runs} ->
+        Process.cancel_timer(timer)
+        %{state | runs: runs}
+
+      {nil, _runs} ->
+        state
+    end
+  end
+
   # Why a run ended before it began, for its review to say.
   defp ended({:start_failed, _key, _thread_id, message}), do: message
 
@@ -2688,8 +2697,8 @@ defmodule HalC2Plugins.CodeReview do
            :ok <- if(carried, do: {:carried, clone, checkout}, else: :ok),
            :ok <-
              if(sandboxed, do: open_sandbox(review, settings, model, clone, checkout), else: :ok),
-           :ok <- Checkout.release(),
-           :ok <- begun(key, thread_id, %{"root" => clone, "checkout" => checkout["path"]}) do
+           :ok <- begun(key, thread_id, %{"root" => clone, "checkout" => checkout["path"]}),
+           :ok <- Checkout.release() do
         review = Map.merge(review, %{"reviewedSha" => checkout["headSha"]})
         review = Map.merge(review, pull_request_context(settings, review, sandboxed))
         started = %{"root" => clone, "checkout" => checkout["path"]}

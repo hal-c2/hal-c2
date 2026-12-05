@@ -1355,11 +1355,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   defp drain_plugin do
     pid = Process.whereis(HalC2Plugins.CodeReview)
     {:parent, parent} = Process.info(pid, :parent)
+    # Syncs first, so an exit already handled has started its clean-up and linked it.
+    :sys.get_state(pid)
     {:links, links} = Process.info(pid, :links)
 
     case Enum.filter(links, &(is_pid(&1) and &1 != parent)) do
       [] ->
-        :sys.get_state(pid)
         :ok
 
       kids ->

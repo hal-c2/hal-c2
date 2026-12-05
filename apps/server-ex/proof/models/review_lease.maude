@@ -9,7 +9,8 @@ sload model-checker
 --- comes back, the gateway refuses a step (a reap's listing too), and the reaper's timer
 --- deletes what is past its lease whether the MC runs or not. The opener's caller may end
 --- mid-open (a run stopped at its time to start, #2007): the review process watches each
---- opener from its first call until it returns, and deletes what an ended one made.
+--- opener from its first call until it returns, deletes what an ended one made and ends
+--- its thread, so no later opening makes what that deletion takes.
 --- proof/hal_c2/review_lease_proof_test.exs maps it to the code and checks it.
 
 mod REVIEW-LEASE is
@@ -112,11 +113,12 @@ mod REVIEW-LEASE is
 
   --- The opener returns and is no longer watched.
   crl [opened] : opener(S) watched(true) => opener(S) watched(false) if settledOpener(S) .
-  --- Its caller ends mid-open: the review process revokes the token and deletes the
-  --- sandbox and provider off the server. A caller that ends unwatched, after the review
-  --- process restarted, leaves them to the reconcile or the reaper; that is not modeled.
-  crl [opener-ends] : opener(S) watched(true) tok(T) dels(N)
-    => opener(dead) watched(false) tok(revoke(T)) dels(s N) if inflight(S) .
+  --- Its caller ends mid-open: the review process revokes the token, ends the thread and
+  --- deletes the sandbox and provider off the server. A caller that ends unwatched, after
+  --- the review process restarted, leaves them to the reconcile or the reaper; that is
+  --- not modeled.
+  crl [opener-ends] : opener(S) watched(true) tok(T) ended(B) dels(N)
+    => opener(dead) watched(false) tok(revoke(T)) ended(true) dels(s N) if inflight(S) .
 
   --- close/2, the deadline, a budget used up ---------------------------------------------
   --- remove/2 off the server; a deletion that fails or never settles is left there.

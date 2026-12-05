@@ -460,6 +460,40 @@ defmodule HalC2.CodeReviewTest do
     assert File.dir?(checkout)
   end
 
+  # A deadline handled just before the run's `begun/3` call left the run untracked, so
+  # its exit cleared up nothing and its checkout stayed. The call is sent here, as the
+  # stand-in's, so it is handled second.
+  test "a run its deadline stopped as it began keeps no checkout", context do
+    {thread_id, run} = stand_in_run(context)
+    data = HalC2.Plugins.Host.data_dir("code-review")
+    checkout = Path.join([data, "checkouts", review()["projectId"], "pr-1", thread_id])
+    File.mkdir_p!(checkout)
+
+    send(@server, {:start_deadline, thread_id})
+    send(@server, {:"$gen_call", {run, make_ref()}, {:begun, @key, thread_id}})
+    settle()
+
+    assert %{"status" => "failed", "error" => error} = review()
+    assert error =~ "did not start within"
+    refute Process.alive?(run)
+    refute File.exists?(checkout)
+  end
+
+  # A run with no sandbox begins with its claim: a deadline after it stops nothing.
+  test "the deadline of a run that claimed its review without a sandbox changes nothing",
+       context do
+    {thread_id, run} = stand_in_run(context)
+    claimed = Path.join(context.dir, "claimed")
+    send(run, {:claim, %{"checkout" => claimed, "headSha" => "h", "sandboxed" => false}})
+    assert_receive {:claimed, :ok}, 15_000
+    send(@server, {:start_deadline, thread_id})
+    settle([run])
+
+    assert %{"status" => "running", "threadId" => ^thread_id, "claimed" => true} = review()
+    assert Process.alive?(run)
+    send(run, :stop)
+  end
+
   test "a checkout drops the refs of attempts whose holder ended and keeps those still held",
        context do
     checkout = HalC2Plugins.CodeReview.Checkout
@@ -4858,16 +4892,50 @@ defmodule HalC2.CodeReviewTest do
 
   # Returns once the plugin has nothing in flight but the processes `held`, and has
   # heard from what ended.
+  # A running review of #1 whose run is a process of the test's, linked to the plugin
+  # as a run is: the real run, held at its fetch, is untracked, then killed. The
+  # stand-in claims on `{:claim, checkout}` as the run does (`{:started, ...}`).
+  defp stand_in_run(context) do
+    hold = Path.join(context.dir, "fetch.hold")
+    File.write!(hold, "")
+    on_exit(fn -> File.rm(hold) end)
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    await_file(Path.join(context.dir, "fetch.held"))
+    thread_id = review()["threadId"]
+    test = self()
+
+    run =
+      spawn(fn ->
+        receive do
+          {:claim, checkout} ->
+            claimed = GenServer.call(@server, {:started, @key, thread_id, checkout})
+            send(test, {:claimed, claimed})
+            receive do: (:stop -> :ok)
+        end
+      end)
+
+    :sys.replace_state(@server, fn state ->
+      [{real, tracked}] = Enum.to_list(state.runs)
+      Process.unlink(real)
+      Process.exit(real, :kill)
+      Process.link(run)
+      %{state | runs: %{run => tracked}}
+    end)
+
+    {thread_id, run}
+  end
+
   defp settle(held \\ []) do
     pid = Process.whereis(@server)
     {:parent, parent} = Process.info(pid, :parent)
     # Runs, posts and the look are all linked; what the plugin monitors besides
-    # them includes whatever it is calling, such as the file server.
+    # them includes whatever it is calling, such as the file server. Synced first, so
+    # an exit already handled has started its clean-up and linked it.
+    :sys.get_state(pid)
     {:links, links} = Process.info(pid, :links)
 
     case Enum.filter(links, &(is_pid(&1) and &1 != parent and &1 not in held)) do
       [] ->
-        :sys.get_state(pid)
         :ok
 
       kids ->

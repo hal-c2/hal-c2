@@ -326,13 +326,14 @@ defmodule HalC2.OpenShell.Review do
   for `review`. `owner`, a plugin's id, is the only one that may close it
   (`opener/1`); one another owner opened or closed is refused.
   `{:ok, %{sandbox, deadline}}` once the agent can start, or `{:error, message}`
-  with nothing left behind. A caller that ends before it returns leaves nothing
-  either: the review process deletes what it made (`handle_info({:DOWN, ...})`).
+  with nothing left behind. A caller that ends before it returns, or exits from
+  within it, leaves nothing either: the review process deletes what it made and
+  ends the thread (`handle_info({:DOWN, ...})`).
   """
   def open(%{thread_id: thread_id} = spec) do
-    opening(spec)
-  after
+    result = opening(spec)
     GenServer.cast(__MODULE__, {:opened, thread_id, self()})
+    result
   end
 
   defp opening(%{thread_id: thread_id} = spec) do
@@ -708,7 +709,8 @@ defmodule HalC2.OpenShell.Review do
   end
 
   # A caller that ended while it opened a sandbox (its run stopped, its plugin
-  # restarted): its token goes, and its sandbox and provider.
+  # restarted): its token goes, and its sandbox and provider. The thread is ended as a
+  # close ends it, so no later opening of it makes what this deletion would take.
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{openers: openers} = state)
       when is_map_key(openers, ref) do
     {{_pid, thread_id}, openers} = Map.pop(openers, ref)
@@ -719,6 +721,8 @@ defmodule HalC2.OpenShell.Review do
       {:noreply, state}
     else
       Broker.revoke(thread_id)
+      :ets.insert_new(@table, {{:ended, thread_id}, "closed"})
+      Process.send_after(self(), {:forget, thread_id}, @forget_ms)
 
       case state.conn || connected() do
         nil ->

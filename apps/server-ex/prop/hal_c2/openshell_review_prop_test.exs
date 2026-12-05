@@ -14,7 +14,8 @@ defmodule HalC2.OpenShellReviewPropTest do
     * a review whose setup calls the gateway answered too late, a provider made
       before its answer was lost among them, still opens once tried again (#1900);
     * a review whose caller ends while its sandbox is made leaves no sandbox, provider
-      or token, and its thread can still open (#2007);
+      or token, and its thread ends as a close ends it, so no later opening of it is
+      taken by that deletion (#2007);
     * a thread's sandbox is the first owner's to open or close it: another owner's
       open or close is refused and changes nothing, until a restart, or its end
       being forgotten, forgets owners;
@@ -214,9 +215,10 @@ defmodule HalC2.OpenShellReviewPropTest do
     end
   end
 
-  # The thread stays fresh, its owner claimed, and its provider is asked to go.
+  # The thread ends as a close ends it, its owner claimed, and its provider is asked
+  # to go.
   defp model(state, {:call, _, :open_ended, [t, owner]}),
-    do: kept(claimed(state, t, owner), [Review.name(t)])
+    do: kept(ended(claimed(state, t, owner), t, "closed"), [Review.name(t)])
 
   defp model(state, {:call, _, :close, [t, reason, owner]}) do
     if theirs?(state, t, owner), do: state, else: ended(claimed(state, t, owner), t, reason)
