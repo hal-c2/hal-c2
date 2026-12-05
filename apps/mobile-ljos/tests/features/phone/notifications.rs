@@ -18,6 +18,7 @@ use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 use hal_c2_mobile::push_inbox::{self, ActivityRow, Device, Inbox};
 use hal_c2_mobile::push_system::{Answered, Changed, Distributor, Permission, PushSystem};
 use hal_c2_shell::bridge::Bridge;
+use ljos::ljos_engine::WeakEngine;
 use ljos::prelude::{ApplicationState, Engine, ObjectId};
 use serde_json::{Map, Value as Json, json};
 
@@ -76,8 +77,9 @@ pub struct FakePushSystem {
     answer: RefCell<Option<Answered>>,
     changed: RefCell<Option<Changed>>,
     /// The app's engine, while it runs: where the distributor's answer
-    /// goes.
-    engine: RefCell<Option<Engine>>,
+    /// goes. Weak: the engine holds this push system, and a strong one
+    /// back would keep every scenario's engine alive.
+    engine: RefCell<Option<WeakEngine>>,
 }
 
 fn ntfy() -> Distributor {
@@ -148,7 +150,7 @@ impl FakePushSystem {
         };
         self.granted.set(permission);
         let answered = self.answer.borrow_mut().take();
-        let engine = self.engine.borrow().clone();
+        let engine = self.engine.borrow().as_ref().and_then(WeakEngine::upgrade);
         if let (Some(answered), Some(engine)) = (answered, engine) {
             answered(&engine, permission);
         }
@@ -208,7 +210,7 @@ impl FakePushSystem {
     /// The user opens the app, which Android lets run again.
     pub fn opened(&self, engine: &Engine) {
         self.force_stopped.set(false);
-        *self.engine.borrow_mut() = Some(engine.clone());
+        *self.engine.borrow_mut() = Some(engine.downgrade());
         *self.answer.borrow_mut() = None;
     }
 
@@ -267,7 +269,7 @@ impl PushSystem for FakePushSystem {
         self.subscriptions.set(self.subscriptions.get() + 1);
         // The distributor answers with NEW_ENDPOINT, which PushReceiver
         // writes; once the controller that asked is free again.
-        let Some(engine) = self.engine.borrow().clone() else {
+        let Some(engine) = self.engine.borrow().as_ref().and_then(WeakEngine::upgrade) else {
             return;
         };
         let distributor = distributor.to_owned();
