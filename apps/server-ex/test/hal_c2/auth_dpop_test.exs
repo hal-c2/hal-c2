@@ -234,6 +234,60 @@ defmodule HalC2.AuthDpopTest do
     assert {400, _, %{"error" => "invalid_grant"}} = exchange(mc, "not-a-grant", proof)
   end
 
+  # #1037: past the address limit a known grant is still verified, but only ten
+  # bad proofs on it per window, however they arrive; another grant has its own
+  # budget, so a valid pairing from the same address still completes.
+  test "bad proofs on a known grant are limited per grant", %{mc: mc} do
+    key = dpop_key()
+    proof = dpop_proof(key, "POST", url(mc, "/oauth/token"))
+    for _ <- 1..20, do: exchange(mc, "not-a-grant", proof)
+    assert {429, _, _} = exchange(mc, "not-a-grant", proof)
+
+    bad = fn -> forge_signature(dpop_proof(key, "POST", url(mc, "/oauth/token"))) end
+    pairing = Auth.create_pairing_token(mc.store)
+
+    for _ <- 1..10 do
+      assert {401, _, %{"dpopFailureReason" => "invalid_proof"}} = exchange(mc, pairing, bad.())
+    end
+
+    assert {429, headers, %{"error" => "temporarily_unavailable"}} =
+             exchange(mc, pairing, bad.())
+
+    assert {"retry-after", _} = List.keyfind(headers, "retry-after", 0)
+    assert {429, _, _} = exchange(mc, pairing, dpop_proof(key, "POST", url(mc, "/oauth/token")))
+
+    # A concurrent burst on another live grant reaches verification at most ten times.
+    burst = Auth.create_pairing_token(mc.store)
+
+    statuses =
+      1..30
+      |> Enum.map(fn _ -> bad.() end)
+      |> Enum.map(fn proof -> Task.async(fn -> exchange(mc, burst, proof) end) end)
+      |> Enum.map(&(&1 |> Task.await() |> elem(0)))
+      |> Enum.frequencies()
+
+    assert statuses == %{401 => 10, 429 => 20}
+
+    other = Auth.create_pairing_token(mc.store)
+    fresh = dpop_proof(key, "POST", url(mc, "/oauth/token"))
+    assert {200, _, %{"token_type" => "DPoP"}} = exchange(mc, other, fresh)
+  end
+
+  # A proof whose signature no longer matches its header and claims.
+  defp forge_signature(proof) do
+    [header, claims, sig] = String.split(proof, ".")
+    <<first, rest::binary>> = Base.url_decode64!(sig, padding: false)
+
+    Enum.join(
+      [
+        header,
+        claims,
+        Base.url_encode64(<<Bitwise.bxor(first, 1), rest::binary>>, padding: false)
+      ],
+      "."
+    )
+  end
+
   defp exchange(mc, token, proof) do
     Mc.request(mc, :post, "/oauth/token",
       form: %{

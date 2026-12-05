@@ -183,6 +183,7 @@ defmodule HalC2.Web.Router do
              proof: proof
            }) do
       HalC2.Auth.ExchangeLimit.succeeded(ip)
+      HalC2.Auth.ExchangeLimit.grant_succeeded(token)
 
       json(conn, 200, %{
         "access_token" => access,
@@ -216,10 +217,15 @@ defmodule HalC2.Web.Router do
   # Failed exchanges are limited per client (#1037). Each attempt is counted before
   # its proof is verified and cleared by a success. Past the limit only an attempt
   # naming a grant Auth knows is looked at further, so a valid pairing still
-  # completes while guesses cost one lookup and no proof verification.
+  # completes while guesses cost one lookup and no proof verification; that attempt
+  # is then counted against the grant's own smaller budget, so bad proofs on a live
+  # grant are bounded too.
   defp exchange_admitted(ip, token) do
-    with {:limited, _} = limited <- HalC2.Auth.ExchangeLimit.reserve(ip),
-         do: if(HalC2.Auth.grant_known?(token), do: :ok, else: limited)
+    with {:limited, _} = limited <- HalC2.Auth.ExchangeLimit.reserve(ip) do
+      if HalC2.Auth.grant_known?(token),
+        do: HalC2.Auth.ExchangeLimit.reserve_grant(token),
+        else: limited
+    end
   end
 
   get "/api/auth/session" do
