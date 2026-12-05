@@ -1353,4 +1353,38 @@ mod tests {
         assert_eq!(clean_path("/a/./b/../c//d"), "/a/c/d");
         assert_eq!(clean_path("/.."), "/");
     }
+
+    // tst_CaptureShortcutConfigRegression (mobile-qt), on hand-written binds.
+    #[test]
+    fn removal_takes_keys_no_compositor_chord_parses() {
+        let source =
+            "bind = $mainMod, 2, global, hal-c2:capture-window\nbind = SUPER, T, exec, foot\n";
+        let removed = edit(source, Format::Hyprland, "hal-c2", false, "").unwrap();
+        assert_eq!(removed.after, "bind = SUPER, T, exec, foot\n");
+    }
+
+    #[test]
+    fn a_lua_binding_on_the_same_keys_is_a_conflict() {
+        for line in [
+            "hl.bind(\"CTRL + SHIFT + 2\", hl.dsp.exec_cmd(\"foot\"))\n",
+            "hl.bind(\"CTRL + SHIFT + 2\", hl.dsp.global(\"other:thing\"))\n",
+            "hl.bind('CTRL + SHIFT + 2', function()\n  print(1)\nend)\n",
+        ] {
+            let error = edit(line, Format::HyprlandLua, "hal-c2", true, "Ctrl+Shift+2")
+                .err()
+                .unwrap_or_else(|| panic!("no conflict for {line}"));
+            assert!(error.contains("already used"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_lua_capture_binding_is_still_replaced_not_a_conflict() {
+        let source = "hl.bind(\"CTRL + SHIFT + 2\", hl.dsp.global(\"hal-c2:capture-window\"))\n";
+        let replaced = edit(source, Format::HyprlandLua, "hal-c2", true, "Ctrl+Alt+K").unwrap();
+        // The old binding is gone and the new keys still capture.
+        assert_eq!(
+            replaced.after,
+            "\nhl.bind(\"CTRL + ALT + K\", hl.dsp.global(\"hal-c2:capture-window\"))\n"
+        );
+    }
 }

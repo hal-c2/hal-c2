@@ -368,7 +368,7 @@ Item {
             objectName: "connectionNoticeStrip"
             Layout.fillWidth: true
             Layout.preferredHeight: visible ? windowNotice.height + 16 : 0
-            visible: layout.connectionNotice && (windowNotice.troubled || windowNotice.warning !== null)
+            visible: layout.connectionNotice && windowNotice.shown
 
             ConnectionNotice {
                 id: windowNotice

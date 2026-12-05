@@ -5,6 +5,25 @@ defmodule HalC2.PathsTest do
 
   @moduletag :tmp_dir
 
+  describe "create_private!/1" do
+    # Two writers could both find a log missing; the second used to truncate what the
+    # first had appended.
+    test "creates a file owner-only, and leaves one already there as it is", %{tmp_dir: dir} do
+      path = Path.join(dir, "events.log")
+
+      assert :ok = Paths.create_private!(path)
+      assert File.read!(path) == ""
+      assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o600
+
+      File.write!(path, "a line\n", [:append])
+      File.chmod!(path, 0o640)
+
+      assert :ok = Paths.create_private!(path)
+      assert File.read!(path) == "a line\n"
+      assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o640
+    end
+  end
+
   describe "write_replace/3" do
     test "replaces the file whole, with its mode, and leaves nothing beside it", %{tmp_dir: dir} do
       path = Path.join(dir, "state.json")

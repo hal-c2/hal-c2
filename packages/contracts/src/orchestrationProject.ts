@@ -6,6 +6,20 @@ import { ModelSelection } from "./modelSelection.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { ProjectIconOverride, ProjectScript } from "./project.ts";
 
+/**
+ * The project's containment tier, resolved by the MC that owns it so every
+ * client in the cluster shows that MC's state. While `on`: `tier` is `os` or
+ * `microvm` (absent means `os` on older MCs), with the `driver` there or the
+ * `reason` it cannot make the tier. Turns fail saying that reason.
+ */
+export const ProjectAgentSandbox = Schema.Struct({
+  on: Schema.Boolean,
+  tier: Schema.optional(Schema.Literals(["off", "os", "microvm"])),
+  driver: Schema.optional(TrimmedNonEmptyString),
+  reason: Schema.optional(TrimmedNonEmptyString),
+});
+export type ProjectAgentSandbox = typeof ProjectAgentSandbox.Type;
+
 /** Project summary shared by the V2 shell and application project APIs. */
 export const OrchestrationProjectShell = Schema.Struct({
   id: ProjectId,
@@ -16,6 +30,8 @@ export const OrchestrationProjectShell = Schema.Struct({
   /** What a new thread here gets, resolved by the MC that owns the project; absent from older MCs, and the selection until that MC has read its providers. Null: no provider can run. */
   newThreadModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   newThreadRuntimeMode: Schema.optional(RuntimeMode),
+  /** Absent from MCs without the agent sandbox, which never sandbox. */
+  agentSandbox: Schema.optional(ProjectAgentSandbox),
   // Per-project override for where new threads start. Null/absent means
   // "no override": clients fall back to hal-c2.json, then the global setting.
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),

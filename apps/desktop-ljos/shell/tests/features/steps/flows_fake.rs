@@ -34,7 +34,7 @@ pub fn node_types() -> Value {
          "outputs": [{"id": "message", "label": "Message", "type": "slackMessage"}], "config": [], "permissions": []},
         {"type": "text.template", "label": "Template", "description": "Fills in a text from values.",
          "category": "transform", "role": "step", "pluginId": null,
-         "inputs": [{"id": "values", "label": "Values", "type": "any", "optional": true}],
+         "inputs": [{"id": "input", "label": "Input", "type": "any", "optional": true}],
          "outputs": [{"id": "text", "label": "Text", "type": "text"}],
          "config": [{"key": "template", "label": "Template", "type": "text"}], "permissions": []},
         {"type": "math.count", "label": "Count", "description": "Counts up to a number.",

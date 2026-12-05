@@ -2380,6 +2380,18 @@ defmodule HalC2.Steps.Orchestration.Runs do
     |> tap(fn _ -> :sys.get_state(pid) end)
   end
 
+  # The runtime goes without its terminate/2, as a crashed one does, while the store
+  # refuses the thread's writes.
+  step "the Codex runtime of {string} crashes while the MC cannot record it",
+       %{args: [thread]} = context do
+    {pid, _runtime} = World.codex_runtime(context, thread)
+    unrecordable(context)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}, 5_000
+    context
+  end
+
   # Codex keeps the left-over turn past the follow-up's stop, so the follow-up is held
   # for its end (`stop_leftover/1`), which comes while the store refuses the writes.
   step "the user sends {string} another message and the left-over turn ends while the MC cannot record it",
@@ -2630,7 +2642,31 @@ defmodule HalC2.Steps.Orchestration.Runs do
   end
 
   step "Grok has half a second to answer a stop", context do
+    # The deadlines a stopped Grok turn gets: the unrecorded one's
+    # (`:antigravity_cancel_timeout`) and an ordinary stop's (#382).
     World.put_app_env(:antigravity_cancel_timeout_ms, 500)
+    World.put_app_env(:acp_cancel_timeout_ms, 500)
+    context
+  end
+
+  step "the Grok run is interrupted", context do
+    World.await_thread(context, "Grok", fn state ->
+      HalC2.StreamState.get(state, "run")[context.running]["status"] == "interrupted"
+    end)
+
+    context
+  end
+
+  step "the next message to Grok runs after the interrupted one", context do
+    context = HalC2.Test.FakeAcp.send_message(context, "Next", "Grok")
+    World.await_runs(context, "Grok", ["interrupted", "completed"])
+    run = World.entities(context, "Grok", "run") |> Enum.max_by(& &1["ordinal"])
+
+    assert Enum.any?(
+             World.entities(context, "Grok", "message"),
+             &(&1["runId"] == run["id"] and &1["text"] =~ "Hello from the fake agent")
+           )
+
     context
   end
 

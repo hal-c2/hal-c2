@@ -245,6 +245,11 @@ defmodule HalC2.Traces do
     path = path()
     File.mkdir_p!(Path.dirname(path))
     rotate(path)
+
+    # Traces hold thread and terminal content: a log this MC creates is its
+    # owner's alone (a rotated log keeps the mode it was created with).
+    HalC2.Paths.create_private!(path)
+
     line = [JSON.encode!(record), ?\n]
 
     HalC2.Diagnostics.Attribution.write("server-trace", "append", IO.iodata_length(line), fn ->

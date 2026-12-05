@@ -375,9 +375,256 @@ pub struct Release {
     pub prerelease: bool,
     /// The asset this machine installs.
     pub asset: String,
+    /// Its file name, [`asset_name`]'s.
+    pub file: String,
+    /// The asset's minisign signature (`<asset>.minisig`).
+    pub signature: String,
     pub size: i64,
-    /// The asset's published digest, lowercase hex.
+    /// The asset's published digest, lowercase hex; "" when GitHub gave
+    /// none. Only a corruption check: the signature is what is trusted.
     pub sha256: String,
+}
+
+/// The publisher's key (docs/operations/release.md), compiled in.
+pub const RELEASE_KEY: &str = include_str!("../../../../release/minisign.pub");
+/// The most a signature fetch may read.
+pub const MAX_SIGNATURE_BYTES: u64 = 4 * 1024;
+/// The most an update download may read.
+pub const MAX_ASSET_BYTES: u64 = 1 << 30;
+/// The Developer ID team a macOS build trusts its updates from, stamped
+/// in by the release build.
+pub const APPLE_TEAM_ID: &str = match option_env!("HAL_C2_APPLE_TEAM_ID") {
+    Some(team) => team,
+    None => "",
+};
+
+/// The key of a minisign `.pub` file; none for the placeholder (its key
+/// line `PLACEHOLDER`) or anything that is not a key.
+pub fn trusted_key(pub_file: &str) -> Option<minisign_verify::PublicKey> {
+    let mut lines = pub_file.lines();
+    lines.next()?;
+    let key = lines.next()?.trim();
+    if key == "PLACEHOLDER" {
+        return None;
+    }
+    minisign_verify::PublicKey::from_base64(key).ok()
+}
+
+/// Why this build refuses every published update; empty when it can
+/// verify them.
+pub fn signing_refusal(has_key: bool, platform: &str, apple_team_id: &str) -> String {
+    if !has_key {
+        return "Automatic updates are not available because this build has no release signing key."
+            .into();
+    }
+    if platform == "macos" && apple_team_id.trim().is_empty() {
+        return "Automatic updates are not available because this build does not name the Apple team that signs its updates.".into();
+    }
+    String::new()
+}
+
+/// The release assets' name for a Rust target architecture
+/// (`std::env::consts::ARCH`): `x86_64` is `x64` and `aarch64` is `arm64`,
+/// as [`asset_name`] takes them; any other stays as Rust names it.
+pub fn arch_name(rust_arch: &str) -> &str {
+    match rust_arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+/// The file a `v<version>` release carries for `platform` and `arch`
+/// (x64, arm64); none where there is no such build. Windows' names are
+/// reserved: the app cannot install them yet.
+pub fn asset_name(version: &str, platform: &str, arch: &str) -> Option<String> {
+    let arch_ok = matches!(arch, "x64" | "arm64");
+    match platform {
+        "linux" if arch_ok => Some(format!("hal-c2-ljos-{version}-linux-{arch}.AppImage")),
+        "macos" if arch == "arm64" => Some(format!("hal-c2-ljos-{version}-macos-arm64.zip")),
+        "windows" if arch_ok => Some(format!("hal-c2-ljos-{version}-windows-{arch}.zip")),
+        _ => None,
+    }
+}
+
+/// A minisign signature file, at most [`MAX_SIGNATURE_BYTES`].
+pub fn decode_signature(bytes: &[u8]) -> Result<minisign_verify::Signature, String> {
+    let refused = || "The update's signature is not a minisign signature.".to_owned();
+    if bytes.len() as u64 > MAX_SIGNATURE_BYTES {
+        return Err("The update's signature is too large.".into());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| refused())?;
+    minisign_verify::Signature::decode(text).map_err(|_| refused())
+}
+
+/// The file a signature's trusted comment names (its `file:` field, of
+/// minisign's tab-separated `key:value` fields); none when it names none.
+pub fn signed_file(signature: &minisign_verify::Signature) -> Option<&str> {
+    signature
+        .trusted_comment()
+        .split('\t')
+        .find_map(|field| field.strip_prefix("file:"))
+}
+
+/// Whether a signature is for `expected`, the asset name of the version
+/// being installed: the trusted comment, which the release key signs,
+/// binds the bytes to that name, so an older release's signed build
+/// cannot pass for a newer one.
+pub fn check_signed_file(
+    signature: &minisign_verify::Signature,
+    expected: &str,
+    version: &str,
+) -> Result<(), String> {
+    match signed_file(signature) {
+        Some(file) if !expected.is_empty() && file == expected => Ok(()),
+        Some(file) => Err(format!(
+            "The download of {version} is signed as {file}, not {expected}."
+        )),
+        None => Err(format!(
+            "The download of {version} has a signature that does not name its file."
+        )),
+    }
+}
+
+/// A download checked as it arrives: its size against the cap and the
+/// release, its digest when there is one, and its signature by the
+/// trusted key for the release's file, which [`Download::finish`]
+/// requires.
+pub struct Download<'a> {
+    verifier: minisign_verify::StreamVerifier<'a>,
+    hasher: Sha256,
+    version: String,
+    size: u64,
+    sha256: String,
+    cap: u64,
+    received: u64,
+}
+
+impl<'a> Download<'a> {
+    /// Refuses before a byte is read: no key, a signature by another key,
+    /// of the old unhashed kind or for another file than `release.file`,
+    /// or a length over the cap.
+    pub fn begin(
+        key: Option<&'a minisign_verify::PublicKey>,
+        signature: &'a minisign_verify::Signature,
+        release: &Release,
+        content_length: Option<u64>,
+        cap: u64,
+    ) -> Result<Download<'a>, String> {
+        let Some(key) = key else {
+            return Err(
+                "This build has no release signing key, so it cannot verify updates.".into(),
+            );
+        };
+        let size = u64::try_from(release.size).unwrap_or(0);
+        if size > cap || content_length.is_some_and(|length| length > cap) {
+            return Err(format!("The download of {} is too large.", release.version));
+        }
+        check_signed_file(signature, &release.file, &release.version)?;
+        let verifier = key.verify_stream(signature).map_err(|_| {
+            format!(
+                "The download of {} is not signed by the HAL-C2 release key.",
+                release.version
+            )
+        })?;
+        Ok(Download {
+            verifier,
+            hasher: Sha256::new(),
+            version: release.version.clone(),
+            size,
+            sha256: release.sha256.clone(),
+            cap,
+            received: 0,
+        })
+    }
+
+    /// The next bytes; refused once there are more than allowed.
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.received += bytes.len() as u64;
+        if self.received > self.cap || (self.size > 0 && self.received > self.size) {
+            return Err(format!("The download of {} is too large.", self.version));
+        }
+        self.hasher.update(bytes);
+        self.verifier.update(bytes);
+        Ok(())
+    }
+
+    pub fn received(&self) -> u64 {
+        self.received
+    }
+
+    /// Whether what arrived is the whole release, intact, and signed.
+    pub fn finish(mut self) -> Result<(), String> {
+        if self.size > 0 && self.received != self.size {
+            return Err(format!("The download of {} was incomplete.", self.version));
+        }
+        if !self.sha256.is_empty() && digest_hex(&self.hasher) != self.sha256 {
+            return Err(format!(
+                "The download of {} does not match its published digest.",
+                self.version
+            ));
+        }
+        self.verifier.finalize().map_err(|_| {
+            format!(
+                "The download of {} is not signed by the HAL-C2 release key.",
+                self.version
+            )
+        })
+    }
+}
+
+/// Checks a file on disk against its signature, as it is about to run:
+/// `file` is the asset name of `version` ([`asset_name`]).
+pub fn verify_file(
+    key: Option<&minisign_verify::PublicKey>,
+    signature: &[u8],
+    path: &std::path::Path,
+    version: &str,
+    file: &str,
+) -> Result<(), String> {
+    use std::io::Read as _;
+    let signature = decode_signature(signature)?;
+    let release = Release {
+        version: version.to_owned(),
+        file: file.to_owned(),
+        ..Release::default()
+    };
+    let mut download = Download::begin(key, &signature, &release, None, MAX_ASSET_BYTES)?;
+    let mut file =
+        std::fs::File::open(path).map_err(|_| format!("Could not read {}.", path.display()))?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => download.feed(&buffer[..count])?,
+            Err(_) => return Err(format!("Could not read {}.", path.display())),
+        }
+    }
+    download.finish()
+}
+
+/// The Team ID `codesign -dv` reports (`TeamIdentifier=…`), if any.
+pub fn team_id_of(codesign_output: &str) -> Option<&str> {
+    codesign_output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("TeamIdentifier="))
+        .map(str::trim)
+        .filter(|team| !team.is_empty() && *team != "not set")
+}
+
+/// Whether a staged app's signer is the team this build trusts.
+pub fn check_team(codesign_output: &str, expected: &str) -> Result<(), String> {
+    let expected = expected.trim();
+    if expected.is_empty() {
+        return Err("This build does not name the Apple team that signs its updates.".into());
+    }
+    match team_id_of(codesign_output) {
+        Some(team) if team == expected => Ok(()),
+        Some(team) => Err(format!(
+            "The update is signed by Apple team {team}, not {expected}."
+        )),
+        None => Err("The update is not signed by an Apple team.".into()),
+    }
 }
 
 /// GitHub's `digest` of a release asset, "sha256:<hex>"; "" without a
@@ -417,10 +664,11 @@ pub fn digest_hex(hasher: &Sha256) -> String {
         .collect()
 }
 
-/// The feed's releases that are not drafts and have an asset for
-/// `platform` (linux, macos) and `arch` (x64, arm64), newest first. The
-/// app runs what it downloads, so an asset that is not https or has no
-/// sha256 digest does not count.
+/// The feed's `v<version>` releases that are not drafts and carry this
+/// machine's build ([`asset_name`] for `platform` and `arch`) with its
+/// `.minisig` beside it, newest first. The app runs what it downloads, so
+/// an asset or signature that is not https, or an asset over the cap, does
+/// not count.
 pub fn parse_feed(json: &[u8], platform: &str, arch: &str) -> Vec<Release> {
     let Ok(Json::Array(values)) = serde_json::from_slice::<Json>(json) else {
         return Vec::new();
@@ -434,49 +682,41 @@ pub fn parse_feed(json: &[u8], platform: &str, arch: &str) -> Vec<Release> {
             .get("tag_name")
             .and_then(Json::as_str)
             .unwrap_or_default();
-        let version = tag.strip_prefix('v').unwrap_or(tag).to_owned();
-        if version.is_empty() {
+        let Some(version) = tag.strip_prefix('v').filter(|v| !v.is_empty()) else {
             continue;
-        }
-        // The AppImage, or the macOS zip: this arch's when there are several.
-        let mut chosen: Option<&Json> = None;
-        for asset in value
+        };
+        let Some(name) = asset_name(version, platform, arch) else {
+            continue;
+        };
+        let assets: Vec<&Json> = value
             .get("assets")
             .and_then(Json::as_array)
             .into_iter()
             .flatten()
-        {
-            let url = asset
-                .get("browser_download_url")
-                .and_then(Json::as_str)
-                .unwrap_or_default();
-            if !url.starts_with("https://") || digest_of(asset).is_empty() {
-                continue;
-            }
-            let name = asset
-                .get("name")
-                .and_then(Json::as_str)
-                .unwrap_or_default()
-                .to_lowercase();
-            let fits = match platform {
-                "linux" => name.ends_with(".appimage"),
-                "macos" => name.ends_with(".zip") && name.contains("macos"),
-                _ => false,
-            };
-            if !fits {
-                continue;
-            }
-            let arch_named =
-                name.contains("arm64") || name.contains("x64") || name.contains("x86_64");
-            let ours =
-                !arch_named || name.contains(arch) || (arch == "x64" && name.contains("x86_64"));
-            if ours && (chosen.is_none() || arch_named) {
-                chosen = Some(asset);
-            }
+            .collect();
+        let https_url = |wanted: &str| {
+            assets.iter().find_map(|asset| {
+                let url = asset.get("browser_download_url").and_then(Json::as_str)?;
+                (asset.get("name").and_then(Json::as_str) == Some(wanted)
+                    && url.starts_with("https://"))
+                .then_some((*asset, url.to_owned()))
+            })
+        };
+        let Some((asset, url)) = https_url(&name) else {
+            continue;
+        };
+        let Some((_, signature)) = https_url(&format!("{name}.minisig")) else {
+            continue;
+        };
+        let size = asset
+            .get("size")
+            .and_then(Json::as_f64)
+            .map_or(0, |n| n as i64);
+        if size < 0 || size as u64 > MAX_ASSET_BYTES {
+            continue;
         }
-        let Some(asset) = chosen else { continue };
         releases.push(Release {
-            version,
+            version: version.to_owned(),
             notes: value
                 .get("body")
                 .and_then(Json::as_str)
@@ -486,15 +726,10 @@ pub fn parse_feed(json: &[u8], platform: &str, arch: &str) -> Vec<Release> {
                 .get("prerelease")
                 .and_then(Json::as_bool)
                 .unwrap_or(false),
-            asset: asset
-                .get("browser_download_url")
-                .and_then(Json::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            size: asset
-                .get("size")
-                .and_then(Json::as_f64)
-                .map_or(0, |n| n as i64),
+            asset: url,
+            file: name,
+            signature,
+            size,
             sha256: digest_of(asset),
         });
     }
@@ -522,34 +757,32 @@ pub struct Environment {
     pub translated: bool,
     /// Updates are off and no reason is given.
     pub unexplained: bool,
+    /// Why this build refuses published updates ([`signing_refusal`]);
+    /// empty when it can verify them.
+    pub signing_refusal: String,
 }
 
 impl Environment {
     /// This process's.
     pub fn system() -> Environment {
-        let arch = |name: &str| {
-            if name == "x86_64" {
-                "x64".to_owned()
-            } else {
-                name.to_owned()
-            }
-        };
         let platform = if cfg!(target_os = "linux") {
             "linux"
         } else if cfg!(target_os = "macos") {
             "macos"
+        } else if cfg!(windows) {
+            "windows"
         } else if cfg!(any(target_os = "android", target_os = "ios")) {
             "mobile"
         } else {
             "other"
         };
-        let app_arch = arch(std::env::consts::ARCH);
+        let app_arch = arch_name(std::env::consts::ARCH).to_owned();
         Environment {
-            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            app_version: crate::APP_VERSION.to_owned(),
             platform: platform.into(),
             app_image: std::env::var("APPIMAGE").unwrap_or_default(),
             // A release build stamps this in; a dev build cannot update.
-            packaged: option_env!("HAL_C2_RELEASE_BUILD").is_some()
+            packaged: crate::RELEASE
                 && (platform != "macos"
                     || std::env::current_exe()
                         .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))),
@@ -560,6 +793,11 @@ impl Environment {
             app_arch,
             translated: false,
             unexplained: false,
+            signing_refusal: signing_refusal(
+                trusted_key(RELEASE_KEY).is_some(),
+                platform,
+                APPLE_TEAM_ID,
+            ),
         }
     }
 }
@@ -586,7 +824,7 @@ pub fn disabled_reason(environment: &Environment) -> String {
     if environment.platform == "linux" && environment.app_image.is_empty() {
         return "Automatic updates on Linux require running the AppImage build.".into();
     }
-    String::new()
+    environment.signing_refusal.clone()
 }
 
 pub fn enabled_for(environment: &Environment) -> bool {

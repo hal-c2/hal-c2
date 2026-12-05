@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use crate::fake_mc::FakeMc;
+use crate::fake_mc::{FakeMc, Rpc};
 use crate::harness::{Outcome, text};
 use crate::steps::fake_files::fake_files;
 use crate::steps::stream::{Change, FakeStreams, deliver, iso, now};
@@ -421,117 +421,9 @@ pub fn title_of(mc: &mut FakeMc, space: &str, page_id: &str) -> String {
     text(&one(mc, &stream_of(space), "page", page_id)["title"])
 }
 
-// --- Markdown, as HalC2.Space.Markdown reads and writes it (CodeFence.h) ----
+// --- Markdown, as HalC2.Space.Markdown reads and writes it ---------------
 
-fn fence_opens(line: &str) -> String {
-    let trimmed = line
-        .strip_prefix("   ")
-        .or_else(|| line.strip_prefix("  "))
-        .or_else(|| line.strip_prefix(' '))
-        .unwrap_or(line);
-    if line.len() - trimmed.len() > 3 {
-        return String::new();
-    }
-    let first = trimmed.chars().next();
-    if first != Some('`') && first != Some('~') {
-        return String::new();
-    }
-    let marks: String = trimmed.chars().take_while(|c| Some(*c) == first).collect();
-    if marks.len() < 3 {
-        return String::new();
-    }
-    if first == Some('`') && trimmed[marks.len()..].contains('`') {
-        return String::new();
-    }
-    marks
-}
-
-fn fence_closes(line: &str, marks: &str) -> bool {
-    let trimmed = line.trim_start_matches(' ');
-    if line.len() - trimmed.len() > 3 {
-        return false;
-    }
-    let Some(first) = marks.chars().next() else {
-        return false;
-    };
-    let run: String = trimmed.chars().take_while(|c| *c == first).collect();
-    run.len() >= 3 && run.len() >= marks.len() && trimmed[run.len()..].trim().is_empty()
-}
-
-pub fn fence_write(code: &Value) -> String {
-    let said = text(&code["text"]);
-    let lines: Vec<&str> = if said.is_empty() {
-        Vec::new()
-    } else {
-        said.split('\n').collect()
-    };
-    let mut marks = text(&code["fence"]);
-    if marks.is_empty() {
-        marks = "```".into();
-    }
-    while lines.iter().any(|line| fence_closes(line, &marks)) {
-        marks.push(marks.chars().next().unwrap_or('`'));
-    }
-    let open = format!("{marks}{}{}", text(&code["language"]), text(&code["info"]));
-    let mut out = vec![open];
-    out.extend(lines.iter().map(|l| (*l).to_owned()));
-    out.push(marks);
-    out.join("\n")
-}
-
-fn fence_read(lines: &[String], at: usize) -> (Value, usize) {
-    let block = |kind: &str, said: &str| json!({"kind": kind, "text": said, "checked": false, "linkedPageId": Value::Null});
-    let marks = fence_opens(&lines[at]);
-    let mut end = at + 1;
-    while end < lines.len() && !fence_closes(&lines[end], &marks) {
-        end += 1;
-    }
-    if end == lines.len() {
-        let mut last = end;
-        while last > at + 1 && lines[last - 1].trim().is_empty() {
-            last -= 1;
-        }
-        return (block("raw", &lines[at..last].join("\n")), lines.len());
-    }
-    let written = lines[at..=end].join("\n");
-    // The opening must be at the line's start to be code.
-    let opening = &lines[at];
-    let Some(first) = opening.chars().next() else {
-        return (block("raw", &written), end + 1);
-    };
-    if first != '`' && first != '~' {
-        return (block("raw", &written), end + 1);
-    }
-    let run: String = opening.chars().take_while(|c| *c == first).collect();
-    if run.len() < 3 {
-        return (block("raw", &written), end + 1);
-    }
-    let rest = &opening[run.len()..];
-    let (language, info) = match rest.find(|c: char| c.is_whitespace()) {
-        _ if rest.is_empty() => ("", ""),
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, ""),
-    };
-    // A language word must be one non-space run; everything else is raw.
-    if language.is_empty() && !rest.is_empty() {
-        return (block("raw", &written), end + 1);
-    }
-    let mut fenced = block("code", &lines[at + 1..end].join("\n"));
-    if run != "```" {
-        fenced["fence"] = json!(run);
-    }
-    if !language.is_empty() {
-        fenced["language"] = json!(language);
-    }
-    if !info.is_empty() {
-        fenced["info"] = json!(info);
-    }
-    if fence_write(&fenced) == written {
-        (fenced, end + 1)
-    } else {
-        (block("raw", &written), end + 1)
-    }
-}
+use super::code_fence::{fence_opens, fence_read, fence_write};
 
 /// HalC2.Space.Markdown.export.
 pub fn export_markdown(mc: &mut FakeMc, space: &str, page: &Value) -> String {
@@ -2857,16 +2749,25 @@ pub fn extension(mc: &mut FakeMc) {
             mc.reply(rpc, json!({"deadLinks": []}));
             return Ok(());
         }
-        fake(mc).last_method.clone_from(&name);
-        let answer = call(mc, &name, &rpc.payload);
-        fake(mc).last_error.clone_from(&answer.error);
-        fake(mc).last_result.clone_from(&answer.result);
-        if answer.error.is_empty() {
-            mc.reply(rpc, answer.result);
-        } else if answer.detail.is_null() {
-            mc.refuse(rpc, &answer.error);
+        let respond = move |mc: &mut FakeMc, rpc: &Rpc| {
+            fake(mc).last_method.clone_from(&name);
+            let answer = call(mc, &name, &rpc.payload);
+            fake(mc).last_error.clone_from(&answer.error);
+            fake(mc).last_result.clone_from(&answer.result);
+            if answer.error.is_empty() {
+                mc.reply(rpc, answer.result);
+            } else if answer.detail.is_null() {
+                mc.refuse(rpc, &answer.error);
+            } else {
+                mc.refuse_with(rpc, &answer.error, answer.detail);
+            }
+        };
+        // Writing a page from a thread takes as long as a step holds it.
+        if rpc.method == "space.page.createFromThread" && mc.holding("pageFromThread") {
+            let rpc = rpc.clone();
+            mc.defer(move |mc| respond(mc, &rpc));
         } else {
-            mc.refuse_with(rpc, &answer.error, answer.detail);
+            respond(mc, rpc);
         }
         Ok(())
     });

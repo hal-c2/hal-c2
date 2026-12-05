@@ -41,6 +41,11 @@ impl Default for FakeIdentity {
     }
 }
 
+/// What this session may do, as `/api/auth/session` lists it.
+pub fn set_scopes(mc: &mut FakeMc, scopes: Vec<String>) {
+    mc.part::<FakeIdentity>().scopes = scopes;
+}
+
 fn icon_of(world: &World, project: &str) -> Json {
     let key = format!("{}:{project}", world.mc.environment_id);
     world.state("projectIcons")[key.as_str()].clone()

@@ -582,13 +582,15 @@ struct NewCodex : Command {
 };
 
 QJsonArray releases(const std::vector<std::pair<int, int>>& made) {
-  // (minor, kind): 0 stable, 1 nightly, 2 draft, 3 not an MC tag.
+  // (minor, kind): 0 stable, 1 nightly, 2 draft, 3 not a release tag (the retired mc-v scheme),
+  // 4 a release candidate (a prerelease).
   QJsonArray releases;
   for (const auto& [minor, kind] : made) {
-    S tag = S("mc-v") + version(minor);
+    S tag = S("v") + version(minor);
     if (kind == 1) tag += S("-nightly.20261030.%1").arg(minor);
-    if (kind == 3) tag = S("desktop-v") + version(minor);
-    releases.append(QJsonObject{{S("tag_name"), tag}, {S("draft"), kind == 2}});
+    if (kind == 3) tag = S("mc-v") + version(minor);
+    if (kind == 4) tag += S("-rc.1");
+    releases.append(QJsonObject{{S("tag_name"), tag}, {S("draft"), kind == 2}, {S("prerelease"), kind == 4}});
   }
   return releases;
 }
@@ -609,11 +611,12 @@ private slots:
   }
 
   // The newest release on a channel is the first the index lists on it that is
-  // a published MC release, whatever else the index lists around it.
+  // a published MC release, whatever else the index lists around it; a
+  // release candidate is on neither channel.
   void newestReleaseIsTheFirstOnTheChannel() {
     QVERIFY(rc::check("newestOn takes the first published MC release on the channel", [] {
       const auto made = *rc::gen::container<std::vector<std::pair<int, int>>>(
-          rc::gen::pair(rc::gen::inRange(0, 9), rc::gen::inRange(0, 4)));
+          rc::gen::pair(rc::gen::inRange(0, 9), rc::gen::inRange(0, 5)));
       const bool nightly = *rc::gen::arbitrary<bool>();
       std::optional<S> expected;
       for (const auto& [minor, kind] : made) {

@@ -65,15 +65,17 @@ defmodule HalC2.Streams do
   Calls `fun` with the stream's server, started if needed.
 
   A stream can stop between `ensure/1` and the call: the call then exits `:noproc`,
-  or `:normal` if it was queued as the stream stopped. Either way it was not read, so
-  `fun` asks again for a server, a few times.
+  or `:normal` (its idle timeout) or `:shutdown` (`stop/1`) if it was queued as the
+  stream stopped. Either way it was not read, so `fun` asks again for a server, a few
+  times.
   """
   def with_server(stream_id, fun, tries \\ @tries) do
     server = ensure(stream_id)
     hook(:ensured, stream_id)
     fun.(server)
   catch
-    :exit, {reason, {GenServer, :call, _}} when reason in [:noproc, :normal] and tries > 1 ->
+    :exit, {reason, {GenServer, :call, _}}
+    when reason in [:noproc, :normal, :shutdown] and tries > 1 ->
       with_server(stream_id, fun, tries - 1)
   end
 

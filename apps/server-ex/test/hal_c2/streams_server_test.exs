@@ -25,6 +25,33 @@ defmodule HalC2.StreamsServerTest do
     refute_received {:hal_c2_stream, "th-1", {:events, _}}
   end
 
+  test "a change whose patch is :unchanged is dropped, not a crash" do
+    {:ok, 1} = Streams.commit("th-1", :thread, [{"note", "n1", %{"s" => %{"v" => 1}}}])
+    pid = Streams.ensure("th-1")
+
+    # Only unchanged (as a fresh diff of `n1` against itself gives): no commit.
+    assert Streams.commit("th-1", :thread, [
+             {"note", "n1", HalC2.Patch.diff(%{"v" => 1}, %{"v" => 1})}
+           ]) ==
+             {:ok, 1}
+
+    # Mixed: the real change lands at the next sequence, unchanged ones
+    # (timed too) are not recorded.
+    assert {:ok, 2} =
+             Streams.commit("th-1", :thread, [
+               {"note", "n1", :unchanged},
+               {"note", "n2", %{"s" => %{"v" => 2}}},
+               {"note", "n2", :unchanged, 0}
+             ])
+
+    # Through a transaction, as the callbacks that hit this return them.
+    assert Streams.transact("th-1", :thread, fn _ -> {[{"note", "n1", :unchanged}], :fine} end) ==
+             :fine
+
+    assert Streams.ensure("th-1") == pid
+    assert Streams.sequence("th-1") == 2
+  end
+
   test "a client resumes over a patch that sets nothing followed by another to the same entity" do
     {:ok, _} = Streams.commit("th-1", :thread, [{"note", "n0", %{"s" => %{"v" => 0}}}])
 

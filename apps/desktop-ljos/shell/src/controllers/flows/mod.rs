@@ -37,6 +37,7 @@ use crate::mc::{Frame, Mc, McError, SubId};
 use state::{FlowsState, INDEX_STREAM, flow_kinds, flow_stream, refusal, shape};
 
 pub const OPEN: &str = "flows.open";
+const NO_FLOW: &str = "Open a flow first.";
 const KEY: &str = "flows";
 
 /// The calls the editor and the page send as they are.
@@ -229,8 +230,23 @@ impl Flows {
                 Box::new(move |engine: &Engine, frame: &Frame| {
                     let frame = frame.clone();
                     me.run_after(engine, move |c, engine| {
+                        // The MC never had the flow: it closes, and says why.
+                        let never_had = (frame.get("t").and_then(Json::as_str) == Some("error")
+                            && generation == c.state.generation()
+                            && !c.state.open_id().is_empty())
+                        .then(
+                            || match frame.get("reason").and_then(Json::as_str).unwrap_or("") {
+                                "" => "This flow is not on the MC.".to_owned(),
+                                reason => reason.to_owned(),
+                            },
+                        );
                         if c.state.receive_flow(generation, &frame) {
                             c.follow(engine);
+                        }
+                        if let Some(message) = never_had {
+                            c.state.answered("", Err(message.clone()));
+                            toast_error(engine, &message);
+                            c.publish(engine);
                         }
                     });
                 }),
@@ -275,7 +291,7 @@ impl Flows {
     }
 
     /// Sends `method` with the open flow's id when the payload names none.
-    fn send(&mut self, _engine: &Engine, method: &str, payload: &Json) {
+    fn send(&mut self, engine: &Engine, method: &str, payload: &Json) {
         let mut payload = payload.clone();
         let token = str_of(&payload, "token").to_owned();
         if let Some(map) = payload.as_object_mut() {
@@ -289,6 +305,11 @@ impl Flows {
             }
         }
         let flow_id = str_of(&payload, "flowId").to_owned();
+        if flow_id.is_empty() && method != "flow.create" {
+            // Answered like the MC's refusals, so whoever waits on the token hears.
+            self.answered(engine, method, "", &token, Err(McError::new(NO_FLOW)));
+            return;
+        }
         let method_owned = method.to_owned();
         let me = self.me.clone();
         let environment = self.mc.environment();

@@ -1,0 +1,137 @@
+# The scenarios this runner runs by default, one glob per line, relative to
+# features/ (a glob may name scenarios after a colon). Taken from
+# mobile-qt's tst_Features.cpp kDefaultGlobs when mobile-ljos became the
+# phone's proof (#2072); this file is the list now, and
+# mise-tasks/features/check counts it as the mobile surface's scope.
+composer/question-answers.feature
+composer/queue-and-steer.feature:The phone sends a follow-up the other way*
+composer/queue-and-steer.feature:A queued message can be removed on the phone
+composer/queue-and-steer.feature:A queued message cannot be edited while a question is open
+composer/queue-and-steer.feature:A queued message offers to send it now*
+composer/queue-and-steer.feature:A queued message that quotes the agent*
+composer/queue-and-steer.feature:A queued message on a stopped thread*
+composer/queue-and-steer.feature:A second save of a queued message*
+composer/queue-and-steer.feature:Leaving the thread keeps the edit
+composer/queue-and-steer.feature:A save that finishes after a newer edit began*
+composer/queue-and-steer.feature:An edit whose message starts while its thread is closed*
+composer/queue-and-steer.feature:An unchanged edit whose message starts running*
+composer/queue-and-steer.feature:Deleting a thread ends its queued edit
+composer/queue-and-steer.feature:An edit open when a question arrives*
+composer/model-and-mode.feature:A started thread always names its permissions
+composer/model-and-mode.feature:A new thread says which permissions*
+composer/model-and-mode.feature:The phone's back leaves the permissions menu*
+files/adding-projects.feature
+flows/mobile.feature
+flows/editor.feature
+files/file-viewer-and-editing.feature
+mobile/pairing-and-environments.feature
+connections/connection-health.feature:An app that starts with its environment*
+connections/connection-health.feature:A network that comes back is tried at once
+connections/connection-health.feature:An environment on this machine is reached without a network
+connections/connection-health.feature:A client opened without a network waits for it
+connections/connection-health.feature:A connection is ready only after the environment describes itself
+connections/connection-health.feature:A failed shell subscription is not shown as reconnecting
+connections/connection-health.feature:The environment's status says it is reconnecting, in plain words
+connections/connection-health.feature:The connection's state is an icon with a word*
+connections/connection-health.feature:A reconnect within a second and a half is not shown
+connections/connection-health.feature:The user copies a connection's trace id for a bug report
+connections/connection-health.feature:Cached data stays readable offline without looking live
+connections/connection-health.feature:A thread left for under five minutes resumes without a snapshot
+connections/connection-health.feature:A thread left for longer comes back from what the client kept
+connections/connection-health.feature:Subscriptions follow a replaced connection
+connections/connection-health.feature:Reconnecting does not repeat the user's actions
+connections/connection-health.feature:Removing an environment clears everything the client kept for it
+connections/connection-health.feature:One connection serves every MC of a cluster
+connections/connection-health.feature:A cluster connection resumes each stream from where it stopped
+connections/connection-health.feature:A long background suspension replaces the connection
+connections/connection-health.feature:A dropped connection retries with growing delays
+connections/connection-health.feature:An offline device waits instead of retrying
+connections/connection-health.feature:A device that lost one of its two networks keeps trying
+connections/connection-health.feature:A device that lost every network waits and says it is offline
+connections/connection-health.feature:A refused credential waits for the user
+connections/connection-health.feature:Foregrounding wakes a waiting retry
+connections/connection-health.feature:Foregrounding probes a healthy connection instead of replacing it
+connections/connection-health.feature:The phone gives the foreground check 3 seconds*
+connections/connection-health.feature:A protocol mismatch blocks the connection with advice*
+connections/connection-health.feature:A server on another HAL-C2 version warns only when it is behind*
+connections/connection-health.feature:What the environment answers decides*
+connections/connection-health.feature:An address that answers as a different*
+connections/connection-health.feature:A connection that does not answer the check*
+connections/connection-health.feature:A connection that is not set up within*
+connections/connection-health.feature:The retry delays start over*
+connections/connection-health.feature:A blocked environment is tried again*
+connections/connection-health.feature:A connection with nothing to say*
+connections/connection-health.feature:An action waiting for its answer*
+connections/connection-health.feature:An action for an environment that is not connected*
+connections/connection-health.feature:A slow MC finishes*
+connections/connection-health.feature:Cached data never overwrites*
+connections/connection-health.feature:A kept copy the client cannot read*
+connections/connection-health.feature:A new task offline still offers*
+connections/connection-health.feature:Only the whole branch list*
+connections/connection-health.feature:A change to a repository's branches*
+connections/connection-health.feature:Only the environment with the bad credential stops*
+connections/connection-health.feature:A saved environment whose record or credential has gone*
+connections/connection-health.feature:An expiring credential does not close*
+connections/connection-health.feature:A failed renewal affects only its request*
+mobile/home-and-thread-list.feature
+mobile/review-and-diffs.feature
+mobile/composer.feature
+mobile/navigation-and-deep-links.feature
+mobile/offline-and-lifecycle.feature
+mobile/tablet-and-hardware-keyboard.feature
+mobile/notifications.feature
+mobile/spaces.feature
+mobile/terminal.feature
+mobile/files.feature
+terminal/*.feature
+space/pages.feature
+timeline/plans-and-subagents.feature
+space/page-history.feature
+space/agent-in-page.feature
+space/prompt.feature
+space/self-updating-pages.feature
+space/visualize.feature
+space/slides.feature
+space/sites.feature
+space/images.feature
+space/presence.feature
+space/markdown.feature
+space/project-files.feature
+timeline/streaming.feature
+timeline/scrolling-and-links.feature:The view follows new output*
+timeline/scrolling-and-links.feature:The end of the thread holds still*
+timeline/scrolling-and-links.feature:Scrolling away stops the view from following
+timeline/scrolling-and-links.feature:The user returns to the end of the thread
+timeline/scrolling-and-links.feature:Another thread opens at its end*
+timeline/scrolling-and-links.feature:A long thread opens as its newest turns
+timeline/scrolling-and-links.feature:Earlier turns load when the user reaches the top
+timeline/scrolling-and-links.feature:A thread that does not fill the view*
+timeline/scrolling-and-links.feature:Nothing is offered once every turn is loaded
+timeline/scrolling-and-links.feature:A running thread opens at its latest output*
+timeline/scrolling-and-links.feature:Switching threads shows only*
+timeline/scrolling-and-links.feature:*lands on the real end of a thread with a tall new reply*
+timeline/scrolling-and-links.feature:A bare web address in a message can be opened
+timeline/scrolling-and-links.feature:The user cites part of a reply*
+timeline/runs-and-queue.feature
+threads/sidebar-list.feature:Very long settled*
+threads/sidebar-list.feature:*plugin*
+threads/settle.feature
+threads/creating.feature:A new thread keeps the current model and mode
+threads/creating.feature:A new thread from another thread takes that thread's model and mode
+threads/creating.feature:A new thread uses the project default model*
+threads/creating.feature:Starting a thread from another thread's branch
+threads/creating.feature:A new thread started while the last one sets up*
+threads/creating.feature:A thread whose start fails gets its prompt back*
+threads/creating.feature:A failed thread creation is reported
+threads/creating.feature:A new thread cannot be created while the environment is offline
+providers/codex.feature:A plan Codex marked finished*
+mc/orchestration/queue-and-steering.feature:A usage limit keeps the queue*
+mc/platform/openshell.feature:Settings*
+settings/updates.feature
+source-control/worktrees-and-setup-scripts.feature
+source-control/review-diffs.feature
+source-control/pull-request-threads.feature
+timeline/tool-calls.feature
+timeline/approvals-and-questions.feature
+providers/claude.feature:A Claude monitor shows as background work, not as a command
+providers/claude.feature:A Claude monitor stays listed while the next turn runs

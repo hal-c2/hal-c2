@@ -115,7 +115,7 @@
       "label": "Trusted logins",
       "type": "list",
       "default": [],
-      "description": "Besides the repository's members and collaborators, these logins may have their pull requests reviewed and ask for reviews."
+      "description": "Besides the repository's members and collaborators, these logins may have their pull requests reviewed and ask for reviews. Each login is bound to the account that holds it now: the account keeps the trust if it is renamed, and whoever takes its old login does not."
     },
     {
       "key": "reviewsPerAuthorPerDay",

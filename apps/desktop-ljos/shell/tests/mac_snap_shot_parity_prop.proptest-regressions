@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9b09a25c31bcfa4558bb37b7ccec964f19f8ffeb66f76b8fe8e1af9a61d12a5a # shrinks to ops = [SetPermissions { screen: true, accessibility: false }, IncludeText(false), Bind(0), Refresh, Lost, IncludeText(false)]

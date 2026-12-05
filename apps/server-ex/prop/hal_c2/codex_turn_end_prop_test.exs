@@ -30,7 +30,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   subagents' threads as well, which changes none of that (#1398). A message sent while
   the provider turn is left over first stops it, and runs only once Codex reports it
   ended: when Codex acknowledges that stop and goes on, the message's run fails and the
-  provider turn stays left over (#1398).
+  provider turn stays left over (#1398). A runtime that crashes while the store refuses
+  the thread's writes, the provider turn left over or its end refused, still has that
+  end recorded once the store recovers: as Codex said, or interrupted (#1436).
 
   After a turn Codex reported ended, the next message's turn runs on the same
   app-server, which keeps the subagents the earlier turn left running: an app-server
@@ -251,6 +253,7 @@ defmodule HalC2.CodexTurnEndPropTest do
         oneof([
           {:call, __MODULE__, :observe, []},
           {:call, __MODULE__, :follow_up, [oneof([:honoured, :ignored])]},
+          {:call, __MODULE__, :crash_leftover, [oneof([nil, "completed", "interrupted"])]},
           {:call, __MODULE__, :end_turn,
            [oneof([:completed, :failed, :interrupted, :stream, :deaf, :mute])]}
         ])
@@ -288,6 +291,7 @@ defmodule HalC2.CodexTurnEndPropTest do
   def precondition(state, {:call, _, :fail_write, [_how, _scope]}), do: state.phase == :running
   def precondition(state, {:call, _, :fail_end, [_kind, _scope]}), do: state.phase == :running
   def precondition(state, {:call, _, :follow_up, [_how]}), do: state.phase == :leftover
+  def precondition(state, {:call, _, :crash_leftover, [_ended]}), do: state.phase == :leftover
   def precondition(state, {:call, _, :recover, []}), do: state.phase == :unrecorded
   def precondition(state, {:call, _, :end_stream, []}), do: state.phase == :reported
 
@@ -367,6 +371,10 @@ defmodule HalC2.CodexTurnEndPropTest do
     do: %{state | follows: state.follows ++ ["failed"]}
 
   def next_state(state, _result, {:call, _, :end_held_stream, []}), do: %{state | lost: true}
+
+  # The left-over turn ends as Codex said, or with the runtime its app-server went with.
+  def next_state(state, _result, {:call, _, :crash_leftover, [ended]}),
+    do: %{state | phase: :ended, pt: ended || "interrupted"}
 
   # The next turn runs; the subagents the earlier ones left running carry on.
   def next_state(state, _result, {:call, _, :next_turn, [_n]}),
@@ -616,6 +624,35 @@ defmodule HalC2.CodexTurnEndPropTest do
     )
 
     settle_runtime()
+    observed()
+  end
+
+  # The runtime crashes while the store refuses the thread's writes, its provider turn
+  # still left over, or (`ended`) with Codex's end of it refused, and the store recovers.
+  def crash_leftover(ended) do
+    refuse(:thread)
+    {pid, runtime} = runtime()
+
+    if ended do
+      %{turn: turn, thread: thread} = runtime.leftover
+
+      notify("turn/completed", %{
+        "threadId" => thread,
+        "turn" => %{"id" => turn, "status" => ended}
+      })
+
+      settle_runtime()
+    end
+
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    end
+
+    HalC2.Test.Machines.refuse_changes(nil)
+    await_until(fn -> observed().pt != "running" end, "the left-over turn never ended")
     observed()
   end
 

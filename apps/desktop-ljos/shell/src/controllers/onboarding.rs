@@ -283,6 +283,10 @@ pub struct Onboarding {
     exchange: Exchange,
 
     gate: &'static str,
+    /// The wizard was decided before any MC answered (a phone starts
+    /// unpaired), and the user has not touched it: the first snapshot
+    /// decides again, as mobile-qt's shell only activates on one.
+    unsynchronized: bool,
     stalled: bool,
     step: &'static str,
     finishing: bool,
@@ -353,6 +357,7 @@ impl Controller for Onboarding {
             },
             exchange: Arc::new(pairing::exchange),
             gate: "pending",
+            unsynchronized: false,
             stalled: false,
             step: "connection",
             finishing: false,
@@ -418,6 +423,10 @@ impl Controller for Onboarding {
     fn handle(&mut self, engine: &Engine, action: &str, payload: &Json) -> bool {
         if !action.starts_with("onboarding.") {
             return false;
+        }
+        if !matches!(action, "onboarding.reload" | "onboarding.retry") {
+            // The user is in the wizard now: it stays until it finishes.
+            self.unsynchronized = false;
         }
         let text = |key: &str| str_of(payload, key).to_owned();
         match action {
@@ -571,6 +580,11 @@ impl Onboarding {
     }
 
     fn store_changed(&mut self, engine: &Engine) {
+        if self.unsynchronized && store::with(engine, |s| s.synchronized()) {
+            self.unsynchronized = false;
+            self.gate = "pending";
+            self.decide(engine);
+        }
         self.update_computers(engine);
         if let Some((environment_id, project_id)) = self.landing.clone()
             && store::with(engine, |s| {
@@ -617,6 +631,7 @@ impl Onboarding {
             device.set_device_settings(engine, saved);
             return;
         }
+        self.unsynchronized = !store::with(engine, |s| s.synchronized());
         self.settle(engine, "wizard");
     }
 

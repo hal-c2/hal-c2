@@ -279,6 +279,10 @@ fn floor_char_boundary(text: &str, at: usize) -> usize {
 }
 
 #[cfg(test)]
+#[path = "code_highlighter_parity_prop.rs"]
+mod parity_prop;
+
+#[cfg(test)]
 mod tests {
     use super::{Reader, Syntax, Theme};
 

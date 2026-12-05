@@ -30,6 +30,9 @@ defmodule HalC2.Subprocess do
   With `:sandbox`, the program runs in an OpenShell sandbox over an exec stream
   (`HalC2.Subprocess.Sandboxed`), with the same messages.
 
+  With `:contain` (a `HalC2.AgentSandbox` spec), the program runs on this machine inside
+  the agent sandbox, durable or not.
+
   The readers wait on `HalC2.Pump`, not in this module, so a hot code update loads
   this module however long they have waited: each chunk runs its newest `step/2`.
   """
@@ -69,6 +72,8 @@ defmodule HalC2.Subprocess do
   @spec start(command, keyword) :: {:ok, t} | {:error, term}
   def start(cmd, opts \\ []) do
     {durable, opts} = Keyword.pop(opts, :durable)
+    {contain, opts} = Keyword.pop(opts, :contain)
+    {cmd, opts} = contained(cmd, opts, if(opts[:sandbox], do: nil, else: contain))
 
     cond do
       # In a sandbox the program gets only the sandbox's environment and directory,
@@ -83,6 +88,21 @@ defmodule HalC2.Subprocess do
       true ->
         start_owned(cmd, opts)
     end
+  end
+
+  defp contained(cmd, opts, nil), do: {cmd, opts}
+
+  # A durable program records the proxy listener it goes out through, so the next MC
+  # listens there again for it and lets go of the ones no program uses.
+  defp contained(cmd, opts, spec) do
+    env = HalC2.AgentSandbox.env(Enum.to_list(opts[:env] || []), spec)
+
+    cmd = fn dir ->
+      if dir, do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts)
+      spec.driver.wrap(if(is_function(cmd, 1), do: cmd.(dir), else: cmd), env, spec)
+    end
+
+    {cmd, Keyword.put(opts, :env, env)}
   end
 
   defp start_durable(thread_id, cmd, opts) do

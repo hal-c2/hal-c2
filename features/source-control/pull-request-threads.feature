@@ -71,6 +71,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29763
 #   https://github.com/pingdotgg/t3code/pull/29170
 
+@plugin-github @plugin-forgejo
 Feature: Threads that work on or link pull requests
   A thread can start from a pull request, checked out locally or in its own worktree,
   and any thread can link the pull requests it relates to and keep them current.

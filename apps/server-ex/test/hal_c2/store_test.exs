@@ -19,6 +19,23 @@ defmodule HalC2.StoreTest do
     on_exit(fn -> Application.delete_env(:hal_c2, :store_slow_write_ms) end)
   end
 
+  # #1035: a store a wider home left readable by other OS users is tightened
+  # when the MC opens it, its WAL and SHM with it.
+  test "opening a store makes its files readable by their owner alone", %{path: path} do
+    assert {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+    :ok = stop_supervised(Store)
+
+    for file <- [path, path <> "-wal", path <> "-shm"], File.exists?(file) do
+      File.chmod!(file, 0o644)
+    end
+
+    start_supervised!({Store, path: path})
+
+    for file <- [path, path <> "-wal", path <> "-shm"], File.exists?(file) do
+      assert Bitwise.band(File.stat!(file).mode, 0o777) == 0o600, file
+    end
+  end
+
   test "an append that writes nothing reports the end of the log" do
     assert {:ok, 0} = Store.append([])
     {:ok, last} = Store.append([{:thread, "t1", [change("t1"), change("t1")]}])
@@ -118,6 +135,34 @@ defmodule HalC2.StoreTest do
     assert [_] = Store.reduce_stream(path, "t1", 0, [], &[&1 | &2], [])
   end
 
+  test "an append to a database another connection keeps locked is refused, and the store stays",
+       %{path: path} do
+    store = Process.whereis(Store)
+    # A short wait inside SQLite, so the bounded retries give up at once
+    # instead of after the production 5 s a try.
+    :sys.replace_state(store, fn state ->
+      :ok = Sqlite3.execute(state.db, "PRAGMA busy_timeout = 50")
+      state
+    end)
+
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, "BEGIN IMMEDIATE")
+
+    try do
+      assert {:error, "database is locked"} =
+               Store.append([{:thread, "t1", [change("t1")]}])
+
+      assert Process.whereis(Store) == store
+    after
+      :ok = Sqlite3.execute(db, "ROLLBACK")
+      Sqlite3.close(db)
+    end
+
+    # Nothing was written, and the same store takes the append now.
+    assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+    assert Process.whereis(Store) == store
+  end
+
   test "a store updated in place from before it trapped exits traps them after the update" do
     store = Process.whereis(Store)
 
@@ -156,7 +201,9 @@ defmodule HalC2.StoreTest do
     :ok = :sys.resume(store)
 
     assert {:ok, 1} = Task.await(write)
-    refute_received {:logged, _, _}
+    # Only the store's own warnings: the tap hears the whole node, and another
+    # test's leftover retry may log meanwhile.
+    refute_received {:logged, _, "a store append" <> _}
     assert [%{id: "t1"}] = Store.list_streams(path)
   end
 

@@ -209,6 +209,17 @@ const Steps steps([] {
     world.sync();
   });
 
+  // A screen of the split layout's right side, opened from the list's own buttons.
+  step(S("(Settings|a new task) is open"), [](World& world, const Captures& c, const Table&) {
+    const bool settings = c[0] == QLatin1String("Settings");
+    // The split layout has no home header: Settings is its shortcut there.
+    QQuickItem* button = world.find(settings ? S("settings") : S("newThread"));
+    if (settings && !(button && button->isVisible())) world.press(S("mod+,"));
+    else world.tap(settings ? S("settings") : S("newThread"));
+    world.waitFor([&] { return world.state(S("route")).toMap().value(S("kind")) == (settings ? S("settings") : S("draft")); },
+                  [&] { return S("%1 to open; the route is %2").arg(c[0], show(world.state(S("route")))); });
+  });
+
   step(S("the user chooses to start a new task from the thread's header"), [](World& world, const Captures&, const Table&) {
     world.tap(S("newThread"));
     world.sync();

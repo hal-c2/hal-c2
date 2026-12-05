@@ -175,7 +175,12 @@ export const PluginThreadKind = Schema.Struct({
 });
 export type PluginThreadKind = typeof PluginThreadKind.Type;
 
-/** Content for one of the shell's named slots (`statusbar`, `sidebar.sections`, ...). */
+/**
+ * Content for one of the shell's named slots (`statusbar`, `sidebar.sections`,
+ * `sidebar.footer`, `composer.actions`, `window.overlays`). A part in
+ * `window.overlays` fills the whole window, over the layout and under the
+ * menus and dialogs, where the others take a place in a row.
+ */
 export const PluginSlotContribution = Schema.Struct({
   slot: NonEmpty,
   qml: PackagePath,

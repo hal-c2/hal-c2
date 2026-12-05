@@ -97,6 +97,48 @@ describe("ServerSettings native subagents", () => {
   });
 });
 
+describe("ServerSettings agent sandbox", () => {
+  it("is off with no extra hosts for settings saved before it existed", () => {
+    const settings = decodeServerSettings({});
+    expect(settings.agentSandbox).toBe("off");
+    expect(settings.agentSandboxAllowedHosts).toEqual([]);
+    expect(DEFAULT_SERVER_SETTINGS.agentSandbox).toBe("off");
+    expect(DEFAULT_SERVER_SETTINGS.agentSandboxAllowedHosts).toEqual([]);
+  });
+
+  it("decodes the legacy boolean as the OS tier or off", () => {
+    expect(decodeServerSettings({ agentSandbox: true }).agentSandbox).toBe("os");
+    expect(decodeServerSettings({ agentSandbox: false }).agentSandbox).toBe("off");
+    expect(
+      Object.values(
+        decodeServerSettings({ projectSettingsOverrides: { p1: { agentSandbox: true } } })
+          .projectSettingsOverrides,
+      )[0]?.agentSandbox,
+    ).toBe("os");
+  });
+
+  it.each(["off", "os", "microvm"] as const)("round-trips the %s tier", (agentSandbox) => {
+    const input = { agentSandbox };
+    expect(decodeServerSettings(input).agentSandbox).toBe(agentSandbox);
+    expect(encodeServerSettings(decodeServerSettings(input))).toMatchObject(input);
+    expect(decodeServerSettingsPatch(input)).toEqual(input);
+  });
+
+  it("takes the tier and allowed hosts as a project's override", () => {
+    const overrides = {
+      p1: {
+        agentSandbox: "microvm" as const,
+        agentSandboxAllowedHosts: ["example.com", "*.example.org", "host:8443"],
+      },
+    };
+    const settings = decodeServerSettings({ projectSettingsOverrides: overrides });
+    expect(settings.projectSettingsOverrides).toEqual(overrides);
+    expect(decodeServerSettingsPatch({ projectSettingsOverrides: overrides })).toEqual({
+      projectSettingsOverrides: overrides,
+    });
+  });
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();

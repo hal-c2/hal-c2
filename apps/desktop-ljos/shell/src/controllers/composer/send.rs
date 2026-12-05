@@ -281,8 +281,17 @@ impl Composer {
         let mut mode = "auto";
         if running {
             let queue = setting(engine, "followUpBehavior").as_str() == Some("queue");
-            let alternate = string(payload, "intent") == "alternate";
-            mode = if queue != alternate { "queue" } else { "steer" };
+            let intent = string(payload, "intent");
+            let alternate = intent == "alternate";
+            // The send menu's ways name their mode; the keys flip the
+            // setting.
+            mode = match intent.as_str() {
+                "restart" => "restart",
+                "steer" => "steer",
+                "queue" => "queue",
+                _ if queue != alternate => "queue",
+                _ => "steer",
+            };
         }
         self.send_turn(engine, &target, &text, mode, plan_follow_up, true)
     }
@@ -499,6 +508,15 @@ impl Composer {
         // The MC resolves the context.
         if mode == "queue" {
             message.insert("dispatchMode".into(), json!({"type": "queue_after_active"}));
+        } else if let (Some(run), "restart") = (thread.active_run_id.as_ref(), mode) {
+            // A restart is of the run the user saw: if that one has ended
+            // by the time the MC takes the message, the MC refuses it
+            // instead of restarting whichever run came next.
+            message.insert("deliveryIntent".into(), json!(mode));
+            message.insert(
+                "dispatchMode".into(),
+                json!({"type": "restart_active", "targetRunId": run}),
+            );
         } else {
             message.insert("deliveryIntent".into(), json!(mode));
             message.insert("dispatchMode".into(), json!({"type": "start_immediately"}));

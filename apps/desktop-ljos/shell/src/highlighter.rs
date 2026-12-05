@@ -23,14 +23,15 @@ enum Style {
 }
 
 /// The Qt highlighter's rules, in its order. Each: the pattern, how wide
-/// its marker is, and what the text between reads as.
+/// its marker is, and what the text between reads as. A marker escaped
+/// with a backslash (`\*`) is text, as Markdown reads it.
 static RULES: LazyLock<Vec<(Regex, usize, Style)>> = LazyLock::new(|| {
     [
         (r"`[^`\n]+`", 1, Style::Code),
-        (r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", 2, Style::Bold),
+        (r"(?<!\\)(\*\*|__)(?=\S)(.+?)(?<=[^\s\\])\1", 2, Style::Bold),
         (r"~~(?=\S)(.+?)(?<=\S)~~", 2, Style::Strikeout),
         (
-            r"(?<![\*\w])\*(?=[^\s\*])([^\*\n]+?)(?<=[^\s\*])\*(?![\*\w])|(?<![_\w])_(?=[^\s_])([^_\n]+?)(?<=[^\s_])_(?![_\w])",
+            r"(?<![\*\w\\])\*(?=[^\s\*])([^\*\n]+?)(?<=[^\s\*\\])\*(?![\*\w])",
             1,
             Style::Italic,
         ),

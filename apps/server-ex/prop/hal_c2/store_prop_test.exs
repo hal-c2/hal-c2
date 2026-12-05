@@ -111,6 +111,7 @@ defmodule HalC2.StorePropTest do
           do: [
             {1, {:call, __MODULE__, :restart, []}},
             {1, {:call, __MODULE__, :stalled_append, [batches(state), at()]}},
+            {1, {:call, __MODULE__, :locked_append, [batches(state), at()]}},
             {1,
              {:call, __MODULE__, :older_mc_indexes,
               [indexed_id(), oneof(["m1", "m2", "m3"]), text(), state.clock]}},
@@ -332,6 +333,11 @@ defmodule HalC2.StorePropTest do
   def postcondition(_state, {:call, _, :append_failing, _}, result),
     do: match?({:error, _}, result)
 
+  # Locked out past its bounded retries, the store answers instead of
+  # crashing, and writes nothing (`next_state` leaves the model as it was).
+  def postcondition(_state, {:call, _, :locked_append, _}, result),
+    do: result == {:error, "database is locked"}
+
   def postcondition(state, {:call, _, :reduce_stream, [id, after_seq, opts]}, result) do
     kinds = opts[:kinds]
 
@@ -515,6 +521,31 @@ defmodule HalC2.StorePropTest do
     Task.await(writer, :infinity)
   after
     Application.delete_env(:hal_c2, :store_slow_write_ms)
+  end
+
+  # An append while another connection holds the write lock. The store's
+  # wait inside SQLite is cut to 50 ms a try, so its bounded retries give up
+  # at once instead of after the production 5 s each (hal-c2/hal-c2#1047).
+  def locked_append(batches, at) do
+    store = Process.whereis(Store)
+    busy_timeout(store, 50)
+    {:ok, db} = Exqlite.Sqlite3.open(Store.home_path())
+    :ok = Exqlite.Sqlite3.execute(db, "BEGIN IMMEDIATE")
+
+    try do
+      append(batches, at)
+    after
+      :ok = Exqlite.Sqlite3.execute(db, "ROLLBACK")
+      Exqlite.Sqlite3.close(db)
+      busy_timeout(store, 5000)
+    end
+  end
+
+  defp busy_timeout(store, ms) do
+    :sys.replace_state(store, fn state ->
+      :ok = Exqlite.Sqlite3.execute(state.db, "PRAGMA busy_timeout = #{ms}")
+      state
+    end)
   end
 
   defp flush_traces(store) do

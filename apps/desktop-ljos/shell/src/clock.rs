@@ -103,7 +103,7 @@ fn spawn(changes: Arc<Changes>, run: impl FnOnce(&Changes) + Send + 'static) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn watch(changes: Arc<Changes>) {
     spawn(changes, |changes| {
         // SAFETY: plain syscalls on a descriptor this thread owns.
@@ -211,5 +211,5 @@ fn watch(changes: Arc<Changes>) {
     });
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn watch(_changes: Arc<Changes>) {}

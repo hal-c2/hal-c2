@@ -9,12 +9,15 @@ defmodule HalC2.PluginsTest do
 
   @marker "••••••"
 
+  # The host starts with no bundled modules or packages, so each test sees only
+  # the plugins it makes.
+  @bundled [:bundled_plugins, :bundled_packages]
+
   setup %{tmp_dir: dir} do
-    bundled =
-      Map.new([:bundled_plugins, :bundled_packages], &{&1, Application.fetch_env(:hal_c2, &1)})
+    saved = Map.new(@bundled, &{&1, Application.fetch_env(:hal_c2, &1)})
 
     on_exit(fn ->
-      for {key, value} <- bundled do
+      for {key, value} <- saved do
         case value do
           {:ok, value} -> Application.put_env(:hal_c2, key, value)
           :error -> Application.delete_env(:hal_c2, key)
@@ -24,8 +27,7 @@ defmodule HalC2.PluginsTest do
 
     Application.put_env(:hal_c2, :home, dir)
     Application.put_env(:hal_c2, :settings_check_ms, nil)
-    Application.put_env(:hal_c2, :bundled_plugins, [])
-    Application.put_env(:hal_c2, :bundled_packages, [])
+    for key <- @bundled, do: Application.put_env(:hal_c2, key, [])
     start_supervised!(HalC2.Settings)
     start_supervised!(Plugins)
     :ok
@@ -256,6 +258,26 @@ defmodule HalC2.PluginsTest do
     # Removed, the file is the MC's document again, and saves go through.
     File.rm!(settings_file())
     assert {:ok, %{"enabled" => true}} = Plugins.handle("enable", %{"id" => "notes"})
+  end
+
+  test "a toggle while Settings is down is refused, and the host stays" do
+    package("notes", "1")
+    Plugins.handle("rescan", %{})
+    assert {:ok, %{"enabled" => true}} = Plugins.handle("enable", %{"id" => "notes"})
+    host = Process.whereis(Plugins)
+
+    :ok = stop_supervised!(HalC2.Settings)
+
+    assert {:error, %{"_tag" => "ServerSettingsError"}} =
+             Plugins.handle("disable", %{"id" => "notes"})
+
+    assert {:error, %{"_tag" => "ServerSettingsError"}} = save("notes", %{"count" => 3})
+    assert Process.whereis(Plugins) == host
+
+    start_supervised!(HalC2.Settings)
+    # The refused toggle saved nothing: the plugin is still on.
+    assert listed("notes")["enabled"]
+    assert {:ok, %{"enabled" => false}} = Plugins.handle("disable", %{"id" => "notes"})
   end
 
   @operator ~w(orchestration:read orchestration:operate)
@@ -775,6 +797,28 @@ defmodule HalC2.PluginsTest do
     assert %{"compileCheck" => %{"ok" => false}} = listed("thrown")
 
     assert {:ok, %{"ok" => false, "error" => "mc/a.ex:3: ** (exit) " <> _}} = compile("exited")
+  end
+
+  test "enabling code that throws or exits as it compiles fails the package, not the host" do
+    code_package("thrown", "1", [
+      {"a.ex", "defmodule HalC2PluginsTest.ThrownOnEnable do\n  throw(:not_today)\nend\n"}
+    ])
+
+    code_package("exited", "1", [
+      {"a.ex",
+       "defmodule HalC2PluginsTest.ExitedOnEnable do\n  def x, do: 1\n  exit(:nope)\nend\n"}
+    ])
+
+    Plugins.handle("rescan", %{})
+    host = Process.whereis(Plugins)
+
+    for id <- ["thrown", "exited"] do
+      assert {:error, %{"_tag" => "PluginUnavailable"}} =
+               Plugins.handle("enable", %{"id" => id, "acceptPermissions" => []})
+
+      assert Process.whereis(Plugins) == host
+      refute listed(id)["running"]
+    end
   end
 
   test "what a package's code does to the VM as it compiles stays in the check" do

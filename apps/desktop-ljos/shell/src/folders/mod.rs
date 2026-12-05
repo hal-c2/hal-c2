@@ -73,7 +73,19 @@ fn trash_of(engine: &Engine) -> Trash {
         .trash
         .borrow()
         .clone()
-        .unwrap_or_else(|| Rc::new(|path: &str| trash::delete(path).is_ok()))
+        .unwrap_or_else(|| Rc::new(system_trash))
+}
+
+/// Moves `path` to the system's trash.
+#[cfg(not(target_os = "android"))]
+fn system_trash(path: &str) -> bool {
+    trash::delete(path).is_ok()
+}
+
+/// Android has no trash, so nothing moves there.
+#[cfg(target_os = "android")]
+fn system_trash(_: &str) -> bool {
+    false
 }
 
 #[derive(QmlObject)]

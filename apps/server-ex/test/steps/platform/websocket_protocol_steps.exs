@@ -958,10 +958,7 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
   # Scheduled tasks answer from their server, which a suspended process holds up
   # (settings are read from a table and never wait).
   step "it calls an RPC that takes a long time", context do
-    tasks = Mc.ensure(HalC2.ScheduledTasks)
-    Mc.ensure(HalC2.Flows.Supervisor)
-    :ok = :sys.suspend(tasks)
-    ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
+    tasks = suspended_tasks()
 
     client =
       Mc.rpc(World.client(context), context.mc.environment, 99, "scheduledTasks.list", %{})
@@ -1026,10 +1023,7 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     # Ten minutes is the default; the scenario shortens it rather than waiting.
     Application.put_env(:hal_c2, :rpc_timeout, 100)
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :rpc_timeout) end)
-    tasks = Mc.ensure(HalC2.ScheduledTasks)
-    Mc.ensure(HalC2.Flows.Supervisor)
-    :ok = :sys.suspend(tasks)
-    ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
+    tasks = suspended_tasks()
 
     client =
       Mc.rpc(World.client(context), context.mc.environment, 7, "scheduledTasks.list", %{})
@@ -1052,11 +1046,7 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     {_snapshot, context} = Mc.Terminal.open!(context)
     {_snapshot, context} = Mc.Terminal.attach!(context, "default")
 
-    tasks = Mc.ensure(HalC2.ScheduledTasks)
-
-    Mc.ensure(HalC2.Flows.Supervisor)
-    :ok = :sys.suspend(tasks)
-    ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
+    tasks = suspended_tasks()
 
     client =
       World.client(context)
@@ -1598,6 +1588,26 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     {[reply, pushed], client} = Mc.await_all(client, [Mc.reply?(70), pushed?])
     assert reply["t"] == "rpc.result"
     {[reply, pushed], World.put_client(context, client)}
+  end
+
+  # The scheduled tasks' server, suspended until the scenario ends, with the flows it
+  # lists started. The flows start in their boot step's continue, which asks the server
+  # for its timer records: suspended before that call is answered, the server would hold
+  # it among the requests a scenario waits on, and a step that kills the handler of the
+  # first call it holds would kill the boot step instead.
+  defp suspended_tasks do
+    tasks = Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
+
+    {_, boot, _, _} =
+      HalC2.Flows.Supervisor
+      |> Supervisor.which_children()
+      |> List.keyfind({HalC2.Flows.Boot, :start}, 0)
+
+    :sys.get_state(boot)
+    :ok = :sys.suspend(tasks)
+    ExUnit.Callbacks.on_exit(fn -> resume(tasks) end)
+    tasks
   end
 
   defp resume(pid) do

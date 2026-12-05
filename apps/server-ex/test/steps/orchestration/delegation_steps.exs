@@ -86,6 +86,14 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     assert_status(context, status)
   end
 
+  step "the task's status says its subagent stopped before it finished", context do
+    assert {:ok, %{"workState" => "interrupted", "hasPendingChildRuns" => false} = status} =
+             status(context)
+
+    assert status["next"] =~ "not its answer"
+    context
+  end
+
   # The task's own status and its node's and timeline item's agree.
   defp assert_status(context, status) do
     state = World.state(context, context.task_parent)
@@ -453,6 +461,15 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  step "the subagent's provider is stopped", context do
+    World.await_state(context, "subagent", fn state ->
+      sessions = StreamState.list(state, "provider-session")
+      sessions != [] and Enum.all?(sessions, &(&1["status"] == "stopped"))
+    end)
+
+    context
+  end
+
   # --- what the caller sees --------------------------------------------------------
 
   step "a new thread marked as a subagent of {string} exists", %{args: [parent]} = context do
@@ -643,6 +660,13 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  step "{string} has only the first task", %{args: [caller]} = context do
+    assert [task] = StreamState.list(World.state(context, caller), "subagent")
+    assert task["id"] == context.task_id
+    assert task["status"] == "running"
+    context
+  end
+
   step "the project has no worktree besides {string}", %{args: [path]} = context do
     listed =
       context
@@ -683,6 +707,28 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
     File.chmod!(hook, 0o755)
     ExUnit.Callbacks.on_exit(fn -> File.write(gate, "") end)
+    Map.put(context, :worktree_gate, gate)
+  end
+
+  step "the worktree is ready", context do
+    File.write!(context.worktree_gate, "")
+    World.await_runs(context, "subagent", ["running"])
+    context
+  end
+
+  step "it says the subagent's workspace is being prepared, at which stage and since when",
+       context do
+    assert {:ok, %{"workState" => "preparing", "preparation" => preparation}} =
+             context.mcp_result
+
+    assert preparation["stage"] in ["Preparing workspace", "Preparing worktree"]
+    assert {:ok, _, _} = DateTime.from_iso8601(preparation["since"])
+    context
+  end
+
+  step "the task's status says its subagent is working", context do
+    assert {:ok, %{"workState" => "working"} = status} = status(context)
+    refute Map.has_key?(status, "preparation")
     context
   end
 
@@ -900,6 +946,25 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "the user rolled back the task's turn in its thread", context do
     roll_back(context)
+    context
+  end
+
+  # The user's own rollback, through the command, not the runs' records.
+  step "the user rewinds the subagent to before its turn, keeping its files", context do
+    child = World.thread_id(context, "subagent")
+    scope = HalC2.Checkpoint.scope_id(child)
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "checkpoint.rollback",
+        "threadId" => child,
+        "scopeId" => scope,
+        "checkpointId" => HalC2.Checkpoint.checkpoint_id(scope, 0),
+        "restoreFiles" => false
+      })
+
+    assert {:ok, _} = reply
+    World.await_runs(context, "subagent", ["rolled_back"])
     context
   end
 
@@ -3101,6 +3166,139 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   step "the task is still {string}", %{args: [status]} = context do
     assert task(context)["status"] == status
     context
+  end
+
+  # A pull request's news, queued behind the subagent's turn as `PullRequests.Wakes`
+  # queues it: a notification the MC sends as the user.
+  step "the agent in {string} delegated a task whose subagent has a pull request wake queued",
+       %{args: [caller]} = context do
+    context = delegate(context, caller, %{"mode" => "async"})
+    queue_pr_wake(context)
+    context
+  end
+
+  step "the subagent's provider fails its turn", context do
+    child = World.thread_id(context, "subagent")
+    {_pid, runtime} = World.codex_runtime(context, "subagent")
+    turn = runtime.turn.native_turn_id
+
+    World.codex_notify(context, "subagent", "error", %{
+      "error" => %{
+        "message" => "You've hit your usage limit.",
+        "codexErrorInfo" => %{"usageLimitExceeded" => nil}
+      },
+      "willRetry" => false,
+      "turnId" => turn
+    })
+
+    World.codex_notify(context, "subagent", "turn/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turn" => %{"id" => turn, "status" => "failed"}
+    })
+
+    World.await_row(child, &(&1["activeRunId"] == nil))
+    context
+  end
+
+  step "the subagent's queued wake is held for the user", context do
+    World.await_state(context, "subagent", fn state ->
+      match?(%{"status" => "queued", "queueHeld" => true}, held_wake(state))
+    end)
+
+    context
+  end
+
+  step "the task settles as {string} with that run as its result", %{args: [status]} = context do
+    await_task(context, &(&1["status"] == status))
+    [ended] = Enum.filter(World.runs(context, "subagent"), &(&1["status"] == status))
+    task = task(context)
+    assert task["completedAt"] == (ended["completedAt"] || ended["updatedAt"])
+    assert get_in(task, ["completionDelivery", "state"]) in ~w(pending delivered acknowledged)
+    context
+  end
+
+  step "its status says no child runs are pending", context do
+    assert {:ok, %{"hasPendingChildRuns" => false, "workState" => state}} = status(context)
+    assert state in ~w(result_available interrupted)
+    context
+  end
+
+  step "the held wake stays for the user to resume or discard", context do
+    assert %{"status" => "queued", "queueHeld" => true} =
+             held_wake(World.state(context, "subagent"))
+
+    context
+  end
+
+  # The state a task was left in before a held wake stopped counting as work: the
+  # subagent's turn ended behind a held wake and its report never reached the task.
+  step "a task whose subagent's turn ended and whose only queued wake is held for the user",
+       context do
+    context = delegate(context, "parent", %{"mode" => "async"})
+    child = World.thread_id(context, "subagent")
+    queue_pr_wake(context)
+    wake = held_wake(World.state(context, "subagent"))
+
+    {:ok, _} =
+      HalC2.Streams.commit(child, :thread, [{"run", wake["id"], %{"s" => %{"queueHeld" => true}}}])
+
+    test = self()
+    World.put_app_env(:delegation_hook, {__MODULE__, :lose_report, [test, child]})
+    World.send_turn(context, "subagent", "say Done")
+    assert_receive {:report_lost, reporter}, 15_000
+    ref = Process.monitor(reporter)
+    Process.exit(reporter, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    Application.delete_env(:hal_c2, :delegation_hook)
+    World.await_runs(context, "subagent", ["completed", "queued"])
+    context
+  end
+
+  # The `:delegation_hook` of the step above: the child's report waits to be killed.
+  def lose_report(test, child, :reporting, child) do
+    send(test, {:report_lost, self()})
+    Process.sleep(:infinity)
+  end
+
+  def lose_report(_test, _child, _stage, _id), do: :ok
+
+  step "the task settles with its subagent's last run as its result", context do
+    await_task(context, &(&1["status"] == "completed"))
+    assert task(context)["result"] =~ "Done"
+
+    assert %{"status" => "queued", "queueHeld" => true} =
+             held_wake(World.state(context, "subagent"))
+
+    context
+  end
+
+  defp queue_pr_wake(context) do
+    World.await_runs(context, "subagent", ["running"])
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(
+        World.message_command(context, "subagent", "Checks are failing.", %{
+          "createdBy" => "system",
+          "creationSource" => "server",
+          "dispatchMode" => %{"type" => "queue_after_active"},
+          "notification" => %{
+            "source" => %{"kind" => "pull_request", "pullRequests" => ["github.com/o/r#1"]},
+            "outcome" => "failure",
+            "summary" => "o/r#1: checks failing"
+          }
+        })
+      )
+
+    World.await_runs(context, "subagent", ["running", "queued"])
+  end
+
+  defp held_wake(state) do
+    messages = StreamState.get(state, "message")
+
+    Enum.find(
+      StreamState.list(state, "run"),
+      &(&1["status"] == "queued" and messages[&1["userMessageId"]]["notification"] != nil)
+    )
   end
 
   defp queue_two(context) do

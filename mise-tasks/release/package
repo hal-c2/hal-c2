@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+#MISE description="Package the Ljós desktop (release:desktop-ljos) for a release: on Linux release/hal-c2-ljos-<version>-linux-<arch>.AppImage, on macOS release/hal-c2-ljos-<version>-macos-<arch>.zip holding HAL-C2 Ljós.app"
+#MISE dir="{{config_root}}"
+#MISE depends=["release:desktop-ljos"]
+set -euo pipefail
+
+read -r _ version <apps/server-ex/_build/prod/rel/hal_c2/releases/start_erl.data || true # no trailing newline
+version="${HAL_C2_MC_VERSION:-$version}"
+[[ -n $version ]] || { echo "release:package: no version (run release:mc first, or set HAL_C2_MC_VERSION)" >&2; exit 1; }
+arch="$(uname -m)"
+arch="${arch/x86_64/x64}"
+arch="${arch/aarch64/arm64}"
+
+# Downloads <url> to <path> only if it hashes to <sha256>: into a file of its
+# own beside <path> (two builds may share the cache), moved into place once
+# verified, removed when not.
+fetch_pinned() {
+  local path="$1" sha="$2" url="$3" tmp
+  tmp="$(mktemp "$path.XXXXXX")"
+  if curl -fsSL -o "$tmp" "$url" && printf '%s  %s\n' "$sha" "$tmp" | sha256sum -c - >/dev/null; then
+    # Executable before it lands: another build may run the cached tool.
+    chmod +x "$tmp"
+    mv -f "$tmp" "$path"
+  else
+    rm -f "$tmp"
+    echo "release:package: $url did not download, or is not sha256 $sha" >&2
+    exit 1
+  fi
+}
+
+case "$(uname -s)" in
+  Linux)
+    staged="release/hal-c2-ljos-$version-linux-$arch"
+    [[ -d $staged/bin && -d $staged/share/hal-c2 ]] || { echo "release:package: no staged desktop at $staged" >&2; exit 1; }
+    out="$PWD/release/hal-c2-ljos-$version-linux-$arch.AppImage"
+
+    # appimagetool, pinned by version and checksum: $APPIMAGETOOL or one on
+    # PATH wins, else the pinned release is fetched into the cache once.
+    tool="${APPIMAGETOOL:-$(command -v appimagetool || true)}"
+    if [[ -z $tool ]]; then
+      case "$(uname -m)" in
+        x86_64) tool_arch=x86_64; tool_sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 ;;
+        aarch64) tool_arch=aarch64; tool_sha=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 ;;
+        *) echo "release:package: no pinned appimagetool for $(uname -m); set APPIMAGETOOL" >&2; exit 1 ;;
+      esac
+      tool="${XDG_CACHE_HOME:-$HOME/.cache}/hal-c2-release-tools/appimagetool-1.9.1-$tool_arch.AppImage"
+      if [[ ! -f $tool ]]; then
+        mkdir -p "$(dirname "$tool")"
+        fetch_pinned "$tool" "$tool_sha" "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$tool_arch.AppImage"
+      fi
+      chmod +x "$tool"
+    fi
+
+    # The runtime the AppImage starts with, pinned the same way: left to
+    # itself appimagetool downloads type2-runtime's moving `continuous` build.
+    runtime="${APPIMAGE_RUNTIME:-}"
+    if [[ -z $runtime ]]; then
+      case "$(uname -m)" in
+        x86_64) runtime_arch=x86_64; runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+        aarch64) runtime_arch=aarch64; runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+        *) echo "release:package: no pinned AppImage runtime for $(uname -m); set APPIMAGE_RUNTIME" >&2; exit 1 ;;
+      esac
+      runtime="${XDG_CACHE_HOME:-$HOME/.cache}/hal-c2-release-tools/type2-runtime-20251108-$runtime_arch"
+      if [[ ! -f $runtime ]]; then
+        mkdir -p "$(dirname "$runtime")"
+        fetch_pinned "$runtime" "$runtime_sha" "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$runtime_arch"
+      fi
+    fi
+
+    # The installed layout under usr/ (bin/ beside share/hal-c2, as the binary
+    # finds them), the desktop entry and icon where AppImage readers look.
+    appdir="$(mktemp -d)"
+    trap 'rm -rf "$appdir"' EXIT
+    mkdir -p "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/1024x1024/apps"
+    cp -R "$staged/bin" "$appdir/usr/bin"
+    cp -R "$staged/share" "$appdir/usr/share"
+    cat >"$appdir/usr/share/applications/hal-c2-ljos.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=HAL-C2 Ljós
+Exec=hal-c2-ljos
+Icon=hal-c2-ljos
+Categories=Development;
+StartupWMClass=hal-c2-ljos
+DESKTOP
+    cp assets/prod/black-universal-1024.png "$appdir/usr/share/icons/hicolor/1024x1024/apps/hal-c2-ljos.png"
+    cp "$appdir/usr/share/applications/hal-c2-ljos.desktop" "$appdir/hal-c2-ljos.desktop"
+    cp assets/prod/black-universal-1024.png "$appdir/hal-c2-ljos.png"
+    cp assets/prod/black-universal-1024.png "$appdir/.DirIcon"
+    cat >"$appdir/AppRun" <<'APPRUN'
+#!/bin/sh
+set -eu
+here="$(dirname "$(readlink -f "$0")")"
+exec "$here/usr/bin/hal-c2-ljos" "$@"
+APPRUN
+    chmod +x "$appdir/AppRun"
+
+    rm -f "$out"
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$(uname -m)" "$tool" --no-appstream --runtime-file "$runtime" "$appdir" "$out" >/dev/null
+    echo "$out"
+    ;;
+  Darwin)
+    staged="release/hal-c2-ljos-$version-darwin-$arch"
+    app="$staged/HAL-C2 Ljós.app"
+    [[ -d $app ]] || { echo "release:package: no app at $app" >&2; exit 1; }
+    out="$PWD/release/hal-c2-ljos-$version-macos-$arch.zip"
+    rm -f "$out"
+    # ditto's zip keeps the bundle's resource forks and symlinks (CEF's
+    # framework is symlinks all the way down); a plain zip would break the seal.
+    ditto -c -k --sequesterRsrc --keepParent "$app" "$out"
+    echo "$out"
+    ;;
+  *)
+    echo "release:package packages on Linux and macOS only (Windows: #1243, #1484, #1568, #1079)." >&2
+    exit 1
+    ;;
+esac

@@ -23,7 +23,8 @@
 #   Command palette entries: action:new-thread, action:new-thread-in, action:copy-thread-reference,
 #   action:link-pull-request, action:open-thread-pull-requests, action:open-file-picker,
 #   action:search-project-contents, action:add-project, action:add-project:wsl-folder,
-#   action:change-theme, action:change-appearance, action:theme-editor, action:pull-requests,
+#   action:change-theme, action:change-appearance,
+#   action:theme-editor (plugins/theme-editor.feature), action:pull-requests,
 #   action:usage, action:settings, action:project-settings, setting:<id>, theme:<id>, appearance:<mode>
 
 Feature: Command palette
@@ -440,7 +441,6 @@ Feature: Command palette
         | action:add-project               | Add project                 | the palette asks where the project comes from                  |
         | action:change-theme              | Change theme                | the palette lists themes with the current one marked "Current" |
         | action:change-appearance         | Change appearance           | the palette offers System, Light and Dark                      |
-        | action:theme-editor              | Toggle theme editor         | the theme editor opens                                         |
         | action:pull-requests             | Open pull requests          | the pull request list opens                                    |
         | action:project-settings          | Project settings            | the current project's settings open                            |
 

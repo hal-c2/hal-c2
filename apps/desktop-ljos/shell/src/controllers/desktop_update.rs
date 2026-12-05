@@ -388,10 +388,10 @@ impl DesktopUpdate {
             return self.state.channel.clone();
         }
         let version = with_platform(|platform| {
-            platform.environment.as_ref().map_or_else(
-                || env!("CARGO_PKG_VERSION").to_owned(),
-                |e| e.app_version.clone(),
-            )
+            platform
+                .environment
+                .as_ref()
+                .map_or_else(|| crate::APP_VERSION.to_owned(), |e| e.app_version.clone())
         });
         let stored = Settings::of(engine)
             .device_value(SETTINGS_KEY)
@@ -591,6 +591,9 @@ impl DesktopUpdate {
                     if self.check_run != run || self.active_action != "check" {
                         continue;
                     }
+                    // Cleared first: the state published below says the
+                    // track can change again (canChangeTrack).
+                    self.active_action.clear();
                     match result {
                         Err(error) => {
                             let state =
@@ -624,7 +627,6 @@ impl DesktopUpdate {
                             }
                         }
                     }
-                    self.active_action.clear();
                     if let Some(from_menu) = self.check_from_menu.take() {
                         self.told_check(engine, from_menu);
                     }
@@ -691,6 +693,8 @@ impl DesktopUpdate {
                             let state = logic::on_install_failure(self.state.clone(), &error);
                             self.apply(engine, state);
                             self.active_action.clear();
+                            // The state may be unchanged; canChangeTrack is not.
+                            self.publish(engine);
                             if std::mem::take(&mut self.joined) {
                                 self.commit_failed(engine, &error);
                             }
@@ -798,6 +802,8 @@ impl DesktopUpdate {
         self.active_action = "install".into();
         self.install_ask = Some(ask);
         self.quitting = true;
+        // No state changes, but canChangeTrack does.
+        self.publish(engine);
         if let Some(stop) = with_platform(|p| p.stop_mc.clone()) {
             stop();
         }
@@ -1393,6 +1399,7 @@ impl Backend for SystemBackend {
         self.spawn(move |send| {
             let agent = ureq::Agent::config_builder()
                 .timeout_global(Some(FEED_TIMEOUT))
+                .https_only(true)
                 .build()
                 .new_agent();
             let result = agent
@@ -1419,102 +1426,46 @@ impl Backend for SystemBackend {
     }
 
     fn download(&mut self, release: &Release) -> Vec<Event> {
-        use sha2::Digest as _;
-        use std::io::Read as _;
         let Some(dir) = staging_dir(&release.version) else {
             return vec![Event::Downloaded(Some(
                 "Could not create the staging folder.".into(),
             ))];
         };
         // The staged path is the download's, known before it lands.
-        if let Some(dir) = staging_dir(&release.version) {
-            let file_name = release.asset.rsplit('/').next().unwrap_or("update");
-            self.staged
-                .insert(release.version.clone(), dir.join(file_name));
-        }
+        self.staged
+            .insert(release.version.clone(), dir.join(staged_name(release)));
         let release = release.clone();
         self.spawn(move |send| {
-            let fail = |message: String| send(Event::Downloaded(Some(message)));
-            let _ = std::fs::remove_dir_all(&dir);
-            if let Err(error) = std::fs::create_dir_all(&dir) {
-                fail(format!("Could not create {}.", dir.display()));
-                let _ = error;
-                return;
-            }
-            let file_name = release
-                .asset
-                .rsplit('/')
-                .next()
-                .unwrap_or("update")
-                .to_owned();
-            let path = dir.join(format!("{file_name}.part"));
+            // The app runs what it downloads: a redirect off https fails.
             let agent = ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(60)))
+                .https_only(true)
                 .build()
                 .new_agent();
-            let response = match agent.get(&release.asset).call() {
-                Ok(response) => response,
-                Err(error) => return fail(error.to_string()),
+            let get = |url: &str| -> Result<(Box<dyn std::io::Read + Send>, Option<u64>), String> {
+                let response = agent.get(url).call().map_err(|error| error.to_string())?;
+                let length = response
+                    .headers()
+                    .get("content-length")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok());
+                Ok((Box::new(response.into_body().into_reader()), length))
             };
-            let total = response
-                .headers()
-                .get("content-length")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<i64>().ok())
-                .filter(|t| *t > 0)
-                .unwrap_or(release.size);
-            // Hashed as it arrives: a whole AppImage at the end would
-            // freeze the window.
-            let mut file = match std::fs::File::create(&path) {
-                Ok(file) => file,
-                Err(error) => return fail(error.to_string()),
-            };
-            let mut hasher = sha2::Sha256::new();
-            let mut reader = response.into_body().into_reader();
-            let mut buffer = [0u8; 64 * 1024];
-            let mut received: i64 = 0;
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        use std::io::Write as _;
-                        if file.write_all(&buffer[..count]).is_err() {
-                            let _ = std::fs::remove_file(&path);
-                            return fail("Could not write the download.".into());
-                        }
-                        hasher.update(&buffer[..count]);
-                        received += count as i64;
-                        if total > 0 {
-                            send(Event::Progress((received * 100 / total).min(100)));
-                        }
-                    }
-                    Err(error) => {
-                        let _ = std::fs::remove_file(&path);
-                        return fail(error.to_string());
-                    }
-                }
-            }
-            drop(file);
-            if release.size > 0 && received != release.size {
-                let _ = std::fs::remove_file(&path);
-                return fail(format!(
-                    "The download of {} was incomplete.",
-                    release.version
-                ));
-            }
-            if logic::digest_hex(&hasher) != release.sha256 {
-                let _ = std::fs::remove_file(&path);
-                return fail(format!(
-                    "The download of {} does not match its published digest.",
-                    release.version
-                ));
-            }
-            let staged = dir.join(&file_name);
-            let _ = std::fs::remove_file(&staged);
-            if std::fs::rename(&path, &staged).is_err() {
-                return fail("Could not stage the update.".into());
-            }
-            send(Event::Downloaded(None));
+            let key = logic::trusted_key(logic::RELEASE_KEY);
+            let result = (|| {
+                let signature = get(&release.signature)?;
+                let asset = || get(&release.asset);
+                stage(
+                    &release,
+                    key.as_ref(),
+                    signature,
+                    asset,
+                    &dir,
+                    logic::MAX_ASSET_BYTES,
+                    &|percent| send(Event::Progress(percent)),
+                )
+            })();
+            send(Event::Downloaded(result.err()));
         });
         Vec::new()
     }
@@ -1531,11 +1482,31 @@ impl Backend for SystemBackend {
         }
         let file = self.staged.get(version).cloned().unwrap_or_default();
         let environment = environment.clone();
+        // What the staged file's signature must name, from the version
+        // being installed rather than anything the feed said.
+        let Some(expected) =
+            logic::asset_name(version, &environment.platform, &environment.host_arch)
+        else {
+            return vec![Event::Installed(Some(
+                "This platform cannot install updates.".into(),
+            ))];
+        };
+        let version = version.to_owned();
         self.spawn(move |send| {
             let done = |error: Option<String>| send(Event::Installed(error));
+            let signed = Signed {
+                version: &version,
+                file: &expected,
+            };
             match environment.platform.as_str() {
-                "linux" => done(install_app_image(&environment.app_image, &file)),
-                "macos" => done(install_bundle(&file)),
+                "linux" => done(install_app_image(&environment.app_image, &file, &signed)),
+                "macos" => done(install_bundle(&file, &signed)),
+                // UNIMPLEMENTED: Windows. Its release names are reserved
+                // (logic::asset_name), but nothing here unpacks, checks
+                // Authenticode and swaps a Windows build yet, so it refuses.
+                "windows" => done(Some(
+                    "Updating the desktop app on Windows is not supported yet.".into(),
+                )),
                 _ => done(Some("This platform cannot install updates.".into())),
             }
         });
@@ -1567,7 +1538,7 @@ fn relaunch(target: &str, staged: &str, open_with: &str) -> bool {
 
 /// The new AppImage beside the old one, then renamed over it: the
 /// running copy keeps its open file.
-fn install_app_image(app_image: &str, staged: &PathBuf) -> Option<String> {
+fn install_app_image(app_image: &str, staged: &PathBuf, signed: &Signed) -> Option<String> {
     if app_image.is_empty() {
         return Some("The app is not running from an AppImage.".into());
     }
@@ -1575,6 +1546,11 @@ fn install_app_image(app_image: &str, staged: &PathBuf) -> Option<String> {
     let _ = std::fs::remove_file(&next);
     if std::fs::copy(staged, &next).is_err() {
         return Some(format!("Could not write {next}."));
+    }
+    // The copy that becomes the app, checked again before it can run.
+    if let Err(error) = verify_staged(staged, std::path::Path::new(&next), signed) {
+        let _ = std::fs::remove_file(&next);
+        return Some(error);
     }
     #[cfg(unix)]
     {
@@ -1596,14 +1572,19 @@ fn install_app_image(app_image: &str, staged: &PathBuf) -> Option<String> {
 
 /// Unzips the new bundle beside the staged zip; the helper swaps it in
 /// once this process is gone.
-fn install_bundle(zip: &PathBuf) -> Option<String> {
+fn install_bundle(zip: &PathBuf, signed: &Signed) -> Option<String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let shown = exe.to_string_lossy();
     let Some(end) = shown.find(".app/") else {
         return Some("The app is not running from its bundle.".into());
     };
     let bundle = shown[..end + 4].to_owned();
-    let unpacked = zip.parent().map(|dir| dir.join("unpacked"))?;
+    if let Err(error) = verify_staged(zip, zip, signed) {
+        return Some(error);
+    }
+    let Some(unpacked) = zip.parent().map(|dir| dir.join("unpacked")) else {
+        return Some("Could not unpack the update.".into());
+    };
     let _ = std::fs::remove_dir_all(&unpacked);
     let status = std::process::Command::new("/usr/bin/ditto")
         .args(["-x", "-k"])
@@ -1613,12 +1594,163 @@ fn install_bundle(zip: &PathBuf) -> Option<String> {
     if !matches!(status, Ok(status) if status.success()) {
         return Some("Could not unpack the update.".into());
     }
-    let app = std::fs::read_dir(&unpacked)
-        .ok()?
-        .flatten()
-        .find(|entry| entry.file_name().to_string_lossy().ends_with(".app"))?;
+    // None here would read as installed: a zip without an app is a failure.
+    let app = std::fs::read_dir(&unpacked).ok().and_then(|entries| {
+        entries
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().ends_with(".app"))
+    });
+    let Some(app) = app else {
+        return Some("The update has no app in it.".into());
+    };
+    if let Err(error) = check_app(&app.path()) {
+        let _ = std::fs::remove_dir_all(&unpacked);
+        return Some(error);
+    }
     if !relaunch(&bundle, &app.path().to_string_lossy(), "/usr/bin/open") {
         return Some("Could not start the updated app.".into());
     }
     None
+}
+
+/// The staged file's name: the release's own when it is a plain name.
+fn staged_name(release: &Release) -> String {
+    let plain = !release.file.is_empty()
+        && !release.file.starts_with('.')
+        && !release.file.contains(['/', '\\']);
+    if plain {
+        release.file.clone()
+    } else {
+        "update".into()
+    }
+}
+
+/// Fetches a release's signature and then its asset into `dir`, and stages
+/// the asset only once it is whole and signed by `key`: nothing else
+/// reaches the staged path. `signature` and `asset` are a body and its
+/// Content-Length; the signature may be 4 KiB at most, the asset `cap`.
+/// Leaves the signature beside the staged file, for the install to check
+/// the file again. Reports progress in percent.
+pub fn stage(
+    release: &Release,
+    key: Option<&minisign_verify::PublicKey>,
+    signature: (impl std::io::Read, Option<u64>),
+    asset: impl FnOnce() -> Result<(Box<dyn std::io::Read + Send>, Option<u64>), String>,
+    dir: &std::path::Path,
+    cap: u64,
+    progress: &dyn Fn(i64),
+) -> Result<(), String> {
+    use std::io::{Read as _, Write as _};
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|_| format!("Could not create {}.", dir.display()))?;
+    if key.is_none() {
+        return Err("This build has no release signing key, so it cannot verify updates.".into());
+    }
+    let (signature_body, signature_length) = signature;
+    if signature_length.is_some_and(|length| length > logic::MAX_SIGNATURE_BYTES) {
+        return Err("The update's signature is too large.".into());
+    }
+    let mut signature_bytes = Vec::new();
+    signature_body
+        .take(logic::MAX_SIGNATURE_BYTES + 1)
+        .read_to_end(&mut signature_bytes)
+        .map_err(|error| error.to_string())?;
+    let signature = logic::decode_signature(&signature_bytes)?;
+    let (mut body, length) = asset()?;
+    let mut download = logic::Download::begin(key, &signature, release, length, cap)?;
+    let total = length
+        .filter(|length| *length > 0)
+        .unwrap_or(u64::try_from(release.size).unwrap_or(0));
+    let name = staged_name(release);
+    let part = dir.join(format!("{name}.part"));
+    let fail = |message: String| {
+        let _ = std::fs::remove_file(&part);
+        Err(message)
+    };
+    let mut file = std::fs::File::create(&part).map_err(|error| error.to_string())?;
+    // Hashed as it arrives: a whole AppImage at the end would freeze
+    // the window.
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        match body.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                if let Err(error) = download.feed(&buffer[..count]) {
+                    return fail(error);
+                }
+                if file.write_all(&buffer[..count]).is_err() {
+                    return fail("Could not write the download.".into());
+                }
+                if let Some(percent) = (download.received() * 100).checked_div(total) {
+                    progress(percent.min(100) as i64);
+                }
+            }
+            Err(error) => return fail(error.to_string()),
+        }
+    }
+    drop(file);
+    if let Err(error) = download.finish() {
+        return fail(error);
+    }
+    let staged = dir.join(&name);
+    if std::fs::write(dir.join(format!("{name}.minisig")), &signature_bytes).is_err() {
+        return fail("Could not stage the update.".into());
+    }
+    if std::fs::rename(&part, &staged).is_err() {
+        return fail("Could not stage the update.".into());
+    }
+    Ok(())
+}
+
+/// The version being installed and the asset name its signature must
+/// carry.
+struct Signed<'a> {
+    version: &'a str,
+    file: &'a str,
+}
+
+/// `file` (the staged update, or the copy of it about to run) checked
+/// against the signature staged beside `staged`, which must be for
+/// `signed`'s asset.
+fn verify_staged(
+    staged: &std::path::Path,
+    file: &std::path::Path,
+    signed: &Signed,
+) -> Result<(), String> {
+    let mut signature = staged.as_os_str().to_owned();
+    signature.push(".minisig");
+    let signature = std::fs::read(&signature)
+        .map_err(|_| "The downloaded update has lost its signature.".to_owned())?;
+    logic::verify_file(
+        logic::trusted_key(logic::RELEASE_KEY).as_ref(),
+        &signature,
+        file,
+        signed.version,
+        signed.file,
+    )
+}
+
+/// A staged macOS app as Gatekeeper sees it: intact, notarized, and
+/// signed by the Developer ID team this build names.
+fn check_app(app: &std::path::Path) -> Result<(), String> {
+    let run = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .arg(app)
+            .stdin(std::process::Stdio::null())
+            .output()
+    };
+    let verified = run("/usr/bin/codesign", &["--verify", "--deep", "--strict"]);
+    if !matches!(&verified, Ok(output) if output.status.success()) {
+        return Err("The update's app signature is not valid.".into());
+    }
+    let assessed = run("/usr/sbin/spctl", &["-a", "-t", "exec"]);
+    if !matches!(&assessed, Ok(output) if output.status.success()) {
+        return Err("macOS does not accept the update's app.".into());
+    }
+    // codesign prints what it shows on stderr.
+    let shown = run("/usr/bin/codesign", &["-dv", "--verbose=2"])
+        .map(|output| String::from_utf8_lossy(&output.stderr).into_owned())
+        .unwrap_or_default();
+    logic::check_team(&shown, logic::APPLE_TEAM_ID)
 }

@@ -59,6 +59,10 @@ defmodule HalC2.Shell do
   and are not stored: the store holds rows as their streams wrote them. Until the list
   is first read, a project with no configured default has no `newThreadModelSelection`
   (or the one its row kept from the last run): null means no provider can run.
+
+  They also carry whether the project's agents run in the sandbox here
+  (`agentSandbox`, `HalC2.AgentSandbox.state/3`), with whether this machine can make
+  it, checked beside each read of the provider list.
   """
 
   use GenServer
@@ -415,7 +419,7 @@ defmodule HalC2.Shell do
     changed =
       replace_rows(
         node(),
-        Map.new(stored, fn {id, kind, row} -> {id, with_defaults(id, {kind, row}, nil)} end)
+        Map.new(stored, fn {id, kind, row} -> {id, with_defaults(id, {kind, row}, nil, nil)} end)
       )
 
     :ets.match_delete(@revs, {{node(), :_}, :_})
@@ -622,7 +626,10 @@ defmodule HalC2.Shell do
 
   @impl true
   def handle_cast({:put_row, stream_id, kind_row}, state) do
-    {:noreply, put_own(state, [{stream_id, with_defaults(stream_id, kind_row, state.providers)}])}
+    kind_row =
+      with_defaults(stream_id, kind_row, state.providers, Map.get(state, :sandbox_machines))
+
+    {:noreply, put_own(state, [{stream_id, kind_row}])}
   end
 
   # Like rows, a descriptor from a peer that is not online was sent before it was
@@ -753,6 +760,14 @@ defmodule HalC2.Shell do
       else: {:noreply, state}
   end
 
+  # Whether this machine can sandbox agents (each tier's answer), read beside the
+  # providers: project rows say it for projects that turn the sandbox on.
+  def handle_info({:agent_sandbox_machine, ref, machines}, %{providers_read: ref} = state) do
+    if Map.get(state, :sandbox_machines) == machines,
+      do: {:noreply, state},
+      else: {:noreply, redecorate(Map.put(state, :sandbox_machines, machines))}
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
 
   # This MC's `rows` (`[{id, kind_row}]`), each that differs from what it has written,
@@ -783,9 +798,16 @@ defmodule HalC2.Shell do
   # nil), a project with no configured default keeps the selection its row already
   # has, from the last run where the shell restarted, while its provider is on, or
   # none: a null selection means no provider can run, not that it is not known yet.
-  defp with_defaults(id, {"project", row}, providers) do
+  defp with_defaults(id, {"project", row}, providers, sandbox_machines) do
     defaults = HalC2.Orchestration.NewThread.defaults(row, providers)
-    row = Map.put(row, "newThreadRuntimeMode", defaults["runtimeMode"])
+
+    row =
+      row
+      |> Map.put("newThreadRuntimeMode", defaults["runtimeMode"])
+      |> Map.put(
+        "agentSandbox",
+        HalC2.AgentSandbox.state(row, HalC2.Settings.settings(), sandbox_machines)
+      )
 
     selection =
       if providers != nil or defaults["modelSelection"] != nil,
@@ -798,7 +820,7 @@ defmodule HalC2.Shell do
     end
   end
 
-  defp with_defaults(_id, kind_row, _providers), do: kind_row
+  defp with_defaults(_id, kind_row, _providers, _sandbox_machines), do: kind_row
 
   # Kept only while its provider is still on for the project: settings can have turned
   # it off since, while this MC was down or before the provider list was read.
@@ -819,7 +841,8 @@ defmodule HalC2.Shell do
   defp redecorate(state) do
     rows =
       for [id, {"project", _} = kind_row] <- :ets.match(@table, {{node(), :"$1"}, :"$2"}),
-          do: {id, with_defaults(id, kind_row, state.providers)}
+          do:
+            {id, with_defaults(id, kind_row, state.providers, Map.get(state, :sandbox_machines))}
 
     put_own(state, rows)
   end
@@ -833,6 +856,8 @@ defmodule HalC2.Shell do
     ref = make_ref()
 
     Task.start(fn ->
+      send(shell, {:agent_sandbox_machine, ref, agent_sandbox_machines()})
+
       providers =
         try do
           HalC2.Environment.providers()
@@ -844,6 +869,20 @@ defmodule HalC2.Shell do
     end)
 
     state |> Map.put_new(:providers, nil) |> Map.put(:providers_read, ref)
+  end
+
+  # Each tier's answer, checked here (off the shell) beside the provider list:
+  # the OS check runs bubblewrap once; the microVM check opens /dev/kvm and stats
+  # its image files. Neither runs inside the shell on a redecorate.
+  defp agent_sandbox_machines do
+    Map.new(["os", "microvm"], fn tier -> {tier, agent_sandbox_machine(tier)} end)
+  end
+
+  defp agent_sandbox_machine(tier) do
+    HalC2.AgentSandbox.machine(tier)
+  catch
+    kind, reason ->
+      {:error, "The agent sandbox check failed: #{Exception.format_banner(kind, reason)}"}
   end
 
   # The rows read from the store when the shell started have no entry: version 0.

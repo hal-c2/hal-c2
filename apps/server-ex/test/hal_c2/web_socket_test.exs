@@ -27,6 +27,35 @@ defmodule HalC2.Web.SocketTest do
     assert {:error, 401} = WsClient.connect(port, "/ws?token=wrong")
   end
 
+  # #1782: subscribing to `serverUpdate` starts the same upgrade as
+  # `server.updateServer`, so the shape asks for that RPC's scopes — a session
+  # holding only `orchestration:operate` is refused before anything starts.
+  test "the serverUpdate shape asks for the update RPC's scopes" do
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+
+    frame =
+      {JSON.encode!(%{
+         "t" => "sub",
+         "id" => 7,
+         "shape" => %{
+           "type" => "serverUpdate",
+           "mc" => Atom.to_string(node()),
+           "input" => %{}
+         }
+       }), [opcode: :text]}
+
+    for {scopes, missing} <- [
+          {["orchestration:operate"], "access:write is required"},
+          {["access:write"], "terminal:operate is required"}
+        ] do
+      assert {:push, {:text, reply}, _state} =
+               HalC2.Web.Socket.handle_in(frame, Map.put(state, :scopes, scopes))
+
+      assert %{"t" => "error", "id" => 7, "reason" => ^missing} =
+               reply |> IO.iodata_to_binary() |> JSON.decode!()
+    end
+  end
+
   test "recv_until's expiry names the caller's budget, not the remainder", %{port: port} do
     client = connect(port)
 

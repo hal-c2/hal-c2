@@ -35,19 +35,18 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use hal_c2_mobile::start::{self, Start};
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::mc::Connection;
 #[cfg(feature = "dev-qml")]
 use hal_c2_shell::qml::{self, Roots};
 use hal_c2_shell::scripted_run::{self, Step};
-use hal_c2_shell::storage::{Profile, StoragePaths};
+use hal_c2_shell::store;
 use hal_c2_shell::streams::Pump;
-use hal_c2_shell::{Launch, store};
-use ljos::prelude::{Engine, LogLevel, Platform};
+use ljos::prelude::{Engine, Platform};
 use ljos::render::{Fonts, Picture};
 use ljos::{App, ColorSpace, ShellConfig};
 
@@ -58,7 +57,8 @@ const ROOT: &str = hal_c2_shell::runtime::MAIN;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Options {
-    launch: Launch,
+    /// The home, the pairing link and the link the app was opened with.
+    start: Start,
     /// Where a `dev-qml` build compiles the QML from.
     #[cfg(feature = "dev-qml")]
     roots: Roots,
@@ -69,11 +69,6 @@ struct Options {
     size: (u32, u32),
     settle_ms: u64,
     home_dir: Option<PathBuf>,
-    /// `--url`: pair with the MC this pairing link names, as entering it
-    /// in the app does.
-    url: Option<String>,
-    /// A `hal-c2:` link the app was opened with: shown, never spent.
-    offered: Option<String>,
 }
 
 fn usage() -> ExitCode {
@@ -94,7 +89,7 @@ fn parse_size(text: &str) -> Option<(u32, u32)> {
 
 fn parse() -> Result<Options, String> {
     let mut o = Options {
-        launch: Launch::default(),
+        start: Start::default(),
         #[cfg(feature = "dev-qml")]
         roots: hal_c2_mobile::roots(),
         steps: Vec::new(),
@@ -107,13 +102,11 @@ fn parse() -> Result<Options, String> {
             .unwrap_or((412, 915)),
         settle_ms: 1500,
         home_dir: None,
-        url: None,
-        offered: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg.starts_with("hal-c2:") {
-            o.offered = Some(arg);
+            o.start.offered = Some(arg);
             continue;
         }
         if !arg.starts_with('-') || arg == "-" {
@@ -131,7 +124,7 @@ fn parse() -> Result<Options, String> {
         };
         match name.as_str() {
             "--home-dir" => o.home_dir = Some(value()?.into()),
-            "--url" => o.url = Some(value()?),
+            "--url" => o.start.url = Some(value()?),
             "--check" => o.check = true,
             "--render" => o.render = Some(value()?.into()),
             "--screenshot" => o.screenshot = Some(value()?.into()),
@@ -200,13 +193,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     // Browser tabs in a Space or a thread draw through CEF where it can
-    // run, as the desktop's do; without it they open in the system
-    // browser, which is the phone's way out too.
-    match ljos_webengine::unavailable() {
-        None => hal_c2_shell::browser::set_supported(true),
-        Some(why) => {
-            eprintln!("hal-c2-mobile-ljos: browser tabs open in the system browser: {why}")
-        }
+    // run; without it they open in the system browser, the phone's way.
+    if let Some(why) = start::browser_tabs() {
+        eprintln!("hal-c2-mobile-ljos: browser tabs open in the system browser: {why}")
     }
     let app = App::new("HAL-C2")
         .desktop_file_name("hal-c2-mobile")
@@ -244,7 +233,7 @@ fn with_qml(app: App, options: &Options) -> Result<App, String> {
     // A picture is of the shell as built: only a run follows the user's
     // files, and a picture taken here would pass as the user's shell.
     let picture = options.screenshot.is_some() || options.render.is_some();
-    if let Some(config) = options.launch.config_dir.as_deref()
+    if let Some(config) = options.start.launch.config_dir.as_deref()
         && picture
         && config.join(hal_c2_shell::runtime::USER_SHELL).is_file()
     {
@@ -315,71 +304,24 @@ fn check(options: &Options) -> ExitCode {
     }
 }
 
-/// Where the phone keeps what it was sent: one root, `--home-dir`, as
-/// mobile-qt resolves it (<home>/config, data, state, cache).
+/// Where the phone keeps what it was sent: one root, `--home-dir`
+/// ([`start::set_home`]).
 fn connect_to(options: &mut Options, home: PathBuf) -> Result<(), Vec<String>> {
-    let paths = StoragePaths::resolve(Some(&home), Profile::Installed);
-    let stranded = hal_c2_shell::storage::carry_over(&paths);
-    if !stranded.is_empty() {
-        return Err(stranded);
-    }
-    let config_dir = paths.shell.clone();
-    let _ = std::fs::create_dir_all(&config_dir);
+    let config_dir = start::set_home(&mut options.start.launch, home)?;
     // A `dev-qml` build compiles its `qml` and `shell.qml` with the rest;
     // otherwise the run lays them over the pack (run).
     #[cfg(feature = "dev-qml")]
     {
-        options.roots = options.roots.clone().with_user(config_dir.clone());
+        options.roots = options.roots.clone().with_user(config_dir);
     }
-    options.launch.config_dir = Some(config_dir);
-    options.launch.cache_dir = Some(paths.cache);
-    options.launch.data_dir = Some(paths.data);
-    options.launch.state_dir = Some(paths.state);
+    #[cfg(not(feature = "dev-qml"))]
+    let _ = config_dir;
     Ok(())
-}
-
-/// Starts the shell over a connection the pairing opens: no MC until the
-/// phone pairs with one (or remembers one), so the controllers show the
-/// pairing screen's world at once, as the Qt client's do.
-fn start_shell(engine: &Engine, options: &Options, mc: Rc<dyn hal_c2_shell::mc::Mc>) {
-    hal_c2_mobile::install(
-        engine,
-        options.launch.data_dir.clone(),
-        options.launch.config_dir.clone(),
-    );
-    hal_c2_shell::start_with(engine, &options.launch, mc, hal_c2_mobile::registrations());
-    // The MC's folders are never this device's (MobileApp).
-    Bridge::of(engine).set_local_folder_import_enabled(engine, false);
-    // An in-app pairing and a refused session name this device.
-    hal_c2_shell::controller::with::<
-        hal_c2_shell::controllers::connection_health::ConnectionHealth,
-        _,
-    >(engine, |health, _| {
-        health.set_pairing_client(hal_c2_mobile::device())
-    });
-    hal_c2_mobile::start(engine);
-    if let Some(link) = &options.url {
-        Bridge::of(engine).dispatch(engine, "pairing.pair", serde_json::json!({"link": link}));
-    }
-    if let Some(link) = &options.offered {
-        // A thread link opens its thread; any other is Pairing's to show.
-        hal_c2_mobile::notifications::open_link(engine, link);
-    }
 }
 
 /// What the QML says that is wrong, on stderr, each message once.
 fn report_warnings(engine: &Engine) {
-    let seen = std::cell::RefCell::new(std::collections::HashSet::new());
-    engine.set_log_handler(move |entry| {
-        if entry.level == LogLevel::Info && entry.category == "hal_c2.shell" {
-            eprintln!("shell: {}", entry.message);
-        } else if matches!(entry.level, LogLevel::Warning | LogLevel::Critical) {
-            let first = entry.message.lines().next().unwrap_or("").trim().to_owned();
-            if seen.borrow_mut().insert(first.clone()) {
-                eprintln!("qml: {first}");
-            }
-        }
-    });
+    start::report_warnings(engine, |line| eprintln!("{line}"));
 }
 
 /// A picture without a window: the pairing screen when the phone has no
@@ -414,7 +356,7 @@ fn render_to(app: App, options: &Options, out: &PathBuf) -> Result<(), String> {
     });
     let wired = hal_c2_shell::streams::wire(&engine, &mut pump);
     let connection = Connection::spawn(&wired.mc);
-    start_shell(&engine, options, connection.clone());
+    start::start_shell(&engine, &options.start, connection.clone());
     hal_c2_shell::controllers::threads::set_wake(&engine, wired.local_cache.waker());
     hal_c2_shell::theme::set_application_font(&engine);
     hal_c2_shell::runtime::open(&engine)?;
@@ -455,14 +397,14 @@ fn render_to(app: App, options: &Options, out: &PathBuf) -> Result<(), String> {
             .unwrap_or(false);
         // Paired or not: a device that keeps a session stays paired with
         // it when the link fails, and the picture would hide that.
-        if !pairing_busy && options.url.is_some() {
+        if !pairing_busy && options.start.url.is_some() {
             let error = pairing_error(&engine);
             if !error.is_empty() {
                 return Err(format!("pairing failed: {error}"));
             }
         }
         let waiting = pairing_busy
-            || options.url.is_some() && !paired(&engine)
+            || options.start.url.is_some() && !paired(&engine)
             || paired(&engine)
                 && (!store::with(&engine, |s| s.synchronized())
                     || hal_c2_shell::controllers::threads::loading(&engine));
@@ -533,31 +475,14 @@ fn run(app: App, options: Options) -> Result<(), String> {
     let app = with_user_files(app, &options)
         .shell_config(config)
         .on_message(|_: &Engine, _: Message| {});
-    let options = Rc::new(options);
     let setup = move |setup: &mut ljos::Setup<'_, Message>| {
-        let engine = setup.engine().clone();
-        report_warnings(&engine);
-        let wired = hal_c2_shell::streams::wire(&engine, setup);
-        hal_c2_shell::clock::set_wake(&engine, wired.clock.waker());
-        let connection = Connection::spawn(&wired.mc);
-        start_shell(&engine, &options, connection.clone());
-        hal_c2_shell::controllers::threads::set_wake(&engine, wired.local_cache.waker());
+        report_warnings(setup.engine());
         // ScriptedRun: once the shell shows, each step in turn, 1.5 s
         // apart; an unpaired phone has no snapshot to wait for.
         let steps = options.steps.clone();
-        hal_c2_shell::when_active(&engine, move |engine| scripted_run::play(engine, steps));
-        hal_c2_shell::theme::set_application_font(&engine);
-        // Each save of the user's files that was applied, or failed:
-        // Runtime's lastError and the window's shell follow it.
-        let weak = engine.downgrade();
-        setup.on_user_report(move |_| {
-            if let Some(engine) = weak.upgrade() {
-                hal_c2_shell::runtime::reloaded(&engine);
-            }
-        });
-        hal_c2_shell::runtime::set_hot_reload_enabled(&engine, cfg!(not(feature = "dev-qml")));
-        // Main.qml's ShellLoader: the user's shell or the built-in one.
-        hal_c2_shell::runtime::open(&engine).map_err(Into::into)
+        start::set_up(setup, &options.start, move |engine| {
+            scripted_run::play(engine, steps)
+        })
     };
     let result = if headless {
         app.run_headless_with(setup)
@@ -571,7 +496,7 @@ fn run(app: App, options: Options) -> Result<(), String> {
 /// (`hal_c2_shell::user_qml`), as desktop-ljos's run lays it.
 #[cfg(not(feature = "dev-qml"))]
 fn with_user_files(app: App, options: &Options) -> App {
-    match hal_c2_shell::user_qml(&options.launch) {
+    match hal_c2_shell::user_qml(&options.start.launch) {
         Some(user) => app.user_qml(user.on_fault(|fault| eprintln!("hal-c2-mobile-ljos: {fault}"))),
         None => app,
     }

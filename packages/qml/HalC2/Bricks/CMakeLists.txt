@@ -44,6 +44,7 @@ set(hal_c2_bricks_qml_files
     ShellChevron.qml
     ShellComboBox.qml
     ShellIcon.qml
+    StatusIcon.qml
     QrCode.qml
     ShellSplitButton.qml
     ShellMenu.qml
@@ -86,9 +87,6 @@ set(hal_c2_bricks_qml_files
     SettingsBreadcrumb.qml
     GeneralSettings.qml
     AppearanceSettings.qml
-    ThemeEditor.qml
-    ThemeImportDialog.qml
-    ThemeInspector.qml
     TurnRequests.qml
     ProjectRemovalDialog.qml
     ProjectRenameDialog.qml

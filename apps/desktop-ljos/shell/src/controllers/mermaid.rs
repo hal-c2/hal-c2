@@ -55,6 +55,7 @@ pub struct Mermaid {
     order: Vec<String>,
     revision: i32,
     next_request: i32,
+    kept: usize,
 }
 
 impl Controller for Mermaid {
@@ -72,11 +73,22 @@ impl Controller for Mermaid {
             order: Vec::new(),
             revision: 0,
             next_request: 1,
+            kept: KEPT,
         }
     }
 }
 
 impl Mermaid {
+    /// How many answers are kept (tests keep fewer than a screen shows).
+    pub fn set_kept(&mut self, kept: usize) {
+        self.kept = kept;
+    }
+
+    /// Changes with every answer.
+    pub fn revision(&self) -> i32 {
+        self.revision
+    }
+
     pub fn diagram(&mut self, source: &str, theme: &str) -> Json {
         let key = key_of(source, theme);
         if let Some(entry) = self.entries.get_mut(&key) {
@@ -104,7 +116,7 @@ impl Mermaid {
         // screen, and dropping it would ask for it again at once, and its
         // answer would push out the next.
         let mut i = 0;
-        while self.order.len() > KEPT && i < self.order.len() {
+        while self.order.len() > self.kept && i < self.order.len() {
             let spare = self
                 .entries
                 .get(&self.order[i])

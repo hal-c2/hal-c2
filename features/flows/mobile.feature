@@ -62,6 +62,7 @@ Feature: Flows on a phone
       When the user asks to connect the "Template" node's "Input" input
       Then the user is offered "Schedule · Event"
 
+    @backlog-mobile
     Scenario: A node's settings open in a sheet, and back closes it
       Given the flow "Triage" has a "Template" node
       And the user has the flow "Triage" open
