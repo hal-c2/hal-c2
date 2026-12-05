@@ -226,6 +226,25 @@ defmodule HalC2.Flows.GitHubPollTest do
     assert heard(flow_id) == [key(5, "labelled", 9600)]
   end
 
+  # The paging and cursor rest on GitHub listing issue events newest first; an
+  # order that is not would quietly stop labels, so the flow says so instead.
+  test "issue events listed oldest first show on the flow", %{github: github} do
+    flow_id = flow(%{"label" => "bug"})
+    :ok = GitHubPoll.poll_now()
+
+    github(github, %{{:events, 1} => [closed(5001), labelled(5002, 1, "bug")]})
+    :ok = GitHubPoll.poll_now()
+
+    assert Flows.get(flow_id)["triggerError"] =~ "oldest first"
+    assert heard(flow_id) == []
+
+    github(github, %{{:events, 1} => [labelled(5002, 1, "bug"), closed(5001)]})
+    :ok = GitHubPoll.poll_now()
+
+    assert Flows.get(flow_id)["triggerError"] == nil
+    assert heard(flow_id) == [key(1, "labelled", 5002)]
+  end
+
   test "a 304 starts nothing and its ETag is asked with again", %{github: github} do
     flow_id = flow(%{})
 

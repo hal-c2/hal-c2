@@ -48,6 +48,9 @@ defmodule HalC2.Flows.GitHubPoll do
   # back this far behind the newest time seen, and the ids drop the repeats.
   @overlap_s 600
 
+  @oldest_first "GitHub listed its issue events oldest first, and HAL-C2 reads them " <>
+                  "newest first, so new labels could be missed. Please report this to HAL-C2."
+
   def start_link(_opts), do: GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
 
   @doc "The time a node joining now listens from (ISO 8601, to the second)."
@@ -358,7 +361,11 @@ defmodule HalC2.Flows.GitHubPoll do
     Enum.reduce_while(asks, {:ok, %{}, %{}}, fn {name, endpoint, newer?}, {:ok, page, tags} ->
       case pages(repo, endpoint, etags[name], newer?, watch["cursor"] != nil) do
         {:ok, rows, etag} ->
-          {:cont, {:ok, Map.put(page, name, rows), Map.put(tags, name, etag)}}
+          if name != "events" or newest_first?(rows) do
+            {:cont, {:ok, Map.put(page, name, rows), Map.put(tags, name, etag)}}
+          else
+            {:halt, {:error, @oldest_first}}
+          end
 
         {:error, _} = error ->
           {:halt, error}
@@ -377,6 +384,16 @@ defmodule HalC2.Flows.GitHubPoll do
         from = DateTime.from_unix!(seconds - @overlap_s) |> DateTime.to_iso8601()
         "&since=" <> URI.encode_www_form(from)
     end
+  end
+
+  # The issue events endpoint takes no sort, and its paging and cursor rest on
+  # GitHub listing it newest first, as it does today. Were that ever to change,
+  # every later look would read only events older than the cursor and labels
+  # would stop starting flows, so an order that is not newest first is an error
+  # the flow shows rather than a quiet stop.
+  defp newest_first?(rows) do
+    ids = for %{"id" => id} when is_integer(id) <- rows, do: id
+    ids == Enum.sort(ids, :desc)
   end
 
   defp newer?(id, nil), do: is_integer(id)
