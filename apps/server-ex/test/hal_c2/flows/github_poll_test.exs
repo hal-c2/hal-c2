@@ -252,6 +252,31 @@ defmodule HalC2.Flows.GitHubPollTest do
 
   # Regression: the cursor passed every event of the five pages read, so the
   # sixth page's were never read.
+  # Regression: a look carried on at the page after where the last one stopped,
+  # so a row deleted above shifted the next unread row onto a page already read.
+  test "a row deleted above where a look stopped hides none below it", %{github: github} do
+    flow_id = flow(%{"label" => "bug"})
+    :ok = GitHubPoll.poll_now()
+    forget(github)
+
+    # Six pages of new events; the bug is the first row of the sixth.
+    events =
+      for id <- 10_000..9_401//-1,
+          do: if(id == 9_500, do: labelled(id, 2, "bug"), else: closed(id))
+
+    github(github, %{{:events, :all} => events})
+    :ok = GitHubPoll.poll_now()
+    assert pages(github, :events) == [1, 2, 3, 4, 5]
+    assert heard(flow_id) == []
+    forget(github)
+
+    # Thirty events above it go, so the bug moves up onto the fifth page.
+    github(github, %{{:events, :all} => Enum.reject(events, &(&1["id"] in 9_700..9_671//-1))})
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(flow_id) == [key(2, "labelled", 9_500)]
+  end
+
   test "a look reads at most five pages, and the next reads on from there",
        %{github: github} do
     flow_id = flow(%{"label" => "bug"})
@@ -283,7 +308,7 @@ defmodule HalC2.Flows.GitHubPollTest do
     github(github, %{{:events, :all} => newer ++ events})
     :ok = GitHubPoll.poll_now()
 
-    assert pages(github, :events) == [6, 7]
+    assert pages(github, :events) == [5, 6, 7]
     assert Enum.sort(heard(flow_id)) == [key(1, "labelled", 9_600), key(2, "labelled", 9_500)]
     forget(github)
 

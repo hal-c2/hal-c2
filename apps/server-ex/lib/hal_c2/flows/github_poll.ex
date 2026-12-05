@@ -440,7 +440,10 @@ defmodule HalC2.Flows.GitHubPoll do
     seen = cursor[id_field]
     since = if range, do: range["since"], else: since(at_field && (cursor[at_field] || floor))
     endpoint = endpoint(repo, name, since)
-    first = if range, do: range["page"], else: 1
+    # A range carries on from the page before where it stopped: a row deleted
+    # above shifts later rows up one page, and that page holds them. What was
+    # read already is at or above `low`, so it is not read twice.
+    first = if range, do: max(range["page"] - 1, 1), else: 1
     low = range && range["low"]
     from = (GitHubEvents.unix(floor) || 0) - @overlap_s
 
