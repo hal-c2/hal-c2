@@ -53,3 +53,9 @@ pub fn started(_world: &mut World) {}
 pub fn show_page(_world: &mut World, _page_id: &str) -> crate::harness::Outcome {
     Ok(())
 }
+
+/// The Files panel the surface's own screen shows, opened as its user
+/// opens it; the desktop's steps show the panel as a brick instead.
+pub fn files_panel(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    Ok(None)
+}

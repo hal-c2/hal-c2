@@ -1,8 +1,9 @@
 //! The phone's files of a thread (files/file-viewer-and-editing.feature,
 //! mobile/files.feature), mobile-qt's FilesSteps: the viewer over the
 //! thread, left by Back; and the Files panel the phone shares with the
-//! desktop (desktop-ljos's files steps show it as a brick), searched,
-//! switched between its views, wrapped and copied from.
+//! desktop, in the phone's own thread screen (`show_panel` opens it there
+//! through surface.rs's `files_panel`), searched, switched between its
+//! views, wrapped and copied from.
 
 use crate::brick::Brick;
 use crate::harness::{Outcome, Q, Steps};

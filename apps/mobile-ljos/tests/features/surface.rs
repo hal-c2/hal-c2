@@ -94,3 +94,27 @@ pub fn show_page(world: &mut World, page_id: &str) -> crate::harness::Outcome {
     }
     world.sync()
 }
+
+/// The phone's own Files panel, in its thread's screen and at the
+/// phone's size: opened as the user opens it, by the Files button in the
+/// thread's bar, when it is not on screen already.
+pub fn files_panel(world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    use crate::phone::PhoneWorld;
+    let panel = |w: &World| PhoneWorld::find(w, "filesPanel");
+    let screen = |w: &World| format!("the screen says: {}", w.texts().join(" | "));
+    world.open()?;
+    if panel(world).is_none() {
+        world.wait_until(
+            |w| panel(w).is_some() || PhoneWorld::find(w, "openFiles").is_some(),
+            |w| format!("a thread whose files can be opened; {}", screen(w)),
+        )?;
+        if panel(world).is_none() {
+            world.touch("openFiles")?;
+        }
+        world.wait_until(
+            |w| panel(w).is_some(),
+            |w| format!("the thread's files; {}", screen(w)),
+        )?;
+    }
+    Ok(panel(world).map(crate::brick::Brick::over))
+}

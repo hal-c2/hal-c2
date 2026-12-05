@@ -170,14 +170,48 @@ pub fn expect_previewed(world: &mut World, kind: &str) -> Outcome {
     let path = open_path(world);
     if kind == "a web page" {
         let brick = show_panel(world)?;
+        // The page is drawn, from the file the MC served: its markup as
+        // rich text, with its words painted, in a panel with room for it.
+        let Some(served) = fake_files(&mut world.mc).files.get(&path).cloned() else {
+            fail!("{path} is not a file the MC serves");
+        };
+        let page = move |w: &World| -> Option<ObjectId> {
+            let page = brick.find(w, "fileRenderedPage").ok()??;
+            let sized = |name: &str| brick.read(w, page, name).to_number() > 0.0;
+            (super::files_workspace::flag_prop(w, "rendered")
+                && brick.flag(w, page, "visible")
+                && sized("width")
+                && sized("height")
+                && brick.text_of(w, page, "text") == served
+                && w.painted(page) > 0
+                && matches!(brick.find(w, "fileOpenPreview"),
+                    Ok(Some(item)) if brick.flag(w, item, "visible")))
+            .then_some(page)
+        };
         world.wait_for_with(
+            |w| page(w).is_some(),
             |w| {
-                super::files_workspace::flag_prop(w, "rendered")
-                    && matches!(brick.find(w, "fileOpenPreview"),
-                        Ok(Some(item)) if brick.flag(w, item, "visible"))
+                let drawn = brick
+                    .find(w, "fileRenderedPage")
+                    .ok()
+                    .flatten()
+                    .map(|p| {
+                        format!(
+                            "the page draws {:?} at {}x{}, {} painted",
+                            brick.text_of(w, p, "text"),
+                            brick.text_of(w, p, "width"),
+                            brick.text_of(w, p, "height"),
+                            w.painted(p)
+                        )
+                    })
+                    .unwrap_or_else(|| "no page".into());
+                format!("{drawn}; {}", describe_media(w))
             },
-            describe_media,
         )?;
+        expect!(
+            !drawn(world, "fileLines")?,
+            "the page shows as its source too"
+        );
         return Ok(());
     }
     if kind == "a document" {
