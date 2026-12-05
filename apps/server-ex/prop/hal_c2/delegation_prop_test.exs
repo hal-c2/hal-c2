@@ -41,6 +41,10 @@ defmodule HalC2.DelegationPropTest do
     all); cancelling one that ended is refused and changes nothing;
   - the user stopping a child that never started a run cancels its task, which wakes
     no one;
+  - the caller's agent reading the task (`task_status`) changes nothing of it but,
+    once it ended, acknowledges its delivery, so it wakes no one after
+    (hal-c2#514); its work state says `interrupted` for a task that ended so, whose
+    summary is not an answer (hal-c2#619), and `result_available` for any other end;
   - an interrupt of the caller's run that is not the user's Stop (an agent's
     `hal_c2_thread_interrupt`, a scheduled prompt's clean-up) leaves the task and its
     child as they were: only its result stops waking that run;
@@ -128,7 +132,8 @@ defmodule HalC2.DelegationPropTest do
         {1, {:call, __MODULE__, :sweep, []}},
         {2, {:call, __MODULE__, :hand_over, []}},
         {1, {:call, __MODULE__, :cancel, []}},
-        {1, {:call, __MODULE__, :interrupt_caller, []}}
+        {1, {:call, __MODULE__, :interrupt_caller, []}},
+        {1, {:call, __MODULE__, :read_status, []}}
       ] ++
         if(state.runs == [], do: [{1, {:call, __MODULE__, :stop_child, []}}], else: []) ++
         case held do
@@ -386,6 +391,8 @@ defmodule HalC2.DelegationPropTest do
 
   def next_state(state, _result, {:call, _, :interrupt_caller, []}), do: state
 
+  def next_state(state, _result, {:call, _, :read_status, []}), do: state
+
   def next_state(state, _result, {:call, _, :delegate_blank, _}), do: state
 
   def next_state(state, _result, {:call, _, :restart_unresumed, []}) do
@@ -448,6 +455,28 @@ defmodule HalC2.DelegationPropTest do
 
     agree?(task) and delivered_once?() and pending_has_wake?() and wakes_agree?() and
       unwaited.(before) == unwaited.(task)
+  end
+
+  # The read changes nothing but an ended task's delivery, which it acknowledges, and
+  # tells how the task ended.
+  def postcondition(_state, {:call, _, :read_status, []}, {before, task, {read, _child}}) do
+    unread = fn task ->
+      update_in(task, ["subagent"], &Map.drop(&1, ["completionDelivery", "updatedAt"]))
+    end
+
+    status = task["subagent"]["status"]
+    delivery = get_in(task, ["subagent", "completionDelivery", "state"])
+
+    agree?(task) and delivered_once?() and pending_has_wake?() and wakes_agree?() and
+      unread.(before) == unread.(task) and
+      if settled?(task),
+        do:
+          delivery in ~w(acknowledged disposed) and
+            read["workState"] ==
+              if(status == "interrupted", do: "interrupted", else: "result_available"),
+        else:
+          before == task and
+            read["workState"] in ~w(preparing working waiting_for_children)
   end
 
   # Every command returns the task before and after it, and the child's stream after.
@@ -968,6 +997,17 @@ defmodule HalC2.DelegationPropTest do
     observe(fn ->
       HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @child})
     end)
+  end
+
+  # The caller's agent reads the task with `task_status`.
+  def read_status do
+    {before, task, child} =
+      observe(fn ->
+        assert {:ok, read} = Delegation.task_status(@parent, @task, acknowledge: true)
+        Process.put(:read, read)
+      end)
+
+    {before, task, {Process.delete(:read), child}}
   end
 
   # An agent's `hal_c2_thread_interrupt` of the caller's turn, not the user's Stop.

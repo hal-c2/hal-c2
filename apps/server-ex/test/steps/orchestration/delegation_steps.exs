@@ -86,6 +86,14 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     assert_status(context, status)
   end
 
+  step "the task's status says its subagent stopped before it finished", context do
+    assert {:ok, %{"workState" => "interrupted", "hasPendingChildRuns" => false} = status} =
+             status(context)
+
+    assert status["next"] =~ "not its answer"
+    context
+  end
+
   # The task's own status and its node's and timeline item's agree.
   defp assert_status(context, status) do
     state = World.state(context, context.task_parent)

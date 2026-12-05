@@ -3,6 +3,7 @@ defmodule HalC2.StreamsTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Streams
+  alias HalC2.StreamState
 
   @moduletag :tmp_dir
 
@@ -751,6 +752,56 @@ defmodule HalC2.StreamsTest do
       assert {:ok, server} = Streams.follow("th-32", self(), nil, %{})
       assert Process.alive?(server)
       assert_receive {:hal_c2_stream, "th-32", {:live, _, _}}
+    end
+  end
+
+  # A stream `Streams.stop/1` stops while the caller's call waits in its mailbox: the
+  # hook holds the server, once, and stops it as soon as the call reaches it.
+  def shut_down_once(:ensured, id) do
+    unless Process.get(:stopped) do
+      Process.put(:stopped, true)
+      server = Streams.ensure(id)
+      caller = self()
+
+      spawn_link(fn ->
+        :erlang.trace(server, true, [:receive])
+        :ok = :sys.suspend(server)
+        send(caller, :held)
+
+        receive do
+          {:trace, ^server, :receive, {:"$gen_call", {^caller, _}, _}} -> :ok = Streams.stop(id)
+        end
+      end)
+
+      receive do: (:held -> :ok)
+    end
+  end
+
+  def shut_down_once(_stage, _id), do: :ok
+
+  describe "a stream stopped while the caller's call waits on it" do
+    setup do
+      Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :shut_down_once, []})
+      on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+    end
+
+    test "still takes a commit" do
+      assert {:ok, 1} = Streams.commit("th-33", :thread, thread("th-33"))
+      assert %{"th-33" => _} = "th-33" |> Streams.state() |> StreamState.get("thread")
+    end
+
+    test "still answers a read" do
+      assert %StreamState{} = Streams.state("th-34")
+    end
+
+    # The supervisor's :shutdown stops it however many subscribers it has.
+    test "with a subscriber, still takes a commit" do
+      Process.put(:stopped, true)
+      :ok = Streams.subscribe("th-35", self(), nil)
+      Process.delete(:stopped)
+
+      assert {:ok, 1} = Streams.commit("th-35", :thread, thread("th-35"))
+      assert %{"th-35" => _} = "th-35" |> Streams.state() |> StreamState.get("thread")
     end
   end
 end

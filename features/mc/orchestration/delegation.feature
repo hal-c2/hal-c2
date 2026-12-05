@@ -607,6 +607,8 @@ Feature: Delegating tasks to subagents
     And the agent in "parent" delegates a task
     When the MC restarts
     Then the task, its node and its turn item are "interrupted"
+    # Hal-c2#619: a subagent that stopped partway has no answer, only the last thing it said.
+    And the task's status says its subagent stopped before it finished
 
   # Upstream #19058: the task result is the subagent's last answer even when its messages share a timestamp.
   @mc
@@ -849,6 +851,13 @@ Feature: Delegating tasks to subagents
   Scenario: Reading a finished subagent's answer acknowledges its delivery
     Given a delegated task of "parent" finished with an answer that fits one read
     When the agent in "parent" reads the subagent's thread from the start
+    Then the task's delivery is "acknowledged" and "parent" is not woken for it
+
+  # Hal-c2#514: an agent that read the result with task_status has it, and is not sent it again.
+  @mc
+  Scenario: Reading a finished task's status acknowledges its delivery
+    Given a delegated task of "parent" finished with an answer that fits one read
+    When the agent asks for the task's status
     Then the task's delivery is "acknowledged" and "parent" is not woken for it
 
   @mc

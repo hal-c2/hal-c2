@@ -43,7 +43,8 @@ defmodule HalC2.DelegationProofTest do
     },
     abstracts: %{
       "HalC2.Orchestration.Delegation.request/1" => @tool,
-      "HalC2.Orchestration.Delegation.task_status/2" => "reads a task; changes nothing",
+      "HalC2.Orchestration.Delegation.task_status/3" =>
+        "reads a task; the agent's read of an ended one resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
       "HalC2.Orchestration.Delegation.running_next/0" =>
         "the hint a result of a task still working carries; changes nothing",
       "HalC2.Orchestration.Delegation.model_options/2" =>
@@ -96,7 +97,9 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation hook(:handed_over)" =>
         "the point after hand_over_pull_requests/1 (abstracted) in a settle, before the task ends; the handover changes no task, so a settle failing here is one failing before it commits, which the model has as report-fail",
       "HalC2.Orchestration.Delegation hook(:continuations)" => @continuations,
-      "HalC2.Orchestration.Delegation hook(:continued)" => @continuations
+      "HalC2.Orchestration.Delegation hook(:continued)" => @continuations,
+      "HalC2.Orchestration.Delegation hook(:waiting)" =>
+        "the point a wait blocks until a stream it follows changes or its time is up; changes nothing, and the model's wait may give up at any time"
     },
     environment: %{
       "child-end" => "a run of the child thread ends, and its report starts",
