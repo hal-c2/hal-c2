@@ -831,7 +831,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # The phone's system back steps out of the model control's permissions menu
   # before it leaves the control (MobileShell.stepBack). The steps are in
-  # apps/mobile-qt/tests/features/ComposerPermissionsSteps.cpp, not yet run.
+  # mobile-qt's ComposerPermissionsSteps.cpp, not yet ported to mobile-ljos.
   @backlog @mobile
   Scenario: The phone's back leaves the permissions menu before the model control
     When the user opens the permissions in the model control

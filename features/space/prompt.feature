@@ -9,7 +9,7 @@
 #   packages/qml/HalC2/Bricks/SpacePage.qml and Composer.qml (pageHost),
 #     apps/desktop-qt/src/native/ComposerController.h (drafts, stash and their targets)
 #   apps/desktop-ljos/examples/*/shell.qml (shells that show their Composer when it is ready)
-#   apps/mobile-qt/qml/HalC2/Mobile/SpacePageView.qml and SpaceScreen.qml (the phone's page and its menu)
+#   packages/qml/HalC2/Mobile/SpacePageView.qml and SpaceScreen.qml (the phone's page and its menu)
 #   apps/tui/src/host/spaceState.ts (space.askAgent), apps/tui/src/host/composerState.ts
 
 Feature: A page's prompt is the timeline's prompt

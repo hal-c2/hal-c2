@@ -6,7 +6,7 @@
 // the central 72dp of a 108dp adaptive canvas, so exporting them as a foreground produces
 // a double-framed icon with the letters cropped by the mask. Instead the foreground is
 // transparent and keeps the avatar inside the safe zone, over the background colour in
-// apps/mobile-qt/android/res/values/colors.xml.
+// apps/mobile-ljos/android/res/values/colors.xml.
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -26,7 +26,7 @@ const MARK = { x: 20, y: 25.28, width: 88, height: 77.44 };
 // launcher's own zoom effects.
 const MARK_FRACTION = 0.56;
 const SVG_DENSITY = 300;
-const OUTPUT = "apps/mobile-qt/android/res/mipmap-xxxhdpi/ic_launcher_foreground.png";
+const OUTPUT = "apps/mobile-ljos/android/res/mipmap-xxxhdpi/ic_launcher_foreground.png";
 
 export class AndroidIconRenderError extends Schema.TaggedError<AndroidIconRenderError>()(
   "AndroidIconRenderError",
