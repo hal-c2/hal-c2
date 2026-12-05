@@ -808,7 +808,13 @@ fn object_name(engine: &Engine, item: ObjectId) -> String {
 
 /// Home's bar, Settings, and its Notifications page.
 fn open_notification_settings(world: &mut World) -> Outcome {
-    if world.is_open() && world.find("notificationsSettings").is_some() {
+    open_settings_page(world, "/settings/notifications", "notificationsSettings")
+}
+
+/// Home's bar, Settings, and the page its row for `to` opens, the page's
+/// root named `page`.
+pub fn open_settings_page(world: &mut World, to: &str, page: &str) -> Outcome {
+    if world.is_open() && world.find(page).is_some() {
         return Ok(());
     }
     go_home(world)?;
@@ -820,28 +826,23 @@ fn open_notification_settings(world: &mut World) -> Outcome {
     let find = |world: &World| {
         world.find_where(|engine, item| {
             object_name(engine, item).starts_with("settingsRow")
-                && data_of(world, item, "modelData")["to"] == "/settings/notifications"
+                && data_of(world, item, "modelData")["to"] == to
         })
     };
     world.wait_until(
         |world| find(world).is_some(),
         |world| {
             format!(
-                "Notifications among the settings; the screen says: {}",
+                "{to} among the settings; the screen says: {}",
                 screen_texts(world)
             )
         },
     )?;
-    let row = find(world).ok_or_else(|| Failure("no Notifications row".into()))?;
+    let row = find(world).ok_or_else(|| Failure(format!("no row for {to}")))?;
     world.touch_item(row)?;
     world.wait_until(
-        |world| world.find("notificationsSettings").is_some(),
-        |world| {
-            format!(
-                "the notification settings; the screen says: {}",
-                screen_texts(world)
-            )
-        },
+        |world| world.find(page).is_some(),
+        |world| format!("{page}; the screen says: {}", screen_texts(world)),
     )
 }
 
@@ -1298,8 +1299,7 @@ pub fn register(steps: &mut Steps) {
                     |_| "the system's notification settings for the app".into(),
                 );
             }
-            world.item("scanSettings")?;
-            fail!("not ported: the scanner's camera, whose settings scanSettings opens")
+            crate::phone::scan::offered_settings(world)
         },
     );
 

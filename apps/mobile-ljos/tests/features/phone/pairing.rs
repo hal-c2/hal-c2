@@ -260,7 +260,7 @@ fn thread_of(world: &World, label: &str) -> String {
 /// mobile-qt's World's project and thread: the MC the phone pairs with
 /// has the shop project and its "Tax line" thread, as the scenarios that
 /// open a thread expect, beside whatever the scenario gave it already.
-fn seed_shop(world: &mut World) {
+pub fn seed_shop(world: &mut World) {
     let at = |day: &str| format!("2026-09-{day}T09:00:00Z");
     world.mc.projects.entry("shop".into()).or_insert_with(|| {
         serde_json::json!({
@@ -419,7 +419,7 @@ fn shows(world: &World, said: &str) -> bool {
 }
 
 /// Waits for the popup named `name` to be up (or gone).
-fn await_popup(world: &mut World, name: &str, up: bool) -> Outcome {
+pub fn await_popup(world: &mut World, name: &str, up: bool) -> Outcome {
     world.wait_until(
         |world| {
             world
@@ -702,13 +702,21 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the user is told the session could not be saved",
         |world, _, _| {
-            let said = shown_text(world, "pairingError")?;
-            expect!(
-                said.contains("could not be saved on this device")
-                    && said.contains("ask the environment for a fresh one"),
-                "the screen says: {said}"
-            );
-            Ok(())
+            // Once the exchange is back, which is off the UI thread.
+            world.wait_until(
+                |world| {
+                    shown_text(world, "pairingError").is_ok_and(|said| {
+                        said.contains("could not be saved on this device")
+                            && said.contains("ask the environment for a fresh one")
+                    })
+                },
+                |world| {
+                    format!(
+                        "the phone to say so; the screen says: {}",
+                        screen_texts(world)
+                    )
+                },
+            )
         },
     );
 
@@ -774,11 +782,15 @@ pub fn register(steps: &mut Steps) {
         "the user is told which address the link would pair with",
         |world, _, _| {
             let offer = world.item("pairingOffer")?;
+            let address = url::Url::parse(&link(world))
+                .map(|url| url.origin().ascii_serialization())
+                .unwrap_or_default();
+            let said = world.text_of(offer, "text");
             expect!(
                 world.flag(offer, "visible")
-                    && world.text_of(offer, "text").contains("mc.example:3780"),
-                "the offer reads {}",
-                world.text_of(offer, "text")
+                    && said.contains("from outside HAL-C2")
+                    && said.contains(&format!("the environment at {address}.")),
+                "the offer reads {said}"
             );
             Ok(())
         },
@@ -797,12 +809,16 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the user is told the link is not a pairing link",
         |world, _, _| {
-            expect!(
-                shown_text(world, "pairingError")?.contains("is not a pairing link"),
-                "the screen says: {}",
-                shown_text(world, "pairingError")?
-            );
-            Ok(())
+            let said = "The link that opened HAL-C2 is not a pairing link. Nothing was changed.";
+            world.wait_until(
+                |world| shows(world, said),
+                |world| {
+                    format!(
+                        "the phone to say so; the screen says: {}",
+                        screen_texts(world)
+                    )
+                },
+            )
         },
     );
 
@@ -1064,6 +1080,8 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "its cached threads are removed from the phone",
         |world, _, _| {
+            // Whatever was on its way when it was removed has arrived.
+            world.sync()?;
             let (threads, projects) = hal_c2_shell::store::with(world.engine(), |s| {
                 (s.threads().len(), s.projects().len())
             });
@@ -1469,6 +1487,8 @@ pub fn register(steps: &mut Steps) {
             // Pairing from here on is the market's, which sells nothing
             // unless the phone pairs again.
             use_market(world);
+            let origin = world.mc.origin();
+            world.part::<Damaged>().sold = seller(world, &origin).sessions.len();
             let earlier = serde_json::json!({
                 "origin": world.mc.origin(),
                 "token": EARLIER_SESSION,
@@ -1508,12 +1528,13 @@ pub fn register(steps: &mut Steps) {
             // On the session the earlier version kept: nothing asked the user
             // to pair again.
             let origin = world.mc.origin();
-            let sold = seller(world, &origin).sessions.len();
+            let sold = seller(world, &origin).sessions.len() - world.part::<Damaged>().sold;
+            // The connection it is on now.
             let earlier = world
                 .mc
                 .connections
-                .iter()
-                .any(|url| url.contains(EARLIER_SESSION));
+                .last()
+                .is_some_and(|url| url.contains(EARLIER_SESSION));
             expect!(
                 sold == 0 && earlier,
                 "the MC sold {sold} sessions; the phone connected with {:?}",
@@ -1606,9 +1627,11 @@ pub fn register(steps: &mut Steps) {
 /// The session an earlier version of the app kept.
 const EARLIER_SESSION: &str = "session-from-an-earlier-version";
 
-/// How many connections the MC had before the phone started on a damaged
-/// record.
+/// What the MC had seen before the phone started on a record it kept.
 #[derive(Default)]
 struct Damaged {
+    /// Connections, before a damaged record.
     connections: usize,
+    /// Sessions sold, before an earlier version's record.
+    sold: usize,
 }

@@ -167,7 +167,7 @@ fn come_back(world: &mut World) -> Outcome {
 }
 
 /// The connection notice, open.
-fn open_connection_notice(world: &mut World) -> Outcome {
+pub fn open_connection_notice(world: &mut World) -> Outcome {
     let notice = world.item("connectionNotice")?;
     if !world.flag(notice, "open") {
         world.touch("connectionNoticeButton")?;
@@ -187,7 +187,7 @@ fn open_connection_notice(world: &mut World) -> Outcome {
     )
 }
 
-fn past_grace(world: &mut World) -> Outcome {
+pub fn past_grace(world: &mut World) -> Outcome {
     world.wait_until(
         |world| world.state("connection")["settling"] != true,
         |_| "the reconnect to be past its grace".into(),
