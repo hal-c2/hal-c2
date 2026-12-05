@@ -65,6 +65,16 @@ Item {
                 onMouseDown: Shell.dispatch("composer.interactionMode.toggle")
             }
         }
+        // The project runs its agents in the sandbox (Settings → Projects), as the
+        // MC that owns it says; outside the slot so replaced controls keep it.
+        Text { visible: !footer.compact && footer.composer.sandboxed === true; flexShrink: 0; text: " │ "; color: Theme.colors.faint }
+        Text {
+            objectName: "composerSandboxed"
+            visible: !footer.compact && footer.composer.sandboxed === true
+            flexShrink: 0
+            text: (footer.composer.sandboxReason ?? "") !== "" ? "can't sandbox" : "sandboxed"
+            color: (footer.composer.sandboxReason ?? "") !== "" ? Theme.colors.warning : Theme.colors.dim
+        }
         Item { flexGrow: 1 }
         Text {
             objectName: "composerOptions"

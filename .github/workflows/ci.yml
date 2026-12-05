@@ -452,6 +452,18 @@ jobs:
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh fuse3'
 
+      # The agent sandbox runs agents under bubblewrap with socat bridging its proxy in;
+      # Ubuntu's AppArmor blocks the unprivileged user namespaces bubblewrap makes, so
+      # that is lifted for the run. The sandbox's scenarios skip, saying so, without them.
+      - name: Install bubblewrap and socat
+        if: contains(matrix.dirs, 'settings')
+        timeout-minutes: 10
+        run: |
+          "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap socat
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       # Regex content search needs ripgrep, which the runner image lacks.
       # Its own step, so its download's retry budget isn't shared with apt's. The tarball is
       # cached: its release download has broken CI setup with a 403 before (#1769).

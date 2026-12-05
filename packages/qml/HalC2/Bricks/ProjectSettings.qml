@@ -445,6 +445,61 @@ SettingsPage {
         }
     }
 
+    // Whether this project's agents run contained. It applies from the next
+    // session a thread starts, and off is the way back out.
+    Row {
+        id: sandbox
+
+        readonly property var entry: page.settings?.sandbox ?? null
+
+        project: page
+        objectName: "sandbox"
+        title: qsTr("Agent sandbox")
+        // With a reason, a checkout's MC cannot sandbox (its project row says why).
+        description: (sandbox.entry?.reason ?? "").length > 0 ? qsTr("%1 Its turns fail until it can.").arg(sandbox.entry.reason) : qsTr("Agents write only to the thread's checkout and reach only their provider, the git forges over HTTPS and the hosts you allow. A machine that cannot sandbox fails the turn and says why.")
+        mixed: sandbox.entry?.mixed ?? false
+        resetKey: "sandbox"
+        resettable: sandbox.entry?.resettable ?? false
+
+        ShellSwitch {
+            objectName: "control"
+            enabled: page.editable && (page.settings?.available ?? false)
+            checked: sandbox.entry?.value === true
+            Accessible.name: qsTr("Agent sandbox")
+            onToggled: {
+                page.send("sandbox", { value: checked });
+                checked = Qt.binding(() => sandbox.entry?.value === true);
+            }
+        }
+    }
+
+    Row {
+        id: allowedHosts
+
+        readonly property string listed: (sandbox.entry?.hosts ?? []).join(", ")
+
+        project: page
+        objectName: "allowedHosts"
+        visible: sandbox.entry?.value === true
+        title: qsTr("Allowed hosts")
+        description: qsTr("More hosts sandboxed agents may reach, separated by commas: example.com, *.example.com for its subdomains, or host:port. HTTPS unless a port is given.")
+        mixed: sandbox.entry?.hostsMixed ?? false
+
+        TextField {
+            objectName: "control"
+            implicitWidth: 240
+            enabled: page.editable
+            text: allowedHosts.listed
+            placeholderText: qsTr("None")
+            selectByMouse: true
+            Accessible.name: qsTr("Allowed hosts")
+            onEditingFinished: {
+                if (text.trim() !== allowedHosts.listed) page.send("allowedHosts", { hosts: text });
+                else text = Qt.binding(() => allowedHosts.listed);
+            }
+        }
+    }
+
     ProjectActionsSettings {}
 
     Caption {

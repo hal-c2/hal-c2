@@ -99,6 +99,30 @@ describe("ServerSettings native subagents", () => {
   });
 });
 
+describe("ServerSettings agent sandbox", () => {
+  it("is off with no extra hosts for settings saved before it existed", () => {
+    const settings = decodeServerSettings({});
+    expect(settings.agentSandbox).toBe(false);
+    expect(settings.agentSandboxAllowedHosts).toEqual([]);
+    expect(DEFAULT_SERVER_SETTINGS.agentSandbox).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.agentSandboxAllowedHosts).toEqual([]);
+  });
+
+  it("takes both as a project's override", () => {
+    const overrides = {
+      p1: {
+        agentSandbox: true,
+        agentSandboxAllowedHosts: ["example.com", "*.example.org", "host:8443"],
+      },
+    };
+    const settings = decodeServerSettings({ projectSettingsOverrides: overrides });
+    expect(settings.projectSettingsOverrides).toEqual(overrides);
+    expect(decodeServerSettingsPatch({ projectSettingsOverrides: overrides })).toEqual({
+      projectSettingsOverrides: overrides,
+    });
+  });
+});
+
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {
     expect(decodeServerSettings({}).worktreeCleanup).toBeNull();

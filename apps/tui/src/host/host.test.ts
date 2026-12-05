@@ -2,7 +2,13 @@ import { describe, expect, it } from "bun:test";
 
 import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
 
-import { fakeClient, projectTwo, shell, thread } from "../../features/support/fakeClient.ts";
+import {
+  fakeClient,
+  project,
+  projectTwo,
+  shell,
+  thread,
+} from "../../features/support/fakeClient.ts";
 import type { OrchestrationShellSnapshot } from "../connection.ts";
 import { createHost } from "./host.ts";
 
@@ -236,5 +242,49 @@ describe("createHost", () => {
       expect((host.state.get("select") as any).index).toBe(1);
       host.destroy();
     });
+  });
+});
+
+// features/settings/agent-sandbox.feature: the composer says when the thread's
+// project runs its agents in the sandbox, as the MC that owns the project names it
+// on its row, and follows it back off.
+describe("sandboxed composer", () => {
+  const withSandbox = (agentSandbox: unknown) =>
+    shell(undefined, [{ ...project, agentSandbox }] as never);
+
+  it("names the sandbox while the project's row has it on, and drops it when it is turned off", async () => {
+    const { host, connect, emitShell, get } = boot();
+    connect();
+    emitShell(withSandbox({ on: true, driver: "bubblewrap" }));
+    await host.idle();
+    expect(get("composer")).toMatchObject({ sandboxed: true, sandboxReason: "" });
+
+    emitShell(withSandbox({ on: false }));
+    expect(get("composer").sandboxed).toBe(false);
+    host.destroy();
+  });
+
+  // A project on another MC of the cluster: this MC's own settings leave it off.
+  it("follows the MC that owns the project, not the settings here", async () => {
+    const { host, connect, emitShell, settings, get } = boot();
+    connect();
+    settings.emitServerSettings({ ...DEFAULT_SERVER_SETTINGS, agentSandbox: false });
+    emitShell(
+      withSandbox({ on: true, reason: "The agent sandbox needs socat, which this machine lacks." }),
+    );
+    await host.idle();
+    expect(get("composer")).toMatchObject({
+      sandboxed: true,
+      sandboxReason: "The agent sandbox needs socat, which this machine lacks.",
+    });
+    host.destroy();
+  });
+
+  it("is quiet for a project that has not turned it on", async () => {
+    const { host, connect, get } = boot();
+    connect();
+    await host.idle();
+    expect(get("composer").sandboxed).toBe(false);
+    host.destroy();
   });
 });

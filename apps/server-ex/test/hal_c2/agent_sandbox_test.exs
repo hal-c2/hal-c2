@@ -1,0 +1,344 @@
+defmodule HalC2.AgentSandboxTest do
+  # The agent sandbox's rules that need no sandbox to check: what the egress proxy
+  # lets through, which folders a provider may write, the Seatbelt profile a Mac
+  # would run under, and how bubblewrap's binds are ordered. The sandbox itself is
+  # proven in features/settings/agent-sandbox.feature.
+  use ExUnit.Case, async: false
+
+  alias HalC2.AgentSandbox
+  alias HalC2.AgentSandbox.Bubblewrap
+  alias HalC2.AgentSandbox.Proxy
+  alias HalC2.AgentSandbox.Seatbelt
+
+  @moduletag :tmp_dir
+
+  describe "the egress proxy's allowlist" do
+    test "a host without a port means 443" do
+      assert Proxy.allowed?(["api.openai.com"], "api.openai.com", 443)
+      refute Proxy.allowed?(["api.openai.com"], "api.openai.com", 80)
+      assert Proxy.allowed?(["host:8443"], "host", 8443)
+      refute Proxy.allowed?(["host:8443"], "host", 443)
+    end
+
+    test "a wildcard covers subdomains, not the domain or look-alikes" do
+      assert Proxy.allowed?(["*.github.com"], "api.github.com", 443)
+      assert Proxy.allowed?(["*.github.com"], "a.b.github.com", 443)
+      refute Proxy.allowed?(["*.github.com"], "github.com", 443)
+      refute Proxy.allowed?(["*.github.com"], "evilgithub.com", 443)
+      refute Proxy.allowed?(["github.com"], "github.com.evil.test", 443)
+    end
+
+    test "case and a trailing dot do not matter" do
+      assert Proxy.allowed?(["GitHub.com"], "github.COM.", 443)
+    end
+
+    test "only CONNECT requests name a target" do
+      assert Proxy.target("CONNECT api.openai.com:443 HTTP/1.1\r\nHost: x") ==
+               {:ok, "api.openai.com", 443}
+
+      assert Proxy.target("CONNECT [::1]:8080 HTTP/1.1") == {:ok, "::1", 8080}
+      assert Proxy.target("GET http://example.com/ HTTP/1.1") == {:error, :not_connect}
+      assert Proxy.target("CONNECT a b:443 HTTP/1.1") == {:error, :not_connect}
+    end
+  end
+
+  test "a provider's hosts are its API's, the forges', the MC's and the project's" do
+    hosts =
+      AgentSandbox.hosts("codex", [
+        " HTTPS://Example.com/ ",
+        "*.example.org",
+        "host:8443",
+        "not a host",
+        ""
+      ])
+
+    assert "api.openai.com" in hosts
+    assert "github.com" in hosts
+    assert "127.0.0.1:#{HalC2.Web.port()}" in hosts
+    assert ["*.example.org", "example.com", "host:8443"] -- hosts == []
+    refute "api.anthropic.com" in hosts
+    refute Enum.any?(hosts, &(&1 =~ ~r{[ /]} or &1 == ""))
+  end
+
+  describe "the egress proxy's listeners" do
+    setup %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+      # A socket path must fit in 108 bytes, so the listeners go under the temp folder.
+      sockets = Path.join(System.tmp_dir!(), "p#{System.unique_integer([:positive])}")
+      Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
+
+      on_exit(fn ->
+        Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
+        Application.delete_env(:hal_c2, :home)
+        File.rm_rf!(sockets)
+      end)
+
+      %{sockets: sockets}
+    end
+
+    # The listeners are Unix sockets on Linux.
+    @tag skip: :os.type() != {:unix, :linux}
+    test "one acceptor failing leaves the proxy, its sessions and the other listeners" do
+      start_supervised!(Proxy)
+      proxy = Process.whereis(Proxy)
+      {:ok, %{socket: a}} = Proxy.listen(["a.test"])
+      {:ok, %{socket: b}} = Proxy.listen(["b.test"])
+      :ok = Proxy.put_session("t1", "k1")
+
+      %{acceptor: acceptor} =
+        :sys.get_state(Proxy).listeners |> Map.values() |> Enum.find(&(&1.endpoint.socket == a))
+
+      ref = Process.monitor(acceptor)
+      Process.exit(acceptor, {:accept, :econnaborted})
+      assert_receive {:DOWN, ^ref, :process, _, {:accept, :econnaborted}}
+
+      assert Proxy.listen(["a.test"]) == {:ok, %{socket: a}}
+      assert Process.whereis(Proxy) == proxy
+      assert Proxy.session("t1") == "k1"
+
+      for path <- [a, b], do: assert(refused?(path, "c.test:443"))
+    end
+
+    @tag skip: :os.type() != {:unix, :linux}
+    test "a new proxy listens again only where a durable agent goes out", %{sockets: sockets} do
+      start_supervised!(Proxy)
+      {:ok, %{socket: kept}} = Proxy.listen(["kept.test"])
+      {:ok, %{socket: dropped}} = Proxy.listen(["dropped.test"])
+
+      durable = Path.join(HalC2.Subprocess.Durable.root(), "d1")
+      File.mkdir_p!(durable)
+      :ok = Proxy.used_by(durable, ["kept.test"])
+
+      :ok = stop_supervised(Proxy)
+      start_supervised!(Proxy)
+
+      assert refused?(kept, "c.test:443")
+      refute File.exists?(Path.dirname(dropped))
+      assert sockets |> File.ls!() |> length() == 1
+    end
+  end
+
+  # Whether the listener at `path` answers a CONNECT to `target` with a 403.
+  defp refused?(path, target) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 5_000)
+    :ok = :gen_tcp.send(socket, "CONNECT #{target} HTTP/1.1\r\n\r\n")
+    {:ok, reply} = :gen_tcp.recv(socket, 0, 5_000)
+    :gen_tcp.close(socket)
+    String.starts_with?(reply, "HTTP/1.1 403")
+  end
+
+  describe "an allowed host" do
+    test "is the bare host of a pasted URL, its port and wildcard kept" do
+      assert AgentSandbox.host_pattern("https://example.com/") == {:ok, "example.com"}
+      assert AgentSandbox.host_pattern(" HTTP://Example.COM ") == {:ok, "example.com"}
+
+      assert AgentSandbox.host_pattern("https://user:pw@api.example.com:8443/v1?q=1#top") ==
+               {:ok, "api.example.com:8443"}
+
+      assert AgentSandbox.host_pattern("*.example.org/") == {:ok, "*.example.org"}
+      assert AgentSandbox.host_pattern("intranet:8080") == {:ok, "intranet:8080"}
+      assert AgentSandbox.host_pattern("example.com.") == {:ok, "example.com"}
+      assert AgentSandbox.host_pattern("  ") == :blank
+    end
+
+    test "is refused with a reason when it names no host" do
+      for entry <- [
+            "exa mple.com",
+            "https:///path",
+            "example.com:99999",
+            "a.*.com",
+            "[::1]:443",
+            42
+          ] do
+        assert {:error, reason} = AgentSandbox.host_pattern(entry)
+        assert reason =~ "is not a host"
+      end
+    end
+  end
+
+  describe "the state a project's row carries" do
+    @on %{"projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => true}}}
+
+    test "is off unless the project or the environment turns it on" do
+      project = %{"id" => "p1", "workspaceRoot" => "/srv/shop"}
+      machine = {:ok, Bubblewrap}
+
+      assert AgentSandbox.state(project, %{}, machine) == %{"on" => false}
+      assert AgentSandbox.state(%{project | "id" => "p2"}, @on, machine) == %{"on" => false}
+
+      assert AgentSandbox.state(%{project | "id" => "p2"}, %{"agentSandbox" => true}, machine) ==
+               %{"on" => true, "driver" => "bubblewrap"}
+
+      off = %{
+        "agentSandbox" => true,
+        "projectSettingsOverrides" => %{"p1" => %{"agentSandbox" => false}}
+      }
+
+      assert AgentSandbox.state(project, off, machine) == %{"on" => false}
+    end
+
+    test "names the driver this machine sandboxes with, or why it cannot" do
+      project = %{"id" => "p1", "workspaceRoot" => "/srv/shop"}
+
+      assert AgentSandbox.state(project, @on, {:ok, Seatbelt}) ==
+               %{"on" => true, "driver" => "seatbelt"}
+
+      assert AgentSandbox.state(project, @on, {:error, "needs socat"}) ==
+               %{"on" => true, "reason" => "needs socat"}
+
+      # Not checked yet: only that it is on.
+      assert AgentSandbox.state(project, @on, nil) == %{"on" => true}
+    end
+
+    test "says a project holding the home folder cannot be contained" do
+      home = %{"id" => "p1", "workspaceRoot" => HalC2.Paths.user_home()}
+
+      assert %{"on" => true, "reason" => reason} =
+               AgentSandbox.state(home, @on, {:ok, Bubblewrap})
+
+      assert reason =~ "holds your home folder"
+    end
+  end
+
+  describe "a provider's writable folders" do
+    setup %{tmp_dir: dir} do
+      previous = Application.fetch_env(:hal_c2, :home)
+      Application.put_env(:hal_c2, :home, Path.join(dir, "mc"))
+
+      on_exit(fn ->
+        case previous do
+          {:ok, home} -> Application.put_env(:hal_c2, :home, home)
+          :error -> Application.delete_env(:hal_c2, :home)
+        end
+      end)
+
+      %{home: Path.join(dir, "home"), mc: Path.join(dir, "mc")}
+    end
+
+    test "are the provider's own", %{home: home} do
+      lookup = lookup(%{"HOME" => home})
+      assert AgentSandbox.provider_dirs("codex", lookup) == [Path.join(home, ".codex")]
+
+      assert AgentSandbox.provider_dirs("claudeAgent", lookup) ==
+               [Path.join(home, ".claude"), Path.join(home, ".claude.json")]
+
+      assert AgentSandbox.provider_dirs("some-registry-agent", lookup) == []
+    end
+
+    test "are never the home folder, above it, or the MC's own", %{home: home, mc: mc} do
+      for dir <- [home, Path.dirname(home), "/", mc, Path.join(mc, "secrets")] do
+        assert AgentSandbox.provider_dirs("codex", lookup(%{"HOME" => home, "CODEX_HOME" => dir})) ==
+                 [],
+               "#{dir} was writable"
+      end
+    end
+
+    test "may be a profile the MC keeps for its agents", %{home: home, mc: mc} do
+      profile = Path.join([mc, "providers", "antigravity", "default"])
+
+      assert profile in AgentSandbox.provider_dirs(
+               "antigravity",
+               lookup(%{"HOME" => home, "GEMINI_HOME" => profile})
+             )
+    end
+  end
+
+  describe "the Seatbelt profile" do
+    test "writes only to the checkout and the provider's folders, and reaches only the proxy and the MC" do
+      profile =
+        Seatbelt.profile(
+          ["/usr/bin/true"],
+          [{"CODEX_HOME", "/Users/sam/.codex"}],
+          spec(:seatbelt)
+        )
+
+      assert profile =~ ~s{(deny file-write*)\n}
+
+      assert profile =~
+               ~s{(allow file-write* (subpath "/work/shop") (subpath "/Users/sam/.codex")}
+
+      assert profile =~ ~s{(deny file-write* (subpath "/work/shop/.git/hooks"))}
+      assert profile =~ ~s{(deny network*)}
+      assert profile =~ ~s{(remote ip "localhost:51000") (remote ip "localhost:3780")}
+    end
+
+    test "quotes paths" do
+      spec = %{spec(:seatbelt) | workspace: ~s{/work/a "b"\\c}}
+      assert Seatbelt.profile(["/usr/bin/true"], [], spec) =~ ~s{(subpath "/work/a \\"b\\"\\\\c")}
+    end
+
+    test "writes no rule that would cover every path when nothing is protected" do
+      profile = Seatbelt.profile(["/usr/bin/true"], [], %{spec(:seatbelt) | protected: []})
+      refute profile =~ ~s{(deny file-write* )}
+      refute profile =~ ~s{(deny file-write* )\n}
+    end
+  end
+
+  describe "bubblewrap's arguments" do
+    test "bind a folder before what is inside it, and keep git's hooks read-only", %{tmp_dir: dir} do
+      workspace = Path.join(dir, "shop")
+      hooks = Path.join(workspace, ".git/hooks")
+      File.mkdir_p!(hooks)
+      spec = %{spec(:bubblewrap) | workspace: workspace, protected: [hooks], writable: []}
+
+      args = Bubblewrap.arguments(["/usr/bin/true"], [], spec)
+      binds = pairs(args)
+
+      assert index(binds, {"--bind-try", workspace}) < index(binds, {"--ro-bind-try", hooks})
+      assert ["--unshare-net", "--unshare-user"] -- args == []
+      assert Enum.take(args, -2) == ["sh", "/usr/bin/true"]
+    end
+
+    test "bind a path that leads through a symlink inside another bind where it leads",
+         %{tmp_dir: dir} do
+      home = HalC2.Paths.user_home()
+      tools = Path.join(dir, "tools")
+      real = Path.join(tools, "1.0")
+      File.mkdir_p!(Path.join(real, "bin"))
+      File.ln_s!(real, Path.join(tools, "latest"))
+      workspace = Path.join(dir, "shop")
+      File.mkdir_p!(workspace)
+
+      spec = %{
+        spec(:bubblewrap)
+        | workspace: workspace,
+          writable: [tools, Path.join([tools, "latest", "bin"])]
+      }
+
+      binds = Bubblewrap.arguments(["/usr/bin/true"], [{"HOME", home}], spec) |> pairs()
+      assert {"--bind-try", Path.join(real, "bin")} in binds
+      refute {"--bind-try", Path.join([tools, "latest", "bin"])} in binds
+    end
+  end
+
+  defp lookup(vars), do: fn name -> Map.get(vars, name) end
+
+  defp spec(driver) do
+    %{
+      driver: if(driver == :seatbelt, do: Seatbelt, else: Bubblewrap),
+      provider: "codex",
+      workspace: "/work/shop",
+      writable: [],
+      readable: [],
+      protected: ["/work/shop/.git/hooks"],
+      hosts: [],
+      endpoint:
+        if(driver == :seatbelt, do: %{port: 51_000}, else: %{socket: "/run/egress/abc/s"}),
+      mc_port: 3780,
+      key: "key"
+    }
+  end
+
+  # The binds among bubblewrap's arguments, as {flag, path}.
+  defp pairs(args) do
+    args
+    |> Enum.chunk_every(3, 1, :discard)
+    |> Enum.flat_map(fn
+      [flag, path, path] when flag in ["--bind-try", "--ro-bind-try"] -> [{flag, path}]
+      _ -> []
+    end)
+  end
+
+  defp index(list, item),
+    do: Enum.find_index(list, &(&1 == item)) || flunk("#{inspect(item)} not bound")
+end

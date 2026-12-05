@@ -1195,6 +1195,8 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "projectEnvironment",
   "projectEnvironmentFile",
   "disabledMcpConnectors",
+  "agentSandbox",
+  "agentSandboxAllowedHosts",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1227,6 +1229,8 @@ export const ProjectSettingsOverrides = Schema.Struct({
   projectEnvironmentFile: Schema.optionalKey(TrimmedString),
   /** Ids of environment MCP connectors turned off for this project's agents. */
   disabledMcpConnectors: Schema.optionalKey(Schema.Array(Schema.String)),
+  agentSandbox: Schema.optionalKey(Schema.Boolean),
+  agentSandboxAllowedHosts: Schema.optionalKey(Schema.Array(TrimmedString)),
 } satisfies Record<ProjectScopedServerSettingKey, unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1358,6 +1362,21 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
   projectEnvironmentFile: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(".env"))),
+  /**
+   * Whether agents run in the OS sandbox, set per project: writes only to the
+   * thread's checkout, the provider's own folders and a private temp folder,
+   * and the network only to the provider's hosts, the git forges and
+   * `agentSandboxAllowedHosts` through the MC's egress proxy. Applied when the
+   * provider session starts; a turn that cannot be sandboxed fails saying why.
+   */
+  agentSandbox: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * More hosts a sandboxed agent may reach: `example.com`, `*.example.com`
+   * for its subdomains, or `host:port`. HTTPS (port 443) unless a port is given.
+   */
+  agentSandboxAllowedHosts: Schema.Array(TrimmedString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   /**
    * Whether this server may install and run HAL-C2's device helper processes.
    * Kept separate from agent access so enabling the user's Device panel does
@@ -1743,6 +1762,8 @@ export const ServerSettingsPatch = Schema.Struct({
   enableAgentDeviceAccess: Schema.optionalKey(Schema.Boolean),
   projectEnvironment: Schema.optionalKey(Schema.NullOr(ProjectEnvironmentSource)),
   projectEnvironmentFile: Schema.optionalKey(TrimmedString),
+  agentSandbox: Schema.optionalKey(Schema.Boolean),
+  agentSandboxAllowedHosts: Schema.optionalKey(Schema.Array(TrimmedString)),
   enableDeviceSupport: Schema.optionalKey(Schema.Boolean),
   deviceOnboardingCompleted: Schema.optionalKey(Schema.Boolean),
   deviceHosts: Schema.optionalKey(SshDeviceHostConfigs),

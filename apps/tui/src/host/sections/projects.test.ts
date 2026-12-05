@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { fakeClient } from "../../../features/support/fakeClient.ts";
+import { fakeClient, project, shell } from "../../../features/support/fakeClient.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
 
@@ -98,6 +98,79 @@ describe("project environment", () => {
       projectEnvironmentFile: ".env.a",
     });
     expect(text()).toMatch(/Dotenv file\s+\.env\.a/);
+    host.destroy();
+  });
+});
+
+// features/settings/agent-sandbox.feature: the project's page turns the agent
+// sandbox on and off as the project's override, and takes the more hosts its
+// agents may reach while it is on.
+describe("agent sandbox", () => {
+  it("is off until turned on, takes allowed hosts, and turns back off", async () => {
+    const { fake, host, document, text } = boot();
+    fake.connect();
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+Off/);
+    expect(text()).not.toContain("Allowed hosts");
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(document)).toEqual({ agentSandbox: true });
+    expect(text()).toMatch(/Agent sandbox\s+On/);
+    expect(text()).toMatch(/Allowed hosts\s+None/);
+
+    host.dispatch("section.activate", { id: "sandbox-hosts" });
+    expect(host.state.get("mode")).toBe("sectionInput");
+    host.dispatch("section.input.submit", {
+      text: "example.com, *.example.org\nhost:8443 example.com",
+    });
+    await host.settled();
+    expect(overrides(document)).toEqual({
+      agentSandbox: true,
+      agentSandboxAllowedHosts: ["example.com", "*.example.org", "host:8443"],
+    });
+    expect(text()).toMatch(/Allowed hosts\s+example\.com, \*\.example\.org, host:8443/);
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(document)?.agentSandbox).toBe(false);
+    expect(text()).toMatch(/Agent sandbox\s+Off/);
+    expect(text()).not.toContain("Allowed hosts");
+    host.destroy();
+  });
+
+  it("follows the environment's value when the project has no override", async () => {
+    const { fake, host, document, text } = boot();
+    document.settings = { agentSandbox: true, agentSandboxAllowedHosts: ["intranet:8080"] };
+    fake.connect();
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+On/);
+    expect(text()).toMatch(/Allowed hosts\s+intranet:8080/);
+    host.destroy();
+  });
+
+  // A project on another MC of the cluster: that MC names its sandbox on the row,
+  // and the settings here leave it off.
+  it("shows what the MC that owns the project names, with why it cannot sandbox", async () => {
+    const { fake, host, text } = boot();
+    fake.connect();
+    fake.emitShell(
+      shell(undefined, [
+        {
+          ...project,
+          agentSandbox: {
+            on: true,
+            reason: "The agent sandbox needs socat, which this machine lacks.",
+          },
+        },
+      ] as never),
+    );
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+On/);
+    expect(text()).toContain("needs socat, which this machine lacks. Its turns fail until it can.");
     host.destroy();
   });
 });

@@ -2,7 +2,8 @@
 // every checkout in the scope takes (`project.update` on each, in turn), its
 // workspace trust, checkouts and removing them (ProjectController asks first), and how new
 // threads start: the model, permissions, workspace, worktree submodules and
-// where sessions load the project's environment from, as the project's overrides or, with no project picked, the environments'
+// where sessions load the project's environment from, and whether its agents
+// run in the sandbox and which more hosts they reach, as the project's overrides or, with no project picked, the environments'
 // defaults (kept off General, whose page holds
 // only this device's settings).
 //
@@ -17,14 +18,17 @@
 // inheritance (while inspected): {layers: [{key, label, value, effective}],
 // overridingProjects: [{projectId, environmentId, title, value}]}},
 // and the others' {options: [{value, label, description}]}, the environment's
-// also {file} (the dotenv file, relative to the checkout)}.
+// also {file} (the dotenv file, relative to the checkout)}, and sandbox:
+// {value, mixed, resettable, hosts: [host], hostsMixed}.
 //
 // Actions (`projectSettings.`): `rename {title}`, `icon {emoji | icon |
 // faviconPath}` (without one, back to automatic), `remove {key}` (one checkout, else every
 // checkout in the scope), `model {key}` ("" for automatic), `permissions
 // {value}`, `workspace {value}`, `submodules {value}`, `environment {value}`,
-// `environmentFile {file}` ("" for .env), `reset {key}` (model | permissions |
-// workspace | submodules | environment), `inspect {key}` ("model" shows where
+// `environmentFile {file}` ("" for .env), `sandbox {value}` (a bool),
+// `allowedHosts {hosts}` (one text, hosts separated by commas, spaces or
+// lines), `reset {key}` (model | permissions | workspace | submodules |
+// environment | sandbox), `inspect {key}` ("model" shows where
 // the default model comes from, anything else hides it), `clearOverride
 // {environmentId, projectId}` (a project's model override, from the
 // environment's view).
@@ -32,6 +36,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QVariantMap>
 
 #include <functional>
@@ -54,9 +59,23 @@ const QString kSection = QStringLiteral("/settings/projects");
 const QString kModel = QStringLiteral("defaultModelSelection");
 const QString kEnvironmentFile = QStringLiteral("projectEnvironmentFile");
 const QString kDefaultEnvironmentFile = QStringLiteral(".env");
+// Never file-backed: a checkout must not turn its own sandbox off.
+const QString kSandbox = QStringLiteral("agentSandbox");
+const QString kAllowedHosts = QStringLiteral("agentSandboxAllowedHosts");
 
 QString at(const QJsonObject& object, const char* key) {
   return object.value(QLatin1String(key)).toString();
+}
+
+// The hosts a typed list names: split on commas, spaces and lines, each once,
+// in the order typed. The MC judges what each one allows.
+QJsonArray parseHosts(const QString& typed) {
+  QStringList hosts;
+  static const QRegularExpression separators(QStringLiteral("[,\\s]+"));
+  for (const QString& host : typed.split(separators, Qt::SkipEmptyParts)) {
+    if (!hosts.contains(host)) hosts.append(host);
+  }
+  return QJsonArray::fromStringList(hosts);
 }
 
 struct Option {
@@ -209,6 +228,10 @@ public:
       update({{QStringLiteral("trusted"), input.value(QStringLiteral("value")).toBool()}}, QStringLiteral("Failed to update project trust"));
     } else if (name == QLatin1String("model")) {
       setModel(input.value(QStringLiteral("key")).toString());
+    } else if (name == QLatin1String("sandbox")) {
+      set(kSandbox, input.value(QStringLiteral("value")).toBool());
+    } else if (name == QLatin1String("allowedHosts")) {
+      set(kAllowedHosts, parseHosts(input.value(QStringLiteral("hosts")).toString()));
     } else if (name == QLatin1String("environmentFile")) {
       const QString file = input.value(QStringLiteral("file")).toString().trimmed();
       set(kEnvironmentFile, file.isEmpty() ? kDefaultEnvironmentFile : file);
@@ -363,6 +386,9 @@ private:
     QJsonValue value = QJsonValue::Null;
     if (name == QLatin1String("model")) {
       key = kModel;
+    } else if (name == QLatin1String("sandbox")) {
+      key = kSandbox;
+      value = false;
     } else if (choices().contains(name)) {
       const Choice& choice = choices().value(name);
       key = choice.key;
@@ -408,6 +434,31 @@ private:
             {QStringLiteral("mixed"), reading.mixed},
             {QStringLiteral("resettable"), resettable(choice.key, choice.fileBacked ? QJsonValue(QJsonValue::Null) : QJsonValue(choice.builtIn))},
             {QStringLiteral("options"), options}};
+  }
+
+  // Whether agents run in the sandbox, the more hosts they reach, and why a
+  // checkout's MC cannot make it (reason, empty when each can), as that MC
+  // names on its project row.
+  QVariantMap sandboxRow(const QList<sidebar::Project>& checkouts) const {
+    const auto on = scope()->read([](const QJsonObject& settings, const QString& projectId) {
+      return QJsonValue(effective(settings, projectId, kSandbox).toBool(false));
+    });
+    const auto hosts = scope()->read([](const QJsonObject& settings, const QString& projectId) {
+      const QJsonValue value = effective(settings, projectId, kAllowedHosts);
+      return value.isArray() ? value : QJsonValue(QJsonArray());
+    });
+    QString reason;
+    for (const sidebar::Project& member : checkouts) {
+      const QJsonObject state = m_store->projectRow(member.environmentId, member.id).value(QLatin1String("agentSandbox")).toObject();
+      reason = state.value(QLatin1String("on")).toBool() ? state.value(QLatin1String("reason")).toString() : QString();
+      if (!reason.isEmpty()) break;
+    }
+    return {{QStringLiteral("value"), !on.mixed && on.value.toBool()},
+            {QStringLiteral("mixed"), on.mixed},
+            {QStringLiteral("reason"), reason},
+            {QStringLiteral("resettable"), resettable(kSandbox, QJsonValue(false))},
+            {QStringLiteral("hosts"), hosts.mixed ? QVariantList() : hosts.value.toArray().toVariantList()},
+            {QStringLiteral("hostsMixed"), hosts.mixed}};
   }
 
   QVariantMap modelRow() const {
@@ -528,6 +579,7 @@ private:
     });
     environment.insert(QStringLiteral("file"), file.mixed ? QString() : file.value.toString());
     published.insert(QStringLiteral("environment"), environment);
+    published.insert(QStringLiteral("sandbox"), sandboxRow(checkouts));
     if (state == QLatin1String("ready")) {
       published.insert(QStringLiteral("note"), QStringLiteral("Can't find a setting? Keep this project picked above and hop to any other settings page."));
       // The icon of the first checkout whose environment is connected.

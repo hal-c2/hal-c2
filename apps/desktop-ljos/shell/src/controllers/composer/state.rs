@@ -609,6 +609,7 @@ impl Composer {
             d.queued_edits.get(&target).map(|edit| edit.run_id.clone())
         });
         let sending = kept::read(engine, |d| d.queues.contains_key(&target));
+        let (sandboxed, sandbox_reason) = self.sandbox_of(engine, &target);
         let mut state = json!({
             "target": target,
             "routeKind": if is_draft { "draft" } else { "server" },
@@ -655,6 +656,8 @@ impl Composer {
             "runtimeMode": model::shown_runtime_mode(instance, &self.runtime_mode_of(engine, &target)),
             "defaultRuntimeMode": model::shown_runtime_mode(instance, &self.default_runtime_mode_of(engine, &target)),
             "runtimeModes": model::runtime_modes(instance),
+            "sandboxed": sandboxed,
+            "sandboxReason": sandbox_reason,
             "interactionMode": self.interaction_mode_of(engine, &target),
             "showInteractionModeToggle": plan_on,
             "usageLimits": self.usage_limits.get(&target).cloned().unwrap_or(Json::Null),

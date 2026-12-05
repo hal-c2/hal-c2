@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::steps::project::FakeProjects;
-use crate::steps::settings::{FakeConfig, document_of, publish_providers, save_on};
+use crate::steps::settings::{FakeConfig, document_of, fake_config, publish_providers, save_on};
 use crate::world::World;
 use crate::{expect, fail};
 
@@ -233,6 +233,35 @@ fn saved_on(world: &World, environment: &str, key: &str) -> Value {
 
 fn mutations(world: &mut World) -> Vec<Value> {
     world.mc.part::<FakeProjects>().mutations.clone()
+}
+
+/// This MC's saved override of `key` for `project`.
+fn override_of(world: &World, project: &str, key: &str) -> Value {
+    saved_on(world, &world.mc.environment_id, "projectSettingsOverrides")[project][key].clone()
+}
+
+/// Another client sets the project's override of `key` on this MC.
+fn override_elsewhere(world: &mut World, project: &str, key: &str, value: Value) -> Outcome {
+    let mut overrides = fake_config(&mut world.mc)
+        .settings
+        .get("projectSettingsOverrides")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    overrides[project][key] = value;
+    save_on(&mut world.mc, "", "projectSettingsOverrides", overrides);
+    world.sync()
+}
+
+/// The sandbox state this scenario's MC names on `project`'s row
+/// (`agentSandbox`), as the MC does once its settings say so.
+fn sandbox_on_row(world: &mut World, project: &str, state: Value) -> Outcome {
+    let Some(row) = world.mc.projects.get_mut(project) else {
+        return Ok(());
+    };
+    row["agentSandbox"] = state;
+    let row = row.clone();
+    world.mc.send_row_of(project, &row, "project");
+    world.sync()
 }
 
 pub fn register(steps: &mut Steps) {
@@ -827,4 +856,139 @@ pub fn register(steps: &mut Steps) {
             },
         )
     });
+
+    // agent-sandbox.feature
+    steps.step(
+        &format!("the user turns (on|off) the agent sandbox in the project settings of {Q}"),
+        |world, c, _| {
+            manage(world, &c[1], "")?;
+            act(world, "sandbox", json!({"value": c[0] == "on"}))
+        },
+    );
+    steps.step(
+        &format!("the project settings of {Q} show the agent sandbox (on|off)"),
+        |world, c, _| {
+            let (project, on) = (c[0].clone(), c[1] == "on");
+            world.wait_for_with(
+                move |w| {
+                    row(w, "sandbox")["value"] == json!(on)
+                        && override_of(w, &project, "agentSandbox") == json!(on)
+                },
+                |w| format!("the sandbox {}; the panel is {}", c[1], show(&panel(w))),
+            )
+        },
+    );
+    // ProjectSettings.qml shows the hosts while the sandbox is on.
+    steps.step(
+        &format!("the user can list more hosts the agents of {Q} may reach"),
+        |world, _, _| {
+            let sandbox = row(world, "sandbox");
+            expect!(
+                sandbox["value"] == json!(true) && sandbox["hosts"].is_array(),
+                "the panel is {}",
+                show(&panel(world))
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the allowed hosts of {Q} are not offered"),
+        |world, _, _| {
+            expect!(
+                row(world, "sandbox")["value"] == json!(false),
+                "the panel is {}",
+                show(&panel(world))
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("{Q} runs its agents in a sandbox"),
+        |world, c, _| {
+            override_elsewhere(world, &c[0], "agentSandbox", json!(true))?;
+            sandbox_on_row(world, &c[0], json!({"on": true, "driver": "bubblewrap"}))
+        },
+    );
+    steps.step(
+        &format!("the user turns off the sandbox of {Q}"),
+        |world, c, _| {
+            override_elsewhere(world, &c[0], "agentSandbox", json!(false))?;
+            sandbox_on_row(world, &c[0], json!({"on": false}))
+        },
+    );
+    // The project lives only on the other MC, whose row names its sandbox;
+    // this MC's settings leave the sandbox off.
+    steps.step(
+        &format!("the project {Q} lives on {Q}, another MC of the cluster, which runs its agents in a sandbox(?: but (needs socat))?"),
+        |world, c, _| {
+            let (project, environment) = (c[0].clone(), c[1].clone());
+            join_machine(world, &environment);
+            let state = if c[2].is_empty() {
+                json!({"on": true, "driver": "bubblewrap"})
+            } else {
+                json!({"on": true, "reason": "The agent sandbox needs socat, which this machine lacks."})
+            };
+            world.mc.send_peer_row_of(
+                &environment,
+                &project,
+                &json!({"id": project, "title": project, "workspaceRoot": format!("/home/{environment}/{project}"),
+                        "createdAt": AT, "updatedAt": AT, "agentSandbox": state}),
+                "project",
+            );
+            world.sync()?;
+            world.wait_for(&format!("{project} in the sidebar"), move |w| {
+                w.project_key(&project) != project
+            })
+        },
+    );
+    steps.step(
+        "the composer says the thread cannot be sandboxed because it needs socat",
+        |world, _, _| {
+            world.wait_for_with(
+                |w| {
+                    let composer = w.state("composer");
+                    composer["sandboxed"] == json!(true)
+                        && composer["sandboxReason"]
+                            .as_str()
+                            .is_some_and(|r| r.contains("needs socat"))
+                },
+                |w| format!("the composer is {}", show(&w.state("composer"))),
+            )
+        },
+    );
+    steps.step(
+        &format!("the user allows {Q} in the project settings of {Q}"),
+        |world, c, _| {
+            manage(world, &c[1], "")?;
+            world.wait_for_with(
+                |w| row(w, "sandbox")["value"] == json!(true),
+                |w| format!("the sandbox on; the panel is {}", show(&panel(w))),
+            )?;
+            act(world, "allowedHosts", json!({"hosts": c[0]}))
+        },
+    );
+    steps.step(
+        &format!("{Q} lets its agents reach {Q}, {Q} and {Q}"),
+        |world, c, _| {
+            let project = c[0].clone();
+            let hosts = json!([c[1], c[2], c[3]]);
+            world.wait_for_with(
+                move |w| {
+                    override_of(w, &project, "agentSandboxAllowedHosts") == hosts
+                        && row(w, "sandbox")["hosts"] == hosts
+                },
+                |w| format!("the hosts saved; the panel is {}", show(&panel(w))),
+            )
+        },
+    );
+    steps.step(
+        "the composer (says|no longer says) the thread is sandboxed",
+        |world, c, _| {
+            let on = c[0] == "says";
+            world.wait_for_with(
+                move |w| w.state("composer")["sandboxed"] == json!(on),
+                |w| format!("the composer is {}", show(&w.state("composer"))),
+            )
+        },
+    );
 }
