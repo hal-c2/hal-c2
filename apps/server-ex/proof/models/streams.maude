@@ -22,10 +22,10 @@ mod STREAMS is
   op nil : -> Script [ctor] .
   op _;_ : Script Script -> Script [ctor assoc id: nil] .
 
-  --- Why a server stopped: its idle timeout or Streams.stop/1, or a fault. A call that
-  --- was queued when a server stopped for the first exits :normal or :shutdown; for the
-  --- second, with the fault.
-  ops idle fault : -> Why [ctor] .
+  --- Why a server stopped: its idle timeout, Streams.stop/1, or a fault. A call that was
+  --- queued when a server stopped exits :normal for the first, :shutdown for the second,
+  --- and with the fault for the third.
+  ops idle shut fault : -> Why [ctor] .
 
   --- A server runs, or runs terminate/2 and is yet to exit, its name still taken.
   op up : -> Life [ctor] .
@@ -64,8 +64,8 @@ mod STREAMS is
   op delivered : Nat Nat -> Item [ctor] .
   ops acked unanswered raised : Nat -> Item [ctor] .
 
-  --- Tries a caller gets per op; idle timeouts, faults, and crashes inside a commit to
-  --- come; the next pid.
+  --- Tries a caller gets per op; clean stops (idle timeouts or Streams.stop/1), faults,
+  --- and crashes inside a commit to come; the next pid.
   ops tries ticks faults midcrash fresh : Nat -> Item [ctor] .
 
   op empty : -> Conf [ctor] .
@@ -169,7 +169,7 @@ mod STREAMS is
   --- The call exited: with_server/2 asks for a fresh server while it has tries left and
   --- the exit is :noproc, :normal or :shutdown, which means the call was not read.
   crl [retry] :
-    exit(C, Sc, O, T, idle) => caller(C, Sc, at(O, start), sd(T, 1)) if T > 1 .
+    exit(C, Sc, O, T, W) => caller(C, Sc, at(O, start), sd(T, 1)) if W =/= fault and T > 1 .
   crl [give-up] :
     exit(C, Sc, O, T, W) => caller(C, nil, exited(W), T) noreply(O)
     if W == fault or T <= 1 .
@@ -208,6 +208,11 @@ mod STREAMS is
   crl [timeout] :
     { srv(P, up, I, true) ticks(s K) CF } => { srv(P, stopping(idle), I, true) ticks(K) CF }
     if not mail?(P, CF) .
+
+  --- Streams.stop/1: the supervisor's :shutdown, subscribers or not, mail or not. The
+  --- server traps exits, so terminate/2 runs and the calls it never read exit :shutdown.
+  rl [stop] :
+    srv(P, up, I, A) ticks(s K) => srv(P, stopping(shut), I, A) ticks(K) .
 
   --- A linked process exits, and the stream stops with its reason.
   rl [linked-exit] :
@@ -253,7 +258,7 @@ mod STREAMS is
   --- states -------------------------------------------------------------------------
 
   --- Callers 1 and 2 commit E1 and E2, and transact E3; caller 3 subscribes. K tries
-  --- per call, T idle timeouts and F faults to come, and a crash inside a commit if M.
+  --- per call, T clean stops and F faults to come, and a crash inside a commit if M.
   --- `cold` starts with no server; `warm` with one.
   ops cold warm : Nat Nat Nat Nat -> Sys .
   eq cold(K, T, F, M0) = { caller(1, commit(1) ; commit(2), between, 0)
@@ -292,7 +297,14 @@ mod STREAMS is
   --- Property D: a caller had an exit for a server that was stopping or gone.
   op badD : Sys -> Bool .
   eq badD({ caller(C, Sc, exited(idle), T) CF }) = true .
+  eq badD({ caller(C, Sc, exited(shut), T) CF }) = true .
   eq badD({ CF }) = false [owise] .
+
+  --- Not a bad state: a call waits on a server Streams.stop/1 is stopping, which has a
+  --- subscriber, so the retry badD rules out giving up on is one the model takes.
+  op stopped-under-call : Sys -> Bool .
+  eq stopped-under-call({ srv(P, stopping(shut), S ~ I, A) call(C, P, O) CF }) = true .
+  eq stopped-under-call({ CF }) = false [owise] .
 
   --- Two callers only, for the liveness checks, which cost more: 1 commits E1.
   op few : Nat Nat Nat -> Sys .

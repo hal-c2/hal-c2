@@ -793,5 +793,15 @@ defmodule HalC2.StreamsTest do
     test "still answers a read" do
       assert %StreamState{} = Streams.state("th-34")
     end
+
+    # The supervisor's :shutdown stops it however many subscribers it has.
+    test "with a subscriber, still takes a commit" do
+      Process.put(:stopped, true)
+      :ok = Streams.subscribe("th-35", self(), nil)
+      Process.delete(:stopped)
+
+      assert {:ok, 1} = Streams.commit("th-35", :thread, thread("th-35"))
+      assert %{"th-35" => _} = "th-35" |> Streams.state() |> StreamState.get("thread")
+    end
   end
 end

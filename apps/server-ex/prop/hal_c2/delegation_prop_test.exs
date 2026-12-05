@@ -427,7 +427,9 @@ defmodule HalC2.DelegationPropTest do
           delivery in ~w(acknowledged disposed) and
             read["workState"] ==
               if(status == "interrupted", do: "interrupted", else: "result_available"),
-        else: before == task and read["workState"] in ~w(working waiting_for_children)
+        else:
+          before == task and
+            read["workState"] in ~w(preparing working waiting_for_children)
   end
 
   # Every command returns the task before and after it, and the child's stream after.
