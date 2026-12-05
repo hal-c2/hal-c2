@@ -184,7 +184,9 @@ defmodule HalC2.StoreTest do
     :ok = :sys.resume(store)
 
     assert {:ok, 1} = Task.await(write)
-    refute_received {:logged, _, _}
+    # Only the store's own warnings: the tap hears the whole node, and another
+    # test's leftover retry may log meanwhile.
+    refute_received {:logged, _, "a store append" <> _}
     assert [%{id: "t1"}] = Store.list_streams(path)
   end
 

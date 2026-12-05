@@ -1071,9 +1071,15 @@ pub fn register(steps: &mut Steps) {
     steps.step("hovering it says what is going on", |world, _, _| {
         let shown = crate::brick::shown(world)?;
         let notice = shown.item(world, "connectionNotice")?;
+        // Rich text: its words are what the user reads.
         let tip = shown.text_of(world, notice, "tip");
+        let words = regex::Regex::new("<[^>]*>")
+            .map(|tags| tags.replace_all(&tip, "\n").into_owned())
+            .unwrap_or_default();
+        let lines: Vec<&str> = words.lines().filter(|l| !l.is_empty()).collect();
         expect!(
-            tip.starts_with("About ") && tip.ends_with("What to do."),
+            lines.first().is_some_and(|l| l.starts_with("About "))
+                && lines.get(1) == Some(&"What to do."),
             "hovering says \"{tip}\""
         );
         Ok(())
@@ -2461,7 +2467,8 @@ fn register_client(steps: &mut Steps) {
     );
 }
 
-// Slow requests: the "Some requests are slow" warning (SlowRequests).
+// Slow requests: the "Some requests are slow" status (SlowRequests publishes
+// `slowRequests`; the window's status chip, ConnectionNotice, shows it).
 
 const SLOW: &str = "Some requests are slow";
 
@@ -2521,11 +2528,34 @@ fn pass(world: &mut World, seconds: i64) -> Outcome {
 }
 
 fn slow_warning(world: &World) -> Option<Value> {
-    world.state("toasts")["items"]
-        .as_array()?
-        .iter()
-        .find(|t| t["title"] == SLOW)
-        .cloned()
+    Some(world.state("slowRequests")).filter(|s| s["title"] == SLOW)
+}
+
+/// The window's status chip, drawn once for the scenario.
+fn slow_chip(world: &mut World) -> Outcome<Brick> {
+    if let Some(brick) = world.part::<crate::brick::Shown>().0 {
+        return Ok(brick);
+    }
+    let brick = Brick::new(
+        world,
+        "import QtQuick\nimport HalC2.Bricks\nItem { ConnectionNotice {} }\n",
+        900.0,
+        600.0,
+    )?;
+    world.part::<crate::brick::Shown>().0 = Some(brick);
+    Ok(brick)
+}
+
+/// What hovering the window's status gives: the rich tooltip, then the same
+/// plain for assistive technology, one after the other.
+fn slow_tip(world: &mut World) -> Outcome<String> {
+    let chip = slow_chip(world)?;
+    let notice = chip.item(world, "connectionNotice")?;
+    Ok(format!(
+        "{}\n--\n{}",
+        chip.text_of(world, notice, "tip"),
+        chip.text_of(world, notice, "plainTip")
+    ))
 }
 
 fn describe_toasts(world: &World) -> String {
@@ -2539,8 +2569,8 @@ fn describe_toasts(world: &World) -> String {
     })
     .unwrap_or_default();
     format!(
-        "the toasts are {}; the slow requests are {slow}",
-        show(&world.state("toasts"))
+        "slowRequests is {}; the slow requests are {slow}",
+        show(&world.state("slowRequests"))
     )
 }
 
@@ -2585,6 +2615,7 @@ fn register_slow(steps: &mut Steps) {
     steps.step(
         "a request to the MC is not answered for 15 seconds",
         |world, _, _| {
+            slow_chip(world)?;
             ask(world, "projects.searchEntries")?;
             pass(world, 15)?;
             wait_for_warning(world)?;
@@ -2629,44 +2660,88 @@ fn register_slow(steps: &mut Steps) {
             world.wait_for_with(|w| slow_warning(w).is_none(), describe_toasts)
         },
     );
+    steps.step("the user hovers the window's status", |world, _, _| {
+        let chip = slow_chip(world)?;
+        wait_for_warning(world)?;
+        world.sync()?;
+        let notice = chip.item(world, "connectionNotice")?;
+        let tip = chip.text_of(world, notice, "tip");
+        let warning = slow_warning(world).unwrap_or(Value::Null);
+        for request in warning["requests"].as_array().into_iter().flatten() {
+            let method = text(&request["method"]);
+            expect!(
+                tip.contains(&method),
+                "hovering says \"{tip}\", which leaves out {method}"
+            );
+        }
+        Ok(())
+    });
     steps.step(
-        "the user shows the requests in the warning",
-        |world, _, _| {
-            let warning = wait_for_warning(world)?;
-            let action = warning["actions"]
-                .as_array()
-                .and_then(|a| a.iter().find(|a| a["label"] == "Show requests"))
-                .cloned();
-            let Some(action) = action else {
-                fail!("the warning offers no Show requests: {}", show(&warning));
-            };
-            world.dispatch(
-                "notification.action",
-                json!({"id": warning["id"], "actionId": action["id"]}),
+        &format!("the window's status shows the (\\S+) icon with {Q}"),
+        |world, c, _| {
+            let chip = slow_chip(world)?;
+            let (icon, word) = (c[0].clone(), c[1].clone());
+            world.wait_for_with(
+                move |w| {
+                    let shown = |name: &str, property: &str| {
+                        chip.find_visible(w, name)
+                            .ok()
+                            .flatten()
+                            .map(|item| chip.text_of(w, item, property))
+                    };
+                    shown("connectionNoticeIcon", "name").as_deref() == Some(icon.as_str())
+                        && shown("connectionNoticeStatus", "text").as_deref() == Some(word.as_str())
+                },
+                describe_toasts,
             )
         },
     );
+    steps.step(&format!("hovering it says {Q} and {Q}"), |world, c, _| {
+        let chip = slow_chip(world)?;
+        let notice = chip.item(world, "connectionNotice")?;
+        let tip = chip.text_of(world, notice, "tip");
+        expect!(
+            tip.contains(&c[0]) && tip.contains(&c[1]),
+            "hovering says \"{tip}\""
+        );
+        Ok(())
+    });
+    steps.step(&format!("no toast says {Q}"), |world, c, _| {
+        let toasts = world.state("toasts");
+        let said = toasts["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|t| t["title"] == c[0].as_str());
+        expect!(!said, "the toasts are {}", show(&toasts));
+        Ok(())
+    });
     steps.step(
         "the warning lists each request by its method and environment",
         |world, _, _| {
             world.wait_for_with(
                 |w| {
                     slow_warning(w)
-                        .is_some_and(|t| t["rows"].as_array().is_some_and(|r| r.len() == 2))
+                        .is_some_and(|t| t["requests"].as_array().is_some_and(|r| r.len() == 2))
                 },
                 describe_toasts,
             )?;
             let label = environment_label(world);
             let warning = slow_warning(world).unwrap_or(Value::Null);
+            let tip = slow_tip(world)?;
             let mut methods = Vec::new();
-            for row in warning["rows"].as_array().into_iter().flatten() {
-                methods.push(text(&row["label"]));
+            for row in warning["requests"].as_array().into_iter().flatten() {
+                methods.push(text(&row["method"]));
                 expect!(
-                    text(&row["text"]).starts_with(&format!("{label} · ")),
-                    "the row {} does not name {label}",
+                    text(&row["environment"]) == label,
+                    "the request {} does not name {label}",
                     show(row)
                 );
             }
+            expect!(
+                tip.split("\n--\n").all(|t| t.contains(&label)),
+                "hovering says \"{tip}\", which leaves out {label}"
+            );
             methods.sort();
             expect!(
                 methods == ["git.listBranches", "projects.searchEntries"],
@@ -2679,16 +2754,21 @@ fn register_slow(steps: &mut Steps) {
     steps.step("says when each request started", |world, _, _| {
         let warning = slow_warning(world).unwrap_or(Value::Null);
         let asked = world.mc.part::<HeldCalls>().asked_at.clone();
-        for row in warning["rows"].as_array().into_iter().flatten() {
-            let Some(at) = asked.get(&text(&row["label"])) else {
-                fail!("the row {} is no request asked", show(row));
+        let tip = slow_tip(world)?;
+        for row in warning["requests"].as_array().into_iter().flatten() {
+            let Some(at) = asked.get(&text(&row["method"])) else {
+                fail!("the request {} is no request asked", show(row));
             };
             let when =
                 hal_c2_shell::controllers::slow_requests::started_text(at.timestamp_millis());
             expect!(
-                text(&row["text"]).ends_with(&when),
+                text(&row["started"]) == when,
                 "the row {} does not say \"{when}\"",
                 show(row)
+            );
+            expect!(
+                tip.split("\n--\n").all(|t| t.contains(&when)),
+                "hovering says \"{tip}\", which leaves out \"{when}\""
             );
         }
         Ok(())
@@ -2769,9 +2849,11 @@ fn computer_view(world: &mut World) -> Outcome<Brick> {
     if let Some(view) = computer_shown(world).view {
         return Ok(view);
     }
+    // The thread, and the window's status chip that speaks for its computer,
+    // its panel open whenever it shows so its actions can be seen.
     let view = Brick::new(
         world,
-        "import QtQuick\nimport HalC2.Bricks\nThreadView {}\n",
+        "import QtQuick\nimport HalC2.Bricks\nItem {\n    ThreadView { anchors.fill: parent }\n    ConnectionNotice {\n        Component.onCompleted: open = shown\n        onShownChanged: open = shown\n    }\n}\n",
         820.0,
         560.0,
     )?;
@@ -2883,6 +2965,21 @@ fn computer_button(world: &mut World, name: &str) -> Outcome<bool> {
     Ok(view.find_visible(world, name)?.is_some())
 }
 
+/// Whether the window's status chip speaks for the thread's computer now.
+fn chip_shown(world: &mut World) -> Outcome<bool> {
+    let view = computer_view(world)?;
+    world.sync()?;
+    Ok(computer_chip(world, view))
+}
+
+/// Whether the window's status chip shows and speaks for the thread's computer.
+fn computer_chip(world: &World, view: Brick) -> bool {
+    view.find_visible(world, "connectionNotice")
+        .ok()
+        .flatten()
+        .is_some_and(|chip| view.text_of(world, chip, "source") == "computer")
+}
+
 fn wait_for_button(world: &mut World, name: &'static str, shown: bool) -> Outcome {
     let view = computer_view(world)?;
     world.wait_for_with(
@@ -2923,12 +3020,9 @@ fn computer_notice(world: &mut World, title: &str) -> Outcome {
     let wanted = title.to_owned();
     world.wait_for_with(
         move |w| {
-            view.find_visible(w, "threadComputerNotice")
-                .ok()
-                .flatten()
-                .is_some()
+            computer_chip(w, view)
                 && view
-                    .find_visible(w, "threadComputerTitle")
+                    .find_visible(w, "connectionNoticeStatus")
                     .ok()
                     .flatten()
                     .is_some_and(|item| view.text_of(w, item, "text") == wanted)
@@ -3265,7 +3359,7 @@ fn register_computer(steps: &mut Steps) {
     steps.step(
         &format!("the thread shows no notice about {Q}"),
         |world, _, _| {
-            let notice = computer_button(world, "threadComputerNotice")?;
+            let notice = chip_shown(world)?;
             let problem = computer_button(world, "threadProblem")?;
             expect!(
                 computer(world).is_null() && !notice && !problem,
@@ -3281,7 +3375,7 @@ fn register_computer(steps: &mut Steps) {
             set_computer_online(world, &c[0], false)?;
             // Inside the two seconds the thread says nothing.
             pass(world, 1)?;
-            let notice = computer_button(world, "threadComputerNotice")?;
+            let notice = chip_shown(world)?;
             let problem = computer_button(world, "threadProblem")?;
             expect!(
                 !notice && !problem,
@@ -3294,7 +3388,7 @@ fn register_computer(steps: &mut Steps) {
     steps.step(
         "reconnecting by hand is not offered while it is already trying",
         |world, _, _| {
-            let notice = computer_button(world, "threadComputerNotice")?;
+            let notice = chip_shown(world)?;
             let reconnect = computer_button(world, RECONNECT)?;
             let disconnect = computer_button(world, DISCONNECT)?;
             let retry = computer_button(world, "threadRetry")?;

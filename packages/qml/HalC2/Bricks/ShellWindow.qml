@@ -202,7 +202,7 @@ Window {
     ConnectionNotice {
         id: windowNotice
 
-        visible: root.connectionNotice && (windowNotice.troubled || windowNotice.warning !== null)
+        visible: root.connectionNotice && windowNotice.shown
     }
 
     // One window shortcut per sequence the keymap (Keybindings) binds. A key

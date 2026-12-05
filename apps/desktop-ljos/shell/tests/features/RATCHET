@@ -478,7 +478,7 @@ connections/connection-health.feature: A protocol mismatch blocks the connection
 connections/connection-health.feature: A reconnect that fails says why
 connections/connection-health.feature: A reconnect within a second and a half is not shown
 connections/connection-health.feature: A refused credential waits for the user
-connections/connection-health.feature: A request the MC has not answered within 15 seconds is listed in a warning
+connections/connection-health.feature: A request the MC has not answered within 15 seconds is shown in the window's status
 connections/connection-health.feature: A saved environment whose record or credential has gone is blocked, not retried [its connection record is gone, Connection profile studio is unavailable.]
 connections/connection-health.feature: A saved environment whose record or credential has gone is blocked, not retried [its credential is gone, Connection credential studio is unavailable.]
 connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.3.2, 1.4.0, does not warn]
@@ -499,7 +499,7 @@ connections/connection-health.feature: An environment on this machine is reached
 connections/connection-health.feature: An expiring credential does not close a healthy connection
 connections/connection-health.feature: An offline computer is named in the thread with a way to reconnect
 connections/connection-health.feature: An offline device waits instead of retrying
-connections/connection-health.feature: Answered requests leave the slow-request warning, which closes when none are waiting
+connections/connection-health.feature: Answered requests leave the slow-request status, which goes when none are waiting
 connections/connection-health.feature: Cached data never overwrites newer live data
 connections/connection-health.feature: Cached data stays readable offline without looking live
 connections/connection-health.feature: Disconnecting from a thread's notice hides that computer and goes home
@@ -525,7 +525,7 @@ connections/connection-health.feature: The connection's state is an icon with a 
 connections/connection-health.feature: The environment's status says it is reconnecting, in plain words
 connections/connection-health.feature: The retry delays start over only after a connection has held for 30 seconds [40 seconds, the shortest delay]
 connections/connection-health.feature: The retry delays start over only after a connection has held for 30 seconds [5 seconds, the next longer delay than before]
-connections/connection-health.feature: The slow-request warning lists each waiting request and when it started
+connections/connection-health.feature: The slow-request status lists each waiting request and when it started
 connections/connection-health.feature: The user copies a connection's trace id for a bug report
 connections/connection-health.feature: Updating a provider or the server is reported as slow only after two minutes
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the credential lacks a scope the connection needs, stops retrying, The environment credential does not grant the required access.]
