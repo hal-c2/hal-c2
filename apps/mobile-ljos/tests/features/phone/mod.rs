@@ -8,9 +8,11 @@
 
 mod connection;
 mod home;
+pub mod maintenance;
 pub mod notifications;
 mod offline;
 mod pairing;
+pub mod scan;
 mod thread;
 
 use std::path::PathBuf;
@@ -34,6 +36,8 @@ pub fn register(steps: &mut Steps) {
     connection::register(steps);
     offline::register(steps);
     thread::register(steps);
+    scan::register(steps);
+    maintenance::register(steps);
 }
 
 /// The phone's own state in a scenario (a World part).
@@ -43,9 +47,6 @@ pub struct Phone {
     /// `hal_c2_mc::pairing`'s network one; [`default_exchange`] until a
     /// step sets another.
     pub exchange: Option<Exchange>,
-    /// Where pairing.json goes instead of the home's data (a device with
-    /// no room to save a session).
-    pub pairing_path: Option<PathBuf>,
     /// A setting above changed since the shell started: opening the app
     /// starts it again with it, as the app reads them at its start.
     pub changed: bool,
@@ -55,6 +56,25 @@ pub struct Phone {
     pub thread: String,
     /// How long the phone's connection checks wait, as it set it at start.
     pub probe_timeout: Option<std::time::Duration>,
+}
+
+/// The data folder a scenario closed to writing, opened again with the
+/// scenario (a World part, dropped before its home is removed).
+#[derive(Default)]
+struct Full(Option<PathBuf>);
+
+impl Drop for Full {
+    fn drop(&mut self) {
+        if let Some(data) = &self.0 {
+            set_mode(data, 0o700);
+        }
+    }
+}
+
+fn set_mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .expect("the phone's data could not be closed to writing");
 }
 
 /// The root the phone shows in this engine, once the app is open.
@@ -161,22 +181,19 @@ impl PhoneWorld for World {
         phone.changed = true;
     }
 
-    /// The device has no room to save a session: pairing.json would go
-    /// under a file, so writing it fails and the old one stays.
+    /// The device has no room to save a session: the folder pairing.json
+    /// is written in takes nothing more, so writing it fails and the old
+    /// one stays, as mobile-qt's World closes its data.
     fn fill_storage(&mut self) {
-        let blocker = self.home_dir().join("full");
-        std::fs::write(&blocker, "full").expect("a file in the way");
-        let phone = self.phone();
-        phone.pairing_path = Some(blocker.join("pairing.json"));
-        phone.changed = true;
+        let data = self.home_dir().join("data");
+        std::fs::create_dir_all(&data).expect("the phone's data");
+        set_mode(&data, 0o500);
+        self.part::<Full>().0 = Some(data);
     }
 
-    /// Where the phone keeps its pairing (`<home>/data/pairing.json`, or
-    /// what a step put in its place).
+    /// Where the phone keeps its pairing.
     fn pairing_file(&self) -> PathBuf {
-        self.peek_part::<Phone>()
-            .and_then(|p| p.pairing_path.clone())
-            .unwrap_or_else(|| self.home_dir().join("data/pairing.json"))
+        self.home_dir().join("data/pairing.json")
     }
 
     /// A `hal-c2:` link the system opens the app with, opening it first

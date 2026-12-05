@@ -52,14 +52,13 @@ pub fn launch(launch: &mut Launch) {
 pub fn start(world: &mut World, engine: &Engine, launch: &Launch, connection: Rc<dyn Mc>) {
     hal_c2_mobile::install(engine, launch.data_dir.clone(), launch.config_dir.clone());
     phone::notifications::install(world, engine);
+    phone::scan::install(world, engine);
+    phone::maintenance::install(world, engine);
     let phone = world.peek_part::<Phone>();
     let exchange = phone
         .and_then(|p| p.exchange.clone())
         .unwrap_or_else(phone::default_exchange);
     hal_c2_mobile::pairing::set_exchange(engine, exchange);
-    if let Some(path) = phone.and_then(|p| p.pairing_path.clone()) {
-        hal_c2_mobile::pairing::set_path(engine, Some(path));
-    }
     hal_c2_shell::start_with(engine, launch, connection, hal_c2_mobile::registrations());
     Bridge::of(engine).set_local_folder_import_enabled(engine, false);
     hal_c2_mobile::start(engine);
