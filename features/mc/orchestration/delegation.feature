@@ -560,7 +560,7 @@ Feature: Delegating tasks to subagents
   Scenario: Rolling back the turn a task waited on settles it
     Given the agent in "parent" delegated a task whose subagent left a command running in the background
     When the user rewinds the subagent to before its turn, keeping its files
-    Then the task, its node and its turn item are "cancelled"
+    Then the task, its node and its turn item end "cancelled"
 
   # Its turn is interrupted at boot and continued; it reports when the continued turn ends.
   @mc
