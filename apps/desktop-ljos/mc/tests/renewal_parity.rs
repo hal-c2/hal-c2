@@ -27,6 +27,9 @@ struct Side {
     events: Receiver<Event>,
     renewals: usize,
     sockets: usize,
+    /// The last socket the MC saw open, and the last a frame came in on.
+    socket: Option<u64>,
+    sent_on: Option<u64>,
 }
 
 impl Side {
@@ -45,6 +48,8 @@ impl Side {
             events,
             renewals: 0,
             sockets: 0,
+            socket: None,
+            sent_on: None,
         };
         side.until(|side| side.client.is_ready());
         side
@@ -61,7 +66,11 @@ impl Side {
             {
                 Event::Client(event) => self.client.deliver(event),
                 Event::Mc(Seen::Renew { .. }) => self.renewals += 1,
-                Event::Mc(Seen::Socket { .. }) => self.sockets += 1,
+                Event::Mc(Seen::Socket { socket, .. }) => {
+                    self.sockets += 1;
+                    self.socket = Some(socket);
+                }
+                Event::Mc(Seen::Text { socket, .. }) => self.sent_on = Some(socket),
                 Event::Mc(_) => {}
             }
         }
@@ -125,6 +134,41 @@ fn an_unanswered_renewal_still_reconnects() {
     assert_eq!(side.renewals, 1);
     assert_eq!(side.client.credential_expiry(), Some(soon));
     assert_eq!(side.client.phase(), Phase::Ready);
+}
+
+/// A reconnect waiting on a renewal is for the session it was asked in: when
+/// the client closes and opens the same MC with the same token meanwhile, the
+/// renewal's answer leaves the reopened socket alone.
+#[test]
+fn a_reconnect_left_behind_drops_no_later_socket() {
+    let mut side = Side::open();
+    side.mc.set_hold_renewals(true);
+    let soon = Utc::now() + TimeDelta::seconds(60);
+    side.client.set_credential_expiry(Some(soon));
+    side.client.reconnect();
+    side.until(|side| side.renewals == 1);
+
+    side.client.close();
+    let before = side.sockets;
+    side.client.open(side.mc.origin.clone(), TOKEN);
+    side.until(|side| side.client.is_ready() && side.sockets > before);
+    let reopened = side.socket;
+    let sockets = side.sockets;
+
+    // A request joins the renewal still held for this MC and token, so it is
+    // answered after the reconnect's waiter has run.
+    assert!(side.post().is_some());
+    side.sent_on = None;
+    let slot = Rc::new(RefCell::new(None));
+    let put = slot.clone();
+    side.client
+        .call("env-1", "server.getConfig", json!({}), move |result| {
+            *put.borrow_mut() = Some(result);
+        });
+    side.until(|side| side.sent_on.is_some() || slot.borrow().is_some());
+    assert_eq!(slot.take(), None, "the call found no socket to go on");
+    assert_eq!(side.sent_on, reopened);
+    assert_eq!(side.sockets, sockets);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

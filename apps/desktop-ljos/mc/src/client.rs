@@ -300,19 +300,14 @@ impl McClient {
             return;
         }
         let client = self.downgrade();
-        let session = {
-            let state = self.state();
-            (state.origin.clone(), state.token.clone())
-        };
+        // Every open and close moves `switches`, so an unchanged count is
+        // the same session, even after a close and reopen of the same MC.
+        let session = self.inner.handle.switches();
         self.renew(Box::new(move |_| {
             let Some(client) = client.upgrade() else {
                 return;
             };
-            let same = {
-                let state = client.state();
-                state.open_for.is_some() && (state.origin.clone(), state.token.clone()) == session
-            };
-            if same {
+            if client.inner.handle.switches() == session {
                 client.inner.handle.reconnect();
             }
         }));

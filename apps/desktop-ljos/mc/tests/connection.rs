@@ -604,7 +604,7 @@ fn a_renewal_reply_for_a_left_session_writes_no_expiry_and_fails_its_waiter() {
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(
         harness.client.credential_expiry(),
-        Some(harness.mc.renewed_to())
+        Some(other_mc.renewed_to())
     );
     assert_eq!(renewed.borrow().len(), 1);
 }
