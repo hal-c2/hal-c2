@@ -677,7 +677,13 @@ pub fn register(steps: &mut Steps) {
 
     steps.step("the thread's actions are offered on its row", |world, _, _| {
         let row = thread_row(world, "Tax line")?;
-        let shows = |w: &World, name: &str| w.find(name).is_some_and(|a| on_screen(w.engine(), a));
+        // Both actions belong to the Tax line row, not to some other row.
+        let shows = move |w: &World, name: &str| {
+            w.find_under(row, |engine, item| {
+                engine.to_js_string(&engine.read_by_name(item, "objectName")).to_string() == name
+            })
+            .is_some_and(|a| on_screen(w.engine(), a))
+        };
         world.wait_until(
             |w| shows(w, "settleAction") && shows(w, "snoozeAction"),
             |w| {
@@ -748,6 +754,17 @@ pub fn register(steps: &mut Steps) {
                     )
                 },
             )?;
+            // Where the popup is drawn, in the window: its corner at the
+            // point asked for (the list's rows sit well inside the window,
+            // so nothing pushes it back on screen).
+            let Value::Object(drawn) = world.read(rows, "parent") else {
+                fail!("the menu's rows are not in a popup");
+            };
+            let (px, py) = scene(world, drawn, 0.0, 0.0)?;
+            expect!(
+                (px - x).abs() <= 2.0 && (py - y).abs() <= 2.0,
+                "the menu opened at {px},{py}, not at {x},{y}"
+            );
             Ok(())
         },
     );

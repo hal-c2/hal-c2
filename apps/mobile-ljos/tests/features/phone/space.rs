@@ -136,7 +136,8 @@ pub fn look(world: &mut World, id: &str) -> Outcome {
     )
 }
 
-/// The title of the page the Space view has open.
+/// The title of the page the Space view has open, as the MC has it for
+/// the page id the view holds.
 fn open_title(world: &mut World) -> String {
     let (space, page) = with_space(world, |s, _| {
         (s.space_id().to_owned(), s.page_id().to_owned())
@@ -147,6 +148,31 @@ fn open_title(world: &mut World) -> String {
         .find(|p| p["id"] == page.as_str())
         .and_then(|p| p["title"].as_str().map(str::to_owned))
         .unwrap_or_default()
+}
+
+/// The open page's title as the phone holds it, and as the bar of the
+/// page on screen (SpacePageView's MobileBar) shows it.
+fn shown_title(world: &World) -> (String, String) {
+    let held =
+        with_space(world, |s, engine| text(&s.page(engine)["title"].clone())).unwrap_or_default();
+    let read = |engine: &ljos::prelude::Engine, item: ljos::prelude::ObjectId, name: &str| {
+        engine
+            .to_js_string(&engine.read_by_name(item, name))
+            .to_string()
+    };
+    let rendered = world
+        .find("spacePageView")
+        .and_then(|view| {
+            world.find_under(view, |engine, item| {
+                matches!(
+                    engine.read_by_name(item, "canGoBack"),
+                    ljos::prelude::Value::Bool(_)
+                )
+            })
+        })
+        .map(|bar| read(world.engine(), bar, "title"))
+        .unwrap_or_default();
+    (held, rendered)
 }
 
 pub fn register(steps: &mut Steps) {
@@ -180,8 +206,22 @@ pub fn register(steps: &mut Steps) {
             world.sync()?;
             expect_step(world, "page")?;
             let title = open_title(world);
-            expect!(title == c[0], "another page shows: {title}");
-            Ok(())
+            expect!(title == c[0], "another page is open: {title}");
+            // The phone holds that page, and its screen shows it.
+            let wanted = c[0].clone();
+            world.wait_until(
+                move |w| {
+                    let (held, rendered) = shown_title(w);
+                    held == wanted && rendered == wanted
+                },
+                |w| {
+                    let (held, rendered) = shown_title(w);
+                    format!(
+                        "the page on screen; the phone holds \"{held}\" and its screen's bar shows \"{rendered}\"; the screen says: {}",
+                        w.texts().join(" | ")
+                    )
+                },
+            )
         },
     );
     steps.step("the user goes to Settings from there", |world, _, _| {

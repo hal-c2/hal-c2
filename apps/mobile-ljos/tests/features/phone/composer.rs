@@ -30,6 +30,10 @@ struct Composing {
     expected_command: String,
     /// The run the agent is working on.
     run: String,
+    /// The queued run whose card the user edited or removed.
+    selected_run: String,
+    /// How many `queue.resume` the MC had before the user resumed.
+    resumes_before: usize,
 }
 
 fn composing(world: &mut World) -> &mut Composing {
@@ -140,6 +144,17 @@ fn queued_run(world: &World, typed: &str) -> Outcome<String> {
         "\"{typed}\" is not queued; the turn is {}",
         show(&turn(world))
     )
+}
+
+/// Notes the queued run showing `typed` as the one the user acts on.
+fn select_queued(world: &mut World, typed: &str) -> Outcome {
+    let wanted = typed.to_owned();
+    world.wait_until(
+        |w| queued_run(w, &wanted).is_ok(),
+        |w| format!("\"{wanted}\" in the queue; the turn is {}", show(&turn(w))),
+    )?;
+    composing(world).selected_run = queued_run(world, typed)?;
+    Ok(())
 }
 
 /// The card's button for a queued message, touched as a finger does; a
@@ -694,6 +709,7 @@ pub fn register(steps: &mut Steps) {
     steps.step(&format!("the user edits it to {Q}"), |world, c, _| {
         composing(world).expected_command = "queued-run.edit".into();
         let queued = composing(world).last_queued.clone();
+        select_queued(world, &queued)?;
         tap_queued(world, "queueEdit", &queued)?;
         let input = editor(world)?;
         wait_input(world, &queued)?;
@@ -719,28 +735,73 @@ pub fn register(steps: &mut Steps) {
                 "the MC to get {expected}; it has {}",
                 world.describe_commands()
             );
+            let last = sent.last().cloned().unwrap_or_default();
+            let thread = thread_id(world);
             if expected == "queued-run.edit" {
-                let last = sent.last().cloned().unwrap_or_default();
-                let thread = thread_id(world);
+                let selected = composing(world).selected_run.clone();
                 expect!(
-                    text(&last["text"]) == c[0] && text(&last["threadId"]) == thread,
-                    "the edit to carry {}; the MC has {}",
+                    text(&last["text"]) == c[0]
+                        && text(&last["threadId"]) == thread
+                        && text(&last["runId"]) == selected,
+                    "the edit of {selected} to carry {}; the MC has {}",
                     c[0],
                     world.describe_commands()
                 );
+                return Ok(());
             }
-            Ok(())
+            // A resume: a new one, for this thread.
+            let before = composing(world).resumes_before;
+            expect!(
+                sent.len() > before && text(&last["threadId"]) == thread,
+                "a new queue.resume for {thread}; the MC has {}",
+                world.describe_commands()
+            );
+            // The MC lets the held runs go; the message waits behind the
+            // current turn, no longer held.
+            let held: Vec<String> = turn(world)["queue"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|entry| text(&entry["runId"]))
+                .collect();
+            for run in &held {
+                stream::set(world, "run", run, json!({"queueHeld": false}))?;
+            }
+            let typed = c[0].clone();
+            world.wait_until(
+                |w| turn(w)["queueHeld"] == false && queued_run(w, &typed).is_ok(),
+                |w| {
+                    format!(
+                        "\"{typed}\" queued and no longer held; the turn is {}",
+                        show(&turn(w))
+                    )
+                },
+            )?;
+            world.wait_until(
+                |w| w.find("queueHeld").is_none(),
+                |w| {
+                    format!(
+                        "the held notice to go; the screen says: {}",
+                        screen_texts(w)
+                    )
+                },
+            )
         },
     );
     steps.step("the user cancels it", |world, _, _| {
         let queued = composing(world).last_queued.clone();
+        select_queued(world, &queued)?;
         tap_queued(world, "queueRemove", &queued)
     });
     steps.step("it does not run", |world, _, _| {
         let cancels = commands_of(world, "queued-run.cancel")?;
         let thread = thread_id(world);
+        let selected = composing(world).selected_run.clone();
         expect!(
-            cancels.len() == 1 && text(&cancels[0]["threadId"]) == thread,
+            cancels.len() == 1
+                && text(&cancels[0]["threadId"]) == thread
+                && text(&cancels[0]["runId"]) == selected,
             "the MC has {}",
             world.describe_commands()
         );
@@ -779,6 +840,7 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| {
             queue(world, "later", json!({}))?;
             composing(world).last_queued = "later".into();
+            select_queued(world, "later")?;
             tap_queued(world, "queueRemove", "later")
         },
     );
@@ -796,7 +858,7 @@ pub fn register(steps: &mut Steps) {
         expect!(
             cancels.len() == 1
                 && text(&cancels[0]["threadId"]) == thread
-                && text(&cancels[0]["runId"]).starts_with("run-"),
+                && text(&cancels[0]["runId"]) == composing(world).selected_run,
             "the MC has {}",
             world.describe_commands()
         );
@@ -967,6 +1029,7 @@ pub fn register(steps: &mut Steps) {
     // the thread's composer.
     steps.surface_step("the user resumes the queue", |world, _, _| {
         composing(world).expected_command = "queue.resume".into();
+        composing(world).resumes_before = commands_of(world, "queue.resume")?.len();
         world.wait_until(
             |w| flag_of(w, "queueResume", "visible"),
             |w| format!("the queue's Resume; the screen says: {}", screen_texts(w)),
@@ -1018,7 +1081,35 @@ pub fn register(steps: &mut Steps) {
     // ---- The send control.
     steps.step(
         "the agent is idle and the message leaves at once",
-        |_, _, _| Ok(()),
+        |world, _, _| {
+            editor(world)?;
+            let idle = turn(world)["running"] != true;
+            expect!(idle, "the agent is working: {}", show(&turn(world)));
+            let before = commands_of(world, "message.dispatch")?.len();
+            type_message(world, "fix the tests")?;
+            world.touch("primaryAction")?;
+            let thread = thread_id(world);
+            world.wait_until(
+                |w| {
+                    w.mc.commands
+                        .iter()
+                        .filter(|c| c["type"] == "message.dispatch")
+                        .count()
+                        > before
+                },
+                |w| format!("the message to leave; the MC has {}", w.describe_commands()),
+            )?;
+            let message = last_dispatch(world)?;
+            expect!(
+                text(&message["threadId"]) == thread
+                    && text(&message["text"]) == "fix the tests"
+                    && message["dispatchMode"]["type"] == "start_immediately"
+                    && message["deliveryIntent"] != "queue",
+                "the MC was sent {}",
+                show(&message)
+            );
+            Ok(())
+        },
     );
     steps.step(
         "the agent is working and the follow-up setting is (queue|steer)",

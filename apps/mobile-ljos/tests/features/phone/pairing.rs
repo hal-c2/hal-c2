@@ -1344,7 +1344,7 @@ pub fn register(steps: &mut Steps) {
             "the phone keeps {}",
             show(&kept_pairing(world))
         );
-        let other_connected = !another(world, &c[1]).connections.is_empty();
+        let other_connected = another(world, &c[1]).connected();
         expect!(
             world.mc.connected() && other_connected,
             "the phone is not connected to both"
@@ -1493,13 +1493,16 @@ pub fn register(steps: &mut Steps) {
             // Pairing from here on is the market's, which sells nothing
             // unless the phone pairs again.
             use_market(world);
+            if world.mc.label.is_empty() {
+                world.mc.label = "My MacBook".into();
+            }
             let origin = world.mc.origin();
             world.part::<Damaged>().sold = seller(world, &origin).sessions.len();
+            // The earlier version kept only where the MC is and the
+            // session for it: the name and id are this version's.
             let earlier = serde_json::json!({
                 "origin": world.mc.origin(),
                 "token": EARLIER_SESSION,
-                "label": world.mc.label,
-                "environmentId": world.mc.environment_id,
             });
             let path = world.pairing_file();
             let written = path
@@ -1568,7 +1571,8 @@ pub fn register(steps: &mut Steps) {
                 kept.as_ref()
                     .is_some_and(|kept| kept.origin == world.mc.origin()
                         && kept.token == EARLIER_SESSION
-                        && kept.label == world.mc.label),
+                        && kept.label == world.mc.label
+                        && kept.environment_id == world.mc.environment_id),
                 "the phone keeps {}",
                 show(&kept_pairing(world))
             );

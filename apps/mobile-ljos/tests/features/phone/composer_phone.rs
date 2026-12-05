@@ -7,6 +7,7 @@
 use std::io::Cursor;
 
 use base64::Engine as _;
+use ljos::item::TouchPhase;
 use ljos::prelude::{ObjectId, Value};
 use serde_json::{Value as Json, json};
 
@@ -16,7 +17,7 @@ use crate::phone::composer::{
     commands_of, composer, flag_of, input_text, screen_texts, thread_id, turn, type_message,
     update_row, write_follow_up,
 };
-use crate::phone::terminal::{hold, toast_says};
+use crate::phone::terminal::{finger, hold, toast_says};
 use crate::phone::thread::{editor, have_thread};
 use crate::steps::composer_attach::FakeFileUploads;
 use crate::steps::stream::{self, FakeStreams};
@@ -30,10 +31,33 @@ const NOW: &str = "2026-09-23T10:00:00Z";
 struct PhoneComposing {
     /// The latest message seeded for the keyboard step.
     latest: String,
+    /// The held run carrying the delegated task's result.
+    wake_run: String,
+    /// How many `queue.resume` the MC had when the wake was held.
+    resumes_before: usize,
+    /// How many uploads the MC had stored before the retry.
+    stored_before: usize,
 }
 
 fn number(world: &World, item: ObjectId, name: &str) -> f64 {
     world.read(item, name).to_number()
+}
+
+/// Where `item`'s centre is in the window.
+fn centre(world: &World, item: ObjectId) -> Outcome<(f64, f64)> {
+    let (width, height) = (number(world, item, "width"), number(world, item, "height"));
+    match world.engine().invoke_by_name(
+        item,
+        "mapToItem",
+        &[
+            Value::Null,
+            Value::from(width / 2.0),
+            Value::from(height / 2.0),
+        ],
+    ) {
+        Ok(Value::Point(point)) => Ok((point.x, point.y)),
+        other => fail!("no point for the item: {other:?}"),
+    }
 }
 
 /// Where `item`'s top-left corner is in the window.
@@ -46,6 +70,34 @@ fn scene_y(world: &World, item: ObjectId) -> Outcome<f64> {
         Ok(Value::Point(point)) => Ok(point.y),
         other => fail!("no point for the item: {other:?}"),
     }
+}
+
+/// The restart the MC was sent for `run` of `thread`, if any.
+fn restart_of(world: &World, thread: &str, run: &str) -> Option<Json> {
+    world
+        .mc
+        .commands
+        .iter()
+        .find(|command| {
+            command["type"] == "message.dispatch"
+                && command["deliveryIntent"] == "restart"
+                && command["dispatchMode"]["type"] == "restart_active"
+                && text(&command["dispatchMode"]["targetRunId"]) == run
+                && text(&command["threadId"]) == thread
+        })
+        .cloned()
+}
+
+/// A run's status as the phone's timeline holds it.
+fn run_status(world: &World, run: &str) -> String {
+    stream::read(world, |timeline| {
+        timeline
+            .entities("run")
+            .get(run)
+            .map(|entity| text(entity.get("status").unwrap_or(&Json::Null)))
+            .unwrap_or_default()
+    })
+    .unwrap_or_default()
 }
 
 fn dispatches(world: &mut World) -> Outcome<Vec<Json>> {
@@ -200,6 +252,10 @@ pub fn register(steps: &mut Steps) {
                 fake.ordinal
             };
             let run = format!("run-{ordinal}");
+            let resumes = commands_of(world, "queue.resume")?.len();
+            let part = world.part::<PhoneComposing>();
+            part.wake_run = run.clone();
+            part.resumes_before = resumes;
             let message = format!("message:{run}");
             stream::set(
                 world,
@@ -246,15 +302,46 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step("the turn carrying the task result starts", |world, _, _| {
         let thread = thread_id(world);
+        let (run, before) = {
+            let part = world.part::<PhoneComposing>();
+            (part.wake_run.clone(), part.resumes_before)
+        };
         let resumed = commands_of(world, "queue.resume")?
             .iter()
+            .skip(before)
             .any(|command| text(&command["threadId"]) == thread);
         expect!(
             resumed,
-            "the MC has no queue.resume for the thread; it has {}",
+            "the MC has no new queue.resume for the thread; it has {}",
             world.describe_commands()
         );
-        Ok(())
+        // The MC lets the wake go and starts its run.
+        stream::set(
+            world,
+            "run",
+            &run,
+            json!({"status": "running", "queueHeld": false, "startedAt": NOW}),
+        )?;
+        update_row(world, json!({"activeRunId": run, "latestRunId": run}))?;
+        world.wait_until(
+            |w| {
+                let turn = turn(w);
+                let waits = turn["waiting"].as_array().is_some_and(|waiting| {
+                    waiting.iter().any(|entry| text(&entry["runId"]) == run)
+                });
+                run_status(w, &run) == "running"
+                    && turn["running"] == true
+                    && turn["queueHeld"] != true
+                    && !waits
+            },
+            |w| {
+                format!(
+                    "{run} running; it is {}, the turn {}",
+                    run_status(w, &run),
+                    show(&turn(w))
+                )
+            },
+        )
     });
 
     // ---- Sending during a turn: a provider that cannot steer, and
@@ -283,15 +370,27 @@ pub fn register(steps: &mut Steps) {
                 !world.flag(action, "sendModesOffered"),
                 "the send control still offers other ways"
             );
-            // Held well past a long press: nothing opens.
-            let offered = |w: &World| flag_of(w, "sendModeRestart", "visible");
-            let mut seen = false;
-            let held = hold(world, action, |w| offered(w), "other way to send");
-            seen |= offered(world);
+            // Held well past a long press, watched all the way: nothing
+            // opens, and the finger did reach the control.
+            let (x, y) = centre(world, action)?;
+            let taken = finger(world, TouchPhase::Begin, x, y)?;
+            let mut pressed = world.flag(action, "pressed");
+            let mut opened = Vec::new();
+            for _ in 0..30 {
+                world.advance(50)?;
+                pressed |= world.flag(action, "pressed");
+                for menu in ["sendModeRestart", "sendModeSteer", "sendModeQueue"] {
+                    if flag_of(world, menu, "visible") && !opened.contains(&menu) {
+                        opened.push(menu);
+                    }
+                }
+            }
+            finger(world, TouchPhase::End, x, y)?;
             expect!(
-                held.is_err() && !seen,
-                "a long press offered another way to send"
+                taken && pressed,
+                "the long press never reached the send control"
             );
+            expect!(opened.is_empty(), "a long press offered {opened:?}");
             Ok(())
         },
     );
@@ -320,18 +419,56 @@ pub fn register(steps: &mut Steps) {
         "the current turn stops and a new one starts",
         |world, _, _| {
             let thread = thread_id(world);
+            let active =
+                text(&world.mc.threads.get(&thread).cloned().unwrap_or_default()["activeRunId"]);
+            expect!(!active.is_empty(), "the thread has no active run on the MC");
+            // The restart names the run the user saw.
+            let wanted = (thread.clone(), active.clone());
             world.wait_until(
-                move |w| {
-                    w.mc.commands.iter().any(|command| {
-                        command["type"] == "message.dispatch"
-                            && command["deliveryIntent"] == "restart"
-                            && text(&command["threadId"]) == thread
-                    })
-                },
+                move |w| restart_of(w, &wanted.0, &wanted.1).is_some(),
                 |w| {
                     format!(
                         "the MC to be told to restart the turn; it has {}",
                         w.describe_commands()
+                    )
+                },
+            )?;
+            let restart = restart_of(world, &thread, &active).unwrap_or_default();
+            // The MC interrupts that run and starts the restart's own.
+            stream::set(
+                world,
+                "run",
+                &active,
+                json!({"status": "interrupted", "completedAt": NOW}),
+            )?;
+            let ordinal = {
+                let fake = world.mc.part::<FakeStreams>();
+                fake.ordinal += 1;
+                fake.ordinal
+            };
+            let next = format!("run-{ordinal}");
+            stream::set(
+                world,
+                "run",
+                &next,
+                json!({"id": next, "ordinal": ordinal, "status": "running", "requestedAt": NOW,
+                       "startedAt": NOW, "userMessageId": restart["messageId"].clone()}),
+            )?;
+            world.mc.part::<FakeStreams>().run = next.clone();
+            update_row(world, json!({"activeRunId": next, "latestRunId": next}))?;
+            world.wait_until(
+                |w| {
+                    run_status(w, &active) == "interrupted"
+                        && run_status(w, &next) == "running"
+                        && turn(w)["running"] == true
+                        && flag_of(w, "primaryAction", "stopMode")
+                },
+                |w| {
+                    format!(
+                        "{active} interrupted and {next} running; they are {} and {}, the turn {}",
+                        run_status(w, &active),
+                        run_status(w, &next),
+                        show(&turn(w))
                     )
                 },
             )
@@ -519,24 +656,37 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the latest messages stay visible above the composer",
         |world, _, _| {
-            let composer_item = world.item("composer")?;
-            let composer_top = scene_y(world, composer_item)?;
             let latest = world.part::<PhoneComposing>().latest.clone();
+            // Read together, once the layout settles: the message is inside
+            // the history's viewport and ends above the composer.
             let wanted = latest.clone();
-            world.wait_until(
-                move |w| visible_text_item(w, &wanted).is_some(),
-                |w| format!("the latest message; the screen says: {}", screen_texts(w)),
-            )?;
-            let Some(item) = visible_text_item(world, &latest) else {
-                fail!("the latest message went away");
+            let placed = move |w: &World| -> Option<(f64, f64, f64, f64)> {
+                let item = visible_text_item(w, &wanted)?;
+                let history = w.find("timelineRows")?;
+                let composer = w.find("composer")?;
+                let top = scene_y(w, item).ok()?;
+                let bottom = top + number(w, item, "height");
+                Some((
+                    top,
+                    bottom,
+                    scene_y(w, history).ok()?,
+                    scene_y(w, composer).ok()?,
+                ))
             };
-            let top = scene_y(world, item)?;
-            let bottom = top + number(world, item, "height");
-            expect!(
-                bottom <= composer_top + 1.0,
-                "the latest message at {top}..{bottom} is not above the composer at {composer_top}"
-            );
-            Ok(())
+            let inside = |(top, bottom, history, composer): (f64, f64, f64, f64)| {
+                bottom > top && top >= history - 1.0 && bottom <= composer + 1.0
+            };
+            let check = placed.clone();
+            world.wait_until(
+                move |w| check(w).is_some_and(inside),
+                move |w| match placed(w) {
+                    Some((top, bottom, history, composer)) => format!(
+                        "the latest message at {top}..{bottom} inside the history from {history} \
+                         and above the composer at {composer}"
+                    ),
+                    None => format!("the latest message; the screen says: {}", screen_texts(w)),
+                },
+            )
         },
     );
 
@@ -739,6 +889,9 @@ pub fn register(steps: &mut Steps) {
         )
     });
     steps.step("an attachment failed to upload", |world, _, _| {
+        if world.mc.label.is_empty() {
+            world.mc.label = "My MacBook".into();
+        }
         world.mc.part::<FakeFileUploads>().refuse = "upload refused".into();
         attach_file(world, "report.pdf", b"%PDF-fake", "application/pdf")?;
         world.wait_until(
@@ -747,7 +900,10 @@ pub fn register(steps: &mut Steps) {
         )
     });
     steps.step("the user retries the upload", |world, _, _| {
-        world.mc.part::<FakeFileUploads>().refuse.clear();
+        let uploads = world.mc.part::<FakeFileUploads>();
+        uploads.refuse.clear();
+        let stored = uploads.stored.len();
+        world.part::<PhoneComposing>().stored_before = stored;
         world.wait_until(
             |w| flag_of(w, "attachmentRetry:report.pdf", "visible"),
             |w| format!("the retry; the screen says: {}", screen_texts(w)),
@@ -764,8 +920,29 @@ pub fn register(steps: &mut Steps) {
             },
             move |w| format!("the upload to {to}; the composer is {}", show(&composer(w))),
         )?;
-        let stored = world.mc.part::<FakeFileUploads>().stored.clone();
-        expect!(!stored.is_empty(), "{} stored nothing", c[0]);
+        // The retry's bytes reached the MC named, as a file named so, and
+        // no other MC.
+        let before = world.part::<PhoneComposing>().stored_before;
+        expect!(
+            world.mc.label == c[0],
+            "the thread's MC is \"{}\", not {}",
+            world.mc.label,
+            c[0]
+        );
+        let uploads = world.mc.part::<FakeFileUploads>();
+        let asked = uploads.asked.last().cloned().unwrap_or_default();
+        expect!(
+            uploads.stored.len() > before && text(&asked["name"]) == "report.pdf",
+            "{} stored {:?} after the retry, {before} before; it was last asked for {}",
+            c[0],
+            uploads.stored,
+            show(&asked)
+        );
+        for other in &mut world.others {
+            let label = other.label.clone();
+            let stored = other.part::<FakeFileUploads>().stored.clone();
+            expect!(stored.is_empty(), "{label} stored {stored:?}");
+        }
         Ok(())
     });
 }

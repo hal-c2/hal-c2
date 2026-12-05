@@ -19,7 +19,7 @@ use crate::harness::{Outcome, Q, Steps, show};
 use crate::phone::PhoneWorld;
 use crate::phone::notifications::background;
 use crate::phone::thread::{editor, have_thread, open_thread, shown_thread, thread_row};
-use crate::steps::stream::{FakeStreams, set};
+use crate::steps::stream::{FakeStreams, change_quietly, set};
 use crate::world::World;
 
 const NOW: &str = "2026-09-23T10:00:00Z";
@@ -124,6 +124,25 @@ fn seed(world: &mut World) -> Outcome {
     if !shown.is_empty() {
         open_thread(world, &shown)?;
     }
+    Ok(())
+}
+
+/// Which of the other MCs is called `label`, if one is.
+fn other_named(world: &World, label: &str) -> Option<usize> {
+    world.others.iter().position(|mc| mc.label == label)
+}
+
+/// The scenario's own MC is the one named, or it has no name yet and
+/// takes this one.
+fn the_main(world: &mut World, label: &str) -> Outcome {
+    if world.mc.label.is_empty() {
+        world.mc.label = label.to_owned();
+    }
+    expect!(
+        world.mc.label == label,
+        "no environment is called {label}; the phone's is {}",
+        world.mc.label
+    );
     Ok(())
 }
 
@@ -234,11 +253,17 @@ pub fn register(steps: &mut Steps) {
             if long {
                 // The agent answered meanwhile, in the thread the phone has
                 // open no more.
-                say(
+                // The frozen socket hears none of it: only the new
+                // connection's catch-up can bring it.
+                let thread = world.phone().thread.clone();
+                world.mc.part::<FakeStreams>().thread = thread;
+                change_quietly(
                     world,
+                    "turn-item",
                     "reply:away",
-                    json!({"id": "reply:away", "type": "assistant_message", "ordinal": 9,
-                           "status": "completed", "text": WHILE_AWAY, "updatedAt": NOW}),
+                    json!({"s": {"id": "reply:away", "type": "assistant_message", "ordinal": 9,
+                                 "status": "completed", "text": WHILE_AWAY, "updatedAt": NOW}}),
+                    true,
                 )?;
             }
             now.set(now.get() + if long { 60_000 } else { 5_000 });
@@ -299,8 +324,28 @@ pub fn register(steps: &mut Steps) {
     );
 
     // No connection.
-    steps.surface_step(&format!("{Q} is unreachable"), |world, _, _| go_down(world));
-    steps.surface_step(&format!("{Q} becomes reachable"), |world, _, _| {
+    steps.surface_step(&format!("{Q} is unreachable"), |world, c, _| {
+        if let Some(other) = other_named(world, &c[0]) {
+            let mc = &mut world.others[other];
+            mc.stop_accepting();
+            mc.drop_connection();
+            return world.wait_for_with(
+                move |w| !w.others[other].connected(),
+                |w| format!("the phone to lose {}", w.others[other].label),
+            );
+        }
+        the_main(world, &c[0])?;
+        go_down(world)
+    });
+    steps.surface_step(&format!("{Q} becomes reachable"), |world, c, _| {
+        if let Some(other) = other_named(world, &c[0]) {
+            world.others[other].start_accepting();
+            return world.wait_for_with(
+                move |w| w.others[other].connected(),
+                |w| format!("the phone to reach {} again", w.others[other].label),
+            );
+        }
+        the_main(world, &c[0])?;
         come_back(world)
     });
     steps.surface_step("the last known conversation is shown", |world, _, _| {

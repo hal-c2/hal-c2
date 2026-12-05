@@ -2414,16 +2414,24 @@ pub fn register(steps: &mut Steps) {
         steps,
         &format!("the finished update for {Q} is delivered again"),
         |world, c, _| {
+            flush(world)?;
+            // That exact push, the one saying the work finished: a later
+            // update naming the thread is not it.
             let fake = push_of(world);
-            let mentioned = fake.sent.last().is_some_and(|last| {
-                let activity = last.message["activity"]
+            let finished = fake.sent.iter().rev().find(|one| {
+                let activity = one.message["activity"]
                     .as_object()
                     .cloned()
                     .unwrap_or_default();
-                mentions(&push_inbox::card(&activity, 1, 35), &c[0])
+                let card = push_inbox::card(&activity, 1, 35);
+                mentions(&card, &c[0]) && done(&card)
             });
-            expect!(mentioned, "the MC pushed no update for {}", c[0]);
-            deliver_again(world)
+            let Some(finished) = finished else {
+                fail!("the MC pushed no finished update for {}", c[0]);
+            };
+            let again = (finished.endpoint.clone(), finished.body.clone());
+            system(world).in_flight.borrow_mut().push(again);
+            Ok(())
         },
     );
 
@@ -2863,7 +2871,8 @@ pub fn register(steps: &mut Steps) {
         "the phone hides sensitive notification content on the lock screen",
         |world, _, _| {
             system(world).hide_sensitive.set(true);
-            Ok(())
+            // The activity card is on the lock screen too, so it is on here.
+            live_activity_on(world)
         },
     );
 
@@ -2873,9 +2882,11 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| {
             let mut shown = shown_alerts(world, None)?;
             expect!(!shown.is_empty(), "no alert reached the phone");
-            if let Some(card) = system(world).card() {
-                shown.push(card);
-            }
+            shown.push(await_card(
+                world,
+                |_| true,
+                "the activity card on the lock screen",
+            )?);
             for item in shown {
                 let lock_screen = format!(
                     "{}\n{}",

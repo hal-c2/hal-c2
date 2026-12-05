@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hal_c2_mc::{PROTOCOL, Phase};
 use hal_c2_mobile::resume::ResumeConnection;
@@ -24,6 +24,10 @@ struct Away {
     connections_before: usize,
     /// Each connection check's verdict since the app went away.
     checks: Rc<RefCell<Vec<bool>>>,
+    /// When the first check since the app came back failed.
+    failed_at: Rc<Cell<Option<Instant>>>,
+    /// When the app came back to the foreground.
+    foreground_at: Option<Instant>,
     /// Whether the checks are heard.
     hearing: bool,
     /// Every detail the shell published on the connection while watching.
@@ -38,9 +42,13 @@ fn hear_checks(world: &mut World) {
     }
     world.part::<Away>().hearing = true;
     let checks = world.part::<Away>().checks.clone();
-    world
-        .client()
-        .on_checked(move |alive| checks.borrow_mut().push(alive));
+    let failed_at = world.part::<Away>().failed_at.clone();
+    world.client().on_checked(move |alive| {
+        checks.borrow_mut().push(alive);
+        if !alive && failed_at.get().is_none() {
+            failed_at.set(Some(Instant::now()));
+        }
+    });
 }
 
 pub fn register(steps: &mut Steps) {
@@ -124,7 +132,15 @@ pub fn register(steps: &mut Steps) {
             });
         }
         world.part::<Away>().connections_before = world.mc.connections.len();
+        // The check waits as long as the phone set at its start, not the
+        // shorter wait a dead connection's setup gives other checks.
+        let waits = world.part::<Phone>().probe_timeout;
+        if let Some(waits) = waits {
+            world.client().set_probe_timeout(waits);
+        }
         background(world)?;
+        world.part::<Away>().failed_at.set(None);
+        world.part::<Away>().foreground_at = Some(Instant::now());
         foreground(world)
     });
     steps.surface_step(
@@ -135,8 +151,14 @@ pub fn register(steps: &mut Steps) {
                 waits == Some(Duration::from_secs(3)),
                 "the phone waits {waits:?} for the check"
             );
+            let live = world.client().probe_timeout();
+            expect!(
+                live == Duration::from_secs(3),
+                "the connection's check waits {live:?}"
+            );
             let checks = world.part::<Away>().checks.clone();
-            world.wait_for_with(
+            world.wait_within(
+                Duration::from_secs(10),
                 move |_| checks.borrow().contains(&false),
                 |w| {
                     format!(
@@ -145,6 +167,19 @@ pub fn register(steps: &mut Steps) {
                     )
                 },
             )?;
+            // Given up on after its 3 seconds, not sooner, and well short
+            // of 15.
+            let away = world.part::<Away>();
+            let took = away
+                .foreground_at
+                .zip(away.failed_at.get())
+                .map(|(back, failed)| failed.saturating_duration_since(back));
+            expect!(
+                took.is_some_and(
+                    |took| took >= Duration::from_millis(2900) && took < Duration::from_secs(10)
+                ),
+                "the check failed {took:?} after the app came back"
+            );
             let before = world.part::<Away>().connections_before;
             world.wait_for_with(
                 move |w| {
