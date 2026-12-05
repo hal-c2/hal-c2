@@ -14,6 +14,8 @@ defmodule HalC2.AuthDpopTest do
     store = Path.join(dir, "hal-c2.sqlite")
     start_supervised!({HalC2.Store, path: store})
     start_supervised!(Auth)
+    # An MC up a while: a fresh one refuses proofs signed in its first seconds.
+    Dpop.note_boot(div(Auth.now(), 1000) - 10)
     {:ok, {_ip, port}} = ThousandIsland.listener_info(start_supervised!(HalC2.Web))
     {:ok, _} = Application.ensure_all_started(:inets)
     %{mc: %{port: port, store: store}}
@@ -53,6 +55,7 @@ defmodule HalC2.AuthDpopTest do
     Application.put_env(:hal_c2, :desktop_token, "desktop-token")
     on_exit(fn -> Application.delete_env(:hal_c2, :desktop_token) end)
     start_supervised!(Auth)
+    Dpop.note_boot(div(Auth.now(), 1000) - 10)
     key = dpop_key()
     proof = dpop_proof(key, "POST", url(mc, "/oauth/token"))
 
@@ -152,31 +155,36 @@ defmodule HalC2.AuthDpopTest do
   end
 
   # #1034: the replay table dies with the VM, so a proof accepted before a full
-  # restart must not be accepted again after it, while fresh proofs still are.
+  # restart must not be accepted again after it, even one dated ahead of the
+  # clock by the skew allowed, while proofs made once the cutoff passed are.
   test "a proof accepted before a full restart is refused after it", %{mc: mc} do
-    # A fixed clock, so the restart's boot second is surely after the proof's.
-    now = System.os_time(:millisecond)
-    Application.put_env(:hal_c2, :auth_now, now)
+    # A fixed clock on a whole second, so the seconds below are exact.
+    t = System.os_time(:second)
+    Application.put_env(:hal_c2, :auth_now, t * 1000)
     on_exit(fn -> Application.delete_env(:hal_c2, :auth_now) end)
 
     key = dpop_key()
     pairing = Auth.create_pairing_token(mc.store)
-    proof = dpop_proof(key, "POST", url(mc, "/oauth/token"), iat: div(now, 1000))
+    ahead = dpop_proof(key, "POST", url(mc, "/oauth/token"), iat: t + 5)
+    assert {200, _, %{"token_type" => "DPoP"}} = exchange(mc, pairing, ahead)
 
-    assert {200, _, %{"token_type" => "DPoP"}} = exchange(mc, pairing, proof)
-
-    # A full restart five seconds on, heir and all: the new table remembers no
-    # claim, and its boot second is after the proof was made.
-    Application.put_env(:hal_c2, :auth_now, now + 5_000)
+    # A full restart two seconds on, heir and all: the new table remembers no
+    # claim, and the proof dated five seconds ahead is still inside its window.
+    Application.put_env(:hal_c2, :auth_now, (t + 2) * 1000)
     :ok = stop_supervised(Auth)
     start_supervised!(Auth)
     assert :ets.info(Dpop.table(), :size) == 0
 
     pairing = Auth.create_pairing_token(mc.store)
+    assert {401, _, %{"dpopFailureReason" => "time_window"}} = exchange(mc, pairing, ahead)
 
-    assert {401, _, %{"dpopFailureReason" => "time_window"}} = exchange(mc, pairing, proof)
+    # A proof signed in the new VM's first five seconds is refused too: it cannot
+    # be told from one the last run accepted.
+    early = dpop_proof(key, "POST", url(mc, "/oauth/token"), iat: t + 2)
+    assert {401, _, %{"dpopFailureReason" => "time_window"}} = exchange(mc, pairing, early)
 
-    fresh = dpop_proof(key, "POST", url(mc, "/oauth/token"), iat: div(now, 1000) + 5)
+    Application.put_env(:hal_c2, :auth_now, (t + 8) * 1000)
+    fresh = dpop_proof(key, "POST", url(mc, "/oauth/token"), iat: t + 8)
     assert {200, _, %{"token_type" => "DPoP"}} = exchange(mc, pairing, fresh)
   end
 
@@ -195,9 +203,10 @@ defmodule HalC2.AuthDpopTest do
     assert {:ok, _ticket, _} = Auth.issue_ticket(session)
   end
 
-  # #1037: failed exchanges from one client are answered 429 at the limit,
-  # other clients are untouched, and a success starts the client clean.
-  test "failed exchanges are rate-limited per client", %{mc: mc} do
+  # #1037: failed exchanges from one client are answered 429 past the limit,
+  # other clients are untouched, a valid pairing still completes, and that
+  # success starts the client clean.
+  test "failed exchanges are rate-limited per client, valid pairings are not", %{mc: mc} do
     key = dpop_key()
     proof = dpop_proof(key, "POST", url(mc, "/oauth/token"))
 
@@ -210,15 +219,19 @@ defmodule HalC2.AuthDpopTest do
 
     assert {"retry-after", retry} = List.keyfind(headers, "retry-after", 0)
     assert String.to_integer(retry) in 1..60
-    assert HalC2.Auth.ExchangeLimit.check({10, 0, 0, 9}) == :ok
+    assert HalC2.Auth.ExchangeLimit.reserve({10, 0, 0, 9}) == :ok
 
-    # Even a good grant is not looked at while limited.
+    # A known grant is still looked at: with a bad proof it fails as usual...
     pairing = Auth.create_pairing_token(mc.store)
-    assert {429, _, _} = exchange(mc, pairing, proof)
+    forged = dpop_proof(key, "GET", url(mc, "/oauth/token"))
 
-    HalC2.Auth.ExchangeLimit.succeeded({127, 0, 0, 1})
+    assert {401, _, %{"dpopFailureReason" => "request_mismatch"}} =
+             exchange(mc, pairing, forged)
+
+    # ...and with a good one the pairing completes inside the window.
     fresh = dpop_proof(key, "POST", url(mc, "/oauth/token"))
     assert {200, _, %{"token_type" => "DPoP"}} = exchange(mc, pairing, fresh)
+    assert {400, _, %{"error" => "invalid_grant"}} = exchange(mc, "not-a-grant", proof)
   end
 
   defp exchange(mc, token, proof) do

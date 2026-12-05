@@ -551,6 +551,16 @@ defmodule HalC2.Auth do
   def cluster_invite?(id), do: GenServer.call(__MODULE__, {:cluster_invite, id})
 
   @doc """
+  Whether `exchange/2` could grant `token` now: the dev or desktop credential, or a
+  live pairing credential, whatever key it is bound to. It reads and spends nothing,
+  so the router can let a known grant through a limited client (#1037).
+  """
+  def grant_known?(token) when is_binary(token),
+    do: GenServer.call(__MODULE__, {:grant_known, token})
+
+  def grant_known?(_token), do: false
+
+  @doc """
   Consumes a cluster invite when its HMAC matches `message`. Verification and deletion
   happen in one transaction; an ordinary pairing exchange cannot consume the row.
   """
@@ -594,8 +604,8 @@ defmodule HalC2.Auth do
     options = [:named_table, :public, write_concurrency: true] ++ HalC2.Heir.option(@heir)
     for name <- @tables, name not in held, do: :ets.new(name, options)
 
-    # A replay table created fresh means a new VM: proofs made before it booted
-    # are refused, since nothing remembers claiming them (#1034).
+    # A replay table created fresh means a new VM: proofs it could have accepted
+    # before booting are refused, since nothing remembers claiming them (#1034).
     if HalC2.Auth.Dpop.table() not in held,
       do: HalC2.Auth.Dpop.note_boot(div(now(), 1000))
 
@@ -691,6 +701,22 @@ defmodule HalC2.Auth do
       end)
 
     {:reply, found, state}
+  end
+
+  def handle_call({:grant_known, token}, _from, state) do
+    known =
+      cond do
+        state.dev != nil and :crypto.hash_equals(hash(token), state.dev.hash) ->
+          true
+
+        state.desktop != nil and :crypto.hash_equals(hash(token), state.desktop.hash) ->
+          state.desktop.expires_at > now()
+
+        true ->
+          with_db(state.path, &live_pairing?(&1, token))
+      end
+
+    {:reply, known, state}
   end
 
   def handle_call({:consume_cluster_invite, id, proof, message}, _from, state)
@@ -1002,6 +1028,17 @@ defmodule HalC2.Auth do
             {:error, []}
         end
     end
+  end
+
+  defp live_pairing?(db, token) do
+    query(
+      db,
+      """
+      SELECT 1 FROM auth_pairing
+      WHERE token_hash = ?1 AND (kind IS NULL OR kind = 'pairing-link') AND expires_at > ?2
+      """,
+      [hash(typed(token)), now()]
+    ) != []
   end
 
   defp create_session(db, scopes, subject, client, state) do

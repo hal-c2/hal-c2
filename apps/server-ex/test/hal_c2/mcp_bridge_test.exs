@@ -25,11 +25,24 @@ defmodule HalC2.McpBridgeTest do
   end
 
   # #1040: a crash report or `:sys.get_status/1` must not carry the bearer either
-  # MCP carrier holds in its state.
+  # MCP carrier holds in its state, nor the states `:sys.log/2` records. What
+  # `format_status/1` shapes is the status's last part, which a crash report
+  # prints too; the raw sys debug log beside it is the one the caller switched on
+  # and could read with `:sys.get_state/1` anyway.
+  defp formatted_status(pid) do
+    {:status, ^pid, _module, [_pdict, _sys, _parent, _debug, formatted]} = :sys.get_status(pid)
+    inspect(formatted, limit: :infinity)
+  end
+
   test "the bridge and the ACP carrier keep their credential out of their status" do
     post = fn _e, _h, _b, _emit -> {:ok, 200, %{}} end
     {bridge, _lines} = collect_bridge(post)
-    refute inspect(:sys.get_status(bridge)) =~ "Bearer"
+    :ok = :sys.log(bridge, true)
+    :ok = Bridge.flush(bridge)
+    status = formatted_status(bridge)
+    assert status =~ "Logged events"
+    refute status =~ "Bearer"
+    assert status =~ ":redacted"
 
     {:ok, carrier} =
       HalC2.Mcp.OverAcp.start_link(
@@ -40,7 +53,13 @@ defmodule HalC2.McpBridgeTest do
       )
 
     on_exit(fn -> if Process.alive?(carrier), do: GenServer.stop(carrier) end)
-    refute inspect(:sys.get_status(carrier)) =~ "Bearer"
+    :ok = :sys.log(carrier, true)
+    assert HalC2.Mcp.OverAcp.connection_count(carrier) == 0
+    assert {:ok, [_ | _]} = :sys.log(carrier, :get)
+    status = formatted_status(carrier)
+    assert status =~ "Logged events"
+    refute status =~ "Bearer"
+    assert status =~ ":redacted"
   end
 
   test "the bridge replays the session and protocol version the MC gave it" do

@@ -8,6 +8,8 @@ defmodule HalC2.Auth.Dpop do
   """
 
   @max_age 300
+  # How far ahead of the MC's clock a client's `iat` may run, in seconds.
+  @max_skew 5
   # UUIDs and encoded hashes fit comfortably; retained replay identifiers do not need more.
   @max_jti_bytes 256
   @proofs __MODULE__.Proofs
@@ -16,20 +18,22 @@ defmodule HalC2.Auth.Dpop do
   def table, do: @proofs
 
   @doc """
-  Records that this VM booted at `now_seconds`: proofs made before it are refused
-  from here on. The replay table dies with the VM while DPoP sessions live in
-  SQLite, so without a cutoff a proof captured before a restart could be replayed
-  once after it, inside its five-minute window (#1034). `HalC2.Auth` calls this
-  when it creates the table fresh; a table the heir kept across an Auth crash
-  still holds its claims and needs no cutoff. A proof made in the boot second
-  itself is still judged by the table alone.
+  Records that this VM booted at `now_seconds`: proofs made up to the most a
+  client's clock may run ahead of it (`@max_skew`) are refused from here on. The
+  replay table dies with the VM while DPoP sessions live in SQLite, so without a
+  cutoff a proof accepted before a restart could be replayed once after it (#1034).
+  A proof accepted at second `t` before the restart carries at most `t + 5`, so the
+  cutoff reaches past the boot second by the same five: the price is that proofs
+  made in a fresh VM's first five seconds are refused (`time_window`) and the
+  client signs again. `HalC2.Auth` calls this when it creates the table fresh; a
+  table the heir kept across an Auth crash still holds its claims and needs none.
   """
   def note_boot(now_seconds),
-    do: :persistent_term.put({__MODULE__, :boot_cutoff}, now_seconds)
+    do: :persistent_term.put({__MODULE__, :refused_through}, now_seconds + @max_skew)
 
-  # The boot second of this VM, or 0 when none was noted (a table the heir kept,
-  # or code taken in place over a running MC).
-  defp boot_cutoff, do: :persistent_term.get({__MODULE__, :boot_cutoff}, 0)
+  # The last `iat` this VM refuses, or 0 when no boot was noted (a table the heir
+  # kept, or code taken in place over a running MC).
+  defp refused_through, do: :persistent_term.get({__MODULE__, :refused_through}, 0)
 
   @doc """
   Verifies and claims `proof` for a request; returns `{:ok, thumbprint}` or
@@ -65,7 +69,7 @@ defmodule HalC2.Auth.Dpop do
          :ok <- check(signed?("#{h}.#{p}", sig, x, y), :invalid_proof),
          :ok <-
            check(
-             iat <= now + 5 and now - iat <= @max_age and iat >= boot_cutoff(),
+             iat <= now + @max_skew and now - iat <= @max_age and iat > refused_through(),
              :time_window
            ) do
       {:ok, %{thumbprint: thumbprint, jti: jti, iat: iat}}
@@ -121,5 +125,8 @@ defmodule HalC2.Auth.Dpop do
 
   @doc "Forgets proofs too old to be accepted again; returns how many."
   def prune(now \\ div(HalC2.Auth.now(), 1000)),
-    do: :ets.select_delete(@proofs, [{{:_, :"$1"}, [{:<, :"$1", now - @max_age - 5}], [true]}])
+    do:
+      :ets.select_delete(@proofs, [
+        {{:_, :"$1"}, [{:<, :"$1", now - @max_age - @max_skew}], [true]}
+      ])
 end

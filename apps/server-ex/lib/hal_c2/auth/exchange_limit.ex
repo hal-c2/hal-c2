@@ -4,14 +4,16 @@ defmodule HalC2.Auth.ExchangeLimit do
   unauthenticated, and each attempt costs an ES256 verification plus a credential
   lookup, so an unpaired LAN peer could send them as fast as it liked.
 
-  Failures are counted per remote address in a fixed window; at the limit the
-  router answers 429 with `Retry-After` without looking at the attempt. A
-  successful exchange clears the address, so pairings that work are never
-  throttled by earlier mistyped ones beyond the window of failures itself. The
-  table is bounded: expired windows go on `HalC2.Auth`'s pruning and whenever it
-  fills, and past the cap the longest-held windows go first. `HalC2.Auth` creates
-  the table and keeps it across its restarts; without it every attempt is allowed
-  (the exchange then fails for want of an Auth server anyway).
+  Each attempt is reserved before any proof is verified, and counts as a failure
+  until `succeeded/1` clears its address, so a burst of concurrent attempts is
+  counted as it arrives rather than after it has been verified. Attempts are
+  counted per remote address in a fixed window; past the limit the router verifies
+  only attempts that name a grant Auth knows, so a valid pairing always completes
+  while guesses are refused with 429 for the price of one lookup. The table is
+  bounded: expired windows go on `HalC2.Auth`'s pruning and whenever it fills, and
+  past the cap the longest-held windows go first. `HalC2.Auth` creates the table
+  and keeps it across its restarts; without it every attempt is allowed (the
+  exchange then fails for want of an Auth server anyway).
   """
 
   @table __MODULE__.Failures
@@ -23,37 +25,34 @@ defmodule HalC2.Auth.ExchangeLimit do
   def table, do: @table
 
   @doc """
-  Whether an exchange from `ip` may be attempted now: `:ok`, or
-  `{:error, retry_after_seconds}` when its failures in the current window are at
-  the limit. Time is `HalC2.Auth.now/0` milliseconds unless given.
+  Reserves one exchange attempt from `ip`, counted as failed until `succeeded/1`:
+  `:ok` while the window has room, or `{:limited, retry_after_seconds}` once the
+  attempts in it pass the limit. Every step is one atomic ETS operation, so
+  concurrent attempts and a concurrent success never lose or crash a count. Time
+  is `HalC2.Auth.now/0` milliseconds unless given.
   """
-  def check(ip, now \\ HalC2.Auth.now()) do
-    case live(ip, now) do
-      {started, count} when count >= @max_failures ->
-        {:error, max(div(@window_ms - (now - started) + 999, 1000), 1)}
-
-      _ ->
-        :ok
-    end
-  end
-
-  @doc "Records one failed exchange from `ip`."
-  def failed(ip, now \\ HalC2.Auth.now()) do
+  def reserve(ip, now \\ HalC2.Auth.now()) do
     if table?() do
-      case :ets.lookup(@table, ip) do
-        [{^ip, started, _count}] when now - started < @window_ms ->
-          :ets.update_counter(@table, ip, {3, 1})
+      if not :ets.member(@table, ip), do: bound(now)
+
+      # A window that has run out starts again with this attempt.
+      :ets.select_replace(@table, [
+        {{ip, :"$1", :_}, [{:"=<", :"$1", now - @window_ms}], [{{{:const, ip}, now, 0}}]}
+      ])
+
+      case :ets.update_counter(@table, ip, [{3, 1}, {2, 0}], {ip, now, 0}) do
+        [count, started] when count > @max_failures ->
+          {:limited, max(div(@window_ms - (now - started) + 999, 1000), 1)}
 
         _ ->
-          bound()
-          :ets.insert(@table, {ip, now, 1})
+          :ok
       end
+    else
+      :ok
     end
-
-    :ok
   end
 
-  @doc "Forgets `ip`'s failures: a successful exchange starts it clean."
+  @doc "Forgets `ip`'s attempts: a successful exchange starts it clean."
   def succeeded(ip) do
     if table?(), do: :ets.delete(@table, ip)
     :ok
@@ -63,31 +62,27 @@ defmodule HalC2.Auth.ExchangeLimit do
   def prune(now \\ HalC2.Auth.now()) do
     if table?(),
       do:
-        :ets.select_delete(@table, [{{:_, :"$1", :_}, [{:<, :"$1", now - @window_ms}], [true]}]),
+        :ets.select_delete(@table, [
+          {{:_, :"$1", :_}, [{:"=<", :"$1", now - @window_ms}], [true]}
+        ]),
       else: 0
   end
 
-  defp live(ip, now) do
-    with true <- table?(),
-         [{^ip, started, count}] <- :ets.lookup(@table, ip),
-         true <- now - started < @window_ms do
-      {started, count}
-    else
-      _ -> nil
-    end
-  end
-
-  # Keeps the table at most `@max_entries`: run-out windows first, then the
-  # longest-held ones. Only called before an insert into a full table.
-  defp bound do
+  # Keeps the table under `@max_entries`: run-out windows go first, then the
+  # longest-held ones (oldest window, then lowest address, so the order is the
+  # same every time) down to seven eighths of the cap, so a flood of new
+  # addresses pays for a sort once in a while rather than on every one. Only
+  # called before a new address goes into a full table.
+  defp bound(now) do
     if :ets.info(@table, :size) >= @max_entries do
-      prune()
+      prune(now)
+      size = :ets.info(@table, :size)
 
-      if :ets.info(@table, :size) >= @max_entries do
+      if size >= @max_entries do
         @table
         |> :ets.tab2list()
-        |> Enum.sort_by(&elem(&1, 1))
-        |> Enum.take(:ets.info(@table, :size) - @max_entries + 1)
+        |> Enum.sort_by(fn {ip, started, _count} -> {started, ip} end)
+        |> Enum.take(size - (@max_entries - div(@max_entries, 8)))
         |> Enum.each(&:ets.delete(@table, elem(&1, 0)))
       end
     end
