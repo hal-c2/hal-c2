@@ -760,6 +760,10 @@ defmodule HalC2.TokenEconomizerPropTest do
              {"curl -H \"Authorization: Bearer @W\" https://api.example.com/x", false},
              {"curl -H 'X-Api-Key: @W' https://api.example.com/x", false},
              {"curl -H 'Cookie: session=@W' https://api.example.com/x", false},
+             {"curl -H 'X-Custom-Token: @W' https://api.example.com/x", false},
+             {"curl -H \"x-session-id: @W\" https://api.example.com/x", false},
+             {"curl -H 'X-Client-Secret:@W' https://api.example.com/x", false},
+             {"http POST https://api.example.com Private-Key:@W", false},
              {"http GET https://api.example.com Authorization:Bearer @W", false},
              {"git clone https://user:@W@host.example.com/r.git", false},
              {"wget https://host.example.com/x?api_key=@W&p=1", false}

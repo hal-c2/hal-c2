@@ -63,10 +63,13 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
   @secret_word ~S{(?:password|passwd|pass(?![a-z])|token|secret|api[-_]?key|auth(?![a-z])|credential|cookie|session|bearer|private[-_]?key|access[-_]?key)}
   @flag_equals Regex.compile!("(?i)(--[\\w-]*#{@secret_word}[\\w-]*=)#{@value}+")
   @flag_space Regex.compile!("(?i)(--[\\w-]*#{@secret_word}[\\w-]*\\s+)#{@value}+")
-  # A header that carries one (`-H "Authorization: Bearer ..."`, a cookie):
-  # everything after its colon, a scheme word and its value included.
+  # A header that may carry one, by any name with a secret's word in it
+  # (`-H "Authorization: Bearer ..."`, a cookie, `X-Custom-Token: ...`,
+  # `X-Session-Id: ...`): everything after its colon, a scheme word and its
+  # value included. Broader than `@secret_word` on purpose (`key`, `auth` and
+  # `pass` anywhere in the name), since a custom header names its secret freely.
   @header Regex.compile!(
-            "(?i)\\b(authorization|proxy-authorization|cookie|x-api-key|x-auth-token)(\\s*:\\s*)(?:\\\\.|[^\"'\\\\\\s])+(?:\\s+(?:\\\\.|[^\"'\\\\\\s])+)?"
+            "(?i)\\b([\\w-]*(?:token|key|secret|auth|session|cookie|pass)[\\w-]*)(\\s*:\\s*)(?:\\\\.|[^\"'\\\\\\s])+(?:\\s+(?:\\\\.|[^\"'\\\\\\s])+)?"
           )
   @bearer ~r{(?i)\b(Bearer\s+)[^\s"']+}
   # Credentials in a URL (`https://user:token@host/...`) and in its query.

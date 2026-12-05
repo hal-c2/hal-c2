@@ -975,6 +975,10 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
             "curl -H 'Authorization: Basic abc123token' https://api.example.com/x",
             "curl -H 'X-Api-Key: hunter2' https://api.example.com/x",
             "curl -H 'Cookie: session=abc123token' https://api.example.com/x",
+            "curl -H 'X-Custom-Token: hunter2' https://api.example.com/x",
+            ~s(curl -H "x-session-id: hunter2" https://api.example.com/x),
+            "curl -H 'X-Client-Secret:hunter2' https://api.example.com/x",
+            "http POST https://api.example.com Private-Key:hunter2",
             "http GET https://api.example.com Authorization:Bearer abc123token",
             "git clone https://user:abc123token@host.example.com/repo.git",
             "wget 'https://host.example.com/x?api_key=hunter2&page=1'"
@@ -992,6 +996,13 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
       # Words that only look like them keep theirs.
       assert digest(~s(git commit --author="Ada Lovelace" --dry-run)) =~ "--author"
       assert digest("mkdir -p src/new") =~ "mkdir -p src/new"
+
+      # A header is masked by its name, the same way every time.
+      assert digest("curl -H 'X-Custom-Token: hunter2' https://api.example.com/x") =~
+               "curl -H 'X-Custom-Token: …' https://api.example.com/x"
+
+      assert digest("curl -H 'Accept: application/json' https://api.example.com/x") =~
+               "Accept: application/json"
     end
 
     test "ends a heredoc where the shell does, and hides the rest when nothing ends it" do
