@@ -56,37 +56,45 @@ defmodule HalC2.UsageLimitSources do
 
   @doc """
   Moves plain management keys in `next` into the secret store and forgets those of
-  sources `current` had and `next` drops. Returns the settings to store and whether a
-  key changed, which the stored document alone cannot show.
+  sources `current` had and `next` drops. Returns the settings to store, whether a
+  key changed (which the stored document alone cannot show), and the pending
+  secret-file changes sealing calls for, as `HalC2.ProviderSecrets.seal/2` does:
+  sealing itself writes no key.
   """
   def seal_keys(next, current) do
     sources = next["usageLimitSources"]
     previous = (current["usageLimitSources"] || %{}) |> Map.keys()
 
-    {sealed, changed} =
+    {sealed, {changed, pending}} =
       if is_map(sources) do
-        Enum.map_reduce(sources, false, fn
-          {id, %{"managementKey" => @marker} = source}, changed ->
-            {{id, source}, changed}
+        Enum.map_reduce(sources, {false, %{}}, fn
+          {id, %{"managementKey" => @marker} = source}, acc ->
+            {{id, source}, acc}
 
-          {id, %{"managementKey" => key} = source}, _ when is_binary(key) and key != "" ->
-            write_key(id, key)
-            {{id, Map.put(source, "managementKey", @marker)}, true}
+          {id, %{"managementKey" => key} = source}, {_changed, pending}
+          when is_binary(key) and key != "" ->
+            {{id, Map.put(source, "managementKey", @marker)},
+             {true, Map.put(pending, key_path(id), key)}}
 
-          {id, source}, changed ->
-            {{id, source}, remove_key(id) or changed}
+          {id, source}, {changed, pending} ->
+            {{id, source},
+             {File.exists?(key_path(id)) or changed, Map.put(pending, key_path(id), nil)}}
         end)
       else
-        {[], false}
+        {[], {false, %{}}}
       end
 
     dropped = Enum.reject(previous, &Map.has_key?(sources || %{}, &1))
-    changed = Enum.reduce(dropped, changed, &(remove_key(&1) or &2))
+
+    {changed, pending} =
+      Enum.reduce(dropped, {changed, pending}, fn id, {changed, pending} ->
+        {File.exists?(key_path(id)) or changed, Map.put(pending, key_path(id), nil)}
+      end)
 
     settings =
       if is_map(sources), do: Map.put(next, "usageLimitSources", Map.new(sealed)), else: next
 
-    {settings, changed}
+    {settings, changed, pending}
   end
 
   @doc "A source's management key, or \"\"."
@@ -96,18 +104,6 @@ defmodule HalC2.UsageLimitSources do
       _ -> ""
     end
   end
-
-  defp write_key(id, key) do
-    path = key_path(id)
-    File.mkdir_p!(Path.dirname(path))
-    File.chmod!(Path.dirname(path), 0o700)
-    tmp = path <> ".tmp"
-    File.write!(tmp, key)
-    File.chmod!(tmp, 0o600)
-    File.rename!(tmp, path)
-  end
-
-  defp remove_key(id), do: File.rm(key_path(id)) == :ok
 
   defp key_path(id),
     do:
