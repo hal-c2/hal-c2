@@ -22,6 +22,13 @@ use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::world::World;
 use crate::{expect, fail};
 
+/// The exit code the provider reported for the command a scenario is about
+/// (a World part): 0 when `zero`, none otherwise.
+#[derive(Default)]
+struct ReportedExit {
+    zero: bool,
+}
+
 const SEND: &str = "mcp__hal-c2__hal_c2_thread_send";
 
 pub fn entries(world: &World) -> Outcome<Vec<Value>> {
@@ -1061,8 +1068,11 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(
-        "the provider reported a (?:HAL-C2 tool call|command) as completed",
-        |world, _, _| start_run(world, 30, "running").map(drop),
+        "the provider reported a (?:HAL-C2 tool call|command) as completed( with exit code 0)?",
+        |world, c, _| {
+            world.part::<ReportedExit>().zero = !c[0].is_empty();
+            start_run(world, 30, "running").map(drop)
+        },
     );
     steps.step("the tool's answer says it is an error", |world, _, _| {
         send_message(world, "thread-2", 1, true)?;
@@ -1127,17 +1137,29 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step(&format!("the command's output says {Q}"), |world, c, _| {
-        // The wire carries no output, only what the MC made of it:
-        // TurnWriter flags a completed command whose output says it failed
-        // (orchestration/command_output.ex).
-        let mut fields = json!({"input": "npm test", "status": "completed"});
-        if c[0] != "exited with exit code 0" {
-            fields["outputIndicatesFailure"] = json!(true);
-        }
-        add_item(world, "command_execution", fields)?;
-        finish_turn(world)
-    });
+    steps.step(
+        "the command's (output|command) says \"(.*)\"",
+        |world, c, _| {
+            // The wire carries no output, only what the MC made of it:
+            // TurnWriter flags a completed command whose output says it failed
+            // (orchestration/command_output.ex), unless it exited 0, when the
+            // flag is dropped (web/wire.ex).
+            let exit_zero = world.part::<ReportedExit>().zero;
+            let input = if c[0] == "command" {
+                c[1].replace("\\\"", "\"")
+            } else {
+                "npm test".to_owned()
+            };
+            let mut fields = json!({"input": input, "status": "completed"});
+            if exit_zero {
+                fields["exitCode"] = json!(0);
+            } else if c[1] != "exited with exit code 0" {
+                fields["outputIndicatesFailure"] = json!(true);
+            }
+            add_item(world, "command_execution", fields)?;
+            finish_turn(world)
+        },
+    );
 
     // The running turn's latest command.
     steps.step(

@@ -632,6 +632,13 @@ pub fn register(steps: &mut Steps) {
     );
 
     steps.surface_step(&format!("{Q} is listed"), |world, c, _| {
+        // On a thread's Files panel, a file the tree or a search lists.
+        if world
+            .peek_part::<super::files::Searched>()
+            .is_some_and(|s| s.0)
+        {
+            return super::files::expect_listed(world, &c[0]);
+        }
         world.wait_until(
             |world| archive_lists(world, &c[0]),
             |world| {

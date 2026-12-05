@@ -196,7 +196,7 @@ Feature: Tablet layout and hardware keyboards
     And nothing covers the composer
 
   # Upstream #21071: sidebar threads open while Settings or New task is open.
-  @mobile @backlog-mobile
+  @mobile
   Scenario Outline: A thread chosen in the split sidebar opens over another screen
     Given the layout is split
     And <screen> is open

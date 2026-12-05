@@ -520,6 +520,20 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
+    // The split layout's right side, opened from the list's own button.
+    steps.step("a new task is open", |world, _, _| {
+        world.touch("newThread")?;
+        world.wait_until(
+            |w| w.state("route")["kind"] == "draft",
+            |w| {
+                format!(
+                    "a new task to open; the route is {}",
+                    show(&w.state("route"))
+                )
+            },
+        )
+    });
+
     steps.step("the new task opens", |world, _, _| {
         world.wait_until(
             |w| w.state("route")["kind"] == "draft",
