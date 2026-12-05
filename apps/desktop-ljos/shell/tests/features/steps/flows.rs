@@ -23,7 +23,7 @@ const HEIGHT: f64 = 800.0;
 const COLUMN: f64 = 260.0;
 
 /// The names in a step's "A, B".
-fn listed(names: &str) -> Vec<String> {
+pub fn listed(names: &str) -> Vec<String> {
     names
         .split(", ")
         .filter(|n| !n.is_empty())
@@ -54,7 +54,7 @@ struct MenuAt(Option<(f64, f64)>);
 /// The editor's zoom steps (nodeGraph.js).
 const ZOOM_STEPS: [f64; 10] = [0.25, 0.33, 0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0];
 
-fn flows(world: &World) -> Value {
+pub fn flows(world: &World) -> Value {
     world.state("flows")
 }
 
@@ -93,7 +93,7 @@ fn connected(world: &mut World) -> Outcome {
     Ok(())
 }
 
-fn calls(world: &World, method: &str) -> Vec<Value> {
+pub fn calls(world: &World, method: &str) -> Vec<Value> {
     world
         .mc
         .calls
@@ -112,14 +112,14 @@ fn find_flow(world: &mut World, name: &str) -> Option<String> {
         .map(|f| text(&f["id"]))
 }
 
-fn flow_named(world: &mut World, name: &str) -> Outcome<String> {
+pub fn flow_named(world: &mut World, name: &str) -> Outcome<String> {
     match find_flow(world, name) {
         Some(id) => Ok(id),
         None => fail!("the MC has no flow {name}"),
     }
 }
 
-fn given(world: &mut World, method: &str, input: Value) -> Outcome<Value> {
+pub fn given(world: &mut World, method: &str, input: Value) -> Outcome<Value> {
     match fake::call(&mut world.mc, method, &input) {
         fake::Answer::Ok(result) => {
             world.sync()?;
@@ -129,7 +129,7 @@ fn given(world: &mut World, method: &str, input: Value) -> Outcome<Value> {
     }
 }
 
-fn given_flow(world: &mut World, name: &str) -> Outcome<String> {
+pub fn given_flow(world: &mut World, name: &str) -> Outcome<String> {
     connected(world)?;
     if let Some(id) = find_flow(world, name) {
         return Ok(id);
@@ -139,7 +139,7 @@ fn given_flow(world: &mut World, name: &str) -> Outcome<String> {
 }
 
 /// The node `label` in `flow`, added in the next free column when it is not.
-fn given_node(world: &mut World, flow: &str, label: &str) -> Outcome<String> {
+pub fn given_node(world: &mut World, flow: &str, label: &str) -> Outcome<String> {
     let flow_id = given_flow(world, flow)?;
     if let Some(id) = node_id(world, &flow_id, label) {
         return Ok(id);
@@ -163,7 +163,7 @@ fn node_id(world: &mut World, flow_id: &str, label: &str) -> Option<String> {
         .map(|n| text(&n["id"]))
 }
 
-fn node_named(world: &mut World, flow_id: &str, label: &str) -> Outcome<String> {
+pub fn node_named(world: &mut World, flow_id: &str, label: &str) -> Outcome<String> {
     match node_id(world, flow_id, label) {
         Some(id) => Ok(id),
         None => fail!("the flow has no {label} node"),
@@ -178,7 +178,7 @@ fn ports(from: &str, to: &str) -> (String, String) {
     )
 }
 
-fn given_wire(world: &mut World, flow: &str, from: &str, to: &str) -> Outcome {
+pub fn given_wire(world: &mut World, flow: &str, from: &str, to: &str) -> Outcome {
     let a = given_node(world, flow, from)?;
     let b = given_node(world, flow, to)?;
     let flow_id = flow_named(world, flow)?;
@@ -270,7 +270,7 @@ fn name_box(world: &mut World, brick: Brick, name: &str) -> Outcome {
     world.sync()
 }
 
-fn open_flow(world: &mut World, name: &str) -> Outcome<Brick> {
+pub fn open_flow(world: &mut World, name: &str) -> Outcome<Brick> {
     let flow_id = flow_named(world, name)?;
     let brick = open_page(world)?;
     if text(&flows(world)["openFlowId"]) != flow_id {
@@ -345,7 +345,7 @@ fn pick(world: &mut World, label: &str) -> Outcome {
     world.click_at(x, y)
 }
 
-fn titles(world: &World) -> Vec<String> {
+pub fn titles(world: &World) -> Vec<String> {
     let types = fake::node_types();
     flows(world)["nodes"]
         .as_array()
@@ -438,6 +438,89 @@ fn latest_run(world: &mut World, flow_id: &str) -> Value {
     runs.pop().unwrap_or(Value::Null)
 }
 
+// --- What the phone's steps share -------------------------------------------
+
+/// The Flows page is the route and its list is shown.
+pub fn page_shown(world: &mut World) -> Outcome {
+    expect_shown(world, "the route to be the Flows page", |w| {
+        w.state("route")["kind"] == "flows"
+    })?;
+    // The centre shows FlowsPage for that route (js/centreViews.js); it lists them.
+    let brick = page(world)?;
+    expect_shown(world, "the Flows page's list", move |w| {
+        brick.find_visible(w, "flowsList").ok().flatten().is_some()
+    })
+}
+
+/// The Flows page lists `names` ("A, B"), in that order.
+pub fn page_lists(world: &mut World, names: &str) -> Outcome {
+    let brick = page(world)?;
+    let what = format!("the Flows page to list {names}");
+    let names = listed(names);
+    expect_shown(world, &what, move |w| {
+        let shown: Vec<String> = flows(w)["flows"]
+            .as_array()
+            .map(|a| a.iter().map(|f| text(&f["name"])).collect())
+            .unwrap_or_default();
+        shown == names
+            && names.iter().all(|n| {
+                brick
+                    .find_visible(w, &format!("flowRow:{n}"))
+                    .ok()
+                    .flatten()
+                    .is_some()
+            })
+    })
+}
+
+/// The flow `name` is open in the node editor.
+pub fn open_in_editor(world: &mut World, name: &str) -> Outcome {
+    let brick = page(world)?;
+    let name = name.to_owned();
+    expect_shown(world, &format!("{name} to be open"), move |w| {
+        let f = flows(w);
+        text(&f["flow"]["name"]) == name
+            && brick
+                .find_visible(w, "flowTitle")
+                .ok()
+                .flatten()
+                .is_some_and(|t| brick.text_of(w, t, "text") == name)
+            && brick.find_visible(w, "nodeEditor").ok().flatten().is_some()
+    })
+}
+
+/// The editor shows the nodes `names` ("A, B").
+pub fn editor_shows(world: &mut World, names: &str) -> Outcome {
+    let brick = page(world)?;
+    let what = format!("the editor to show {names}");
+    let mut names = listed(names);
+    names.sort();
+    expect_shown(world, &what, move |w| {
+        let mut shown = titles(w);
+        shown.sort();
+        names.iter().all(|n| {
+            brick
+                .find_visible(w, &format!("flowNode:{n}"))
+                .ok()
+                .flatten()
+                .is_some()
+        }) && (shown == names || (names.len() == 1 && shown.contains(&names[0])))
+    })
+}
+
+/// The editor shows `count` wires.
+pub fn editor_wires(world: &mut World, count: usize) -> Outcome {
+    let brick = page(world)?;
+    expect_shown(
+        world,
+        &format!("the editor to show {count} wires"),
+        move |w| {
+            flows(w)["edges"].as_array().map_or(0, Vec::len) == count
+                && wires_shown(w, brick) == count
+        },
+    )
+}
+
 pub fn register(steps: &mut Steps) {
     steps.extension(fake::extension);
 
@@ -474,16 +557,7 @@ pub fn register(steps: &mut Steps) {
             world.sync()
         },
     );
-    steps.step("the Flows page is shown", |world, _, _| {
-        expect_shown(world, "the route to be the Flows page", |w| {
-            w.state("route")["kind"] == "flows"
-        })?;
-        // The centre shows FlowsPage for that route (js/centreViews.js); it lists them.
-        let brick = page(world)?;
-        expect_shown(world, "the Flows page's list", move |w| {
-            brick.find_visible(w, "flowsList").ok().flatten().is_some()
-        })
-    });
+    steps.step("the Flows page is shown", |world, _, _| page_shown(world));
     steps.step(
         &format!("the environment has flows {Q}(?: and {Q})?"),
         |world, c, _| {
@@ -511,26 +585,7 @@ pub fn register(steps: &mut Steps) {
         open_page(world).map(drop)
     });
     steps.step(&format!("the Flows page lists {Q}"), |world, c, _| {
-        let brick = page(world)?;
-        let names = listed(&c[0]);
-        expect_shown(
-            world,
-            &format!("the Flows page to list {}", c[0]),
-            move |w| {
-                let shown: Vec<String> = flows(w)["flows"]
-                    .as_array()
-                    .map(|a| a.iter().map(|f| text(&f["name"])).collect())
-                    .unwrap_or_default();
-                shown == names
-                    && names.iter().all(|n| {
-                        brick
-                            .find_visible(w, &format!("flowRow:{n}"))
-                            .ok()
-                            .flatten()
-                            .is_some()
-                    })
-            },
-        )
+        page_lists(world, &c[0])
     });
     steps.step(
         &format!("the user creates a flow named {Q}"),
@@ -542,20 +597,7 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step(
         &format!("the flow {Q} is open in the editor"),
-        |world, c, _| {
-            let brick = page(world)?;
-            let name = c[0].clone();
-            expect_shown(world, &format!("{name} to be open"), move |w| {
-                let f = flows(w);
-                text(&f["flow"]["name"]) == name
-                    && brick
-                        .find_visible(w, "flowTitle")
-                        .ok()
-                        .flatten()
-                        .is_some_and(|t| brick.text_of(w, t, "text") == name)
-                    && brick.find_visible(w, "nodeEditor").ok().flatten().is_some()
-            })
-        },
+        |world, c, _| open_in_editor(world, &c[0]),
     );
     steps.step(
         &format!("the user renames the flow {Q} to {Q}"),
@@ -670,34 +712,10 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step(
         &format!("the editor shows the nodes? {Q}"),
-        |world, c, _| {
-            let brick = page(world)?;
-            let mut names = listed(&c[0]);
-            names.sort();
-            expect_shown(world, &format!("the editor to show {}", c[0]), move |w| {
-                let mut shown = titles(w);
-                shown.sort();
-                names.iter().all(|n| {
-                    brick
-                        .find_visible(w, &format!("flowNode:{n}"))
-                        .ok()
-                        .flatten()
-                        .is_some()
-                }) && (shown == names || (names.len() == 1 && shown.contains(&names[0])))
-            })
-        },
+        |world, c, _| editor_shows(world, &c[0]),
     );
     steps.step("the editor shows (\\d+) wires?", |world, c, _| {
-        let brick = page(world)?;
-        let count: usize = c[0].parse().unwrap_or(0);
-        expect_shown(
-            world,
-            &format!("the editor to show {count} wires"),
-            move |w| {
-                flows(w)["edges"].as_array().map_or(0, Vec::len) == count
-                    && wires_shown(w, brick) == count
-            },
-        )
+        editor_wires(world, c[0].parse().unwrap_or(0))
     });
     steps.step(
         &format!("another client adds a {Q} node to {Q}"),

@@ -184,6 +184,7 @@ fn run(steps: &Steps, scenario: &Scenario) -> Verdict {
     PANICS.with(|p| p.borrow_mut().clear());
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), Failure> {
         let mut world = World::new(&steps.extensions);
+        world.part::<phone::Scenario>().file = scenario.file.clone();
         for (step, (index, captures)) in scenario.steps.iter().zip(&found) {
             at = (step.line, step.text.clone());
             world.checking = step.outcome;
