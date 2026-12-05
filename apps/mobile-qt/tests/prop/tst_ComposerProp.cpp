@@ -147,6 +147,8 @@ struct HeldPick {
 
 struct Model {
   QString open = QStringLiteral("t1");  // a thread, or kDraft
+  QString sandboxTier = QStringLiteral("off");
+  QString sandboxReason;
   QMap<QString, Target> targets;
   QSet<QString> running;
   QMap<QString, QList<Send>> queues;
@@ -963,6 +965,15 @@ void verify(const Model& m, Sut& sut) {
   const QVariantMap shown = sut.bridge->state()->value(QStringLiteral("composer")).toMap();
   RC_ASSERT(shown.value(QStringLiteral("target")).toString() == sut.keyFor(m.open));
   RC_ASSERT(shown.value(QStringLiteral("text")).toString() == m.targets.value(m.open).text);
+  if (m.open != kImages) {
+    RC_ASSERT(prop::until([&] {
+      const QVariantMap current = sut.bridge->state()->value(QStringLiteral("composer")).toMap();
+      return current.value(QStringLiteral("sandboxTier")).toString() == m.sandboxTier;
+    }));
+    const QVariantMap current = sut.bridge->state()->value(QStringLiteral("composer")).toMap();
+    RC_ASSERT(current.value(QStringLiteral("sandboxed")).toBool() == (m.sandboxTier != QLatin1String("off")));
+    RC_ASSERT(current.value(QStringLiteral("sandboxReason")).toString() == m.sandboxReason);
+  }
   // A page's ask defaults to the model its project last worked with, which the model leaves out.
   const bool unknown = m.open == kDraft && m.lastModelUnknown && m.targets.value(kDraft).model.isEmpty();
   if (!m.isPage(m.open) && m.open != kImages && !unknown) {
@@ -1356,6 +1367,27 @@ struct RestorePrompt : Command {
     verify(nextState(m0), sut);
   }
   void show(std::ostream& os) const override { os << "RestorePrompt"; }
+};
+
+struct SandboxRow : Command {
+  QString tier = pick(QStringList{QStringLiteral("off"), QStringLiteral("os"), QStringLiteral("microvm")});
+  bool broken = *rc::gen::arbitrary<bool>();
+  void apply(Model& m) const override {
+    m.sandboxTier = tier;
+    m.sandboxReason = tier != QLatin1String("off") && broken ? QStringLiteral("The machine cannot make this tier.") : QString();
+  }
+  void run(const Model& m0, Sut& sut) const override {
+    const Model next = nextState(m0);
+    QJsonObject row = sut.mc.projects.value(QStringLiteral("p1"));
+    QJsonObject state{{QStringLiteral("on"), next.sandboxTier != QLatin1String("off")},
+                      {QStringLiteral("tier"), next.sandboxTier}};
+    if (!next.sandboxReason.isEmpty()) state.insert(QStringLiteral("reason"), next.sandboxReason);
+    row.insert(QStringLiteral("agentSandbox"), state);
+    sut.mc.projects.insert(QStringLiteral("p1"), row);
+    sut.mc.sendRow(QStringLiteral("p1"), row, QStringLiteral("project"));
+    verify(next, sut);
+  }
+  void show(std::ostream& os) const override { os << "SandboxRow(\"" << tier.toStdString() << "\", " << broken << ")"; }
 };
 
 struct SetRunning : Command {
@@ -1872,6 +1904,20 @@ private slots:
                                                    Open, OpenPage, OpenImages, OpenImages, TypeImage, TypeImage, TypeImage,
                                                    PickImageModel, PickImageModel, SubmitImage, SubmitImage, SubmitImage, Attach,
                                                    Stash, Type, Prompt, Hold, AnswerHeld, Refuse, Restart>()));
+      rc::state::runAll(commands, model, sut);
+    }));
+  }
+
+  void sandboxChanges() {
+    QVERIFY(rc::check("the composer follows the containment tier and reason on the owning MC's project row", [] {
+      const auto recorded = recordedAtStart();
+      Sut sut(recorded);
+      Model model;
+      model.recorded = recorded;
+      verify(model, sut);
+      const auto commands = *rc::gen::scale(
+          0.4, rc::state::gen::commands(model, rc::state::gen::execOneOfWithArgs<
+                                                   Open, OpenPage, NewThread, SandboxRow, SandboxRow, SandboxRow>()));
       rc::state::runAll(commands, model, sut);
     }));
   }

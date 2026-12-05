@@ -1594,6 +1594,8 @@ defmodule HalC2.Acp.ThreadRuntime do
                  dialect: :v2,
                  log: state.thread_id,
                  durable: state.thread_id,
+                 # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
+                 contain: Map.get(context, :contain),
                  program: HalC2.Acp.label(instance),
                  stderr_prefix: Antigravity.stderr_prefix(instance)
                ],
@@ -1712,13 +1714,26 @@ defmodule HalC2.Acp.ThreadRuntime do
        when conn != nil and server != nil and agent == plan.instance,
        do: {:ok, state}
 
-  defp serve(state, plan),
-    do:
-      launch(state, plan.instance, state.mode || "approval-required", %{
-        cwd: plan.cwd,
+  # Outside a turn, so the server asks for the project's sandbox itself.
+  defp serve(state, plan) do
+    context = %{cwd: plan.cwd, project_id: plan[:project_id], thread_id: plan.thread_id}
+
+    sandbox =
+      HalC2.AgentSandbox.for_turn(%{
         project_id: plan[:project_id],
-        thread_id: plan.thread_id
+        cwd: plan.cwd,
+        ids: %{instance: plan.instance, thread: plan.thread_id}
       })
+
+    case sandbox do
+      {:error, reason} ->
+        {:error, reason}
+
+      sandbox ->
+        context = Map.put(context, :contain, with({:ok, spec} <- sandbox, do: spec))
+        launch(state, plan.instance, state.mode || "approval-required", context)
+    end
+  end
 
   # A session carried from another machine (`HalC2.PortableSessions`) is the thread's
   # session here: the agent loads the copy by its id, as it loads any session of its own.

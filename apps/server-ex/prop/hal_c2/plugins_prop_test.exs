@@ -54,7 +54,7 @@ defmodule HalC2.PluginsPropTest do
   @code_ids ["alpha", "beta"]
   @marker "••••••"
   @defaults %{"count" => 1, "mode" => "a", "tags" => []}
-  @valid [:ok, :two_kinds, :ui, :compile_error, :two_modules, :second_broken]
+  @valid [:ok, :two_kinds, :ui, :compile_error, :throws, :two_modules, :second_broken]
   # The packages whose code compiles to a plugin module with a process.
   @working [:ok, :two_kinds]
   @hooks ["turns:observe", "runs:shape"]
@@ -176,6 +176,7 @@ defmodule HalC2.PluginsPropTest do
         {4, {:call, __MODULE__, :rescan, []}},
         {6, let(id <- held, do: {:call, __MODULE__, :enable, [id, consent(state, id)]})},
         {2, {:call, __MODULE__, :disable, [held]}},
+        {1, {:call, __MODULE__, :disable_without_settings, [held]}},
         {1, {:call, __MODULE__, :restart, [held]}},
         {3, {:call, __MODULE__, :save_settings, [held, settings_input()]}},
         {1, {:call, __MODULE__, :fill_settings, [held, settings_input()]}},
@@ -264,6 +265,7 @@ defmodule HalC2.PluginsPropTest do
           {1, :bad_default},
           {1, :id_mismatch},
           {1, :compile_error},
+          {1, :throws},
           {1, :two_modules},
           {1, :second_broken}
         ]),
@@ -362,6 +364,9 @@ defmodule HalC2.PluginsPropTest do
       is_map_key(state.disk, id) and state.held[id] != nil and
         state.held[id].desc == state.disk[id] and not MapSet.member?(state.unrevoked, id)
 
+  # Restarting Settings under a broken file would lose the document it holds,
+  # which is not what this command is about.
+  def precondition(state, {:call, _, :disable_without_settings, [_]}), do: not state.broken
   def precondition(state, {:call, _, :break_settings, []}), do: not state.broken
   def precondition(state, {:call, _, :mend_settings, []}), do: state.broken
   def precondition(_state, _call), do: true
@@ -584,6 +589,14 @@ defmodule HalC2.PluginsPropTest do
   # changes it is refused, one that leaves it out keeps the host's, and either way no
   # plugin is turned on or off, granted more or less, or set otherwise.
   defp act(s, {:call, _, :client_write, [_id, _edit]}), do: {s, {:client_write, s.broken}}
+
+  # Settings down for the toggle: it is refused, nothing changes, and the host
+  # is still there to be observed afterwards (hal-c2/hal-c2#2057).
+  defp act(s, {:call, _, :disable_without_settings, [id]}) do
+    if s.held[id] == nil,
+      do: {s, {:tag, "PluginNotFound"}},
+      else: {s, {:tag, "ServerSettingsError"}}
+  end
 
   defp act(s, {:call, _, :disable, [id]}) do
     case s.held[id] do
@@ -1148,6 +1161,15 @@ defmodule HalC2.PluginsPropTest do
     do: {Plugins.handle("enable", %{"id" => id, "acceptPermissions" => accepted}), observe()}
 
   def disable(id), do: {Plugins.handle("disable", %{"id" => id}), observe()}
+
+  def disable_without_settings(id) do
+    :ok = Supervisor.terminate_child(HalC2.Prop.Services, HalC2.Settings)
+    reply = Plugins.handle("disable", %{"id" => id})
+    {:ok, _} = Supervisor.restart_child(HalC2.Prop.Services, HalC2.Settings)
+    # A restarted Settings has forgotten its watchers; the host is one.
+    :ok = HalC2.Settings.watch(Process.whereis(Plugins))
+    {reply, observe()}
+  end
 
   # What a client does: reads the document, changes `plugins.<id>` and writes it back.
   # The reply carries whether the client changed the key it sent.
@@ -1857,6 +1879,11 @@ defmodule HalC2.PluginsPropTest do
     defp sources(id, :compile_error, _version, _marks),
       do: [{"a.ex", broken(plugin_module(id))}]
 
+    # Its module body throws as it compiles: a package that does not load, and
+    # the host lives to say so (hal-c2/hal-c2#656).
+    defp sources(id, :throws, _version, _marks),
+      do: [{"a.ex", throwing(plugin_module(id))}]
+
     defp sources(id, :two_modules, version, marks),
       do: [{"a.ex", plugin(id, version, marks) <> extra(Module.concat(plugin_module(id), Extra))}]
 
@@ -1982,6 +2009,14 @@ defmodule HalC2.PluginsPropTest do
       """
       defmodule #{inspect(module)} do
         def broken(, do: :x
+      end
+      """
+    end
+
+    defp throwing(module) do
+      """
+      defmodule #{inspect(module)} do
+        throw(:not_today)
       end
       """
     end

@@ -117,7 +117,10 @@ defmodule HalC2.Claude.Session do
         cmd = fn _durable_dir -> executable ++ Protocol.cli_args(opts) end
 
         with {:ok, sub} <-
-               Subprocess.start(cmd, Keyword.take(opts, [:cd, :env, :durable, :sandbox])) do
+               Subprocess.start(
+                 cmd,
+                 Keyword.take(opts, [:cd, :env, :durable, :sandbox, :contain])
+               ) do
           HalC2.ProviderLog.options(Keyword.get(opts, :log), opts)
 
           init =

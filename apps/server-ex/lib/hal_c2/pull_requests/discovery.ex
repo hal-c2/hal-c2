@@ -64,12 +64,15 @@ defmodule HalC2.PullRequests.Discovery do
   def handle_call(:sweep, _from, state),
     do: {:reply, :ok, synchronize(state, nil, false), :hibernate}
 
+  # The periodic sweeps are this MC asking the host on its own: an MC without
+  # automatic actions (`HAL_C2_MC_NO_AUTO_ACTIONS`) asks nothing until a
+  # thread changes or `sweep/0` is called.
   @impl true
   def handle_info(:backfill, state),
-    do: {:noreply, state |> synchronize(nil, true) |> tick(), :hibernate}
+    do: {:noreply, state |> sweep_unless_no_auto(true) |> tick(), :hibernate}
 
   def handle_info(:tick, state),
-    do: {:noreply, state |> synchronize(nil, false) |> tick(), :hibernate}
+    do: {:noreply, state |> sweep_unless_no_auto(false) |> tick(), :hibernate}
 
   def handle_info(:run, state),
     do: {:noreply, synchronize(%{state | pending: %{}}, state.pending, false), :hibernate}
@@ -92,6 +95,12 @@ defmodule HalC2.PullRequests.Discovery do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp sweep_unless_no_auto(state, backfill?) do
+    if Application.get_env(:hal_c2, :auto_actions, true),
+      do: synchronize(state, nil, backfill?),
+      else: state
+  end
 
   defp tick(state) do
     Process.send_after(self(), :tick, state.interval)

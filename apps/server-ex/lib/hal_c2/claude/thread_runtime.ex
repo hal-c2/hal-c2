@@ -2046,6 +2046,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        # over the project's environment when the project loads it.
        env: HalC2.ProjectEnvironment.for_turn(turn, session_env(turn), command(turn)),
        durable: state.thread_id,
+       # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
+       contain: Map.get(turn, :contain),
        command: command(turn)
      )}
   end
