@@ -2630,7 +2630,31 @@ defmodule HalC2.Steps.Orchestration.Runs do
   end
 
   step "Grok has half a second to answer a stop", context do
+    # The deadlines a stopped Grok turn gets: the unrecorded one's
+    # (`:antigravity_cancel_timeout`) and an ordinary stop's (#382).
     World.put_app_env(:antigravity_cancel_timeout_ms, 500)
+    World.put_app_env(:acp_cancel_timeout_ms, 500)
+    context
+  end
+
+  step "the Grok run is interrupted", context do
+    World.await_thread(context, "Grok", fn state ->
+      HalC2.StreamState.get(state, "run")[context.running]["status"] == "interrupted"
+    end)
+
+    context
+  end
+
+  step "the next message to Grok runs after the interrupted one", context do
+    context = HalC2.Test.FakeAcp.send_message(context, "Next", "Grok")
+    World.await_runs(context, "Grok", ["interrupted", "completed"])
+    run = World.entities(context, "Grok", "run") |> Enum.max_by(& &1["ordinal"])
+
+    assert Enum.any?(
+             World.entities(context, "Grok", "message"),
+             &(&1["runId"] == run["id"] and &1["text"] =~ "Hello from the fake agent")
+           )
+
     context
   end
 
