@@ -508,6 +508,15 @@ impl Composer {
         // The MC resolves the context.
         if mode == "queue" {
             message.insert("dispatchMode".into(), json!({"type": "queue_after_active"}));
+        } else if let (Some(run), "restart") = (thread.active_run_id.as_ref(), mode) {
+            // A restart is of the run the user saw: if that one has ended
+            // by the time the MC takes the message, the MC refuses it
+            // instead of restarting whichever run came next.
+            message.insert("deliveryIntent".into(), json!(mode));
+            message.insert(
+                "dispatchMode".into(),
+                json!({"type": "restart_active", "targetRunId": run}),
+            );
         } else {
             message.insert("deliveryIntent".into(), json!(mode));
             message.insert("dispatchMode".into(), json!({"type": "start_immediately"}));
