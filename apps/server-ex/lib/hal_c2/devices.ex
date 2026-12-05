@@ -1045,10 +1045,11 @@ defmodule HalC2.Devices do
     plugin = get_in(settings, ["plugins", "devices"]) || %{}
     own = plugin["settings"] || %{}
     flag = fn key, old -> if is_boolean(own[key]), do: own[key], else: settings[old] == true end
+    on = plugin["enabled"] != false
 
     %{
-      enabled: plugin["enabled"] != false and flag.("enabled", "enableDeviceSupport"),
-      agent: flag.("agentAccessEnabled", "enableAgentDeviceAccess"),
+      enabled: on and flag.("enabled", "enableDeviceSupport"),
+      agent: on and flag.("agentAccessEnabled", "enableAgentDeviceAccess"),
       onboarding: flag.("onboardingCompleted", "deviceOnboardingCompleted"),
       ssh: Enum.filter(own["deviceHosts"] || settings["deviceHosts"] || [], &is_map/1)
     }

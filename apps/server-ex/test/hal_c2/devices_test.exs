@@ -273,6 +273,17 @@ defmodule HalC2.DevicesTest do
     assert HalC2.Devices.agent_access?(stored)
   end
 
+  test "a plugin recorded off reports agent access off, whatever its settings say" do
+    {:ok, _} = HalC2.Devices.configure(%{"enabled" => true, "agentAccessEnabled" => true})
+
+    {settings, version} = HalC2.Settings.get()
+    off = put_in(settings, ["plugins", "devices", "enabled"], false)
+    {:ok, _} = HalC2.Settings.put(off, version, :host)
+
+    assert {:ok, %{"hostStatus" => "disabled", "agentAccessEnabled" => false}} =
+             HalC2.Devices.configure(%{})
+  end
+
   test "agent access follows the plugin's settings and its on/off switch" do
     on = %{"plugins" => %{"devices" => %{"settings" => %{"agentAccessEnabled" => true}}}}
     assert HalC2.Devices.agent_access?(on)
