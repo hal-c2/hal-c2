@@ -41,8 +41,7 @@ Feature: The stage: right panel tabs in the thread's centre
       Then the timeline is shown
       And the "Diff" tab is on the stage
 
-    # A shell lays out its own centre (CentreHost), which draws the stage. glass-macos
-    # has the same centre as glass, with controls only macOS has.
+    # A shell lays out its own centre (CentreHost), which draws the stage.
     @desktop
     Scenario Outline: Open in centre shows the tab in any shell
       Given the window is drawn by <shell>
