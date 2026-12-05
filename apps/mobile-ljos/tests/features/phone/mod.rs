@@ -12,6 +12,7 @@ mod composer;
 mod composer_phone;
 mod connection;
 mod files;
+mod flows;
 mod home;
 pub mod maintenance;
 pub mod notifications;
@@ -48,6 +49,7 @@ pub fn register(steps: &mut Steps) {
     agents::register(steps);
     approvals::register(steps);
     files::register(steps);
+    flows::register(steps);
     pairing::register(steps);
     notifications::register(steps);
     home::register(steps);
@@ -68,6 +70,15 @@ pub fn register(steps: &mut Steps) {
     composer::register(steps);
     composer_phone::register(steps);
     question::register(steps);
+}
+
+/// The scenario a World runs (a World part main.rs sets): a step two
+/// features word alike, one on the phone's screens and one on a brick
+/// they share, takes its way from the feature.
+#[derive(Default)]
+pub struct Scenario {
+    /// Its file, relative to features/.
+    pub file: String,
 }
 
 /// The phone's own state in a scenario (a World part).
