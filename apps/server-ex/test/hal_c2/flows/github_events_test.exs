@@ -69,48 +69,40 @@ defmodule HalC2.Flows.GitHubEventsTest do
     comments = [comment(1, 7, 1), comment(1, 8, 4)]
     labels = [labelled(40, 1, "docs", 1), labelled(41, 1, "bug", 5)]
 
-    assert {[opened, commented, label], next} =
-             GitHubEvents.derive(cursor, items, comments, labels)
+    assert [opened, commented, label] = GitHubEvents.derive(cursor, items, comments, labels)
 
     assert {opened["kind"], opened["number"], opened["item"]["title"]} == {"opened", 2, "Thing 2"}
     assert {commented["kind"], commented["comment"]["id"]} == {"commented", 8}
     # The comment carries its item, labels and all, as GitHub listed it.
     assert commented["item"]["title"] == "Thing 1"
     assert {label["kind"], label["label"], label["id"]} == {"labelled", "bug", 41}
-    assert next == %{"number" => 2, "comment" => 8, "event" => 41, "at" => at(5)}
-    assert {[], ^next} = GitHubEvents.derive(next, items, comments, labels)
+    next = %{"number" => 2, "comment" => 8, "event" => 41}
+    assert [] == GitHubEvents.derive(next, items, comments, labels)
   end
 
   test "a label put on an issue nobody touched for years is still found" do
     cursor = %{"number" => 500, "comment" => nil, "event" => 40, "at" => at(10)}
     old = labelled(41, 3, "bug", 11, created: -2_000_000)
 
-    assert {[%{"kind" => "labelled", "number" => 3, "label" => "bug"}], _} =
+    assert [%{"kind" => "labelled", "number" => 3, "label" => "bug"}] =
              GitHubEvents.derive(cursor, [], [], [old])
   end
 
   test "a comment whose item GitHub did not send carries the number alone" do
-    assert {[%{"item" => item} = event], _} =
+    assert [%{"item" => item} = event] =
              GitHubEvents.derive(%{"comment" => 1}, [], [comment(4, 2, 1)], [])
 
     assert item == GitHubEvents.bare(@repo, 4)
     assert GitHubEvents.with_item(event, item(4))["item"]["title"] == "Thing 4"
   end
 
-  test "a member hears only what happened from when it joined" do
-    watch = GitHubEvents.watch() |> GitHubEvents.join("f n", at(5))
-    # Joining again (the MC restarted) keeps when it first joined.
-    assert GitHubEvents.join(watch, "f n", at(9))["members"]["f n"] == at(5)
-    assert GitHubEvents.floor(GitHubEvents.join(watch, "g n", at(2))) == at(2)
-
-    {events, _} = GitHubEvents.derive(nil, [item(1, created: 4), item(2, created: 5)], [], [])
+  test "a node hears only what happened from when it was armed" do
+    events = GitHubEvents.derive(nil, [item(1, created: 4), item(2, created: 5)], [], [])
     assert Enum.map(events, &GitHubEvents.heard_since?(&1, at(5))) == [false, true]
-    assert GitHubEvents.leave(watch, "f n")["members"] == %{}
-    assert GitHubEvents.member_flow(GitHubEvents.member("flow-1", "node-1")) == "flow-1"
   end
 
   test "each happening has its own receipt key" do
-    {events, _} =
+    events =
       GitHubEvents.derive(
         %{},
         [item(1)],
@@ -118,25 +110,47 @@ defmodule HalC2.Flows.GitHubEventsTest do
         [labelled(40, 1, "bug", 3), labelled(41, 1, "bug", 4)]
       )
 
-    keys = Enum.map(events, &GitHub.key(@watched, &1))
-    assert "github:github.com/acme/widgets:1:opened" in keys
-    assert "github:github.com/acme/widgets:1:labelled:41" in keys
+    keys = Enum.map(events, &GitHub.key("node-1", @watched, &1))
+    assert "github:node-1:github.com/acme/widgets:1:opened" in keys
+    assert "github:node-1:github.com/acme/widgets:1:labelled:41" in keys
     assert keys == Enum.uniq(keys)
+
+    # Two nodes of one flow hearing the same event each start it.
+    refute GitHub.key("node-2", @watched, hd(events)) in keys
   end
 
-  test "a node filters by event and label, and an opening's own labels start it once" do
-    {[opened, label], _} =
+  test "a node filters by event and label" do
+    [opened, label] =
       GitHubEvents.derive(nil, [item(1, labels: ["bug"])], [], [labelled(40, 1, "bug", 0)])
 
     assert GitHub.hears?(%{}, opened)
-    refute GitHub.hears?(%{}, label)
+    refute GitHub.hears?(%{"events" => ["opened"]}, label)
     assert GitHub.hears?(%{"events" => ["labelled"]}, label)
     assert GitHub.hears?(%{"label" => "bug"}, opened)
     refute GitHub.hears?(%{"label" => "docs"}, opened)
     refute GitHub.hears?(%{"events" => ["commented"]}, opened)
 
-    {[later], _} = GitHubEvents.derive(%{"event" => 40}, [], [], [labelled(41, 1, "docs", 9)])
+    [later] = GitHubEvents.derive(%{"event" => 40}, [], [], [labelled(41, 1, "docs", 9)])
     assert GitHub.hears?(%{"label" => "docs"}, later)
     refute GitHub.hears?(%{"label" => "bug"}, later)
+  end
+
+  test "a label an item opened with is keyed as the opening's, a later one by its own id" do
+    [opened, label] =
+      GitHubEvents.derive(nil, [item(1, labels: ["bug"])], [], [labelled(40, 1, "bug", 0)])
+
+    # The opening leaves a receipt under the key its label comes with...
+    assert GitHub.opening_keys("n", @watched, opened) == [GitHub.key("n", @watched, label)]
+    # ...and a label put on later is its own happening.
+    [later] = GitHubEvents.derive(%{"event" => 40}, [], [], [labelled(41, 1, "bug", 9)])
+    assert GitHub.key("n", @watched, later) == "github:n:github.com/acme/widgets:1:labelled:41"
+  end
+
+  test "how often a node looks is between a minute and a week" do
+    assert GitHub.every_ms(%{"everyMinutes" => 1.0e308}) == 10_080 * 60_000
+    assert GitHub.every_ms(%{"everyMinutes" => 2}) == 120_000
+    assert GitHub.every_ms(%{}) == 300_000
+    assert {:error, _} = GitHub.validate(%{"everyMinutes" => 1.0e308})
+    assert :ok = GitHub.validate(%{"everyMinutes" => 10_080})
   end
 end

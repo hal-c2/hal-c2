@@ -801,8 +801,12 @@ defmodule HalC2.Steps.Flows.Flows do
   end
 
   step "the run's trigger names the opened issue", context do
-    key = "github:github.com/#{context.github_repo}:1:opened"
-    assert run(context)["trigger"]["key"] == key, inspect(run(context))
+    # The node, then the repository, number and kind.
+    key = run(context)["trigger"]["key"]
+
+    assert key =~ ~r/^github:[^:]+:github\.com\/#{Regex.escape(context.github_repo)}:1:opened$/,
+           inspect(run(context))
+
     context
   end
 

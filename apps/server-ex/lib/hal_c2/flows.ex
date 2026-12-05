@@ -67,12 +67,18 @@ defmodule HalC2.Flows do
   that cancels its run, drops what waited, disarms and stops.
   """
   def set_enabled(id, enabled) when is_boolean(enabled) do
-    with {:ok, flow} <- update_flow(id, &Map.put(&1, "enabled", enabled)) do
+    # A flow turned off watches nothing, so it has nothing to say about it.
+    off = if enabled, do: %{}, else: %{"triggerError" => nil}
+
+    with {:ok, flow} <- update_flow(id, &(&1 |> Map.put("enabled", enabled) |> Map.merge(off))) do
       # The task list hears the switch before arming tells it the next run,
       # so a flow turned on never shows as off with its next run.
       if enabled do
         HalC2.ScheduledTasks.refresh_flow(id)
         Live.ensure(id)
+        # A Live already going while the flow was off (a run by hand, or the flows
+        # starting) armed nothing as it started.
+        Live.rearm(id)
       else
         Live.stop(id)
         HalC2.ScheduledTasks.refresh_flow(id)
@@ -699,10 +705,16 @@ defmodule HalC2.Flows do
   its plugin off), or clears that with nil (`HalC2.Flows.GitHubPoll`). It
   rides the `flow` entity beside `held`, so every client following the flow
   sees it; unlike a hold the flow stays armed, ready for the poll that
-  clears it. A flow that is gone is left alone.
+  clears it. A flow that is gone is left alone, and one turned off (which
+  cleared it) is not given one by a poll that read it as it went off.
   """
   def set_trigger_error(id, message) do
-    case update_flow(id, &Map.put(&1, "triggerError", message)) do
+    put = fn
+      %{"enabled" => enabled} = flow when message != nil and enabled != true -> flow
+      flow -> Map.put(flow, "triggerError", message)
+    end
+
+    case update_flow(id, put) do
       {:ok, flow} -> {:ok, flow}
       _ -> :ok
     end

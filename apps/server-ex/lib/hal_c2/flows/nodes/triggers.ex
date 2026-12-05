@@ -337,27 +337,23 @@ defmodule HalC2.Flows.Nodes.GitHub do
     end
   end
 
-  @doc "How often the node asks its repository to be looked at, at least a minute."
+  # A week: a node asked to look less often than that still looks weekly.
+  @most_minutes 10_080
+
+  @doc "How often the node asks its repository to be looked at, from a minute to a week."
   def every_ms(config) do
     minutes =
       case config["everyMinutes"] do
-        n when is_number(n) and n >= 1 -> n
+        n when is_number(n) and n >= 1 -> min(n, @most_minutes)
         _ -> 5
       end
 
     round(minutes * 60_000)
   end
 
-  @doc """
-  Whether the node hears `event` (a `HalC2.Flows.GitHubEvents` event). GitHub
-  also reports each label an item is opened with as put on; a node that hears
-  the opening already has those, so it does not start a second time for them.
-  """
+  @doc "Whether the node hears `event` (a `HalC2.Flows.GitHubEvents` event)."
   def hears?(config, %{"kind" => kind} = event) do
-    heard = events(config)
-
-    hears_kind?(config, kind) and labelled?(config, event) and
-      not (kind == "labelled" and "opened" in heard and at_opening?(event))
+    hears_kind?(config, kind) and labelled?(config, event)
   end
 
   def hears?(_config, _event), do: false
@@ -420,26 +416,50 @@ defmodule HalC2.Flows.Nodes.GitHub do
       is_number(config["everyMinutes"]) and config["everyMinutes"] < 1 ->
         {:error, "GitHub can be looked at at most every minute."}
 
+      is_number(config["everyMinutes"]) and config["everyMinutes"] > @most_minutes ->
+        {:error, "GitHub is looked at at least once a week (10080 minutes)."}
+
       true ->
         :ok
     end
   end
 
   @doc """
-  The event's receipt key under its flow (`HalC2.Flows.Live`): repository,
-  number and kind, then GitHub's id of the happening for a comment or a label,
-  so each comment and each time a label is put on is its own.
+  The event's receipt key under its flow (`HalC2.Flows.Live`): the node, the
+  repository, number and kind, then GitHub's id of the happening for a comment
+  or a label, so each comment and each time a label is put on is its own.
+
+  GitHub also reports each label an item is opened with as put on. Such a label
+  is keyed by its name instead, and an opening this node heard leaves a receipt
+  under the keys of its labels (`opening_keys/3`): the node starts once for an
+  item opened with a label it waits for, and still starts for the label when
+  it did not hear the opening.
   """
-  def key(repo, %{"kind" => kind, "number" => number} = event) do
+  def key(node_id, repo, %{"kind" => kind, "number" => number} = event) do
     id =
       case kind do
         "commented" -> event["comment"]["id"]
-        "labelled" -> event["id"]
+        "labelled" -> if at_opening?(event), do: "opening:#{event["label"]}", else: event["id"]
         _ -> nil
       end
 
-    Enum.join(["github", repo["key"], number, kind | List.wrap(id)], ":")
+    Enum.join(["github", node_id, repo["key"], number, kind | List.wrap(id)], ":")
   end
+
+  @doc "The keys of the labels an opened item came with, as `key/3` gives them."
+  def opening_keys(node_id, repo, %{"kind" => "opened", "item" => item} = event) do
+    for label <- item["labels"] || [] do
+      key(node_id, repo, %{
+        "kind" => "labelled",
+        "number" => event["number"],
+        "label" => label,
+        "at" => item["createdAt"],
+        "item" => item
+      })
+    end
+  end
+
+  def opening_keys(_node_id, _repo, _event), do: []
 
   @doc "The event in one line a person reads, as the run records and `text` gives."
   def text(%{"kind" => kind, "item" => item} = event) do
