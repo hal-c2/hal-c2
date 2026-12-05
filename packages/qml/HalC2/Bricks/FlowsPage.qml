@@ -329,6 +329,21 @@ Rectangle {
                 font.pixelSize: Theme.type.meta.size
             }
 
+            // Why the flow's trigger cannot hear its source (GitHub not reached), while
+            // nothing above says more.
+            Label {
+                objectName: "flowTriggerError"
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.space.md
+                Layout.rightMargin: Theme.space.md
+                Layout.bottomMargin: Theme.space.xs
+                visible: text.length > 0 && page.flow.held === null && !(page.model && page.model.error)
+                text: page.flow && page.flow.triggerError ? page.flow.triggerError : ""
+                color: page.warningColor
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.type.meta.size
+            }
+
             Label {
                 objectName: "flowError"
                 Layout.fillWidth: true

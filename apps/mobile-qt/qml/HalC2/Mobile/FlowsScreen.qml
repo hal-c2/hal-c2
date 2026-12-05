@@ -41,6 +41,8 @@ Item {
     function statusLine(flow) {
         if (flow.held)
             return flow.held.reason;
+        if (flow.triggerError)
+            return flow.triggerError;
         return flow.enabled ? qsTr("On") : qsTr("Off");
     }
 
@@ -210,7 +212,7 @@ Item {
                             objectName: "flowStatus"
                             Layout.fillWidth: true
                             text: screen.statusLine(flowRow.modelData)
-                            color: flowRow.modelData.held ? Theme.palette.color("warningForeground", "#f59e0b") : screen.muted
+                            color: flowRow.modelData.held || flowRow.modelData.triggerError ? Theme.palette.color("warningForeground", "#f59e0b") : screen.muted
                             elide: Text.ElideRight
                             font.pixelSize: Math.round(12 * Theme.fontScale)
                         }
@@ -298,7 +300,7 @@ Item {
             bottomPadding: 8
             visible: screen.flow !== null
             wrapMode: Text.Wrap
-            color: screen.flow && screen.flow.held ? Theme.palette.color("warningForeground", "#f59e0b") : screen.muted
+            color: screen.flow && (screen.flow.held || screen.flow.triggerError) ? Theme.palette.color("warningForeground", "#f59e0b") : screen.muted
             font.pixelSize: Math.round(12 * Theme.fontScale)
             text: {
                 if (!screen.flow)
