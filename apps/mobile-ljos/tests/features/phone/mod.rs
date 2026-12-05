@@ -24,6 +24,7 @@ mod review;
 pub mod scan;
 mod scrolling;
 mod space;
+mod streaming;
 mod tablet;
 mod terminal;
 mod thread;
@@ -54,6 +55,7 @@ pub fn register(steps: &mut Steps) {
     connection::register(steps);
     offline::register(steps);
     thread::register(steps);
+    streaming::register(steps);
     scan::register(steps);
     maintenance::register(steps);
     project::register(steps);
