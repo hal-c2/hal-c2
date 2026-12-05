@@ -18,6 +18,19 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @submodules_ms 15 * 60_000
   @git_ms 2 * 60_000
   @git_bytes 8 * 1024 * 1024
+  # What one review's host-side git may write on disk, on top of what is there: a
+  # fetch into the shared clone, the worktree it checks out and its submodules.
+  # Generous, as the deadlines are, so a large repository still gets through; a
+  # pull request that would fill the disk fails instead. Tests name their own
+  # through the `:code_review_fetch_bytes` and `:code_review_checkout_bytes`
+  # application settings.
+  @fetch_bytes 20 * 1024 * 1024 * 1024
+  @checkout_bytes 20 * 1024 * 1024 * 1024
+  # A `.gitmodules` past this is not read to decide what may be fetched, so
+  # nothing of it is.
+  @gitmodules_bytes 1024 * 1024
+  # How deep nested submodules are followed from a checkout.
+  @submodule_depth 8
   # A report's comments are placed on a diff of their files alone, which a review
   # waits on; one past these is not parsed (`diff_lines/4`).
   @diff_ms 60_000
@@ -46,8 +59,9 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   the head fetched that answers whether it may be checked out.
 
   Every git it runs has a deadline (`@fetch_ms` for the fetch, `@checkout_ms` for the
-  worktree, `@git_ms` for the rest) and a cap on what it may write back, and is
-  killed past it with the programs it started.
+  worktree, `@git_ms` for the rest), a cap on what it may write back and one on
+  what it may write on disk, and is killed past any of them with the programs it
+  started; the review then fails saying which bound it ran past.
   """
   def prepare(clone, path, %{"url" => url} = remote, number, base, only) do
     # Each attempt fetches into refs of its own: a stopped review's fetch may still
@@ -148,7 +162,9 @@ defmodule HalC2Plugins.CodeReview.Checkout do
                  "+refs/heads/#{base}:#{attempt}/base"
                ],
              env,
-             timeout: @fetch_ms
+             timeout: @fetch_ms,
+             watch: clone,
+             max_write_bytes: Application.get_env(:hal_c2, :code_review_fetch_bytes, @fetch_bytes)
            ),
          {:ok, head} <- git(clone, ["rev-parse", "#{attempt}/head"]),
          :ok <- bound(only, :head, head),
@@ -241,8 +257,18 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @doc """
   Checks out the submodules of the worktree at `path`, of the bare clone at `clone`,
   at the commits its head pins, nested ones included; `remote` signs in as for
-  `prepare/6`. Answers `:ok` at once when the head has no `.gitmodules`, else `:ok`
-  or `{:error, reason}`: a checkout missing some submodules is still reviewed.
+  `prepare/6`, and `base` is the base branch's commit as fetched, or nil. Answers
+  `:ok` at once when the head has no `.gitmodules`, else `:ok` or
+  `{:error, reason}`: a checkout missing some submodules is still reviewed.
+
+  Only a submodule this machine may fetch is fetched: one whose address is the
+  base branch's for its path, or on a host the repository itself is fetched from
+  or its base branch's `.gitmodules` already uses (a nested one's, the host of
+  the submodule that pins it besides). The pull request writes the head's
+  `.gitmodules`, so an address it moved to a host nothing here uses is never
+  contacted, with this machine's SSH setup or credentials: that submodule is
+  skipped, as a sandboxed review skips them all, and the reason names it. The
+  credential helpers answer only for the repository's own origin (`credentials/3`).
 
   Git keeps a worktree's submodule repositories under its own admin directory in the
   clone, which `remove/2` takes with it. Each is cloned with the clone's shared store
@@ -255,51 +281,254 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   are used, so a `.gitmodules` cannot point git at a local path, run a command through
   `ext::` or reach a `git://` server, which nothing times out. A transfer that stalls is
   dropped (HTTP under 1 KB/s for a minute, SSH that stops answering), and the whole
-  update has `@submodules_ms` before it and what it started are killed.
+  update has `@submodules_ms` and a bound on what it writes on disk before it and
+  what it started are killed.
   """
-  def submodules(clone, path, %{"url" => url} = remote) do
+  def submodules(clone, path, remote, base \\ nil)
+
+  def submodules(clone, path, %{"url" => url} = remote, base) do
     if regular?(path, "HEAD", ".gitmodules") do
       store = Path.join(clone, "hal-c2-submodules")
 
       with {:ok, _} <- alone(clone, fn -> git(clone, ["init", "-q", "--bare", store]) end),
            {:ok, {credentials, env}} <- credentials(clone, remote, url),
-           {:ok, checked} <- checked_config(path) do
+           {:ok, checked} <- checked_config(path),
+           {:ok, head} <- gitmodules(path, "HEAD"),
+           {:ok, base_entries} <- if(base, do: gitmodules(path, base), else: {:ok, []}) do
+        fetch = %{
+          args: credentials,
+          env: [{"GIT_ALLOW_PROTOCOL", "https:http:ssh"} | ssh_env() ++ checked ++ env],
+          store: store,
+          watch: [clone, path]
+        }
+
+        approved = approved_hosts(url, base_entries)
+        base_by_path = Map.new(base_entries, &{&1.path, &1.url})
+
         updated =
-          git(
-            path,
-            credentials ++
-              [
-                "-c",
-                "submodule.active=.",
-                "-c",
-                "http.lowSpeedLimit=1000",
-                "-c",
-                "http.lowSpeedTime=60",
-                "submodule",
-                "update",
-                # A `.gitmodules` entry's `update = none` (or another strategy) is
-                # not followed: every submodule gets the commit the head pins.
-                "--checkout",
-                # A `shallow = true` entry is not followed either: the store a shallow
-                # clone feeds turns shallow, and git refuses a shallow `--reference`.
-                "--no-recommend-shallow",
-                "--recursive",
-                "--reference",
-                store
-              ],
-            [{"GIT_ALLOW_PROTOCOL", "https:http:ssh"} | ssh_env() ++ checked ++ env],
-            timeout: @submodules_ms
-          )
+          fetch_level(path, head, base_by_path, approved, host_of(url), fetch, @submodule_depth)
 
         # What the update fetched before it failed or ran out of time still reaches the
         # store, as removing the checkout takes it; the error still tells the agent.
         store(store, path)
 
-        with {:ok, _} <- updated, do: :ok
+        case updated do
+          {:ok, []} ->
+            :ok
+
+          {:ok, skipped} ->
+            {:error,
+             "these submodules were not fetched, as their addresses are neither " <>
+               "the base branch's for them nor on a host the repository or its base " <>
+               "branch already uses: #{Enum.join(skipped, ", ")}"}
+
+          error ->
+            error
+        end
       end
     else
       :ok
     end
+  end
+
+  # Fetches the trusted submodules of the repository at `dir` (`entries`, its
+  # `.gitmodules` at HEAD) at their pinned commits, then theirs in turn, to
+  # `depth`: `{:ok, skipped}` with the paths, relative to `dir`, that were not
+  # fetched, or git's error. One level at a time rather than git's `--recursive`,
+  # so every address is decided on before anything is fetched from it.
+  defp fetch_level(dir, entries, base_by_path, approved, parent_host, fetch, depth) do
+    {trusted, skipped} =
+      Enum.split_with(entries, &trusted?(&1, base_by_path, approved, parent_host))
+
+    updated =
+      if trusted == [] do
+        {:ok, ""}
+      else
+        git(
+          dir,
+          fetch.args ++
+            [
+              "-c",
+              "submodule.active=.",
+              "-c",
+              "http.lowSpeedLimit=1000",
+              "-c",
+              "http.lowSpeedTime=60",
+              "submodule",
+              "update",
+              # A `.gitmodules` entry's `update = none` (or another strategy) is
+              # not followed: every submodule gets the commit the head pins.
+              "--checkout",
+              # A `shallow = true` entry is not followed either: the store a shallow
+              # clone feeds turns shallow, and git refuses a shallow `--reference`.
+              "--no-recommend-shallow",
+              "--reference",
+              fetch.store,
+              "--"
+              # Literal pathspecs, so a path spelled like a pattern cannot pick
+              # a submodule that was decided against.
+              | Enum.map(trusted, &":(literal)#{&1.path}")
+            ],
+          fetch.env,
+          timeout: @submodules_ms,
+          watch: fetch.watch,
+          max_write_bytes:
+            Application.get_env(:hal_c2, :code_review_checkout_bytes, @checkout_bytes)
+        )
+      end
+
+    with {:ok, _} <- updated do
+      nested =
+        if depth > 0,
+          do: Enum.flat_map(trusted, &fetch_nested(dir, &1, approved, fetch, depth - 1)),
+          else: []
+
+      case Enum.find(nested, &match?({:error, _}, &1)) do
+        nil ->
+          {:ok,
+           Enum.map(skipped, & &1.path) ++
+             Enum.flat_map(nested, fn {:ok, paths} -> paths end)}
+
+        error ->
+          error
+      end
+    end
+  end
+
+  # The trusted submodules the submodule `entry` of `dir` pins, fetched as its own
+  # level: a list holding one `{:ok, skipped}` (paths relative to `dir`) or one
+  # error. A level whose `.gitmodules` cannot be read fetches none of it.
+  defp fetch_nested(dir, entry, approved, fetch, depth) do
+    sub = Path.join(dir, entry.path)
+
+    if regular?(sub, "HEAD", ".gitmodules") do
+      host =
+        case git(sub, ["config", "remote.origin.url"]) do
+          {:ok, from} when from != "" -> host_of(from)
+          _ -> nil
+        end
+
+      approved = if is_binary(host), do: MapSet.put(approved, host), else: approved
+
+      case gitmodules(sub, "HEAD") do
+        {:ok, entries} ->
+          case fetch_level(sub, entries, %{}, approved, host, fetch, depth) do
+            {:ok, skipped} -> [{:ok, Enum.map(skipped, &Path.join(entry.path, &1))}]
+            error -> [error]
+          end
+
+        {:error, _} ->
+          [{:ok, [entry.path]}]
+      end
+    else
+      [{:ok, []}]
+    end
+  end
+
+  # Whether the submodule `entry` may be fetched on this machine: its address is
+  # the base branch's for its path, or its host (a relative address takes the host
+  # of the repository that pins it) is one already in use here.
+  defp trusted?(entry, base_by_path, approved, parent_host) do
+    host = effective_host(entry.url, parent_host)
+
+    base_by_path[entry.path] == entry.url or
+      (is_binary(host) and MapSet.member?(approved, host))
+  end
+
+  # The hosts a checkout's submodules may be fetched from: the repository's own,
+  # and every host its base branch's `.gitmodules` uses.
+  defp approved_hosts(url, base_entries) do
+    own = host_of(url)
+
+    [own | Enum.map(base_entries, &effective_host(&1.url, own))]
+    |> Enum.filter(&is_binary/1)
+    |> MapSet.new()
+  end
+
+  defp effective_host(url, parent_host) do
+    case host_of(url) do
+      :relative -> parent_host
+      host -> host
+    end
+  end
+
+  @doc """
+  The host the address `url` fetches from, lowercased, read as git reads it: a URL's
+  (`scheme://`), or an SCP-like SSH address's (`host:path`, `user@host:path`: a colon
+  before any slash, and not a one-letter drive such as `C:`). `:relative` for one git
+  resolves against the address of the repository that pins it (`./`, `../`), nil for
+  a local path or anything with no host.
+  """
+  def host_of(url) when is_binary(url) do
+    cond do
+      String.starts_with?(url, ["./", "../"]) ->
+        :relative
+
+      url =~ ~r{^[A-Za-z][A-Za-z0-9+.-]*://} ->
+        case URI.parse(url) do
+          %URI{host: host} when is_binary(host) and host != "" -> String.downcase(host)
+          _ -> nil
+        end
+
+      true ->
+        case Regex.run(~r"^(?:[^@/:]+@)?([^@/:]{2,}):", url) do
+          [_, host] -> String.downcase(host)
+          _ -> nil
+        end
+    end
+  end
+
+  def host_of(_url), do: nil
+
+  # The submodules `.gitmodules` names at `sha` of the repository at `dir`, as
+  # `{:ok, [%{name, path, url}]}`, read from git's tree and parsed by git as the
+  # fetch would: `{:ok, []}` when the commit has none, an error when it is past
+  # `@gitmodules_bytes` or git cannot read it, in which case none of it is fetched.
+  defp gitmodules(dir, sha) do
+    case blob(dir, sha, ".gitmodules") do
+      nil ->
+        {:ok, []}
+
+      {_object, size} when size > @gitmodules_bytes ->
+        {:error,
+         "the .gitmodules at #{sha} is larger than #{@gitmodules_bytes} bytes, " <>
+           "so none of its submodules were fetched"}
+
+      {object, _size} ->
+        with {:ok, listed} <- raw_git(dir, ["config", "--blob", object, "--list", "-z"]) do
+          {:ok, parse_gitmodules(listed)}
+        end
+    end
+  end
+
+  # `gitmodules/2`'s entries from `git config --list -z`: one `key\nvalue` per
+  # NUL, keys `submodule.<name>.path` and `.url`, in the order they are named.
+  # An entry with no path or no address is no submodule to fetch.
+  defp parse_gitmodules(listed) do
+    listed
+    |> String.split(<<0>>)
+    |> Enum.reduce({[], %{}}, fn entry, {names, by_name} ->
+      with [key, value] <- String.split(entry, "\n", parts: 2),
+           [_, name, field] <- Regex.run(~r/^submodule\.(.+)\.(path|url)$/, key) do
+        names = if Map.has_key?(by_name, name), do: names, else: [name | names]
+        {names, Map.update(by_name, name, %{field => value}, &Map.put(&1, field, value))}
+      else
+        _ -> {names, by_name}
+      end
+    end)
+    |> then(fn {names, by_name} ->
+      names
+      |> Enum.reverse()
+      |> Enum.flat_map(fn name ->
+        case by_name[name] do
+          %{"path" => path, "url" => url} when path != "" and url != "" ->
+            [%{name: name, path: path, url: url}]
+
+          _ ->
+            []
+        end
+      end)
+    end)
   end
 
   # The command-scope configuration the MC's environment hands git (`GIT_CONFIG_COUNT`,
@@ -430,7 +659,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   took the old head away and it was never fetched) or git fails.
 
   Each diff has `@git_ms` and `@patch_bytes` before it is given up, the same bound as
-  the plugin's other quick reads, only with room for a whole change's diff.
+  the plugin's other quick reads, only with room for a whole change's diff, and is
+  streamed through a scratch file into `git patch-id`, never held whole.
   """
   def same_patch?(clone, old_base, old_head, %{"mergeBase" => new_base, "headSha" => new_head}) do
     ranges = [{old_base, old_head}, {new_base, new_head}]
@@ -446,17 +676,39 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   end
 
   # The patch id of the diff `base`..`head`, `:none` when it is empty, git fails, or it
-  # ran past `@patch_bytes` or `@git_ms`.
+  # ran past `@patch_bytes` or `@git_ms`. The diff is written to a scratch file as
+  # git produces it (no more of it than `@patch_bytes`, past which the run is
+  # truncated and given up) and streamed from there into `git patch-id`, so a
+  # whole change's diff is never in the MC's memory. The scratch file goes on
+  # every exit.
+  # sobelow_skip ["Traversal.FileModule"]
   defp patch_id(clone, {base, head}) do
     diff = ["diff", "--no-color", "--no-ext-diff", "--full-index", "--binary", base, head]
+    file = Path.join(System.tmp_dir!(), "hal-c2-patch-#{System.unique_integer([:positive])}")
 
-    with {:ok, out} when out != "" <- raw_git(clone, diff, [], max_bytes: @patch_bytes),
-         {:ok, id} <-
-           raw_git(clone, ["patch-id", "--stable"], [], max_bytes: @patch_bytes, input: out),
-         [id | _] <- String.split(id) do
-      {:ok, id}
-    else
-      _ -> :none
+    try do
+      {:ok, out} = File.open(file, [:write, :binary])
+      written = :atomics.new(1, [])
+
+      feed = fn chunk ->
+        size = :atomics.add_get(written, 1, byte_size(chunk))
+        if size - byte_size(chunk) < @patch_bytes, do: IO.binwrite(out, chunk)
+      end
+
+      diffed = raw_git(clone, diff, [], max_bytes: @patch_bytes, on_stdout: feed)
+      File.close(out)
+
+      with {:ok, _} <- diffed,
+           true <- :atomics.get(written, 1) > 0,
+           {:ok, id} <-
+             raw_git(clone, ["patch-id", "--stable"], [], input: File.stream!(file, 65_536, [])),
+           [id | _] <- String.split(id) do
+        {:ok, id}
+      else
+        _ -> :none
+      end
+    after
+      File.rm(file)
     end
   end
 
@@ -503,7 +755,9 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   or `@diff_bytes`: a diff cut short would place a comment on the wrong line.
 
   The diff is of `files` and the paths they were renamed or copied from or to, so a
-  renamed file still reads as a rename rather than as a file added whole.
+  renamed file still reads as a rename rather than as a file added whole. It is
+  parsed as git writes it, a line at a time, so the MC holds the lines a comment
+  can sit on and never the diff itself.
   """
   def diff_lines(_path, _from, _to, []), do: {:ok, %{}}
 
@@ -517,18 +771,47 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
     with {:ok, changed} <- raw_git(path, diff ++ ["--name-status", "-z", from, to], [], opts),
          [_ | _] = paths <- touching(changed, files),
-         {:ok, text} <-
-           raw_git(
-             path,
-             diff ++ ["-U3", from, to, "--" | paths],
-             [{"GIT_LITERAL_PATHSPECS", "1"}],
-             opts
-           ) do
-      {:ok, parse(text)}
+         {:ok, parsed} <- streamed_diff(path, diff ++ ["-U3", from, to, "--" | paths], opts) do
+      {:ok, parsed}
     else
       [] -> {:ok, %{}}
       _ -> :error
     end
+  end
+
+  # The comment lines of one `git diff`, parsed from its output as it arrives:
+  # chunks are fed a line at a time (`parse_line/2`), the last partial line kept
+  # for the next chunk. The feed runs in git's streaming process, so the parse
+  # is kept in an agent of its own. Git is stopped with the chunk that takes it
+  # past `:max_bytes` (`HalC2.Git.run/3`), so no more than that is ever parsed.
+  defp streamed_diff(path, args, opts) do
+    {:ok, agent} = Agent.start_link(fn -> {%{}, nil, 0, 0, false, ""} end)
+
+    feed = fn chunk ->
+      Agent.update(agent, fn {files, file, old, new, header?, partial} ->
+        parts = String.split(partial <> chunk, "\n")
+        {lines, [partial]} = Enum.split(parts, -1)
+
+        {files, file, old, new, header?} =
+          Enum.reduce(lines, {files, file, old, new, header?}, &parse_line/2)
+
+        {files, file, old, new, header?, partial}
+      end)
+    end
+
+    result =
+      raw_git(path, args, [{"GIT_LITERAL_PATHSPECS", "1"}], opts ++ [on_stdout: feed])
+
+    parsed =
+      Agent.get(agent, fn {files, file, old, new, header?, partial} ->
+        if partial == "",
+          do: files,
+          else: elem(parse_line(partial, {files, file, old, new, header?}), 0)
+      end)
+
+    Agent.stop(agent)
+
+    with {:ok, _} <- result, do: {:ok, parsed}
   end
 
   # The changed paths of `--name-status -z` output in an entry that names one of
@@ -562,46 +845,42 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     end
   end
 
-  # File names are read from each file's header only, as a changed line can look
+  # One line of a diff into the parse `{files, file, old, new, header?}`. File
+  # names are read from each file's header only, as a changed line can look
   # like one. A deleted file is named by its old path alone.
-  defp parse(diff) do
-    diff
-    |> String.split("\n")
-    |> Enum.reduce({%{}, nil, 0, 0, false}, fn text, {files, file, old, new, header?} = acc ->
-      cond do
-        String.starts_with?(text, "diff --git ") ->
-          {files, nil, 0, 0, true}
+  defp parse_line(text, {files, file, old, new, header?} = acc) do
+    cond do
+      String.starts_with?(text, "diff --git ") ->
+        {files, nil, 0, 0, true}
 
-        header? and String.starts_with?(text, "--- ") ->
-          {files, header_path(text, "a/") || file, 0, 0, true}
+      header? and String.starts_with?(text, "--- ") ->
+        {files, header_path(text, "a/") || file, 0, 0, true}
 
-        header? and String.starts_with?(text, "+++ ") ->
-          {files, header_path(text, "b/") || file, 0, 0, true}
+      header? and String.starts_with?(text, "+++ ") ->
+        {files, header_path(text, "b/") || file, 0, 0, true}
 
-        match = Regex.run(~r/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/, text) ->
-          [_, old, new] = match
-          {files, file, String.to_integer(old), String.to_integer(new), false}
+      match = Regex.run(~r/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/, text) ->
+        [_, old, new] = match
+        {files, file, String.to_integer(old), String.to_integer(new), false}
 
-        header? or file == nil ->
-          acc
+      header? or file == nil ->
+        acc
 
-        String.starts_with?(text, "+") ->
-          {mark(files, file, {"new", new}, "added"), file, old, new + 1, false}
+      String.starts_with?(text, "+") ->
+        {mark(files, file, {"new", new}, "added"), file, old, new + 1, false}
 
-        String.starts_with?(text, "-") ->
-          {mark(files, file, {"old", old}, "deleted"), file, old + 1, new, false}
+      String.starts_with?(text, "-") ->
+        {mark(files, file, {"old", old}, "deleted"), file, old + 1, new, false}
 
-        String.starts_with?(text, " ") ->
-          files =
-            files |> mark(file, {"new", new}, "context") |> mark(file, {"old", old}, "context")
+      String.starts_with?(text, " ") ->
+        files =
+          files |> mark(file, {"new", new}, "context") |> mark(file, {"old", old}, "context")
 
-          {files, file, old + 1, new + 1, false}
+        {files, file, old + 1, new + 1, false}
 
-        true ->
-          acc
-      end
-    end)
-    |> elem(0)
+      true ->
+        acc
+    end
   end
 
   # The path of a `---`/`+++` line, nil for /dev/null. Git quotes a path with
@@ -649,7 +928,10 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     File.mkdir_p!(Path.dirname(path))
 
     case git(root, ["worktree", "add", "-q", "--detach", "--force", path, sha], [],
-           timeout: @checkout_ms
+           timeout: @checkout_ms,
+           watch: [root, path],
+           max_write_bytes:
+             Application.get_env(:hal_c2, :code_review_checkout_bytes, @checkout_bytes)
          ) do
       {:ok, _} ->
         :ok
@@ -695,17 +977,27 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # `{:ok, {args, env}}`. gh's is as `gh auth setup-git` would make it. A token goes in
   # the environment, never in the command line, where any process could read it. Git
   # runs a helper through a shell.
-  defp credentials(_clone, %{"gh" => true}, _url) do
+  # gh's helper is configured for the repository's origin alone, as a token's is,
+  # so a submodule fetch (or a redirect) to another origin is never answered with
+  # the user's GitHub sign-in. An address with no HTTP(S) origin keeps the helper
+  # unscoped, as `gh auth setup-git` would leave it.
+  defp credentials(_clone, %{"gh" => true}, url) do
     case System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh")) do
       nil ->
         {:ok, {[], []}}
 
       gh ->
         gh = String.replace(gh, "'", "'\\''")
+        helper = "!'#{gh}' auth git-credential"
 
-        {:ok,
-         {["-c", "credential.helper=", "-c", "credential.helper=!'#{gh}' auth git-credential"],
-          []}}
+        case origin(url) do
+          nil ->
+            {:ok, {["-c", "credential.helper=", "-c", "credential.helper=" <> helper], []}}
+
+          origin ->
+            {:ok,
+             {["-c", "credential.helper=", "-c", "credential.#{origin}.helper=" <> helper], []}}
+        end
     end
   end
 
@@ -761,10 +1053,12 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
   # The clone is the plugin's, so git runs in it as in any repository the MC keeps for
   # itself (`HalC2.Git.isolated/1`), with the token taken out of a failed one's error.
-  # Each git has a deadline and a cap on its output; past the deadline it is killed, and
-  # a git that starts programs (a fetch's transport and credential helper, a submodule
-  # update's clones, a worktree's checkout) with what it started. A quick read starts
-  # nothing, so it runs without the shell that records its group.
+  # Each git has a deadline, a cap on its output and, where its caller names one
+  # (`:watch` and `:max_write_bytes`), a cap on what it writes on disk; past any of
+  # them it is killed, and a git that starts programs (a fetch's transport and
+  # credential helper, a submodule update's clones, a worktree's checkout) with what
+  # it started. A quick read starts nothing, so it runs without the shell that
+  # records its group, and a write cap counts only for one that does.
   defp git(cwd, args, env \\ [], opts \\ []) do
     with {:ok, out} <- raw_git(cwd, args, env, opts), do: {:ok, String.trim(out)}
   end
@@ -781,9 +1075,13 @@ defmodule HalC2Plugins.CodeReview.Checkout do
            timeout: Keyword.get(opts, :timeout, @git_ms),
            max_bytes: max,
            input: opts[:input],
+           on_stdout: opts[:on_stdout],
+           watch: opts[:watch],
+           max_write_bytes: opts[:max_write_bytes],
            stop_children: if(command(args) in @starting, do: {__MODULE__, make_ref()})
          ) do
-      {:ok, %{status: 0, truncated: true}} ->
+      # A git whose output is taken as it arrives is stopped past `max` (`:stopped`).
+      {:ok, %{status: status, truncated: true}} when status in [0, :stopped] ->
         {:error, "git #{command(args)} wrote more than #{max} bytes."}
 
       {:ok, %{status: 0, out: out}} ->

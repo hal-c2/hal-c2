@@ -702,7 +702,70 @@ defmodule HalC2.CodeReviewTest do
 
     assert {:ok, _} = apply(checkout, :prepare, [clone, path, remote, 3, "main", :any])
     assert {:error, reason} = apply(checkout, :submodules, [clone, path, remote])
-    assert reason =~ "transport 'git' not allowed"
+    # #1797: its host is one nothing here uses, so it is not contacted at all.
+    assert reason =~ "were not fetched"
+    refute File.exists?(Path.join(path, "lib/.git"))
+    assert File.regular?(Path.join(path, "README.md"))
+    :ok = apply(checkout, :release, [])
+  end
+
+  # #1797: the head's `.gitmodules` is the pull request's own writing. One it
+  # moved to a host neither the repository nor its base branch uses is never
+  # fetched on this machine (the rewrite below would serve it), while the ones
+  # its base already reaches are.
+  test "a submodule the pull request moved to a host nothing here uses is not fetched",
+       context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    lib = repo!(context.dir, "lib", "lib.txt")
+    inner = repo!(context.dir, "inner", "inner.txt")
+    seed = Path.join(context.dir, "seed")
+    bare = Path.join(context.dir, "remotes/acme/api.git")
+
+    # The base branch already pins both paths at acme/lib on GitHub.
+    git!(seed, ["checkout", "-q", "main"])
+
+    submodules!(seed, [
+      {"good", "https://github.com/acme/lib.git", lib},
+      {"moved", "https://github.com/acme/lib.git", lib}
+    ])
+
+    git!(seed, ["commit", "-q", "-m", "Base submodules"])
+    git!(seed, ["push", "-q", bare, "main:main"])
+
+    # The pull request moves one of them to evil.example, and adds a new one on
+    # the host the repository itself is on.
+    submodules!(seed, [
+      {"good", "https://github.com/acme/lib.git", lib},
+      {"moved", "https://evil.example/acme/inner.git", inner},
+      {"fresh", "https://github.com/acme/inner.git", inner}
+    ])
+
+    git!(seed, ["commit", "-q", "-m", "Move a submodule"])
+    git!(seed, ["push", "-q", bare, "HEAD:refs/pull/3/head"])
+
+    # Served from here if anything tried: evil.example reaches acme's remotes
+    # through the same fake SSH as github.com does.
+    System.put_env(%{
+      "GIT_CONFIG_COUNT" => "2",
+      "GIT_CONFIG_KEY_1" => "url.git@github.com:.insteadOf",
+      "GIT_CONFIG_VALUE_1" => "https://evil.example/"
+    })
+
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "subs/api.git")
+    path = Path.join(context.dir, "subs/moved")
+
+    assert {:ok, prepared} = apply(checkout, :prepare, [clone, path, remote, 3, "main", :any])
+
+    assert {:error, reason} =
+             apply(checkout, :submodules, [clone, path, remote, prepared["baseSha"]])
+
+    assert reason =~ "were not fetched"
+    assert reason =~ "moved"
+    assert File.read!(Path.join(path, "good/lib.txt")) == "lib\n"
+    assert File.read!(Path.join(path, "fresh/inner.txt")) == "inner\n"
+    refute File.exists?(Path.join(path, "moved/.git"))
+    refute File.exists?(Path.join(path, "moved/inner.txt"))
     assert File.regular?(Path.join(path, "README.md"))
     :ok = apply(checkout, :release, [])
   end
@@ -724,13 +787,13 @@ defmodule HalC2.CodeReviewTest do
 
     assert {:ok, _} = apply(checkout, :prepare, [clone, first, remote, 3, "main", :any])
     assert {:error, reason} = apply(checkout, :submodules, [clone, first, remote])
-    assert reason =~ "transport 'git' not allowed"
+    # #1797: z-lib's host is one nothing here uses, so only a-lib is fetched.
+    assert reason =~ "were not fetched"
     :ok = apply(checkout, :remove, [clone, first])
 
     assert {:ok, _} = apply(checkout, :prepare, [clone, second, remote, 3, "main", :any])
     assert {:error, _} = apply(checkout, :submodules, [clone, second, remote])
-    # The failed clone stops the update before any checkout, but the one cloned again
-    # borrowed everything from the store.
+    # The one cloned again borrowed everything from the store.
     counts = git!(Path.join(second, "a-lib"), ["count-objects", "-v"])
     assert counts =~ ~r/^count: 0$/m and counts =~ ~r/^in-pack: 0$/m
     :ok = apply(checkout, :release, [])
@@ -774,6 +837,25 @@ defmodule HalC2.CodeReviewTest do
 
     assert :ok = Task.await(making, :infinity)
     assert File.read!(Path.join(path, "lib/inner.txt")) == "inner\n"
+  end
+
+  # #1800: the worktree a review checks out here is bounded in what it writes,
+  # and past the bound the review fails with the reason and nothing is left.
+  test "a checkout that writes past its bound fails saying so and leaves nothing behind",
+       context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    restore = app([:code_review_checkout_bytes])
+    on_exit(restore)
+    Application.put_env(:hal_c2, :code_review_checkout_bytes, 10)
+
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "bounded/api.git")
+    path = Path.join(context.dir, "bounded/checkout")
+
+    assert {:error, reason} = apply(checkout, :prepare, [clone, path, remote, 1, "main", :any])
+    assert reason =~ "wrote more than 10 bytes"
+    refute File.exists?(path)
+    :ok = apply(checkout, :release, [])
   end
 
   test "a checkout git could not add leaves nothing behind", context do
@@ -848,7 +930,8 @@ defmodule HalC2.CodeReviewTest do
 
     assert {:ok, _} = apply(checkout, :prepare, [clone, path, remote, 3, "main", :any])
     assert {:error, reason} = apply(checkout, :submodules, [clone, path, remote])
-    assert reason =~ "transport 'file' not allowed"
+    # #1797: a local path is no host the base reaches, so it is not fetched.
+    assert reason =~ "were not fetched"
     refute File.exists?(Path.join(path, "lib/secret.txt"))
     assert File.regular?(Path.join(path, "README.md"))
     :ok = apply(checkout, :release, [])
@@ -960,6 +1043,27 @@ defmodule HalC2.CodeReviewTest do
     # A diff past its cap places nothing.
     Application.put_env(:hal_c2, :code_review_diff_bytes, 16)
     assert lines.(["a.txt"]) == :error
+  end
+
+  # A submodule's address is read as git reads it, so one on a host already in use
+  # is fetched however it is written.
+  test "a submodule address names its host as git reads it" do
+    host = &apply(HalC2Plugins.CodeReview.Checkout, :host_of, [&1])
+
+    assert host.("git@Example.com:org/repo.git") == "example.com"
+    assert host.("example.com:org/repo.git") == "example.com"
+    assert host.("ssh://git@example.com:2222/org/repo.git") == "example.com"
+    assert host.("https://Example.com/org/repo.git") == "example.com"
+    assert host.("../repo.git") == :relative
+    assert host.("./repo.git") == :relative
+
+    # Local paths: a colon after a slash, a drive letter, a file URL, no colon at all.
+    assert host.("/srv/git/repo.git") == nil
+    assert host.("vendor/a:b") == nil
+    assert host.("C:\\src\\repo") == nil
+    assert host.("C:/src/repo") == nil
+    assert host.("file:///srv/git/repo.git") == nil
+    assert host.("repo.git") == nil
   end
 
   test "an agent is told which submodules its checkout lacks" do

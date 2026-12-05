@@ -2701,9 +2701,10 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   # The checkout with its submodules, or with why some are missing for the agent to
-  # report: a review without them still reads the change.
+  # report: a review without them still reads the change. Only the submodules the
+  # base branch already reaches are fetched on this machine (`Checkout.submodules/4`).
   defp submodules(clone, checkout, remote) do
-    case Checkout.submodules(clone, checkout["path"], remote) do
+    case Checkout.submodules(clone, checkout["path"], remote, checkout["baseSha"]) do
       :ok -> checkout
       {:error, reason} -> Map.put(checkout, "submodules", reason)
     end

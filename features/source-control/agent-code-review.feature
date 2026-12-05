@@ -16,6 +16,8 @@
 #   https://github.com/hal-c2/hal-c2/issues/1781 (sandboxed reviews through the CLIProxyAPI plugin's providers)
 #   apps/server-ex/lib/hal_c2/open_shell/route.ex (where a sandboxed agent's model requests go)
 #   https://github.com/hal-c2/hal-c2/issues/1774 (a sandboxed review is told it has no submodules)
+#   https://github.com/hal-c2/hal-c2/issues/1797 (an unsandboxed review fetches only the submodules its base branch already reaches)
+#   https://github.com/hal-c2/hal-c2/issues/1800 (the host-side git work around a review is bounded in time and in what it writes)
 #   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and trusted comments alone)
 #   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
 #   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
@@ -664,6 +666,25 @@ Feature: Agent code review
       When #12 is reviewed
       Then its thread works in a checkout of the head of #12
       And the checkout of #12 has "third_party/lib" at the commit its head pins
+
+    # The pull request writes its own .gitmodules: a submodule it moved to a host
+    # neither the repository nor its base branch uses is never fetched on this
+    # machine, with its credentials and SSH setup (#1797).
+    @mc
+    Scenario: A submodule the pull request moved to a host nothing here uses is not fetched, and its agent is told why
+      Given the head of #12 pins the submodule "third_party/lib" at an address on a host nothing here uses
+      When #12 is reviewed
+      Then its thread works in a checkout of the head of #12
+      And the checkout of #12 has no "third_party/lib" checked out
+      And the agent's prompt includes "third_party/lib"
+
+    # The git work a review does on this machine before its agent starts is
+    # bounded in what it may write, as in how long it may take (#1800).
+    @mc
+    Scenario: A review whose checkout writes more than the limit is failed saying so
+      Given a review's checkout here may write no bytes at all
+      When the user starts a review of #12
+      Then the review of #12 is failed saying "wrote more than 0 bytes"
 
   Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 

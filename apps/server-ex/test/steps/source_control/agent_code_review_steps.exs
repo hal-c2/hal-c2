@@ -1156,6 +1156,53 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  step "the head of \#{int} pins the submodule {string} at an address on a host nothing here uses",
+       %{args: [number, path]} = context do
+    remotes =
+      context.source |> World.git!(~w(remote get-url origin)) |> Path.dirname() |> Path.dirname()
+
+    bare = Path.join(remotes, "acme/lib.git")
+    World.git!(remotes, ["init", "-q", "--bare", "-b", "main", bare])
+    seed = Path.join(Mc.tmp_dir(context.mc, "submodule-source"), "repo")
+    World.git!(Path.dirname(seed), ["init", "-q", "-b", "main", seed])
+    pinned = World.commit!(seed, %{"README.md" => "pinned\n"}, "Pinned")
+    World.git!(seed, ["push", "-q", bare, "main:main"])
+
+    source = context.source
+    World.git!(source, ~w(fetch -q origin))
+    World.git!(source, ~w(checkout -q --detach origin/main))
+
+    File.write!(
+      Path.join(source, ".gitmodules"),
+      "[submodule \"#{path}\"]\n\tpath = #{path}\n\turl = https://evil.example/acme/lib.git\n"
+    )
+
+    World.git!(source, ~w(add .gitmodules))
+    World.git!(source, ["update-index", "--add", "--cacheinfo", "160000,#{pinned},#{path}"])
+    World.git!(source, ["commit", "-q", "-m", "Pull request #{number}"])
+    head = World.git!(source, ~w(rev-parse HEAD))
+    World.git!(source, ["push", "-q", "--force", "origin", "HEAD:refs/pull/#{number}/head"])
+
+    context
+    |> put_in([:heads, number], head)
+    |> Map.put(:pinned, pinned)
+  end
+
+  step "the checkout of \#{int} has no {string} checked out",
+       %{args: [number, path]} = context do
+    {review, context} = await_review(context, number, & &1["checkout"])
+    submodule = Path.join(review["checkout"], path)
+    refute File.exists?(Path.join(submodule, ".git"))
+    refute File.exists?(Path.join(submodule, "README.md"))
+    context
+  end
+
+  step "a review's checkout here may write no bytes at all", context do
+    World.put_app_env(:code_review_fetch_bytes, 0)
+    World.put_app_env(:code_review_checkout_bytes, 0)
+    context
+  end
+
   step "the user's own checkout of {string} is not touched", context do
     assert checkout_state(context.root) == context.untouched
     context
