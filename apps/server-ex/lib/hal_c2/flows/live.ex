@@ -4,9 +4,10 @@ defmodule HalC2.Flows.Live do
   it holds the flow's triggers and runs it one run at a time.
 
   Its triggers are armed while the flow is on: a schedule trigger is a timer record
-  (`HalC2.ScheduledTasks.put_flow_task/1`), and Slack and tool triggers are entries in
-  the `HalC2.Flows.Triggers` registry that `HalC2.Flows.slack_event/1` and
-  `HalC2.Flows.tools/0` look up. They go with the process. A schedule's record stays
+  (`HalC2.ScheduledTasks.put_flow_task/1`), and Slack, tool and GitHub triggers are
+  entries in the `HalC2.Flows.Triggers` registry that `HalC2.Flows.slack_event/1`,
+  `HalC2.Flows.tools/0` and `HalC2.Flows.GitHubPoll` look up. They go with the process,
+  and a GitHub trigger also joins its repository's watch while armed. A schedule's record stays
   when the flow goes off, turned off with it, so its next run and run history — what
   the scheduled tasks settings show for a scheduled task's flow — survive a pause;
   it goes only when its node or its flow does (`HalC2.Flows.boot/0`, `HalC2.Flows.drop/1`).
@@ -29,7 +30,7 @@ defmodule HalC2.Flows.Live do
   use GenServer, restart: :temporary
 
   alias HalC2.Flows
-  alias HalC2.Flows.{Nodes, Run}
+  alias HalC2.Flows.{GitHubPoll, Nodes, Run}
   alias HalC2.{Patch, ScheduledTasks, Store, StreamState, Streams}
 
   @runs_kept 20
@@ -106,7 +107,7 @@ defmodule HalC2.Flows.Live do
   end
 
   @doc """
-  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`, `:alert`): `{flowId, nodeId, config}`.
+  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`, `:alert`, `:github`): `{flowId, nodeId, config}`.
   None before flows start (`HalC2.Flows.Supervisor`), as MCP and Slack ask regardless.
   """
   def armed(kind) do
@@ -124,7 +125,15 @@ defmodule HalC2.Flows.Live do
   def init(flow_id) do
     Process.flag(:trap_exit, true)
     take_over(flow_id)
-    state = %{flow_id: flow_id, running: nil, queue: [], tasks: MapSet.new()}
+
+    state = %{
+      flow_id: flow_id,
+      running: nil,
+      queue: [],
+      tasks: MapSet.new(),
+      github: MapSet.new()
+    }
+
     {:ok, arm(state)}
   end
 
@@ -403,7 +412,7 @@ defmodule HalC2.Flows.Live do
         do: Map.values(Flows.graph(Streams.state(Flows.stream_id(state.flow_id))).nodes),
         else: []
 
-    for kind <- [:schedule, :slack, :mcp, :alert],
+    for kind <- [:schedule, :slack, :mcp, :alert, :github],
         do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     tasks =
@@ -412,7 +421,25 @@ defmodule HalC2.Flows.Live do
       end
 
     for id <- MapSet.difference(state.tasks, tasks), do: ScheduledTasks.delete(%{"id" => id})
-    %{state | tasks: tasks}
+
+    # Each GitHub trigger node joins its repository's watch when it starts
+    # watching it, and leaves when it stops (`HalC2.Flows.GitHubPoll`).
+    github =
+      for %{"type" => "trigger.github"} = node <- nodes,
+          repo <- [Nodes.GitHub.repository(node["config"] || %{})],
+          repo != nil,
+          into: MapSet.new(),
+          do: {node["id"], repo["key"]}
+
+    for {node_id, key} <- MapSet.difference(state.github, github),
+        do: GitHubPoll.leave(state.flow_id, node_id, key)
+
+    since = GitHubPoll.now()
+
+    for {node_id, key} <- MapSet.difference(github, state.github),
+        do: GitHubPoll.join(state.flow_id, node_id, key, since)
+
+    %{state | tasks: tasks, github: github}
   end
 
   defp arm_node(flow_id, flow, %{"type" => "trigger.schedule"} = node, tasks) do
@@ -449,15 +476,27 @@ defmodule HalC2.Flows.Live do
     tasks
   end
 
+  # The poller looks at a repository once for every flow on it; a node naming
+  # none it could ask about arms nothing until its settings name one.
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.github"} = node, tasks) do
+    config = node["config"] || %{}
+
+    if Nodes.GitHub.repository(config),
+      do: Registry.register(HalC2.Flows.Triggers, :github, {flow_id, node["id"], config})
+
+    tasks
+  end
+
   defp arm_node(_flow_id, _flow, _node, tasks), do: tasks
 
   defp disarm(state) do
-    for kind <- [:schedule, :slack, :mcp, :alert],
+    for kind <- [:schedule, :slack, :mcp, :alert, :github],
         do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     for id <- state.tasks,
         do: ScheduledTasks.set_enabled(%{"id" => id, "enabled" => false})
 
-    %{state | tasks: MapSet.new()}
+    for {node_id, key} <- state.github, do: GitHubPoll.leave(state.flow_id, node_id, key)
+    %{state | tasks: MapSet.new(), github: MapSet.new()}
   end
 end

@@ -49,6 +49,8 @@ Rectangle {
     function statusLine(flow) {
         if (flow.held)
             return flow.held.reason;
+        if (flow.triggerError)
+            return flow.triggerError;
         return flow.enabled ? qsTr("On") : qsTr("Off");
     }
 
@@ -142,7 +144,7 @@ Rectangle {
                                     objectName: "flowStatus"
                                     Layout.fillWidth: true
                                     text: page.statusLine(row.modelData)
-                                    color: row.modelData.held ? page.warningColor : page.muted
+                                    color: row.modelData.held || row.modelData.triggerError ? page.warningColor : page.muted
                                     wrapMode: Text.Wrap
                                     maximumLineCount: 2
                                     elide: Text.ElideRight

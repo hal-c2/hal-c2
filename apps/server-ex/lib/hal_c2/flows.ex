@@ -43,6 +43,7 @@ defmodule HalC2.Flows do
         "concurrency" => 1,
         "owner" => %{"type" => "user"},
         "held" => nil,
+        "triggerError" => nil,
         "createdAt" => at,
         "updatedAt" => at
       }
@@ -692,6 +693,20 @@ defmodule HalC2.Flows do
   end
 
   defp escape(text), do: text |> String.replace("\"", "#quot;") |> String.replace("\n", " ")
+
+  @doc """
+  Says why a flow's trigger cannot be watched just now (GitHub unreachable,
+  its plugin off), or clears that with nil (`HalC2.Flows.GitHubPoll`). It
+  rides the `flow` entity beside `held`, so every client following the flow
+  sees it; unlike a hold the flow stays armed, ready for the poll that
+  clears it. A flow that is gone is left alone.
+  """
+  def set_trigger_error(id, message) do
+    case update_flow(id, &Map.put(&1, "triggerError", message)) do
+      {:ok, flow} -> {:ok, flow}
+      _ -> :ok
+    end
+  end
 
   # --- triggers ----------------------------------------------------------------------
 

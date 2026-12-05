@@ -34,6 +34,14 @@ open it in the editor, or make a new one.
 The panel on the right shows the selected node's settings. Changes there are sent as you make
 them.
 
+The **GitHub** trigger watches a repository (`owner/name`) and starts the flow when an issue or
+pull request there opens, gains a label, or gets a new comment; its settings can narrow that to
+some of those events, one label, and how often to look. It runs through this machine's `gh`
+sign-in, and every flow watching the same repository shares one look. Turning a flow on starts
+watching from now, not from what the repository already holds; turning it off and back on does
+the same. When GitHub cannot be reached, or the GitHub plugin is off, the flow's line in the
+list says why until a look succeeds again.
+
 ### Runs
 
 **Run now** starts the flow by hand, and **Cancel run** stops a run in progress. While a flow is
