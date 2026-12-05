@@ -62,6 +62,10 @@ defmodule HalC2.ProviderSecrets do
   or `HalC2.UsageLimitSources.seal_keys/2`) and returns what they replaced,
   for `undo/1`. A change that fails undoes the ones before it and raises.
   """
+  # Every pending path comes from `path/2`, `password_path/1` or
+  # `HalC2.UsageLimitSources`' `key_path/1`: a fixed name with base64 parts under
+  # the data directory's secrets.
+  # sobelow_skip ["Traversal.FileModule"]
   def store(pending) do
     Enum.reduce(pending, %{}, fn {path, value}, replaced ->
       old =
