@@ -58,6 +58,9 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:handed, _, _, _}" => ~w(offer elsewhere peer-claims),
       "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _}" =>
         ~w(start-failed sandbox-failed),
+      # The same failure, taking back an approval the checkout found stale (which the
+      # claims do not model).
+      "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _, _}" => "start-failed",
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
       "HalC2Plugins.CodeReview handle_call {:take, _, _}" => ~w(offer takes failedAt taken),
       "HalC2Plugins.CodeReview handle_info :poll" => ~w(look peers),
@@ -103,7 +106,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call :resume" =>
         "the user's ask to end this machine's pause now, which the model's resume does at any time; no cluster claim goes through it",
       "HalC2Plugins.CodeReview handle_call {:dismiss, _, _, _}" => @user,
-      "HalC2Plugins.CodeReview handle_call {:approve, _, _}" => @trust,
+      "HalC2Plugins.CodeReview handle_call {:approve, _, _, _}" => @trust,
       "HalC2Plugins.CodeReview handle_call {:unapprove, _}" => @trust,
       "HalC2Plugins.CodeReview.neutral/1" => @agent,
       "HalC2Plugins.CodeReview.closed/1" =>
@@ -177,6 +180,13 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:untake, _}" => @stop,
       "HalC2Plugins.CodeReview.untake/1" => @stop,
       "HalC2.Plugins.Host.pull_request_trust/2" => @trust,
+      "HalC2.Plugins.Host.pull_request_account/2" => @trust,
+      "HalC2Plugins.CodeReview handle_call :trusted" => @reads,
+      "HalC2Plugins.CodeReview handle_call {:trusted_at, _, _, _}" =>
+        "whether a running review's suppliers were read at the head its checkout fetched; a read before any claim that only refuses a checkout, which fails as a failed checkout does, and the model's pull request is trusted",
+      "HalC2Plugins.CodeReview state :bindings" => @trust,
+      "HalC2Plugins.CodeReview state :trusted_warnings" => @trust,
+      "HalC2Plugins.CodeReview state :trusted_since" => @trust,
       "HalC2.Plugins.Host.pull_request_fetch/2" =>
         "where a Forgejo checkout fetches from and with what token; read before the checkout, it fails the run before any claim as a failed checkout does, which the model has",
       "HalC2.Plugins.Host.left_cluster?/2" =>

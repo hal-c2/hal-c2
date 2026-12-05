@@ -85,16 +85,29 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     source = Path.join(Mc.tmp_dir(context.mc, "pr-source"), "repo")
     World.git!(Path.dirname(source), ["clone", "-q", bare, source])
 
+    # The account a login binds to when it is trusted, by the id the trust reads
+    # give it. First, as `api user` matches their calls too.
+    accounts =
+      for login <- ~w(stranger octocat hubot monalisa) do
+        %{
+          "args" => ["users/#{login}"],
+          "stdout" => %{"login" => login, "node_id" => "id-#{login}", "type" => "User"}
+        }
+      end
+
     context
-    |> World.cli_rules([
-      %{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}},
-      %{"args" => ["pr list"], "stdout" => []},
-      %{"args" => ["api graphql"], "stdin" => ["PullRequestList"], "pulls" => []},
-      Shared.permissions_rule("WRITE"),
-      %{"args" => ["--method POST", "pulls/"], "stdout" => "{}"},
-      # The pull request's reviews, read before a post: none yet.
-      activity_rule([])
-    ])
+    |> World.cli_rules(
+      accounts ++
+        [
+          %{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}},
+          %{"args" => ["pr list"], "stdout" => []},
+          %{"args" => ["api graphql"], "stdin" => ["PullRequestList"], "pulls" => []},
+          Shared.permissions_rule("WRITE"),
+          %{"args" => ["--method POST", "pulls/"], "stdout" => "{}"},
+          # The pull request's reviews, read before a post: none yet.
+          activity_rule([])
+        ]
+    )
     |> Map.merge(%{
       repository: repository,
       root: root,
@@ -215,7 +228,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> World.cli_rules([
       %{
         "args" => ["collaborators/stranger/permission"],
-        "stdout" => %{"permission" => "read", "role_name" => "read"}
+        "stdout" => %{
+          "permission" => "read",
+          "role_name" => "read",
+          "user" => %{"login" => "stranger", "node_id" => "id-stranger"}
+        }
       }
     ])
     |> open(number, %{
@@ -232,7 +249,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> World.cli_rules([
       %{
         "args" => ["collaborators/stranger/permission"],
-        "stdout" => %{"permission" => "read", "role_name" => "read"}
+        "stdout" => %{
+          "permission" => "read",
+          "role_name" => "read",
+          "user" => %{"login" => "stranger", "node_id" => "id-stranger"}
+        }
       }
     ])
     |> open(number, %{
@@ -266,7 +287,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> World.cli_rules([
       %{
         "args" => ["collaborators/stranger/permission"],
-        "stdout" => %{"permission" => "read", "role_name" => "read"}
+        "stdout" => %{
+          "permission" => "read",
+          "role_name" => "read",
+          "user" => %{"login" => "stranger", "node_id" => "id-stranger"}
+        }
       }
     ])
     |> open(number, %{
@@ -302,6 +327,148 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
       "repositories" => [repo],
       "activation" => "automatic",
       "trustedLogins" => [login]
+    })
+  end
+
+  # As trusting a login, with the binding to its account read: a look binds it, so
+  # what follows is judged by the account, not the login.
+  step "{string} watches {string} automatically and trusts {string}, bound to the account holding it",
+       %{args: [@id, repo, login]} = context do
+    context =
+      context
+      |> save(%{
+        "repositories" => [repo],
+        "activation" => "automatic",
+        "trustedLogins" => [login]
+      })
+      |> refresh()
+
+    {{:ok, %{"trustedAccounts" => accounts}}, context} = plugin(context, "settings", %{})
+    assert Enum.any?(accounts, &(&1["entered"] == login and is_binary(&1["id"])))
+    context
+  end
+
+  # The login changed hands: GitHub says another account holds it, and that account
+  # opens the pull request. The binding the trusted login has stays its account's.
+  step "\#{int} by {string}, an account that took the login since, is opened on {string}",
+       %{args: [number, author, _repo]} = context do
+    context
+    |> World.cli_rules([
+      %{
+        "args" => ["users/#{author}"],
+        "stdout" => %{"login" => author, "node_id" => "id-recycled", "type" => "User"}
+      }
+    ])
+    |> open(number, %{
+      "author" => %{"login" => author},
+      "authorAssociation" => "NONE",
+      "accountIds" => %{author => "id-recycled"}
+    })
+    |> refresh()
+  end
+
+  step "\#{int} by that account, renamed {string}, is opened on {string}",
+       %{args: [number, author, _repo]} = context do
+    context
+    |> open(number, %{
+      "author" => %{"login" => author},
+      "authorAssociation" => "NONE",
+      "accountIds" => %{author => "id-stranger"}
+    })
+    |> refresh()
+  end
+
+  step "the settings of {string} say the trusted login {string} is held by another account",
+       %{args: [@id, login]} = context do
+    {{:ok, %{"trustedWarnings" => warnings}}, context} = plugin(context, "settings", %{})
+
+    assert [%{"login" => ^login, "message" => message}] = warnings
+    assert message =~ "another account"
+    context
+  end
+
+  step "the settings of {string} say the trusted login {string} names no account",
+       %{args: [@id, login]} = context do
+    trusted_warning(context, login, "names no account")
+  end
+
+  step "the settings of {string} say the trusted login {string} is a bot's",
+       %{args: [@id, login]} = context do
+    trusted_warning(context, login, "is a bot's")
+  end
+
+  step "the settings of {string} warn of no trusted login", %{args: [@id]} = context do
+    {{:ok, %{"trustedWarnings" => warnings}}, context} = plugin(context, "settings", %{})
+    assert warnings == []
+    context
+  end
+
+  # GitHub says no account holds the login: a look binds it to nobody yet.
+  step "{string} watches {string} automatically and trusts {string}, a login no account holds",
+       %{args: [@id, repo, login]} = context do
+    context
+    |> World.cli_rules([
+      %{"args" => ["users/#{login}"], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1}
+    ])
+    |> save(%{"repositories" => [repo], "activation" => "automatic", "trustedLogins" => [login]})
+    |> refresh()
+  end
+
+  # The login is a bot's on GitHub, entered without its `[bot]`.
+  step "{string} watches {string} automatically and trusts {string}, a bot's login",
+       %{args: [@id, repo, login]} = context do
+    context
+    |> World.cli_rules([
+      %{
+        "args" => ["users/#{login}"],
+        "stdout" => %{"login" => login <> "[bot]", "node_id" => "id-#{login}", "type" => "Bot"}
+      }
+    ])
+    |> save(%{"repositories" => [repo], "activation" => "automatic", "trustedLogins" => [login]})
+    |> refresh()
+  end
+
+  # GitHub says the login's own account, by the id the trust reads give it, holds it.
+  step "the login {string} is its account's again", %{args: [login]} = context do
+    holds(context, login)
+  end
+
+  step "an account takes the login {string}", %{args: [login]} = context do
+    holds(context, login)
+  end
+
+  step "\#{int} by the bot {string} is opened on {string}",
+       %{args: [number, login, _repo]} = context do
+    context
+    |> open(number, %{
+      "author" => %{"login" => login},
+      "authorType" => "Bot",
+      "authorAssociation" => "NONE"
+    })
+    |> refresh()
+  end
+
+  step "the approval of \#{int} is taken back", %{args: [number]} = context do
+    {{:ok, snapshot}, context} = plugin(context, "reviews", %{})
+    assert review(snapshot, number)["approved"] == nil
+    context
+  end
+
+  step "\#{int}, whose commits were supplied by {string}, is opened on {string}",
+       %{args: [number, supplier, _repo]} = context do
+    context
+    |> open(number, %{"committers" => [supplier]})
+    |> refresh()
+  end
+
+  # The pull request now merges into a branch of that name, off the same main.
+  step "\#{int} is retargeted to {string}", %{args: [number, base]} = context do
+    source = base_checkout(context)
+    World.git!(source, ["push", "-q", "origin", "HEAD:refs/heads/#{base}"])
+
+    open(context, number, %{
+      "baseRefName" => base,
+      "updatedAt" => "2026-09-05T00:00:00Z"
     })
   end
 
@@ -372,7 +539,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     {reply, context} =
       plugin(context, "approve", %{
         "key" => key(context, number),
-        "headSha" => String.duplicate("0", 40)
+        "headSha" => String.duplicate("0", 40),
+        "baseBranch" => shown_base(number)
       })
 
     context |> refresh() |> Map.put(:reply, reply)
@@ -3439,6 +3607,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   defp review(snapshot, number), do: Enum.find(snapshot["reviews"], &(&1["number"] == number))
 
+  # The base branch the Reviews page shows `number` going into.
+  defp shown_base(number),
+    do:
+      (review(GenServer.call(HalC2Plugins.CodeReview, :snapshot), number) || %{})["baseBranch"] ||
+        "main"
+
   defp await_no_runs(thread_id) do
     runs = HalC2.Streams.state(thread_id) |> HalC2.StreamState.list("run")
 
@@ -3505,31 +3679,47 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         }
 
     context
-    |> World.cli_rules([
-      listed,
-      detail_rule(pr),
-      trust_rule(pr, context[:comments][number] || [])
-    ])
+    |> World.cli_rules(
+      [listed, detail_rule(pr)] ++ trust_rules(context, pr, context[:comments][number] || [])
+    )
     |> Map.put(:prs, prs)
   end
 
-  # GitHub's answer when code review reads who stands behind pull request `pr`: its
-  # author, a member unless `pr` says otherwise (`authorAssociation`), added each of
+  # An account as GitHub names it in a trust read: its kind, login and immutable id,
+  # which `pr` may pin per login (`accountIds`) — a recycled login is another id.
+  defp account(pr, type, login),
+    do: %{
+      "__typename" => type,
+      "login" => login,
+      "id" => get_in(pr, ["accountIds", login]) || "id-#{login}"
+    }
+
+  # GitHub's answers when code review reads who stands behind pull request `pr`: its
+  # author, a user unless `authorType` says, and a member unless `pr` says otherwise (`authorAssociation`), added each of
   # its labels (or `labeledBy` did, or `labelEvents` say who added which) and asked for
   # each of its reviews; its commits come from `headOwner`'s fork when it
-  # `isCrossRepository`; `comments` are its comments. A `timelineCut` timeline has
-  # older events than it gives.
-  defp trust_rule(pr, comments) do
-    author = %{"__typename" => "User", "login" => pr["author"]["login"]}
-    labeler = if by = pr["labeledBy"], do: %{"__typename" => "User", "login" => by}, else: author
+  # `isCrossRepository`, and were supplied by its author unless `committers` (logins)
+  # say who; `pusher` last force-pushed it when named; `comments` are its comments.
+  # A `timelineCut` timeline has older events than it gives. The compare of its base
+  # with its head answers with the merge-base the source repository computes, so it
+  # and the checkout agree; `mergeBase` overrules it, `baseRefName` its base.
+  defp trust_rules(context, pr, comments) do
+    author = account(pr, pr["authorType"] || "User", pr["author"]["login"])
+    labeler = if by = pr["labeledBy"], do: account(pr, "User", by), else: author
     at = pr["updatedAt"]
+    base = pr["baseRefName"] || "main"
+    source = context.source
+    base_sha = World.git!(source, ["rev-parse", "origin/#{base}"])
+
+    merge_base =
+      pr["mergeBase"] || World.git!(source, ["merge-base", base_sha, pr["headRefOid"]])
 
     labeled =
       if events = pr["labelEvents"],
         do:
           Enum.map(
             events,
-            &{%{"name" => &1["label"]}, %{"__typename" => "User", "login" => &1["by"]}}
+            &{%{"name" => &1["label"]}, account(pr, "User", &1["by"])}
           ),
         else: Enum.map(pr["labels"], &{&1, labeler})
 
@@ -3548,31 +3738,55 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
             "actor" => author,
             "requestedReviewer" => &1
           }
+        ) ++
+        if(pr["pusher"],
+          do: [
+            %{
+              "__typename" => "HeadRefForcePushedEvent",
+              "createdAt" => at,
+              "actor" => account(pr, "User", pr["pusher"])
+            }
+          ],
+          else: []
         )
 
-    %{
-      "args" => ["api graphql"],
-      "stdin" => ["PullRequestTrust", ~s("number":#{pr["number"]},)],
-      "stdout" => %{
-        "data" => %{
-          "viewer" => %{"login" => "monalisa"},
-          "repository" => %{
-            "pullRequest" => %{
-              "author" => author,
-              "authorAssociation" => pr["authorAssociation"] || "MEMBER",
-              "isCrossRepository" => pr["isCrossRepository"] == true,
-              "headRefOid" => pr["headRefOid"],
-              "headRepositoryOwner" => %{"login" => pr["headOwner"] || "acme"},
-              "comments" => %{"nodes" => comments},
-              "timelineItems" => %{
-                "pageInfo" => %{"hasPreviousPage" => pr["timelineCut"] == true},
-                "nodes" => events
+    committers =
+      Enum.map(pr["committers"] || [pr["author"]["login"]], fn login ->
+        %{"commit" => %{"committer" => %{"user" => account(pr, "User", login)}}}
+      end)
+
+    [
+      %{
+        "args" => ["compare/", "...#{pr["headRefOid"]}"],
+        "stdout" => %{"merge_base_commit" => %{"sha" => merge_base}}
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestTrust", ~s("number":#{pr["number"]},)],
+        "stdout" => %{
+          "data" => %{
+            "viewer" => %{"login" => "monalisa", "id" => "id-monalisa"},
+            "repository" => %{
+              "pullRequest" => %{
+                "author" => author,
+                "authorAssociation" => pr["authorAssociation"] || "MEMBER",
+                "isCrossRepository" => pr["isCrossRepository"] == true,
+                "headRefOid" => pr["headRefOid"],
+                "baseRefName" => base,
+                "baseRef" => %{"target" => %{"oid" => base_sha}},
+                "headRepositoryOwner" => account(pr, "Organization", pr["headOwner"] || "acme"),
+                "commits" => %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => committers},
+                "comments" => %{"nodes" => comments},
+                "timelineItems" => %{
+                  "pageInfo" => %{"hasPreviousPage" => pr["timelineCut"] == true},
+                  "nodes" => events
+                }
               }
             }
           }
         }
       }
-    }
+    ]
   end
 
   # GitHub's answer when pull request `pr` (as `gh pr list --json` gives it) is read on its own.
@@ -3627,15 +3841,33 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
   # Lists `number` as opened by `author`, whom GitHub calls neither a member nor a
   # collaborator of the repository.
+  defp trusted_warning(context, login, what) do
+    {{:ok, %{"trustedWarnings" => warnings}}, context} = plugin(context, "settings", %{})
+    assert [%{"login" => ^login, "message" => message}] = warnings
+    assert message =~ what
+    context
+  end
+
+  defp holds(context, login),
+    do:
+      World.cli_rules(context, [
+        %{
+          "args" => ["users/#{login}"],
+          "stdout" => %{"login" => login, "node_id" => "id-#{login}", "type" => "User"}
+        }
+      ])
+
   defp untrusted(context, number, author),
     do: open(context, number, %{"author" => %{"login" => author}, "authorAssociation" => "NONE"})
 
-  # The user approves `number` at the head commit the Reviews page shows.
+  # The user approves `number` at the head commit the Reviews page shows, into the
+  # base it shows.
   defp approve!(context, number) do
     {reply, context} =
       plugin(context, "approve", %{
         "key" => key(context, number),
-        "headSha" => context.heads[number]
+        "headSha" => context.heads[number],
+        "baseBranch" => shown_base(number)
       })
 
     assert {:ok, snapshot} = reply
@@ -3645,7 +3877,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # Hubot, with the `association` GitHub gives them, comments `body` on `number`.
   defp comment(context, number, body, association) do
     comment = %{
-      "author" => %{"__typename" => "User", "login" => "hubot"},
+      "author" => %{"__typename" => "User", "login" => "hubot", "id" => "id-hubot"},
       "authorAssociation" => association,
       "body" => body,
       "createdAt" => DateTime.utc_now() |> DateTime.to_iso8601()

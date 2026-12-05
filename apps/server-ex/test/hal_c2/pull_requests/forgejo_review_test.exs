@@ -39,7 +39,7 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
         "updated_at" => @t1,
         "additions" => 3,
         "deletions" => 1,
-        "user" => %{"login" => "agent", "full_name" => "Agent"},
+        "user" => %{"id" => 3, "login" => "agent", "full_name" => "Agent"},
         "requested_reviewers" => [%{"login" => "reviewer"}]
       },
       extra
@@ -124,7 +124,10 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
            ]},
         "/api/v1/repos/acme/shop/issues/7/comments" =>
           {200, [%{"user" => %{"login" => "stranger"}, "body" => "+1", "created_at" => @t1}]},
-        "/api/v1/repos/acme/shop/issues/7/timeline" => {200, []}
+        "/api/v1/repos/acme/shop/issues/7/timeline" => {200, []},
+        "/api/v1/repos/acme/shop/pulls/7/commits" =>
+          {200, [%{"committer" => %{"id" => 3, "login" => "agent"}}]},
+        "/api/v1/users/agent" => {200, %{"id" => 3, "login" => "agent"}}
       },
       overrides
     )
@@ -328,6 +331,45 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
              "createdAt" => "2030-01-01T09:00:00Z",
              "tied" => [%{"login" => "maint", "association" => "COLLABORATOR"}]
            } = trust["labeled"]
+  end
+
+  test "who stands behind it carries account ids, who supplied its commits, and its base",
+       %{tmp_dir: tmp} do
+    {base, _} = serve(tmp, routes("reviewer"))
+
+    assert {:ok, trust} = Forgejo.trust(ctx(base), "ai-review")
+
+    assert %{
+             "author" => %{"login" => "agent", "id" => "3", "type" => "User"},
+             "committers" => [%{"login" => "agent", "id" => "3", "type" => "User"}],
+             "committersComplete" => true,
+             "pusher" => nil,
+             "baseRef" => "main",
+             "baseSha" => "def456",
+             "mergeBase" => nil
+           } = trust
+
+    assert {:ok, %{"login" => "agent", "id" => "3", "type" => "User"}} =
+             Forgejo.account(ctx(base), "agent")
+  end
+
+  test "an account's login is one encoded path segment, so it cannot address another route",
+       %{tmp_dir: tmp} do
+    {base, log} =
+      serve(
+        tmp,
+        routes("reviewer", %{
+          "/api/v1/users/release%5Bbot%5D" => {200, %{"id" => 8, "login" => "release[bot]"}}
+        })
+      )
+
+    assert {:ok, %{"login" => "release[bot]", "id" => "8"}} =
+             Forgejo.account(ctx(base), "release[bot]")
+
+    assert {:ok, nil} = Forgejo.account(ctx(base), "../repos/acme/shop")
+
+    paths = for %{"path" => "/api/v1/users/" <> _ = path} <- FakeHttp.requests(log), do: path
+    assert paths == ["/api/v1/users/release%5Bbot%5D", "/api/v1/users/..%2Frepos%2Facme%2Fshop"]
   end
 
   test "a review posts its verdict, its body and each comment on its line, on the head commit",

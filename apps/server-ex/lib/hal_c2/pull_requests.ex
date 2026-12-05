@@ -1149,6 +1149,23 @@ defmodule HalC2.PullRequests do
     )
   end
 
+  @doc """
+  The account holding `ref`'s `login` on its project's host now (`GitHub.account/2`),
+  for a plugin binding a trusted login to that account. Not a client method: only
+  `HalC2.Plugins.Host` calls it.
+  """
+  def login_account(ref) do
+    read(
+      ref,
+      "account",
+      fn
+        %{kind: "forgejo"}, ctx -> Forgejo.account(ctx, ref["login"])
+        _project, ctx -> GitHub.account(ctx, ref["login"])
+      end,
+      ["github", "forgejo"]
+    )
+  end
+
   def thread_comments(input),
     do:
       read(input, "threadComments", fn _project, ctx ->

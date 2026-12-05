@@ -43,11 +43,25 @@ Item {
         property var environments: ["local"]
         property var saves: []
 
+        property var trustedWarnings: []
+        // The `reviews` topic's listener while the page follows it.
+        property var listener: null
+
+        function watch(topic, onValue, environment) {
+            listener = topic === "reviews" ? onValue : listener;
+            return 1;
+        }
+
+        function unwatch(watch) {
+            listener = null;
+        }
+
         function call(method, input, callback, environment) {
             callback({
                 settings: test.saved,
                 providers: test.providers,
-                repositories: []
+                repositories: [],
+                trustedWarnings: trustedWarnings
             }, null);
         }
 
@@ -73,6 +87,7 @@ Item {
 
         function init() {
             plugin.saves = [];
+            plugin.trustedWarnings = [];
             loader.source = "";
             loader.setSource(Qt.resolvedUrl("../ui/ReviewSettings.qml"), {
                 plugin: plugin
@@ -148,6 +163,40 @@ Item {
 
             loader.item.set("provider", "opencode");
             verify(!warning.visible);
+        }
+
+        // A trusted login another account holds now is named, so the user can take
+        // it off the list instead of wondering why its pull requests wait.
+        function test_a_trusted_login_in_other_hands_is_warned_of() {
+            plugin.trustedWarnings = [{
+                login: "hubot",
+                message: "Trusted login hubot is held by another account now, so its new holder is not trusted."
+            }];
+            loader.item.load();
+            tryVerify(() => loader.item.trustedWarnings.length === 1);
+            const warning = find("codeReviewTrustedWarning");
+            verify(warning !== null && warning.visible);
+            verify(warning.text.indexOf("another account") >= 0);
+        }
+
+        // A look that reads a login in other hands warns of it on the page already
+        // open, and one that reads it back in its account's takes the warning away.
+        function test_a_look_warns_of_a_login_while_the_page_is_open() {
+            compare(loader.item.trustedWarnings.length, 0);
+            plugin.listener({
+                reviews: [],
+                trustedWarnings: [{
+                        login: "hubot",
+                        message: "Trusted login hubot is held by another account now, so its new holder is not trusted."
+                    }]
+            });
+            tryVerify(() => find("codeReviewTrustedWarning") !== null && find("codeReviewTrustedWarning").visible);
+            plugin.listener({
+                reviews: [],
+                trustedWarnings: []
+            });
+            tryVerify(() => loader.item.trustedWarnings.length === 0);
+            verify(!loader.item.dirty, "a look's warnings are no edit of the user's");
         }
 
         function test_discarding_shows_the_saved_logins_again() {

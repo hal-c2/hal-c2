@@ -38,7 +38,12 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
   `only` is the head the checkout must be at, or `:any`: a head fetched at another
   commit answers `{:error, {:head, sha}}` before the worktree is made, with no ref
-  published and nothing checked out (`only` nil refuses every head).
+  published and nothing checked out (`only` nil refuses every head). It may instead
+  bind the merge-base too, as `%{"headSha", "mergeBase"}`: a base fetched whose
+  merge-base with that head is another commit, or none, answers
+  `{:error, {:merge_base, sha}}` the same way, and a binding with no merge-base in
+  it refuses every base. A bare sha binds the head alone, as does a function of
+  the head fetched that answers whether it may be checked out.
 
   Every git it runs has a deadline (`@fetch_ms` for the fetch, `@checkout_ms` for the
   worktree, `@git_ms` for the rest) and a cap on what it may write back, and is
@@ -146,22 +151,49 @@ defmodule HalC2Plugins.CodeReview.Checkout do
              timeout: @fetch_ms
            ),
          {:ok, head} <- git(clone, ["rev-parse", "#{attempt}/head"]),
-         :ok <- if(only == :any or only == head, do: :ok, else: {:error, {:head, head}}),
+         :ok <- bound(only, :head, head),
          {:ok, base_sha} <- git(clone, ["rev-parse", "#{attempt}/base"]),
+         merge_base <- common(clone, base_sha, head),
+         :ok <- bound(only, :merge_base, merge_base),
          :ok <- publish(clone, [{head_ref, head}, {base_ref, base_sha}]),
          :ok <- alone(clone, fn -> place(clone, path, head) end) do
-      # Nil when the two have no common ancestor, as after the base branch was rewritten:
-      # a merge-base git did not find is not one the sandbox can check its checkout for.
-      merge_base =
-        case git(clone, ["merge-base", base_sha, head], [], timeout: @checkout_ms) do
-          {:ok, sha} when sha != "" -> sha
-          _ -> nil
-        end
-
       {:ok,
        %{"path" => path, "headSha" => head, "baseSha" => base_sha, "mergeBase" => merge_base}}
     end
   end
+
+  # The merge-base of `base` and `head` in `clone`, read before anything is
+  # published or placed, so a base that is not the bound one is refused with
+  # nothing checked out. Nil when the two have no common ancestor, as after the
+  # base branch was rewritten: a merge-base git did not find is not one the
+  # sandbox can check its checkout for.
+  defp common(clone, base, head) do
+    case git(clone, ["merge-base", base, head], [], timeout: @checkout_ms) do
+      {:ok, sha} when sha != "" -> sha
+      _ -> nil
+    end
+  end
+
+  # Whether what was fetched is what `only` binds (`prepare/6`): its head, and its
+  # merge-base where one is bound.
+  defp bound(:any, _what, _sha), do: :ok
+
+  defp bound(%{} = only, :head, sha),
+    do: if(only["headSha"] == sha, do: :ok, else: {:error, {:head, sha}})
+
+  # A binding with no merge-base in it binds a base no one saw: it refuses every one,
+  # as a base sharing no history with the head does.
+  defp bound(%{} = only, :merge_base, sha) do
+    if is_binary(sha) and only["mergeBase"] == sha,
+      do: :ok,
+      else: {:error, {:merge_base, sha}}
+  end
+
+  defp bound(only, :head, sha) when is_function(only, 1),
+    do: if(only.(sha), do: :ok, else: {:error, {:head, sha}})
+
+  defp bound(only, :head, sha), do: if(only == sha, do: :ok, else: {:error, {:head, sha}})
+  defp bound(_only, :merge_base, _sha), do: :ok
 
   # The pull request's refs, which keep what the last checkout of it fetched, are set
   # to what this attempt fetched. A sandbox is made from the attempt's own refs, which
