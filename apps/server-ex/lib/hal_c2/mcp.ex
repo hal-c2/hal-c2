@@ -125,7 +125,7 @@ defmodule HalC2.Mcp do
   @doc "Revokes every credential of `thread_id`, as its provider session stops."
   def revoke(thread_id) do
     if :ets.whereis(@table) != :undefined do
-      :ets.match_delete(@table, {:_, %{thread_id: thread_id, instance: :_}, :_})
+      forget(thread_id, {:_, %{thread_id: thread_id, instance: :_}, :_})
       drop_sessions(%{thread_id: thread_id})
     end
 
@@ -139,11 +139,19 @@ defmodule HalC2.Mcp do
   """
   def revoke(thread_id, instance) do
     if :ets.whereis(@table) != :undefined do
-      :ets.match_delete(@table, {:_, %{thread_id: thread_id, instance: instance}, :_})
+      forget(thread_id, {:_, %{thread_id: thread_id, instance: instance}, :_})
       drop_sessions(%{thread_id: thread_id, instance: instance})
     end
 
     :ok
+  end
+
+  # Deletes the thread's credentials `pattern` matches, which no program that outlives
+  # this MC may then take to the next (`HalC2.Subprocess.Durable.revoked/2`).
+  defp forget(thread_id, pattern) do
+    tokens = for {token, _caller, _at} <- :ets.match_object(@table, pattern), do: token
+    :ets.match_delete(@table, pattern)
+    HalC2.Subprocess.Durable.revoked(thread_id, tokens)
   end
 
   # Sessions outlive nothing: a revoked (or lapsed) credential's are dropped
@@ -465,7 +473,7 @@ defmodule HalC2.Mcp do
       :ets.update_element(@table, token, {3, now})
       :ok
     else
-      :ets.delete(@table, token)
+      forget(caller.thread_id, {token, :_, :_})
       drop_sessions(%{thread_id: caller.thread_id, instance: caller.instance})
       :expired
     end
@@ -715,7 +723,7 @@ defmodule HalC2.Mcp do
           if carries(caller) == wanted do
             token
           else
-            :ets.delete(@table, token)
+            forget(thread_id, {token, :_, :_})
             drop_sessions(%{thread_id: thread_id, instance: instance})
             mint(thread_id, instance, wanted)
           end

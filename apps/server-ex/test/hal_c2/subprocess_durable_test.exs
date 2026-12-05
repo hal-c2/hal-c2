@@ -365,6 +365,60 @@ defmodule HalC2.SubprocessDurableTest do
     assert [{"token", %{thread_id: "t1"}, _}] = HalC2.Mcp.credentials("t1")
   end
 
+  # The save the next MC restores from can come after a revocation, from what the save
+  # before it held: a credential revoked before the stop stays revoked.
+  test "a credential revoked before the stop is not restored" do
+    dir = Durable.new_dir("t1")
+    File.mkdir_p!(dir)
+    snapshot = Path.join(dir, "snapshot")
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    :ok = HalC2.Mcp.revoke("t1")
+
+    stop_supervised!(HalC2.Mcp)
+    HalC2.Orchestration.Recovery.leaving(true)
+    Durable.leaving(state, & &1)
+    HalC2.Orchestration.Recovery.leaving(false)
+
+    start_supervised!(HalC2.Mcp)
+    Durable.restored(state, :conn, nil, :erlang.binary_to_term(File.read!(snapshot)))
+    assert HalC2.Mcp.credentials("t1") == []
+  end
+
+  # A runtime that relaunched its program saves for the new one: what the earlier one
+  # held may have been rotated away, and is not kept for it.
+  test "a program's last save keeps no credential an earlier program held", %{home: home} do
+    [first, second] = for name <- ["first", "second"], do: Path.join(home, name)
+    Enum.each([first, second], &File.mkdir_p!/1)
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+
+    Durable.checkpoint(
+      %{dir: first, offset: 1, channel: %{}, wrote: true},
+      __MODULE__,
+      state,
+      & &1
+    )
+
+    stop_supervised!(HalC2.Mcp)
+
+    Durable.checkpoint(
+      %{dir: second, offset: 1, channel: %{}, wrote: true},
+      __MODULE__,
+      state,
+      & &1
+    )
+
+    assert %{mcp: []} = :erlang.binary_to_term(File.read!(Path.join(second, "snapshot")))
+  end
+
   test "a line just written reaches the program across a stop with the MC" do
     {:ok, sub} = Subprocess.start(@echo, durable: "t1")
     dir = sub.durable.dir

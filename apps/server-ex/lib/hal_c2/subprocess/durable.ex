@@ -142,7 +142,7 @@ defmodule HalC2.Subprocess.Durable do
   launch files can live and be removed with it. `opts`: `:cd` and `:env` as for a program.
   """
   def launch(thread_id, cmd, opts) do
-    dir = Path.join(root(), "#{hash(thread_id)}-#{System.unique_integer([:positive])}-#{now()}")
+    dir = new_dir(thread_id)
     {mark, entry} = Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
 
@@ -178,6 +178,10 @@ defmodule HalC2.Subprocess.Durable do
         {:error, {:durable, Exception.message(e)}}
     end
   end
+
+  @doc "Where a new program of `thread_id` runs: a fresh dir under `root/0`, not yet made."
+  def new_dir(thread_id),
+    do: Path.join(root(), "#{hash(thread_id)}-#{System.unique_integer([:positive])}-#{now()}")
 
   defp command(cmd, dir) when is_function(cmd, 1), do: cmd.(dir)
   defp command(cmd, _dir), do: cmd
@@ -320,10 +324,18 @@ defmodule HalC2.Subprocess.Durable do
 
   defp save(%{dir: dir} = checkpoint, runtime, state) do
     # The MC stops `HalC2.Mcp` before the runtimes that save here as it goes, and its
-    # table goes with it: the credentials this program was given are kept from the
+    # table goes with it: the credentials this program was given are kept from its
     # last save then, or the next MC would refuse its every HAL-C2 tool call (#840).
-    mcp = HalC2.Mcp.credentials(state.thread_id) || Process.get(@mcp, [])
-    Process.put(@mcp, mcp)
+    # One revoked since is kept from the next MC by `revoked/2`. Only this program's
+    # own save counts: one before a relaunch may hold a credential rotated away.
+    mcp =
+      case {HalC2.Mcp.credentials(state.thread_id), Process.get(@mcp)} do
+        {nil, {^dir, kept}} -> kept
+        {nil, _other} -> []
+        {credentials, _} -> credentials
+      end
+
+    Process.put(@mcp, {dir, mcp})
 
     snapshot = %{
       format: @format,
@@ -349,8 +361,9 @@ defmodule HalC2.Subprocess.Durable do
   program: what timers it held are gone, so what they guarded runs now.
   """
   def restored(state, field, channel, snapshot) do
-    HalC2.Mcp.restore(snapshot.mcp)
-    Process.put(@mcp, snapshot.mcp)
+    mcp = unrevoked(snapshot.mcp, snapshot.dir)
+    HalC2.Mcp.restore(mcp)
+    Process.put(@mcp, {snapshot.dir, mcp})
 
     if turn = state[:turn],
       do: HalC2.Orchestration.TurnWatch.claim(state.thread_id, turn.ids.run)
@@ -364,6 +377,35 @@ defmodule HalC2.Subprocess.Durable do
     # `text_at` is the old VM's monotonic time, which means nothing here: kept, it would
     # hold back every paragraph until this VM had been up as long as that one.
     state |> Map.put(field, channel) |> Map.put(:flush_timer, nil) |> Map.delete(:text_at)
+  end
+
+  @doc """
+  `HalC2.Mcp` revoked `tokens` of `thread_id`: none is restored with its programs
+  (`restored/4`). The save a program's credentials are restored from can come after
+  the revocation, from what the save before it held (`save/3`), so the revocation is
+  kept on disk beside it, where no shutdown order can lose it.
+  """
+  def revoked(_thread_id, []), do: :ok
+
+  def revoked(thread_id, tokens) do
+    prefix = hash(thread_id) <> "-"
+
+    for dir <- dirs(),
+        String.starts_with?(Path.basename(dir), prefix),
+        do: File.write(Path.join(dir, "revoked"), Enum.map(tokens, &[&1, ?\n]), [:append])
+
+    :ok
+  end
+
+  defp unrevoked(credentials, dir) do
+    case File.read(Path.join(dir, "revoked")) do
+      {:ok, text} ->
+        revoked = MapSet.new(String.split(text, "\n", trim: true))
+        Enum.reject(credentials, fn {token, _caller, _at} -> MapSet.member?(revoked, token) end)
+
+      {:error, _} ->
+        credentials
+    end
   end
 
   @doc """
