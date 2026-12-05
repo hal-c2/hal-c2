@@ -1078,7 +1078,8 @@ pub fn register(steps: &mut Steps) {
             .unwrap_or_default();
         let lines: Vec<&str> = words.lines().filter(|l| !l.is_empty()).collect();
         expect!(
-            lines.first().is_some_and(|l| l.starts_with("About ")) && lines.get(1) == Some(&"What to do."),
+            lines.first().is_some_and(|l| l.starts_with("About "))
+                && lines.get(1) == Some(&"What to do."),
             "hovering says \"{tip}\""
         );
         Ok(())
@@ -2689,26 +2690,22 @@ fn register_slow(steps: &mut Steps) {
                             .map(|item| chip.text_of(w, item, property))
                     };
                     shown("connectionNoticeIcon", "name").as_deref() == Some(icon.as_str())
-                        && shown("connectionNoticeStatus", "text").as_deref()
-                            == Some(word.as_str())
+                        && shown("connectionNoticeStatus", "text").as_deref() == Some(word.as_str())
                 },
                 describe_toasts,
             )
         },
     );
-    steps.step(
-        &format!("hovering it says {Q} and {Q}"),
-        |world, c, _| {
-            let chip = slow_chip(world)?;
-            let notice = chip.item(world, "connectionNotice")?;
-            let tip = chip.text_of(world, notice, "tip");
-            expect!(
-                tip.contains(&c[0]) && tip.contains(&c[1]),
-                "hovering says \"{tip}\""
-            );
-            Ok(())
-        },
-    );
+    steps.step(&format!("hovering it says {Q} and {Q}"), |world, c, _| {
+        let chip = slow_chip(world)?;
+        let notice = chip.item(world, "connectionNotice")?;
+        let tip = chip.text_of(world, notice, "tip");
+        expect!(
+            tip.contains(&c[0]) && tip.contains(&c[1]),
+            "hovering says \"{tip}\""
+        );
+        Ok(())
+    });
     steps.step(&format!("no toast says {Q}"), |world, c, _| {
         let toasts = world.state("toasts");
         let said = toasts["items"]
@@ -2724,9 +2721,8 @@ fn register_slow(steps: &mut Steps) {
         |world, _, _| {
             world.wait_for_with(
                 |w| {
-                    slow_warning(w).is_some_and(|t| {
-                        t["requests"].as_array().is_some_and(|r| r.len() == 2)
-                    })
+                    slow_warning(w)
+                        .is_some_and(|t| t["requests"].as_array().is_some_and(|r| r.len() == 2))
                 },
                 describe_toasts,
             )?;
