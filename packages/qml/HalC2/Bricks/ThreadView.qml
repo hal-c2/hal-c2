@@ -181,7 +181,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         height: visible ? problemRow.implicitHeight + 16 : 0
-        visible: view.unreachable && !view.connectionReported && !((Shell.state.threadComputer?.kind ?? "").length > 0)
+        visible: view.unreachable && !view.connectionReported && (Shell.state.threadComputer ?? null) === null
         color: Qt.alpha(Theme.palette.color("warning", "#f59e0b"), 0.1)
 
         // The warning hue is the stripe; the sentence is the theme's text,
