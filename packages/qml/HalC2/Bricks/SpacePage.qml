@@ -701,6 +701,10 @@ Rectangle {
                 listNumbers: model.listNumbers ?? 0
                 markdownTail: model.markdownTail ?? ""
                 markdownBelow: model.markdownBelow ?? ""
+                revision: model.revision ?? 0
+                editSummary: model.editSummary ?? ""
+                conflictText: model.conflictText ?? ""
+                conflictSummary: model.conflictSummary ?? ""
                 readOnly: page.trashed
                 previousId: index > 0 ? Spaces.blocks.get(index - 1).id : ""
                 beforePreviousId: index > 1 ? Spaces.blocks.get(index - 2).id : ""

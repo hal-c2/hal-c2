@@ -47,6 +47,14 @@ defmodule HalC2.SpacePropTest do
   - an image has its file exactly as long as its entity exists, whatever shows it: a page
     or block going takes no image with it, and an image going leaves its blocks in place;
     a trashed image cannot be placed, and only a trashed image can be deleted;
+  - a block's revision is 1 when made and one more for each command that changes it; a
+    text edit made from an older revision (or with other words as its base) merges onto
+    the words there (`HalC2.Space.Merge`), and one that cannot merge writes nothing of
+    the block's but its writer's words as the block's one conflict, or is refused without
+    being kept while a conflict is waiting; words the block's kind cannot take are refused
+    before any merge; a person's text edit that lands and a restore that writes the block
+    settle its conflict, an agent's text edit that lands leaves it waiting as it was, and
+    only a block with a conflict can be settled.
   - a page's links, the Space's dead links and a search are read from the pages as they
     stand through every edit, move, trash, restore and delete: a wikilink finds the page
     of its title, ignoring case and never in code, and is dead while that page is missing
@@ -59,7 +67,7 @@ defmodule HalC2.SpacePropTest do
   use PropCheck.StateM
 
   alias HalC2.{Space, StreamState, Streams}
-  alias HalC2.Space.{Blocks, Chart, Decks, ImageFile, Schedule}
+  alias HalC2.Space.{Blocks, Chart, Decks, ImageFile, Merge, Schedule}
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -71,6 +79,8 @@ defmodule HalC2.SpacePropTest do
   @decks ~w(d1 d2 d3)
   @slides ~w(s1 s2 s3 s4)
   @images ~w(i1 i2 i3)
+  # The kinds of block whose text an edit may write.
+  @worded ~w(paragraph checklist bullet numbered heading callout code footnote image)
   # Texts with wikilinks, each to `{folded title, label}`; the one in code is no link.
   @wikilinks %{
     "[[Page p2]]" => [{"page p2", "Page p2"}],
@@ -177,6 +187,9 @@ defmodule HalC2.SpacePropTest do
   # sites: page => %{shown, behind}, `shown` being what `view/2` said when it published.
   # images: name => %{trashed}. ran: the blocks a page's update has written, which a
   # delete may first stamp as its deleter's (the model does not hold who wrote last).
+  # Every block also has its `rev` as `{least, most}`, since a move to where it is and a
+  # restore may or may not write it again for an order key the model does not hold, its
+  # `conflict` (nil or `{writer, words}`) and the `origin` of its last text edit.
   def initial_state do
     %{
       pages: %{},
@@ -295,6 +308,22 @@ defmodule HalC2.SpacePropTest do
             {2, {:call, __MODULE__, :edit_table, [elements(blocks), elements(~w(x y))]}},
             {2,
              {:call, __MODULE__, :replace_chart, [elements(blocks), elements(pages), title()]}},
+            # While a conflict waits, edits to its block are what may settle it or not.
+            {if(conflicted?(s), do: 10, else: 6),
+             {:call, __MODULE__, :coedit,
+              [
+                if(conflicted?(s),
+                  do: frequency([{3, conflicted(s, blocks)}, {1, worded(s, blocks)}]),
+                  else: worded(s, blocks)
+                ),
+                elements([:current, :stale, :ahead]),
+                oneof([nil, :current, "x y"]),
+                elements(["x y", "x z", "w y", "w z"]),
+                elements(~w(user agent))
+              ]}},
+            {if(conflicted?(s), do: 10, else: 1),
+             {:call, __MODULE__, :resolve_conflict,
+              [conflicted(s, blocks), oneof([nil, "x y", "w z"])]}},
             {1, {:call, __MODULE__, :delete_block, [elements(blocks)]}},
             {2, {:call, __MODULE__, :add_comment, [elements(@comments), elements(blocks)]}}
           ]
@@ -370,6 +399,24 @@ defmodule HalC2.SpacePropTest do
   defp generated_of(s, page),
     do: Enum.find(Map.get(s.order, page, []), &(s.blocks[&1].kind == "generated"))
 
+  # Mostly a block with a conflict waiting, sometimes one without.
+  defp conflicted(s, blocks) do
+    case for {block, %{conflict: {_, _}}} <- s.blocks, do: block do
+      [] -> elements(blocks)
+      waiting -> frequency([{3, elements(waiting)}, {1, elements(blocks)}])
+    end
+  end
+
+  defp conflicted?(s), do: Enum.any?(s.blocks, fn {_, block} -> block.conflict end)
+
+  # Mostly a block that takes words, sometimes any.
+  defp worded(s, blocks) do
+    case for {block, %{kind: kind}} <- s.blocks, kind in @worded, do: block do
+      [] -> elements(blocks)
+      worded -> frequency([{4, elements(worded)}, {1, elements(blocks)}])
+    end
+  end
+
   defp parent([]), do: nil
   defp parent(pages), do: frequency([{1, nil}, {3, elements(pages)}])
   # Mostly a page in the trash itself, sometimes one that is not.
@@ -431,7 +478,14 @@ defmodule HalC2.SpacePropTest do
       do: Map.has_key?(s.pages, name)
 
   def precondition(s, {:call, _, cmd, [name | _]})
-      when cmd in [:set_checked, :edit_block, :edit_table, :delete_block],
+      when cmd in [
+             :set_checked,
+             :edit_block,
+             :edit_table,
+             :delete_block,
+             :coedit,
+             :resolve_conflict
+           ],
       do: Map.has_key?(s.blocks, name)
 
   def precondition(s, {:call, _, cmd, [name]}) when cmd in [:resolve_comment, :reopen_comment],
@@ -483,7 +537,26 @@ defmodule HalC2.SpacePropTest do
 
   def postcondition(s, {:call, _, cmd, args}, {reply, events, snapshot, ordered}) do
     {expected, next, writes} = with_sites(s, cmd, args)
-    reply == expected and events in writes and snapshot == snapshot(next) and ordered
+
+    reply == expected and events in writes and snapshot == fit(snapshot(next), snapshot) and
+      ordered
+  end
+
+  # The model with each block's revision as the Space has it, where that is one the model
+  # allows.
+  defp fit(model, real) do
+    blocks =
+      Map.new(model.blocks, fn {name, %{rev: {least, most}} = block} ->
+        case real.blocks[name] do
+          %{rev: rev} when is_integer(rev) and rev >= least and rev <= most ->
+            {name, %{block | rev: rev}}
+
+          _ ->
+            {name, block}
+        end
+      end)
+
+    %{model | blocks: blocks}
   end
 
   # A command as `step/3` says, then its sites following what it did to their pages,
@@ -641,6 +714,7 @@ defmodule HalC2.SpacePropTest do
           chart: nil
         }
 
+        block = made(block)
         block = if kind == "footnote", do: Map.put(block, :label, "1"), else: block
 
         order = place(s.order[page], after_id, name)
@@ -664,7 +738,9 @@ defmodule HalC2.SpacePropTest do
         {:not_found, s, 0}
 
       true ->
-        block = %{page: page, kind: "chart", checked: false, text: summary(title), chart: title}
+        block =
+          made(%{page: page, kind: "chart", checked: false, text: summary(title), chart: title})
+
         order = place(s.order[page], after_id, name)
 
         {:ok,
@@ -681,10 +757,17 @@ defmodule HalC2.SpacePropTest do
     block = s.blocks[name]
 
     cond do
-      block.kind != "chart" or block.page != page -> {:not_found, s, 0}
-      not live?(s, page) -> {:trashed, s, 0}
-      block.chart == title -> {:ok, s, 0}
-      true -> {:ok, put_in(s.blocks[name], %{block | chart: title, text: summary(title)}), 1}
+      block.kind != "chart" or block.page != page ->
+        {:not_found, s, 0}
+
+      not live?(s, page) ->
+        {:trashed, s, 0}
+
+      block.chart == title ->
+        {:ok, s, 0}
+
+      true ->
+        {:ok, put_in(s.blocks[name], bumped(%{block | chart: title, text: summary(title)})), 1}
     end
   end
 
@@ -704,8 +787,9 @@ defmodule HalC2.SpacePropTest do
       true ->
         order = place(List.delete(s.order[page], name), after_id, name)
         # A block moved to where it is gets a new key between the same neighbours.
-        writes = if order == s.order[page], do: [0, 1], else: 1
-        {:ok, put_in(s.order[page], order), writes}
+        {writes, rev} = if order == s.order[page], do: {[0, 1], &maybe/1}, else: {1, &bump/1}
+        next = update_in(put_in(s.order[page], order).blocks[name].rev, rev)
+        {:ok, next, writes}
     end
   end
 
@@ -716,7 +800,7 @@ defmodule HalC2.SpacePropTest do
       not live?(s, block.page) -> {:trashed, s, 0}
       block.kind != "checklist" -> {:invalid, s, 0}
       block.checked == checked -> {:ok, s, 0}
-      true -> {:ok, put_in(s.blocks[name].checked, checked), 1}
+      true -> {:ok, put_in(s.blocks[name], bumped(%{block | checked: checked})), 1}
     end
   end
 
@@ -735,6 +819,7 @@ defmodule HalC2.SpacePropTest do
       |> then(&if(alert == :keep, do: &1, else: Map.put(&1, :alert, alert)))
       |> then(&if(&1[:alert] == nil, do: Map.delete(&1, :alert), else: &1))
       |> then(&if(label, do: Map.put(&1, :label, label), else: &1))
+      |> then(&if(text, do: %{&1 | conflict: nil, origin: "user"}, else: &1))
 
     cond do
       not live?(s, block.page) -> {:trashed, s, 0}
@@ -748,7 +833,57 @@ defmodule HalC2.SpacePropTest do
       checked != nil and block.kind != "checklist" -> {:invalid, s, 0}
       level != nil and block.kind != "heading" -> {:invalid, s, 0}
       next == block -> {:ok, s, 0}
-      true -> {:ok, put_in(s.blocks[name], next), 1}
+      true -> {:ok, put_in(s.blocks[name], bumped(next)), 1}
+    end
+  end
+
+  # A text edit made from `base` (the block's revision, the one before it, or one it has
+  # not reached) and `base_text` (none, the words there, or "x y") by `writer`. Only a
+  # person's edit that lands settles a waiting conflict; an agent's leaves it.
+  defp step(s, :coedit, [name, base, base_text, text, writer]) do
+    block = s.blocks[name]
+    base_text = if base_text == :current, do: block.text, else: base_text
+
+    cond do
+      not live?(s, block.page) ->
+        {:trashed, s, 0}
+
+      # None of the words is a table's Markdown, and the rest take no words.
+      block.kind in ~w(chart generated table divider details_end) ->
+        {:invalid, s, 0}
+
+      true ->
+        case words(block, base, base_text, text) do
+          {:ok, words} ->
+            conflict = if writer == "user", do: nil, else: block.conflict
+            next = %{block | text: words, conflict: conflict, origin: writer}
+
+            if next == block,
+              do: {:ok, s, 0},
+              else: {:ok, put_in(s.blocks[name], bumped(next)), 1}
+
+          :conflict when block.conflict != nil ->
+            {:conflict, s, 0}
+
+          :conflict ->
+            {:conflict, put_in(s.blocks[name].conflict, {writer, text}), 1}
+        end
+    end
+  end
+
+  defp step(s, :resolve_conflict, [name, text]) do
+    block = s.blocks[name]
+
+    cond do
+      not live?(s, block.page) ->
+        {:trashed, s, 0}
+
+      block.conflict == nil ->
+        {:invalid, s, 0}
+
+      true ->
+        next = %{block | text: text || block.text, conflict: nil, origin: "user"}
+        {:ok, put_in(s.blocks[name], bumped(next)), 1}
     end
   end
 
@@ -759,7 +894,7 @@ defmodule HalC2.SpacePropTest do
       not live?(s, block.page) -> {:trashed, s, 0}
       block.kind != "table" -> {:invalid, s, 0}
       block.text == table_text(cell) -> {:ok, s, 0}
-      true -> {:ok, put_in(s.blocks[name].text, table_text(cell)), 1}
+      true -> {:ok, put_in(s.blocks[name], bumped(%{block | text: table_text(cell)})), 1}
     end
   end
 
@@ -776,7 +911,8 @@ defmodule HalC2.SpacePropTest do
           comments: Map.drop(s.comments, comments)
       }
 
-      writes = if name in s.ran, do: [1, 2], else: [1]
+      # Only a run or the agent's text edit leaves a block last written by someone else.
+      writes = if name in s.ran or s.blocks[name].origin == "agent", do: [1, 2], else: [1]
       {:ok, next, Enum.map(writes, &(&1 + length(comments)))}
     else
       {:trashed, s, 0}
@@ -846,14 +982,38 @@ defmodule HalC2.SpacePropTest do
     if live?(s, page) do
       now = s.order[page] -- List.wrap(kept)
       gone = now -- order
-      changed = for name <- order, s.blocks[name] != blocks[name], do: name
+
+      # A block with a conflict is written whatever it says, which settles the conflict.
+      changed =
+        for name <- order,
+            s.blocks[name] == nil or content(s.blocks[name]) != content(blocks[name]) or
+              s.blocks[name].conflict != nil,
+            do: name
+
       moved = if now -- gone == order -- (order -- now), do: 0, else: 1
       least = length(gone) + length(changed)
       most = length(Enum.uniq(now ++ order))
 
+      # A block brought back is the version's, a revision on; a block there keeps its
+      # origin, and is a revision on when written (maybe, for its order key alone).
+      restored =
+        Map.new(order, fn name ->
+          saved = blocks[name]
+
+          case s.blocks[name] do
+            nil ->
+              {name, bumped(%{saved | conflict: nil})}
+
+            now ->
+              block = %{saved | rev: now.rev, conflict: nil, origin: now.origin}
+
+              {name, if(name in changed, do: bumped(block), else: update_in(block.rev, &maybe/1))}
+          end
+        end)
+
       next = %{
         s
-        | blocks: s.blocks |> Map.drop(gone) |> Map.merge(blocks),
+        | blocks: s.blocks |> Map.drop(gone) |> Map.merge(restored),
           order: %{s.order | page => order ++ List.wrap(kept)}
       }
 
@@ -880,6 +1040,7 @@ defmodule HalC2.SpacePropTest do
 
       true ->
         {name, block} = released({generated_of(s, page), s.blocks[generated_of(s, page)]})
+        block = bumped(block)
         {:ok, %{put_in(s.pages[page].update, false) | blocks: %{s.blocks | name => block}}, 2}
     end
   end
@@ -891,11 +1052,16 @@ defmodule HalC2.SpacePropTest do
       not live?(s, page) ->
         {:trashed, s, 0}
 
+      # The same words by the same writer write nothing; the model does not hold whether
+      # someone moved it since.
       Map.has_key?(s.blocks, name) ->
-        {:ok, %{put_in(s.blocks[name].text, text) | ran: [name | s.ran]}, [0, 1, 2]}
+        block = s.blocks[name]
+        rev = if block.text == text, do: maybe(block.rev), else: bump(block.rev)
+        next = put_in(s.blocks[name], %{block | text: text, rev: rev})
+        {:ok, %{next | ran: [name | s.ran]}, [0, 1, 2]}
 
       true ->
-        block = %{page: page, kind: "generated", checked: false, text: text, chart: nil}
+        block = made(%{page: page, kind: "generated", checked: false, text: text, chart: nil})
 
         {:ok,
          %{
@@ -1064,7 +1230,7 @@ defmodule HalC2.SpacePropTest do
         {:trashed, s, 0}
 
       true ->
-        block = %{page: page, kind: "image", checked: false, text: name, chart: nil}
+        block = made(%{page: page, kind: "image", checked: false, text: name, chart: nil})
         order = s.order[page] ++ [name]
 
         {:ok,
@@ -1080,6 +1246,27 @@ defmodule HalC2.SpacePropTest do
   defp step(s, :restart, []), do: {:ok, s, 0}
 
   defp summary(title), do: Chart.summary(chart(title))
+
+  # A new block: its first revision, no conflict, and no text edit yet.
+  defp made(block), do: Map.merge(block, %{rev: {1, 1}, conflict: nil, origin: nil})
+
+  defp bumped(block), do: update_in(block.rev, &bump/1)
+  defp bump({least, most}), do: {least + 1, most + 1}
+  defp maybe({least, most}), do: {least, most + 1}
+
+  # What a block says, apart from its revision, conflict and who edited its text last.
+  defp content(block), do: Map.drop(block, [:rev, :conflict, :origin])
+
+  # The words a text edit from `base` leaves on the block, or `:conflict`.
+  defp words(block, base, base_text, text) do
+    cond do
+      text == block.text -> {:ok, text}
+      base == :current and base_text in [nil, block.text] -> {:ok, text}
+      base == :ahead -> :conflict
+      is_binary(base_text) -> Merge.merge(base_text, block.text, text)
+      true -> :conflict
+    end
+  end
 
   # A run's words, one paragraph here, as the block they read as with no update.
   defp released({name, %{kind: "generated"} = block}),
@@ -1319,6 +1506,30 @@ defmodule HalC2.SpacePropTest do
     act(&Space.edit_block(&1, id(name), changes))
   end
 
+  # The base revision is read from the block as it is, the model holding only its range.
+  def coedit(name, base, base_text, text, writer) do
+    block = Streams.get(stream(), "block", id(name))
+    revision = Blocks.revision(block)
+    base_text = if base_text == :current, do: block["text"], else: base_text
+
+    base =
+      case base do
+        :current -> revision
+        :stale -> revision - 1
+        :ahead -> revision + 1
+      end
+
+    changes = %{"text" => text, "baseRevision" => base}
+    changes = if base_text, do: Map.put(changes, "baseText", base_text), else: changes
+    writer = if writer == "agent", do: Space.agent("thread-1"), else: Space.user()
+    act(&Space.edit_block(&1, id(name), changes, writer))
+  end
+
+  def resolve_conflict(name, text) do
+    resolution = if text, do: %{"text" => text}, else: %{}
+    act(&Space.resolve_block_conflict(&1, id(name), resolution))
+  end
+
   def edit_table(name, cell) do
     edit = %{"type" => "setCell", "row" => 0, "column" => 0, "text" => cell}
     act(&Space.edit_table(&1, id(name), edit))
@@ -1554,7 +1765,11 @@ defmodule HalC2.SpacePropTest do
              kind: block["kind"],
              checked: block["checked"],
              text: block["text"],
-             chart: block["chart"]["title"]
+             chart: block["chart"]["title"],
+             rev: block["revision"],
+             conflict:
+               block["conflict"] && {block["conflict"]["by"]["type"], block["conflict"]["text"]},
+             origin: block["editOrigin"]
            }
            |> then(&if(block["level"], do: Map.put(&1, :level, block["level"]), else: &1))
            |> then(&if(block["depth"], do: Map.put(&1, :depth, block["depth"]), else: &1))
