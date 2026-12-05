@@ -44,6 +44,7 @@ set(hal_c2_bricks_qml_files
     ShellChevron.qml
     ShellComboBox.qml
     ShellIcon.qml
+    StatusIcon.qml
     QrCode.qml
     ShellSplitButton.qml
     ShellMenu.qml

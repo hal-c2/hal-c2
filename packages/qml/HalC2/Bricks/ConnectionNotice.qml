@@ -3,44 +3,147 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
 
-// The window's connection to its environment while it is not live
-// (ConnectionHealthController publishes `connection`), as an icon and a word:
-// connecting, reconnecting, offline, needs pairing, or blocked, or a server
-// behind this app. Hovering says what is going on; clicking opens a panel
-// with a sentence on it and what the user can do. A reconnect still settling
-// shows nothing. Children go in the panel's row of actions.
+// What the window's connection is up to while it is not plainly live, as one
+// icon and a word that move while something is under way: the window's own
+// connection (ConnectionHealthController's `connection`: connecting,
+// reconnecting, offline, needs pairing, or blocked), else the active thread's
+// computer when it is another of the cluster's and down (`threadComputer`),
+// else calls the MC is slow to answer (`slowRequests`), else a server behind
+// this app. These are states, not news, so none is a toast or a banner: the
+// chip stays small until it is over. Hovering it gives a rich tooltip with
+// all of them; clicking opens a panel with what the user can do. A reconnect
+// still settling shows nothing. Children go in the panel's row of actions.
 Item {
     id: notice
 
     readonly property var model: Shell.state.connection ?? null
     readonly property var warning: model ? model.versionWarning : null
     readonly property bool troubled: model !== null && model.phase !== "connected" && model.title.length > 0 && !model.settling
+    // The active thread's computer, down; the window's own trouble speaks for it.
+    readonly property var computer: {
+        const c = Shell.state.threadComputer ?? null;
+        return c !== null && c.kind.length > 0 && !troubled ? c : null;
+    }
+    // The MC's calls that have waited too long, while the connection is up.
+    readonly property var slow: troubled ? null : Shell.state.slowRequests ?? null
+    // What the chip shows: the first of these that holds.
+    readonly property string source: troubled ? "connection" : computer !== null ? "computer" : slow !== null ? "slow" : warning !== null ? "version" : ""
+    readonly property bool shown: source.length > 0
     // Whether the panel is open: the user clicked the icon.
     property bool open: false
     default property alias actions: extra.data
-    // What hovering the icon says.
-    readonly property string tip: troubled ? model.title + (model.detail.length > 0 ? "\n" + model.detail : "") : warning ? warning.text : ""
 
-    readonly property string icon: {
-        if (!troubled)
-            return "circle-arrow-up";
-        switch (model.state) {
-        case "connecting":
-            return "circle-dashed";
-        case "retrying":
-            return "refresh-cw";
-        case "offline":
-            return "cloud";
-        case "needsPairing":
-            return "lock";
+    // The chip's word.
+    readonly property string word: {
+        switch (source) {
+        case "connection":
+            return model.status;
+        case "computer":
+            return computer.title;
+        case "slow":
+            return slow.requests.length === 1 ? qsTr("1 slow request") : qsTr("%1 slow requests").arg(slow.requests.length);
         default:
-            return "octagon-alert";
+            return qsTr("Server behind");
         }
     }
-    readonly property color tint: !troubled || model.state === "connecting" || model.state === "offline" ? Theme.palette.color("textMuted", "#a1a1aa") : model.state === "retrying" ? Theme.palette.color("warning", "#f59e0b") : Theme.palette.color("error", "#ef4444")
+
+    readonly property string icon: {
+        switch (source) {
+        case "connection":
+            switch (model.state) {
+            case "connecting":
+                return "circle-dashed";
+            case "retrying":
+                return "refresh-cw";
+            case "offline":
+                return "cloud";
+            case "needsPairing":
+                return "lock";
+            default:
+                return "octagon-alert";
+            }
+        case "computer":
+            return computer.kind === "offline" ? "server" : "refresh-cw";
+        case "slow":
+            return "timer";
+        default:
+            return "circle-arrow-up";
+        }
+    }
+    // Spinning while it tries again, breathing while it waits; still when the
+    // user has to act.
+    readonly property string motion: {
+        switch (source) {
+        case "connection":
+            return model.state === "connecting" || model.state === "retrying" ? "spin" : model.state === "offline" ? "pulse" : "none";
+        case "computer":
+            return computer.kind === "offline" ? "none" : "spin";
+        case "slow":
+            return "pulse";
+        default:
+            return "none";
+        }
+    }
+    readonly property color tint: {
+        const muted = Theme.palette.color("textMuted", "#a1a1aa");
+        const warn = Theme.palette.color("warning", "#f59e0b");
+        switch (source) {
+        case "connection":
+            return model.state === "connecting" || model.state === "offline" ? muted : model.state === "retrying" ? warn : Theme.palette.color("error", "#ef4444");
+        case "computer":
+            return computer.kind === "updating" ? Theme.palette.color("accent", "#3b82f6") : warn;
+        case "slow":
+            return warn;
+        default:
+            return muted;
+        }
+    }
+
+    function escaped(text) {
+        return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+    function faint(text) {
+        return "<font color=\"" + Theme.palette.color("textMuted", "#a1a1aa") + "\">" + escaped(text) + "</font>";
+    }
+    function section(title, detail, more) {
+        let html = "<b>" + escaped(title) + "</b>";
+        if (detail && detail.length > 0)
+            html += "<br>" + escaped(detail);
+        for (const line of more ?? [])
+            html += "<br>" + line;
+        return html;
+    }
+    // At most this many slow calls are named in the tooltip; the panel has all.
+    readonly property int tipRequests: 5
+    readonly property var slowLines: {
+        if (slow === null)
+            return [];
+        const lines = slow.requests.slice(0, tipRequests).map(r => "<tt>" + escaped(r.method) + "</tt> " + faint(r.environment + " · " + r.started));
+        if (slow.requests.length > tipRequests)
+            lines.push(faint(qsTr("and %1 more").arg(slow.requests.length - tipRequests)));
+        return lines;
+    }
+
+    // What hovering the chip says, every state that holds, as rich text.
+    readonly property string tip: {
+        const parts = [];
+        if (troubled) {
+            const more = model.state === "retrying" || model.state === "offline" ? [faint(qsTr("What was loaded stays readable until the connection returns."))] : [];
+            parts.push(section(model.title, model.detail, more));
+        }
+        if (computer !== null)
+            parts.push(section(computer.title, computer.detail, computer.canReconnect || computer.canDisconnect ? [faint(qsTr("Click for what you can do."))] : []));
+        if (slow !== null)
+            parts.push(section(slow.title, slow.description, slowLines));
+        if (warning !== null)
+            parts.push(section(qsTr("Server behind"), warning.text, []));
+        return parts.join("<br><br>");
+    }
+    // The same, plain, for assistive technology.
+    readonly property string plainTip: troubled ? model.title + (model.detail.length > 0 ? "\n" + model.detail : "") : computer !== null ? computer.title : slow !== null ? slow.title + "\n" + slow.description : warning ? warning.text : ""
 
     objectName: "connectionNotice"
-    visible: troubled || warning !== null
+    visible: shown
     onVisibleChanged: if (!visible)
         open = false
     anchors.horizontalCenter: parent.horizontalCenter
@@ -57,7 +160,7 @@ Item {
         implicitWidth: chipRow.implicitWidth + 20
         implicitHeight: chipRow.implicitHeight + 10
         hoverEnabled: true
-        Accessible.name: notice.tip
+        Accessible.name: notice.plainTip
         onClicked: notice.open = !notice.open
 
         ToolTip.visible: hovered && !notice.open
@@ -78,16 +181,17 @@ Item {
                 anchors.centerIn: parent
                 spacing: Theme.space.sm
 
-                ShellIcon {
+                StatusIcon {
                     objectName: "connectionNoticeIcon"
                     name: notice.icon
                     size: Theme.icon.md
                     color: notice.tint
+                    motion: notice.motion
                 }
 
                 Label {
                     objectName: "connectionNoticeStatus"
-                    text: notice.troubled ? notice.model.status : qsTr("Server behind")
+                    text: notice.word
                     font.pixelSize: Theme.type.meta.size
                     color: Theme.palette.color("text", "#e4e4e7")
                 }
@@ -105,7 +209,7 @@ Item {
         visible: notice.open
         radius: Theme.radiusMd
         color: Theme.palette.color("surfaceOverlay", "#18181b")
-        border.color: Theme.palette.color(notice.troubled ? "warning" : "border", notice.troubled ? "#f59e0b" : "#27272a")
+        border.color: notice.source === "version" ? Theme.palette.color("border", "#27272a") : notice.tint
         border.width: 1
 
         ColumnLayout {
@@ -118,8 +222,8 @@ Item {
             Label {
                 objectName: "connectionNoticeTitle"
                 Layout.fillWidth: true
-                visible: notice.troubled
-                text: notice.model ? notice.model.title : ""
+                visible: text.length > 0
+                text: notice.source === "connection" ? notice.model.title : notice.source === "computer" ? notice.computer.title : notice.source === "slow" ? notice.slow.title : ""
                 font.weight: Font.DemiBold
                 font.pixelSize: Theme.type.body.size
                 color: Theme.palette.color("text", "#e4e4e7")
@@ -130,7 +234,7 @@ Item {
                 objectName: "connectionNoticeDetail"
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: notice.troubled ? notice.model.detail : notice.warning ? notice.warning.text : ""
+                text: notice.source === "connection" ? notice.model.detail : notice.source === "computer" ? notice.computer.detail : notice.source === "slow" ? notice.slow.description : notice.warning ? notice.warning.text : ""
                 font.pixelSize: Theme.type.meta.size
                 color: Theme.palette.color("textMuted", "#a1a1aa")
                 wrapMode: Text.Wrap
@@ -147,9 +251,38 @@ Item {
                 wrapMode: Text.Wrap
             }
 
+            // Each slow call by its method, environment and when it started.
+            Repeater {
+                model: notice.source === "slow" ? notice.slow.requests : []
+
+                delegate: RowLayout {
+                    id: request
+
+                    required property var modelData
+
+                    objectName: "connectionSlowRequest"
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: request.modelData.method
+                        font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
+                        font.pixelSize: Theme.type.meta.size
+                        color: Theme.palette.color("text", "#e4e4e7")
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        text: request.modelData.environment + " · " + request.modelData.started
+                        font.pixelSize: Theme.type.meta.size
+                        color: Theme.palette.color("textMuted", "#a1a1aa")
+                    }
+                }
+            }
+
             ServerUpdateAction {
                 Layout.fillWidth: true
-                visible: offered && !notice.troubled && notice.warning !== null
+                visible: offered && notice.source === "version"
                 environmentId: notice.warning ? (notice.warning.environmentId ?? "") : ""
                 label: qsTr("Update server")
             }
@@ -202,6 +335,25 @@ Item {
                 }
 
                 ShellButton {
+                    objectName: "threadComputerReconnect"
+                    visible: notice.source === "computer" && notice.computer.canReconnect
+                    text: qsTr("Reconnect")
+                    onClicked: Shell.dispatch("threadComputer.reconnect", {
+                        environmentId: notice.computer.environmentId
+                    })
+                }
+
+                ShellButton {
+                    objectName: "threadComputerDisconnect"
+                    subtle: true
+                    visible: notice.source === "computer" && notice.computer.canDisconnect
+                    text: qsTr("Disconnect")
+                    onClicked: Shell.dispatch("threadComputer.disconnect", {
+                        environmentId: notice.computer.environmentId
+                    })
+                }
+
+                ShellButton {
                     objectName: "connectionCopyTraceId"
                     subtle: true
                     visible: notice.troubled && notice.model.traceId.length > 0
@@ -219,7 +371,7 @@ Item {
                 ShellButton {
                     objectName: "connectionDismissWarning"
                     subtle: true
-                    visible: !notice.troubled && notice.warning !== null
+                    visible: notice.source === "version"
                     text: qsTr("Dismiss")
                     onClicked: Shell.dispatch("connection.dismissVersionWarning")
                 }

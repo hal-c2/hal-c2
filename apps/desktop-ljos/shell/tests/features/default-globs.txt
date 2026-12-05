@@ -359,8 +359,8 @@ connections/connection-health.feature:A dropped connection retries*
 connections/connection-health.feature:A dropped connection is reported once*
 connections/connection-health.feature:A shell of the user's that uses the built-in layout*
 connections/connection-health.feature:A request the MC has not answered within 15 seconds*
-connections/connection-health.feature:The slow-request warning lists*
-connections/connection-health.feature:Answered requests leave the slow-request warning*
+connections/connection-health.feature:The slow-request status lists*
+connections/connection-health.feature:Answered requests leave the slow-request status*
 connections/connection-health.feature:Updating a provider or the server is reported as slow*
 connections/connection-health.feature:Pull request lookups and live subscriptions*
 connections/connection-health.feature:A thread on a computer that stays unavailable*

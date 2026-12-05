@@ -1,18 +1,22 @@
-//! The "Some requests are slow" warning, desktop-qt's SlowRequestController
-//! (SlowRequests.h holds the rules): a toast that stays while any of the MC's
-//! calls has waited too long for its answer, and closes once none does. Its
-//! "Show requests" lists each by its method and environment and when it
-//! started. No state of its own: the warning is a toast.
+//! The "Some requests are slow" status, mobile-qt's SlowRequestController
+//! (SlowRequests.h holds the rules): `slowRequests` is set while any of the
+//! MC's calls has waited too long for its answer, and cleared once none does.
+//! The window's status chip (ConnectionNotice) shows it as an icon, its
+//! tooltip listing each call by its method and environment and when it
+//! started. Not a toast: it would nag while the user can do nothing.
 
 use chrono::{Local, TimeZone};
 use ljos::prelude::Engine;
 
-use crate::controller::{self, Controller, Init, Me};
+use serde_json::json;
+
+use crate::bridge::Bridge;
+use crate::controller::{Controller, Init, Me};
 use crate::controllers::sidebar::now_ms;
-use crate::controllers::toasts::{Action, Row, Toasts};
 use crate::json::Json;
 use crate::mc::CallEvent;
 
+const KEY: &str = "slowRequests";
 const TITLE: &str = "Some requests are slow";
 
 /// The calls that have waited too long. Told when a call starts and ends and
@@ -144,10 +148,9 @@ pub fn started_text(started_at_ms: i64) -> String {
 
 pub struct SlowRequests {
     me: Me<SlowRequests>,
+    bridge: Bridge,
     requests: Waiting,
     timer: Option<crate::schedule::Schedule>,
-    toast: String,
-    shown: bool,
 }
 
 impl Controller for SlowRequests {
@@ -159,10 +162,9 @@ impl Controller for SlowRequests {
         }));
         SlowRequests {
             me: init.me,
+            bridge: init.bridge,
             requests: Waiting::default(),
             timer: None,
-            toast: String::new(),
-            shown: false,
         }
     }
 
@@ -241,91 +243,32 @@ impl SlowRequests {
         }
     }
 
+    /// `slowRequests`: null while none is slow, else {title, description,
+    /// requests: [{id, method, environment, started}]}, which the window's
+    /// status chip shows.
     fn publish(&mut self, engine: &Engine) {
-        if self.requests.slow().is_empty() {
-            if !self.toast.is_empty() {
-                let toast = std::mem::take(&mut self.toast);
-                Self::toasts(engine, |t, engine| t.dismiss(engine, &toast));
-            }
-            self.shown = false;
-            return;
-        }
-        let me = self.me.clone();
-        let toggle = |shown: bool| {
-            let me = me.clone();
-            Action::new(
-                if shown {
-                    "Hide requests"
-                } else {
-                    "Show requests"
-                },
-                move |engine| {
-                    me.run_after(engine, |c, engine| {
-                        c.shown = !c.shown;
-                        c.publish(engine);
-                    })
-                },
-            )
-            .keeping_toast()
-        };
-        let description = self.requests.description();
-        let shown = self.shown;
-        let toast = self.toast.clone();
-        // Closed by the user: the next change shows it again.
-        let replaced = !toast.is_empty()
-            && Self::toasts(engine, |t, engine| {
-                t.replace(
-                    engine,
-                    &toast,
-                    "warning",
-                    TITLE,
-                    &description,
-                    vec![toggle(shown)],
-                    0,
-                )
-            })
-            .unwrap_or(false);
-        if !replaced {
-            self.shown = false;
-            self.toast = Self::toasts(engine, |t, engine| {
-                t.show(
-                    engine,
-                    "warning",
-                    TITLE,
-                    &description,
-                    Some(toggle(false)),
-                    0,
-                )
-            })
-            .unwrap_or_default();
-        }
-        let rows: Vec<Row> = if self.shown {
-            self.requests
-                .slow()
-                .iter()
-                .map(|r| Row {
-                    id: r.id.to_string(),
-                    label: r.method.clone(),
-                    text: format!(
-                        "{} · {}",
-                        Self::environment_label(engine, &r.environment),
-                        started_text(r.started_at_ms)
-                    ),
-                    kind: "idle".into(),
-                    action: String::new(),
-                })
-                .collect()
+        let slow = self.requests.slow();
+        let value = if slow.is_empty() {
+            Json::Null
         } else {
-            Vec::new()
+            let requests: Vec<Json> = slow
+                .iter()
+                .map(|r| {
+                    json!({
+                        "id": r.id.to_string(),
+                        "method": r.method,
+                        "environment": Self::environment_label(engine, &r.environment),
+                        "started": started_text(r.started_at_ms),
+                    })
+                })
+                .collect();
+            json!({
+                "title": TITLE,
+                "description": self.requests.description(),
+                "requests": requests,
+            })
         };
-        let toast = self.toast.clone();
-        Self::toasts(engine, |t, engine| {
-            t.set_rows(engine, &toast, rows, |_, _| {})
-        });
-    }
-
-    fn toasts<R>(engine: &Engine, f: impl FnOnce(&mut Toasts, &Engine) -> R) -> Option<R> {
-        controller::with::<Toasts, _>(engine, f)
+        self.bridge.publish(engine, KEY, value);
     }
 }
 
