@@ -79,6 +79,18 @@ Feature: Editing flows as nodes
       When the user opens the Flows page
       Then the flow "Planner" says "The planner plugin is turned off."
 
+    # The list row and the open flow show `triggerError` in the warning colour
+    # (packages/qml/HalC2/Bricks/FlowsPage.qml, apps/mobile-qt/qml/HalC2/Mobile/FlowsScreen.qml);
+    # no runner proves it yet: the desktop's and phone's fake MCs have no step that sets it.
+    # flows.feature's "GitHub being unreachable shows on the flow" proves the MC's half.
+    @desktop @mobile @backlog-desktop @backlog-mobile
+    Scenario: A flow whose trigger cannot reach its source says why until it can
+      Given the environment has a flow "Triage" whose trigger says "GitHub cannot be reached: timeout"
+      When the user opens the Flows page
+      Then the flow "Triage" says "GitHub cannot be reached: timeout"
+      When the trigger of "Triage" reaches its source again
+      Then the flow "Triage" no longer says "GitHub cannot be reached: timeout"
+
   Rule: The editor shows the open flow's graph
 
     @desktop @mobile

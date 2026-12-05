@@ -39,8 +39,8 @@ pull request there opens, gains a label, or gets a new comment; its settings can
 some of those events, one label, and how often to look. It runs through this machine's `gh`
 sign-in, and every flow watching the same repository shares one look. Turning a flow on starts
 watching from now, not from what the repository already holds; turning it off and back on does
-the same. When GitHub cannot be reached, or the GitHub plugin is off, the flow's line in the
-list says why until a look succeeds again.
+the same. When GitHub cannot be reached, or the GitHub plugin is off, the flow says why, in the
+list and in the open flow, until a look succeeds again or the flow is turned off.
 
 ### Runs
 
