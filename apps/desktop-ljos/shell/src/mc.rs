@@ -163,6 +163,9 @@ pub trait Mc {
     fn wake(&self) {}
     /// Whether this device has a network; offline, a drop is not retried.
     fn set_online(&self, _online: bool) {}
+    /// How long a check of a ready connection waits for its answer
+    /// (hal_c2_mc::DEFAULT_PROBE_TIMEOUT until set; the phone's is shorter).
+    fn set_probe_timeout(&self, _timeout: std::time::Duration) {}
     /// The http(s) origin the MC was opened at, once it was.
     fn origin(&self) -> Option<String> {
         None
@@ -746,6 +749,10 @@ impl Mc for Connection {
 
     fn set_online(&self, online: bool) {
         self.client.set_online(online);
+    }
+
+    fn set_probe_timeout(&self, timeout: std::time::Duration) {
+        self.client.set_probe_timeout(timeout);
     }
 
     fn origin(&self) -> Option<String> {

@@ -822,6 +822,14 @@ impl McClient {
         self.inner.handle.set_probe_timeout(timeout);
     }
 
+    /// How long a connection check waits for an answer.
+    pub fn probe_timeout(&self) -> Duration {
+        self.state()
+            .timings
+            .probe_timeout
+            .unwrap_or(crate::core::DEFAULT_PROBE_TIMEOUT)
+    }
+
     pub fn set_steady_after(&self, after: Duration) {
         self.state().timings.steady_after = Some(after);
         self.inner.handle.set_steady_after(after);

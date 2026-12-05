@@ -293,6 +293,32 @@ pub fn environment_config(engine: &Engine) -> Map<String, Json> {
     config
 }
 
+/// What the cache kept of each environment's providers, under what
+/// arrived live meanwhile.
+fn load_kept_providers(engine: &Engine) {
+    ask_cache(
+        engine,
+        |cache, reply| cache.load_providers(reply),
+        |engine, kept: HashMap<String, Vec<Json>>| {
+            let shared = shared(engine);
+            let mut any = false;
+            {
+                // What arrived live meanwhile is newer.
+                let mut held = shared.kept_providers.borrow_mut();
+                for (environment, list) in kept {
+                    held.entry(environment).or_insert_with(|| {
+                        any = true;
+                        list
+                    });
+                }
+            }
+            if any {
+                emit(engine, &shared.config_changed);
+            }
+        },
+    );
+}
+
 /// Keeps `providers` as what `environment_id` last reported.
 fn keep_providers(engine: &Engine, environment_id: &str, providers: Option<&Json>) {
     let Some(Json::Array(list)) = providers else {
@@ -969,27 +995,10 @@ impl Controller for Workspace {
             publish(engine);
             emit(engine, &shared(engine).config_changed);
         });
-        ask_cache(
-            engine,
-            |cache, reply| cache.load_providers(reply),
-            |engine, kept: HashMap<String, Vec<Json>>| {
-                let shared = shared(engine);
-                let mut any = false;
-                {
-                    // What arrived live meanwhile is newer.
-                    let mut held = shared.kept_providers.borrow_mut();
-                    for (environment, list) in kept {
-                        held.entry(environment).or_insert_with(|| {
-                            any = true;
-                            list
-                        });
-                    }
-                }
-                if any {
-                    emit(engine, &shared.config_changed);
-                }
-            },
-        );
+        load_kept_providers(engine);
+        // A shell with no MC of its own (the phone) has no cache until a
+        // session opens it.
+        crate::on_opened(engine, |engine, _| load_kept_providers(engine));
         settings.on_device_changed(later(&self.me, Workspace::publish));
         // The environment's default actions reach every project without its
         // own.

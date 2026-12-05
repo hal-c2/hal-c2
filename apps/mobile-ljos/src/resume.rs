@@ -104,9 +104,20 @@ pub fn app_state(qt_value: i32) -> Option<AppState> {
 pub struct ResumeConnection {
     resume: Resume,
     mc: std::rc::Rc<dyn hal_c2_shell::mc::Mc>,
+    clock: std::rc::Rc<dyn Fn() -> i64>,
 }
 
 impl ResumeConnection {
+    /// The clock a stay away is measured on, in ms (the wall clock's);
+    /// scenarios stand in their own to be away a minute at once.
+    pub fn set_clock(&mut self, clock: impl Fn() -> i64 + 'static) {
+        self.clock = std::rc::Rc::new(clock);
+    }
+
+    pub fn threshold(&self) -> i64 {
+        self.resume.threshold()
+    }
+
     fn state_changed(&mut self, engine: &ljos::prelude::Engine) {
         let Ok(app) = engine.singleton::<ljos::prelude::Application>() else {
             return;
@@ -117,7 +128,7 @@ impl ResumeConnection {
         }) else {
             return;
         };
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = (self.clock)();
         if self.resume.state_changed(state, now, self.mc.is_ready()) == Decision::Reconnect {
             self.mc.reconnect();
         }
@@ -139,6 +150,7 @@ impl hal_c2_shell::controller::Controller for ResumeConnection {
         ResumeConnection {
             resume: Resume::new(),
             mc: init.mc,
+            clock: std::rc::Rc::new(|| chrono::Utc::now().timestamp_millis()),
         }
     }
 }
