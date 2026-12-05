@@ -20,6 +20,8 @@
 #   apps/server/src/orchestration-v2/ThreadPullRequestService.ts (branch discovery triggers, settled
 #     threads, other repositories, missing worktrees, stale results)
 #   apps/server/src/orchestration/PullRequestSyncReactor.ts (sweep cadence, stack auto-link)
+#   apps/server-ex/config/runtime.exs (HAL_C2_MC_NO_AUTO_ACTIONS)
+#   https://github.com/hal-c2/hal-c2/issues/984
 #   apps/server/src/pullRequest/linkedThreads.ts (pullRequests.linkedThreads)
 #   apps/server/src/pullRequest/pullRequestSyncKey.ts (checkout-scoped reference to host-level key)
 Feature: Pull requests linked to a thread
@@ -171,6 +173,21 @@ Feature: Pull requests linked to a thread
       | a turn of "t1" ends                       |
       | a checkpoint of "t1" is captured          |
       | a minute passes                           |
+
+  # A scratch MC on a copy of real data (`HAL_C2_MC_NO_AUTO_ACTIONS`) asks the
+  # host nothing on its own: its minute sweep looks nothing up, while a thread
+  # that changes is still looked up.
+  @mc
+  Scenario: An MC without automatic actions does not look for branch pull requests on its own
+    Given the MC runs without automatic actions
+    When a minute passes
+    Then the MC does not look for the pull request of the branch of "t1"
+
+  @mc
+  Scenario: An MC without automatic actions still looks for a changed thread's branch pull request
+    Given the MC runs without automatic actions
+    When the branch or worktree of "t1" is changed
+    Then the MC looks for the pull request of the branch of "t1"
 
   @mc
   Scenario: Threads on the same branch and worktree cost one branch look-up
@@ -351,6 +368,28 @@ Feature: Pull requests linked to a thread
     When the user unsettles "t1"
     And the sync sweep runs
     Then the host is asked about "acme/app#12"
+
+  # Without automatic actions the minute sweep reads nothing; a link that
+  # appears and a client's refresh still go.
+  @mc
+  Scenario: An MC without automatic actions does not poll its pull requests
+    Given the MC runs without automatic actions
+    And pull request "acme/app#12" is linked to "t1" and its last read said open
+    When the sync timer fires a minute after the last read
+    Then the host is not asked about "acme/app#12"
+
+  @mc
+  Scenario: An MC without automatic actions still reads a pull request linked to a thread
+    Given the MC runs without automatic actions
+    When a client links pull request "acme/app#12" to "t1"
+    Then the MC reads "acme/app#12" from the host and records its state on "t1"
+
+  @mc
+  Scenario: An MC without automatic actions still reads a pull request a client refreshes
+    Given the MC runs without automatic actions
+    And pull request "acme/app#12" is linked to "t1" and its last read said open
+    When a client asks to refresh "acme/app#12"
+    Then the MC reads "acme/app#12" from the host
 
   # Upstream #16761: a read anywhere that sees the state change syncs the link at
   # once; the minute sweep is only the fallback.

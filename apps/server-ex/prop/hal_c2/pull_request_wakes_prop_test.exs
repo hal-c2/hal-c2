@@ -26,6 +26,8 @@ defmodule HalC2.PullRequestWakesPropTest do
   - while the wakes are turned off (`pullRequestWakesEnabled`), no thread is woken and
     the news is not marked heard — a new link's baseline aside, as for a settled
     thread — so turning them back on tells what changed meanwhile, once;
+  - while the MC has no automatic actions (`HAL_C2_MC_NO_AUTO_ACTIONS`), the
+    same holds whatever the switch says;
   - while the links' host plugin (the bundled `github` package, both links here
     being on GitHub) is turned off, the same holds, news recorded before it went
     off included — so turning it back on tells what changed meanwhile, once;
@@ -81,6 +83,7 @@ defmodule HalC2.PullRequestWakesPropTest do
       trap_exit do
         home = HalC2.Prop.scratch_home("pull-request-wakes")
         HalC2.Prop.put_env(:settings_check_ms, nil)
+        HalC2.Prop.put_env(:auto_actions, true)
         HalC2.Prop.put_env(:bundled_plugins, [HalC2.Plugins.Bundled.Codex])
         HalC2.Prop.put_env(:bundled_packages, ["github"])
         HalC2.Prop.put_env(:bundled_packages_dir, Path.expand("../../../../plugins", __DIR__))
@@ -125,6 +128,8 @@ defmodule HalC2.PullRequestWakesPropTest do
       # The user's pull-request-wakes setting, on until turned off, and
       # whether the settings service that holds it is up to say so.
       wakes: true,
+      # Whether this MC may act on its own at all (:auto_actions).
+      auto: true,
       # The links' host plugin, on until turned off.
       plugin: true,
       settings_up: true,
@@ -150,6 +155,7 @@ defmodule HalC2.PullRequestWakesPropTest do
         {1, {:call, __MODULE__, if(state.settled, do: :unsettle, else: :settle), []}},
         {1, {:call, __MODULE__, if(state.archived, do: :unarchive, else: :archive), []}},
         {1, {:call, __MODULE__, if(state.wakes, do: :wakes_off, else: :wakes_on), []}},
+        {1, {:call, __MODULE__, if(state.auto, do: :auto_off, else: :auto_on), []}},
         {1, {:call, __MODULE__, if(state.plugin, do: :plugin_off, else: :plugin_on), []}},
         {3, run_call(state)}
       ] ++
@@ -266,6 +272,8 @@ defmodule HalC2.PullRequestWakesPropTest do
   # cannot be turned, and a restart is of a service that is up.
   def precondition(state, {:call, _, :wakes_off, []}), do: state.wakes and state.settings_up
   def precondition(state, {:call, _, :wakes_on, []}), do: not state.wakes and state.settings_up
+  def precondition(state, {:call, _, :auto_off, []}), do: state.auto
+  def precondition(state, {:call, _, :auto_on, []}), do: not state.auto
   # The plugin's switch is written through the settings too, so while the
   # service is down it cannot be turned either.
   def precondition(state, {:call, _, :plugin_off, []}), do: state.plugin and state.settings_up
@@ -328,6 +336,8 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   def next_state(state, _result, {:call, _, :wakes_off, []}), do: %{state | wakes: false}
   def next_state(state, _result, {:call, _, :wakes_on, []}), do: %{state | wakes: true}
+  def next_state(state, _result, {:call, _, :auto_off, []}), do: %{state | auto: false}
+  def next_state(state, _result, {:call, _, :auto_on, []}), do: %{state | auto: true}
   def next_state(state, _result, {:call, _, :plugin_off, []}), do: %{state | plugin: false}
   def next_state(state, _result, {:call, _, :plugin_on, []}), do: %{state | plugin: true}
   def next_state(state, _result, {:call, _, :settle, []}), do: %{state | settled: true}
@@ -434,10 +444,10 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   # Wakes off hears as a settled thread does: nothing beyond the baseline
   # above. Settings down does the same, whatever the switch was, and so does
-  # the links' host plugin being off.
+  # the links' host plugin being off, and an MC that may not act on its own.
   defp hear(state, link)
        when state.settled or state.archived or not state.wakes or not state.settings_up or
-              not state.plugin,
+              not state.plugin or not state.auto,
        do: link
 
   defp hear(state, link) when state.delegated and not state.busy, do: link
@@ -555,7 +565,7 @@ defmodule HalC2.PullRequestWakesPropTest do
         result == :quiet and wakes == [] and shown == []
 
       state.settled or state.archived or not state.wakes or not state.settings_up or
-        not state.plugin or
+        not state.plugin or not state.auto or
         state.busy or state.delegated or expected == [] ->
         result == :quiet and wakes == []
 
@@ -718,6 +728,10 @@ defmodule HalC2.PullRequestWakesPropTest do
   # The user's switch, written to the settings document as a client writes it.
   def wakes_off, do: observe(fn -> put_wakes(false) end)
   def wakes_on, do: observe(fn -> put_wakes(true) end)
+
+  # What `HAL_C2_MC_NO_AUTO_ACTIONS` sets at boot, turned here mid-run.
+  def auto_off, do: observe(fn -> Application.put_env(:hal_c2, :auto_actions, false) end)
+  def auto_on, do: observe(fn -> Application.put_env(:hal_c2, :auto_actions, true) end)
 
   defp put_wakes(on) do
     {settings, version} = HalC2.Settings.get()

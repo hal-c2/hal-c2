@@ -228,12 +228,42 @@ defmodule HalC2.Orchestration.Delegation do
   @doc "How long a `mode: \"wait\"` call waits for `timeout_ms`: 1 ms to an hour, 10 minutes by default."
   def wait_budget(timeout_ms), do: min(max(number(timeout_ms, 600_000), 1), 3_600_000)
 
-  @doc "`task_status`: a task of the caller thread `thread_id`."
-  def task_status(thread_id, task_id) do
+  @doc """
+  `task_status`: a task of the caller thread `thread_id`. With `acknowledge: true`, the
+  agent's own read, reading an ended task's result acknowledges its delivery, as
+  reading its child's answer does (`acknowledge_child_read/3`): the caller has it, and
+  is not woken for it again (hal-c2#514).
+  """
+  def task_status(thread_id, task_id, opts \\ []) do
     case status(thread_id, task_id) do
-      nil -> {:error, "task_not_found", "The task was not found for this thread."}
-      task -> {:ok, task}
+      nil ->
+        {:error, "task_not_found", "The task was not found for this thread."}
+
+      task ->
+        delivery = get_in(subagent(thread_id, task_id), ["completionDelivery", "state"])
+
+        if opts[:acknowledge] == true and task["status"] in @terminal and
+             delivery in ["pending", "delivered"] do
+          :ok =
+            resolve_delivery(%{
+              "type" => "delegated_task.completion-delivery.acknowledge",
+              "parentThreadId" => thread_id,
+              "taskId" => task_id,
+              "observedByRunId" => active_run_id(thread_id)
+            })
+        end
+
+        {:ok, task}
     end
+  end
+
+  defp active_run_id(thread_id) do
+    thread_id
+    |> stream()
+    |> StreamState.list("run")
+    |> Enum.filter(&(&1["status"] in @active))
+    |> Enum.max_by(&(&1["ordinal"] || 0), fn -> %{} end)
+    |> Map.get("id")
   end
 
   @doc """
@@ -274,9 +304,16 @@ defmodule HalC2.Orchestration.Delegation do
           by -> Map.put(interrupt, "requestedBy", by)
         end
 
-      _ = Orchestration.dispatch(interrupt)
+      # The task stays cancelled either way: what its child does next reaches no one. A
+      # child the stop did not reach is still working, and the caller is told so
+      # (hal-c2#510).
+      case {Orchestration.dispatch(interrupt), running_run(task["childThreadId"])} do
+        {{:error, reason}, %{}} ->
+          {:ok, Map.put(status(thread_id, task_id), "interruptFailed", reason)}
 
-      {:ok, status(thread_id, task_id)}
+        _ ->
+          {:ok, status(thread_id, task_id)}
+      end
     else
       :already -> {:error, "task_not_cancellable", "The task has already finished."}
       error -> error
@@ -719,11 +756,11 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
-  Whether a child's stream `child` is quiet: no run active or queued, and no background
-  work owed, which is when its task ends. Persistent monitors never finish, so they
+  Whether a child's stream `child` is quiet: no run active or queued (a wake held for
+  the user aside), and no background work owed, which is when its task ends. Persistent monitors never finish, so they
   are not owed (`BackgroundWork`).
   """
-  def quiet?(child), do: not working?(StreamState.list(child, "run")) and owed(child) == []
+  def quiet?(child), do: not working?(owed_runs(child)) and owed(child) == []
 
   @doc """
   As `quiet?/1`, except that a queued run held for the user to resume the queue
@@ -756,20 +793,55 @@ defmodule HalC2.Orchestration.Delegation do
         runs: runs
       )
 
-    pending ++ Enum.reject(background, &monitor_not_awaited?/1)
+    pending ++ Enum.filter(background, &owed_work?/1)
   end
 
-  # A monitor runs until it is stopped, so one the child did not mark as work it
-  # waits on (`hal_c2_background_wait`) is not owed: it would keep the task from
-  # ever finishing (upstream #27468). A command is still owed unmarked, since the
-  # child's answer may wait on its exit (`settle_if_quiet/1`).
-  defp monitor_not_awaited?(task) do
-    task["awaited"] != true and
-      (task["taskType"] == "monitor" or
-         (task["taskType"] == "dynamic_tool" and task["description"] == "Monitor"))
+  @doc """
+  Whether a child's background task (`HalC2.Projection.BackgroundWork`) is work its
+  delegated task waits on. A monitor runs until it is stopped, so one the child did
+  not mark as work it waits on (`hal_c2_background_wait`) is not: it would keep the
+  task from ever finishing (upstream #27468). A command is owed unmarked, since the
+  child's answer may wait on its exit (`settle_if_quiet/1`).
+  """
+  def owed_work?(task) do
+    task["awaited"] == true or
+      not (task["taskType"] == "monitor" or
+             (task["taskType"] == "dynamic_tool" and task["description"] == "Monitor"))
   end
+
+  # A run of `child_id` the provider has started and not ended.
+  defp running_run(child_id),
+    do:
+      child_id
+      |> stream()
+      |> StreamState.list("run")
+      |> Enum.find(&(&1["status"] in ~w(starting running waiting)))
 
   defp working?(runs), do: Enum.any?(runs, &(&1["status"] in @active or &1["status"] == "queued"))
+
+  # The child's runs, less the wakes held for the user: a wake the MC queued for the
+  # child (a notification such as a pull request's news, a delegated result, its
+  # provider's own wake) that a stop, a failure or a restart held waits for the user
+  # to resume or discard it, so it is not work the task owes (upstream #17028). It
+  # stays queued; the task ends from the run before it. A held message someone wrote
+  # still is: the caller hears of it (`held_queue/1`).
+  defp owed_runs(child) do
+    messages = StreamState.get(child, "message")
+    child |> StreamState.list("run") |> Enum.reject(&held_wake?(messages, &1))
+  end
+
+  defp held_wake?(messages, %{"status" => "queued", "queueHeld" => true} = run) do
+    case messages[run["userMessageId"]] do
+      %{} = message ->
+        message["notification"] != nil or message["delegatedCompletion"] != nil or
+          message["providerWake"] == true
+
+      _ ->
+        false
+    end
+  end
+
+  defp held_wake?(_messages, _run), do: false
 
   defp cut_off?(child, run),
     do:
@@ -1259,7 +1331,17 @@ defmodule HalC2.Orchestration.Delegation do
         else: {changes, {:settled, delivery, sent}}
     end)
     |> tap(&close_questions(&1, status, task["childThreadId"]))
+    |> tap(&stop_failed(&1, status, task["childThreadId"]))
   end
+
+  # A task told failed has a child that does no more work: its provider is stopped,
+  # so one that gets past the error does not go on in a checkout its caller now takes
+  # for free (hal-c2#896). Its next message starts it again. A run started since keeps
+  # it (`:busy`); that run's end is the task's again only through a new task.
+  defp stop_failed({:settled, _, _}, "failed", child) when is_binary(child),
+    do: Orchestration.release_session(child)
+
+  defp stop_failed(_settled, _status, _child), do: :ok
 
   # A task stopped short leaves no question of its subagent's open for an answer
   # nobody will act on; a finished one keeps them for the user.
@@ -1649,11 +1731,15 @@ defmodule HalC2.Orchestration.Delegation do
       runs = StreamState.list(child, "run") |> Enum.sort_by(&(&1["ordinal"] || 0))
       # Live, not recorded with the task: the branch is renamed after the worktree exists.
       thread = StreamState.get(child, "thread")[task["childThreadId"]] || %{}
-      pending = working?(runs)
+      pending = working?(owed_runs(child))
+      preparing = Enum.find(runs, &(&1["status"] == "preparing"))
 
       work_state =
         cond do
+          # Stopped partway: what it said last is not an answer (hal-c2#619).
+          task["status"] == "interrupted" -> "interrupted"
           task["status"] in @terminal -> "result_available"
+          preparing -> "preparing"
           pending -> "working"
           owed(child) != [] -> "waiting_for_children"
           true -> "working"
@@ -1678,6 +1764,7 @@ defmodule HalC2.Orchestration.Delegation do
         "worktreePath" => thread["worktreePath"],
         "branch" => thread["branch"]
       }
+      |> put_preparation(child, preparing)
       |> put_blocked(blocked, thread_id)
       |> put_next(task, blocked)
       |> put_latest(answer(child))
@@ -1687,11 +1774,30 @@ defmodule HalC2.Orchestration.Delegation do
     end
   end
 
+  # Where a child whose first turn waits on its workspace has got to, and since when:
+  # the stage its "Preparing workspace" item shows, making the worktree and then
+  # running its setup script (`Orchestration.progress_prepared/3`).
+  defp put_preparation(status, _child, nil), do: status
+
+  defp put_preparation(%{"status" => ended} = status, _child, _run) when ended in @terminal,
+    do: status
+
+  defp put_preparation(status, child, %{"id" => run_id} = run) do
+    item = StreamState.fetch(child, "turn-item", "turn-item:workspace-preparation:#{run_id}")
+
+    Map.put(status, "preparation", %{
+      "stage" => (item && item["title"]) || "Preparing workspace",
+      "since" => (item && item["updatedAt"]) || run["requestedAt"]
+    })
+  end
+
   # The child's last answer, only when it is not the summary already: said after the
   # task ended (a later turn of the child), or so far in a task still working.
   defp put_latest(status, latest) when latest in [nil, ""], do: status
   defp put_latest(%{"summary" => latest} = status, latest), do: status
   defp put_latest(status, latest), do: Map.put(status, "latestAnswer", latest)
+
+  @interrupted_next "The subagent stopped before it finished, so summary is the last thing it said, not its answer. Read its thread to see how far it got, then resume it with a message or delegate again."
 
   @running_next "Completion wakes this thread, so end your turn. Do not wait on it or poll it."
 
@@ -1874,6 +1980,9 @@ defmodule HalC2.Orchestration.Delegation do
 
   # Only while the task works on and will wake the caller when it ends: not once it
   # ended, while it waits on someone's answer, or when its wake was given up.
+  defp put_next(status, %{"status" => "interrupted"}, _blocked),
+    do: Map.put(status, "next", @interrupted_next)
+
   defp put_next(status, task, blocked) do
     if task["status"] not in @terminal and blocked == nil and
          task["completionWake"] != "settled_only" and
@@ -1939,17 +2048,54 @@ defmodule HalC2.Orchestration.Delegation do
     # The child's stream too: a request it stops on ends the wait.
     child = (subagent(thread_id, task_id) || %{})["childThreadId"] || thread_id
     watched = Enum.uniq([thread_id, child])
-    for id <- watched, do: :ok = HalC2.Streams.watch(id, self())
+    followed = Map.new(watched, &follow/1)
     deadline = System.monotonic_time(:millisecond) + timeout
 
     try do
-      wait_loop(thread_id, task_id, deadline, child)
+      {result, followed} = wait_loop(thread_id, task_id, deadline, child, followed)
+      for {ref, _} <- followed, do: Process.demonitor(ref, [:flush])
+      result
     after
       for id <- watched, do: HalC2.Streams.Server.unsubscribe(id, self())
     end
   end
 
-  defp wait_loop(thread_id, task_id, deadline, child) do
+  # A wait hears of a change from the stream's own events, not a timer (hal-c2#515). A
+  # stream server that stops takes its subscription with it, so its monitor says when
+  # to follow its next one.
+  defp follow(stream_id) do
+    ref = stream_id |> HalC2.Streams.ensure() |> Process.monitor()
+    :ok = HalC2.Streams.watch(stream_id, self())
+    {ref, stream_id}
+  end
+
+  defp wait_loop(thread_id, task_id, deadline, child, followed) do
+    case waited(thread_id, task_id, deadline) do
+      {:wait, left} ->
+        hook(:waiting, task_id)
+
+        receive do
+          {:hal_c2_stream, ^thread_id, _} ->
+            wait_loop(thread_id, task_id, deadline, child, followed)
+
+          {:hal_c2_stream, ^child, _} ->
+            wait_loop(thread_id, task_id, deadline, child, followed)
+
+          {:DOWN, ref, :process, _, _} when is_map_key(followed, ref) ->
+            {stream_id, followed} = Map.pop(followed, ref)
+            {ref, ^stream_id} = follow(stream_id)
+            wait_loop(thread_id, task_id, deadline, child, Map.put(followed, ref, stream_id))
+        after
+          left -> wait_loop(thread_id, task_id, deadline, child, followed)
+        end
+
+      result ->
+        {result, followed}
+    end
+  end
+
+  # What a wait returns now, or `{:wait, left}` while it waits on.
+  defp waited(thread_id, task_id, deadline) do
     task = status(thread_id, task_id)
     left = deadline - System.monotonic_time(:millisecond)
 
@@ -1973,12 +2119,7 @@ defmodule HalC2.Orchestration.Delegation do
         {:ok, told_by_wait(thread_id, task_id, request, reply)}
 
       true ->
-        receive do
-          {:hal_c2_stream, ^thread_id, _} -> wait_loop(thread_id, task_id, deadline, child)
-          {:hal_c2_stream, ^child, _} -> wait_loop(thread_id, task_id, deadline, child)
-        after
-          min(left, 5_000) -> wait_loop(thread_id, task_id, deadline, child)
-        end
+        {:wait, left}
     end
   end
 
@@ -2478,7 +2619,7 @@ defmodule HalC2.Orchestration.Delegation do
         new_worktree(thread, root, asked)
 
       type == "existing_worktree" ->
-        existing_worktree(root, asked)
+        existing_worktree(thread, root, asked)
 
       true ->
         invalid("Unknown workspace type #{inspect(type)}.")
@@ -2528,13 +2669,18 @@ defmodule HalC2.Orchestration.Delegation do
     end
   end
 
-  defp existing_worktree(root, %{"worktreePath" => path} = asked) do
+  defp existing_worktree(thread, root, %{"worktreePath" => path} = asked) do
     cond do
       not is_binary(path) or Path.type(path) != :absolute ->
         invalid("worktreePath must be an absolute path.")
 
       not File.dir?(path) or common_dir(path) == nil or common_dir(path) != common_dir(root) ->
         invalid("#{path} is not a checkout of this project.")
+
+      holder = holder(thread["id"], path) ->
+        {:error, "worktree_in_use",
+         "Task #{holder} still works in #{path}. Wait for it or cancel it first, or give " <>
+           "this task its own worktree."}
 
       true ->
         branch = asked["branch"] || HalC2.Git.current_branch(path)
@@ -2543,6 +2689,27 @@ defmodule HalC2.Orchestration.Delegation do
          {"existing_worktree",
           %{"type" => "existing_worktree", "worktreePath" => path, "branch" => branch}}}
     end
+  end
+
+  # The caller's task whose child works in `path` and has not stopped: its task has not
+  # ended, or its child still has a run or owed work. Two agents in one checkout undo
+  # each other's changes (hal-c2#896). Only tasks with a checkout of their own are read;
+  # one that shares the caller's works where the caller does.
+  defp holder(parent_id, path) do
+    parent_id
+    |> stream()
+    |> StreamState.list("subagent")
+    |> Enum.find_value(fn task ->
+      with kind when kind in ["worktree", "existing_worktree"] <- task["workspace"],
+           child_id when is_binary(child_id) <- task["childThreadId"],
+           child = stream(child_id),
+           %{"worktreePath" => ^path} <- StreamState.get(child, "thread")[child_id],
+           true <- task["status"] not in @terminal or not quiet?(child) do
+        task["id"]
+      else
+        _ -> nil
+      end
+    end)
   end
 
   # The caller's branch, or its commit when detached.

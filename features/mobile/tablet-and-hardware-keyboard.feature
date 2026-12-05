@@ -196,7 +196,7 @@ Feature: Tablet layout and hardware keyboards
     And nothing covers the composer
 
   # Upstream #21071: sidebar threads open while Settings or New task is open.
-  @backlog @mobile
+  @mobile @backlog-mobile
   Scenario Outline: A thread chosen in the split sidebar opens over another screen
     Given the layout is split
     And <screen> is open
@@ -205,8 +205,13 @@ Feature: Tablet layout and hardware keyboards
 
     Examples:
       | screen     |
-      | Settings   |
       | a new task |
+
+    # On a tablet Settings covers the whole window, thread list included.
+    @backlog
+    Examples:
+      | screen     |
+      | Settings   |
 
   # Upstream #21071: sidebar taps did nothing until the app had navigated once.
   @backlog @mobile

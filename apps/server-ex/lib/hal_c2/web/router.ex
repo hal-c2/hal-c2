@@ -162,23 +162,29 @@ defmodule HalC2.Web.Router do
   # A credential minted for one device key needs that key's proof.
   post "/oauth/token" do
     params = conn.body_params
+    ip = conn.remote_ip
+    token = params["subject_token"] || ""
 
     with "urn:ietf:params:oauth:grant-type:token-exchange" <- params["grant_type"],
          "urn:hal-c2:params:oauth:token-type:environment-bootstrap" <-
            params["subject_token_type"],
          {:ok, requested} <- requested_scopes(params["scope"]),
+         :ok <- exchange_admitted(ip, token),
          {:ok, proof} <- exchange_proof(conn),
          {:ok, access, expires_in, scopes} <-
-           HalC2.Auth.exchange(params["subject_token"] || "", %{
+           HalC2.Auth.exchange(token, %{
              label: params["client_label"],
              device_type: params["client_device_type"],
              os: params["client_os"],
              user_agent: conn |> get_req_header("user-agent") |> List.first(),
-             ip: conn.remote_ip,
+             ip: ip,
              scopes: requested,
              proof_jkt: proof[:thumbprint],
              proof: proof
            }) do
+      HalC2.Auth.ExchangeLimit.succeeded(ip)
+      HalC2.Auth.ExchangeLimit.grant_succeeded(token)
+
       json(conn, 200, %{
         "access_token" => access,
         "issued_token_type" => "urn:ietf:params:oauth:token-type:access_token",
@@ -187,6 +193,11 @@ defmodule HalC2.Web.Router do
         "scope" => Enum.join(scopes, " ")
       })
     else
+      {:limited, retry_after} ->
+        conn
+        |> put_resp_header("retry-after", Integer.to_string(retry_after))
+        |> json(429, %{"error" => "temporarily_unavailable"})
+
       {:error, :invalid_scope} ->
         json(conn, 400, %{"error" => "invalid_scope"})
 
@@ -200,6 +211,22 @@ defmodule HalC2.Web.Router do
 
       _ ->
         json(conn, 400, %{"error" => "invalid_grant"})
+    end
+  end
+
+  # Failed exchanges are limited per client (#1037). Each attempt is counted before
+  # its proof is verified and cleared by a success. Past the limit only an attempt
+  # naming a grant Auth knows is looked at further, so a valid pairing still
+  # completes (unless its grant's budget is spent; see `HalC2.Auth.ExchangeLimit`)
+  # while guesses cost a credential lookup in this request's process
+  # (`HalC2.Auth.grant_known?/1`) and no proof verification; that attempt is then
+  # counted against the grant's own smaller budget, so bad proofs on a live grant
+  # are bounded too.
+  defp exchange_admitted(ip, token) do
+    with {:limited, _} = limited <- HalC2.Auth.ExchangeLimit.reserve(ip) do
+      if HalC2.Auth.grant_known?(token),
+        do: HalC2.Auth.ExchangeLimit.reserve_grant(token),
+        else: limited
     end
   end
 

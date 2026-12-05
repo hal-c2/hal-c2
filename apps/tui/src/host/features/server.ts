@@ -77,6 +77,7 @@ export function createServerFeature(kit: FeatureKit): Feature {
     );
   const applySettings = (next: ServerSettings) => {
     pushed = next;
+    kit.dispatch("composer.settings.changed", next);
     changed();
   };
   const providers = () => config?.providers ?? [];

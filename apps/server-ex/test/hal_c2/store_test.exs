@@ -118,6 +118,34 @@ defmodule HalC2.StoreTest do
     assert [_] = Store.reduce_stream(path, "t1", 0, [], &[&1 | &2], [])
   end
 
+  test "an append to a database another connection keeps locked is refused, and the store stays",
+       %{path: path} do
+    store = Process.whereis(Store)
+    # A short wait inside SQLite, so the bounded retries give up at once
+    # instead of after the production 5 s a try.
+    :sys.replace_state(store, fn state ->
+      :ok = Sqlite3.execute(state.db, "PRAGMA busy_timeout = 50")
+      state
+    end)
+
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, "BEGIN IMMEDIATE")
+
+    try do
+      assert {:error, "database is locked"} =
+               Store.append([{:thread, "t1", [change("t1")]}])
+
+      assert Process.whereis(Store) == store
+    after
+      :ok = Sqlite3.execute(db, "ROLLBACK")
+      Sqlite3.close(db)
+    end
+
+    # Nothing was written, and the same store takes the append now.
+    assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+    assert Process.whereis(Store) == store
+  end
+
   test "a store updated in place from before it trapped exits traps them after the update" do
     store = Process.whereis(Store)
 
@@ -156,7 +184,9 @@ defmodule HalC2.StoreTest do
     :ok = :sys.resume(store)
 
     assert {:ok, 1} = Task.await(write)
-    refute_received {:logged, _, _}
+    # Only the store's own warnings: the tap hears the whole node, and another
+    # test's leftover retry may log meanwhile.
+    refute_received {:logged, _, "a store append" <> _}
     assert [%{id: "t1"}] = Store.list_streams(path)
   end
 

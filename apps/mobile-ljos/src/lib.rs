@@ -12,6 +12,8 @@
 //! phone's screens name (`TerminalEvents`, `TurnAgents`, #1624) are
 //! the shell's native types now, so `qml/HalC2/Shell` has no stubs.
 
+#[cfg(target_os = "android")]
+mod android;
 pub mod layout;
 pub mod maintenance;
 pub mod mobile_terminal;
@@ -25,6 +27,7 @@ pub mod qr_reader;
 pub mod resume;
 pub mod scan_camera;
 pub mod scanner;
+pub mod start;
 
 use std::path::{Path, PathBuf};
 
@@ -141,6 +144,7 @@ pub fn device() -> hal_c2_mc::pairing::Client {
             "linux" => "Linux",
             "macos" => "macOS",
             "windows" => "Windows",
+            "android" => "Android",
             other => other,
         }
         .into(),

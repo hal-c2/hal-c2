@@ -418,18 +418,22 @@ Feature: Connection health
     When the user copies its trace id
     Then the trace id is on the clipboard
 
-  @desktop
-  Scenario: A request the MC has not answered within 15 seconds is listed in a warning
+  # Slow requests are a state, not news: the window's status chip shows them, with a pulsing
+  # timer, until they are answered. No toast, which would nag while the user can do nothing.
+  @desktop @mobile @backlog-mobile
+  Scenario: A request the MC has not answered within 15 seconds is shown in the window's status
     Given the client is connected to the MC
     When a request to the MC is not answered for 15 seconds
-    Then the user sees a "warning" toast "Some requests are slow" saying "1 request waiting longer than 15s."
+    Then the window's status shows the timer icon with "1 slow request"
+    And hovering it says "Some requests are slow" and "1 request waiting longer than 15s."
+    And no toast says "Some requests are slow"
     When 5 minutes pass
     Then the warning is still shown until the request is answered
 
-  @desktop
-  Scenario: The slow-request warning lists each waiting request and when it started
+  @desktop @mobile @backlog-mobile
+  Scenario: The slow-request status lists each waiting request and when it started
     Given two requests to the MC have not been answered for 15 seconds
-    When the user shows the requests in the warning
+    When the user hovers the window's status
     Then the warning lists each request by its method and environment
     And says when each request started
 
@@ -437,7 +441,7 @@ Feature: Connection health
   @backlog @desktop
   Scenario: The slow-request warning names the environment, not its id
     Given a request to "leftbook" has not been answered for 15 seconds
-    When the user shows the requests in the warning
+    When the user hovers the window's status
     Then the request is listed with "leftbook"
     And the environment's id is not shown
 
@@ -448,21 +452,21 @@ Feature: Connection health
     When the client's report of its own activity is not answered for 5 minutes
     Then the user sees no warning
 
-  @desktop
-  Scenario: Answered requests leave the slow-request warning, which closes when none are waiting
+  @desktop @mobile @backlog-mobile
+  Scenario: Answered requests leave the slow-request status, which goes when none are waiting
     Given two requests to the MC have not been answered for 15 seconds
     When one of them is answered
     Then the warning says "1 request waiting longer than 15s."
     When the other is answered
     Then the warning is gone
 
-  @desktop
+  @desktop @mobile @backlog-mobile
   Scenario: Updating a provider or the server is reported as slow only after two minutes
     Given the user updates a provider
     When 1 minute and 59 seconds pass
     Then the user sees no warning
     When 1 more second passes
-    Then the user sees a "warning" toast "Some requests are slow"
+    Then the window's status shows the timer icon with "1 slow request"
 
   # Upstream #22159: refreshing a repository's status often takes over 15 seconds while a
   # background poll holds it, and kept tripping the warning.
@@ -472,9 +476,9 @@ Feature: Connection health
     When 1 minute and 59 seconds pass
     Then the user sees no warning
     When 1 more second passes
-    Then the user sees a "warning" toast "Some requests are slow"
+    Then the window's status shows the timer icon with "1 slow request"
 
-  @desktop
+  @desktop @mobile @backlog-mobile
   Scenario: Pull request lookups and live subscriptions are never reported as slow
     When a pull request lookup is not answered for 5 minutes
     And a live subscription is not answered for 5 minutes
@@ -708,6 +712,9 @@ Feature: Connection health
     Then each thread stream resumes from its last offset
     And the thread list asks only for the rows changed since
 
+  # A thread's computer that is down is named by the window's status chip while the thread
+  # is open, not by a banner over the thread: a spinning icon while it reconnects, its
+  # reconnect and disconnect in the chip's panel. "The thread's notice" below is that chip.
   @desktop
   Scenario: A thread on a computer that stays unavailable offers to disconnect it after 20 seconds
     Given the user is looking at a thread on the saved computer "studio"

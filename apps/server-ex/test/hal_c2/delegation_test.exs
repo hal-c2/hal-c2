@@ -557,6 +557,72 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a task whose child's workspace is being prepared (hal-c2#708)" do
+    test "reads as preparing, with the stage it is at" do
+      delegate("preparing")
+
+      assert {:ok, %{"workState" => "preparing", "preparation" => preparation}} =
+               Delegation.task_status("p", "task")
+
+      assert %{"stage" => "Preparing workspace", "since" => @at} = preparation
+
+      :ok = HalC2.Orchestration.progress_prepared("c", "cr", "setup")
+
+      assert {:ok, %{"preparation" => %{"stage" => "Starting setup script", "since" => since}}} =
+               Delegation.task_status("p", "task")
+
+      assert since > @at
+    end
+
+    test "reads as working once its turn has started" do
+      delegate("running")
+
+      assert {:ok, %{"workState" => "working"} = status} = Delegation.task_status("p", "task")
+      refute Map.has_key?(status, "preparation")
+    end
+  end
+
+  describe "a task that ends failed (hal-c2#896)" do
+    # The child's provider session, as a runtime that has answered leaves it.
+    defp with_session do
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"provider-session", "ps",
+           %{"s" => %{"id" => "ps", "threadId" => "c", "status" => "ready"}}}
+        ])
+
+      :ok
+    end
+
+    defp session do
+      "c"
+      |> HalC2.Streams.ensure()
+      |> HalC2.Streams.Server.state()
+      |> StreamState.get("provider-session")
+      |> Map.get("ps")
+    end
+
+    test "stops its child's provider, so nothing works on after the caller hears it failed" do
+      delegate("running")
+      with_session()
+      end_child("failed")
+
+      assert :ok = Delegation.finished("c", "cr", "failed")
+      assert %{"status" => "failed"} = task()
+      assert %{"status" => "stopped"} = session()
+    end
+
+    test "a task that completed leaves its child's session for the user to continue" do
+      delegate("running")
+      with_session()
+      end_child("completed")
+
+      assert :ok = Delegation.finished("c", "cr", "completed")
+      assert %{"status" => "completed"} = task()
+      assert %{"status" => "ready"} = session()
+    end
+  end
+
   describe "a request the provider instance refuses" do
     test "ends the task failed instead of leaving it running" do
       delegate("running")
@@ -688,6 +754,65 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a cancel whose interrupt does not stop the child (hal-c2#510)" do
+    test "cancels the task and says the child still works, and why" do
+      delegate("running")
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"run", "cr", %{"s" => %{"providerInstanceId" => "codex"}}}
+        ])
+
+      refusing_runtime("c", "Codex could not stop the turn.")
+
+      assert {:ok,
+              %{"status" => "cancelled", "interruptFailed" => "Codex could not stop the turn."}} =
+               Delegation.cancel("p", "task")
+
+      assert %{"status" => "running"} =
+               "c" |> HalC2.Streams.state() |> StreamState.get("run") |> Map.get("cr")
+
+      refute woken?()
+    end
+
+    test "says nothing more when the interrupt stopped it" do
+      delegate("running")
+
+      hook_with(fn
+        :cancelling, _ ->
+          end_child("interrupted")
+          Delegation.finished("c", "cr", "interrupted")
+
+        _, _ ->
+          :ok
+      end)
+
+      assert {:ok, %{"status" => "cancelled"} = status} = Delegation.cancel("p", "task")
+      refute Map.has_key?(status, "interruptFailed")
+    end
+  end
+
+  # Stands in for `thread_id`'s Codex runtime, refusing every stop with `reason`.
+  defp refusing_runtime(thread_id, reason) do
+    test = self()
+
+    spawn_link(fn ->
+      {:ok, _} = Registry.register(HalC2.Codex.Registry, thread_id, nil)
+      send(test, :registered)
+      refuse_calls(reason)
+    end)
+
+    assert_receive :registered
+  end
+
+  defp refuse_calls(reason) do
+    receive do
+      {:"$gen_call", from, _call} -> GenServer.reply(from, {:error, reason})
+    end
+
+    refuse_calls(reason)
+  end
+
   describe "the user stopping a child that never started a run" do
     test "cancels its task and wakes nobody" do
       delegate("running", %{"childThreadId" => "c0"})
@@ -779,6 +904,31 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a wait whose caller's stream server stops (hal-c2#515)" do
+    test "follows the stream's next server and returns on the task's end" do
+      delegate("running", %{"completionWake" => "settled_only"})
+      test = self()
+
+      hook_with(fn
+        :waiting, _ -> send(test, :waiting)
+        _, _ -> :ok
+      end)
+
+      waiter = Task.async(fn -> Delegation.wait("p", "task", 600_000) end)
+      assert_receive :waiting
+      # The task's end lands on the caller's stream: a wait that lost its subscription
+      # with the server would not hear of it.
+      :ok = HalC2.Streams.stop("p")
+      assert_receive :waiting
+
+      end_child("completed")
+      Delegation.finished("c", "cr", "completed")
+
+      assert {:ok, %{"status" => "completed"} = answer} = Task.await(waiter)
+      refute answer["waitTimedOut"]
+    end
+  end
+
   describe "a wait on a task whose child stops on an approval" do
     test "returns with the request, and the task's end wakes the caller" do
       delegate("running", %{"completionWake" => "settled_only"})
@@ -832,7 +982,7 @@ defmodule HalC2.Orchestration.DelegationTest do
   describe "a task whose child ends a turn with background work running (hal-c2/hal-c2#508)" do
     test "waits for the work and the turn after it, and settles once with the last answer" do
       delegate("completed")
-      answered("m1", "cr", "Started the monitor.")
+      answered("m1", "cr", "Started the build.")
       background("running")
 
       Delegation.finished("c", "cr", "completed")
@@ -1079,6 +1229,110 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert task()["status"] == "completed"
     end
   end
+
+  # Called by `TurnWriter.abandon/5` when an end of the same run holds its lock.
+  def busy(_run_id), do: exit(:busy)
+
+  describe "the periodic check meeting a thread whose abandoned run cannot be ended (hal-c2#541)" do
+    test "ends the other threads' runs and settles their quiet tasks" do
+      Application.put_env(:hal_c2, :idle_session_check_ms, nil)
+      Application.put_env(:hal_c2, :abandon_hook, {__MODULE__, :busy, []})
+
+      on_exit(fn ->
+        Application.delete_env(:hal_c2, :idle_session_check_ms)
+        Application.delete_env(:hal_c2, :abandon_hook)
+      end)
+
+      start_supervised!(HalC2.Orchestration.TurnWatch)
+      delegate("completed")
+      # The caller's own turn is driven: it waits on the task.
+      HalC2.Orchestration.TurnWatch.claim("p", "pr")
+
+      for id <- ~w(a b) do
+        {:ok, _} =
+          HalC2.Streams.commit(id, :thread, [
+            thread(id),
+            run(id <> "r", 1, "running", %{"rootNodeId" => "node:root:" <> id})
+          ])
+      end
+
+      for id <- ~w(p c a b),
+          do: id |> HalC2.Streams.ensure() |> HalC2.Streams.Server.flush_shell()
+
+      # Another end of "ar" holds it: this one waits, and the wait exits.
+      holder = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(holder, :kill) end)
+
+      true =
+        :global.set_lock({{HalC2.Orchestration.TurnWriter, :abandon, "ar"}, holder}, [node()])
+
+      pid = start_supervised!(HalC2.Orchestration.IdleSessions)
+
+      assert HalC2.Orchestration.IdleSessions.check() == []
+      assert Process.whereis(HalC2.Orchestration.IdleSessions) == pid
+      assert run_status("a", "ar") == "running"
+      assert run_status("b", "br") == "failed"
+      assert task()["status"] == "completed"
+    end
+  end
+
+  describe "the periodic check meeting a subagent whose process went with background work open (hal-c2#525)" do
+    test "ends the work and settles the task interrupted" do
+      Application.put_env(:hal_c2, :idle_session_check_ms, nil)
+      on_exit(fn -> Application.delete_env(:hal_c2, :idle_session_check_ms) end)
+
+      delegate("completed")
+      answered("m1", "cr", "Started the build.")
+      background("running")
+      Delegation.finished("c", "cr", "completed")
+      assert task()["status"] == "running"
+
+      for id <- ~w(p c), do: id |> HalC2.Streams.ensure() |> HalC2.Streams.Server.flush_shell()
+      start_supervised!(HalC2.Orchestration.IdleSessions)
+      HalC2.Orchestration.IdleSessions.check()
+
+      assert %{"status" => "interrupted", "result" => "Started the build."} = task()
+
+      assert %{"status" => "interrupted"} =
+               "c"
+               |> HalC2.Streams.state()
+               |> StreamState.get("turn-item")
+               |> Map.get("turn-item:bg")
+    end
+
+    test "leaves the work of a subagent whose process is still up" do
+      Application.put_env(:hal_c2, :idle_session_check_ms, nil)
+      on_exit(fn -> Application.delete_env(:hal_c2, :idle_session_check_ms) end)
+
+      # Not idle long enough to release: the check only looks at it.
+      Application.put_env(:hal_c2, :session_max_pin_ms, :timer.hours(24 * 3650))
+      on_exit(fn -> Application.delete_env(:hal_c2, :session_max_pin_ms) end)
+
+      delegate("completed")
+      background("running")
+      {:ok, _} = Registry.register(HalC2.Codex.Registry, "c", nil)
+
+      for id <- ~w(p c), do: id |> HalC2.Streams.ensure() |> HalC2.Streams.Server.flush_shell()
+      start_supervised!(HalC2.Orchestration.IdleSessions)
+      HalC2.Orchestration.IdleSessions.check()
+
+      assert task()["status"] == "running"
+
+      assert %{"status" => "running"} =
+               "c"
+               |> HalC2.Streams.state()
+               |> StreamState.get("turn-item")
+               |> Map.get("turn-item:bg")
+    end
+  end
+
+  defp run_status(thread_id, run_id),
+    do:
+      thread_id
+      |> HalC2.Streams.state()
+      |> StreamState.get("run")
+      |> Map.get(run_id)
+      |> Map.get("status")
 
   describe "a task whose result is delivered" do
     test "is never recorded as delivered before its result message, so a crash cannot part them" do

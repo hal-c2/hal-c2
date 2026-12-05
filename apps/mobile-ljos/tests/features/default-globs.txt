@@ -82,6 +82,7 @@ mobile/tablet-and-hardware-keyboard.feature
 mobile/notifications.feature
 mobile/spaces.feature
 mobile/terminal.feature
+mobile/files.feature
 terminal/*.feature
 space/pages.feature
 timeline/plans-and-subagents.feature

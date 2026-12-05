@@ -733,6 +733,85 @@ defmodule HalC2.TokenEconomizerPropTest do
     end
   end
 
+  property "a secret a flag, a header or a URL carries is never shown",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {cmd, secret} <- secret_flag_command() do
+      st = State.update(State.new(), "Bash", %{"command" => cmd}, "", false)
+      shown = State.recent_digest(st)
+
+      not String.contains?(shown, secret)
+      |> when_fail(IO.puts("Command: #{inspect(cmd)}\nShown: #{shown}"))
+    end
+  end
+
+  property "a short flag that carries no credential for its program keeps its value",
+    numtests: HalC2.Prop.numtests(100) do
+    forall {cmd, word} <- plain_short_flag_command() do
+      st = State.update(State.new(), "Bash", %{"command" => cmd}, "", false)
+      shown = State.recent_digest(st)
+
+      String.contains?(shown, word)
+      |> when_fail(IO.puts("Command: #{inspect(cmd)}\nShown: #{shown}"))
+    end
+  end
+
+  # `-u` and `-p` where they name no secret: a user name, a port, a flag of their own.
+  defp plain_short_flag_command do
+    let {word, template} <-
+          {secret(),
+           elements([
+             "sort -u @W",
+             "ssh -p@W host",
+             "ssh -p @W host",
+             "docker compose run -u @W app",
+             "docker run -u @W:1000 image",
+             "mysql -u @W app",
+             "psql -U @W -W app",
+             "mysql -p app; ls -p@W x"
+           ])} do
+      {String.replace(template, "@W", word), word}
+    end
+  end
+
+  # A command that carries a random secret the ways commands carry one
+  # without writing it anywhere: a flag's value (quoted or not), a header,
+  # or the credentials or query of a URL.
+  defp secret_flag_command do
+    let {secret, {template, quoted?}, quote} <-
+          {secret(),
+           elements([
+             {"deploy --password=@W --env prod", true},
+             {"deploy --token @W", true},
+             {"tool --api-key @W", true},
+             {"tool --client-secret=@W verify", true},
+             {"mysql -p@W -h db.example.com", false},
+             {"curl -u user:@W https://api.example.com/x", false},
+             {"mysql -u root -p@W app", false},
+             {"docker exec db mariadb-dump -u root -p@W app", false},
+             {"curl -fsS --user user:@W https://api.example.com/x", false},
+             {"lftp -u user,@W ftp.example.com", false},
+             {"sshpass -p @W ssh host", false},
+             {"curl -H 'Authorization: Digest username=\"a\", realm=\"b\", nonce=\"@W\"' -sS https://api.example.com/x",
+              false},
+             {"curl -H 'X-Custom-Token: a b @W' --compressed https://api.example.com/x", false},
+             {"http https://api.example.com/x Authorization:Digest realm=\"b\", nonce=\"@W\" --verbose",
+              false},
+             {"curl -H \"Authorization: Bearer @W\" https://api.example.com/x", false},
+             {"curl -H 'X-Api-Key: @W' https://api.example.com/x", false},
+             {"curl -H 'Cookie: session=@W' https://api.example.com/x", false},
+             {"curl -H 'X-Custom-Token: @W' https://api.example.com/x", false},
+             {"curl -H \"x-session-id: @W\" https://api.example.com/x", false},
+             {"curl -H 'X-Client-Secret:@W' https://api.example.com/x", false},
+             {"http POST https://api.example.com Private-Key:@W", false},
+             {"http GET https://api.example.com Authorization:Bearer @W", false},
+             {"git clone https://user:@W@host.example.com/r.git", false},
+             {"wget https://host.example.com/x?api_key=@W&p=1", false}
+           ]), elements(["", "'", "\""])} do
+      word = if quoted?, do: quote <> secret <> quote, else: secret
+      {String.replace(template, "@W", word), secret}
+    end
+  end
+
   # How a word may hide what it holds from a reader that does not read it as the shell
   # does: quoted, escaped, or inside a quoting context nested in double quotes.
   @hiding ~w(single double ansi escaped subst param backtick)a

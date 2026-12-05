@@ -41,6 +41,9 @@ defmodule HalC2.Orchestration.Recovery do
   # Turn items of work a provider can leave running after its turn (`BackgroundWork`).
   @background ~w(command_execution dynamic_tool subagent)
   @cut_off "Cancelled because the server "
+  # Background work whose provider process went away without ending it (`end_orphaned_work/1`).
+  @orphaned "Cancelled because the provider's process stopped before the work completed."
+  @running ~w(preparing starting running)
   # What a clean stop settled and would continue, for the next boot.
   @shut_down_key "recovery:shutdown"
 
@@ -390,7 +393,9 @@ defmodule HalC2.Orchestration.Recovery do
   # task the thread delegated runs on in its own thread. A provider subagent's is of the
   # run that drives it now (`NativeSubagent.run/1`), which may have resumed it from a
   # cold run.
-  defp ended_work(state, %{"id" => run_id}) do
+  defp ended_work(state, run), do: state |> ended_items(run) |> Enum.map(&work/1)
+
+  defp ended_items(state, %{"id" => run_id}) do
     delegated =
       for {id, %{"origin" => "app_owned"}} <- StreamState.get(state, "subagent"),
           into: MapSet.new(),
@@ -410,7 +415,47 @@ defmodule HalC2.Orchestration.Recovery do
           Map.get(driven, {"turn-item", item["id"]}, item["runId"]) == run_id,
         item["nodeId"] not in delegated,
         not match?(%{"persistent" => true}, item["input"]),
-        do: work(item)
+        do: item
+  end
+
+  @doc """
+  Ends the background work a thread's finished latest run left marked running, once
+  no provider process of the thread is left to run it: one killed, or out of memory,
+  never ended it, and boot is otherwise the first to. The periodic check
+  (`HalC2.Orchestration.IdleSessions`) calls it for a subagent no process drives whose
+  task waits on that work (hal-c2#525), which then settles as interrupted
+  (`cut_off?/1`). Returns how many items it ended.
+  """
+  def end_orphaned_work(thread_id) do
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
+      at = Entities.now()
+
+      changes =
+        with %{"status" => status} = run when status in ~w(completed failed interrupted cancelled) <-
+               latest_run(state),
+             false <- Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @running)) do
+          for item <- ended_items(state, run),
+              change =
+                HalC2.Orchestration.upsert(
+                  state,
+                  "turn-item",
+                  item["id"],
+                  &Map.merge(&1, %{
+                    "status" => "interrupted",
+                    "completedAt" => at,
+                    "updatedAt" => at,
+                    "streaming" => false,
+                    "statusDetail" => @orphaned
+                  })
+                ),
+              change != nil,
+              do: change
+        else
+          _ -> []
+        end
+
+      {changes, length(changes)}
+    end)
   end
 
   defp work(%{"type" => "command_execution", "input" => input}) when is_binary(input), do: input
@@ -436,10 +481,12 @@ defmodule HalC2.Orchestration.Recovery do
   end
 
   @doc """
-  Whether the restart or shutdown that settled the thread ended `item` (`statusDetail`).
+  Whether the restart or shutdown that settled the thread ended `item` (`statusDetail`),
+  or the provider process that ran it went away first (`end_orphaned_work/1`).
   A finished run whose background work one ended did not get to finish what it waited on.
   """
-  def cut_off?(item), do: match?(@cut_off <> _, item["statusDetail"])
+  def cut_off?(item),
+    do: match?(@cut_off <> _, item["statusDetail"]) or item["statusDetail"] == @orphaned
 
   @doc """
   Whether the MC itself is stopping. A provider runtime that ends then leaves the

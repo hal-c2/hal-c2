@@ -14,6 +14,18 @@ license = "MIT"
 publish = false
 default-run = "hal-c2-mobile-ljos"
 
+# What the Android package asks for (`ljos android`): the MC over the
+# network, whether there is one, the pairing scanner's camera, and the
+# notifications of a turn that finished.
+[package.metadata.ljos.android]
+permissions = ["INTERNET", "ACCESS_NETWORK_STATE", "CAMERA", "POST_NOTIFICATIONS"]
+
+# The library the Android activity loads (`android_main`, src/android.rs),
+# which `ljos android` builds with cargo-ndk; the binary and the tests use
+# it as a Rust library.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [[bin]]
 name = "hal-c2-mobile-ljos"
 path = "src/main.rs"
@@ -50,8 +62,9 @@ ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b
 # `--render`'s host for the shell's `Window`, as the desktop shell's
 # main: a window of its own, where its popups find their overlay.
 ljos_controls = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53" }
-# Whether the browser tabs can draw here at all (main's one question).
-ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53", features = ["cef"] }
+# Whether the browser tabs can draw here at all (main's one question):
+# through CEF on a desktop, never on a phone (below).
+ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # A pairing link's origin, as hal_c2_mc takes it.
@@ -98,6 +111,20 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 minisign-verify = "=0.3.0"
 blake2 = "=0.10.6"
+
+# The activity's host (src/android.rs): GameActivity's glue and the
+# shell's Android loop, which it calls itself until `ljos::run_android`
+# takes a setup (hal-c2/ljos-ui#968). The inspector is linked for the
+# same reason: `ljos android run --mcp` turns on `ljos/mcp`, which the
+# builder's part this crate does by hand cannot see.
+# CEF has no Android build: a phone's browser tabs open in the system
+# browser (start::browser_tabs).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ljos_webengine = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53", features = ["cef"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ljos = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53", default-features = false, features = ["android", "mcp"] }
+ljos_shell = { git = "https://github.com/hal-c2/ljos-ui", rev = "10ec7bc69e59b287df69b27609a6485ebfe15d53", features = ["android"] }
 
 # The features runner's own runtime directory (tests/features/main.rs).
 [target.'cfg(unix)'.dev-dependencies]

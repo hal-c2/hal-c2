@@ -101,7 +101,7 @@ defmodule HalC2.Mcp.Tools do
   end
 
   def call("task_status", %{"taskId" => id}, caller),
-    do: HalC2.Orchestration.Delegation.task_status(caller.thread_id, id)
+    do: HalC2.Orchestration.Delegation.task_status(caller.thread_id, id, acknowledge: true)
 
   def call("task_cancel", %{"taskId" => id}, caller),
     do: HalC2.Orchestration.Delegation.cancel(caller.thread_id, id, requested_by: "agent")

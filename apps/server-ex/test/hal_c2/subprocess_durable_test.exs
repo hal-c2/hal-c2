@@ -20,6 +20,16 @@ defmodule HalC2.SubprocessDurableTest do
     {:ok, home: dir}
   end
 
+  # A program's dir as `Durable.launch/3` makes it, as far as its MCP credentials go.
+  defp program_dir(thread_id) do
+    dir = Durable.new_dir(thread_id)
+    File.mkdir_p!(dir)
+    File.touch!(Path.join(dir, "mcp"))
+    dir
+  end
+
+  defp saved(dir), do: :erlang.binary_to_term(File.read!(Path.join(dir, "snapshot")))
+
   defp lines(sub, count, acc \\ [], offset \\ 0)
   defp lines(_sub, 0, acc, offset), do: {Enum.reverse(acc), offset}
 
@@ -335,6 +345,255 @@ defmodule HalC2.SubprocessDurableTest do
     HalC2.Orchestration.Recovery.leaving(false)
     assert %{state: %{buffer: buffer}} = :erlang.binary_to_term(File.read!(snapshot))
     assert buffer == %{}
+  end
+
+  # The MC stops HAL-C2's MCP server, and its table of credentials, before the runtimes
+  # that save as they go: the program's credential must still be in that last save, or
+  # the next MC refuses its agent's every HAL-C2 tool call (#840).
+  test "a stop after the MCP server went keeps the program's credential", %{home: home} do
+    dir = Path.join(home, "credential")
+    File.mkdir_p!(dir)
+    snapshot = Path.join(dir, "snapshot")
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    assert %{mcp: [{"token", _, _}]} = :erlang.binary_to_term(File.read!(snapshot))
+
+    stop_supervised!(HalC2.Mcp)
+    HalC2.Orchestration.Recovery.leaving(true)
+    Durable.leaving(state, & &1)
+    HalC2.Orchestration.Recovery.leaving(false)
+    assert %{mcp: [{"token", _, _}] = saved} = :erlang.binary_to_term(File.read!(snapshot))
+
+    # The next MC honours it again.
+    start_supervised!(HalC2.Mcp)
+    :ok = HalC2.Mcp.restore(saved)
+    assert [{"token", %{thread_id: "t1"}, _}] = HalC2.Mcp.credentials("t1")
+  end
+
+  # The save the next MC restores from can come after a revocation, from what the save
+  # before it held: a credential revoked before the stop stays revoked.
+  test "a credential revoked before the stop is not restored" do
+    dir = program_dir("t1")
+    snapshot = Path.join(dir, "snapshot")
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    :ok = HalC2.Mcp.revoke("t1")
+
+    stop_supervised!(HalC2.Mcp)
+    HalC2.Orchestration.Recovery.leaving(true)
+    Durable.leaving(state, & &1)
+    HalC2.Orchestration.Recovery.leaving(false)
+
+    start_supervised!(HalC2.Mcp)
+    Durable.restored(state, :conn, nil, :erlang.binary_to_term(File.read!(snapshot)))
+    assert HalC2.Mcp.credentials("t1") == []
+  end
+
+  # A revocation that cannot reach the disk (full, failing) leaves the token in the save
+  # already there, and the next save can keep it too: the program then gets no
+  # credential back rather than the revoked one.
+  test "a revocation that cannot be saved restores no credential" do
+    dir = program_dir("t1")
+    snapshot = Path.join(dir, "snapshot")
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    File.write!(Path.join(dir, "revoked"), "")
+    File.chmod!(Path.join(dir, "revoked"), 0o444)
+    :ok = HalC2.Mcp.revoke("t1")
+
+    # From the save before the revocation, as after a crash.
+    before = :erlang.binary_to_term(File.read!(snapshot))
+    assert [{"token", _, _}] = before.mcp
+    Durable.restored(state, :conn, nil, before)
+    assert HalC2.Mcp.credentials("t1") == []
+
+    # From the stop's save, after the server went.
+    stop_supervised!(HalC2.Mcp)
+    HalC2.Orchestration.Recovery.leaving(true)
+    Durable.leaving(state, & &1)
+    HalC2.Orchestration.Recovery.leaving(false)
+
+    start_supervised!(HalC2.Mcp)
+    Durable.restored(state, :conn, nil, :erlang.binary_to_term(File.read!(snapshot)))
+    assert HalC2.Mcp.credentials("t1") == []
+  end
+
+  # Revocations that cannot be read may hold any saved token.
+  test "revocations that cannot be read restore no credential" do
+    dir = program_dir("t1")
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    File.write!(Path.join(dir, "revoked"), "other\n")
+    File.chmod!(Path.join(dir, "revoked"), 0o000)
+    stop_supervised!(HalC2.Mcp)
+
+    start_supervised!(HalC2.Mcp)
+    snapshot = :erlang.binary_to_term(File.read!(Path.join(dir, "snapshot")))
+    assert [{"token", _, _}] = snapshot.mcp
+    Durable.restored(state, :conn, nil, snapshot)
+    assert HalC2.Mcp.credentials("t1") == []
+  end
+
+  # Unreadable revocations hold the saved credentials back rather than drop them: the
+  # saves keep them, and a restore that can read the revocations again hands back those
+  # never revoked.
+  test "credentials held back while revocations cannot be read come back once they can" do
+    start_supervised!(Durable)
+    dir = program_dir("t1")
+    revoked = Path.join(dir, "revoked")
+    on_exit(fn -> File.chmod(revoked, 0o644) end)
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, [{"kept", caller, 0}, {"gone", caller, 0}])
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+
+    # An earlier MC revoked "gone" after that save; the next cannot read that it did.
+    File.write!(revoked, "gone\n")
+    File.chmod!(revoked, 0o000)
+    stop_supervised!(HalC2.Mcp)
+    start_supervised!(HalC2.Mcp)
+    Durable.restored(state, :conn, nil, saved(dir))
+    assert HalC2.Mcp.credentials("t1") == []
+
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    assert ["gone", "kept"] = Enum.sort(for {token, _, _} <- saved(dir).mcp, do: token)
+
+    File.chmod!(revoked, 0o644)
+    stop_supervised!(HalC2.Mcp)
+    start_supervised!(HalC2.Mcp)
+    Durable.restored(state, :conn, nil, saved(dir))
+    assert [{"kept", %{thread_id: "t1"}, _}] = HalC2.Mcp.credentials("t1")
+  end
+
+  # `HalC2.Mcp` never had the held credentials, so a revocation of the thread revokes
+  # them on disk too.
+  test "a thread revoked while its credentials are held back gets none of them back" do
+    start_supervised!(Durable)
+    dir = program_dir("t1")
+    revoked = Path.join(dir, "revoked")
+    on_exit(fn -> File.chmod(revoked, 0o644) end)
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+
+    # Written to, never read.
+    File.write!(revoked, "")
+    File.chmod!(revoked, 0o200)
+    stop_supervised!(HalC2.Mcp)
+    start_supervised!(HalC2.Mcp)
+    Durable.restored(state, :conn, nil, saved(dir))
+    :ok = HalC2.Mcp.revoke("t1")
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    assert saved(dir).mcp == []
+
+    File.chmod!(revoked, 0o644)
+    assert File.read!(revoked) == "token\n"
+  end
+
+  # A read-only disk takes neither the revocation nor the dropped `mcp`, and the save
+  # already there holds the token: the revocation waits in memory, out of every save,
+  # until a save can write it.
+  test "a revocation the disk takes no part of is kept until a save can write it" do
+    start_supervised!(Durable)
+    dir = program_dir("t1")
+    revoked = Path.join(dir, "revoked")
+
+    on_exit(fn ->
+      File.chmod(dir, 0o755)
+      File.chmod(revoked, 0o644)
+    end)
+
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    before = saved(dir)
+
+    File.write!(revoked, "")
+    File.chmod!(revoked, 0o444)
+    File.chmod!(dir, 0o555)
+    # `HalC2.Mcp.revoke/1`, which logs what this answers.
+    :ets.delete(HalC2.Mcp.Credentials, "token")
+    assert {:error, :eacces} = Durable.revoked("t1", ["token"])
+    assert File.exists?(Path.join(dir, "mcp"))
+    assert saved(dir) == before
+
+    # A restore from the older save, as the new runtime of one that crashed takes.
+    Task.await(Task.async(fn -> Durable.restored(state, :conn, nil, before) end))
+    assert HalC2.Mcp.credentials("t1") == []
+
+    # The stop's save, once the server went, would keep what the save before it held.
+    stop_supervised!(HalC2.Mcp)
+    File.chmod!(dir, 0o755)
+    File.chmod!(revoked, 0o644)
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    assert File.read!(revoked) == "token\n"
+    assert saved(dir).mcp == []
+    start_supervised!(HalC2.Mcp)
+
+    # The next MC remembers nothing, and restores none from the older save either.
+    stop_supervised!(Durable)
+    start_supervised!(Durable)
+    stop_supervised!(HalC2.Mcp)
+    start_supervised!(HalC2.Mcp)
+    Durable.restored(state, :conn, nil, before)
+    assert HalC2.Mcp.credentials("t1") == []
+  end
+
+  # A runtime that relaunched its program saves for the new one: what the earlier one
+  # held may have been rotated away, and is not kept for it.
+  test "a program's last save keeps no credential an earlier program held", %{home: home} do
+    [first, second] = for name <- ["first", "second"], do: Path.join(home, name)
+    Enum.each([first, second], &File.mkdir_p!/1)
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+
+    Durable.checkpoint(
+      %{dir: first, offset: 1, channel: %{}, wrote: true},
+      __MODULE__,
+      state,
+      & &1
+    )
+
+    stop_supervised!(HalC2.Mcp)
+
+    Durable.checkpoint(
+      %{dir: second, offset: 1, channel: %{}, wrote: true},
+      __MODULE__,
+      state,
+      & &1
+    )
+
+    assert %{mcp: []} = :erlang.binary_to_term(File.read!(Path.join(second, "snapshot")))
   end
 
   test "a line just written reaches the program across a stop with the MC" do

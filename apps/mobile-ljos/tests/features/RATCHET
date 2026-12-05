@@ -877,6 +877,8 @@ timeline/runs-and-queue.feature: A reply cut off by a steer is folded as cut off
 timeline/runs-and-queue.feature: A reply that finished before a steer stays the turn's answer
 timeline/runs-and-queue.feature: A reply that stopped without a steer is not folded as cut off
 timeline/runs-and-queue.feature: A sent file shows its name, kind and size
+timeline/runs-and-queue.feature: A sent message is marked only when it steered the agent [queued and later promoted to a steer, marked "Originally queued, then promoted to steer the active turn"]
+timeline/runs-and-queue.feature: A sent message is marked only when it steered the agent [sent as a steer, marked "Steered the active turn"]
 timeline/runs-and-queue.feature: A sent message says how it reached the agent [queued and later promoted to a steer, Originally queued, then promoted to steer the active turn]
 timeline/runs-and-queue.feature: A sent message says how it reached the agent [queued behind the active turn, Queued behind the active turn]
 timeline/runs-and-queue.feature: A sent message says how it reached the agent [sent as a steer, Steered the active turn]
