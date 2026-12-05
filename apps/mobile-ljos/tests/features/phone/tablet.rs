@@ -15,10 +15,12 @@ use serde_json::{Value as Json, json};
 
 use crate::harness::{Failure, Outcome, Q, Steps, show, text};
 use crate::phone::pairing::pair_with_environment;
-use crate::phone::thread::{data_of, have_thread, open_thread, shown_thread, thread_row};
 use crate::phone::terminal::{finger as touch, press as key_press};
+use crate::phone::thread::{data_of, have_thread, open_thread, shown_thread, thread_row};
 use crate::phone::{PHONE, PhoneWorld, set_size};
-use crate::steps::add_project::{count, highlighted, id_at, is_open as palette_open, kind_at, prop};
+use crate::steps::add_project::{
+    count, highlighted, id_at, is_open as palette_open, kind_at, prop,
+};
 use crate::steps::keybinding::press_key;
 use crate::world::World;
 use crate::{expect, fail};
@@ -60,10 +62,11 @@ fn name_of(world: &World, item: ObjectId) -> String {
 
 /// Where `item`'s point (x, y) is in the window.
 fn scene(world: &World, item: ObjectId, x: f64, y: f64) -> Outcome<(f64, f64)> {
-    match world
-        .engine()
-        .invoke_by_name(item, "mapToItem", &[Value::Null, Value::from(x), Value::from(y)])
-    {
+    match world.engine().invoke_by_name(
+        item,
+        "mapToItem",
+        &[Value::Null, Value::from(x), Value::from(y)],
+    ) {
         Ok(Value::Point(point)) => Ok((point.x, point.y)),
         other => fail!("no point for {}: {other:?}", name_of(world, item)),
     }
@@ -87,7 +90,9 @@ fn shell(world: &World) -> Option<ObjectId> {
 }
 
 fn shell_text(world: &World, name: &str) -> String {
-    shell(world).map(|item| world.text_of(item, name)).unwrap_or_default()
+    shell(world)
+        .map(|item| world.text_of(item, name))
+        .unwrap_or_default()
 }
 
 fn shell_flag(world: &World, name: &str) -> Option<bool> {
@@ -114,9 +119,13 @@ pub(crate) fn on_screen(engine: &ljos::prelude::Engine, item: ObjectId) -> bool 
 fn listed_threads(world: &World) -> Vec<String> {
     let rows = RefCell::new(Vec::new());
     world.find_where(|engine, item| {
-        let name = engine.to_js_string(&engine.read_by_name(item, "objectName")).to_string();
+        let name = engine
+            .to_js_string(&engine.read_by_name(item, "objectName"))
+            .to_string();
         if name.starts_with("threadRow:") && on_screen(engine, item) {
-            let y = scene(world, item, 0.0, 0.0).map(|(_, y)| y).unwrap_or(f64::MAX);
+            let y = scene(world, item, 0.0, 0.0)
+                .map(|(_, y)| y)
+                .unwrap_or(f64::MAX);
             let title = text(&data_of(world, item, "item")["title"]).to_owned();
             rows.borrow_mut().push((y, title));
         }
@@ -147,7 +156,9 @@ fn side_by_side(world: &World, title: &str) -> bool {
 
 /// The conversation of `title` has the window to itself.
 fn one_at_a_time(world: &World, title: &str) -> bool {
-    world.find("threadScreen").is_some() && shown_thread(world) == title && listed_threads(world).is_empty()
+    world.find("threadScreen").is_some()
+        && shown_thread(world) == title
+        && listed_threads(world).is_empty()
 }
 
 /// The paired window at `size`, reading the thread `title`.
@@ -171,7 +182,12 @@ fn read_thread(world: &mut World, size: (f64, f64), title: &str) -> Outcome {
 fn wait_side_by_side(world: &mut World, title: &str) -> Outcome {
     world.wait_until(
         |w| side_by_side(w, title),
-        |w| format!("the list beside {title}; the screen says: {}", screen_texts(w)),
+        |w| {
+            format!(
+                "the list beside {title}; the screen says: {}",
+                screen_texts(w)
+            )
+        },
     )
 }
 
@@ -179,7 +195,10 @@ fn wait_side_by_side(world: &mut World, title: &str) -> Outcome {
 fn icon_button(world: &mut World, name: &str) -> Outcome<ObjectId> {
     let find = |w: &World| {
         w.find_where(|engine, item| {
-            engine.to_js_string(&engine.read_by_name(item, "iconName")).to_string() == name
+            engine
+                .to_js_string(&engine.read_by_name(item, "iconName"))
+                .to_string()
+                == name
                 && matches!(engine.read_by_name(item, "visible"), Value::Bool(true))
         })
     };
@@ -194,7 +213,10 @@ fn icon_button(world: &mut World, name: &str) -> Outcome<ObjectId> {
 fn row_list(world: &mut World) -> Outcome<ObjectId> {
     let find = |w: &World| {
         w.find_where(|engine, item| {
-            engine.to_js_string(&engine.read_by_name(item, "objectName")).to_string() == "list"
+            engine
+                .to_js_string(&engine.read_by_name(item, "objectName"))
+                .to_string()
+                == "list"
                 && !matches!(engine.read_by_name(item, "dragKey"), Value::Undefined)
         })
     };
@@ -212,12 +234,20 @@ fn menu(world: &World) -> Json {
 fn wait_popup(world: &mut World, name: &str, shown: bool) -> Outcome {
     world.wait_until(
         |w| w.find(name).is_some_and(|p| w.flag(p, "visible")) == shown,
-        |w| format!("{name} to be {}; the screen says: {}", if shown { "shown" } else { "gone" }, screen_texts(w)),
+        |w| {
+            format!(
+                "{name} to be {}; the screen says: {}",
+                if shown { "shown" } else { "gone" },
+                screen_texts(w)
+            )
+        },
     )
 }
 
 fn palette_field_focused(world: &World) -> bool {
-    world.find("commandPaletteSearch").is_some_and(|f| world.flag(f, "activeFocus"))
+    world
+        .find("commandPaletteSearch")
+        .is_some_and(|f| world.flag(f, "activeFocus"))
 }
 
 /// Waits for the command palette, its field taking the keys.
@@ -226,15 +256,20 @@ fn wait_palette(world: &mut World) -> Outcome {
         |w| palette_open(w),
         |w| format!("the command palette; the screen says: {}", screen_texts(w)),
     )?;
-    world.wait_until(
-        palette_field_focused,
-        |_| "the palette's field to have the keyboard".into(),
-    )
+    world.wait_until(palette_field_focused, |_| {
+        "the palette's field to have the keyboard".into()
+    })
 }
 
 /// A finger dragged `dy` from `item`'s centre, a frame per step (or the
 /// mouse's left button), with `look` run before it lifts.
-fn drag(world: &mut World, item: ObjectId, dy: f64, finger: bool, look: impl FnOnce(&mut World)) -> Outcome {
+fn drag(
+    world: &mut World,
+    item: ObjectId,
+    dy: f64,
+    finger: bool,
+    look: impl FnOnce(&mut World),
+) -> Outcome {
     let (x, y) = centre(world, item)?;
     let at = |world: &mut World, phase: TouchPhase, y: f64| -> Outcome<bool> {
         if finger {
@@ -269,7 +304,12 @@ fn still_shown(world: &mut World, title: &str) -> Outcome {
             let (Some(roomy), Some(fits)) = (shell_flag(w, "roomy"), shell_flag(w, "fits")) else {
                 return false;
             };
-            roomy == fits && if roomy { side_by_side(w, title) } else { one_at_a_time(w, title) }
+            roomy == fits
+                && if roomy {
+                    side_by_side(w, title)
+                } else {
+                    one_at_a_time(w, title)
+                }
         },
         |w| format!("{title} still shown; the screen says: {}", screen_texts(w)),
     )?;
@@ -284,27 +324,42 @@ fn still_shown(world: &mut World, title: &str) -> Outcome {
 }
 
 fn composer_reads(world: &World) -> (String, String) {
-    let field = world.find("input").map(|i| world.text_of(i, "text")).unwrap_or_default();
+    let field = world
+        .find("input")
+        .map(|i| world.text_of(i, "text"))
+        .unwrap_or_default();
     (field, text(&world.state("composer")["text"]).to_owned())
 }
 
 pub fn register(steps: &mut Steps) {
-    steps.step("the app window is (\\d+) wide and (\\d+) tall", |world, c, _| {
-        let size = (c[0].parse().unwrap_or(0.0), c[1].parse().unwrap_or(0.0));
-        read_thread(world, size, "Tax line")
-    });
+    steps.step(
+        "the app window is (\\d+) wide and (\\d+) tall",
+        |world, c, _| {
+            let size = (c[0].parse().unwrap_or(0.0), c[1].parse().unwrap_or(0.0));
+            read_thread(world, size, "Tax line")
+        },
+    );
 
     steps.step(
         "the thread list and the thread are shown (side by side|one at a time)",
         |world, c, _| {
             let split = c[0] == "side by side";
             world.wait_until(
-                |w| if split { side_by_side(w, "Tax line") } else { one_at_a_time(w, "Tax line") },
+                |w| {
+                    if split {
+                        side_by_side(w, "Tax line")
+                    } else {
+                        one_at_a_time(w, "Tax line")
+                    }
+                },
                 |w| {
                     let size = w.peek_part::<Tablet>().map(|t| t.size).unwrap_or_default();
                     format!(
                         "the list and the thread {} in a {}x{} window; the screen says: {}",
-                        c[0], size.0, size.1, screen_texts(w)
+                        c[0],
+                        size.0,
+                        size.1,
+                        screen_texts(w)
                     )
                 },
             )
@@ -352,11 +407,18 @@ pub fn register(steps: &mut Steps) {
                 if shown {
                     side_by_side(w, "Tax line")
                 } else {
-                    w.find("threadSidebar").is_none_or(|s| !on_screen(w.engine(), s))
+                    w.find("threadSidebar")
+                        .is_none_or(|s| !on_screen(w.engine(), s))
                         && listed_threads(w).is_empty()
                 }
             },
-            |w| format!("the thread sidebar to be {}; the screen says: {}", c[0], screen_texts(w)),
+            |w| {
+                format!(
+                    "the thread sidebar to be {}; the screen says: {}",
+                    c[0],
+                    screen_texts(w)
+                )
+            },
         )?;
         // The thread keeps the window either way.
         expect!(
@@ -390,9 +452,10 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
-    steps.step("the user rotates the tablet to a narrow window", |world, _, _| {
-        resize(world, (TABLET.1, TABLET.0))
-    });
+    steps.step(
+        "the user rotates the tablet to a narrow window",
+        |world, _, _| resize(world, (TABLET.1, TABLET.0)),
+    );
 
     // Shared with mobile/spaces.feature's unfolded phone: the window's
     // last chosen size, else a phone's.
@@ -408,11 +471,14 @@ pub fn register(steps: &mut Steps) {
         resize(world, wide)
     });
 
-    steps.surface_step(&format!("{Q} is still shown"), |world, c, _| still_shown(world, &c[0]));
-
-    steps.step(&format!("{Q} is shown side by side with the list"), |world, c, _| {
-        wait_side_by_side(world, &c[0])
+    steps.surface_step(&format!("{Q} is still shown"), |world, c, _| {
+        still_shown(world, &c[0])
     });
+
+    steps.step(
+        &format!("{Q} is shown side by side with the list"),
+        |world, c, _| wait_side_by_side(world, &c[0]),
+    );
 
     steps.surface_step(&format!("{Q} is shown"), |world, c, _| {
         if c[0].starts_with("term-") {
@@ -421,23 +487,35 @@ pub fn register(steps: &mut Steps) {
         let title = c[0].clone();
         world.wait_until(
             |w| shown_thread(w) == title,
-            |w| format!("{title}; the screen shows {} and says: {}", shown_thread(w), screen_texts(w)),
+            |w| {
+                format!(
+                    "{title}; the screen shows {} and says: {}",
+                    shown_thread(w),
+                    screen_texts(w)
+                )
+            },
         )
     });
 
     // Choosing a row of the split layout's list: the thread beside the
     // list swaps, and Back does not walk a stack of threads.
-    steps.step(&format!("the user chooses {Q} in the thread list"), |world, c, _| {
-        have_thread(world, &c[0]);
-        let row = thread_row(world, &c[0])?;
-        world.touch_item(row)?;
-        world.sync()
-    });
+    steps.step(
+        &format!("the user chooses {Q} in the thread list"),
+        |world, c, _| {
+            have_thread(world, &c[0]);
+            let row = thread_row(world, &c[0])?;
+            world.touch_item(row)?;
+            world.sync()
+        },
+    );
 
-    steps.step("the user chooses to start a new task from the thread's header", |world, _, _| {
-        world.touch("newThread")?;
-        world.sync()
-    });
+    steps.step(
+        "the user chooses to start a new task from the thread's header",
+        |world, _, _| {
+            world.touch("newThread")?;
+            world.sync()
+        },
+    );
 
     steps.step("the new task opens", |world, _, _| {
         world.wait_until(
@@ -446,44 +524,59 @@ pub fn register(steps: &mut Steps) {
         )
     });
 
-    steps.step(&format!("going back does not stay on {Q}"), |world, c, _| {
-        world.back()?;
-        let title = c[0].clone();
-        world.wait_until(
-            |w| shown_thread(w) != title,
-            |w| format!("back to leave {title}; the screen shows {} and says: {}", shown_thread(w), screen_texts(w)),
-        )
-    });
+    steps.step(
+        &format!("going back does not stay on {Q}"),
+        |world, c, _| {
+            world.back()?;
+            let title = c[0].clone();
+            world.wait_until(
+                |w| shown_thread(w) != title,
+                |w| {
+                    format!(
+                        "back to leave {title}; the screen shows {} and says: {}",
+                        shown_thread(w),
+                        screen_texts(w)
+                    )
+                },
+            )
+        },
+    );
 
     // Enough threads that the list does not fit the tablet's height.
-    steps.step("the thread list is longer than the window", |world, _, _| {
-        for index in 1..=24 {
-            have_thread(world, &format!("Chore {index}"));
-        }
-        let list = row_list(world)?;
-        world.wait_until(
-            |w| number(w, list, "contentHeight") > number(w, list, "height") + 200.0,
-            |w| {
-                format!(
-                    "a list taller than its {} pixels; it is {}",
-                    number(w, list, "height"),
-                    number(w, list, "contentHeight")
-                )
-            },
-        )
-    });
+    steps.step(
+        "the thread list is longer than the window",
+        |world, _, _| {
+            for index in 1..=24 {
+                have_thread(world, &format!("Chore {index}"));
+            }
+            let list = row_list(world)?;
+            world.wait_until(
+                |w| number(w, list, "contentHeight") > number(w, list, "height") + 200.0,
+                |w| {
+                    format!(
+                        "a list taller than its {} pixels; it is {}",
+                        number(w, list, "height"),
+                        number(w, list, "contentHeight")
+                    )
+                },
+            )
+        },
+    );
 
-    steps.step("the user drags (a finger|the mouse) up the thread list", |world, c, _| {
-        let list = row_list(world)?;
-        world.sync()?;
-        let commands = world.mc.commands.len();
-        tablet(world).commands = commands;
-        let row = thread_row(world, "Chore 12")?;
-        drag(world, row, -160.0, c[0] == "a finger", |w| {
-            let picked = w.text_of(list, "dragKey");
-            tablet(w).picked_up = picked;
-        })
-    });
+    steps.step(
+        "the user drags (a finger|the mouse) up the thread list",
+        |world, c, _| {
+            let list = row_list(world)?;
+            world.sync()?;
+            let commands = world.mc.commands.len();
+            tablet(world).commands = commands;
+            let row = thread_row(world, "Chore 12")?;
+            drag(world, row, -160.0, c[0] == "a finger", |w| {
+                let picked = w.text_of(list, "dragKey");
+                tablet(w).picked_up = picked;
+            })
+        },
+    );
 
     steps.surface_step("the list scrolls", |world, _, _| {
         let list = row_list(world)?;
@@ -504,45 +597,66 @@ pub fn register(steps: &mut Steps) {
     steps.step("the thread is picked up to be arranged", |world, _, _| {
         let id = have_thread(world, "Chore 12");
         let picked = tablet(world).picked_up.clone();
-        expect!(picked.ends_with(&format!(":{id}")), "the list picked up {picked:?}");
-        let list = row_list(world)?;
-        expect!(number(world, list, "contentY") == 0.0, "the list scrolled instead");
-        Ok(())
-    });
-
-    steps.step(&format!("the user holds a finger on {Q} in the list"), |world, c, _| {
-        let row = thread_row(world, &c[0])?;
-        let (x, y) = centre(world, row)?;
-        tablet(world).asked = (x, y);
-        touch(world, TouchPhase::Begin, x, y)?;
-        let mut waited = 0;
-        while menu(world).is_null() && waited < 2000 {
-            world.advance(50)?;
-            waited += 50;
-        }
-        touch(world, TouchPhase::End, x, y)?;
-        expect!(!menu(world).is_null(), "held for {waited} ms, still no menu for the thread");
-        Ok(())
-    });
-
-    steps.step(&format!("the user right-clicks {Q} in the list"), |world, c, _| {
-        let row = thread_row(world, &c[0])?;
-        let (x, y) = centre(world, row)?;
-        tablet(world).asked = (x, y);
-        world.pointer(|now| PointerEvent::press(x, y, now).with_button(MouseButtons::RIGHT))?;
-        world.pointer(|now| PointerEvent::release(x, y, now).with_button(MouseButtons::RIGHT))?;
-        Ok(())
-    });
-
-    steps.step(&format!("the user rests the mouse on {Q} in the list"), |world, c, _| {
         expect!(
-            world.find("settleAction").is_none_or(|a| !on_screen(world.engine(), a)),
-            "the row's actions show before the pointer is on it"
+            picked.ends_with(&format!(":{id}")),
+            "the list picked up {picked:?}"
         );
-        let row = thread_row(world, &c[0])?;
-        let (x, y) = centre(world, row)?;
-        world.hover_at(x, y)
+        let list = row_list(world)?;
+        expect!(
+            number(world, list, "contentY") == 0.0,
+            "the list scrolled instead"
+        );
+        Ok(())
     });
+
+    steps.step(
+        &format!("the user holds a finger on {Q} in the list"),
+        |world, c, _| {
+            let row = thread_row(world, &c[0])?;
+            let (x, y) = centre(world, row)?;
+            tablet(world).asked = (x, y);
+            touch(world, TouchPhase::Begin, x, y)?;
+            let mut waited = 0;
+            while menu(world).is_null() && waited < 2000 {
+                world.advance(50)?;
+                waited += 50;
+            }
+            touch(world, TouchPhase::End, x, y)?;
+            expect!(
+                !menu(world).is_null(),
+                "held for {waited} ms, still no menu for the thread"
+            );
+            Ok(())
+        },
+    );
+
+    steps.step(
+        &format!("the user right-clicks {Q} in the list"),
+        |world, c, _| {
+            let row = thread_row(world, &c[0])?;
+            let (x, y) = centre(world, row)?;
+            tablet(world).asked = (x, y);
+            world.pointer(|now| PointerEvent::press(x, y, now).with_button(MouseButtons::RIGHT))?;
+            world
+                .pointer(|now| PointerEvent::release(x, y, now).with_button(MouseButtons::RIGHT))?;
+            Ok(())
+        },
+    );
+
+    steps.step(
+        &format!("the user rests the mouse on {Q} in the list"),
+        |world, c, _| {
+            expect!(
+                world
+                    .find("settleAction")
+                    .is_none_or(|a| !on_screen(world.engine(), a)),
+                "the row's actions show before the pointer is on it"
+            );
+            let row = thread_row(world, &c[0])?;
+            let (x, y) = centre(world, row)?;
+            world.hover_at(x, y)
+        },
+    );
 
     steps.step("the thread's actions are offered on its row", |world, _, _| {
         let row = thread_row(world, "Tax line")?;
@@ -561,45 +675,65 @@ pub fn register(steps: &mut Steps) {
 
     // The desktop's popup, its corner at the finger or the pointer, and
     // not the phone layout's sheet.
-    steps.step("the thread's menu opens where it was asked for", |world, _, _| {
-        wait_popup(world, "contextMenu", true)?;
-        let menu = menu(world);
-        let (x, y) = tablet(world).asked;
-        let items = menu["items"].as_array().cloned().unwrap_or_default();
-        expect!(!items.is_empty(), "the menu offers nothing: {}", show(&menu));
-        let (mx, my) = (menu["x"].as_f64().unwrap_or(-99.0), menu["y"].as_f64().unwrap_or(-99.0));
-        expect!(
-            (mx - x).abs() <= 2.0 && (my - y).abs() <= 2.0,
-            "the menu was asked for at {mx},{my}, not {x},{y}"
-        );
-        expect!(world.find("phoneLayout").is_none(), "the phone layout is showing");
-        let first = text(&items[0]["label"]).to_owned();
-        // The menu's rows are in its popup's own list, not the window's tree.
-        let popup = world.item("contextMenu")?;
-        let Value::Object(rows) = world.read(popup, "contentItem") else {
-            fail!("the menu has no rows");
-        };
-        // Its rows, as the list lays them out.
-        let row_text = |w: &World, at: usize| -> Option<String> {
-            let engine = w.engine();
-            match engine.invoke_by_name(rows, "itemAtIndex", &[Value::from(at as f64)]) {
-                Ok(Value::Object(item)) if on_screen(engine, item) => {
-                    Some(engine.to_js_string(&engine.read_by_name(item, "text")).to_string())
+    steps.step(
+        "the thread's menu opens where it was asked for",
+        |world, _, _| {
+            wait_popup(world, "contextMenu", true)?;
+            let menu = menu(world);
+            let (x, y) = tablet(world).asked;
+            let items = menu["items"].as_array().cloned().unwrap_or_default();
+            expect!(
+                !items.is_empty(),
+                "the menu offers nothing: {}",
+                show(&menu)
+            );
+            let (mx, my) = (
+                menu["x"].as_f64().unwrap_or(-99.0),
+                menu["y"].as_f64().unwrap_or(-99.0),
+            );
+            expect!(
+                (mx - x).abs() <= 2.0 && (my - y).abs() <= 2.0,
+                "the menu was asked for at {mx},{my}, not {x},{y}"
+            );
+            expect!(
+                world.find("phoneLayout").is_none(),
+                "the phone layout is showing"
+            );
+            let first = text(&items[0]["label"]).to_owned();
+            // The menu's rows are in its popup's own list, not the window's tree.
+            let popup = world.item("contextMenu")?;
+            let Value::Object(rows) = world.read(popup, "contentItem") else {
+                fail!("the menu has no rows");
+            };
+            // Its rows, as the list lays them out.
+            let row_text = |w: &World, at: usize| -> Option<String> {
+                let engine = w.engine();
+                match engine.invoke_by_name(rows, "itemAtIndex", &[Value::from(at as f64)]) {
+                    Ok(Value::Object(item)) if on_screen(engine, item) => Some(
+                        engine
+                            .to_js_string(&engine.read_by_name(item, "text"))
+                            .to_string(),
+                    ),
+                    _ => None,
                 }
-                _ => None,
-            }
-        };
-        let texts = move |w: &World| -> Vec<String> {
-            let count = w.read(rows, "count").to_number() as usize;
-            (0..count).filter_map(|at| row_text(w, at)).collect()
-        };
-        let wanted = first.clone();
-        world.wait_until(
-            |w| w.flag(popup, "opened") && texts(w).contains(&wanted),
-            |w| format!("the menu's {first} on screen; the menu shows {:?}", texts(w)),
-        )?;
-        Ok(())
-    });
+            };
+            let texts = move |w: &World| -> Vec<String> {
+                let count = w.read(rows, "count").to_number() as usize;
+                (0..count).filter_map(|at| row_text(w, at)).collect()
+            };
+            let wanted = first.clone();
+            world.wait_until(
+                |w| w.flag(popup, "opened") && texts(w).contains(&wanted),
+                |w| {
+                    format!(
+                        "the menu's {first} on screen; the menu shows {:?}",
+                        texts(w)
+                    )
+                },
+            )?;
+            Ok(())
+        },
+    );
 
     // In the field on screen and in what the app keeps of it.
     steps.step(&format!("the composer still reads {Q}"), |world, c, _| {
@@ -613,17 +747,20 @@ pub fn register(steps: &mut Steps) {
         )
     });
 
-    steps.step("a hardware keyboard is attached to a (tablet|phone)", |world, c, _| {
-        let size = if c[0] == "tablet" { TABLET } else { PHONE };
-        resize(world, size)?;
-        pair_with_environment(world, true)?;
-        // The root settles its layout a moment after the window's size.
-        let layout = if c[0] == "tablet" { "desktop" } else { "phone" };
-        world.wait_until(
-            |w| shell_text(w, "layout") == layout,
-            |w| format!("the {layout} layout; it is {}", shell_text(w, "layout")),
-        )
-    });
+    steps.step(
+        "a hardware keyboard is attached to a (tablet|phone)",
+        |world, c, _| {
+            let size = if c[0] == "tablet" { TABLET } else { PHONE };
+            resize(world, size)?;
+            pair_with_environment(world, true)?;
+            // The root settles its layout a moment after the window's size.
+            let layout = if c[0] == "tablet" { "desktop" } else { "phone" };
+            world.wait_until(
+                |w| shell_text(w, "layout") == layout,
+                |w| format!("the {layout} layout; it is {}", shell_text(w, "layout")),
+            )
+        },
+    );
 
     // What main.rs does in a build without the terminal.
     steps.step("the app was built without the terminal", |world, _, _| {
@@ -636,7 +773,12 @@ pub fn register(steps: &mut Steps) {
 
     steps.step("the thread has no terminal to open", |world, _, _| {
         world.item("workspace")?;
-        expect!(world.find("terminalToggle").is_none_or(|t| !on_screen(world.engine(), t)), "the header offers a terminal");
+        expect!(
+            world
+                .find("terminalToggle")
+                .is_none_or(|t| !on_screen(world.engine(), t)),
+            "the header offers a terminal"
+        );
         let available = world.with::<Terminals, _>(|t, _| t.available())?;
         expect!(!available, "the thread has a place for terminals");
         Ok(())
@@ -653,12 +795,20 @@ pub fn register(steps: &mut Steps) {
         world.sync()
     });
 
-    steps.step("the thread's terminal opens on its own screen", |world, _, _| {
-        world.wait_until(
-            |w| w.find("terminalScreen").is_some(),
-            |w| format!("the terminal's screen; the screen says: {}", screen_texts(w)),
-        )
-    });
+    steps.step(
+        "the thread's terminal opens on its own screen",
+        |world, _, _| {
+            world.wait_until(
+                |w| w.find("terminalScreen").is_some(),
+                |w| {
+                    format!(
+                        "the terminal's screen; the screen says: {}",
+                        screen_texts(w)
+                    )
+                },
+            )
+        },
+    );
 
     steps.step("the terminal's key does nothing", |world, _, _| {
         press_key(world, "mod+j")?;
@@ -670,29 +820,41 @@ pub fn register(steps: &mut Steps) {
             "a terminal is on screen, which says: {}",
             screen_texts(world)
         );
-        for call in world.mc.peek::<crate::steps::terminal::FakeTerminals>().map(|t| t.calls.clone()).unwrap_or_default() {
+        for call in world
+            .mc
+            .peek::<crate::steps::terminal::FakeTerminals>()
+            .map(|t| t.calls.clone())
+            .unwrap_or_default()
+        {
             fail!("the environment was asked for {}", show(&call));
         }
         for asked in &world.mc.subscriptions {
-            expect!(!show(asked).contains("terminal"), "the environment was asked to follow {}", show(asked));
+            expect!(
+                !show(asked).contains("terminal"),
+                "the environment was asked to follow {}",
+                show(asked)
+            );
         }
         Ok(())
     });
 
-    steps.step("the command palette lists no terminal command", |world, _, _| {
-        press_key(world, "mod+k")?;
-        wait_palette(world)?;
-        world.type_text(">terminal")?;
-        world.wait_until(
-            |w| prop(w, "query").is_ok_and(|q| q == ">terminal"),
-            |_| "the palette to take the query".into(),
-        )?;
-        for row in 0..count(world) {
-            let id = id_at(world, row);
-            expect!(!id.starts_with("terminal."), "the palette offers {id}");
-        }
-        Ok(())
-    });
+    steps.step(
+        "the command palette lists no terminal command",
+        |world, _, _| {
+            press_key(world, "mod+k")?;
+            wait_palette(world)?;
+            world.type_text(">terminal")?;
+            world.wait_until(
+                |w| prop(w, "query").is_ok_and(|q| q == ">terminal"),
+                |_| "the palette to take the query".into(),
+            )?;
+            for row in 0..count(world) {
+                let id = id_at(world, row);
+                expect!(!id.starts_with("terminal."), "the palette offers {id}");
+            }
+            Ok(())
+        },
+    );
 
     steps.step("the environment has no projects yet", |world, _, _| {
         expect!(!world.is_open(), "the app is already open");
@@ -724,36 +886,54 @@ pub fn register(steps: &mut Steps) {
             },
         )?;
         let label = world.mc.label.clone();
-        expect!(shows(world, &label), "the wizard does not offer {label}; the screen says: {}", screen_texts(world));
+        expect!(
+            shows(world, &label),
+            "the wizard does not offer {label}; the screen says: {}",
+            screen_texts(world)
+        );
         Ok(())
     });
 
-    steps.step("the user is told projects are added on the environment's machine", |world, _, _| {
-        world.wait_until(
-            |w| w.find("noProjectsHint").is_some(),
-            |w| format!("the hint; the screen says: {}", screen_texts(w)),
-        )?;
-        let hint = world.item("noProjectsHint")?;
-        expect!(
-            world.text_of(hint, "text").contains("Add a project in HAL-C2 on the environment's machine"),
-            "the screen says: {}",
-            screen_texts(world)
-        );
-        expect!(world.find("welcomeWizard").is_none_or(|w| !on_screen(world.engine(), w)), "the desktop's wizard covers the phone layout");
-        // The desktop sidebar's Add project button once drew over the hint.
-        expect!(
-            world.find("emptyAddProject").is_none_or(|a| !world.flag(a, "visible")),
-            "Add project is drawn over the hint"
-        );
-        Ok(())
-    });
+    steps.step(
+        "the user is told projects are added on the environment's machine",
+        |world, _, _| {
+            world.wait_until(
+                |w| w.find("noProjectsHint").is_some(),
+                |w| format!("the hint; the screen says: {}", screen_texts(w)),
+            )?;
+            let hint = world.item("noProjectsHint")?;
+            expect!(
+                world
+                    .text_of(hint, "text")
+                    .contains("Add a project in HAL-C2 on the environment's machine"),
+                "the screen says: {}",
+                screen_texts(world)
+            );
+            expect!(
+                world
+                    .find("welcomeWizard")
+                    .is_none_or(|w| !on_screen(world.engine(), w)),
+                "the desktop's wizard covers the phone layout"
+            );
+            // The desktop sidebar's Add project button once drew over the hint.
+            expect!(
+                world
+                    .find("emptyAddProject")
+                    .is_none_or(|a| !world.flag(a, "visible")),
+                "Add project is drawn over the hint"
+            );
+            Ok(())
+        },
+    );
 
     steps.surface_step("the user presses Cmd-([A-Za-z0-9])", |world, c, _| {
         press_key(world, &format!("mod+{}", c[0].to_lowercase()))?;
         world.sync()
     });
 
-    steps.surface_step("the command palette opens", |world, _, _| wait_palette(world));
+    steps.surface_step("the command palette opens", |world, _, _| {
+        wait_palette(world)
+    });
 
     // The palette is the search: a thread's title typed there finds it,
     // and Return opens it.
@@ -765,12 +945,22 @@ pub fn register(steps: &mut Steps) {
                 let at = highlighted(w);
                 count(w) > 0 && at >= 0 && kind_at(w, at as usize) == "thread"
             },
-            |w| format!("the thread among the results; the screen says: {}", screen_texts(w)),
+            |w| {
+                format!(
+                    "the thread among the results; the screen says: {}",
+                    screen_texts(w)
+                )
+            },
         )?;
         key_press(world, KeyEvent::press(key::RETURN).with_text("\r"))?;
         world.wait_until(
             |w| shown_thread(w) == "Tax line",
-            |w| format!("the thread found to open; the screen says: {}", screen_texts(w)),
+            |w| {
+                format!(
+                    "the thread found to open; the screen says: {}",
+                    screen_texts(w)
+                )
+            },
         )
     });
 
@@ -789,14 +979,19 @@ pub fn register(steps: &mut Steps) {
         let (kind, id) = (kind_at(world, 1), id_at(world, 1));
         let ran = Rc::new(RefCell::new(Vec::new()));
         let noted = ran.clone();
-        Commands::of(world.engine()).on_ran(move |_, command| noted.borrow_mut().push(command.to_owned()));
+        Commands::of(world.engine())
+            .on_ran(move |_, command| noted.borrow_mut().push(command.to_owned()));
         let state = tablet(world);
         state.run_kind = kind;
         state.run_id = id;
         state.ran = Some(ran);
         // The keyboard's keys reach the palette's field, which has them.
         key_press(world, KeyEvent::press(key::DOWN))?;
-        expect!(highlighted(world) == 1, "Down highlighted entry {}", highlighted(world));
+        expect!(
+            highlighted(world) == 1,
+            "Down highlighted entry {}",
+            highlighted(world)
+        );
         key_press(world, KeyEvent::press(key::RETURN).with_text("\r"))?;
         world.sync()
     });
@@ -817,20 +1012,26 @@ pub fn register(steps: &mut Steps) {
         }
     });
 
-    steps.step("the user opens the palette again and presses Escape", |world, _, _| {
-        // An entry with choices of its own left the palette up, on them:
-        // its key puts it away first.
-        if palette_open(world) {
+    steps.step(
+        "the user opens the palette again and presses Escape",
+        |world, _, _| {
+            // An entry with choices of its own left the palette up, on them:
+            // its key puts it away first.
+            if palette_open(world) {
+                press_key(world, "mod+k")?;
+                world.wait_until(|w| !palette_open(w), |_| "the palette to close".into())?;
+            }
             press_key(world, "mod+k")?;
-            world.wait_until(|w| !palette_open(w), |_| "the palette to close".into())?;
-        }
-        press_key(world, "mod+k")?;
-        wait_palette(world)?;
-        press_key(world, "Escape")
-    });
+            wait_palette(world)?;
+            press_key(world, "Escape")
+        },
+    );
 
     steps.surface_step("the command palette is closed", |world, _, _| {
-        world.wait_until(|w| !palette_open(w), |w| format!("the palette to close; the screen says: {}", screen_texts(w)))
+        world.wait_until(
+            |w| !palette_open(w),
+            |w| format!("the palette to close; the screen says: {}", screen_texts(w)),
+        )
     });
 
     steps.surface_step("only actions are listed", |world, _, _| {
@@ -849,9 +1050,16 @@ pub fn register(steps: &mut Steps) {
         // And none of the threads it listed before the sign.
         let listed = world.find_where(|engine, item| {
             !matches!(engine.read_by_name(item, "runnable"), Value::Undefined)
-                && engine.to_js_string(&engine.read_by_name(item, "title")).to_string() == "Tax line"
+                && engine
+                    .to_js_string(&engine.read_by_name(item, "title"))
+                    .to_string()
+                    == "Tax line"
         });
-        expect!(listed.is_none(), "a thread is still listed; the screen says: {}", screen_texts(world));
+        expect!(
+            listed.is_none(),
+            "a thread is still listed; the screen says: {}",
+            screen_texts(world)
+        );
         Ok(())
     });
 

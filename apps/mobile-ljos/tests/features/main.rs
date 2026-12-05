@@ -372,9 +372,7 @@ fn main() -> ExitCode {
         }
     }
 
-    println!(
-        "\ncoverage of the scenarios, by domain (passing / failing / undefined / total):"
-    );
+    println!("\ncoverage of the scenarios, by domain (passing / failing / undefined / total):");
     for (domain, [p, f, u]) in &domains {
         println!("  {domain:<16} {p:>5} {f:>5} {u:>5} {:>6}", p + f + u);
     }

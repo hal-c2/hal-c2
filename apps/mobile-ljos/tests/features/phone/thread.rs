@@ -5,11 +5,11 @@
 use ljos::prelude::ObjectId;
 use serde_json::{Value as Json, json};
 
-use crate::steps::stream::FakeStreams;
 use crate::expect;
 use crate::harness::{Outcome, Q, Steps, show};
 use crate::phone::PhoneWorld;
 use crate::phone::pairing::{pair_with_environment, thread_list};
+use crate::steps::stream::FakeStreams;
 use crate::world::World;
 
 fn screen_texts(world: &World) -> String {

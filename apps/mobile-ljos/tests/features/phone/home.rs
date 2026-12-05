@@ -42,7 +42,11 @@ fn listed_row(world: &World, title: &str) -> Option<ObjectId> {
 fn rows_of(world: &World, title: &str) -> Vec<String> {
     let rows = std::cell::RefCell::new(Vec::new());
     world.find_where(|engine, item| {
-        if engine.to_js_string(&engine.read_by_name(item, "objectName")).to_string().starts_with("threadRow:") {
+        if engine
+            .to_js_string(&engine.read_by_name(item, "objectName"))
+            .to_string()
+            .starts_with("threadRow:")
+        {
             let data = data_of(world, item, "item");
             if data["title"] == title {
                 rows.borrow_mut().push(data["status"].to_string());
@@ -71,7 +75,8 @@ fn unfold_working(world: &mut World, title: &str) -> Outcome {
     // The row of the thread as it was can outlast the move for a while:
     // only a row that is working counts as there.
     let working = |world: &World| {
-        listed_row(world, title).is_some_and(|row| data_of(world, row, "item")["status"] == "working")
+        listed_row(world, title)
+            .is_some_and(|row| data_of(world, row, "item")["status"] == "working")
     };
     if !working(world) {
         world.touch("header:working")?;
@@ -163,9 +168,16 @@ fn await_word(world: &mut World, wanted: impl Fn(&str) -> bool, what: &str) -> O
         },
         |world| {
             let row = listed_row(world, "Fix cart");
-            let word = row.map(|row| world.text_of(row, "statusWord")).unwrap_or_default();
-            let item = row.map(|row| data_of(world, row, "item")).unwrap_or_default();
-            format!("the row to {what}; it reads \"{word}\", from {}", show(&item))
+            let word = row
+                .map(|row| world.text_of(row, "statusWord"))
+                .unwrap_or_default();
+            let item = row
+                .map(|row| data_of(world, row, "item"))
+                .unwrap_or_default();
+            format!(
+                "the row to {what}; it reads \"{word}\", from {}",
+                show(&item)
+            )
         },
     )
 }
@@ -408,7 +420,12 @@ pub fn register(steps: &mut Steps) {
         // One row for the thread: none left behind as it was.
         world.wait_until(
             |world| rows_of(world, "Fix cart").len() == 1,
-            |world| format!("one row for Fix cart; the list has {:?}", rows_of(world, "Fix cart")),
+            |world| {
+                format!(
+                    "one row for Fix cart; the list has {:?}",
+                    rows_of(world, "Fix cart")
+                )
+            },
         )
     });
 

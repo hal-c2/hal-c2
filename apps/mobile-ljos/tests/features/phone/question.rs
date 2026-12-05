@@ -9,8 +9,8 @@ use serde_json::{Value as Json, json};
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::phone::PhoneWorld;
 use crate::phone::composer::{commands_of, screen_texts, turn, update_row, working};
-use crate::phone::thread::be_in_thread;
 use crate::phone::tablet::on_screen;
+use crate::phone::thread::be_in_thread;
 use crate::steps::stream;
 use crate::world::World;
 use crate::{expect, fail};
@@ -50,9 +50,17 @@ fn offering(asked_text: &str, labels: &[&str], multi_select: bool, custom: bool)
 fn ask(world: &mut World, questions: Vec<Json>, capability: &str) -> Outcome {
     let before = text(&shown(world)["requestId"]);
     if !before.is_empty() {
-        stream::set(world, "runtime-request", &before, json!({"status": "resolved"}))?;
+        stream::set(
+            world,
+            "runtime-request",
+            &before,
+            json!({"status": "resolved"}),
+        )?;
     }
-    let id = format!("request-{}", world.mc.part::<stream::FakeStreams>().ordinal + 1);
+    let id = format!(
+        "request-{}",
+        world.mc.part::<stream::FakeStreams>().ordinal + 1
+    );
     stream::set(
         world,
         "runtime-request",
@@ -74,7 +82,10 @@ fn ask(world: &mut World, questions: Vec<Json>, capability: &str) -> Outcome {
 /// The card's control `name`, once a pick is no longer about to move it on.
 fn part(world: &mut World, name: &str) -> Outcome<ObjectId> {
     world.wait_until(
-        |w| w.find("turnRequests").is_some_and(|requests| !w.flag(requests, "advancing")),
+        |w| {
+            w.find("turnRequests")
+                .is_some_and(|requests| !w.flag(requests, "advancing"))
+        },
         |_| "the pick to settle".into(),
     )?;
     world.item(name)
@@ -141,23 +152,29 @@ pub fn register(steps: &mut Steps) {
             ask(world, vec![asked], "not_resumable")
         },
     );
-    steps.step("the question allows only its listed options", |world, _, _| {
-        let asked = question("Which database?", false, false)?;
-        ask(world, vec![asked], "live")
-    });
-    steps.step(&format!("the user typed {Q} as the answer to {Q}"), |world, c, _| {
-        let Some((id, _)) = asked(&c[1]) else {
-            fail!("no question \"{}\" was asked", c[1]);
-        };
-        wait_title(world, &c[1])?;
-        let field = part(world, &format!("questionAnswer-{id}"))?;
-        world.touch_item(field)?;
-        world.type_text(&c[0])?;
-        world.sync()?;
-        let read = world.text_of(field, "text");
-        expect!(read == c[0], "the answer reads \"{read}\"");
-        Ok(())
-    });
+    steps.step(
+        "the question allows only its listed options",
+        |world, _, _| {
+            let asked = question("Which database?", false, false)?;
+            ask(world, vec![asked], "live")
+        },
+    );
+    steps.step(
+        &format!("the user typed {Q} as the answer to {Q}"),
+        |world, c, _| {
+            let Some((id, _)) = asked(&c[1]) else {
+                fail!("no question \"{}\" was asked", c[1]);
+            };
+            wait_title(world, &c[1])?;
+            let field = part(world, &format!("questionAnswer-{id}"))?;
+            world.touch_item(field)?;
+            world.type_text(&c[0])?;
+            world.sync()?;
+            let read = world.text_of(field, "text");
+            expect!(read == c[0], "the answer reads \"{read}\"");
+            Ok(())
+        },
+    );
     steps.step("the user folds the question panel away", |world, _, _| {
         tap(world, "questionFold")
     });
@@ -177,16 +194,27 @@ pub fn register(steps: &mut Steps) {
                         .iter()
                         .all(|name| w.find(name).is_none_or(|item| !on_screen(w.engine(), item)))
                 },
-                |w| format!("the question's options to fold away; the screen says: {}", screen_texts(w)),
+                |w| {
+                    format!(
+                        "the question's options to fold away; the screen says: {}",
+                        screen_texts(w)
+                    )
+                },
             )?;
-            expect!(!title(world).is_empty(), "the folded question shows no title");
+            expect!(
+                !title(world).is_empty(),
+                "the folded question shows no title"
+            );
             let request = shown(world);
             expect!(
                 request["canRespond"] == json!(true) && request["responding"] != json!(true),
                 "the question is no longer pending: {}",
                 show(&request)
             );
-            expect!(answers_sent(world)?.is_empty(), "folding the question answered it");
+            expect!(
+                answers_sent(world)?.is_empty(),
+                "folding the question answered it"
+            );
             Ok(())
         },
     );
@@ -232,21 +260,35 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
-    steps.step(&format!("the user submitted the answer to {Q}"), |world, c, _| {
-        world.mc.hold("answers");
-        // One question that takes one answer is sent by the pick.
-        let label = first_option(&c[0])?;
-        tap(world, &format!("questionOption-{label}"))
-    });
-    steps.step("the answer is still on its way to the agent", |world, _, _| {
-        world.wait_until(
-            |w| shown(w)["responding"] == json!(true),
-            |w| format!("the answer to be on its way; the turn is {}", show(&turn(w))),
-        )
-    });
+    steps.step(
+        &format!("the user submitted the answer to {Q}"),
+        |world, c, _| {
+            world.mc.hold("answers");
+            // One question that takes one answer is sent by the pick.
+            let label = first_option(&c[0])?;
+            tap(world, &format!("questionOption-{label}"))
+        },
+    );
+    steps.step(
+        "the answer is still on its way to the agent",
+        |world, _, _| {
+            world.wait_until(
+                |w| shown(w)["responding"] == json!(true),
+                |w| {
+                    format!(
+                        "the answer to be on its way; the turn is {}",
+                        show(&turn(w))
+                    )
+                },
+            )
+        },
+    );
     steps.step("submitting is unavailable", |world, _, _| {
         let submit = world.item("questionSubmit")?;
-        expect!(!world.flag(submit, "enabled"), "the answer can be submitted again");
+        expect!(
+            !world.flag(submit, "enabled"),
+            "the answer can be submitted again"
+        );
         let sent = answers_sent(world)?.len();
         expect!(sent == 1, "the answer was sent {sent} times");
         world.mc.drop_held();
@@ -265,22 +307,32 @@ pub fn register(steps: &mut Steps) {
     steps.step(&format!("only {Q} is picked"), |world, c, _| {
         for label in ["Postgres", "SQLite"] {
             let is = picked(world, label);
-            expect!(is == (label == c[0]), "{label} is {}picked", if is { "" } else { "not " });
+            expect!(
+                is == (label == c[0]),
+                "{label} is {}picked",
+                if is { "" } else { "not " }
+            );
         }
         Ok(())
     });
-    steps.step("the user submits without picking an option", |world, _, _| {
-        let field = world.find("questionAnswer-database");
-        expect!(
-            field.is_none_or(|f| !on_screen(world.engine(), f)),
-            "the question offers a typed answer"
-        );
-        // Nothing picked, nothing to submit: the button cannot be tapped.
-        let submit = part(world, "questionSubmit")?;
-        expect!(!world.flag(submit, "enabled"), "an empty answer can be submitted");
-        let _ = world.touch_item(submit);
-        world.sync()
-    });
+    steps.step(
+        "the user submits without picking an option",
+        |world, _, _| {
+            let field = world.find("questionAnswer-database");
+            expect!(
+                field.is_none_or(|f| !on_screen(world.engine(), f)),
+                "the question offers a typed answer"
+            );
+            // Nothing picked, nothing to submit: the button cannot be tapped.
+            let submit = part(world, "questionSubmit")?;
+            expect!(
+                !world.flag(submit, "enabled"),
+                "an empty answer can be submitted"
+            );
+            let _ = world.touch_item(submit);
+            world.sync()
+        },
+    );
     // Neither an answer nor a message reached the MC.
     steps.surface_step("nothing is sent", |world, _, _| {
         world.sync()?;
@@ -299,14 +351,23 @@ pub fn register(steps: &mut Steps) {
         tap(world, &format!("questionOption-{label}"))?;
         // The pick moves on to the question still unanswered.
         world.wait_until(
-            |w| w.find("questionOption-Redis").is_some_and(|o| on_screen(w.engine(), o)),
+            |w| {
+                w.find("questionOption-Redis")
+                    .is_some_and(|o| on_screen(w.engine(), o))
+            },
             |w| format!("the next question; the screen says: {}", screen_texts(w)),
         )
     });
     steps.step("the answers cannot be submitted", |world, _, _| {
         let submit = part(world, "questionSubmit")?;
-        expect!(!world.flag(submit, "enabled"), "half the answers can be submitted");
-        expect!(answers_sent(world)?.is_empty(), "half the answers were sent");
+        expect!(
+            !world.flag(submit, "enabled"),
+            "half the answers can be submitted"
+        );
+        expect!(
+            answers_sent(world)?.is_empty(),
+            "half the answers were sent"
+        );
         Ok(())
     });
     steps.step(&format!("the user answers {Q} too"), |world, c, _| {
@@ -316,7 +377,11 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step("both answers are sent together", |world, _, _| {
         world.wait_until(
-            |w| w.mc.commands.iter().any(|c| c["type"] == "runtime-request.respond"),
+            |w| {
+                w.mc.commands
+                    .iter()
+                    .any(|c| c["type"] == "runtime-request.respond")
+            },
             |w| format!("the answers; the MC has {}", w.describe_commands()),
         )?;
         let sent = answers_sent(world)?;

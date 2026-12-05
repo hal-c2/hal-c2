@@ -53,7 +53,10 @@ fn dispatches(world: &mut World) -> Outcome<Vec<Json>> {
 }
 
 fn attachments(world: &World) -> Vec<Json> {
-    composer(world)["attachments"].as_array().cloned().unwrap_or_default()
+    composer(world)["attachments"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn attachment(world: &World, name: &str) -> Json {
@@ -137,7 +140,10 @@ fn at_minute(n: u32) -> String {
 fn visible_text_item(world: &World, wanted: &str) -> Option<ObjectId> {
     world.find_where(|engine, item| {
         matches!(engine.read_by_name(item, "visible"), Value::Bool(true))
-            && engine.to_js_string(&engine.read_by_name(item, "text")).to_string() == wanted
+            && engine
+                .to_js_string(&engine.read_by_name(item, "text"))
+                .to_string()
+                == wanted
     })
 }
 
@@ -145,15 +151,18 @@ pub fn register(steps: &mut Steps) {
     // ---- A usage limit over the composer (limit_recovery.rs reads the
     // thread row: a failed run whose last error is the limit, and when it
     // resets).
-    steps.step("the provider has hit its usage limit for the thread", |world, _, _| {
-        update_row(
-            world,
-            json!({"latestRunId": "run-1", "status": "failed", "activityRunStatus": "failed",
+    steps.step(
+        "the provider has hit its usage limit for the thread",
+        |world, _, _| {
+            update_row(
+                world,
+                json!({"latestRunId": "run-1", "status": "failed", "activityRunStatus": "failed",
                    "lastErrorClass": "usage_limit", "usageLimitResetAt": "2027-01-01T10:00:00Z",
                    "latestRunRequestedAt": NOW, "latestRunStartedAt": NOW,
                    "latestRunCompletedAt": NOW}),
-        )
-    });
+            )
+        },
+    );
     steps.step("the user is told when the limit resets", |world, _, _| {
         world.wait_until(
             |w| w.find("limitRecovery").is_some(),
@@ -162,13 +171,24 @@ pub fn register(steps: &mut Steps) {
         let description = world.item("limitRecoveryDescription")?;
         world.wait_until(
             move |w| w.text_of(description, "text").starts_with("Resets"),
-            move |w| format!("the reset; the banner says {}", w.text_of(description, "text")),
+            move |w| {
+                format!(
+                    "the reset; the banner says {}",
+                    w.text_of(description, "text")
+                )
+            },
         )
     });
-    steps.step("the user is offered to snooze the thread until the reset", |world, _, _| {
-        expect!(flag_of(world, "limitRecoverySnooze", "visible"), "no snooze is offered");
-        Ok(())
-    });
+    steps.step(
+        "the user is offered to snooze the thread until the reset",
+        |world, _, _| {
+            expect!(
+                flag_of(world, "limitRecoverySnooze", "visible"),
+                "no snooze is offered"
+            );
+            Ok(())
+        },
+    );
 
     // ---- A held queue carrying only a delegated task's result.
     steps.step(
@@ -203,11 +223,19 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step("no message of the user's is queued", |world, _, _| {
         world.wait_until(
-            |w| turn(w)["waiting"].as_array().is_some_and(|waiting| !waiting.is_empty()),
+            |w| {
+                turn(w)["waiting"]
+                    .as_array()
+                    .is_some_and(|waiting| !waiting.is_empty())
+            },
             |w| format!("the wake to wait; the turn is {}", show(&turn(w))),
         )?;
         let queue = turn(world)["queue"].as_array().cloned().unwrap_or_default();
-        expect!(queue.is_empty(), "the user's queue is {}", show(&turn(world)));
+        expect!(
+            queue.is_empty(),
+            "the user's queue is {}",
+            show(&turn(world))
+        );
         Ok(())
     });
     steps.step("the composer offers to resume the queue", |world, _, _| {
@@ -221,22 +249,29 @@ pub fn register(steps: &mut Steps) {
         let resumed = commands_of(world, "queue.resume")?
             .iter()
             .any(|command| text(&command["threadId"]) == thread);
-        expect!(resumed, "the MC has no queue.resume for the thread; it has {}", world.describe_commands());
+        expect!(
+            resumed,
+            "the MC has no queue.resume for the thread; it has {}",
+            world.describe_commands()
+        );
         Ok(())
     });
 
     // ---- Sending during a turn: a provider that cannot steer, and
     // restarting by a long press on the send control.
-    steps.step("the agent's provider cannot steer a running turn", |world, _, _| {
-        stream::set(
-            world,
-            "provider-session",
-            "session-1",
-            json!({"id": "session-1", "status": "ready",
+    steps.step(
+        "the agent's provider cannot steer a running turn",
+        |world, _, _| {
+            stream::set(
+                world,
+                "provider-session",
+                "session-1",
+                json!({"id": "session-1", "status": "ready",
                    "capabilities": {"turns": {"supportsActiveSteering": false}}}),
-        )?;
-        world.sync()
-    });
+            )?;
+            world.sync()
+        },
+    );
     steps.step("the follow-up setting is (queue|steer)", |world, c, _| {
         write_follow_up(world, &c[0])
     });
@@ -253,32 +288,55 @@ pub fn register(steps: &mut Steps) {
             let mut seen = false;
             let held = hold(world, action, |w| offered(w), "other way to send");
             seen |= offered(world);
-            expect!(held.is_err() && !seen, "a long press offered another way to send");
+            expect!(
+                held.is_err() && !seen,
+                "a long press offered another way to send"
+            );
             Ok(())
         },
     );
-    steps.step(&format!("the user sends {Q} to restart the turn"), |world, c, _| {
-        touch_input(world)?;
-        world.type_text(&c[0])?;
-        expect!(input_text(world) == c[0], "the composer reads \"{}\"", input_text(world));
-        let action = world.item("primaryAction")?;
-        hold(world, action, |w| flag_of(w, "sendModeRestart", "visible"), "restart way to send")?;
-        world.touch("sendModeRestart")?;
-        world.sync()
-    });
-    steps.step("the current turn stops and a new one starts", |world, _, _| {
-        let thread = thread_id(world);
-        world.wait_until(
-            move |w| {
-                w.mc.commands.iter().any(|command| {
-                    command["type"] == "message.dispatch"
-                        && command["deliveryIntent"] == "restart"
-                        && text(&command["threadId"]) == thread
-                })
-            },
-            |w| format!("the MC to be told to restart the turn; it has {}", w.describe_commands()),
-        )
-    });
+    steps.step(
+        &format!("the user sends {Q} to restart the turn"),
+        |world, c, _| {
+            touch_input(world)?;
+            world.type_text(&c[0])?;
+            expect!(
+                input_text(world) == c[0],
+                "the composer reads \"{}\"",
+                input_text(world)
+            );
+            let action = world.item("primaryAction")?;
+            hold(
+                world,
+                action,
+                |w| flag_of(w, "sendModeRestart", "visible"),
+                "restart way to send",
+            )?;
+            world.touch("sendModeRestart")?;
+            world.sync()
+        },
+    );
+    steps.step(
+        "the current turn stops and a new one starts",
+        |world, _, _| {
+            let thread = thread_id(world);
+            world.wait_until(
+                move |w| {
+                    w.mc.commands.iter().any(|command| {
+                        command["type"] == "message.dispatch"
+                            && command["deliveryIntent"] == "restart"
+                            && text(&command["threadId"]) == thread
+                    })
+                },
+                |w| {
+                    format!(
+                        "the MC to be told to restart the turn; it has {}",
+                        w.describe_commands()
+                    )
+                },
+            )
+        },
+    );
 
     // ---- Dictation lands as the input method's composing text, then its
     // commit.
@@ -286,12 +344,18 @@ pub fn register(steps: &mut Steps) {
         "the user dictated into the draft and dictation has finished",
         |world, _, _| {
             let input = touch_input(world)?;
-            expect!(world.flag(input, "activeFocus"), "the composer did not take the keyboard");
+            expect!(
+                world.flag(input, "activeFocus"),
+                "the composer did not take the keyboard"
+            );
             world.preedit("fix the bug")?;
             world.type_text("fix the bug")?;
             world.sync()?;
             let reads = input_text(world);
-            expect!(reads == "fix the bug", "the dictation landed as \"{reads}\"");
+            expect!(
+                reads == "fix the bug",
+                "the dictation landed as \"{reads}\""
+            );
             Ok(())
         },
     );
@@ -305,8 +369,17 @@ pub fn register(steps: &mut Steps) {
     steps.surface_step("the message can be sent", |world, _, _| {
         send_touched(world)?;
         world.wait_until(
-            |w| w.mc.commands.iter().any(|command| command["type"] == "message.dispatch"),
-            |w| format!("the message to be sent; the MC has {}", w.describe_commands()),
+            |w| {
+                w.mc.commands
+                    .iter()
+                    .any(|command| command["type"] == "message.dispatch")
+            },
+            |w| {
+                format!(
+                    "the message to be sent; the MC has {}",
+                    w.describe_commands()
+                )
+            },
         )?;
         let sent = dispatches(world)?;
         expect!(
@@ -318,10 +391,13 @@ pub fn register(steps: &mut Steps) {
     });
 
     // ---- The caret stays in view however the prompt is being written.
-    steps.step("an Android phone using (FUTO|HeliBoard|Gboard)", |_, _, _| {
-        // The keyboard's make changes nothing the editor owes the caret.
-        Ok(())
-    });
+    steps.step(
+        "an Android phone using (FUTO|HeliBoard|Gboard)",
+        |_, _, _| {
+            // The keyboard's make changes nothing the editor owes the caret.
+            Ok(())
+        },
+    );
     steps.step("a new thread with no project", |world, _, _| {
         world.back()?;
         world.wait_until(
@@ -335,28 +411,39 @@ pub fn register(steps: &mut Steps) {
         )?;
         world.item("composer").map(|_| ())
     });
-    steps.step("a saved draft reopened from the thread list", |world, _, _| {
-        type_message(world, "a draft kept from before, with enough words to matter")?;
-        world.wait_until(
-            |w| text(&composer(w)["text"]).starts_with("a draft kept"),
-            |w| format!("the draft to be kept; the composer is {}", show(&composer(w))),
-        )?;
-        let title = {
-            let id = thread_id(world);
-            text(&world.mc.threads.get(&id).cloned().unwrap_or_default()["title"])
-        };
-        world.back()?;
-        world.wait_until(
-            |w| w.find("homeScreen").is_some(),
-            |w| format!("the home screen; the screen says: {}", screen_texts(w)),
-        )?;
-        crate::phone::thread::open_thread(world, &title)?;
-        editor(world)?;
-        world.wait_until(
-            |w| input_text(w).starts_with("a draft kept"),
-            |w| format!("the saved draft; the composer reads \"{}\"", input_text(w)),
-        )
-    });
+    steps.step(
+        "a saved draft reopened from the thread list",
+        |world, _, _| {
+            type_message(
+                world,
+                "a draft kept from before, with enough words to matter",
+            )?;
+            world.wait_until(
+                |w| text(&composer(w)["text"]).starts_with("a draft kept"),
+                |w| {
+                    format!(
+                        "the draft to be kept; the composer is {}",
+                        show(&composer(w))
+                    )
+                },
+            )?;
+            let title = {
+                let id = thread_id(world);
+                text(&world.mc.threads.get(&id).cloned().unwrap_or_default()["title"])
+            };
+            world.back()?;
+            world.wait_until(
+                |w| w.find("homeScreen").is_some(),
+                |w| format!("the home screen; the screen says: {}", screen_texts(w)),
+            )?;
+            crate::phone::thread::open_thread(world, &title)?;
+            editor(world)?;
+            world.wait_until(
+                |w| input_text(w).starts_with("a draft kept"),
+                |w| format!("the saved draft; the composer reads \"{}\"", input_text(w)),
+            )
+        },
+    );
     steps.step(
         "the user types until the prompt wraps past the lines the composer shows",
         |world, _, _| {
@@ -429,26 +516,29 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step("the latest messages stay visible above the composer", |world, _, _| {
-        let composer_item = world.item("composer")?;
-        let composer_top = scene_y(world, composer_item)?;
-        let latest = world.part::<PhoneComposing>().latest.clone();
-        let wanted = latest.clone();
-        world.wait_until(
-            move |w| visible_text_item(w, &wanted).is_some(),
-            |w| format!("the latest message; the screen says: {}", screen_texts(w)),
-        )?;
-        let Some(item) = visible_text_item(world, &latest) else {
-            fail!("the latest message went away");
-        };
-        let top = scene_y(world, item)?;
-        let bottom = top + number(world, item, "height");
-        expect!(
-            bottom <= composer_top + 1.0,
-            "the latest message at {top}..{bottom} is not above the composer at {composer_top}"
-        );
-        Ok(())
-    });
+    steps.step(
+        "the latest messages stay visible above the composer",
+        |world, _, _| {
+            let composer_item = world.item("composer")?;
+            let composer_top = scene_y(world, composer_item)?;
+            let latest = world.part::<PhoneComposing>().latest.clone();
+            let wanted = latest.clone();
+            world.wait_until(
+                move |w| visible_text_item(w, &wanted).is_some(),
+                |w| format!("the latest message; the screen says: {}", screen_texts(w)),
+            )?;
+            let Some(item) = visible_text_item(world, &latest) else {
+                fail!("the latest message went away");
+            };
+            let top = scene_y(world, item)?;
+            let bottom = top + number(world, item, "height");
+            expect!(
+                bottom <= composer_top + 1.0,
+                "the latest message at {top}..{bottom} is not above the composer at {composer_top}"
+            );
+            Ok(())
+        },
+    );
 
     // ---- Another thread carried as context from the @ menu.
     steps.step(
@@ -464,7 +554,12 @@ pub fn register(steps: &mut Steps) {
                         .as_array()
                         .is_some_and(|list| list.iter().any(|entry| text(&entry["label"]) == label))
                 },
-                |w| format!("the suggestion; they are {}", show(&composer(w)["suggestions"])),
+                |w| {
+                    format!(
+                        "the suggestion; they are {}",
+                        show(&composer(w)["suggestions"])
+                    )
+                },
             )?;
             // The row the list shows for it, touched as a finger does.
             let label = c[0].clone();
@@ -486,8 +581,12 @@ pub fn register(steps: &mut Steps) {
             world.wait_until(
                 move |w| {
                     let state = composer(w);
-                    let contexts = state["threadContexts"].as_array().cloned().unwrap_or_default();
-                    text(&state["text"]).contains(&format!("[@{label}](hal-c2-context://v1/thread/"))
+                    let contexts = state["threadContexts"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    text(&state["text"])
+                        .contains(&format!("[@{label}](hal-c2-context://v1/thread/"))
                         && contexts.len() == 1
                         && text(&contexts[0]["label"]) == label
                 },
@@ -495,13 +594,27 @@ pub fn register(steps: &mut Steps) {
             )?;
             send_touched(world)?;
             world.wait_until(
-                |w| w.mc.commands.iter().any(|command| command["type"] == "message.dispatch"),
-                |w| format!("the message to be sent; the MC has {}", w.describe_commands()),
+                |w| {
+                    w.mc.commands
+                        .iter()
+                        .any(|command| command["type"] == "message.dispatch")
+                },
+                |w| {
+                    format!(
+                        "the message to be sent; the MC has {}",
+                        w.describe_commands()
+                    )
+                },
             )?;
             let sent = dispatches(world)?;
-            let records = sent[0]["context"]["records"].as_array().cloned().unwrap_or_default();
+            let records = sent[0]["context"]["records"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             expect!(
-                records.len() == 1 && records[0]["kind"] == "thread" && text(&records[0]["title"]) == c[0],
+                records.len() == 1
+                    && records[0]["kind"] == "thread"
+                    && text(&records[0]["title"]) == c[0],
                 "the message carries {}",
                 show(&Json::Array(records))
             );
@@ -530,34 +643,56 @@ pub fn register(steps: &mut Steps) {
             |w| format!("the text back; the composer is {}", show(&composer(w))),
         )
     });
-    steps.step("the reason shows above that thread's composer", |world, _, _| {
-        toast_says(world, "Provider unavailable")?;
-        world.wait_until(
-            |w| {
-                w.find_where(|engine, item| {
+    steps.step(
+        "the reason shows above that thread's composer",
+        |world, _, _| {
+            toast_says(world, "Provider unavailable")?;
+            world.wait_until(
+                |w| {
+                    w.find_where(|engine, item| {
+                        matches!(engine.read_by_name(item, "visible"), Value::Bool(true))
+                            && engine
+                                .to_js_string(&engine.read_by_name(item, "text"))
+                                .to_string()
+                                .contains("Provider unavailable")
+                    })
+                    .is_some()
+                },
+                |w| {
+                    format!(
+                        "the reason over the composer; the screen says: {}",
+                        screen_texts(w)
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
+        "it is not shown on the add-environment screen",
+        |world, _, _| {
+            world.dispatch("pairing.add", json!({}))?;
+            world.wait_until(
+                |w| w.find("pairingScreen").is_some(),
+                |w| {
+                    format!(
+                        "the add-environment screen; the screen says: {}",
+                        screen_texts(w)
+                    )
+                },
+            )?;
+            let shown = world
+                .find_where(|engine, item| {
                     matches!(engine.read_by_name(item, "visible"), Value::Bool(true))
-                        && engine.to_js_string(&engine.read_by_name(item, "text")).to_string().contains("Provider unavailable")
+                        && engine
+                            .to_js_string(&engine.read_by_name(item, "text"))
+                            .to_string()
+                            .contains("Provider unavailable")
                 })
-                .is_some()
-            },
-            |w| format!("the reason over the composer; the screen says: {}", screen_texts(w)),
-        )
-    });
-    steps.step("it is not shown on the add-environment screen", |world, _, _| {
-        world.dispatch("pairing.add", json!({}))?;
-        world.wait_until(
-            |w| w.find("pairingScreen").is_some(),
-            |w| format!("the add-environment screen; the screen says: {}", screen_texts(w)),
-        )?;
-        let shown = world
-            .find_where(|engine, item| {
-                matches!(engine.read_by_name(item, "visible"), Value::Bool(true))
-                    && engine.to_js_string(&engine.read_by_name(item, "text")).to_string().contains("Provider unavailable")
-            })
-            .is_some();
-        expect!(!shown, "the reason followed the user to the pairing screen");
-        Ok(())
-    });
+                .is_some();
+            expect!(!shown, "the reason followed the user to the pairing screen");
+            Ok(())
+        },
+    );
 
     // ---- Attachments by touch: opened from the draft and taken off, and a
     // failed upload retried from its chip.
@@ -572,23 +707,31 @@ pub fn register(steps: &mut Steps) {
             |w| format!("the photo; the composer is {}", show(&composer(w))),
         )
     });
-    steps.step("the user opens the photo and removes it from the draft", |world, _, _| {
-        world.wait_until(
-            |w| flag_of(w, "attachmentOpen:photo.png", "visible"),
-            |w| format!("the photo's chip; the screen says: {}", screen_texts(w)),
-        )?;
-        world.touch("attachmentOpen:photo.png")?;
-        world.wait_until(
-            |w| w.state("attachmentViewer")["name"] == "photo.png",
-            |w| format!("the photo to open; the viewer is {}", show(&w.state("attachmentViewer"))),
-        )?;
-        world.wait_until(
-            |w| flag_of(w, "attachmentViewerRemove", "visible"),
-            |w| format!("the viewer's Remove; the screen says: {}", screen_texts(w)),
-        )?;
-        world.touch("attachmentViewerRemove")?;
-        world.sync()
-    });
+    steps.step(
+        "the user opens the photo and removes it from the draft",
+        |world, _, _| {
+            world.wait_until(
+                |w| flag_of(w, "attachmentOpen:photo.png", "visible"),
+                |w| format!("the photo's chip; the screen says: {}", screen_texts(w)),
+            )?;
+            world.touch("attachmentOpen:photo.png")?;
+            world.wait_until(
+                |w| w.state("attachmentViewer")["name"] == "photo.png",
+                |w| {
+                    format!(
+                        "the photo to open; the viewer is {}",
+                        show(&w.state("attachmentViewer"))
+                    )
+                },
+            )?;
+            world.wait_until(
+                |w| flag_of(w, "attachmentViewerRemove", "visible"),
+                |w| format!("the viewer's Remove; the screen says: {}", screen_texts(w)),
+            )?;
+            world.touch("attachmentViewerRemove")?;
+            world.sync()
+        },
+    );
     steps.step("the draft has no attachments", |world, _, _| {
         world.wait_until(
             |w| attachments(w).is_empty(),

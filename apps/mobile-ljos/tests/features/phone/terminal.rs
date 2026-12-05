@@ -49,7 +49,12 @@ fn extension(mc: &mut FakeMc) {
     mc.on_rpc("terminal.open", |mc, rpc| {
         let key = terminal_key(&rpc.payload);
         let restarted = match mc.part::<FakeTerminals>().terminals.get_mut(&key) {
-            Some(terminal) if matches!(text(&terminal.summary["status"]).as_str(), "exited" | "error") => {
+            Some(terminal)
+                if matches!(
+                    text(&terminal.summary["status"]).as_str(),
+                    "exited" | "error"
+                ) =>
+            {
                 terminal.summary["status"] = json!("running");
                 terminal.history.clear();
                 Some(terminal.summary.clone())
@@ -94,9 +99,16 @@ fn add_terminal(world: &mut World, id: &str, status: &str, busy: bool) {
     summary["hasRunningSubprocess"] = json!(busy);
     world.mc.part::<FakeTerminals>().terminals.insert(
         format!("{thread}/{id}"),
-        Terminal { summary: summary.clone(), history: String::new(), sequence: 0 },
+        Terminal {
+            summary: summary.clone(),
+            history: String::new(),
+            sequence: 0,
+        },
     );
-    send_terminals(&mut world.mc, &json!({"type": "upsert", "terminal": summary}));
+    send_terminals(
+        &mut world.mc,
+        &json!({"type": "upsert", "terminal": summary}),
+    );
 }
 
 fn print_to(world: &mut World, id: &str, data: &str) {
@@ -112,8 +124,15 @@ fn end_shell(world: &mut World, id: &str) {
     };
     terminal.summary["status"] = json!("exited");
     let summary = terminal.summary.clone();
-    send_terminal(&mut world.mc, &key, &json!({"type": "exited", "exitCode": 0}));
-    send_terminals(&mut world.mc, &json!({"type": "upsert", "terminal": summary}));
+    send_terminal(
+        &mut world.mc,
+        &key,
+        &json!({"type": "exited", "exitCode": 0}),
+    );
+    send_terminals(
+        &mut world.mc,
+        &json!({"type": "upsert", "terminal": summary}),
+    );
 }
 
 fn calls_named(world: &World, method: &str) -> Vec<Json> {
@@ -141,7 +160,9 @@ fn name_of(world: &World, item: ObjectId) -> String {
 /// The scenarios of features/terminal/ have no Background: paired, in
 /// "Fix checkout".
 fn ensure_thread(world: &mut World) -> Outcome {
-    if !world.peek_part::<crate::phone::Phone>().is_none_or(|p| p.thread.is_empty())
+    if !world
+        .peek_part::<crate::phone::Phone>()
+        .is_none_or(|p| p.thread.is_empty())
         && world.is_open()
         && (drawer_open(world) || !shown_thread(world).is_empty())
     {
@@ -153,7 +174,10 @@ fn ensure_thread(world: &mut World) -> Outcome {
 /// The terminal item the phone draws for the active terminal.
 fn terminal_item(world: &World) -> Option<ObjectId> {
     let is_terminal = |engine: &ljos::prelude::Engine, item: ObjectId| {
-        engine.to_js_string(&engine.read_by_name(item, "objectName")).to_string() == "HalC2Terminal"
+        engine
+            .to_js_string(&engine.read_by_name(item, "objectName"))
+            .to_string()
+            == "HalC2Terminal"
             && matches!(engine.read_by_name(item, "visible"), Value::Bool(true))
     };
     match world.find(&format!("terminalCell-{}", active_terminal(world))) {
@@ -167,7 +191,9 @@ fn number(world: &World, item: ObjectId, name: &str) -> f64 {
 }
 
 fn showing(world: &World, id: &str) -> bool {
-    world.find("terminalScreen").is_some_and(|screen| world.flag(screen, "visible"))
+    world
+        .find("terminalScreen")
+        .is_some_and(|screen| world.flag(screen, "visible"))
         && drawer_open(world)
         && active_terminal(world) == id
         && terminal_item(world).is_some()
@@ -178,7 +204,14 @@ fn describe_screen(world: &World) -> String {
         "the active terminal is {} ({}; key row {}, terminal {}), and the screen says: {}",
         active_terminal(world),
         if drawer_open(world) { "open" } else { "shut" },
-        if world.find("terminalKeyRow").is_some_and(|r| world.flag(r, "visible")) { "shown" } else { "hidden" },
+        if world
+            .find("terminalKeyRow")
+            .is_some_and(|r| world.flag(r, "visible"))
+        {
+            "shown"
+        } else {
+            "hidden"
+        },
         match terminal_item(world) {
             Some(t) if world.flag(t, "activeFocus") => "focused",
             Some(_) => "unfocused",
@@ -202,7 +235,8 @@ fn open_terminal(world: &mut World) -> Outcome {
     world.touch("threadTerminal")?;
     world.wait_until(
         |w| {
-            w.find("terminalScreen").is_some_and(|s| w.flag(s, "visible"))
+            w.find("terminalScreen")
+                .is_some_and(|s| w.flag(s, "visible"))
                 && terminal_item(w).is_some()
         },
         |w| format!("the terminal's screen; {}", describe_screen(w)),
@@ -248,7 +282,12 @@ fn wait_for_output(world: &mut World, wanted: &str) -> Outcome {
     let shown = wanted.to_owned();
     world.wait_until(
         move |w| terminal_text(w).contains(&shown),
-        |w| format!("{wanted} on the terminal, which shows: {}", terminal_text(w)),
+        |w| {
+            format!(
+                "{wanted} on the terminal, which shows: {}",
+                terminal_text(w)
+            )
+        },
     )
 }
 
@@ -272,7 +311,9 @@ fn fill(world: &mut World, extra: i64) -> Outcome {
 
 fn print_lines(world: &mut World, count: usize) -> Outcome {
     ensure_shown(world)?;
-    let output: String = (1..=count).map(|line| format!("output line {line}\r\n")).collect();
+    let output: String = (1..=count)
+        .map(|line| format!("output line {line}\r\n"))
+        .collect();
     let active = active_terminal(world);
     print_to(world, &active, &output);
     wait_for_output(world, &format!("output line {count}"))
@@ -284,7 +325,11 @@ fn centre(world: &World, item: ObjectId) -> Outcome<(f64, f64)> {
     match world.engine().invoke_by_name(
         item,
         "mapToItem",
-        &[Value::Null, Value::from(width / 2.0), Value::from(height / 2.0)],
+        &[
+            Value::Null,
+            Value::from(width / 2.0),
+            Value::from(height / 2.0),
+        ],
     ) {
         Ok(Value::Point(point)) => Ok((point.x, point.y)),
         other => fail!("no point for {}: {other:?}", name_of(world, item)),
@@ -293,7 +338,14 @@ fn centre(world: &World, item: ObjectId) -> Outcome<(f64, f64)> {
 
 /// One finger at (x, y) of the window, as a touch screen reports it.
 pub(crate) fn finger(world: &mut World, phase: TouchPhase, x: f64, y: f64) -> Outcome<bool> {
-    world.fingers(|time| vec![TouchEvent { id: PointerId(7), phase, pos: kurbo::Point::new(x, y), time }])
+    world.fingers(|time| {
+        vec![TouchEvent {
+            id: PointerId(7),
+            phase,
+            pos: kurbo::Point::new(x, y),
+            time,
+        }]
+    })
 }
 
 /// A finger's tap on the item named `object_name`: the terminal's finger
@@ -307,7 +359,12 @@ pub(crate) fn tap(world: &mut World, object_name: &str) -> Outcome {
 }
 
 /// A finger held on `item` until `done`, then lifted.
-pub(crate) fn hold(world: &mut World, item: ObjectId, done: impl Fn(&World) -> bool, what: &str) -> Outcome {
+pub(crate) fn hold(
+    world: &mut World,
+    item: ObjectId,
+    done: impl Fn(&World) -> bool,
+    what: &str,
+) -> Outcome {
     let (x, y) = centre(world, item)?;
     finger(world, TouchPhase::Begin, x, y)?;
     let mut waited = 0;
@@ -316,7 +373,11 @@ pub(crate) fn hold(world: &mut World, item: ObjectId, done: impl Fn(&World) -> b
         waited += 50;
     }
     finger(world, TouchPhase::End, x, y)?;
-    expect!(done(world), "held for {waited} ms, still no {what}; the screen says: {}", screen_texts(world));
+    expect!(
+        done(world),
+        "held for {waited} ms, still no {what}; the screen says: {}",
+        screen_texts(world)
+    );
     Ok(())
 }
 
@@ -347,16 +408,25 @@ fn press_row_key(world: &mut World, name: &str) -> Outcome {
     let wanted = object_name.clone();
     world.wait_until(
         move |w| w.find(&wanted).is_some(),
-        |w| format!("the key {name} on the row; the screen says: {}", screen_texts(w)),
+        |w| {
+            format!(
+                "the key {name} on the row; the screen says: {}",
+                screen_texts(w)
+            )
+        },
     )?;
     let key = world.item(&object_name)?;
     let focus = focus_holder(world);
     seen(world).focus_before_key = focus;
     let row = world.item("terminalKeyRow")?;
     let most = (number(world, row, "contentWidth") - number(world, row, "width")).max(0.0);
-    let x = (number(world, key, "x") - (number(world, row, "width") - number(world, key, "width")) / 2.0)
+    let x = (number(world, key, "x")
+        - (number(world, row, "width") - number(world, key, "width")) / 2.0)
         .clamp(0.0, most);
-    world.engine().write_by_name(row, "contentX", Value::from(x)).map_err(|e| Failure(format!("could not scroll the row: {e:?}")))?;
+    world
+        .engine()
+        .write_by_name(row, "contentX", Value::from(x))
+        .map_err(|e| Failure(format!("could not scroll the row: {e:?}")))?;
     world.sync()?;
     world.touch_item(key)
 }
@@ -386,8 +456,11 @@ fn wait_written(world: &mut World, data: &str) -> Outcome {
 fn focus_holder(world: &World) -> String {
     let chain = std::cell::RefCell::new(Vec::new());
     world.find_where(|engine, item| {
-        let name = engine.to_js_string(&engine.read_by_name(item, "objectName")).to_string();
-        if matches!(engine.read_by_name(item, "activeFocus"), Value::Bool(true)) && !name.is_empty() {
+        let name = engine
+            .to_js_string(&engine.read_by_name(item, "objectName"))
+            .to_string();
+        if matches!(engine.read_by_name(item, "activeFocus"), Value::Bool(true)) && !name.is_empty()
+        {
             chain.borrow_mut().push(name);
         }
         false
@@ -403,11 +476,17 @@ fn terminal_chain(world: &World) -> String {
     let engine = world.engine();
     let mut out = Vec::new();
     for _ in 0..40 {
-        let name = engine.to_js_string(&engine.read_by_name(cur, "objectName")).to_string();
+        let name = engine
+            .to_js_string(&engine.read_by_name(cur, "objectName"))
+            .to_string();
         let flag = |p: &str| matches!(engine.read_by_name(cur, p), Value::Bool(true)) as u8;
         out.push(format!(
             "{}(f{} af{} en{})",
-            if name.is_empty() { engine.to_js_string(&Value::Object(cur)).to_string() } else { name },
+            if name.is_empty() {
+                engine.to_js_string(&Value::Object(cur)).to_string()
+            } else {
+                name
+            },
             flag("focus"),
             flag("activeFocus"),
             flag("enabled")
@@ -425,7 +504,10 @@ fn held_modifier(world: &World) -> String {
 }
 
 fn menu_items(world: &World) -> Vec<Json> {
-    at(&world.state("menu"), "items").as_array().cloned().unwrap_or_default()
+    at(&world.state("menu"), "items")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn open_menu(world: &mut World) -> Outcome {
@@ -470,15 +552,25 @@ fn menu_row(world: &World, id: &str) -> Outcome<Json> {
 
 fn choose(world: &mut World, id: &str) -> Outcome {
     world.touch(&format!("mobileMenuItem:{id}"))?;
-    world.wait_until(|w| w.state("menu").is_null(), |w| format!("the menu to close; it is {}", show(&w.state("menu"))))?;
+    world.wait_until(
+        |w| w.state("menu").is_null(),
+        |w| format!("the menu to close; it is {}", show(&w.state("menu"))),
+    )?;
     world.sync()
 }
 
 fn add_script(world: &mut World, name: &str, setup: bool) -> Outcome {
-    let mut row = world.mc.projects.get("shop").cloned().unwrap_or_else(|| json!({}));
+    let mut row = world
+        .mc
+        .projects
+        .get("shop")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let mut scripts = row["scripts"].as_array().cloned().unwrap_or_default();
-    scripts.push(json!({"id": name, "name": name, "command": format!("bun run {name}"),
-        "icon": "play", "runOnWorktreeCreate": setup}));
+    scripts.push(
+        json!({"id": name, "name": name, "command": format!("bun run {name}"),
+        "icon": "play", "runOnWorktreeCreate": setup}),
+    );
     row["scripts"] = json!(scripts);
     world.mc.projects.insert("shop".into(), row.clone());
     world.mc.send_row_of("shop", &row, "project");
@@ -500,7 +592,12 @@ fn known(world: &mut World, ids: &[&str]) -> Outcome {
             let listed = listing_ids(w);
             wanted.iter().all(|id| listed.contains(id))
         },
-        |w| format!("the phone to hear of {ids:?}; it lists {:?}", listing_ids(w)),
+        |w| {
+            format!(
+                "the phone to hear of {ids:?}; it lists {:?}",
+                listing_ids(w)
+            )
+        },
     )
 }
 
@@ -535,7 +632,10 @@ fn context_state(world: &World) -> Json {
 }
 
 fn draft_contexts(world: &World) -> Vec<Json> {
-    at(&world.state("composer"), "terminalContexts").as_array().cloned().unwrap_or_default()
+    at(&world.state("composer"), "terminalContexts")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn wait_draft_range(world: &mut World, start: i64, end: i64) -> Outcome {
@@ -545,7 +645,12 @@ fn wait_draft_range(world: &mut World, start: i64, end: i64) -> Outcome {
                 last["lineStart"].as_i64() == Some(start) && last["lineEnd"].as_i64() == Some(end)
             })
         },
-        |w| format!("lines {start} to {end} in the draft, which has {:?}", draft_contexts(w)),
+        |w| {
+            format!(
+                "lines {start} to {end} in the draft, which has {:?}",
+                draft_contexts(w)
+            )
+        },
     )
 }
 
@@ -615,45 +720,70 @@ pub fn register(steps: &mut Steps) {
 }
 
 fn register_opening(steps: &mut Steps) {
-    steps.surface_step("the user opens the terminal", |world, _, _| open_terminal(world));
-    steps.step("the user opens the terminal without choosing one", |world, _, _| open_terminal(world));
-    steps.step("the user opens a terminal that has not been started", |world, _, _| {
+    steps.surface_step("the user opens the terminal", |world, _, _| {
         open_terminal(world)
     });
-    steps.step("the user opens the thread's terminal on the phone", |world, _, _| {
-        open_terminal(world)
-    });
+    steps.step(
+        "the user opens the terminal without choosing one",
+        |world, _, _| open_terminal(world),
+    );
+    steps.step(
+        "the user opens a terminal that has not been started",
+        |world, _, _| open_terminal(world),
+    );
+    steps.step(
+        "the user opens the thread's terminal on the phone",
+        |world, _, _| open_terminal(world),
+    );
 
-    steps.step("the user sees that the terminal is opening", |world, _, _| {
-        world.wait_until(
-            |w| w.find("terminalScreen").is_some(),
-            |w| format!("the terminal's screen; it says: {}", screen_texts(w)),
-        )
-    });
+    steps.step(
+        "the user sees that the terminal is opening",
+        |world, _, _| {
+            world.wait_until(
+                |w| w.find("terminalScreen").is_some(),
+                |w| format!("the terminal's screen; it says: {}", screen_texts(w)),
+            )
+        },
+    );
 
     steps.step("the thread's terminal session is shown", |world, _, _| {
         world.wait_until(
             |w| {
-                let key = format!("{}/term-1", w.peek_part::<crate::phone::Phone>().map(|p| p.thread.clone()).unwrap_or_default());
+                let key = format!(
+                    "{}/term-1",
+                    w.peek_part::<crate::phone::Phone>()
+                        .map(|p| p.thread.clone())
+                        .unwrap_or_default()
+                );
                 !calls_named(w, "terminal.write").is_empty()
-                    || w.mc.peek::<FakeTerminals>().is_some_and(|f| f.terminals.contains_key(&key))
+                    || w.mc
+                        .peek::<FakeTerminals>()
+                        .is_some_and(|f| f.terminals.contains_key(&key))
             },
-            |w| format!("the thread's terminal to start; the MC got {}", describe_terminal_calls(w)),
+            |w| {
+                format!(
+                    "the thread's terminal to start; the MC got {}",
+                    describe_terminal_calls(w)
+                )
+            },
         )?;
         wait_shown(world, "term-1")
     });
 
-    steps.step(&format!("the thread's shell {Q} is running and {Q} is not"), |world, c, _| {
-        ensure_thread(world)?;
-        add_terminal(world, &c[1], "exited", false);
-        add_terminal(world, &c[0], "running", false);
-        known(world, &[&c[0], &c[1]])
-    });
+    steps.step(
+        &format!("the thread's shell {Q} is running and {Q} is not"),
+        |world, c, _| {
+            ensure_thread(world)?;
+            add_terminal(world, &c[1], "exited", false);
+            add_terminal(world, &c[0], "running", false);
+            known(world, &[&c[0], &c[1]])
+        },
+    );
 
-
-    steps.step(&format!("the thread has {Q} and {Q} running"), |world, c, _| {
-        have(world, &[&c[0], &c[1]])
-    });
+    steps.step(
+        &format!("the thread has {Q} and {Q} running"),
+        |world, c, _| have(world, &[&c[0], &c[1]]),
+    );
 
     steps.step("the thread works in its own worktree", |world, _, _| {
         ensure_thread(world)?;
@@ -664,38 +794,63 @@ fn register_opening(steps: &mut Steps) {
         world.mc.send_row(&thread, &row);
         world.wait_until(
             |w| text(at(&w.state("workspace"), "worktreePath")) == "/work/worktrees/checkout",
-            |w| format!("the thread's worktree; the workspace is {}", show(&w.state("workspace"))),
+            |w| {
+                format!(
+                    "the thread's worktree; the workspace is {}",
+                    show(&w.state("workspace"))
+                )
+            },
         )
     });
 
-    steps.step("its shell starts in the thread's worktree", |world, _, _| {
-        let key = format!("{}/term-1", world.phone().thread);
-        let found = key.clone();
-        world.wait_until(
-            move |w| w.mc.peek::<FakeTerminals>().is_some_and(|f| f.terminals.contains_key(&found)),
-            |w| format!("the shell to start; the MC got {}", describe_terminal_calls(w)),
-        )?;
-        let cwd = text(&world.mc.part::<FakeTerminals>().terminals[&key].summary["cwd"]);
-        expect!(cwd == "/work/worktrees/checkout", "it started in {cwd}");
-        Ok(())
-    });
+    steps.step(
+        "its shell starts in the thread's worktree",
+        |world, _, _| {
+            let key = format!("{}/term-1", world.phone().thread);
+            let found = key.clone();
+            world.wait_until(
+                move |w| {
+                    w.mc.peek::<FakeTerminals>()
+                        .is_some_and(|f| f.terminals.contains_key(&found))
+                },
+                |w| {
+                    format!(
+                        "the shell to start; the MC got {}",
+                        describe_terminal_calls(w)
+                    )
+                },
+            )?;
+            let cwd = text(&world.mc.part::<FakeTerminals>().terminals[&key].summary["cwd"]);
+            expect!(cwd == "/work/worktrees/checkout", "it started in {cwd}");
+            Ok(())
+        },
+    );
 
-    steps.step(&format!("the user has opened {Q} on the phone before"), |world, c, _| {
-        open_terminal(world)?;
-        wait_shown(world, &c[0])?;
-        world.wait_until(
-            |w| !calls_named(w, "terminal.resize").is_empty(),
-            |w| format!("the shell to hear the size: {}", describe_terminal_calls(w)),
-        )?;
-        let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
-        let size = (number(world, terminal, "columns") as i64, number(world, terminal, "rows") as i64);
-        seen(world).size = size;
-        world.back()?;
-        world.wait_until(|w| !drawer_open(w), |w| format!("the terminal to be left; {}", describe_screen(w)))?;
-        let calls = world.mc.part::<FakeTerminals>().calls.len();
-        seen(world).calls = calls;
-        Ok(())
-    });
+    steps.step(
+        &format!("the user has opened {Q} on the phone before"),
+        |world, c, _| {
+            open_terminal(world)?;
+            wait_shown(world, &c[0])?;
+            world.wait_until(
+                |w| !calls_named(w, "terminal.resize").is_empty(),
+                |w| format!("the shell to hear the size: {}", describe_terminal_calls(w)),
+            )?;
+            let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
+            let size = (
+                number(world, terminal, "columns") as i64,
+                number(world, terminal, "rows") as i64,
+            );
+            seen(world).size = size;
+            world.back()?;
+            world.wait_until(
+                |w| !drawer_open(w),
+                |w| format!("the terminal to be left; {}", describe_screen(w)),
+            )?;
+            let calls = world.mc.part::<FakeTerminals>().calls.len();
+            seen(world).calls = calls;
+            Ok(())
+        },
+    );
 
     steps.step(&format!("the user opens {Q} again"), |world, c, _| {
         open_terminal(world)?;
@@ -705,7 +860,10 @@ fn register_opening(steps: &mut Steps) {
 
     steps.step("it opens at the size it last had", |world, _, _| {
         let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
-        let now = (number(world, terminal, "columns") as i64, number(world, terminal, "rows") as i64);
+        let now = (
+            number(world, terminal, "columns") as i64,
+            number(world, terminal, "rows") as i64,
+        );
         let was = seen(world).size;
         expect!(now == was, "it is {now:?}, and was {was:?}");
         Ok(())
@@ -714,39 +872,64 @@ fn register_opening(steps: &mut Steps) {
     steps.step("it does not briefly show another size", |world, _, _| {
         let (size, from) = (seen(world).size, seen(world).calls);
         let calls = world.mc.part::<FakeTerminals>().calls.clone();
-        for call in calls.iter().skip(from).filter(|c| c["method"] == "terminal.resize") {
+        for call in calls
+            .iter()
+            .skip(from)
+            .filter(|c| c["method"] == "terminal.resize")
+        {
             let payload = &call["payload"];
             expect!(
-                payload["cols"].as_i64() == Some(size.0) && payload["rows"].as_i64() == Some(size.1),
+                payload["cols"].as_i64() == Some(size.0)
+                    && payload["rows"].as_i64() == Some(size.1),
                 "the shell was told {payload}"
             );
         }
         Ok(())
     });
 
-    steps.step(&format!("the environment {Q} is not connected"), |world, _, _| {
-        world.client().set_retry_delays(vec![
-            std::time::Duration::from_millis(20),
-            std::time::Duration::from_secs(3600),
-        ]);
-        world.mc.stop_accepting();
-        world.mc.drop_connection();
-        world.wait_until(
-            |w| text(at(&w.state("connection"), "phase")) != "connected",
-            |w| format!("the phone to give up for now; it is {}", show(&w.state("connection"))),
-        )
-    });
+    steps.step(
+        &format!("the environment {Q} is not connected"),
+        |world, _, _| {
+            world.client().set_retry_delays(vec![
+                std::time::Duration::from_millis(20),
+                std::time::Duration::from_secs(3600),
+            ]);
+            world.mc.stop_accepting();
+            world.mc.drop_connection();
+            world.wait_until(
+                |w| text(at(&w.state("connection"), "phase")) != "connected",
+                |w| {
+                    format!(
+                        "the phone to give up for now; it is {}",
+                        show(&w.state("connection"))
+                    )
+                },
+            )
+        },
+    );
 
-    steps.step("the user is told the terminal will load when the environment is ready", |world, _, _| {
-        world.wait_until(
-            |w| w.find("terminalWaiting").is_some_and(|n| w.flag(n, "visible")),
-            |w| format!("the notice; the screen says: {}", screen_texts(w)),
-        )
-    });
+    steps.step(
+        "the user is told the terminal will load when the environment is ready",
+        |world, _, _| {
+            world.wait_until(
+                |w| {
+                    w.find("terminalWaiting")
+                        .is_some_and(|n| w.flag(n, "visible"))
+                },
+                |w| format!("the notice; the screen says: {}", screen_texts(w)),
+            )
+        },
+    );
 
     steps.step("the user is offered to reconnect it", |world, _, _| {
-        let shown = world.find("terminalReconnect").is_some_and(|b| world.flag(b, "visible"));
-        expect!(shown, "no way to reconnect; the screen says: {}", screen_texts(world));
+        let shown = world
+            .find("terminalReconnect")
+            .is_some_and(|b| world.flag(b, "visible"));
+        expect!(
+            shown,
+            "no way to reconnect; the screen says: {}",
+            screen_texts(world)
+        );
         Ok(())
     });
 
@@ -768,13 +951,27 @@ fn register_opening(steps: &mut Steps) {
     steps.step(&format!("the terminal is labelled {Q}"), |world, c, _| {
         let wanted = c[0].clone();
         world.wait_until(
-            move |w| w.find("threadTerminal").is_some_and(|e| w.text_of(e, "label").ends_with(&wanted)),
-            |w| format!("the label {}; the terminal's state is {}", c[0], show(&w.state("mobileTerminal"))),
+            move |w| {
+                w.find("threadTerminal")
+                    .is_some_and(|e| w.text_of(e, "label").ends_with(&wanted))
+            },
+            |w| {
+                format!(
+                    "the label {}; the terminal's state is {}",
+                    c[0],
+                    show(&w.state("mobileTerminal"))
+                )
+            },
         )
     });
 
     steps.step("the thread has no workspace folder", |world, _, _| {
-        let mut row = world.mc.projects.get("shop").cloned().unwrap_or_else(|| json!({}));
+        let mut row = world
+            .mc
+            .projects
+            .get("shop")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
         row["workspaceRoot"] = json!("");
         world.mc.projects.insert("shop".into(), row.clone());
         world.mc.send_row_of("shop", &row, "project");
@@ -783,29 +980,41 @@ fn register_opening(steps: &mut Steps) {
 
     steps.step("the thread offers no terminal", |world, _, _| {
         world.wait_until(
-            |w| w.find("threadTerminal").is_none_or(|e| !w.flag(e, "visible")),
+            |w| {
+                w.find("threadTerminal")
+                    .is_none_or(|e| !w.flag(e, "visible"))
+            },
             |w| format!("no terminal to open; the screen says: {}", screen_texts(w)),
         )
     });
 
-    steps.step("a thread with a running terminal on a paired environment", |world, _, _| {
-        have(world, &["term-1"])?;
-        print_to(world, "term-1", "recent output\r\n");
-        Ok(())
-    });
+    steps.step(
+        "a thread with a running terminal on a paired environment",
+        |world, _, _| {
+            have(world, &["term-1"])?;
+            print_to(world, "term-1", "recent output\r\n");
+            Ok(())
+        },
+    );
 
-    steps.step("the phone shows the same terminal and its recent output", |world, _, _| {
-        wait_shown(world, "term-1")?;
-        wait_for_output(world, "recent output")
-    });
+    steps.step(
+        "the phone shows the same terminal and its recent output",
+        |world, _, _| {
+            wait_shown(world, "term-1")?;
+            wait_for_output(world, "recent output")
+        },
+    );
 
-    steps.step(&format!("{Q} was deleted on another device"), |world, c, _| {
-        ensure_thread(world)?;
-        let id = have_thread(world, &c[0]);
-        world.mc.threads.remove(&id);
-        world.mc.send_snapshot();
-        world.sync()
-    });
+    steps.step(
+        &format!("{Q} was deleted on another device"),
+        |world, c, _| {
+            ensure_thread(world)?;
+            let id = have_thread(world, &c[0]);
+            world.mc.threads.remove(&id);
+            world.mc.send_snapshot();
+            world.sync()
+        },
+    );
 
     steps.step("the user opens its terminal", |world, _, _| {
         world.dispatch("terminal.toggle", json!({}))?;
@@ -821,33 +1030,44 @@ fn register_opening(steps: &mut Steps) {
         wait_for_output(world, "before the drop")
     });
 
-    steps.step("the phone loses its connection and reconnects", |world, _, _| {
-        world.client().set_retry_delays(vec![
-            std::time::Duration::from_millis(20),
-            std::time::Duration::from_millis(20),
-        ]);
-        let before = world.mc.connections.len();
-        world.mc.drop_connection();
-        world.wait_until(
-            move |w| {
-                w.mc.connections.len() > before
-                    && text(at(&w.state("connection"), "phase")) == "connected"
-            },
-            |w| format!("the phone to connect again; it is {}", show(&w.state("connection"))),
-        )?;
-        world.sync()
-    });
+    steps.step(
+        "the phone loses its connection and reconnects",
+        |world, _, _| {
+            world.client().set_retry_delays(vec![
+                std::time::Duration::from_millis(20),
+                std::time::Duration::from_millis(20),
+            ]);
+            let before = world.mc.connections.len();
+            world.mc.drop_connection();
+            world.wait_until(
+                move |w| {
+                    w.mc.connections.len() > before
+                        && text(at(&w.state("connection"), "phase")) == "connected"
+                },
+                |w| {
+                    format!(
+                        "the phone to connect again; it is {}",
+                        show(&w.state("connection"))
+                    )
+                },
+            )?;
+            world.sync()
+        },
+    );
 
-    steps.step("the terminal shows its history and continues streaming", |world, _, _| {
-        world.wait_until(
-            |w| showing(w, "term-1") && !w.mc.subscribers("terminal").is_empty(),
-            |w| format!("the terminal attached again; {}", describe_screen(w)),
-        )?;
-        world.sync()?;
-        wait_for_output(world, "before the drop")?;
-        print_to(world, "term-1", "after the drop\r\n");
-        wait_for_output(world, "after the drop")
-    });
+    steps.step(
+        "the terminal shows its history and continues streaming",
+        |world, _, _| {
+            world.wait_until(
+                |w| showing(w, "term-1") && !w.mc.subscribers("terminal").is_empty(),
+                |w| format!("the terminal attached again; {}", describe_screen(w)),
+            )?;
+            world.sync()?;
+            wait_for_output(world, "before the drop")?;
+            print_to(world, "term-1", "after the drop\r\n");
+            wait_for_output(world, "after the drop")
+        },
+    );
 }
 
 fn register_several(steps: &mut Steps) {
@@ -866,7 +1086,8 @@ fn register_several(steps: &mut Steps) {
         open_menu(world)?;
         let rows = menu_rows(world);
         expect!(
-            rows.iter().any(|r| r == "terminal:term-1") && rows.iter().any(|r| r == "terminal:term-2"),
+            rows.iter().any(|r| r == "terminal:term-1")
+                && rows.iter().any(|r| r == "terminal:term-2"),
             "the menu has {}",
             rows.join(", ")
         );
@@ -884,10 +1105,13 @@ fn register_several(steps: &mut Steps) {
         choose(world, &format!("terminal:{}", c[0]))
     });
 
-    steps.step(&format!("{Q} and {Q} are open and the user is in {Q}"), |world, c, _| {
-        have(world, &[&c[0], &c[1]])?;
-        open_on(world, &c[2])
-    });
+    steps.step(
+        &format!("{Q} and {Q} are open and the user is in {Q}"),
+        |world, c, _| {
+            have(world, &[&c[0], &c[1]])?;
+            open_on(world, &c[2])
+        },
+    );
 
     steps.step(&format!("the shell in {Q} exits"), |world, c, _| {
         end_shell(world, &c[0]);
@@ -904,15 +1128,24 @@ fn register_several(steps: &mut Steps) {
             |w| !drawer_open(w) && w.find("terminalScreen").is_none(),
             |w| format!("the thread; {}", describe_screen(w)),
         )?;
-        let shown = world.find("threadTerminal").is_some_and(|e| world.flag(e, "visible"));
-        expect!(shown, "the thread's screen is not up: {}", screen_texts(world));
+        let shown = world
+            .find("threadTerminal")
+            .is_some_and(|e| world.flag(e, "visible"));
+        expect!(
+            shown,
+            "the thread's screen is not up: {}",
+            screen_texts(world)
+        );
         Ok(())
     });
 
     steps.step("the user has the thread's files open", |world, _, _| {
         ensure_thread(world)?;
         world.touch("openFiles")?;
-        world.wait_until(|w| w.find("filesPanel").is_some(), |w| format!("the files; the screen says: {}", screen_texts(w)))
+        world.wait_until(
+            |w| w.find("filesPanel").is_some(),
+            |w| format!("the files; the screen says: {}", screen_texts(w)),
+        )
     });
 
     steps.step("the user steps back from the terminal", |world, _, _| {
@@ -922,63 +1155,108 @@ fn register_several(steps: &mut Steps) {
 
     steps.step("the thread's files are shown", |world, _, _| {
         world.wait_until(
-            |w| !drawer_open(w) && w.find("terminalScreen").is_none() && w.find("filesPanel").is_some(),
+            |w| {
+                !drawer_open(w)
+                    && w.find("terminalScreen").is_none()
+                    && w.find("filesPanel").is_some()
+            },
             |w| format!("the files; {}", describe_screen(w)),
         )
     });
 
-    steps.step(&format!("the user is in {Q} and has opened another screen over it"), |world, c, _| {
-        have(world, &[&c[0]])?;
-        open_on(world, &c[0])?;
-        world.with::<Navigation, _>(|n, engine| n.open(engine, Route::Settings(String::new())))?;
-        world.wait_until(
-            |w| w.find("terminalScreen").is_none(),
-            |w| format!("the other screen to cover the terminal; the screen says: {}", screen_texts(w)),
-        )
-    });
+    steps.step(
+        &format!("the user is in {Q} and has opened another screen over it"),
+        |world, c, _| {
+            have(world, &[&c[0]])?;
+            open_on(world, &c[0])?;
+            world.with::<Navigation, _>(|n, engine| {
+                n.open(engine, Route::Settings(String::new()))
+            })?;
+            world.wait_until(
+                |w| w.find("terminalScreen").is_none(),
+                |w| {
+                    format!(
+                        "the other screen to cover the terminal; the screen says: {}",
+                        screen_texts(w)
+                    )
+                },
+            )
+        },
+    );
 
-    steps.step(&format!("{Q} starts again before the user returns"), |world, c, _| {
-        add_terminal(world, &c[0], "running", false);
-        world.sync()
-    });
+    steps.step(
+        &format!("{Q} starts again before the user returns"),
+        |world, c, _| {
+            add_terminal(world, &c[0], "running", false);
+            world.sync()
+        },
+    );
 
     steps.step("the user returns to the terminal", |world, _, _| {
         world.back()?;
         world.sync()
     });
 
-    steps.step("the terminal is left for the previous live session or the thread", |world, _, _| {
-        world.wait_until(|w| !drawer_open(w), |w| format!("the terminal to be left; {}", describe_screen(w)))
-    });
+    steps.step(
+        "the terminal is left for the previous live session or the thread",
+        |world, _, _| {
+            world.wait_until(
+                |w| !drawer_open(w),
+                |w| format!("the terminal to be left; {}", describe_screen(w)),
+            )
+        },
+    );
 
     steps.step("the ended shell is not shown", |world, _, _| {
-        expect!(world.find("terminalScreen").is_none(), "the terminal's screen is up: {}", screen_texts(world));
+        expect!(
+            world.find("terminalScreen").is_none(),
+            "the terminal's screen is up: {}",
+            screen_texts(world)
+        );
         Ok(())
     });
 
-    steps.step(&format!("{Q}, {Q} and {Q} are running and the user is in {Q}"), |world, c, _| {
-        have(world, &[&c[0], &c[1], &c[2]])?;
-        open_on(world, &c[3])
-    });
+    steps.step(
+        &format!("{Q}, {Q} and {Q} are running and the user is in {Q}"),
+        |world, c, _| {
+            have(world, &[&c[0], &c[1], &c[2]])?;
+            open_on(world, &c[3])
+        },
+    );
 
-    steps.step(&format!("{Q} and {Q} are running and the user is in {Q}"), |world, c, _| {
-        have(world, &[&c[0], &c[1]])?;
-        open_on(world, &c[2])
-    });
+    steps.step(
+        &format!("{Q} and {Q} are running and the user is in {Q}"),
+        |world, c, _| {
+            have(world, &[&c[0], &c[1]])?;
+            open_on(world, &c[2])
+        },
+    );
 
-    steps.step(&format!("{Q} ended while no terminal screen of the phone had it open"), |world, c, _| {
-        add_terminal(world, &c[0], "exited", false);
-        known(world, &[&c[0]])
-    });
+    steps.step(
+        &format!("{Q} ended while no terminal screen of the phone had it open"),
+        |world, c, _| {
+            add_terminal(world, &c[0], "exited", false);
+            known(world, &[&c[0]])
+        },
+    );
 
     steps.step(&format!("{Q} starts a new shell"), |world, c, _| {
         let id = c[0].clone();
         world.wait_until(
             move |w| {
-                calls_named(w, "terminal.open").iter().any(|o| o["terminalId"] == id.as_str())
+                calls_named(w, "terminal.open")
+                    .iter()
+                    .any(|o| o["terminalId"] == id.as_str())
                     && showing(w, &id)
             },
-            |w| format!("{} to start; the MC got {}; {}", c[0], describe_terminal_calls(w), describe_screen(w)),
+            |w| {
+                format!(
+                    "{} to start; the MC got {}; {}",
+                    c[0],
+                    describe_terminal_calls(w),
+                    describe_screen(w)
+                )
+            },
         )
     });
 
@@ -989,16 +1267,22 @@ fn register_several(steps: &mut Steps) {
         world.sync()
     });
 
-    steps.step("the user picks the second terminal on the phone", |world, _, _| {
-        open_terminal(world)?;
-        open_menu(world)?;
-        choose(world, "terminal:term-2")
-    });
+    steps.step(
+        "the user picks the second terminal on the phone",
+        |world, _, _| {
+            open_terminal(world)?;
+            open_menu(world)?;
+            choose(world, "terminal:term-2")
+        },
+    );
 
-    steps.step("the phone shows the second terminal's output", |world, _, _| {
-        wait_shown(world, "term-2")?;
-        wait_for_output(world, "the second's output")
-    });
+    steps.step(
+        "the phone shows the second terminal's output",
+        |world, _, _| {
+            wait_shown(world, "term-2")?;
+            wait_for_output(world, "the second's output")
+        },
+    );
 }
 
 fn register_keys(steps: &mut Steps) {
@@ -1008,17 +1292,23 @@ fn register_keys(steps: &mut Steps) {
         wait_shown(world, &active)
     });
 
-    steps.surface_step(&format!("the user types {Q} and sends it"), |world, c, _| {
-        world.type_text(&c[0])?;
-        press(world, KeyEvent::press(key::RETURN).with_text("\r"))
-    });
+    steps.surface_step(
+        &format!("the user types {Q} and sends it"),
+        |world, c, _| {
+            world.type_text(&c[0])?;
+            press(world, KeyEvent::press(key::RETURN).with_text("\r"))
+        },
+    );
 
-    steps.step(&format!("the shell runs {Q} and the phone shows its output"), |world, c, _| {
-        wait_written(world, &format!("{}\r", c[0]))?;
-        let active = active_terminal(world);
-        print_to(world, &active, "On branch main\r\n");
-        wait_for_output(world, "On branch main")
-    });
+    steps.step(
+        &format!("the shell runs {Q} and the phone shows its output"),
+        |world, c, _| {
+            wait_written(world, &format!("{}\r", c[0]))?;
+            let active = active_terminal(world);
+            print_to(world, &active, "On branch main\r\n");
+            wait_for_output(world, "On branch main")
+        },
+    );
 
     steps.step("the user is typing in the terminal", |world, _, _| {
         ensure_shown(world)?;
@@ -1026,144 +1316,239 @@ fn register_keys(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step(&format!("the user presses {Q} on the accessory row"), |world, c, _| {
-        ensure_shown(world)?;
-        let writes = terminal_writes(world, &active_terminal(world)).len();
-        seen(world).writes = writes;
-        press_row_key(world, &c[0])
-    });
+    steps.step(
+        &format!("the user presses {Q} on the accessory row"),
+        |world, c, _| {
+            ensure_shown(world)?;
+            let writes = terminal_writes(world, &active_terminal(world)).len();
+            seen(world).writes = writes;
+            press_row_key(world, &c[0])
+        },
+    );
 
     steps.step(
         "the terminal receives (Escape|Tab|back-tab|the Up arrow(?: with Control| with Meta)?|the Left arrow(?: with Meta)?|a tilde|a pipe|Control-C|a Control-C|Control-Z|the delete key|Return)",
         |world, c, _| wait_written(world, encoded(&c[0])),
     );
 
-    steps.step(&format!("the terminal receives {Q} with Meta"), |world, c, _| {
-        wait_written(world, &format!("\x1b{}", c[0]))
-    });
+    steps.step(
+        &format!("the terminal receives {Q} with Meta"),
+        |world, c, _| wait_written(world, &format!("\x1b{}", c[0])),
+    );
 
     steps.step("the terminal receives a Control chord", |world, _, _| {
-        world.wait_until(|w| held_modifier(w) == "ctrl", |w| format!("ctrl to wait for a key; {}", show(&w.state("mobileTerminal"))))?;
+        world.wait_until(
+            |w| held_modifier(w) == "ctrl",
+            |w| {
+                format!(
+                    "ctrl to wait for a key; {}",
+                    show(&w.state("mobileTerminal"))
+                )
+            },
+        )?;
         world.type_text("c")?;
         wait_written(world, "\x03")
     });
 
     steps.step("the terminal receives an Alt chord", |world, _, _| {
-        world.wait_until(|w| held_modifier(w) == "alt", |w| format!("alt to wait for a key; {}", show(&w.state("mobileTerminal"))))?;
+        world.wait_until(
+            |w| held_modifier(w) == "alt",
+            |w| {
+                format!(
+                    "alt to wait for a key; {}",
+                    show(&w.state("mobileTerminal"))
+                )
+            },
+        )?;
         world.type_text("x")?;
         wait_written(world, "\x1bx")
     });
 
-    steps.step("the terminal receives the clipboard contents", |world, _, _| {
-        wait_written(world, "from the clipboard")
-    });
+    steps.step(
+        "the terminal receives the clipboard contents",
+        |world, _, _| wait_written(world, "from the clipboard"),
+    );
 
-    steps.step("the phone's clipboard is pasted into the terminal", |world, _, _| {
-        wait_written(world, "from the clipboard")
-    });
+    steps.step(
+        "the phone's clipboard is pasted into the terminal",
+        |world, _, _| wait_written(world, "from the clipboard"),
+    );
 
-    steps.step("the terminal is shown and the keyboard is hidden", |world, _, _| {
-        ensure_shown(world)?;
-        press_row_key(world, "hide")?;
-        world.wait_until(
-            |w| w.find("terminalShowKeyboard").is_some_and(|s| w.flag(s, "visible")),
-            |w| format!("the keyboard to go; the screen says: {}", screen_texts(w)),
-        )
-    });
+    steps.step(
+        "the terminal is shown and the keyboard is hidden",
+        |world, _, _| {
+            ensure_shown(world)?;
+            press_row_key(world, "hide")?;
+            world.wait_until(
+                |w| {
+                    w.find("terminalShowKeyboard")
+                        .is_some_and(|s| w.flag(s, "visible"))
+                },
+                |w| format!("the keyboard to go; the screen says: {}", screen_texts(w)),
+            )
+        },
+    );
 
-    steps.step("the user touches the terminal", |world, _, _| tap(world, "terminalFingers"));
+    steps.step("the user touches the terminal", |world, _, _| {
+        tap(world, "terminalFingers")
+    });
 
     // Offscreen there is no keyboard to rise: the screen wants it and the
     // terminal has the focus.
     steps.step("the keyboard is shown", |world, _, _| {
         world.wait_until(
             |w| {
-                w.find("terminalKeyRow").is_some_and(|r| w.flag(r, "visible"))
+                w.find("terminalKeyRow")
+                    .is_some_and(|r| w.flag(r, "visible"))
                     && terminal_item(w).is_some_and(|t| w.flag(t, "activeFocus"))
             },
-            |w| format!("the screen to want the keyboard, with the focus in the terminal; {}", describe_screen(w)),
+            |w| {
+                format!(
+                    "the screen to want the keyboard, with the focus in the terminal; {}",
+                    describe_screen(w)
+                )
+            },
         )
     });
 
-    steps.step("the keyboard and the accessory row are showing", |world, _, _| {
-        ensure_shown(world)?;
-        let shown = world.find("terminalKeyRow").is_some_and(|r| world.flag(r, "visible"));
-        expect!(shown, "no row of keys; the screen says: {}", screen_texts(world));
-        Ok(())
-    });
+    steps.step(
+        "the keyboard and the accessory row are showing",
+        |world, _, _| {
+            ensure_shown(world)?;
+            let shown = world
+                .find("terminalKeyRow")
+                .is_some_and(|r| world.flag(r, "visible"));
+            expect!(
+                shown,
+                "no row of keys; the screen says: {}",
+                screen_texts(world)
+            );
+            Ok(())
+        },
+    );
 
-    steps.step("the user hides the keyboard", |world, _, _| press_row_key(world, "hide"));
+    steps.step("the user hides the keyboard", |world, _, _| {
+        press_row_key(world, "hide")
+    });
 
     steps.step("the accessory row is hidden too", |world, _, _| {
         world.wait_until(
-            |w| w.find("terminalKeyRow").is_none_or(|r| !w.flag(r, "visible")),
+            |w| {
+                w.find("terminalKeyRow")
+                    .is_none_or(|r| !w.flag(r, "visible"))
+            },
             |w| format!("the row to go; the screen says: {}", screen_texts(w)),
         )
     });
 
-    steps.step("the terminal offers a way to show the keyboard again", |world, _, _| {
-        expect!(world.find("terminalShowKeyboard").is_some(), "no way back to the keyboard");
-        Ok(())
+    steps.step(
+        "the terminal offers a way to show the keyboard again",
+        |world, _, _| {
+            expect!(
+                world.find("terminalShowKeyboard").is_some(),
+                "no way back to the keyboard"
+            );
+            Ok(())
+        },
+    );
+
+    steps.step("the user shows the keyboard", |world, _, _| {
+        world.touch("terminalShowKeyboard")
     });
 
-    steps.step("the user shows the keyboard", |world, _, _| world.touch("terminalShowKeyboard"));
-
-    steps.step("the keyboard and the accessory row are back", |world, _, _| {
-        world.wait_until(
-            |w| {
-                w.find("terminalKeyRow").is_some_and(|r| w.flag(r, "visible"))
-                    && terminal_item(w).is_some_and(|t| w.flag(t, "activeFocus"))
-            },
-            |w| format!("the row and the focus to come back; {}", describe_screen(w)),
-        )
-    });
+    steps.step(
+        "the keyboard and the accessory row are back",
+        |world, _, _| {
+            world.wait_until(
+                |w| {
+                    w.find("terminalKeyRow")
+                        .is_some_and(|r| w.flag(r, "visible"))
+                        && terminal_item(w).is_some_and(|t| w.flag(t, "activeFocus"))
+                },
+                |w| format!("the row and the focus to come back; {}", describe_screen(w)),
+            )
+        },
+    );
 
     // Modifiers.
 
-    steps.step("the thread's environment runs on (macOS|Linux|Windows)", |world, c, _| {
-        let os = if c[0] == "macOS" { "darwin".to_owned() } else { c[0].to_lowercase() };
-        let mut platform = serde_json::Map::new();
-        platform.insert("os".into(), json!(os));
-        world.mc.platform = platform;
-        world.mc.announce_environment();
-        world.sync()
+    steps.step(
+        "the thread's environment runs on (macOS|Linux|Windows)",
+        |world, c, _| {
+            let os = if c[0] == "macOS" {
+                "darwin".to_owned()
+            } else {
+                c[0].to_lowercase()
+            };
+            let mut platform = serde_json::Map::new();
+            platform.insert("os".into(), json!(os));
+            world.mc.platform = platform;
+            world.mc.announce_environment();
+            world.sync()
+        },
+    );
+
+    steps.step("the user opens the accessory row", |world, _, _| {
+        ensure_shown(world).map(|_| ())
     });
 
-    steps.step("the user opens the accessory row", |world, _, _| ensure_shown(world).map(|_| ()));
+    steps.step(
+        "it offers the modifier keys (\\w+) and (\\w+)",
+        |world, c, _| {
+            let (a, b) = (c[0].clone(), c[1].clone());
+            world.wait_until(
+                move |w| {
+                    at(&w.state("mobileTerminal"), "modifiers") == &json!([a, b])
+                        && w.find(&format!("terminalKey:{a}")).is_some()
+                        && w.find(&format!("terminalKey:{b}")).is_some()
+                },
+                |w| {
+                    format!(
+                        "{} and {}; the terminal's state is {}",
+                        c[0],
+                        c[1],
+                        show(&w.state("mobileTerminal"))
+                    )
+                },
+            )
+        },
+    );
 
-    steps.step("it offers the modifier keys (\\w+) and (\\w+)", |world, c, _| {
-        let (a, b) = (c[0].clone(), c[1].clone());
-        world.wait_until(
-            move |w| {
-                at(&w.state("mobileTerminal"), "modifiers") == &json!([a, b])
-                    && w.find(&format!("terminalKey:{a}")).is_some()
-                    && w.find(&format!("terminalKey:{b}")).is_some()
-            },
-            |w| format!("{} and {}; the terminal's state is {}", c[0], c[1], show(&w.state("mobileTerminal"))),
-        )
+    steps.step(
+        &format!("the user has pressed {Q} on the accessory row"),
+        |world, c, _| {
+            ensure_shown(world)?;
+            press_row_key(world, &c[0])?;
+            let wanted = c[0].clone();
+            world.wait_until(
+                move |w| held_modifier(w) == wanted,
+                |w| {
+                    format!(
+                        "{} to wait for a key; {}",
+                        c[0],
+                        show(&w.state("mobileTerminal"))
+                    )
+                },
+            )?;
+            world.set_clipboard("from the clipboard");
+            Ok(())
+        },
+    );
+
+    steps.step(
+        &format!("{Q} is no longer waiting for a key"),
+        |world, c, _| {
+            let wanted = c[0].clone();
+            world.wait_until(
+                move |w| held_modifier(w) != wanted,
+                |w| format!("{} to let go; {}", c[0], show(&w.state("mobileTerminal"))),
+            )
+        },
+    );
+
+    steps.surface_step(&format!("the user presses {Q} again"), |world, c, _| {
+        press_row_key(world, &c[0])
     });
-
-    steps.step(&format!("the user has pressed {Q} on the accessory row"), |world, c, _| {
-        ensure_shown(world)?;
-        press_row_key(world, &c[0])?;
-        let wanted = c[0].clone();
-        world.wait_until(
-            move |w| held_modifier(w) == wanted,
-            |w| format!("{} to wait for a key; {}", c[0], show(&w.state("mobileTerminal"))),
-        )?;
-        world.set_clipboard("from the clipboard");
-        Ok(())
-    });
-
-    steps.step(&format!("{Q} is no longer waiting for a key"), |world, c, _| {
-        let wanted = c[0].clone();
-        world.wait_until(
-            move |w| held_modifier(w) != wanted,
-            |w| format!("{} to let go; {}", c[0], show(&w.state("mobileTerminal"))),
-        )
-    });
-
-    steps.surface_step(&format!("the user presses {Q} again"), |world, c, _| press_row_key(world, &c[0]));
 
     steps.step(&format!("typing {Q} sends a plain {Q}"), |world, c, _| {
         world.type_text(&c[0])?;
@@ -1171,14 +1556,18 @@ fn register_keys(steps: &mut Steps) {
     });
 
     // Into whatever has the keyboard: the terminal, or the palette's field.
-    steps.surface_step(&format!("the user types {Q}"), |world, c, _| world.type_text(&c[0]));
+    steps.surface_step(&format!("the user types {Q}"), |world, c, _| {
+        world.type_text(&c[0])
+    });
 
     steps.step("the user clears the terminal", |world, _, _| {
         ensure_shown(world)?;
         press_row_key(world, "clear")
     });
 
-    steps.step("the terminal shows earlier output", |world, _, _| print_lines(world, 3));
+    steps.step("the terminal shows earlier output", |world, _, _| {
+        print_lines(world, 3)
+    });
 
     steps.step("the terminal screen is empty", |world, _, _| {
         world.wait_until(
@@ -1188,44 +1577,70 @@ fn register_keys(steps: &mut Steps) {
     });
 
     // A hardware keyboard, in the layout a tablet has room for.
-    steps.surface_step(&format!("the user presses {Q} in the terminal"), |world, c, _| {
-        ensure_thread(world)?;
-        if !drawer_open(world) {
-            world.dispatch("terminal.toggle", json!({}))?;
-        }
-        world.wait_until(|w| terminal_item(w).is_some(), |w| format!("the terminal; {}", describe_screen(w)))?;
-        let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
-        world.engine().invoke_by_name(terminal, "forceActiveFocus", &[]).map_err(|e| Failure(format!("{e:?}")))?;
-        world.wait_until(
-            |w| terminal_item(w).is_some_and(|t| w.flag(t, "activeFocus")) && !active_terminal(w).is_empty(),
-            |w| format!("the terminal to take the keyboard; {}; {}", terminal_chain(w), describe_screen(w)),
-        )?;
-        world.sync()?;
-        let event = match c[0].as_str() {
-            "Escape" => KeyEvent::press(key::ESCAPE),
-            "Up" => KeyEvent::press(key::UP),
-            "Left" => KeyEvent::press(key::LEFT),
-            "Tab" => KeyEvent::press(key::TAB).with_text("\t"),
-            "Shift-Tab" => KeyEvent::press(key::BACKTAB).with_modifiers(Modifiers::SHIFT),
-            "Ctrl-C" => KeyEvent::press('C' as i32).with_modifiers(Modifiers::CONTROL).with_text("\x03"),
-            "Ctrl-Z" => KeyEvent::press('Z' as i32).with_modifiers(Modifiers::CONTROL).with_text("\x1a"),
-            "Backspace" => KeyEvent::press(key::BACKSPACE).with_text("\x08"),
-            "Enter" => KeyEvent::press(key::RETURN).with_text("\r"),
-            other => fail!("no key {other}"),
-        };
-        press(world, event)
-    });
+    steps.surface_step(
+        &format!("the user presses {Q} in the terminal"),
+        |world, c, _| {
+            ensure_thread(world)?;
+            if !drawer_open(world) {
+                world.dispatch("terminal.toggle", json!({}))?;
+            }
+            world.wait_until(
+                |w| terminal_item(w).is_some(),
+                |w| format!("the terminal; {}", describe_screen(w)),
+            )?;
+            let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
+            world
+                .engine()
+                .invoke_by_name(terminal, "forceActiveFocus", &[])
+                .map_err(|e| Failure(format!("{e:?}")))?;
+            world.wait_until(
+                |w| {
+                    terminal_item(w).is_some_and(|t| w.flag(t, "activeFocus"))
+                        && !active_terminal(w).is_empty()
+                },
+                |w| {
+                    format!(
+                        "the terminal to take the keyboard; {}; {}",
+                        terminal_chain(w),
+                        describe_screen(w)
+                    )
+                },
+            )?;
+            world.sync()?;
+            let event = match c[0].as_str() {
+                "Escape" => KeyEvent::press(key::ESCAPE),
+                "Up" => KeyEvent::press(key::UP),
+                "Left" => KeyEvent::press(key::LEFT),
+                "Tab" => KeyEvent::press(key::TAB).with_text("\t"),
+                "Shift-Tab" => KeyEvent::press(key::BACKTAB).with_modifiers(Modifiers::SHIFT),
+                "Ctrl-C" => KeyEvent::press('C' as i32)
+                    .with_modifiers(Modifiers::CONTROL)
+                    .with_text("\x03"),
+                "Ctrl-Z" => KeyEvent::press('Z' as i32)
+                    .with_modifiers(Modifiers::CONTROL)
+                    .with_text("\x1a"),
+                "Backspace" => KeyEvent::press(key::BACKSPACE).with_text("\x08"),
+                "Enter" => KeyEvent::press(key::RETURN).with_text("\r"),
+                other => fail!("no key {other}"),
+            };
+            press(world, event)
+        },
+    );
 }
 
 fn register_paste(steps: &mut Steps) {
-    steps.step("the phone's clipboard holds two lines of text", |world, _, _| {
-        world.set_clipboard("first\nsecond");
-        Ok(())
-    });
+    steps.step(
+        "the phone's clipboard holds two lines of text",
+        |world, _, _| {
+            world.set_clipboard("first\nsecond");
+            Ok(())
+        },
+    );
 
-    steps.step("the terminal receives the two lines separated by Enter", |world, _, _| {
-        wait_written(world, "first\rsecond")
-    });
+    steps.step(
+        "the terminal receives the two lines separated by Enter",
+        |world, _, _| wait_written(world, "first\rsecond"),
+    );
 
     steps.step("the paste is not wrapped in any markers", |world, _, _| {
         let got = joined_writes(world);
@@ -1233,50 +1648,80 @@ fn register_paste(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step("the phone's clipboard holds text with tabs and with a hidden control character", |world, _, _| {
-        world.set_clipboard("a\tb\x01c");
-        Ok(())
-    });
+    steps.step(
+        "the phone's clipboard holds text with tabs and with a hidden control character",
+        |world, _, _| {
+            world.set_clipboard("a\tb\x01c");
+            Ok(())
+        },
+    );
 
-    steps.step("the terminal receives the tabs as they were", |world, _, _| wait_written(world, "a\tb c"));
+    steps.step(
+        "the terminal receives the tabs as they were",
+        |world, _, _| wait_written(world, "a\tb c"),
+    );
 
-    steps.step("each hidden control character reaches the terminal as a space", |world, _, _| {
-        let got = joined_writes(world);
-        expect!(!got.contains('\x01'), "the control character reached it: {got:?}");
-        Ok(())
-    });
+    steps.step(
+        "each hidden control character reaches the terminal as a space",
+        |world, _, _| {
+            let got = joined_writes(world);
+            expect!(
+                !got.contains('\x01'),
+                "the control character reached it: {got:?}"
+            );
+            Ok(())
+        },
+    );
 
-    steps.step("the phone's clipboard holds more than 65,000 characters", |world, _, _| {
-        // An emoji every few characters, so a cut falls on one sooner or later.
-        let mut pasted = String::new();
-        while pasted.encode_utf16().count() < 66000 {
-            pasted.push_str("abc\u{1F600}");
-        }
-        world.set_clipboard(&pasted);
-        seen(world).clipboard = pasted;
-        Ok(())
-    });
+    steps.step(
+        "the phone's clipboard holds more than 65,000 characters",
+        |world, _, _| {
+            // An emoji every few characters, so a cut falls on one sooner or later.
+            let mut pasted = String::new();
+            while pasted.encode_utf16().count() < 66000 {
+                pasted.push_str("abc\u{1F600}");
+            }
+            world.set_clipboard(&pasted);
+            seen(world).clipboard = pasted;
+            Ok(())
+        },
+    );
 
-    steps.step("the terminal receives all of it in several writes", |world, _, _| {
-        let pasted = seen(world).clipboard.clone();
-        let wanted = pasted.clone();
-        world.wait_until(
-            move |w| joined_writes(w) == wanted,
-            |w| format!("all of the paste; {} of {} bytes came", joined_writes(w).len(), pasted.len()),
-        )?;
-        let count = terminal_writes(world, &active_terminal(world)).len();
-        expect!(count > 1, "it came in one write");
-        Ok(())
-    });
+    steps.step(
+        "the terminal receives all of it in several writes",
+        |world, _, _| {
+            let pasted = seen(world).clipboard.clone();
+            let wanted = pasted.clone();
+            world.wait_until(
+                move |w| joined_writes(w) == wanted,
+                |w| {
+                    format!(
+                        "all of the paste; {} of {} bytes came",
+                        joined_writes(w).len(),
+                        pasted.len()
+                    )
+                },
+            )?;
+            let count = terminal_writes(world, &active_terminal(world)).len();
+            expect!(count > 1, "it came in one write");
+            Ok(())
+        },
+    );
 
     // A write is a string: a cut through an emoji would have no place in one,
     // and the whole arriving in order (the step before) leaves none cut.
-    steps.step("no emoji or other character is cut in two", |world, _, _| {
-        for write in terminal_writes(world, &active_terminal(world)) {
-            expect!(!write.contains('\u{FFFD}'), "a write carries a broken character: {write:?}");
-        }
-        Ok(())
-    });
+    steps.step(
+        "no emoji or other character is cut in two",
+        |world, _, _| {
+            for write in terminal_writes(world, &active_terminal(world)) {
+                expect!(
+                    !write.contains('\u{FFFD}'),
+                    "a write carries a broken character: {write:?}"
+                );
+            }
+            Ok(())
+        },
+    );
 
     steps.step("the phone's clipboard holds a long text", |world, _, _| {
         let pasted = format!("{}!", "x".repeat(40000));
@@ -1285,20 +1730,31 @@ fn register_paste(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step(&format!("the user presses {Q} twice in a row"), |world, c, _| {
-        ensure_shown(world)?;
-        press_row_key(world, &c[0])?;
-        press_row_key(world, &c[0])
-    });
+    steps.step(
+        &format!("the user presses {Q} twice in a row"),
+        |world, c, _| {
+            ensure_shown(world)?;
+            press_row_key(world, &c[0])?;
+            press_row_key(world, &c[0])
+        },
+    );
 
-    steps.step("the terminal receives the first paste in full before the second begins", |world, _, _| {
-        let pasted = seen(world).clipboard.clone();
-        let wanted = pasted.repeat(2);
-        world.wait_until(
-            move |w| joined_writes(w) == wanted,
-            |w| format!("both pastes in order; {} bytes came", joined_writes(w).len()),
-        )
-    });
+    steps.step(
+        "the terminal receives the first paste in full before the second begins",
+        |world, _, _| {
+            let pasted = seen(world).clipboard.clone();
+            let wanted = pasted.repeat(2);
+            world.wait_until(
+                move |w| joined_writes(w) == wanted,
+                |w| {
+                    format!(
+                        "both pastes in order; {} bytes came",
+                        joined_writes(w).len()
+                    )
+                },
+            )
+        },
+    );
 
     steps.step("the phone cannot read its clipboard", |world, _, _| {
         world.set_clipboard("");
@@ -1331,12 +1787,18 @@ fn register_paste(steps: &mut Steps) {
 
     // What a key on the row sends is what the terminal's input is: a key
     // still in flight when the shell ended must not reach a session.
-    steps.step("the user presses a key on the accessory row", |world, _, _| {
-        end_shell(world, "term-2");
-        world.wait_until(|w| !drawer_open(w), |w| format!("the screen to shut; {}", describe_screen(w)))?;
-        world.dispatch("mobileTerminal.input", json!({"data": "x"}))?;
-        world.sync()
-    });
+    steps.step(
+        "the user presses a key on the accessory row",
+        |world, _, _| {
+            end_shell(world, "term-2");
+            world.wait_until(
+                |w| !drawer_open(w),
+                |w| format!("the screen to shut; {}", describe_screen(w)),
+            )?;
+            world.dispatch("mobileTerminal.input", json!({"data": "x"}))?;
+            world.sync()
+        },
+    );
 
     steps.step("nothing is sent to the terminal", |world, _, _| {
         expect!(
@@ -1349,75 +1811,119 @@ fn register_paste(steps: &mut Steps) {
 
     // Text size.
 
-    steps.step("the terminal text size is ([\\d.]+) points", |world, c, _| {
-        ensure_shown(world)?;
-        let points: f64 = c[0].parse().map_err(|_| Failure(format!("not a size: {}", c[0])))?;
-        let now = at(&world.state("mobileTerminal"), "textSize").as_f64().unwrap_or_default();
-        if seen(world).writes == 0 && now != points && !seen(world).typed_at.starts_with("size") {
-            world.dispatch("mobileTerminal.textSize", json!({"points": points}))?;
+    steps.step(
+        "the terminal text size is ([\\d.]+) points",
+        |world, c, _| {
+            ensure_shown(world)?;
+            let points: f64 = c[0]
+                .parse()
+                .map_err(|_| Failure(format!("not a size: {}", c[0])))?;
+            let now = at(&world.state("mobileTerminal"), "textSize")
+                .as_f64()
+                .unwrap_or_default();
+            if seen(world).writes == 0 && now != points && !seen(world).typed_at.starts_with("size")
+            {
+                world.dispatch("mobileTerminal.textSize", json!({"points": points}))?;
+                seen(world).typed_at = "size".into();
+                return world.sync();
+            }
             seen(world).typed_at = "size".into();
-            return world.sync();
-        }
-        seen(world).typed_at = "size".into();
-        world.wait_until(
-            move |w| {
-                at(&w.state("mobileTerminal"), "textSize")
-                    .as_f64()
-                    .is_some_and(|size| (size - points).abs() < 1e-9)
-            },
-            |w| format!("{} points; the terminal's state is {}", c[0], show(&w.state("mobileTerminal"))),
-        )
-    });
+            world.wait_until(
+                move |w| {
+                    at(&w.state("mobileTerminal"), "textSize")
+                        .as_f64()
+                        .is_some_and(|size| (size - points).abs() < 1e-9)
+                },
+                |w| {
+                    format!(
+                        "{} points; the terminal's state is {}",
+                        c[0],
+                        show(&w.state("mobileTerminal"))
+                    )
+                },
+            )
+        },
+    );
 
-    steps.step("the user (increases|decreases) the text size", |world, c, _| {
-        open_menu(world)?;
-        let id = if c[0] == "increases" { "larger" } else { "smaller" };
-        if menu_row(world, id)?["enabled"] != json!(false) {
-            return choose(world, id);
-        }
-        let request = at(&world.state("menu"), "requestId").clone();
-        world.dispatch("menu.select", json!({"requestId": request, "id": null}))?;
-        world.wait_until(|w| w.state("menu").is_null(), |w| format!("the menu to close; it is {}", show(&w.state("menu"))))?;
-        world.sync()
-    });
+    steps.step(
+        "the user (increases|decreases) the text size",
+        |world, c, _| {
+            open_menu(world)?;
+            let id = if c[0] == "increases" {
+                "larger"
+            } else {
+                "smaller"
+            };
+            if menu_row(world, id)?["enabled"] != json!(false) {
+                return choose(world, id);
+            }
+            let request = at(&world.state("menu"), "requestId").clone();
+            world.dispatch("menu.select", json!({"requestId": request, "id": null}))?;
+            world.wait_until(
+                |w| w.state("menu").is_null(),
+                |w| format!("the menu to close; it is {}", show(&w.state("menu"))),
+            )?;
+            world.sync()
+        },
+    );
 }
 
 fn register_fingers(steps: &mut Steps) {
-    steps.surface_step("the terminal has more output than fits on screen", |world, _, _| {
-        fill(world, 200)?;
-        press_row_key(world, "hide")?;
-        world.sync()
-    });
+    steps.surface_step(
+        "the terminal has more output than fits on screen",
+        |world, _, _| {
+            fill(world, 200)?;
+            press_row_key(world, "hide")?;
+            world.sync()
+        },
+    );
 
-    steps.step("the user drags a finger down the terminal", |world, _, _| {
-        let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
-        let before = number(world, terminal, "scrollOffset");
-        let cell = number(world, terminal, "cellHeight").ceil();
-        let fingers = world.item("terminalFingers")?;
-        // A pixel more than five rows: the Terminal adds up rows as
-        // fractions, and exactly five may come to just under it.
-        swipe(world, fingers, cell * 5.0 + 1.0, |w| {
-            let _ = w.wait_until(
-                move |w| terminal_item(w).is_some_and(|t| before - number(w, t, "scrollOffset") >= 5.0),
-                |_| "five rows scrolled".into(),
-            );
-            let now = terminal_item(w).map(|t| number(w, t, "scrollOffset")).unwrap_or(before);
-            seen(w).scroll = before - now;
-            Ok(())
-        })
-    });
+    steps.step(
+        "the user drags a finger down the terminal",
+        |world, _, _| {
+            let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
+            let before = number(world, terminal, "scrollOffset");
+            let cell = number(world, terminal, "cellHeight").ceil();
+            let fingers = world.item("terminalFingers")?;
+            // A pixel more than five rows: the Terminal adds up rows as
+            // fractions, and exactly five may come to just under it.
+            swipe(world, fingers, cell * 5.0 + 1.0, |w| {
+                let _ = w.wait_until(
+                    move |w| {
+                        terminal_item(w)
+                            .is_some_and(|t| before - number(w, t, "scrollOffset") >= 5.0)
+                    },
+                    |_| "five rows scrolled".into(),
+                );
+                let now = terminal_item(w)
+                    .map(|t| number(w, t, "scrollOffset"))
+                    .unwrap_or(before);
+                seen(w).scroll = before - now;
+                Ok(())
+            })
+        },
+    );
 
     steps.step("older output is shown", |world, _, _| {
         let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
-        expect!(!world.flag(terminal, "atBottom"), "the terminal is still at its newest output");
+        expect!(
+            !world.flag(terminal, "atBottom"),
+            "the terminal is still at its newest output"
+        );
         Ok(())
     });
 
-    steps.step("the terminal scrolls one row for each row's height the finger moved", |world, _, _| {
-        let scrolled = seen(world).scroll;
-        expect!(scrolled.round() == 5.0, "five rows' height scrolled {scrolled} rows");
-        Ok(())
-    });
+    steps.step(
+        "the terminal scrolls one row for each row's height the finger moved",
+        |world, _, _| {
+            let scrolled = seen(world).scroll;
+            expect!(
+                scrolled.round() == 5.0,
+                "five rows' height scrolled {scrolled} rows"
+            );
+            Ok(())
+        },
+    );
 
     steps.step("the user flicks the terminal", |world, _, _| {
         let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
@@ -1429,20 +1935,24 @@ fn register_fingers(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step("the terminal keeps scrolling for a moment", |world, _, _| {
-        let lifted = seen(world).scroll;
-        world.wait_until(
-            move |w| terminal_item(w).is_some_and(|t| number(w, t, "scrollOffset") != lifted),
-            |_| "the output to carry on after the finger lifted".into(),
-        )?;
-        let fingers = world.item("terminalFingers")?;
-        expect!(world.flag(fingers, "flicking"), "the flick ended at once");
-        Ok(())
-    });
+    steps.step(
+        "the terminal keeps scrolling for a moment",
+        |world, _, _| {
+            let lifted = seen(world).scroll;
+            world.wait_until(
+                move |w| terminal_item(w).is_some_and(|t| number(w, t, "scrollOffset") != lifted),
+                |_| "the output to carry on after the finger lifted".into(),
+            )?;
+            let fingers = world.item("terminalFingers")?;
+            expect!(world.flag(fingers, "flicking"), "the flick ended at once");
+            Ok(())
+        },
+    );
 
-    steps.step("the user touches the terminal while it is scrolling", |world, _, _| {
-        tap(world, "terminalFingers")
-    });
+    steps.step(
+        "the user touches the terminal while it is scrolling",
+        |world, _, _| tap(world, "terminalFingers"),
+    );
 
     steps.step("it stops", |world, _, _| {
         let fingers = world.item("terminalFingers")?;
@@ -1450,168 +1960,282 @@ fn register_fingers(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.surface_step("the terminal is shown", |world, _, _| ensure_shown(world).map(|_| ()));
-
-    steps.step("the phone is turned or the keyboard opens", |world, _, _| {
-        world.wait_until(
-            |w| !calls_named(w, "terminal.resize").is_empty(),
-            |w| format!("the shell to hear the first size: {}", describe_terminal_calls(w)),
-        )?;
-        let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
-        let size = (number(world, terminal, "columns") as i64, number(world, terminal, "rows") as i64);
-        let calls = calls_named(world, "terminal.resize").len();
-        let seen = seen(world);
-        seen.size = size;
-        seen.calls = calls;
-        world.resize(crate::phone::PHONE.1, crate::phone::PHONE.0)?;
-        world.sync()?;
-        expect!(terminal_item(world) == Some(terminal), "turning the phone built the terminal anew");
-        Ok(())
+    steps.surface_step("the terminal is shown", |world, _, _| {
+        ensure_shown(world).map(|_| ())
     });
 
-    steps.step("the shell is told how many columns and rows now fit", |world, _, _| {
-        world.wait_until(
-            |w| {
-                let resizes = calls_named(w, "terminal.resize");
-                let told = w.peek_part::<Seen>().map(|s| s.calls).unwrap_or(0);
-                terminal_item(w).is_some_and(|t| {
-                    resizes.len() > told
-                        && resizes.last().is_some_and(|last| {
-                            last["cols"].as_f64() == Some(number(w, t, "columns"))
-                                && last["rows"].as_f64() == Some(number(w, t, "rows"))
-                        })
-                })
-            },
-            |w| format!("the shell to hear the new size: {}; {}", describe_terminal_calls(w), describe_screen(w)),
-        )
-    });
+    steps.step(
+        "the phone is turned or the keyboard opens",
+        |world, _, _| {
+            world.wait_until(
+                |w| !calls_named(w, "terminal.resize").is_empty(),
+                |w| {
+                    format!(
+                        "the shell to hear the first size: {}",
+                        describe_terminal_calls(w)
+                    )
+                },
+            )?;
+            let terminal = terminal_item(world).ok_or_else(|| Failure("no terminal".into()))?;
+            let size = (
+                number(world, terminal, "columns") as i64,
+                number(world, terminal, "rows") as i64,
+            );
+            let calls = calls_named(world, "terminal.resize").len();
+            let seen = seen(world);
+            seen.size = size;
+            seen.calls = calls;
+            world.resize(crate::phone::PHONE.1, crate::phone::PHONE.0)?;
+            world.sync()?;
+            expect!(
+                terminal_item(world) == Some(terminal),
+                "turning the phone built the terminal anew"
+            );
+            Ok(())
+        },
+    );
 
-    steps.step("the shell is not told again while the size is unchanged", |world, _, _| {
-        let told = calls_named(world, "terminal.resize").len();
-        world.resize(crate::phone::PHONE.1, crate::phone::PHONE.0)?;
-        world.sync()?;
-        let now = calls_named(world, "terminal.resize").len();
-        expect!(now == told, "the shell was told again: {}", describe_terminal_calls(world));
-        Ok(())
-    });
+    steps.step(
+        "the shell is told how many columns and rows now fit",
+        |world, _, _| {
+            world.wait_until(
+                |w| {
+                    let resizes = calls_named(w, "terminal.resize");
+                    let told = w.peek_part::<Seen>().map(|s| s.calls).unwrap_or(0);
+                    terminal_item(w).is_some_and(|t| {
+                        resizes.len() > told
+                            && resizes.last().is_some_and(|last| {
+                                last["cols"].as_f64() == Some(number(w, t, "columns"))
+                                    && last["rows"].as_f64() == Some(number(w, t, "rows"))
+                            })
+                    })
+                },
+                |w| {
+                    format!(
+                        "the shell to hear the new size: {}; {}",
+                        describe_terminal_calls(w),
+                        describe_screen(w)
+                    )
+                },
+            )
+        },
+    );
+
+    steps.step(
+        "the shell is not told again while the size is unchanged",
+        |world, _, _| {
+            let told = calls_named(world, "terminal.resize").len();
+            world.resize(crate::phone::PHONE.1, crate::phone::PHONE.0)?;
+            world.sync()?;
+            let now = calls_named(world, "terminal.resize").len();
+            expect!(
+                now == told,
+                "the shell was told again: {}",
+                describe_terminal_calls(world)
+            );
+            Ok(())
+        },
+    );
 }
 
 fn register_menu(steps: &mut Steps) {
-    steps.step("the user opens the terminal menu(?: of the thread)?", |world, _, _| open_menu(world));
+    steps.step(
+        "the user opens the terminal menu(?: of the thread)?",
+        |world, _, _| open_menu(world),
+    );
 
-    steps.step(&format!("{Q} has the script {Q}"), |world, c, _| add_script(world, &c[1], false));
-
-    steps.step(&format!("{Q} has the scripts {Q} and {Q}"), |world, c, _| {
-        add_script(world, &c[1], false)?;
-        add_script(world, &c[2], false)
+    steps.step(&format!("{Q} has the script {Q}"), |world, c, _| {
+        add_script(world, &c[1], false)
     });
+
+    steps.step(
+        &format!("{Q} has the scripts {Q} and {Q}"),
+        |world, c, _| {
+            add_script(world, &c[1], false)?;
+            add_script(world, &c[2], false)
+        },
+    );
 
     steps.step(&format!("{Q} has no saved scripts"), |_, _, _| Ok(()));
 
-    steps.step(&format!("{Q} has the script {Q} that runs when a worktree is created"), |world, c, _| {
-        add_script(world, &c[1], true)
-    });
+    steps.step(
+        &format!("{Q} has the script {Q} that runs when a worktree is created"),
+        |world, c, _| add_script(world, &c[1], true),
+    );
 
-    steps.step("the thread has a terminal that is running and one that has ended", |world, _, _| {
-        ensure_thread(world)?;
-        add_terminal(world, "term-1", "running", false);
-        add_terminal(world, "term-2", "exited", false);
-        known(world, &["term-1", "term-2"])
-    });
+    steps.step(
+        "the thread has a terminal that is running and one that has ended",
+        |world, _, _| {
+            ensure_thread(world)?;
+            add_terminal(world, "term-1", "running", false);
+            add_terminal(world, "term-2", "exited", false);
+            known(world, &["term-1", "term-2"])
+        },
+    );
 
-    steps.step(&format!("{Q} and {Q} are listed with the commands they run"), |world, c, _| {
-        for name in [&c[0], &c[1]] {
-            let row = menu_row(world, &format!("script:{name}"))?;
-            expect!(text(&row["subtitle"]) == format!("bun run {name}"), "{name} is listed as {row}");
-            wait_shows(world, &format!("bun run {name}"))?;
-        }
-        Ok(())
-    });
+    steps.step(
+        &format!("{Q} and {Q} are listed with the commands they run"),
+        |world, c, _| {
+            for name in [&c[0], &c[1]] {
+                let row = menu_row(world, &format!("script:{name}"))?;
+                expect!(
+                    text(&row["subtitle"]) == format!("bun run {name}"),
+                    "{name} is listed as {row}"
+                );
+                wait_shows(world, &format!("bun run {name}"))?;
+            }
+            Ok(())
+        },
+    );
 
-    steps.step("the running terminal is listed with its state and the folder it is in", |world, _, _| {
-        let row = menu_row(world, "terminal:term-1")?;
-        expect!(text(&row["subtitle"]) == "Ready · shop", "it is listed as {row}");
-        Ok(())
-    });
+    steps.step(
+        "the running terminal is listed with its state and the folder it is in",
+        |world, _, _| {
+            let row = menu_row(world, "terminal:term-1")?;
+            expect!(
+                text(&row["subtitle"]) == "Ready · shop",
+                "it is listed as {row}"
+            );
+            Ok(())
+        },
+    );
 
-    steps.step("the user is(?: still)? offered to open a new terminal", |world, _, _| {
-        let rows = menu_rows(world);
-        expect!(rows.iter().any(|r| r == "new"), "the menu has {}", rows.join(", "));
-        Ok(())
-    });
+    steps.step(
+        "the user is(?: still)? offered to open a new terminal",
+        |world, _, _| {
+            let rows = menu_rows(world);
+            expect!(
+                rows.iter().any(|r| r == "new"),
+                "the menu has {}",
+                rows.join(", ")
+            );
+            Ok(())
+        },
+    );
 
-    steps.step("the menu says the project has no saved scripts yet", |world, _, _| {
-        wait_shows(world, "This project has no saved scripts yet")
-    });
+    steps.step(
+        "the menu says the project has no saved scripts yet",
+        |world, _, _| wait_shows(world, "This project has no saved scripts yet"),
+    );
 
     steps.step("no script can be chosen", |world, _, _| {
         for id in menu_rows(world) {
             expect!(!id.starts_with("script:"), "the menu offers {id}");
         }
         let notice = menu_row(world, "no-scripts")?;
-        expect!(notice["enabled"] == json!(false), "the notice can be chosen: {notice}");
+        expect!(
+            notice["enabled"] == json!(false),
+            "the notice can be chosen: {notice}"
+        );
         Ok(())
     });
 
-    steps.step(&format!("the thread has {Q} running and {Q} ended"), |world, c, _| {
-        ensure_thread(world)?;
-        add_terminal(world, &c[0], "running", false);
-        add_terminal(world, &c[1], "exited", false);
-        known(world, &[&c[0], &c[1]])
-    });
+    steps.step(
+        &format!("the thread has {Q} running and {Q} ended"),
+        |world, c, _| {
+            ensure_thread(world)?;
+            add_terminal(world, &c[0], "running", false);
+            add_terminal(world, &c[1], "exited", false);
+            known(world, &[&c[0], &c[1]])
+        },
+    );
 
-    steps.step(&format!("the user is in {Q}"), |world, c, _| open_on(world, &c[0]));
+    steps.step(&format!("the user is in {Q}"), |world, c, _| {
+        open_on(world, &c[0])
+    });
 
     steps.surface_step(&format!("only {Q} is listed"), |world, c, _| {
-        let listed: Vec<String> = menu_rows(world).into_iter().filter(|r| r.starts_with("terminal:")).collect();
-        expect!(listed == vec![format!("terminal:{}", c[0])], "the menu lists {}", listed.join(", "));
+        let listed: Vec<String> = menu_rows(world)
+            .into_iter()
+            .filter(|r| r.starts_with("terminal:"))
+            .collect();
+        expect!(
+            listed == vec![format!("terminal:{}", c[0])],
+            "the menu lists {}",
+            listed.join(", ")
+        );
         Ok(())
     });
 
-    steps.step(&format!("the user is in {Q} and its shell has ended"), |world, c, _| {
-        have(world, &[&c[0]])?;
-        open_on(world, &c[0])?;
-        end_shell(world, &c[0]);
-        world.wait_until(|w| !drawer_open(w), |w| format!("the thread again; {}", describe_screen(w)))
-    });
+    steps.step(
+        &format!("the user is in {Q} and its shell has ended"),
+        |world, c, _| {
+            have(world, &[&c[0]])?;
+            open_on(world, &c[0])?;
+            end_shell(world, &c[0]);
+            world.wait_until(
+                |w| !drawer_open(w),
+                |w| format!("the thread again; {}", describe_screen(w)),
+            )
+        },
+    );
 
     steps.step(&format!("{Q} is listed with its state"), |world, c, _| {
         let row = menu_row(world, &format!("terminal:{}", c[0]))?;
-        expect!(text(&row["subtitle"]).starts_with("Exited · "), "it is listed as {row}");
+        expect!(
+            text(&row["subtitle"]).starts_with("Exited · "),
+            "it is listed as {row}"
+        );
         Ok(())
     });
 
-    steps.step(&format!("the thread has {Q}, {Q} and {Q} running"), |world, c, _| {
-        have(world, &[&c[0], &c[1], &c[2]])
-    });
+    steps.step(
+        &format!("the thread has {Q}, {Q} and {Q} running"),
+        |world, c, _| have(world, &[&c[0], &c[1], &c[2]]),
+    );
 
-    steps.step(&format!("they are listed as {Q}, {Q} and {Q}"), |world, c, _| {
-        let listed: Vec<String> = menu_rows(world).into_iter().filter(|r| r.starts_with("terminal:")).collect();
-        let wanted: Vec<String> = c.iter().take(3).map(|id| format!("terminal:{id}")).collect();
-        expect!(listed == wanted, "the menu lists {}", listed.join(", "));
+    steps.step(
+        &format!("they are listed as {Q}, {Q} and {Q}"),
+        |world, c, _| {
+            let listed: Vec<String> = menu_rows(world)
+                .into_iter()
+                .filter(|r| r.starts_with("terminal:"))
+                .collect();
+            let wanted: Vec<String> = c
+                .iter()
+                .take(3)
+                .map(|id| format!("terminal:{id}"))
+                .collect();
+            expect!(listed == wanted, "the menu lists {}", listed.join(", "));
+            Ok(())
+        },
+    );
+
+    steps.step(&format!("the thread works in the folder {Q}"), |_, _, _| {
         Ok(())
     });
 
-    steps.step(&format!("the thread works in the folder {Q}"), |_, _, _| Ok(()));
+    steps.step(
+        &format!("the offer to open a new terminal says it starts in {Q}"),
+        |world, c, _| {
+            let said = format!("Start another shell in {}", c[0]);
+            let row = menu_row(world, "new")?;
+            expect!(text(&row["subtitle"]) == said, "the menu says: {row}");
+            wait_shows(world, &said)
+        },
+    );
 
-    steps.step(&format!("the offer to open a new terminal says it starts in {Q}"), |world, c, _| {
-        let said = format!("Start another shell in {}", c[0]);
-        let row = menu_row(world, "new")?;
-        expect!(text(&row["subtitle"]) == said, "the menu says: {row}");
-        wait_shows(world, &said)
+    steps.step(&format!("the script is listed as {Q}"), |world, c, _| {
+        wait_shows(world, &c[0])
     });
 
-    steps.step(&format!("the script is listed as {Q}"), |world, c, _| wait_shows(world, &c[0]));
-
-    steps.step(&format!("the user runs {Q} from the terminal(?: menu)?"), |world, c, _| {
-        ensure_thread(world)?;
-        let known = world.mc.projects.get("shop").and_then(|p| p["scripts"].as_array().cloned()).unwrap_or_default();
-        if !known.iter().any(|s| s["id"] == c[0].as_str()) {
-            add_script(world, &c[0], false)?;
-        }
-        open_menu(world)?;
-        choose(world, &format!("script:{}", c[0]))
-    });
+    steps.step(
+        &format!("the user runs {Q} from the terminal(?: menu)?"),
+        |world, c, _| {
+            ensure_thread(world)?;
+            let known = world
+                .mc
+                .projects
+                .get("shop")
+                .and_then(|p| p["scripts"].as_array().cloned())
+                .unwrap_or_default();
+            if !known.iter().any(|s| s["id"] == c[0].as_str()) {
+                add_script(world, &c[0], false)?;
+            }
+            open_menu(world)?;
+            choose(world, &format!("script:{}", c[0]))
+        },
+    );
 
     steps.step(&format!("{Q} runs in a terminal session"), |world, c, _| {
         world.wait_until(
@@ -1624,31 +2248,48 @@ fn register_menu(steps: &mut Steps) {
     steps.step(&format!("{Q} runs in {Q}"), |world, c, _| {
         let (script, id) = (c[0].clone(), c[1].clone());
         world.wait_until(
-            move |w| terminal_writes(w, &id).concat().contains(&format!("bun run {script}")),
+            move |w| {
+                terminal_writes(w, &id)
+                    .concat()
+                    .contains(&format!("bun run {script}"))
+            },
             |w| format!("{} in {}: {}", c[0], c[1], describe_terminal_calls(w)),
         )
     });
 
-    steps.step("the thread has no shell running", |world, _, _| ensure_thread(world));
+    steps.step("the thread has no shell running", |world, _, _| {
+        ensure_thread(world)
+    });
 
     steps.step("the MC is slow to close a terminal", |world, _, _| {
         world.mc.part::<HeldCloses>().holding = true;
         Ok(())
     });
 
-    steps.step("the user closes the terminal from the terminal menu", |world, _, _| {
-        open_menu(world)?;
-        choose(world, "close")?;
-        world.wait_until(
-            |w| w.find("confirmAccept").is_some_and(|b| w.flag(b, "visible")),
-            |w| format!("the question to close; the screen says: {}", screen_texts(w)),
-        )?;
-        world.touch("confirmAccept")?;
-        world.wait_until(
-            |w| !calls_named(w, "terminal.close").is_empty(),
-            |w| format!("terminal.close: {}", describe_terminal_calls(w)),
-        )
-    });
+    steps.step(
+        "the user closes the terminal from the terminal menu",
+        |world, _, _| {
+            open_menu(world)?;
+            choose(world, "close")?;
+            world.wait_until(
+                |w| {
+                    w.find("confirmAccept")
+                        .is_some_and(|b| w.flag(b, "visible"))
+                },
+                |w| {
+                    format!(
+                        "the question to close; the screen says: {}",
+                        screen_texts(w)
+                    )
+                },
+            )?;
+            world.touch("confirmAccept")?;
+            world.wait_until(
+                |w| !calls_named(w, "terminal.close").is_empty(),
+                |w| format!("terminal.close: {}", describe_terminal_calls(w)),
+            )
+        },
+    );
 
     steps.step(&format!("the MC closes {Q}"), |world, _, _| {
         let held = {
@@ -1657,7 +2298,10 @@ fn register_menu(steps: &mut Steps) {
             std::mem::take(&mut closes.held)
         };
         for rpc in held {
-            let (thread, id) = (text(&rpc.payload["threadId"]), text(&rpc.payload["terminalId"]));
+            let (thread, id) = (
+                text(&rpc.payload["threadId"]),
+                text(&rpc.payload["terminalId"]),
+            );
             crate::steps::terminal::close_terminal(&mut world.mc, &thread, &id);
             world.mc.reply(&rpc, Json::Null);
         }
@@ -1670,13 +2314,19 @@ fn register_menu(steps: &mut Steps) {
         print_to(world, &c[0], "still here");
         wait_for_output(world, "still here")?;
         let listed = listing_ids(world);
-        expect!(listed.contains(&c[0]), "{} is gone; the phone lists {listed:?}", c[0]);
+        expect!(
+            listed.contains(&c[0]),
+            "{} is gone; the phone lists {listed:?}",
+            c[0]
+        );
         let active = active_terminal(world);
         expect!(active == c[0], "the user is in {active}");
         Ok(())
     });
 
-    steps.step(&format!("the thread has {Q} running"), |world, c, _| have(world, &[&c[0]]));
+    steps.step(&format!("the thread has {Q} running"), |world, c, _| {
+        have(world, &[&c[0]])
+    });
 
     steps.step(&format!("{Q} is left as it was"), |world, c, _| {
         let writes = terminal_writes(world, &c[0]);
@@ -1684,22 +2334,28 @@ fn register_menu(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step(&format!("{Q} is starting in a new terminal"), |world, c, _| {
-        ensure_thread(world)?;
-        add_script(world, &c[0], false)?;
-        open_menu(world)?;
-        choose(world, &format!("script:{}", c[0]))
-    });
+    steps.step(
+        &format!("{Q} is starting in a new terminal"),
+        |world, c, _| {
+            ensure_thread(world)?;
+            add_script(world, &c[0], false)?;
+            open_menu(world)?;
+            choose(world, &format!("script:{}", c[0]))
+        },
+    );
 
-    steps.step("the terminal attaches and its output arrives", |world, _, _| {
-        world.wait_until(
-            |w| !active_terminal(w).is_empty() && terminal_item(w).is_some(),
-            |w| format!("the terminal; {}", describe_screen(w)),
-        )?;
-        let active = active_terminal(world);
-        print_to(world, &active, "$ ");
-        wait_for_output(world, "$")
-    });
+    steps.step(
+        "the terminal attaches and its output arrives",
+        |world, _, _| {
+            world.wait_until(
+                |w| !active_terminal(w).is_empty() && terminal_item(w).is_some(),
+                |w| format!("the terminal; {}", describe_screen(w)),
+            )?;
+            let active = active_terminal(world);
+            print_to(world, &active, "$ ");
+            wait_for_output(world, "$")
+        },
+    );
 
     steps.step("the command is typed into the shell once", |world, _, _| {
         wait_written(world, "bun run test\r")?;
@@ -1708,82 +2364,112 @@ fn register_menu(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step("it is not typed again when the terminal is shown again", |world, _, _| {
-        world.dispatch("terminal.toggle", json!({}))?;
-        world.wait_until(|w| !drawer_open(w), |w| format!("the terminal to be left; {}", describe_screen(w)))?;
-        world.touch("threadTerminal")?;
-        world.wait_until(|w| terminal_item(w).is_some(), |w| format!("the terminal back; {}", describe_screen(w)))?;
-        world.sync()?;
-        let got = joined_writes(world);
-        expect!(got == "bun run test\r", "the shell got {got:?}");
-        Ok(())
-    });
+    steps.step(
+        "it is not typed again when the terminal is shown again",
+        |world, _, _| {
+            world.dispatch("terminal.toggle", json!({}))?;
+            world.wait_until(
+                |w| !drawer_open(w),
+                |w| format!("the terminal to be left; {}", describe_screen(w)),
+            )?;
+            world.touch("threadTerminal")?;
+            world.wait_until(
+                |w| terminal_item(w).is_some(),
+                |w| format!("the terminal back; {}", describe_screen(w)),
+            )?;
+            world.sync()?;
+            let got = joined_writes(world);
+            expect!(got == "bun run test\r", "the shell got {got:?}");
+            Ok(())
+        },
+    );
 }
 
 fn register_context(steps: &mut Steps) {
-    steps.step("the terminal shows a failing test", |world, _, _| print_lines(world, 3));
-    steps.step("the terminal shows six lines", |world, _, _| print_lines(world, 6));
-    steps.step("the terminal shows nothing", |world, _, _| ensure_shown(world).map(|_| ()));
+    steps.step("the terminal shows a failing test", |world, _, _| {
+        print_lines(world, 3)
+    });
+    steps.step("the terminal shows six lines", |world, _, _| {
+        print_lines(world, 6)
+    });
+    steps.step("the terminal shows nothing", |world, _, _| {
+        ensure_shown(world).map(|_| ())
+    });
 
     // No terminal has rows enough on a phone to fill an item: what such a
     // screen would hand over.
-    steps.step("the user adds the visible lines as context", |world, _, _| {
-        if seen(world).too_many_lines {
-            let lines = vec!["x".repeat(1000); 70];
-            return world.dispatch("mobileTerminal.context.open", json!({"lines": lines}));
-        }
-        add_visible_lines(world)
-    });
-
-    steps.step("the user attaches the selected output", |world, _, _| world.touch("terminalContextAttach"));
-
-    steps.step("the draft carries those lines", |world, _, _| wait_draft_range(world, 1, 3));
-
-    steps.step("the draft already carries the most context items it can", |world, _, _| {
-        use hal_c2_shell::controllers::composer::kept;
-        print_lines(world, 2)?;
-        let add = |world: &mut World, line: i64| {
-            world.dispatch(
-                "composer.terminalContext.add",
-                json!({"terminalId": "term-1", "terminalLabel": "term-1", "lineStart": line,
-                    "lineEnd": line, "text": format!("line {line}")}),
-            )
-        };
-        // The first and last as a brick adds them; the rest straight into the
-        // kept draft: each add publishes the whole draft, which over 200 of
-        // them takes minutes.
-        add(world, 1)?;
-        let marked = kept::read(world.engine(), |d| {
-            d.drafts.iter().find(|(_, draft)| draft.excerpts.iter().any(|e| e.text == "line 1")).map(|(k, _)| k.clone())
-        })
-        .ok_or_else(|| Failure("the first context item reached no draft".into()))?;
-        kept::edit_draft(world.engine(), &marked, |draft| {
-            for line in 2..200 {
-                draft.excerpts.push(kept::Excerpt {
-                    id: format!("seeded-{line}"),
-                    terminal_id: "term-1".into(),
-                    terminal_label: "term-1".into(),
-                    line_start: line,
-                    line_end: line,
-                    text: format!("line {line}"),
-                    ..kept::Excerpt::default()
-                });
+    steps.step(
+        "the user adds the visible lines as context",
+        |world, _, _| {
+            if seen(world).too_many_lines {
+                let lines = vec!["x".repeat(1000); 70];
+                return world.dispatch("mobileTerminal.context.open", json!({"lines": lines}));
             }
-        });
-        add(world, 200)?;
-        world.wait_until(
-            |w| draft_contexts(w).len() >= 200,
-            |w| format!("the draft to fill; it has {}", draft_contexts(w).len()),
-        )
+            add_visible_lines(world)
+        },
+    );
+
+    steps.step("the user attaches the selected output", |world, _, _| {
+        world.touch("terminalContextAttach")
     });
 
-    steps.step("the user is told there are too many context items", |world, _, _| {
-        toast_says(world, "Too many context items")
+    steps.step("the draft carries those lines", |world, _, _| {
+        wait_draft_range(world, 1, 3)
     });
 
-    steps.step("the user is told there is no visible output to attach", |world, _, _| {
-        toast_says(world, "There is no visible output to attach.")
-    });
+    steps.step(
+        "the draft already carries the most context items it can",
+        |world, _, _| {
+            use hal_c2_shell::controllers::composer::kept;
+            print_lines(world, 2)?;
+            let add = |world: &mut World, line: i64| {
+                world.dispatch(
+                    "composer.terminalContext.add",
+                    json!({"terminalId": "term-1", "terminalLabel": "term-1", "lineStart": line,
+                    "lineEnd": line, "text": format!("line {line}")}),
+                )
+            };
+            // The first and last as a brick adds them; the rest straight into the
+            // kept draft: each add publishes the whole draft, which over 200 of
+            // them takes minutes.
+            add(world, 1)?;
+            let marked = kept::read(world.engine(), |d| {
+                d.drafts
+                    .iter()
+                    .find(|(_, draft)| draft.excerpts.iter().any(|e| e.text == "line 1"))
+                    .map(|(k, _)| k.clone())
+            })
+            .ok_or_else(|| Failure("the first context item reached no draft".into()))?;
+            kept::edit_draft(world.engine(), &marked, |draft| {
+                for line in 2..200 {
+                    draft.excerpts.push(kept::Excerpt {
+                        id: format!("seeded-{line}"),
+                        terminal_id: "term-1".into(),
+                        terminal_label: "term-1".into(),
+                        line_start: line,
+                        line_end: line,
+                        text: format!("line {line}"),
+                        ..kept::Excerpt::default()
+                    });
+                }
+            });
+            add(world, 200)?;
+            world.wait_until(
+                |w| draft_contexts(w).len() >= 200,
+                |w| format!("the draft to fill; it has {}", draft_contexts(w).len()),
+            )
+        },
+    );
+
+    steps.step(
+        "the user is told there are too many context items",
+        |world, _, _| toast_says(world, "Too many context items"),
+    );
+
+    steps.step(
+        "the user is told there is no visible output to attach",
+        |world, _, _| toast_says(world, "There is no visible output to attach."),
+    );
 
     steps.step("no list of lines is shown", |world, _, _| {
         let context = context_state(world);
@@ -1796,47 +2482,59 @@ fn register_context(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step("the user taps the second line and then the fourth", |world, _, _| {
-        world.wait_until(
-            |w| w.find("terminalContextLine:3").is_some(),
-            |w| format!("the lines; the screen says: {}", screen_texts(w)),
-        )?;
-        world.touch("terminalContextLine:1")?;
-        world.wait_until(
-            |w| context_state(w)["end"].as_i64() == Some(1),
-            |w| format!("the second line alone; the context is {}", context_state(w)),
-        )?;
-        world.touch("terminalContextLine:3")?;
-        world.wait_until(
-            |w| context_state(w)["end"].as_i64() == Some(3),
-            |w| format!("lines two to four; the context is {}", context_state(w)),
-        )
+    steps.step(
+        "the user taps the second line and then the fourth",
+        |world, _, _| {
+            world.wait_until(
+                |w| w.find("terminalContextLine:3").is_some(),
+                |w| format!("the lines; the screen says: {}", screen_texts(w)),
+            )?;
+            world.touch("terminalContextLine:1")?;
+            world.wait_until(
+                |w| context_state(w)["end"].as_i64() == Some(1),
+                |w| format!("the second line alone; the context is {}", context_state(w)),
+            )?;
+            world.touch("terminalContextLine:3")?;
+            world.wait_until(
+                |w| context_state(w)["end"].as_i64() == Some(3),
+                |w| format!("lines two to four; the context is {}", context_state(w)),
+            )
+        },
+    );
+
+    steps.step("the draft carries lines 2 to 4", |world, _, _| {
+        wait_draft_range(world, 2, 4)
     });
 
-    steps.step("the draft carries lines 2 to 4", |world, _, _| wait_draft_range(world, 2, 4));
-
-    steps.step("the excerpt names the terminal and those lines", |world, _, _| {
-        let excerpt = draft_contexts(world).last().cloned().unwrap_or_default();
-        let active = active_terminal(world);
-        let id = if active.is_empty() { "term-1".to_owned() } else { active };
-        // The terminal as its tab names it, or by its id while it has no label.
-        let shown = world
-            .with::<Terminals, _>(|t, _| t.tabs())
-            .unwrap_or_default()
-            .into_iter()
-            .find(|tab| tab.terminal_id == id)
-            .map(|tab| tab.label)
-            .filter(|label| !label.is_empty())
-            .unwrap_or(id);
-        let label = text(&excerpt["label"]);
-        expect!(
-            label.starts_with(&shown)
-                && excerpt["lineStart"].as_i64() == Some(2)
-                && excerpt["lineEnd"].as_i64() == Some(4),
-            "the excerpt says {excerpt}, of the terminal {shown}"
-        );
-        Ok(())
-    });
+    steps.step(
+        "the excerpt names the terminal and those lines",
+        |world, _, _| {
+            let excerpt = draft_contexts(world).last().cloned().unwrap_or_default();
+            let active = active_terminal(world);
+            let id = if active.is_empty() {
+                "term-1".to_owned()
+            } else {
+                active
+            };
+            // The terminal as its tab names it, or by its id while it has no label.
+            let shown = world
+                .with::<Terminals, _>(|t, _| t.tabs())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|tab| tab.terminal_id == id)
+                .map(|tab| tab.label)
+                .filter(|label| !label.is_empty())
+                .unwrap_or(id);
+            let label = text(&excerpt["label"]);
+            expect!(
+                label.starts_with(&shown)
+                    && excerpt["lineStart"].as_i64() == Some(2)
+                    && excerpt["lineEnd"].as_i64() == Some(4),
+                "the excerpt says {excerpt}, of the terminal {shown}"
+            );
+            Ok(())
+        },
+    );
 
     steps.step("all six lines are selected", |world, _, _| {
         world.wait_until(
@@ -1851,11 +2549,14 @@ fn register_context(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step("the terminal shows more lines than a context item can carry", |world, _, _| {
-        ensure_shown(world)?;
-        seen(world).too_many_lines = true;
-        Ok(())
-    });
+    steps.step(
+        "the terminal shows more lines than a context item can carry",
+        |world, _, _| {
+            ensure_shown(world)?;
+            seen(world).too_many_lines = true;
+            Ok(())
+        },
+    );
 
     steps.step("the user is told to select fewer lines", |world, _, _| {
         wait_shows(world, "Select fewer lines to fit the context limit.")
@@ -1867,11 +2568,17 @@ fn register_context(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step("the user is choosing which visible lines to add", |world, _, _| {
-        print_lines(world, 3)?;
-        add_visible_lines(world)?;
-        world.wait_until(|w| w.find("terminalContextCancel").is_some(), |w| format!("the list of lines; the screen says: {}", screen_texts(w)))
-    });
+    steps.step(
+        "the user is choosing which visible lines to add",
+        |world, _, _| {
+            print_lines(world, 3)?;
+            add_visible_lines(world)?;
+            world.wait_until(
+                |w| w.find("terminalContextCancel").is_some(),
+                |w| format!("the list of lines; the screen says: {}", screen_texts(w)),
+            )
+        },
+    );
 
     steps.surface_step("the user cancels", |world, _, _| {
         world.touch("terminalContextCancel")?;
@@ -1893,23 +2600,36 @@ fn register_context(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step("the user selects output and adds it to the message", |world, _, _| {
-        ensure_thread(world)?;
-        print_lines(world, 3)?;
-        add_visible_lines(world)?;
-        world.wait_until(|w| w.find("terminalContextAttach").is_some(), |w| format!("the list of lines; the screen says: {}", screen_texts(w)))?;
-        world.touch("terminalContextAttach")
-    });
+    steps.step(
+        "the user selects output and adds it to the message",
+        |world, _, _| {
+            ensure_thread(world)?;
+            print_lines(world, 3)?;
+            add_visible_lines(world)?;
+            world.wait_until(
+                |w| w.find("terminalContextAttach").is_some(),
+                |w| format!("the list of lines; the screen says: {}", screen_texts(w)),
+            )?;
+            world.touch("terminalContextAttach")
+        },
+    );
 
-    steps.step("the draft gains an excerpt naming the terminal and lines", |world, _, _| {
-        wait_draft_range(world, 1, 3)
-    });
+    steps.step(
+        "the draft gains an excerpt naming the terminal and lines",
+        |world, _, _| wait_draft_range(world, 1, 3),
+    );
 }
 
 fn register_selecting(steps: &mut Steps) {
-    steps.step(&format!("the terminal shows output with {Q}"), |world, _, _| fill(world, 0));
+    steps.step(
+        &format!("the terminal shows output with {Q}"),
+        |world, _, _| fill(world, 0),
+    );
 
-    steps.step("the user long presses a word in the output", |world, _, _| select_word(world));
+    steps.step(
+        "the user long presses a word in the output",
+        |world, _, _| select_word(world),
+    );
 
     steps.step("the user copies the selection", |world, _, _| {
         let selected = selected_text(world);
@@ -1917,9 +2637,15 @@ fn register_selecting(steps: &mut Steps) {
         // The selection's own Copy, not the terminal menu's (closed) one.
         let menu = world.item("terminalSelectionMenu")?;
         let Some(copy) = world.find_under(menu, |engine, item| {
-            engine.to_js_string(&engine.read_by_name(item, "objectName")).to_string() == "terminalCopy"
+            engine
+                .to_js_string(&engine.read_by_name(item, "objectName"))
+                .to_string()
+                == "terminalCopy"
         }) else {
-            fail!("the selection menu has no Copy; the screen says: {}", screen_texts(world));
+            fail!(
+                "the selection menu has no Copy; the screen says: {}",
+                screen_texts(world)
+            );
         };
         world.touch_item(copy)
     });
@@ -1927,7 +2653,10 @@ fn register_selecting(steps: &mut Steps) {
     steps.surface_step("the selected text is on the clipboard", |world, _, _| {
         world.wait_until(|w| !w.clipboard().is_empty(), |_| "the clipboard".into())?;
         let (clipboard, selected) = (world.clipboard(), seen(world).clipboard.clone());
-        expect!(clipboard == selected, "the clipboard has {clipboard}, and {selected} was selected");
+        expect!(
+            clipboard == selected,
+            "the clipboard has {clipboard}, and {selected} was selected"
+        );
         expect!(
             !clipboard.contains(' ') && terminal_text(world).contains(&clipboard),
             "{clipboard} is not a word of the output"
@@ -1935,27 +2664,42 @@ fn register_selecting(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step("the user has selected (?:a word|text) in the terminal", |world, _, _| {
-        fill(world, 0)?;
-        select_word(world)?;
-        let selected = selected_text(world);
-        seen(world).clipboard = selected;
-        Ok(())
-    });
+    steps.step(
+        "the user has selected (?:a word|text) in the terminal",
+        |world, _, _| {
+            fill(world, 0)?;
+            select_word(world)?;
+            let selected = selected_text(world);
+            seen(world).clipboard = selected;
+            Ok(())
+        },
+    );
 
-    steps.step("the user drags a selection handle across the output", |world, _, _| {
-        let handle = world.item("terminalSelectionHandle")?;
-        swipe(world, handle, 60.0, |_| Ok(()))?;
-        world.sync()
-    });
+    steps.step(
+        "the user drags a selection handle across the output",
+        |world, _, _| {
+            let handle = world.item("terminalSelectionHandle")?;
+            swipe(world, handle, 60.0, |_| Ok(()))?;
+            world.sync()
+        },
+    );
 
-    steps.step("the selection covers whole words from its start to the handle", |world, _, _| {
-        let before = seen(world).clipboard.clone();
-        let now = selected_text(world);
-        expect!(now.len() > before.len() && now.contains(&before), "the selection went from {before} to {now}");
-        expect!(!now.ends_with(char::is_whitespace), "the selection ends in a space: {now:?}");
-        Ok(())
-    });
+    steps.step(
+        "the selection covers whole words from its start to the handle",
+        |world, _, _| {
+            let before = seen(world).clipboard.clone();
+            let now = selected_text(world);
+            expect!(
+                now.len() > before.len() && now.contains(&before),
+                "the selection went from {before} to {now}"
+            );
+            expect!(
+                !now.ends_with(char::is_whitespace),
+                "the selection ends in a space: {now:?}"
+            );
+            Ok(())
+        },
+    );
 
     steps.surface_step("the user chooses \"Select All\"", |world, _, _| {
         world.touch("terminalSelectAll")?;
@@ -1964,7 +2708,9 @@ fn register_selecting(steps: &mut Steps) {
 
     steps.step("the whole terminal screen is selected", |world, _, _| {
         let selected = selected_text(world);
-        let rows = terminal_item(world).map(|t| number(world, t, "rows") as i64).unwrap_or(0);
+        let rows = terminal_item(world)
+            .map(|t| number(world, t, "rows") as i64)
+            .unwrap_or(0);
         expect!(
             selected.contains("row 2 ") && selected.contains(&format!("row {rows}")),
             "selected: {selected}"
@@ -1972,10 +2718,15 @@ fn register_selecting(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step("the user closes the selection menu", |world, _, _| world.touch("terminalSelectionClose"));
+    steps.step("the user closes the selection menu", |world, _, _| {
+        world.touch("terminalSelectionClose")
+    });
 
     steps.surface_step("nothing is selected in the terminal", |world, _, _| {
-        world.wait_until(|w| !has_selection(w), |w| format!("no selection; {} is selected", selected_text(w)))
+        world.wait_until(
+            |w| !has_selection(w),
+            |w| format!("no selection; {} is selected", selected_text(w)),
+        )
     });
 
     steps.step("the terminal receives new output", |world, _, _| {

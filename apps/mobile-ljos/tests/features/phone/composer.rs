@@ -67,7 +67,11 @@ pub(crate) fn commands_of(world: &mut World, kind: &str) -> Outcome<Vec<Json>> {
 /// The thread's row on the MC, with `fields` over it.
 pub(crate) fn update_row(world: &mut World, fields: Json) -> Outcome {
     let id = thread_id(world);
-    let row = world.mc.threads.entry(id.clone()).or_insert_with(|| json!({"id": id}));
+    let row = world
+        .mc
+        .threads
+        .entry(id.clone())
+        .or_insert_with(|| json!({"id": id}));
     if let (Some(row), Some(fields)) = (row.as_object_mut(), fields.as_object()) {
         for (k, v) in fields {
             row.insert(k.clone(), v.clone());
@@ -79,7 +83,9 @@ pub(crate) fn update_row(world: &mut World, fields: Json) -> Outcome {
 }
 
 pub(crate) fn flag_of(world: &World, name: &str, property: &str) -> bool {
-    world.find(name).is_some_and(|item| world.flag(item, property))
+    world
+        .find(name)
+        .is_some_and(|item| world.flag(item, property))
 }
 
 /// A run of the thread, running, with the message that asked for it.
@@ -96,7 +102,10 @@ pub(crate) fn working(world: &mut World) -> Outcome {
 /// A queued run behind the running turn and its message; `fields` are what
 /// the message carries beyond its text.
 fn queue(world: &mut World, typed: &str, fields: Json) -> Outcome {
-    *composing(world) = Composing { run: composing(world).run.clone(), ..Composing::default() };
+    *composing(world) = Composing {
+        run: composing(world).run.clone(),
+        ..Composing::default()
+    };
     let ordinal = {
         let fake = world.mc.part::<FakeStreams>();
         fake.ordinal += 1;
@@ -127,7 +136,10 @@ fn queued_run(world: &World, typed: &str) -> Outcome<String> {
             return Ok(text(&entry["runId"]));
         }
     }
-    fail!("\"{typed}\" is not queued; the turn is {}", show(&turn(world)))
+    fail!(
+        "\"{typed}\" is not queued; the turn is {}",
+        show(&turn(world))
+    )
 }
 
 /// The card's button for a queued message, touched as a finger does; a
@@ -151,14 +163,22 @@ fn tap_queued(world: &mut World, button: &str, typed: &str) -> Outcome {
 }
 
 pub(crate) fn input_text(world: &World) -> String {
-    world.find("input").map(|input| world.text_of(input, "text")).unwrap_or_default()
+    world
+        .find("input")
+        .map(|input| world.text_of(input, "text"))
+        .unwrap_or_default()
 }
 
 fn wait_input(world: &mut World, wanted: &str) -> Outcome {
     let wanted = wanted.to_owned();
     world.wait_until(
         |w| input_text(w) == wanted,
-        |w| format!("the composer to read \"{wanted}\"; it reads \"{}\"", input_text(w)),
+        |w| {
+            format!(
+                "the composer to read \"{wanted}\"; it reads \"{}\"",
+                input_text(w)
+            )
+        },
     )
 }
 
@@ -171,7 +191,10 @@ pub(crate) fn type_message(world: &mut World, typed: &str) -> Outcome {
 }
 
 fn select_all(world: &mut World) -> Outcome {
-    press(world, KeyEvent::press('A' as i32).with_modifiers(Modifiers::CONTROL))
+    press(
+        world,
+        KeyEvent::press('A' as i32).with_modifiers(Modifiers::CONTROL),
+    )
 }
 
 /// Editing from the card: the message goes into the composer.
@@ -207,7 +230,12 @@ pub(crate) fn close_and_open(world: &mut World) -> Outcome {
 pub(crate) fn back_in_thread(world: &mut World, title: &str) -> Outcome {
     world.wait_until(
         |w| w.state("connection")["phase"] == "connected",
-        |w| format!("the reopened app to connect; it is {}", show(&w.state("connection"))),
+        |w| {
+            format!(
+                "the reopened app to connect; it is {}",
+                show(&w.state("connection"))
+            )
+        },
     )?;
     world.wait_until(
         |w| w.find("threadScreen").is_some() || w.find("homeScreen").is_some(),
@@ -232,17 +260,27 @@ fn thread_title(world: &mut World) -> String {
 pub(crate) fn last_dispatch(world: &mut World) -> Outcome<Json> {
     commands_of(world, "message.dispatch")?
         .pop()
-        .ok_or_else(|| Failure(format!("no message.dispatch; the MC has {}", world.describe_commands())))
+        .ok_or_else(|| {
+            Failure(format!(
+                "no message.dispatch; the MC has {}",
+                world.describe_commands()
+            ))
+        })
 }
 
 pub fn register(steps: &mut Steps) {
-    steps.step("the agent is working on a turn", |world, _, _| working(world));
-
-    steps.step(&format!("the message {Q} is waiting for the current turn"), |world, c, _| {
-        queue(world, &c[0], json!({}))?;
-        composing(world).last_queued = c[0].clone();
-        Ok(())
+    steps.step("the agent is working on a turn", |world, _, _| {
+        working(world)
     });
+
+    steps.step(
+        &format!("the message {Q} is waiting for the current turn"),
+        |world, c, _| {
+            queue(world, &c[0], json!({}))?;
+            composing(world).last_queued = c[0].clone();
+            Ok(())
+        },
+    );
     // As apps/server-ex/lib/hal_c2/orchestration/delegation.ex queues it.
     steps.step(
         &format!("the result of the delegated task {Q} is waiting for the current turn"),
@@ -297,27 +335,38 @@ pub fn register(steps: &mut Steps) {
         world.touch_item(input)?;
         select_all(world)?;
         world.type_text(&c[0])?;
-        expect!(input_text(world) == c[0], "the composer reads \"{}\"", input_text(world));
+        expect!(
+            input_text(world) == c[0],
+            "the composer reads \"{}\"",
+            input_text(world)
+        );
         world.touch("primaryAction")?;
         world.sync()
     });
-    steps.surface_step(&format!("{Q} runs after the current turn"), |world, c, _| {
-        let expected = composing(world).expected_command.clone();
-        expect!(!expected.is_empty(), "no step sent the edit or the resume");
-        let sent = commands_of(world, &expected)?;
-        expect!(!sent.is_empty(), "the MC to get {expected}; it has {}", world.describe_commands());
-        if expected == "queued-run.edit" {
-            let last = sent.last().cloned().unwrap_or_default();
-            let thread = thread_id(world);
+    steps.surface_step(
+        &format!("{Q} runs after the current turn"),
+        |world, c, _| {
+            let expected = composing(world).expected_command.clone();
+            expect!(!expected.is_empty(), "no step sent the edit or the resume");
+            let sent = commands_of(world, &expected)?;
             expect!(
-                text(&last["text"]) == c[0] && text(&last["threadId"]) == thread,
-                "the edit to carry {}; the MC has {}",
-                c[0],
+                !sent.is_empty(),
+                "the MC to get {expected}; it has {}",
                 world.describe_commands()
             );
-        }
-        Ok(())
-    });
+            if expected == "queued-run.edit" {
+                let last = sent.last().cloned().unwrap_or_default();
+                let thread = thread_id(world);
+                expect!(
+                    text(&last["text"]) == c[0] && text(&last["threadId"]) == thread,
+                    "the edit to carry {}; the MC has {}",
+                    c[0],
+                    world.describe_commands()
+                );
+            }
+            Ok(())
+        },
+    );
     steps.step("the user cancels it", |world, _, _| {
         let queued = composing(world).last_queued.clone();
         tap_queued(world, "queueRemove", &queued)
@@ -335,29 +384,47 @@ pub fn register(steps: &mut Steps) {
 
     // composer/queue-and-steer.feature, on the phone.
     // Its Background: the phone in the thread while its agent works.
-    steps.surface_step("a thread whose agent is working on a turn", |world, _, _| {
-        world.mc.label = "My MacBook".into();
-        be_in_thread(world, "Fix checkout")?;
-        editor(world)?;
-        working(world)
-    });
-    steps.step(&format!("the user sends {Q} the opposite way from the phone"), |world, c, _| {
-        type_message(world, &c[0])?;
-        // A long press on the send control offers the other way.
-        let action = world.item("primaryAction")?;
-        crate::phone::terminal::hold(world, action, |w| flag_of(w, "sendModeSteer", "visible"), "steer way to send")?;
-        world.touch("sendModeSteer")?;
-        world.sync()
-    });
-    steps.step("the user removes a queued message on the phone", |world, _, _| {
-        queue(world, "later", json!({}))?;
-        composing(world).last_queued = "later".into();
-        tap_queued(world, "queueRemove", "later")
-    });
+    steps.surface_step(
+        "a thread whose agent is working on a turn",
+        |world, _, _| {
+            world.mc.label = "My MacBook".into();
+            be_in_thread(world, "Fix checkout")?;
+            editor(world)?;
+            working(world)
+        },
+    );
+    steps.step(
+        &format!("the user sends {Q} the opposite way from the phone"),
+        |world, c, _| {
+            type_message(world, &c[0])?;
+            // A long press on the send control offers the other way.
+            let action = world.item("primaryAction")?;
+            crate::phone::terminal::hold(
+                world,
+                action,
+                |w| flag_of(w, "sendModeSteer", "visible"),
+                "steer way to send",
+            )?;
+            world.touch("sendModeSteer")?;
+            world.sync()
+        },
+    );
+    steps.step(
+        "the user removes a queued message on the phone",
+        |world, _, _| {
+            queue(world, "later", json!({}))?;
+            composing(world).last_queued = "later".into();
+            tap_queued(world, "queueRemove", "later")
+        },
+    );
     steps.step("the queued message is cancelled", |world, _, _| {
         let thread = thread_id(world);
         world.wait_until(
-            |w| w.mc.commands.iter().any(|command| command["type"] == "queued-run.cancel"),
+            |w| {
+                w.mc.commands
+                    .iter()
+                    .any(|command| command["type"] == "queued-run.cancel")
+            },
             |w| format!("the cancel; the MC has {}", w.describe_commands()),
         )?;
         let cancels = commands_of(world, "queued-run.cancel")?;
@@ -371,9 +438,10 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
 
-    steps.step(&format!("the user is editing the queued message {Q}"), |world, c, _| {
-        start_edit(world, &c[0])
-    });
+    steps.step(
+        &format!("the user is editing the queued message {Q}"),
+        |world, c, _| start_edit(world, &c[0]),
+    );
     steps.step(
         &format!("the user is editing the queued message {Q} and has changed its text"),
         |world, c, _| {
@@ -386,7 +454,12 @@ pub fn register(steps: &mut Steps) {
             // The controller has the text once the composer's debounce is through.
             world.wait_until(
                 |w| text(&composer(w)["text"]) == edited,
-                |w| format!("the draft to reach the controller; the composer is {}", show(&composer(w))),
+                |w| {
+                    format!(
+                        "the draft to reach the controller; the composer is {}",
+                        show(&composer(w))
+                    )
+                },
             )
         },
     );
@@ -398,16 +471,27 @@ pub fn register(steps: &mut Steps) {
         world.touch_item(input)?;
         select_all(world)?;
         press(world, KeyEvent::press(key::BACKSPACE))?;
-        expect!(input_text(world).is_empty(), "the composer reads \"{}\"", input_text(world));
+        expect!(
+            input_text(world).is_empty(),
+            "the composer reads \"{}\"",
+            input_text(world)
+        );
         world.touch("primaryAction")?;
         world.sync()
     });
-    steps.step("the user is told a queued message cannot be left empty", |world, _, _| {
-        world.wait_until(
-            |w| w.texts().iter().any(|t| t.contains("A queued message cannot be left empty")),
-            |w| format!("the notice; the screen says: {}", screen_texts(w)),
-        )
-    });
+    steps.step(
+        "the user is told a queued message cannot be left empty",
+        |world, _, _| {
+            world.wait_until(
+                |w| {
+                    w.texts()
+                        .iter()
+                        .any(|t| t.contains("A queued message cannot be left empty"))
+                },
+                |w| format!("the notice; the screen says: {}", screen_texts(w)),
+            )
+        },
+    );
     steps.step("the message is not changed", |world, _, _| {
         let edits = commands_of(world, "queued-run.edit")?;
         expect!(edits.is_empty(), "the MC has {}", world.describe_commands());
@@ -415,13 +499,19 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step("the composer's own draft is empty", |world, _, _| {
         let prior = composing(world).prior_draft.clone();
-        expect!(prior.is_empty(), "the thread's draft before the edit read \"{prior}\"");
+        expect!(
+            prior.is_empty(),
+            "the thread's draft before the edit read \"{prior}\""
+        );
         Ok(())
     });
-    steps.step("the message starts running on another device", |world, _, _| {
-        let run = format!("run-{}", world.mc.part::<FakeStreams>().ordinal);
-        stream::set(world, "run", &run, json!({"status": "running"}))
-    });
+    steps.step(
+        "the message starts running on another device",
+        |world, _, _| {
+            let run = format!("run-{}", world.mc.part::<FakeStreams>().ordinal);
+            stream::set(world, "run", &run, json!({"status": "running"}))
+        },
+    );
     steps.step("the edit mode ends", |world, _, _| {
         world.wait_until(
             |w| composer(w)["editingQueuedRunId"].is_null(),
@@ -439,8 +529,12 @@ pub fn register(steps: &mut Steps) {
         "the user is told the message already started and the edit is back in the composer",
         |world, _, _| {
             world.wait_until(
-                |w| show(&w.state("toasts")).contains("Your unsaved edit was kept in the composer.")
-                    || w.texts().iter().any(|t| t.contains("Your unsaved edit was kept in the composer.")),
+                |w| {
+                    show(&w.state("toasts")).contains("Your unsaved edit was kept in the composer.")
+                        || w.texts()
+                            .iter()
+                            .any(|t| t.contains("Your unsaved edit was kept in the composer."))
+                },
                 |w| format!("the notice; the screen says: {}", screen_texts(w)),
             )
         },
@@ -457,30 +551,41 @@ pub fn register(steps: &mut Steps) {
             |w| format!("no edit; the composer is {}", show(&composer(w))),
         )
     });
-    steps.step("the composer holds the draft the user had before the edit", |world, _, _| {
-        let prior = composing(world).prior_draft.clone();
-        let now = text(&composer(world)["text"]);
-        expect!(
-            now == prior,
-            "the composer is {}; the draft before the edit read \"{prior}\"",
-            show(&composer(world))
-        );
-        Ok(())
-    });
+    steps.step(
+        "the composer holds the draft the user had before the edit",
+        |world, _, _| {
+            let prior = composing(world).prior_draft.clone();
+            let now = text(&composer(world)["text"]);
+            expect!(
+                now == prior,
+                "the composer is {}; the draft before the edit read \"{prior}\"",
+                show(&composer(world))
+            );
+            Ok(())
+        },
+    );
 
     // ---- A queue the MC holds after its restart.
-    steps.step(&format!("{Q} was queued when {Q} restarted"), |world, c, _| {
-        queue(world, &c[0], json!({}))?;
-        let typed = c[0].clone();
-        world.wait_until(
-            |w| queued_run(w, &typed).is_ok(),
-            |w| format!("\"{typed}\" in the queue; the turn is {}", show(&turn(w))),
-        )?;
-        for entry in turn(world)["queue"].as_array().cloned().unwrap_or_default() {
-            stream::set(world, "run", &text(&entry["runId"]), json!({"queueHeld": true}))?;
-        }
-        Ok(())
-    });
+    steps.step(
+        &format!("{Q} was queued when {Q} restarted"),
+        |world, c, _| {
+            queue(world, &c[0], json!({}))?;
+            let typed = c[0].clone();
+            world.wait_until(
+                |w| queued_run(w, &typed).is_ok(),
+                |w| format!("\"{typed}\" in the queue; the turn is {}", show(&turn(w))),
+            )?;
+            for entry in turn(world)["queue"].as_array().cloned().unwrap_or_default() {
+                stream::set(
+                    world,
+                    "run",
+                    &text(&entry["runId"]),
+                    json!({"queueHeld": true}),
+                )?;
+            }
+            Ok(())
+        },
+    );
     steps.step("the user opens the queued messages", |world, _, _| {
         world.wait_until(
             |w| w.find("queueCard").is_some(),
@@ -511,7 +616,9 @@ pub fn register(steps: &mut Steps) {
         // and the keyboard's focus goes with the panel.
         let engine = world.engine().clone();
         if let Some(input) = world.find("input") {
-            engine.write_by_name(input, "focus", ljos::prelude::Value::Bool(false)).map_err(|e| Failure(format!("could not drop the focus: {e:?}")))?;
+            engine
+                .write_by_name(input, "focus", ljos::prelude::Value::Bool(false))
+                .map_err(|e| Failure(format!("could not drop the focus: {e:?}")))?;
         }
         world.sync()
     });
@@ -535,13 +642,19 @@ pub fn register(steps: &mut Steps) {
         );
         close_and_open(world)
     });
-    steps.step(&format!("the draft in {Q} still reads {Q}"), |world, c, _| {
-        back_in_thread(world, &c[0])?;
-        wait_input(world, &c[1])
-    });
+    steps.step(
+        &format!("the draft in {Q} still reads {Q}"),
+        |world, c, _| {
+            back_in_thread(world, &c[0])?;
+            wait_input(world, &c[1])
+        },
+    );
 
     // ---- The send control.
-    steps.step("the agent is idle and the message leaves at once", |_, _, _| Ok(()));
+    steps.step(
+        "the agent is idle and the message leaves at once",
+        |_, _, _| Ok(()),
+    );
     steps.step(
         "the agent is working and the follow-up setting is (queue|steer)",
         |world, c, _| {
@@ -556,11 +669,16 @@ pub fn register(steps: &mut Steps) {
         }
         let wanted = c[0].clone();
         world.wait_until(
-            |w| w.find("primaryAction").is_some_and(|a| w.text_of(a, "label") == wanted),
+            |w| {
+                w.find("primaryAction")
+                    .is_some_and(|a| w.text_of(a, "label") == wanted)
+            },
             |w| {
                 format!(
                     "the send control to read {wanted}; it reads {}",
-                    w.find("primaryAction").map(|a| w.text_of(a, "label")).unwrap_or_default()
+                    w.find("primaryAction")
+                        .map(|a| w.text_of(a, "label"))
+                        .unwrap_or_default()
                 )
             },
         )
@@ -568,37 +686,57 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the user sends {Q} to (run after the current turn|steer now)"),
         |world, c, _| {
-            write_follow_up(world, if c[1] == "steer now" { "steer" } else { "queue" })?;
+            write_follow_up(
+                world,
+                if c[1] == "steer now" {
+                    "steer"
+                } else {
+                    "queue"
+                },
+            )?;
             type_message(world, &c[0])?;
             world.touch("primaryAction")?;
             world.wait_until(
-                |w| w.mc.commands.iter().any(|m| m["type"] == "message.dispatch"),
+                |w| {
+                    w.mc.commands
+                        .iter()
+                        .any(|m| m["type"] == "message.dispatch")
+                },
                 |w| format!("the message; the MC has {}", w.describe_commands()),
             )
         },
     );
-    steps.step("the message waits until the current turn ends", |world, _, _| {
-        let message = last_dispatch(world)?;
-        expect!(
-            message["dispatchMode"]["type"] == "queue_after_active"
-                && message.get("deliveryIntent").is_none_or(Json::is_null),
-            "the MC was sent {}",
-            show(&message)
-        );
-        Ok(())
-    });
-    steps.step("the agent receives the message during the turn", |world, _, _| {
-        let message = last_dispatch(world)?;
-        expect!(
-            message["deliveryIntent"] == "steer"
-                && message["dispatchMode"]["type"] == "start_immediately",
-            "the MC was sent {}",
-            show(&message)
-        );
-        Ok(())
-    });
+    steps.step(
+        "the message waits until the current turn ends",
+        |world, _, _| {
+            let message = last_dispatch(world)?;
+            expect!(
+                message["dispatchMode"]["type"] == "queue_after_active"
+                    && message.get("deliveryIntent").is_none_or(Json::is_null),
+                "the MC was sent {}",
+                show(&message)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the agent receives the message during the turn",
+        |world, _, _| {
+            let message = last_dispatch(world)?;
+            expect!(
+                message["deliveryIntent"] == "steer"
+                    && message["dispatchMode"]["type"] == "start_immediately",
+                "the MC was sent {}",
+                show(&message)
+            );
+            Ok(())
+        },
+    );
     steps.step("the user stops the agent", |world, _, _| {
-        expect!(flag_of(world, "primaryAction", "stopMode"), "the composer does not offer Stop");
+        expect!(
+            flag_of(world, "primaryAction", "stopMode"),
+            "the composer does not offer Stop"
+        );
         world.touch("primaryAction")?;
         world.sync()
     });
