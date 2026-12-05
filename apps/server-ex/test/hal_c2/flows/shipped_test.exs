@@ -89,6 +89,8 @@ defmodule HalC2.Flows.ShippedTest do
     assert {:ok, _} = Plugins.handle("enable", %{"id" => "shipper", "acceptPermissions" => []})
     assert %{"code" => "overrideConflict", "reason" => reason} = Flows.get(@flow)["held"]
     assert reason =~ "The plugin's wire from the trigger.manual node go"
+    # A wire's conflict names no node, so the editor offers no node reset for it.
+    refute Map.has_key?(Flows.get(@flow)["held"], "nodeId")
 
     [edge] = Map.keys(Shipped.full_graph(Streams.state(Flows.stream_id(@flow))).edges)
     assert {:ok, _} = rpc("edge.disconnect", %{"edgeIds" => [edge]})
