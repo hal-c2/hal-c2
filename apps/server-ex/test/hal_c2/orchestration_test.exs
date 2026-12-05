@@ -2014,14 +2014,6 @@ defmodule HalC2.OrchestrationTest do
 
     assert Enum.any?(StreamState.list(state, "message"), &(&1["text"] =~ "delegated_task_result"))
 
-    assert %{
-             "structuredContent" => %{
-               "workState" => "result_available",
-               "summary" => "Hello from codex"
-             }
-           } =
-             call.("task_status", %{"taskId" => task_id})
-
     # Once the parent's turn ends the result starts a run. (Interrupting it would
     # instead stop the task from waking it.) The transcript says the task
     # finished; the envelope is the agent's to read, not a message from the user.
@@ -2060,6 +2052,15 @@ defmodule HalC2.OrchestrationTest do
              StreamState.list(state, "turn-item"),
              &(&1["type"] == "user_message" and &1["text"] =~ "delegated_task_result")
            )
+
+    # Read after its wake: reading it first acknowledges it, and no wake follows.
+    assert %{
+             "structuredContent" => %{
+               "workState" => "result_available",
+               "summary" => "Hello from codex"
+             }
+           } =
+             call.("task_status", %{"taskId" => task_id})
   end
 
   describe "queued messages" do

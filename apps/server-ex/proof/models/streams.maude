@@ -22,8 +22,9 @@ mod STREAMS is
   op nil : -> Script [ctor] .
   op _;_ : Script Script -> Script [ctor assoc id: nil] .
 
-  --- Why a server stopped: its idle timeout, or a fault. A call that was queued when a
-  --- server stopped for the first exits :normal; for the second, with the fault.
+  --- Why a server stopped: its idle timeout or Streams.stop/1, or a fault. A call that
+  --- was queued when a server stopped for the first exits :normal or :shutdown; for the
+  --- second, with the fault.
   ops idle fault : -> Why [ctor] .
 
   --- A server runs, or runs terminate/2 and is yet to exit, its name still taken.
@@ -166,7 +167,7 @@ mod STREAMS is
     caller(C, Sc, at(O, ready(P)), T) dead(P, W) => exit(C, Sc, O, T, idle) dead(P, W) .
 
   --- The call exited: with_server/2 asks for a fresh server while it has tries left and
-  --- the exit is :noproc or :normal, which means the call was not read.
+  --- the exit is :noproc, :normal or :shutdown, which means the call was not read.
   crl [retry] :
     exit(C, Sc, O, T, idle) => caller(C, Sc, at(O, start), sd(T, 1)) if T > 1 .
   crl [give-up] :

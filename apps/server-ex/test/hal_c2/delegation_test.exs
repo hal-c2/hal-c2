@@ -688,6 +688,65 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a cancel whose interrupt does not stop the child (hal-c2#510)" do
+    test "cancels the task and says the child still works, and why" do
+      delegate("running")
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"run", "cr", %{"s" => %{"providerInstanceId" => "codex"}}}
+        ])
+
+      refusing_runtime("c", "Codex could not stop the turn.")
+
+      assert {:ok,
+              %{"status" => "cancelled", "interruptFailed" => "Codex could not stop the turn."}} =
+               Delegation.cancel("p", "task")
+
+      assert %{"status" => "running"} =
+               "c" |> HalC2.Streams.state() |> StreamState.get("run") |> Map.get("cr")
+
+      refute woken?()
+    end
+
+    test "says nothing more when the interrupt stopped it" do
+      delegate("running")
+
+      hook_with(fn
+        :cancelling, _ ->
+          end_child("interrupted")
+          Delegation.finished("c", "cr", "interrupted")
+
+        _, _ ->
+          :ok
+      end)
+
+      assert {:ok, %{"status" => "cancelled"} = status} = Delegation.cancel("p", "task")
+      refute Map.has_key?(status, "interruptFailed")
+    end
+  end
+
+  # Stands in for `thread_id`'s Codex runtime, refusing every stop with `reason`.
+  defp refusing_runtime(thread_id, reason) do
+    test = self()
+
+    spawn_link(fn ->
+      {:ok, _} = Registry.register(HalC2.Codex.Registry, thread_id, nil)
+      send(test, :registered)
+      refuse_calls(reason)
+    end)
+
+    assert_receive :registered
+  end
+
+  defp refuse_calls(reason) do
+    receive do
+      {:"$gen_call", from, _call} -> GenServer.reply(from, {:error, reason})
+    end
+
+    refuse_calls(reason)
+  end
+
   describe "the user stopping a child that never started a run" do
     test "cancels its task and wakes nobody" do
       delegate("running", %{"childThreadId" => "c0"})
@@ -776,6 +835,31 @@ defmodule HalC2.Orchestration.DelegationTest do
 
       assert {:ok, %{"next" => _} = status} = Delegation.task_status("p", "task")
       refute Map.has_key?(status, "pendingRequest")
+    end
+  end
+
+  describe "a wait whose caller's stream server stops (hal-c2#515)" do
+    test "follows the stream's next server and returns on the task's end" do
+      delegate("running", %{"completionWake" => "settled_only"})
+      test = self()
+
+      hook_with(fn
+        :waiting, _ -> send(test, :waiting)
+        _, _ -> :ok
+      end)
+
+      waiter = Task.async(fn -> Delegation.wait("p", "task", 600_000) end)
+      assert_receive :waiting
+      # The task's end lands on the caller's stream: a wait that lost its subscription
+      # with the server would not hear of it.
+      :ok = HalC2.Streams.stop("p")
+      assert_receive :waiting
+
+      end_child("completed")
+      Delegation.finished("c", "cr", "completed")
+
+      assert {:ok, %{"status" => "completed"} = answer} = Task.await(waiter)
+      refute answer["waitTimedOut"]
     end
   end
 
