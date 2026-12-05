@@ -2545,11 +2545,16 @@ fn slow_chip(world: &mut World) -> Outcome<Brick> {
     Ok(brick)
 }
 
-/// The plain text hovering the window's status gives.
+/// What hovering the window's status gives: the rich tooltip, then the same
+/// plain for assistive technology, one after the other.
 fn slow_tip(world: &mut World) -> Outcome<String> {
     let chip = slow_chip(world)?;
     let notice = chip.item(world, "connectionNotice")?;
-    Ok(chip.text_of(world, notice, "plainTip"))
+    Ok(format!(
+        "{}\n--\n{}",
+        chip.text_of(world, notice, "tip"),
+        chip.text_of(world, notice, "plainTip")
+    ))
 }
 
 fn describe_toasts(world: &World) -> String {
@@ -2738,7 +2743,7 @@ fn register_slow(steps: &mut Steps) {
                 );
             }
             expect!(
-                tip.contains(&label),
+                tip.split("\n--\n").all(|t| t.contains(&label)),
                 "hovering says \"{tip}\", which leaves out {label}"
             );
             methods.sort();
@@ -2766,7 +2771,7 @@ fn register_slow(steps: &mut Steps) {
                 show(row)
             );
             expect!(
-                tip.contains(&when),
+                tip.split("\n--\n").all(|t| t.contains(&when)),
                 "hovering says \"{tip}\", which leaves out \"{when}\""
             );
         }
