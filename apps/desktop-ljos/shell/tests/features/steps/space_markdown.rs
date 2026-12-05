@@ -417,27 +417,37 @@ fn import_diagram(world: &mut World, source: &str, after: usize) -> Outcome {
         column(w, "blocks", "text").contains(&wanted)
     })?;
     let page = show_page(world)?;
+    let settled = move |w: &World, picture: &dyn Fn(&World) -> bool| {
+        picture(w)
+            || mermaid::shown(w, page, "mermaidStatus")
+                .iter()
+                .any(|&note| !string_of(w, note, "text").starts_with("Drawing the diagram"))
+    };
     // The page asks the MC to draw it once laid out: answer that first.
     world.sync_until_with(
-        move |w| {
-            !mermaid::drawn(w, page).is_empty()
-                || mermaid::shown(w, page, "mermaidStatus")
-                    .iter()
-                    .any(|&note| !string_of(w, note, "text").starts_with("Drawing the diagram"))
-        },
-        move |w| {
-            let asked =
-                w.mc.calls
-                    .iter()
-                    .filter(|c| c.method == "mermaid.render")
-                    .count();
-            let notes: Vec<String> = mermaid::shown(w, page, "mermaidStatus")
-                .iter()
-                .map(|&note| string_of(w, note, "text"))
-                .collect();
-            format!("the diagram to be drawn or refused (asked {asked}, notes {notes:?})")
-        },
+        move |w| settled(w, &|w| !mermaid::shown(w, page, "mermaidImage").is_empty()),
+        describe_wait(page),
+    )?;
+    // Then the Image loads what the MC drew, which no round trip waits on.
+    world.wait_for_with(
+        move |w| settled(w, &|w| !mermaid::drawn(w, page).is_empty()),
+        describe_wait(page),
     )
+}
+
+fn describe_wait(page: Brick) -> impl Fn(&World) -> String {
+    move |w| {
+        let asked =
+            w.mc.calls
+                .iter()
+                .filter(|c| c.method == "mermaid.render")
+                .count();
+        let notes: Vec<String> = mermaid::shown(w, page, "mermaidStatus")
+            .iter()
+            .map(|&note| string_of(w, note, "text"))
+            .collect();
+        format!("the diagram to be drawn or refused (asked {asked}, notes {notes:?})")
+    }
 }
 
 fn diagram_source(world: &mut World) -> String {
@@ -452,6 +462,11 @@ fn source_editor(world: &World, brick: Brick, source: &str) -> Option<ObjectId> 
 /// `count` diagrams are drawn.
 fn wait_drawn(world: &mut World, brick: Brick, count: usize, what: &str) -> Outcome {
     world.sync_until_with(
+        move |w| mermaid::shown(w, brick, "mermaidImage").len() == count,
+        |w| format!("{what}; {}", describe(w)),
+    )?;
+    // The Image loads what the MC drew, which no round trip waits on.
+    world.wait_for_with(
         move |w| mermaid::drawn(w, brick).len() == count,
         |w| format!("{what}; {}", describe(w)),
     )
