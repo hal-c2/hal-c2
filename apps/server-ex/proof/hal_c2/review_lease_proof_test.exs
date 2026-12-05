@@ -32,6 +32,9 @@ defmodule HalC2.ReviewLeaseProofTest do
       "HalC2.OpenShell.Review.reap/2" => ~w(reap reap-no-sandboxes reap-no-providers),
       "HalC2.OpenShell.Review.expired/2" => "reap",
       "HalC2.OpenShell.Review handle_call {:opening, _, _}" => ~w(opening stopped-first),
+      "HalC2.OpenShell.Review handle_cast {:opened, _, _}" => "opened",
+      "HalC2.OpenShell.Review handle_info {:DOWN, _, :process, _, _}" => "opener-ends",
+      "HalC2.OpenShell.Review state :openers" => ~w(opening opened opener-ends),
       "HalC2.OpenShell.Review handle_call {:bind, _}" => ~w(bind bind-refused),
       "HalC2.OpenShell.Review handle_call {:close, _, _, _}" => ~w(stop reported close delete),
       "HalC2.OpenShell.Review handle_cast {:spent, _, _, _}" => "spent",
@@ -114,11 +117,12 @@ defmodule HalC2.ReviewLeaseProofTest do
         "A sandboxed review past its token budget fails and loses its sandbox",
         "Stopping a sandboxed review deletes its sandbox",
         "Review sandboxes past their time are deleted while the MC is down",
-        "An MC starting deletes the review sandboxes left from before"
+        "An MC starting deletes the review sandboxes left from before",
+        "A review whose sandbox is not ready in time fails, keeps nothing and can run again"
       ]
     }
 
-  @code ~w(opening stopped-first issue create-provider create-sandbox bind bind-refused
+  @code ~w(opening opened stopped-first issue create-provider create-sandbox bind bind-refused
            deadline take reported reconcile wiped delete tick)
 
   test "no interleaving takes two reports or leaves a token or binding on a closed review",
@@ -128,7 +132,7 @@ defmodule HalC2.ReviewLeaseProofTest do
 
   test "a review always ends with nothing left on the gateway", %{proof: proof} do
     refute_deadlock(proof, "start(1, 1, 1, 1)", "settled",
-      besides: ~w(open-fails delete-fails stop spent report reject restart down up)
+      besides: ~w(open-fails opener-ends delete-fails stop spent report reject restart down up)
     )
   end
 

@@ -644,9 +644,10 @@ mod CODE-REVIEW-CLAIMS is
   --- ... or X goes on to the next, as Y refused it or could not be asked.
   crl [offer] : { run(X, offer(Y & I)) C } => { run(X, offer(I)) C } if not answers(X, Y, C) .
 
-  --- handle_cast {:start_failed, ...}: the checkout failed ...
+  --- handle_cast {:start_failed, ...}: the checkout failed, or the run ended or ran out
+  --- of time before its claim, the locks it held going with it ...
   rl [start-failed] :
-    { run(X, fetch) mc(X, true, N, rv(running, Cl, Rd, Hd, E, Ho)) fails(s F) C }
+    { run(X, Ph) mc(X, true, N, rv(running, Cl, Rd, Hd, E, Ho)) fails(s F) C }
     => { set(X, rv(running, Cl, Rd, Hd, E, Ho), rv(failed, Cl, Rd, Hd, E, Ho),
            mc(X, true, N, rv(running, Cl, Rd, Hd, E, Ho)) fails(F) hurt(X) C) } .
   --- ... or at the agent's usage limit: the review waits in the queue, and the machine

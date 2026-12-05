@@ -426,6 +426,21 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert_gone(g)
   end
 
+  # A run stopped at its time to start, or with its plugin restarting, is killed
+  # mid-open, before its own cleanup can run (#2007).
+  @tag sandbox: [hold: :checkout]
+  test "a caller that ends while its sandbox is made leaves none behind", %{
+    gateway: g,
+    repo: repo
+  } do
+    opener = spawn(fn -> Review.open(spec(repo)) end)
+    assert_receive {:sandbox_held, _handler}, 5_000
+    Process.exit(opener, :kill)
+
+    assert_receive {:openshell_request, "DeleteProvider", %{name: "review-" <> _}}, 5_000
+    assert_gone(g)
+  end
+
   test "a sandbox is its owner's: no other owner closes it or opens one for its thread",
        %{repo: repo} do
     {:ok, _} = Review.open(Map.put(spec(repo), :owner, "code-review"))
