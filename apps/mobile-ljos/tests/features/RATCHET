@@ -142,6 +142,16 @@ flows/editor.feature: The user turns a flow <state> [on]
 flows/editor.feature: The user wires a second feeder into an input that is already wired
 flows/editor.feature: The user wires an output to an input of the same type
 flows/editor.feature: Wiring the same two sockets again keeps the one wire
+flows/mobile.feature: "Connect…" offers an input that is already fed, but no pair already joined
+flows/mobile.feature: "Connect…" only offers the ends that fit
+flows/mobile.feature: An input with several feeders lists each in the order they run
+flows/mobile.feature: Back from an open flow goes to the list of flows, and back again leaves it
+flows/mobile.feature: Each node says what feeds it and what it feeds
+flows/mobile.feature: The outline lists the nodes in the order a run reaches them
+flows/mobile.feature: The phone's home screen leads to the flows
+flows/mobile.feature: The tablet's node editor takes touch
+flows/mobile.feature: The user removes a node from its menu
+flows/mobile.feature: The user runs a flow from one node
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
 mc/platform/openshell.feature: Settings asks again when another review started before the user agreed
 mc/platform/openshell.feature: Settings asks before an uninstall stops this MC's reviews
@@ -176,7 +186,9 @@ mobile/composer.feature: The send control names what sending will do [the agent 
 mobile/composer.feature: The send control names what sending will do [the agent is working and the follow-up setting is steer, Steer]
 mobile/composer.feature: The send control names what sending will do [the user is editing a queued message, Update queued message]
 mobile/composer.feature: The user cancels a queued message
+mobile/composer.feature: The user changes the model and reasoning level from the composer
 mobile/composer.feature: The user edits a queued message before it runs
+mobile/composer.feature: The user picks the model's other options from the composer
 mobile/composer.feature: The user removes an attachment from the draft
 mobile/composer.feature: The user stops the agent from the composer
 mobile/composer.feature: Typing after dictation reaches the draft
@@ -188,6 +200,7 @@ mobile/home-and-thread-list.feature: Each thread shows the status that needs the
 mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [ended its last turn with an error, Failed]
 mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [finished work the user has not looked at, Done]
 mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [has a queued turn waiting to start, Waiting]
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [has a turn running, Working]
 mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [hit a provider usage limit, Limited]
 mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [waits for the user to approve a command, Approval]
 mobile/home-and-thread-list.feature: Home lists threads from every paired environment
@@ -873,12 +886,17 @@ timeline/runs-and-queue.feature: An image is still shown after its address stops
 timeline/runs-and-queue.feature: The thread shows how full the context window is [of a 200,000 token window, 72% · 144k/200k]
 timeline/runs-and-queue.feature: The thread shows how full the context window is [of an unknown window, 144k used]
 timeline/runs-and-queue.feature: The user dismisses a thread's error
+timeline/scrolling-and-links.feature: <action> lands on the real end of a thread with a tall new reply [the user presses "Scroll to end" in "Fix checkout"]
+timeline/scrolling-and-links.feature: <action> lands on the real end of a thread with a tall new reply [the user switches to "Fix checkout"]
 timeline/scrolling-and-links.feature: A bare web address in a message can be opened
 timeline/scrolling-and-links.feature: A long thread opens as its newest turns
+timeline/scrolling-and-links.feature: A running thread opens at its latest output while its messages are still loading
 timeline/scrolling-and-links.feature: A thread that does not fill the view loads earlier turns by itself
+timeline/scrolling-and-links.feature: Another thread opens at its end however far the last was scrolled
 timeline/scrolling-and-links.feature: Earlier turns load when the user reaches the top
 timeline/scrolling-and-links.feature: Nothing is offered once every turn is loaded
 timeline/scrolling-and-links.feature: Scrolling away stops the view from following
+timeline/scrolling-and-links.feature: Switching threads shows only the chosen thread's messages
 timeline/scrolling-and-links.feature: The end of the thread holds still while nothing new is written
 timeline/scrolling-and-links.feature: The user cites part of a reply in the next message
 timeline/scrolling-and-links.feature: The user returns to the end of the thread
@@ -913,7 +931,10 @@ timeline/streaming.feature: A stopped turn says who stopped it [after 40 seconds
 timeline/streaming.feature: A stopped turn says who stopped it [before it did any work, You stopped this response]
 timeline/streaming.feature: A thread that falls behind is caught up from the MC
 timeline/streaming.feature: A thread whose MC leaves the cluster says so until the MC returns
+timeline/streaming.feature: A thread with no conversation yet suggests what to ask
 timeline/streaming.feature: A turn interrupted in this session stays open
+timeline/streaming.feature: A turn that is still streaming a reply is not folded
+timeline/streaming.feature: A turn that only compacted the context has nothing to fold
 timeline/streaming.feature: Finished reasoning is labelled by what was thought
 timeline/streaming.feature: Only a turn's last reply carries its time and actions
 timeline/streaming.feature: Reasoning shows while it is written
@@ -969,6 +990,8 @@ timeline/tool-calls.feature: A question the user answered is previewed in the to
 timeline/tool-calls.feature: A question the user answered is previewed in the tool call by what they said [nothing but the question "Which database?", "Which database?"]
 timeline/tool-calls.feature: A question the user answered is previewed in the tool call by what they said [only the files "schema.sql" and "seed.sql", "schema.sql, seed.sql"]
 timeline/tool-calls.feature: A running command's progress does not split the agent's message in two
+timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call is still running, what that call is doing]
+timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call succeeded and none followed, what that call did]
 timeline/tool-calls.feature: A summary names at most two kinds of work
 timeline/tool-calls.feature: A summary of calls that all failed says what the agent tried
 timeline/tool-calls.feature: A summary says what kind of work the calls were [edits to three different files, Changed 3 files]
