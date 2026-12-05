@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { fakeClient } from "../../../features/support/fakeClient.ts";
+import { fakeClient, project, shell } from "../../../features/support/fakeClient.ts";
 import { createHost } from "../host.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
 
@@ -98,6 +98,97 @@ describe("project environment", () => {
       projectEnvironmentFile: ".env.a",
     });
     expect(text()).toMatch(/Dotenv file\s+\.env\.a/);
+    host.destroy();
+  });
+});
+
+// features/settings/agent-sandbox.feature: the project's page cycles through
+// the containment tiers and takes the more hosts its agents may reach.
+describe("agent sandbox", () => {
+  it("cycles through off, OS and microVM, takes allowed hosts, and turns back off", async () => {
+    const { fake, host, document, text } = boot();
+    fake.connect();
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+Off/);
+    expect(text()).not.toContain("Allowed hosts");
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(document)).toEqual({ agentSandbox: "os" });
+    expect(text()).toMatch(/Agent sandbox\s+OS sandbox/);
+    expect(text()).toMatch(/Allowed hosts\s+None/);
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(document)).toEqual({ agentSandbox: "microvm" });
+    expect(text()).toMatch(/Agent sandbox\s+MicroVM/);
+
+    host.dispatch("section.activate", { id: "sandbox-hosts" });
+    expect(host.state.get("mode")).toBe("sectionInput");
+    host.dispatch("section.input.submit", {
+      text: "example.com, *.example.org\nhost:8443 example.com",
+    });
+    await host.settled();
+    expect(overrides(document)).toEqual({
+      agentSandbox: "microvm",
+      agentSandboxAllowedHosts: ["example.com", "*.example.org", "host:8443"],
+    });
+    expect(text()).toMatch(/Allowed hosts\s+example\.com, \*\.example\.org, host:8443/);
+
+    host.dispatch("section.activate", { id: "sandbox" });
+    await host.settled();
+    expect(overrides(document)?.agentSandbox).toBe("off");
+    expect(text()).toMatch(/Agent sandbox\s+Off/);
+    expect(text()).not.toContain("Allowed hosts");
+    host.destroy();
+  });
+
+  it("reads a legacy environment boolean as the OS tier", async () => {
+    const { fake, host, document, text } = boot();
+    document.settings = { agentSandbox: true, agentSandboxAllowedHosts: ["intranet:8080"] };
+    fake.connect();
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+OS sandbox/);
+    expect(text()).toMatch(/Allowed hosts\s+intranet:8080/);
+    host.destroy();
+  });
+
+  // A project on another MC of the cluster: that MC names its sandbox on the row,
+  // and the settings here leave it off.
+  it("shows what the MC that owns the project names, with why it cannot sandbox", async () => {
+    const { fake, host, text } = boot();
+    fake.connect();
+    fake.emitShell(
+      shell(undefined, [
+        {
+          ...project,
+          agentSandbox: {
+            on: true,
+            reason: "The agent sandbox needs socat, which this machine lacks.",
+          },
+        },
+      ] as never),
+    );
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+OS sandbox/);
+    expect(text()).toContain("needs socat, which this machine lacks. Its turns fail until it can.");
+    host.destroy();
+  });
+
+  it("shows the microVM tier named by the MC that owns the project", async () => {
+    const { fake, host, text } = boot();
+    fake.connect();
+    fake.emitShell(
+      shell(undefined, [
+        { ...project, agentSandbox: { on: true, tier: "microvm", driver: "microvm" } },
+      ] as never),
+    );
+    host.dispatch("section.open", { id: "projects", projectId: "p1" });
+    await host.settled();
+    expect(text()).toMatch(/Agent sandbox\s+MicroVM/);
     host.destroy();
   });
 });

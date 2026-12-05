@@ -68,7 +68,7 @@ defmodule HalC2.Settings do
                      sourceControlWritingStyle threadTitleInstructions pullRequestMergeMethod sidebarAutoSettleOnMerge
                      sidebarAutoSettleAfterDays continueThreadsAfterServerUpdate
                      responseStreamingMode projectEnvironment projectEnvironmentFile
-                     disabledMcpConnectors)
+                     disabledMcpConnectors agentSandbox agentSandboxAllowedHosts)
 
   @doc """
   The settings as they apply to one project: its `projectSettingsOverrides` entry
@@ -342,7 +342,8 @@ defmodule HalC2.Settings do
 
     case invalid do
       [] ->
-        validate_temporary_files_folder(settings)
+        with :ok <- validate_allowed_hosts(settings),
+             do: validate_temporary_files_folder(settings)
 
       [{id, name} | _] ->
         {:error,
@@ -357,6 +358,40 @@ defmodule HalC2.Settings do
                "underscores, not starting with a digit."
          }}
     end
+  end
+
+  # An agent sandbox's allowed host that names no host is refused when it is written;
+  # one the MC already holds is left for the user to fix, not held against other changes.
+  defp validate_allowed_hosts(settings) do
+    held = MapSet.new(allowed_hosts(settings()))
+
+    settings
+    |> allowed_hosts()
+    |> Enum.reject(&MapSet.member?(held, &1))
+    |> Enum.find_value(:ok, fn entry ->
+      case HalC2.AgentSandbox.host_pattern(entry) do
+        {:error, reason} ->
+          {:error,
+           %{
+             "_tag" => "ServerSettingsError",
+             "settingsPath" => path(),
+             "operation" => "normalize",
+             "message" => reason
+           }}
+
+        _ ->
+          nil
+      end
+    end)
+  end
+
+  defp allowed_hosts(settings) do
+    overrides = settings["projectSettingsOverrides"]
+    projects = if is_map(overrides), do: Map.values(overrides), else: []
+
+    for %{} = scope <- [settings | projects],
+        entry <- List.wrap(scope["agentSandboxAllowedHosts"]),
+        do: entry
   end
 
   # Only a folder being chosen is tried: a disk that is away now must not refuse every

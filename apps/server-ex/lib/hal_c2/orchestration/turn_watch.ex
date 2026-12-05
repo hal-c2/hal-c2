@@ -22,6 +22,12 @@ defmodule HalC2.Orchestration.TurnWatch do
   what went with it: the try after ends that too, the run already recorded.
   An MC that stops first loses it: the next boot settles the run
   (`HalC2.Orchestration.Recovery`), with its own time.
+
+  A provider turn a runtime left running past its stop (a Codex left-over turn) is
+  watched here too, until its end records (`watch_leftover/2`): an end the store
+  refused is tried again here, and a runtime that crashes first ends it as
+  interrupted, as its app-server went with it. Its run long over, nothing else would
+  end it before the next boot.
   """
 
   use GenServer
@@ -71,6 +77,26 @@ defmodule HalC2.Orchestration.TurnWatch do
     do: GenServer.cast(__MODULE__, {:unrecorded, thread_id, run_id, ending})
 
   @doc """
+  The calling runtime left provider turn `id` of `thread_id` running past its stop.
+  Watched until its end records (`leftover_recorded/2`): one the store refused
+  (`leftover_ended/3`) is tried here until it records, and a runtime that crashes
+  first ends it as interrupted. Returns once it is watched.
+  """
+  def watch_leftover(thread_id, id) do
+    GenServer.call(__MODULE__, {:watch_leftover, self(), thread_id, id})
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc "Left-over provider turn `id` ended `status`, but the store refused it: tried here."
+  def leftover_ended(thread_id, id, status),
+    do: GenServer.cast(__MODULE__, {:leftover_ended, thread_id, id, status})
+
+  @doc "Left-over provider turn `id`'s end recorded: no longer watched."
+  def leftover_recorded(thread_id, id),
+    do: GenServer.cast(__MODULE__, {:leftover_recorded, thread_id, id})
+
+  @doc """
   The end run `run_id` takes, `{status, failure, at}`: the first one asked for since
   its end last recorded (`ended/1`). An end the store refused partway (the work in a
   subagent's thread ended, the run not) stands, so another end of the run that comes
@@ -111,7 +137,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   @impl true
   def init(nil) do
     endings()
-    {:ok, %{claims: %{}, pending: %{}, waiters: %{}}}
+    {:ok, %{claims: %{}, pending: %{}, waiters: %{}, leftovers: %{}}}
   end
 
   @impl true
@@ -136,6 +162,17 @@ defmodule HalC2.Orchestration.TurnWatch do
     {:noreply, try_record(put_in(state.pending[run_id], ending), run_id)}
   end
 
+  def handle_cast({:leftover_ended, thread_id, id, status}, state) do
+    key = {thread_id, id}
+    leftover = Map.get(state.leftovers, key, %{ref: nil, failures: 0, trying: false})
+
+    {:noreply,
+     try_leftover(put_in(state.leftovers[key], Map.put(leftover, :status, status)), key)}
+  end
+
+  def handle_cast({:leftover_recorded, thread_id, id}, state),
+    do: {:noreply, forget_leftover(state, {thread_id, id})}
+
   @impl true
   def handle_call({:claim, pid, thread_id, run_id}, _from, state) do
     state = forget(state, run_id)
@@ -150,6 +187,13 @@ defmodule HalC2.Orchestration.TurnWatch do
       %{claims: %{^run_id => {_, pid, _}}} -> {:reply, Process.alive?(pid), state}
       _ -> {:reply, false, state}
     end
+  end
+
+  def handle_call({:watch_leftover, pid, thread_id, id}, _from, state) do
+    key = {thread_id, id}
+    state = forget_leftover(state, key)
+    leftover = %{ref: Process.monitor(pid), status: nil, failures: 0, trying: false}
+    {:reply, :ok, put_in(state.leftovers[key], leftover)}
   end
 
   def handle_call({:attempted, run_id}, from, state) do
@@ -191,7 +235,7 @@ defmodule HalC2.Orchestration.TurnWatch do
         end
 
       nil ->
-        {:noreply, state}
+        {:noreply, leftover_down(state, ref, reason)}
     end
   end
 
@@ -216,11 +260,27 @@ defmodule HalC2.Orchestration.TurnWatch do
         Logger.warning("run #{run_id}'s end is not recorded yet (try #{failures}): #{error}")
         {waiters, state} = pop_in(state.waiters[run_id])
         for from <- waiters || [], do: GenServer.reply(from, {:unrecorded, ending.at})
-        base = Application.get_env(:hal_c2, :unrecorded_retry_ms, 1_000)
-        delay = min(base * Integer.pow(2, min(failures - 1, 10)), 30_000)
-        Process.send_after(self(), {:retry, run_id}, delay)
+        Process.send_after(self(), {:retry, run_id}, retry_delay(failures))
         ending = %{ending | failures: failures, trying: false}
         {:noreply, put_in(state.pending[run_id], ending)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:retry_leftover, key}, state), do: {:noreply, try_leftover(state, key)}
+
+  def handle_info({:leftover_attempted, key, result}, state) do
+    case {result, state.leftovers} do
+      {:ok, _} ->
+        {:noreply, forget_leftover(state, key)}
+
+      {{:error, error}, %{^key => leftover}} ->
+        failures = leftover.failures + 1
+        Logger.warning("left-over turn #{elem(key, 1)}'s end is not recorded yet: #{error}")
+        Process.send_after(self(), {:retry_leftover, key}, retry_delay(failures))
+        {:noreply, put_in(state.leftovers[key], %{leftover | failures: failures, trying: false})}
 
       _ ->
         {:noreply, state}
@@ -231,12 +291,12 @@ defmodule HalC2.Orchestration.TurnWatch do
   @impl true
   def code_change(_old, %{claims: _} = state, _extra) do
     endings()
-    {:ok, Map.delete(state, :endings)}
+    {:ok, state |> Map.delete(:endings) |> Map.put_new(:leftovers, %{})}
   end
 
   def code_change(_old, claims, _extra) do
     endings()
-    {:ok, %{claims: claims, pending: %{}, waiters: %{}}}
+    {:ok, %{claims: claims, pending: %{}, waiters: %{}, leftovers: %{}}}
   end
 
   defp endings do
@@ -291,6 +351,65 @@ defmodule HalC2.Orchestration.TurnWatch do
       _ ->
         state
     end
+  end
+
+  defp retry_delay(failures) do
+    base = Application.get_env(:hal_c2, :unrecorded_retry_ms, 1_000)
+    min(base * Integer.pow(2, min(failures - 1, 10)), 30_000)
+  end
+
+  # A left-over turn whose runtime crashed before its end recorded went with its
+  # app-server: interrupted. One whose end the runtime handed over stays until it
+  # records; one released or stopped with the MC is the next boot's to settle.
+  defp leftover_down(state, ref, reason) do
+    case Enum.find(state.leftovers, fn {_key, leftover} -> leftover.ref == ref end) do
+      {key, %{status: nil} = leftover} ->
+        if crashed?(reason) and not HalC2.Orchestration.Recovery.stopping?() do
+          Logger.warning("left-over turn #{elem(key, 1)} lost its runtime: #{inspect(reason)}")
+          leftover = %{leftover | ref: nil, status: "interrupted"}
+          try_leftover(put_in(state.leftovers[key], leftover), key)
+        else
+          %{state | leftovers: Map.delete(state.leftovers, key)}
+        end
+
+      {key, leftover} ->
+        put_in(state.leftovers[key], %{leftover | ref: nil})
+
+      nil ->
+        state
+    end
+  end
+
+  # One try at a time, off this process, as for a run's end.
+  defp try_leftover(state, {thread_id, id} = key) do
+    case state.leftovers do
+      %{^key => %{trying: false, status: status} = leftover} when status != nil ->
+        watch = self()
+
+        Task.start(fn ->
+          result =
+            try do
+              TurnWriter.provider_turn_ended(thread_id, id, status)
+            rescue
+              error -> {:error, Exception.message(error)}
+            catch
+              kind, reason -> {:error, Exception.format(kind, reason)}
+            end
+
+          send(watch, {:leftover_attempted, key, result})
+        end)
+
+        put_in(state.leftovers[key], %{leftover | trying: true})
+
+      _ ->
+        state
+    end
+  end
+
+  defp forget_leftover(state, key) do
+    {leftover, leftovers} = Map.pop(state.leftovers, key)
+    if leftover && leftover.ref, do: Process.demonitor(leftover.ref, [:flush])
+    %{state | leftovers: leftovers}
   end
 
   # A run claimed again, or released once it ended, starts from no end of its own.

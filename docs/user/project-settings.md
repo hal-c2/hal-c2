@@ -176,3 +176,39 @@ that machine's project environment, if it has one. The values are never shown to
 HAL-C2 or the provider set for a session, such as a provider's home directory, are kept. If loading
 fails, the session starts without the project's variables and the thread shows why. Choose **Off**
 to stop loading the environment for new sessions.
+
+## Agent sandbox
+
+Choose a containment tier under **Agent sandbox** in a project's Project settings (in the terminal
+client, **Settings → Projects**). **Off** runs agents normally, **OS sandbox** uses the host's
+sandbox, and **MicroVM** runs each provider process in a Linux guest. The tier applies from the next
+session a thread starts: an idle session restarts before its next turn. The composer names the active
+tier beside the prompt.
+
+A contained agent:
+
+- writes only to the thread's checkout (its worktree, for a worktree thread, and the repository's
+  git folder), its provider's own folders and a temporary folder. Your home folder is hidden apart
+  from the tools on your `PATH`.
+- reaches only its provider's own hosts, GitHub, GitLab, Bitbucket and Codeberg over HTTPS, and the
+  hosts you add under **Allowed hosts**. Name a host as `example.com`, its subdomains as
+  `*.example.com` (which does not include `example.com` itself), or a port other than HTTPS as
+  `host:8443`. Package registries and any other host stay blocked until you list them.
+
+Git over SSH is blocked: use HTTPS remotes in a contained project. A provider's own sandbox still
+runs inside this one.
+
+The OS sandbox needs Linux with `bubblewrap` and `socat` installed and unprivileged user namespaces
+allowed. macOS has a sandbox profile that has not been tested yet, and Windows has no OS sandbox.
+
+The microVM tier currently needs x86_64 Linux, `/dev/kvm`, and HAL-C2's pinned VMM and guest image in
+the MC's cache. The image builder is in the MC's `priv/agent-microvm` directory; a maintainer must
+build it before this tier is available. The guest has no network device. Its control channel, stdio,
+and allowlisted egress cross vsock, and its workspace and provider files use host-checked virtio-fs
+mounts. Mount paths are checked after resolving symlinks; a workspace path that resolves outside the
+workspace is refused.
+
+A machine that cannot make the selected tier never runs the agent uncontained: the turn fails and
+the thread says what is missing. Before you send, the prompt shows **Can't sandbox**, and the
+project's settings give the reason. A project on another machine of the cluster shows that machine's
+containment. Choose **Off** to run the project's agents without containment again.
