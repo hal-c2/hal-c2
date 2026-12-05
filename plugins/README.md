@@ -22,6 +22,7 @@ folder to install it, or start your own from one of them.
 | [github](github/)                     | GitHub hosting: pull request list, review, checks, stacks, actions and thread wakes (bundled, on by default).                                                        | git host                                                      |
 | [forgejo](forgejo/)                   | Forgejo hosting: pull request list, review and thread wakes (bundled, on by default).                                                                                | git host                                                      |
 | [theme-editor](theme-editor/)         | Making your own themes: create, edit, duplicate, import, export and remove them, picking colours off the app. Bundled and on.                                        | this device's themes                                          |
+| [devices](devices/)                   | The iOS Simulators and Android Emulators on the machine, beside a thread; agents drive the same device where you allow it. Bundled with every MC.                    | agent tools, threads                                          |
 
 ## Writing one
 

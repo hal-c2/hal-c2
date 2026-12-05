@@ -2064,17 +2064,48 @@ defmodule HalC2.Steps.Connections.DeviceHub do
   defp restore_env(name, nil), do: System.delete_env(name)
   defp restore_env(name, value), do: System.put_env(name, value)
 
+  # The device switches are the Devices plugin's settings now: a change the
+  # steps name by its old top-level key lands under
+  # `plugins.devices.settings` (written as the host, as `device.configure`
+  # writes them), and the old key leaves the document. A project's override
+  # keeps its `enableAgentDeviceAccess` key.
   defp write_settings(context, changes) do
     Mc.ensure(HalC2.Settings)
     {settings, version} = HalC2.Settings.get()
 
+    own =
+      %{
+        "enabled" => changes["enableDeviceSupport"],
+        "agentAccessEnabled" => changes["enableAgentDeviceAccess"]
+      }
+      |> Map.reject(fn {_, value} -> not is_boolean(value) end)
+
     settings =
-      Map.merge(settings, changes, fn
+      settings
+      |> Map.merge(Map.drop(changes, ["enableDeviceSupport", "enableAgentDeviceAccess"]), fn
         "projectSettingsOverrides", old, new -> Map.merge(old || %{}, new)
         _, _, new -> new
       end)
+      |> Map.drop(["enableDeviceSupport", "enableAgentDeviceAccess"])
 
-    {:ok, _} = HalC2.Settings.put(settings, version)
+    settings =
+      if own == %{} do
+        settings
+      else
+        plugin = get_in(settings, ["plugins", "devices"]) || %{}
+
+        Map.put(
+          settings,
+          "plugins",
+          Map.put(
+            settings["plugins"] || %{},
+            "devices",
+            Map.put(plugin, "settings", Map.merge(plugin["settings"] || %{}, own))
+          )
+        )
+      end
+
+    {:ok, _} = HalC2.Settings.put(settings, version, :host)
     context
   end
 

@@ -159,11 +159,17 @@ defmodule HalC2.Flows.Shipped do
         }
 
       conflicts != [] ->
-        %{"code" => "overrideConflict", "reason" => Overrides.describe(hd(conflicts), graph)}
+        conflict_hold(hd(conflicts), graph)
 
       true ->
         Flows.grant_hold(state)
     end
+  end
+
+  # A node's conflict names the node, so the editor can offer to reset it.
+  defp conflict_hold({kind, id} = conflict, graph) do
+    hold = %{"code" => "overrideConflict", "reason" => Overrides.describe(conflict, graph)}
+    if kind in [:removed, :retyped], do: Map.put(hold, "nodeId", id), else: hold
   end
 
   # --- the way back ----------------------------------------------------------------------
@@ -228,7 +234,9 @@ defmodule HalC2.Flows.Shipped do
       write(copy["id"], fn _ ->
         %{
           nodes:
-            Map.new(graph.nodes, fn {id, n} -> {id, mine.(n) |> Map.put("overrides", [])} end),
+            Map.new(graph.nodes, fn {id, n} ->
+              {id, mine.(n) |> Map.put("overrides", []) |> Map.delete("base")}
+            end),
           edges: Map.new(graph.edges, fn {id, e} -> {id, mine.(e)} end)
         }
       end)

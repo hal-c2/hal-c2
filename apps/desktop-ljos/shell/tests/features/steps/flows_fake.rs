@@ -19,7 +19,10 @@ pub fn stream_of(flow_id: &str) -> String {
 
 /// The node types the scenarios use: two that mention Slack in different
 /// categories (the add menu's search), a text output and a number input
-/// (a dragged wire's hint), and two triggers to feed one input.
+/// (a dragged wire's hint), two triggers to feed one input, the shipper
+/// plugin's action (plugin-flows.feature) and the MC's AWS reader, which
+/// needs a grant (capabilities.feature), and a filter with a setting of each
+/// typed kind (editor.feature's typed settings).
 pub fn node_types() -> Value {
     json!([
         {"type": "trigger.manual", "label": "Manual trigger", "description": "Starts when someone runs the flow.",
@@ -45,6 +48,30 @@ pub fn node_types() -> Value {
          "category": "effect", "role": "sink", "pluginId": "slack",
          "inputs": [{"id": "text", "label": "Text", "type": "text", "optional": false}],
          "outputs": [], "config": [], "permissions": []},
+        {"type": "shipper.action", "label": "Action", "description": "Asks an agent with a prompt.",
+         "category": "transform", "role": "step", "pluginId": "shipper",
+         "inputs": [{"id": "input", "label": "Input", "type": "any", "optional": true}],
+         "outputs": [{"id": "text", "label": "Text", "type": "text"}],
+         "config": [{"key": "prompt", "label": "Prompt", "type": "text"}], "permissions": []},
+        {"type": "aws.billing", "label": "AWS Cost Explorer", "description": "Reads AWS costs with the connections it was granted.",
+         "category": "read", "role": "step", "pluginId": null,
+         "inputs": [{"id": "requests", "label": "Requests", "type": "list", "optional": false}],
+         "outputs": [{"id": "answers", "label": "Answers", "type": "json"}],
+         "config": [{"key": "connections", "label": "AWS connections", "type": "list"}],
+         "permissions": ["aws:read"]},
+        {"type": "text.filter", "label": "Filter", "description": "Keeps the messages that match.",
+         "category": "transform", "role": "step", "pluginId": null,
+         "inputs": [{"id": "input", "label": "Input", "type": "any", "optional": true}],
+         "outputs": [{"id": "kept", "label": "Kept", "type": "list"}],
+         "config": [
+             {"key": "limit", "label": "At most", "type": "number"},
+             {"key": "ignoreCase", "label": "Ignore case", "type": "boolean"},
+             {"key": "match", "label": "Match", "type": "choice", "options": [
+                 {"value": "exact", "label": "Exactly"},
+                 {"value": "prefix", "label": "Starts with"},
+                 {"value": "contains", "label": "Contains"}]},
+             {"key": "channels", "label": "Channels", "type": "list"}],
+         "permissions": []},
     ])
 }
 
@@ -63,6 +90,160 @@ pub struct FakeFlows {
     pub refuse_wires: HashMap<String, String>,
     /// A run's whole output values by "run\nnode\nport": (type, value).
     pub values: HashMap<String, (String, Value)>,
+    /// A plugin's flows as it ships them: its nodes by flow and node id.
+    pub shipped: HashMap<String, HashMap<String, Value>>,
+    /// The grants each flow's nodes need (`FlowGrantNeed`s), by flow.
+    pub needs: HashMap<String, Vec<Value>>,
+}
+
+/// The flow the shipper plugin ships, as `plugin:<pluginId>:<id>`.
+pub const SHIPPER_FLOW: &str = "plugin:shipper:actions";
+
+/// Lists the shipper plugin's flow "Actions" with its node "ask" as the
+/// plugin ships it, unless it is listed.
+pub fn put_shipper_flow(mc: &mut FakeMc) {
+    if flows(mc).iter().any(|f| f["id"] == SHIPPER_FLOW) {
+        return;
+    }
+    let at = iso(now());
+    put(
+        mc,
+        INDEX,
+        "flow",
+        SHIPPER_FLOW,
+        json!({"s": {
+            "id": SHIPPER_FLOW, "name": "Actions", "description": "", "enabled": true,
+            "concurrency": 1, "held": null, "createdAt": at, "updatedAt": at,
+            "owner": {"type": "plugin", "pluginId": "shipper", "flowId": "actions", "revision": "1"},
+        }}),
+    );
+    let ask = json!({
+        "id": "ask", "flowId": SHIPPER_FLOW, "type": "shipper.action", "label": "Ask",
+        "config": {"prompt": "Answer in full."}, "position": {"x": 40.0, "y": 60.0},
+        "collapsed": false, "origin": "plugin", "overrides": [], "hidden": false,
+    });
+    fake(mc)
+        .shipped
+        .entry(SHIPPER_FLOW.to_owned())
+        .or_default()
+        .insert("ask".into(), ask.clone());
+    put(
+        mc,
+        &stream_of(SHIPPER_FLOW),
+        "flowNode",
+        "ask",
+        json!({"s": ask}),
+    );
+}
+
+/// The node `node_id` of the shipper's flow as the plugin ships it.
+pub fn spec_shipped(mc: &mut FakeMc, node_id: &str) -> Value {
+    fake(mc)
+        .shipped
+        .get(SHIPPER_FLOW)
+        .and_then(|nodes| nodes.get(node_id))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// What a plugin's node holds for `key` ("config.prompt", "label"), as
+/// `HalC2.Flows.Overrides` names it.
+fn field(node: &Value, key: &str) -> Option<Value> {
+    match key.strip_prefix("config.") {
+        Some(setting) => node["config"].get(setting).cloned(),
+        None => node.get(key).cloned(),
+    }
+}
+
+/// `set` (fields of the node `node_id`) with what it overrides recorded on
+/// a plugin's node: its keys, and the plugin's value of each in `base`
+/// (`HalC2.Flows.Overrides.record/3`).
+fn record(mc: &mut FakeMc, flow_id: &str, node: &Value, mut set: Value, keys: &[String]) -> Value {
+    if node["origin"] != "plugin" {
+        return set;
+    }
+    let shipped = fake(mc)
+        .shipped
+        .get(flow_id)
+        .and_then(|nodes| nodes.get(&text(&node["id"])))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut overrides: Vec<String> = node["overrides"]
+        .as_array()
+        .map(|o| o.iter().map(text).collect())
+        .unwrap_or_default();
+    let mut base = node["base"].as_object().cloned().unwrap_or_default();
+    for key in keys {
+        if let Some(value) = field(&shipped, key) {
+            base.insert(key.clone(), value);
+        }
+        overrides.push(key.clone());
+    }
+    overrides.sort();
+    overrides.dedup();
+    set["overrides"] = json!(overrides);
+    set["base"] = if base.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(base)
+    };
+    set
+}
+
+/// Puts the nodes `ids` of a plugin's flow back as the plugin ships them,
+/// and lets go of a hold over one of them.
+fn reset_nodes(mc: &mut FakeMc, flow_id: &str, ids: &[String]) {
+    let stream = stream_of(flow_id);
+    for id in ids {
+        let shipped = fake(mc)
+            .shipped
+            .get(flow_id)
+            .and_then(|nodes| nodes.get(id))
+            .cloned();
+        if let Some(mut node) = shipped {
+            node["base"] = Value::Null;
+            put(mc, &stream, "flowNode", id, json!({"s": node}));
+        }
+    }
+    let held = flows(mc)
+        .into_iter()
+        .find(|f| text(&f["id"]) == flow_id)
+        .map(|f| f["held"].clone())
+        .unwrap_or(Value::Null);
+    if held["code"] == "overrideConflict" && ids.contains(&text(&held["nodeId"])) {
+        put(mc, INDEX, "flow", flow_id, json!({"s": {"held": null}}));
+    }
+}
+
+/// Holds `flow_id` for the grants its nodes need and lack, or lets it go
+/// (`HalC2.Flows.Grants.hold/2`).
+pub fn rehold(mc: &mut FakeMc, flow_id: &str) {
+    let needs = fake(mc).needs.get(flow_id).cloned().unwrap_or_default();
+    let granted: Vec<String> = of(mc, flow_id, "flowGrant")
+        .iter()
+        .map(|g| text(&g["id"]))
+        .collect();
+    let missing: Vec<Value> = needs
+        .into_iter()
+        .filter(|n| {
+            !granted.contains(&format!(
+                "{}:{}",
+                text(&n["nodeId"]),
+                text(&n["permission"])
+            ))
+        })
+        .collect();
+    let held = if missing.is_empty() {
+        Value::Null
+    } else {
+        let sentences: Vec<String> = missing.iter().map(|n| text(&n["consent"])).collect();
+        json!({
+            "code": "awaitingGrant",
+            "reason": format!("Waiting for a grant: {}.", sentences.join("; ")),
+            "missing": missing,
+        })
+    };
+    put(mc, INDEX, "flow", flow_id, json!({"s": {"held": held}}));
 }
 
 pub fn fake(mc: &mut FakeMc) -> &mut FakeFlows {
@@ -164,10 +345,12 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
                 return Answer::Refused("That node is not in this flow.".into(), Value::Null);
             };
             let mut set = json!({});
+            let mut keys = Vec::new();
             if let Some(changes) = input["config"].as_object() {
                 let mut config = node["config"].clone();
                 for (k, v) in changes {
                     config[k] = v.clone();
+                    keys.push(format!("config.{k}"));
                 }
                 set["config"] = config;
             }
@@ -176,18 +359,23 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
                     set[key] = v.clone();
                 }
             }
+            if input.get("label").is_some() {
+                keys.push("label".into());
+            }
+            let set = record(mc, &flow_id, &node, set, &keys);
             put(mc, &stream, "flowNode", &node_id, json!({"s": set}));
             Answer::Ok(json!({}))
         }
         "node.move" => {
+            let nodes = of(mc, &flow_id, "flowNode");
             for mv in input["moves"].as_array().cloned().unwrap_or_default() {
-                put(
-                    mc,
-                    &stream,
-                    "flowNode",
-                    &text(&mv["nodeId"]),
-                    json!({"s": {"position": mv["position"]}}),
-                );
+                let id = text(&mv["nodeId"]);
+                let set = json!({"position": mv["position"]});
+                let set = match nodes.iter().find(|n| text(&n["id"]) == id) {
+                    Some(node) => record(mc, &flow_id, node, set, &["position".into()]),
+                    None => set,
+                };
+                put(mc, &stream, "flowNode", &id, json!({"s": set}));
             }
             Answer::Ok(json!({}))
         }
@@ -212,6 +400,102 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
             for id in doomed {
                 put(mc, &stream, "flowNode", &id, json!({"d": true}));
             }
+            Answer::Ok(json!({}))
+        }
+        "node.reset" => {
+            let ids: Vec<String> = input["nodeIds"]
+                .as_array()
+                .map(|ids| ids.iter().map(text).collect())
+                .unwrap_or_default();
+            reset_nodes(mc, &flow_id, &ids);
+            Answer::Ok(json!({}))
+        }
+        "reset" => {
+            let Some(shipped) = fake(mc).shipped.get(&flow_id).cloned() else {
+                return Answer::Refused("Only a plugin's flow can be reset.".into(), Value::Null);
+            };
+            for node in of(mc, &flow_id, "flowNode") {
+                let id = text(&node["id"]);
+                if !shipped.contains_key(&id) {
+                    put(mc, &stream, "flowNode", &id, json!({"d": true}));
+                }
+            }
+            for edge in of(mc, &flow_id, "flowEdge") {
+                if edge["origin"] != "plugin" {
+                    put(
+                        mc,
+                        &stream,
+                        "flowEdge",
+                        &text(&edge["id"]),
+                        json!({"d": true}),
+                    );
+                }
+            }
+            let ids: Vec<String> = shipped.keys().cloned().collect();
+            reset_nodes(mc, &flow_id, &ids);
+            Answer::Ok(json!({}))
+        }
+        "duplicate" => {
+            let id = next_id(mc, "flow");
+            put(
+                mc,
+                INDEX,
+                "flow",
+                &id,
+                json!({"s": {
+                    "id": id, "name": text(&input["name"]), "description": "", "enabled": true,
+                    "concurrency": 1, "owner": {"type": "user"}, "held": null,
+                    "createdAt": at, "updatedAt": at,
+                }}),
+            );
+            let copy = stream_of(&id);
+            for mut node in of(mc, &flow_id, "flowNode") {
+                node["flowId"] = json!(id);
+                node["origin"] = json!("user");
+                node["overrides"] = json!([]);
+                node["base"] = Value::Null;
+                put(
+                    mc,
+                    &copy,
+                    "flowNode",
+                    &text(&node["id"]),
+                    json!({"s": node}),
+                );
+            }
+            for mut edge in of(mc, &flow_id, "flowEdge") {
+                edge["flowId"] = json!(id);
+                edge["origin"] = json!("user");
+                put(
+                    mc,
+                    &copy,
+                    "flowEdge",
+                    &text(&edge["id"]),
+                    json!({"s": edge}),
+                );
+            }
+            Answer::Ok(json!({"flowId": id}))
+        }
+        "grant" => {
+            let node_id = text(&input["nodeId"]);
+            let permission = text(&input["permission"]);
+            let id = format!("{node_id}:{permission}");
+            put(
+                mc,
+                &stream,
+                "flowGrant",
+                &id,
+                json!({"s": {
+                    "id": id, "flowId": flow_id, "nodeId": node_id, "permission": permission,
+                    "scope": input["scope"], "grantedAt": at,
+                }}),
+            );
+            rehold(mc, &flow_id);
+            Answer::Ok(json!({}))
+        }
+        "revoke" => {
+            let id = format!("{}:{}", text(&input["nodeId"]), text(&input["permission"]));
+            put(mc, &stream, "flowGrant", &id, json!({"d": true}));
+            rehold(mc, &flow_id);
             Answer::Ok(json!({}))
         }
         "edge.connect" => {
