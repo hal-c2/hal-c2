@@ -55,7 +55,9 @@ defmodule HalC2.CodeReviewPropTest do
     trusted ones while GitHub is read asks for nothing, and who added the label the look
     began with says nothing of another trigger label saved meanwhile;
   - an automatic review of a pull request nobody trusted waits for the user, as a draft
-    does;
+    does, and so does one whose author is trusted but whose commits a stranger
+    supplied (`supply/1`); a trusted one is checked out only at a head whose suppliers
+    a look read, so a push no look read since it started fails its run;
   - a new push that only rebased the change a review published or kept, under settings
     that review new pushes but not rebases, carries that review to the new head: no
     thread, no post, and no start the review limits count; a push that changes it is
@@ -77,7 +79,8 @@ defmodule HalC2.CodeReviewPropTest do
 
   @id "code-review"
   @server HalC2Plugins.CodeReview
-  @settle_ms 15_000
+  # Only ends a wait that went wrong: on a busy machine work can take this long to settle.
+  @settle_ms 60_000
   @package Path.expand("../../../../plugins/code-review", __DIR__)
   @support Path.expand("../../test/support", __DIR__)
   @prompt "Review \#{{pr.number}} {{pr.title}} in {{repository}}. answer from gate"
@@ -215,6 +218,39 @@ defmodule HalC2.CodeReviewPropTest do
     ])
   end
 
+  # From hal-c2/hal-c2#2093: a trusted login nobody held binds to the account that
+  # takes it, whose command then asks.
+  test "a trusted login that named no account binds once an account holds it" do
+    replay([
+      {:hand_login, [:nobody]},
+      {:save, [{"trustedLogins", ["hubot"]}]},
+      {:refresh, []},
+      {:hand_login, [:hubot]},
+      {:comment, ["acme/api#1"]},
+      {:refresh, []}
+    ])
+  end
+
+  # Also from hal-c2/hal-c2#2093: an impostor holding the bound login is warned of and
+  # asks nothing; the warning goes once hubot has its login back, or nobody holds it.
+  test "a taken trusted login is warned of until it is its account's again or nobody's" do
+    replay([
+      {:save, [{"trustedLogins", ["hubot"]}]},
+      {:refresh, []},
+      {:hand_login, [:impostor]},
+      {:comment, ["acme/api#1"]},
+      {:refresh, []},
+      {:refresh, []},
+      {:hand_login, [:hubot]},
+      {:refresh, []},
+      {:hand_login, [:impostor]},
+      {:comment, ["acme/web#1"]},
+      {:refresh, []},
+      {:hand_login, [:nobody]},
+      {:refresh, []}
+    ])
+  end
+
   # Also from hal-c2/hal-c2#1423: who added agent-review says nothing of ship-it, saved as
   # the trigger label while the look read GitHub.
   test "who added the old trigger label, read as the label changed, starts no review" do
@@ -328,6 +364,16 @@ defmodule HalC2.CodeReviewPropTest do
       {:refresh, []},
       {:approve, ["acme/api#1", true]},
       {:unapprove, ["acme/api#1"]},
+      {:approve, ["acme/api#1", true]}
+    ])
+  end
+
+  # #1796: a head a stranger supplied waits for the user like a stranger's own pull
+  # request, and the approval runs it.
+  test "a head supplied by a stranger waits for the user's approval" do
+    replay([
+      {:supply, ["acme/api#1"]},
+      {:refresh, []},
       {:approve, ["acme/api#1", true]}
     ])
   end
@@ -457,6 +503,18 @@ defmodule HalC2.CodeReviewPropTest do
   def initial_state do
     look(%{
       enabled: true,
+      # Who holds the login hubot on GitHub: hubot's own account, an impostor's
+      # (hubot goes by hubot-old), or nobody (likewise). Whoever holds it acts in
+      # hubot's place: its labels and comments are the impostor's while it holds it.
+      holder: :hubot,
+      # The account hubot's trusted login is bound to (#1798): :hubot, :impostor,
+      # :dead (no account held it), or nil; and what the user is warned of, :dead or
+      # :held (another account holds the bound login). A look reads the login when it
+      # was trusted as it began and still is as it ends, if it is not bound to an
+      # account yet or is warned of, before it judges anything; a trusted login
+      # trusts only the account it is bound to.
+      binding: nil,
+      warning: nil,
       # Whether Codex, the reviews' provider, is on.
       codex: true,
       settings: %{
@@ -482,7 +540,8 @@ defmodule HalC2.CodeReviewPropTest do
       },
       # `labeled`: whether it carries both labels, agent-review added by monalisa and
       # ship-it by hubot (and monalisa at the same time); `comment`: when hubot last commented the review command, as
-      # `tick` counts the comments; `edits`: how often it changed, as `updatedAt` shows.
+      # `tick` counts the comments; `edits`: how often it changed, as `updatedAt` shows;
+      # `supplied`: whether its author supplied its commits, or a stranger did.
       prs:
         Map.new(
           @keys,
@@ -492,6 +551,7 @@ defmodule HalC2.CodeReviewPropTest do
              head: 1,
              broken: false,
              trusted: true,
+             supplied: true,
              labeled: false,
              comment: nil,
              edits: 0
@@ -581,7 +641,7 @@ defmodule HalC2.CodeReviewPropTest do
         {if(waiting == [], do: 1, else: 3),
          {:call, __MODULE__, :heading_staleness, [published, other_heading]}},
         {1, {:call, __MODULE__, :disable, [oneof([:plain, :polling])]}},
-        {2, {:call, __MODULE__, :save_mid_read, [trust_setting()]}}
+        {2, {:call, __MODULE__, :save_mid_read, [mid_read_setting()]}}
       ] ++
         if(m.crashes < 2, do: [{1, {:call, __MODULE__, :crash, []}}], else: []) ++
         if(waiting != [], do: [{1, {:call, __MODULE__, :age, [elements(waiting)]}}], else: []) ++
@@ -607,6 +667,7 @@ defmodule HalC2.CodeReviewPropTest do
       {3, {:call, __MODULE__, :push, [key]}},
       {2, {:call, __MODULE__, :rebase, [key]}},
       {2, {:call, __MODULE__, :distrust, [key]}},
+      {2, {:call, __MODULE__, :supply, [key]}},
       {2, {:call, __MODULE__, :comment, [key]}},
       {1, {:call, __MODULE__, :label, [key]}},
       {2, {:call, __MODULE__, :save, [trust_setting()]}},
@@ -616,6 +677,7 @@ defmodule HalC2.CodeReviewPropTest do
       {2, {:call, __MODULE__, :gate, [oneof([:open, :closed])]}},
       {1, {:call, __MODULE__, :refuse, [boolean()]}},
       {2, {:call, __MODULE__, :hold, [boolean()]}},
+      {2, {:call, __MODULE__, :hand_login, [oneof([:hubot, :impostor, :nobody])]}},
       {2,
        {:call, __MODULE__, :save,
         [
@@ -653,6 +715,11 @@ defmodule HalC2.CodeReviewPropTest do
         {"trustedLogins", oneof([[], ["hubot"]])},
         {"label", oneof(~w(agent-review ship-it))}
       ])
+
+  # A setting saved while a look reads GitHub; `:relisted` takes hubot off the
+  # trusted logins and puts it back.
+  defp mid_read_setting,
+    do: oneof([trust_setting(), {"trustedLogins", :relisted}])
 
   @plugin_commands ~w(refresh poll start start_stop retry resume approve unapprove dismiss discard stop relist_discard publish heading_staleness age disable report turn_finished limited late_published save_mid_read)a
 
@@ -708,6 +775,7 @@ defmodule HalC2.CodeReviewPropTest do
       unstopped: [],
       posts: Enum.sort(m.posts),
       starts: if(m.enabled, do: m.starts, else: :off),
+      trust: trust_view(m),
       # A plugin turned off has no process to report from; its pause is saved with the
       # reviews and shows again once it is on.
       problems: if(m.enabled and m.paused, do: ["code-review reports: #{m.pause_text}"], else: [])
@@ -766,10 +834,12 @@ defmodule HalC2.CodeReviewPropTest do
 
   # The user approves the head the Reviews page shows, or (`fresh` false) the other
   # one. A review under way, being posted or done at that head only takes it; one
-  # whose run there ended without findings, as at a usage limit, is queued.
+  # whose run there ended without findings, as at a usage limit, is queued. It binds
+  # the merge-base read with that head, so it is refused until who stands behind the
+  # pull request was read at the head shown, as after a start read it at a newer one.
   defp step(m, {:call, _, :approve, [key, fresh]}) do
     case m.reviews[key] do
-      %{seen: seen} = r when fresh ->
+      %{seen: seen} = r when fresh and r.read == seen ->
         r = %{r | approved: seen}
         m = put_review(m, key, r)
 
@@ -1019,14 +1089,28 @@ defmodule HalC2.CodeReviewPropTest do
       if m.enabled and name == :model and value != m.settings.model, do: unpause(m), else: m
 
     m = %{m | settings: Map.put(m.settings, name, value)}
+    # A login taken off keeps no binding, so one put back binds again.
+    m =
+      if m.enabled and name == :trusted_logins and not value,
+        do: %{m | binding: nil, warning: nil},
+        else: m
+
     if m.enabled, do: {pump(m), :ok}, else: {m, :ok}
   end
 
   # Saved while a look reads GitHub: the look reads who added the label it began with,
   # and is applied under the settings saved.
+  # hubot taken off and put back while a look reads GitHub: that look read whoever
+  # held the login before, and binds nothing for it.
+  defp step(m, {:call, c, :save_mid_read, [{"trustedLogins", :relisted}]}) do
+    {off, :ok} = step(m, {:call, c, :save, [{"trustedLogins", []}]})
+    {after_save, reply} = step(off, {:call, c, :save, [{"trustedLogins", ["hubot"]}]})
+    {look(after_save, m.settings.label, m.settings.trusted_logins, true), reply}
+  end
+
   defp step(m, {:call, c, :save_mid_read, [setting]}) do
     {after_save, reply} = step(m, {:call, c, :save, [setting]})
-    {look(after_save, m.settings.label), reply}
+    {look(after_save, m.settings.label, m.settings.trusted_logins), reply}
   end
 
   defp step(m, {:call, _, :comment, [key]}),
@@ -1045,6 +1129,9 @@ defmodule HalC2.CodeReviewPropTest do
 
   defp step(m, {:call, _, :distrust, [key]}),
     do: {update_pr(m, key, &%{&1 | trusted: not &1.trusted, edits: &1.edits + 1}), :ok}
+
+  defp step(m, {:call, _, :supply, [key]}),
+    do: {update_pr(m, key, &%{&1 | supplied: not &1.supplied, edits: &1.edits + 1}), :ok}
 
   defp step(m, {:call, _, :toggle_open, [key]}),
     do: {update_pr(m, key, &%{&1 | open: not &1.open}), :ok}
@@ -1070,6 +1157,7 @@ defmodule HalC2.CodeReviewPropTest do
   end
 
   defp step(m, {:call, _, :refuse, [refusing]}), do: {%{m | refusing: refusing}, :ok}
+  defp step(m, {:call, _, :hand_login, [holder]}), do: {%{m | holder: holder}, :ok}
   defp step(m, {:call, _, :hold, [true]}), do: {%{m | hold: true}, :ok}
 
   defp step(m, {:call, _, :hold, [false]}) do
@@ -1081,7 +1169,13 @@ defmodule HalC2.CodeReviewPropTest do
   # What asking for `key` reads of who stands behind it, for the trigger label as it is
   # now; when the pull request changed since stays as the last look read it.
   defp asking(m, key),
-    do: %{m.reviews[key] | trusted: m.prs[key].trusted, trust_label: m.settings.label}
+    do: %{
+      m.reviews[key]
+      | trusted: m.prs[key].trusted and m.prs[key].supplied,
+        read: m.prs[key].head,
+        trust_label: m.settings.label,
+        actor: acting(m)
+    }
 
   defp follow(m, key), do: put_review(m, key, %{m.reviews[key] | followed: true})
 
@@ -1133,9 +1227,11 @@ defmodule HalC2.CodeReviewPropTest do
       followed: false,
       stopped: false,
       past: [],
-      # Whether its author is trusted, as the plugin last read it, the head the user
-      # approved, and both as its run started with them.
-      trusted: m.prs[key].trusted,
+      # Whether who stands behind it is trusted — its author a member and its
+      # commits supplied by its author — as the plugin last read it, the head it read
+      # that at, the head the user approved, and those as its run started with them.
+      trusted: m.prs[key].trusted and m.prs[key].supplied,
+      read: m.prs[key].head,
       approved: nil,
       launched: nil,
       # The pull request's `edits` and the trigger label the plugin last read who stands
@@ -1143,6 +1239,8 @@ defmodule HalC2.CodeReviewPropTest do
       # when its run started, as `tick` counted: comments after it ask again.
       seen_at: nil,
       trust_label: m.settings.label,
+      # Who the label's adder and the command's commenter acting as hubot was, as read.
+      actor: acting(m),
       started: nil,
       # Whether the user asked for its run, and the limits that held its start back
       # (`over_budget/2`), or nil; the watch leaves one held back alone for the rest of
@@ -1188,7 +1286,23 @@ defmodule HalC2.CodeReviewPropTest do
   defp labeled?(m, key, r) do
     m.settings.activation == "selective" and m.prs[key].labeled and
       r.trust_label == m.settings.label and
-      (m.settings.label == "agent-review" or m.settings.trusted_logins)
+      (m.settings.label == "agent-review" or trusts?(m, r.actor))
+  end
+
+  # Whether hubot's trusted login trusts `actor`: the account it is bound to.
+  defp trusts?(m, actor), do: m.settings.trusted_logins and m.binding == actor
+
+  # Who acts as hubot on GitHub now: the impostor while it holds the login.
+  defp acting(%{holder: :impostor}), do: :impostor
+  defp acting(_m), do: :hubot
+
+  # Whether a look reads who stands behind `key` again: it changed since the last read,
+  # was read for another label than `read_label`, or at another head.
+  defp read_again?(m, key, read_label) do
+    known = m.reviews[key]
+
+    not (known != nil and known.seen_at == m.prs[key].edits and known.trust_label == read_label and
+           known.read == m.prs[key].head)
   end
 
   # What a look learns of who stands behind `key`, read for the label `read_label` and
@@ -1196,18 +1310,29 @@ defmodule HalC2.CodeReviewPropTest do
   # keeps. A read for another label than the trigger is now is not known.
   defp read(m, key, known, read_label) do
     pr = m.prs[key]
-    read? = not (known != nil and known.seen_at == pr.edits and known.trust_label == read_label)
+    read? = read_again?(m, key, read_label)
 
     facts =
       cond do
-        read_label != m.settings.label -> %{trusted: false, seen_at: nil, trust_label: nil}
-        read? -> %{trusted: pr.trusted, seen_at: pr.edits, trust_label: read_label}
-        true -> Map.take(known, [:trusted, :seen_at, :trust_label])
+        read_label != m.settings.label ->
+          %{trusted: false, read: nil, seen_at: nil, trust_label: nil, actor: nil}
+
+        read? ->
+          %{
+            trusted: pr.trusted and pr.supplied,
+            read: pr.head,
+            seen_at: pr.edits,
+            trust_label: read_label,
+            actor: acting(m)
+          }
+
+        true ->
+          Map.take(known, [:trusted, :read, :seen_at, :trust_label, :actor])
       end
 
     # hubot's command asks once it is trusted, if it came after the review last started.
     asked =
-      read? and m.settings.activation == "selective" and m.settings.trusted_logins and
+      read? and m.settings.activation == "selective" and trusts?(m, acting(m)) and
         pr.comment != nil and (known == nil or known.started == nil or pr.comment > known.started)
 
     {facts, asked}
@@ -1245,10 +1370,37 @@ defmodule HalC2.CodeReviewPropTest do
     %{put_review(m, key, review) | seq: m.seq + 1}
   end
 
+  # hubot's login read again: one not bound to an account binds to whoever holds it
+  # now, and a warning stands while another account holds the login bound.
+  defp rebind(m) do
+    holder = %{hubot: :hubot, impostor: :impostor, nobody: :dead}[m.holder]
+
+    case m.binding do
+      binding when binding in [nil, :dead] ->
+        %{m | binding: holder, warning: if(holder == :dead, do: :dead)}
+
+      binding ->
+        %{m | warning: if(holder in [binding, :dead], do: nil, else: :held)}
+    end
+  end
+
   # What a look at the open pull requests does, in the listing's order. `read_label`:
   # the trigger label as the look began.
-  defp look(m, read_label \\ nil) do
+  #
+  # A look that began trusting hubot reads its login, settled or not: a settled
+  # login is read again in turn, and hubot is the only one. It binds nothing when
+  # hubot went off the trusted logins and back on while it read (`relisted`). Only a
+  # read warns: another account seen acting under the login only has it read, so a
+  # look that did not read it warns of nothing.
+  defp look(m, read_label \\ nil, began_trusting \\ nil, relisted \\ false) do
     read_label = read_label || m.settings.label
+    began_trusting = if began_trusting == nil, do: m.settings.trusted_logins, else: began_trusting
+
+    m =
+      if began_trusting and m.settings.trusted_logins and not relisted,
+        do: rebind(m),
+        else: m
+
     automatic = m.settings.activation == "automatic"
     reviews = Map.reject(m.reviews, fn {key, r} -> r.status == :ready and not m.prs[key].open end)
 
@@ -1363,7 +1515,7 @@ defmodule HalC2.CodeReviewPropTest do
                run: length(runs),
                launched:
                  {r.trusted, r.approved, m.settings.here,
-                  m.settings.new_pushes and not m.settings.rebases},
+                  m.settings.new_pushes and not m.settings.rebases, r.read},
                started: m.tick,
                stopped: false,
                carried: false
@@ -1449,12 +1601,15 @@ defmodule HalC2.CodeReviewPropTest do
   defp resolve(m, key, k, seen) do
     case m.reviews[key] do
       %{status: :running, run: ^k} = r ->
-        {trusted, approved, here, carry} = r.launched
+        {trusted, approved, here, carry, read} = r.launched
         head = m.prs[key].head
 
         cond do
           # Nobody trusted, it is checked out only at the head the user approved.
-          m.prs[key].broken or (not trusted and approved != m.prs[key].head) ->
+          # Trusted, only at a head whose suppliers a look read: the one it began at, or
+          # one a look read as it fetched while the review is still trusted (#1796).
+          m.prs[key].broken or (not trusted and approved != m.prs[key].head) or
+              (trusted and head != read and not (head == r.read and r.trusted)) ->
             m |> put_review(key, %{r | status: :failed}) |> fail() |> pump()
 
           # A new push that only rebased the change its review published or kept, under
@@ -1589,8 +1744,25 @@ defmodule HalC2.CodeReviewPropTest do
 
     # A pause is saved with the reviews, so it stands across the restart; the
     # run of failures that may have led to it is not.
-    look(%{m | reviews: reviews, held_runs: [], held_pubs: [], waiting_pubs: [], failures: 0})
+    # It keeps the bindings of the logins still trusted.
+    look(%{
+      m
+      | reviews: reviews,
+        held_runs: [],
+        held_pubs: [],
+        waiting_pubs: [],
+        failures: 0,
+        binding: if(m.settings.trusted_logins, do: m.binding),
+        warning: if(m.settings.trusted_logins, do: m.warning)
+    })
   end
+
+  # The account hubot's trusted login is bound to and the warning, as Settings shows them.
+  defp trust_view(%{enabled: false}), do: :off
+  defp trust_view(%{settings: %{trusted_logins: false}}), do: {nil, nil}
+
+  defp trust_view(m),
+    do: {if(m.binding in [:hubot, :impostor], do: m.binding), m.warning}
 
   # Whether the thread each review shows, once it has one, is listed with the threads.
   defp listed(%{enabled: false}), do: :off
@@ -1679,7 +1851,8 @@ defmodule HalC2.CodeReviewPropTest do
     sha =
       if fresh or sha == nil, do: sha, else: Enum.find([sha(key, 1), sha(key, 2)], &(&1 != sha))
 
-    observe(call("approve", %{"key" => key, "headSha" => sha || ""}))
+    base = (shown && shown["baseBranch"]) || "main"
+    observe(call("approve", %{"key" => key, "headSha" => sha || "", "baseBranch" => base}))
   end
 
   def unapprove(key), do: observe(call("unapprove", %{"key" => key}))
@@ -1689,6 +1862,14 @@ defmodule HalC2.CodeReviewPropTest do
   def distrust(key) do
     world = Process.get(:cr_world)
     put_world(update_in(world.prs[key], &%{&1 | trusted: not &1.trusted, edits: &1.edits + 1}))
+    observe(:ok)
+  end
+
+  # Who supplied its commits changes between its author and a stranger, which
+  # GitHub shows as a change to the pull request.
+  def supply(key) do
+    world = Process.get(:cr_world)
+    put_world(update_in(world.prs[key], &%{&1 | supplied: not &1.supplied, edits: &1.edits + 1}))
     observe(:ok)
   end
 
@@ -1716,7 +1897,17 @@ defmodule HalC2.CodeReviewPropTest do
     File.write!(pids, "")
     send(@server, :poll)
     wait_for_file(pids)
-    reply = plugins("saveSettings", %{"id" => @id, "settings" => %{field => value}})
+
+    reply =
+      case value do
+        :relisted ->
+          with :ok <- plugins("saveSettings", %{"id" => @id, "settings" => %{field => []}}),
+               do: plugins("saveSettings", %{"id" => @id, "settings" => %{field => ["hubot"]}})
+
+        value ->
+          plugins("saveSettings", %{"id" => @id, "settings" => %{field => value}})
+      end
+
     File.rm(hold)
     observe(reply)
   end
@@ -1745,9 +1936,11 @@ defmodule HalC2.CodeReviewPropTest do
     observe({started, stopped})
   end
 
+  # The bound only ends a wait that went wrong: a busy machine can take seconds to
+  # get a held run to its next step.
   defp await_sh(condition) do
     {_, status} =
-      System.cmd("timeout", ["5", "sh", "-c", "until #{condition}; do sleep 0.05; done"])
+      System.cmd("timeout", ["60", "sh", "-c", "until #{condition}; do sleep 0.05; done"])
 
     if status != 0, do: problem("waited in vain for #{condition}")
   end
@@ -2153,6 +2346,12 @@ defmodule HalC2.CodeReviewPropTest do
     observe(:ok)
   end
 
+  # The login hubot passes to `holder`'s account, which acts in hubot's place.
+  def hand_login(holder) do
+    put_world(%{Process.get(:cr_world) | holder: holder})
+    observe(:ok)
+  end
+
   def hold(true) do
     File.write!(fx_path("fetch.hold"), "")
     observe(:ok)
@@ -2233,8 +2432,31 @@ defmodule HalC2.CodeReviewPropTest do
       unstopped: unstopped(view),
       posts: posts(),
       starts: if(pid, do: starts(), else: :off),
+      trust: if(pid, do: trusted(), else: :off),
       problems: Process.put(:cr_problems, []) |> Enum.reverse()
     }
+  end
+
+  # The account hubot's login is bound to and what Settings warns of it.
+  defp trusted do
+    %{accounts: accounts, warnings: warnings} = GenServer.call(@server, :trusted)
+    by_id = %{"id-hubot" => :hubot, "id-impostor" => :impostor}
+
+    account =
+      case accounts do
+        [] -> nil
+        [%{"id" => id}] -> by_id[id] || id
+        many -> many
+      end
+
+    warning =
+      case warnings do
+        [] -> nil
+        [%{"message" => message}] -> if message =~ "names no account", do: :dead, else: :held
+        many -> many
+      end
+
+    {account, warning}
   end
 
   # The threads that lost their checkout to a newer run or a discard, or whose review
@@ -2650,12 +2872,14 @@ defmodule HalC2.CodeReviewPropTest do
              head: 1,
              broken: false,
              trusted: true,
+             supplied: true,
              edits: 0,
              labeled: false,
              comment: nil
            }}
         ),
-      refusing: false
+      refusing: false,
+      holder: :hubot
     })
 
     HalC2.Prop.start_services([
@@ -2680,7 +2904,8 @@ defmodule HalC2.CodeReviewPropTest do
       HalC2.Plugins
     ])
 
-    :sys.get_state(HalC2.Plugins)
+    # Waits for the plugins to load, which compiles them: seconds on a busy machine.
+    :sys.get_state(HalC2.Plugins, :infinity)
 
     for {repo, root} <- roots do
       {:ok, _} =
@@ -2801,8 +3026,31 @@ defmodule HalC2.CodeReviewPropTest do
         }
       end
 
+    # The account a login binds to, read when it is trusted: hubot is the one the
+    # settings name. First, as `api user` matches their calls too.
+    accounts =
+      for {login, type} <- [{"octocat", "User"}, {"monalisa", "User"}] do
+        %{
+          "args" => ["users/#{login}"],
+          "stdout" => %{"login" => login, "node_id" => "id-#{login}", "type" => type}
+        }
+      end
+
+    # hubot's login names whoever holds it; nobody's is not found, under either spelling.
+    accounts =
+      [
+        case world.holder do
+          :nobody ->
+            %{"args" => ["users/hubot"], "exit" => 1, "stderr" => "gh: Not Found (HTTP 404)\n"}
+
+          _ ->
+            %{"args" => ["users/hubot"], "stdout" => user(hubot(world))}
+        end
+      ] ++ accounts
+
     rules =
-      [%{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}}] ++
+      accounts ++
+        [%{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}}] ++
         lists ++
         details(world) ++
         trust(world) ++
@@ -2866,48 +3114,107 @@ defmodule HalC2.CodeReviewPropTest do
     String.replace(@updated[key], ":00Z", ":#{seconds}Z")
   end
 
-  # Who stands behind each pull request: octocat, a member while trusted.
-  defp trust(world) do
-    for key <- @keys do
-      {repo, number} = @prs[key]
+  # An account as GitHub names it in a trust read: its kind, login and immutable id.
+  defp account(type, login), do: %{"__typename" => type, "login" => login, "id" => "id-#{login}"}
 
-      %{
-        "args" => ["api graphql"],
-        "stdin" => ["PullRequestTrust", ~s("name":"#{repo}"), ~s("number":#{number},)],
-        "stdout" => %{
-          "data" => %{
-            "viewer" => %{"login" => "monalisa"},
-            "repository" => %{
-              "pullRequest" => %{
-                "author" => %{"__typename" => "User", "login" => "octocat"},
-                "authorAssociation" => if(world.prs[key].trusted, do: "MEMBER", else: "NONE"),
-                "isCrossRepository" => false,
-                "headRefOid" => sha(key, world.prs[key].head),
-                "headRepositoryOwner" => %{"login" => "acme"},
-                "comments" => %{"nodes" => comments(world.prs[key].comment)},
-                "timelineItems" => %{
-                  "nodes" => [
-                    labeled("agent-review", "User", "monalisa"),
-                    # ship-it added by monalisa and hubot in the same second: which
-                    # came last cannot be told, so it stands on hubot too.
-                    labeled("ship-it", "User", "monalisa"),
-                    labeled("ship-it", "Bot", "hubot")
-                  ]
+  # Who acts as hubot, a user: the impostor while it holds the login, else hubot, as hubot-old
+  # while nobody holds hubot.
+  defp hubot(%{holder: :hubot}), do: account("User", "hubot")
+  defp hubot(%{holder: :impostor}), do: %{account("User", "hubot") | "id" => "id-impostor"}
+  defp hubot(%{holder: :nobody}), do: %{account("User", "hubot-old") | "id" => "id-hubot"}
+
+  # `account` as GitHub's users endpoint gives it.
+  defp user(account),
+    do: %{
+      "login" => account["login"],
+      "node_id" => account["id"],
+      "type" => account["__typename"]
+    }
+
+  # The merge-base of `head` with its repository's main, as the fixture's bare clone
+  # computes it, memoised: the trust read's compare and the checkout must agree.
+  defp merge_base(repo, head) do
+    key = {:merge_base, repo, head}
+
+    Process.get(key) ||
+      git!(bare(repo), ["merge-base", "main", head])
+      |> tap(&Process.put(key, &1))
+  end
+
+  # Who stands behind each pull request: octocat, a member while trusted, who also
+  # supplied its commits. Each trust read compares the base with the head too.
+  defp trust(world) do
+    Enum.flat_map(@keys, fn key ->
+      {repo, number} = @prs[key]
+      head = sha(key, world.prs[key].head)
+      author = account("User", "octocat")
+
+      [
+        %{
+          "args" => ["compare/", "...#{head}"],
+          "stdout" => %{"merge_base_commit" => %{"sha" => merge_base(repo, head)}}
+        },
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["PullRequestTrust", ~s("name":"#{repo}"), ~s("number":#{number},)],
+          "stdout" => %{
+            "data" => %{
+              "viewer" => %{"login" => "monalisa", "id" => "id-monalisa"},
+              "repository" => %{
+                "pullRequest" => %{
+                  "author" => author,
+                  "authorAssociation" => if(world.prs[key].trusted, do: "MEMBER", else: "NONE"),
+                  "isCrossRepository" => false,
+                  "headRefOid" => head,
+                  "baseRefName" => "main",
+                  "baseRef" => %{"target" => %{"oid" => git_main(repo)}},
+                  "headRepositoryOwner" => account("Organization", "acme"),
+                  "commits" => %{
+                    "pageInfo" => %{"hasNextPage" => false},
+                    "nodes" => [
+                      %{
+                        "commit" => %{
+                          "committer" => %{
+                            "user" =>
+                              if(world.prs[key].supplied,
+                                do: author,
+                                else: account("User", "stranger")
+                              )
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "comments" => %{"nodes" => comments(world.prs[key].comment, hubot(world))},
+                  "timelineItems" => %{
+                    "nodes" => [
+                      labeled("agent-review", "User", "monalisa"),
+                      # ship-it added by monalisa and hubot in the same second: which
+                      # came last cannot be told, so it stands on hubot too.
+                      labeled("ship-it", "User", "monalisa"),
+                      labeled("ship-it", hubot(world))
+                    ]
+                  }
                 }
               }
             }
           }
         }
-      }
-    end
+      ]
+    end)
   end
 
-  defp comments(nil), do: []
+  defp git_main(repo) do
+    key = {:main, repo}
+    Process.get(key) || git!(bare(repo), ["rev-parse", "main"]) |> tap(&Process.put(key, &1))
+  end
 
-  defp comments(at) do
+  defp comments(nil, _hubot), do: []
+
+  defp comments(at, hubot) do
     [
       %{
-        "author" => %{"__typename" => "Bot", "login" => "hubot"},
+        "author" => hubot,
         "authorAssociation" => "NONE",
         "body" => "/review",
         "createdAt" => at
@@ -2915,11 +3222,13 @@ defmodule HalC2.CodeReviewPropTest do
     ]
   end
 
-  defp labeled(name, type, login) do
+  defp labeled(name, type, login), do: labeled(name, account(type, login))
+
+  defp labeled(name, actor) do
     %{
       "__typename" => "LabeledEvent",
       "createdAt" => "2026-09-01T00:00:00Z",
-      "actor" => %{"__typename" => type, "login" => login},
+      "actor" => actor,
       "label" => %{"name" => name}
     }
   end

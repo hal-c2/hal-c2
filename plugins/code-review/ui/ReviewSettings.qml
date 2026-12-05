@@ -17,6 +17,10 @@ ColumnLayout {
     property var saved: ({})
     property var values: ({})
     property var providers: []
+    // Trusted logins another account holds now, or none does, as the MC reports them:
+    // read with the settings, then as each look changes them (the `reviews` topic).
+    property var trustedWarnings: []
+    property var reviewsWatch: null
     // Repositories of the MC's projects on the host, to suggest.
     property var offered: []
     property bool loaded: false
@@ -56,6 +60,7 @@ ColumnLayout {
             settings.saved = result.settings ?? {};
             settings.providers = result.providers ?? [];
             settings.offered = result.repositories ?? [];
+            settings.trustedWarnings = result.trustedWarnings ?? [];
             settings.loaded = true;
             settings.reset();
             for (const key in edits ?? {})
@@ -125,7 +130,17 @@ ColumnLayout {
     objectName: "codeReviewSettings"
     width: parent ? parent.width : implicitWidth
     spacing: Theme.space.xl
-    Component.onCompleted: load()
+    Component.onCompleted: {
+        load();
+        settings.reviewsWatch = settings.plugin.watch("reviews", state => {
+            if (Array.isArray(state?.trustedWarnings))
+                settings.trustedWarnings = state.trustedWarnings;
+        });
+    }
+    Component.onDestruction: {
+        if (settings.reviewsWatch !== null)
+            settings.plugin.unwatch(settings.reviewsWatch);
+    }
 
     // A setting that is on or off, its switch beside it.
     component Toggle: SettingsField {
@@ -395,12 +410,25 @@ ColumnLayout {
 
         SettingsField {
             title: qsTr("Trusted logins")
-            description: qsTr("Logins, separated by commas. Besides the repository's members and collaborators, these may have their pull requests reviewed and ask for reviews. Approve anyone else's pull request on the Reviews page.")
+            description: qsTr("Logins, separated by commas. Besides the repository's members and collaborators, these may have their pull requests reviewed and ask for reviews. Each login is bound to the account that holds it now: the account keeps the trust if it is renamed, and whoever takes its old login does not. Approve anyone else's pull request on the Reviews page.")
 
             Logins {
                 key: "trustedLogins"
                 Accessible.name: qsTr("Trusted logins")
                 Accessible.description: qsTr("Logins, separated by commas, whose pull requests are reviewed and who may ask for reviews.")
+            }
+        }
+
+        Repeater {
+            model: settings.trustedWarnings
+
+            Label {
+                objectName: "codeReviewTrustedWarning"
+                Layout.fillWidth: true
+                text: modelData.message ?? ""
+                color: settings.errorColor
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.type.body.size
             }
         }
 

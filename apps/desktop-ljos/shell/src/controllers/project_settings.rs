@@ -3,6 +3,7 @@
 //! in the scope takes (`project.update` on each, in turn), its workspace trust,
 //! checkouts and removing them ([`projects::ask_to_remove`] asks first), and how new
 //! threads start: the model, permissions, workspace and worktree submodules,
+//! and whether its agents run in the sandbox and which more hosts they reach,
 //! as the project's overrides or, with no project picked, the environments'
 //! defaults (kept off General, whose page holds only this device's settings).
 //!
@@ -16,13 +17,18 @@
 //! providers), models: [{key, label}], inheritance (while inspected):
 //! {layers: [{key, label, value, effective}], overridingProjects:
 //! [{projectId, environmentId, title, value}]}}, and the others' {options:
-//! [{value, label, description}]}}.
+//! [{value, label, description}]}}, and sandbox: {value, label, options, mixed,
+//! resettable, hosts: [host], hostsMixed, reason} (why a checkout's MC cannot
+//! make the selected tier).
 //!
 //! Actions (`projectSettings.`): `rename {title}`, `icon {emoji | icon |
 //! faviconPath}` (without one, back to automatic), `remove {key}` (one
 //! checkout, else every checkout in the scope), `model {key}` ("" for
 //! automatic), `permissions {value}`, `workspace {value}`, `submodules
-//! {value}`, `reset {key}` (model | permissions | workspace | submodules),
+//! {value}`, `sandbox {value}` ("off", "os" or "microvm"; legacy booleans
+//! accepted), `allowedHosts {hosts}` (one text,
+//! hosts separated by commas, spaces or lines), `reset {key}` (model |
+//! permissions | workspace | submodules | sandbox),
 //! `inspect {key}` ("model" shows where the default model comes from,
 //! anything else hides it), `clearOverride {environmentId, projectId}` (a
 //! project's model override, from the environment's view).
@@ -48,6 +54,9 @@ use crate::store;
 const KEY: &str = "projectSettings";
 const SECTION: &str = "/settings/projects";
 const MODEL: &str = "defaultModelSelection";
+// Never file-backed: a checkout must not turn its own sandbox off.
+const SANDBOX: &str = "agentSandbox";
+const ALLOWED_HOSTS: &str = "agentSandboxAllowedHosts";
 
 struct Pick {
     value: &'static str,
@@ -139,6 +148,18 @@ fn choice(name: &str) -> Option<&'static Choice> {
 
 fn text<'a>(object: &'a Json, key: &str) -> &'a str {
     settings_page::text(object, key)
+}
+
+/// The hosts a typed list names: split on commas, spaces and lines, each
+/// once, in the order typed. The MC judges what each one allows.
+fn parse_hosts(typed: &str) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for host in typed.split(|c: char| c == ',' || c.is_whitespace()) {
+        if !host.is_empty() && !hosts.iter().any(|h| h == host) {
+            hosts.push(host.to_owned());
+        }
+    }
+    hosts
 }
 
 /// The project's value of `key` (its override), else the environment's.
@@ -336,6 +357,20 @@ impl Controller for ProjectSettings {
                 self.publish(engine);
             }
             "clearOverride" => self.clear_override(engine, payload),
+            "sandbox" => {
+                let value = payload.get("value");
+                let tier = match value.and_then(Json::as_str) {
+                    Some("microvm") => "microvm",
+                    Some("off") => "off",
+                    _ if value.and_then(Json::as_bool) == Some(false) => "off",
+                    _ => "os",
+                };
+                self.set(engine, SANDBOX, Some(Json::from(tier)), "");
+            }
+            "allowedHosts" => {
+                let hosts = parse_hosts(text(payload, "hosts"));
+                self.set(engine, ALLOWED_HOSTS, Some(json!(hosts)), "");
+            }
             other => {
                 if let Some(choice) = choice(other) {
                     let value = text(payload, "value");
@@ -578,6 +613,8 @@ impl ProjectSettings {
     fn reset(&self, engine: &Engine, name: &str) {
         let (key, value) = if name == "model" {
             (MODEL, Json::Null)
+        } else if name == "sandbox" {
+            (SANDBOX, Json::from("off"))
         } else if let Some(choice) = choice(name) {
             // The permissions have a default of their own; the others defer
             // to the checkout's hal-c2.json when unset.
@@ -691,6 +728,72 @@ impl ProjectSettings {
             "mixed": reading.mixed,
             "resettable": self.resettable(engine, choice.key, fallback),
             "options": options,
+        })
+    }
+
+    /// The saved containment tier, its allowed hosts, and why a checkout's
+    /// owning MC cannot make it, as that MC names on its project row.
+    fn sandbox_row(&self, engine: &Engine, checkouts: &[Project]) -> Json {
+        let scope = SettingsScope::of(engine);
+        let reading = scope.read(|settings, project_id| {
+            let tier = match effective(settings, project_id, SANDBOX) {
+                Some(value) if value.as_bool() == Some(true) => "os",
+                Some(value) if value.as_str() == Some("microvm") => "microvm",
+                Some(value) if value.as_str() == Some("os") => "os",
+                _ => "off",
+            };
+            Some(Json::from(tier))
+        });
+        let value = if reading.mixed {
+            ""
+        } else {
+            reading
+                .value
+                .as_ref()
+                .and_then(Json::as_str)
+                .unwrap_or("off")
+        };
+        let label = if reading.mixed {
+            "Mixed"
+        } else {
+            match value {
+                "os" => "OS sandbox",
+                "microvm" => "MicroVM",
+                _ => "Off",
+            }
+        };
+        let hosts = scope.read(|settings, project_id| {
+            Some(match effective(settings, project_id, ALLOWED_HOSTS) {
+                Some(value) if value.is_array() => value,
+                _ => json!([]),
+            })
+        });
+        let reason = checkouts
+            .iter()
+            .find_map(|member| {
+                store::with(engine, |s| {
+                    let state = s
+                        .project_row(&member.environment_id, &member.id)?
+                        .get("agentSandbox")?;
+                    let reason = state.get("reason")?.as_str()?;
+                    (state.get("on") == Some(&Json::Bool(true)) && !reason.is_empty())
+                        .then(|| reason.to_owned())
+                })
+            })
+            .unwrap_or_default();
+        json!({
+            "value": value,
+            "label": label,
+            "options": [
+                {"value": "off", "label": "Off"},
+                {"value": "os", "label": "OS sandbox"},
+                {"value": "microvm", "label": "MicroVM"},
+            ],
+            "mixed": reading.mixed,
+            "reason": reason,
+            "resettable": self.resettable(engine, SANDBOX, Json::from("off")),
+            "hosts": if hosts.mixed { json!([]) } else { hosts.value.unwrap_or(json!([])) },
+            "hostsMixed": hosts.mixed,
         })
     }
 
@@ -902,6 +1005,7 @@ impl ProjectSettings {
         for choice in CHOICES {
             published[choice.name] = self.choice_row(engine, choice);
         }
+        published["sandbox"] = self.sandbox_row(engine, &checkouts);
         if state == "ready" {
             published["note"] = "Can't find a setting? Keep this project picked above and hop to any other settings page.".into();
             // The icon of the first checkout whose environment is connected.
@@ -1010,6 +1114,15 @@ mod tests {
             effective(&settings, "", "defaultRuntimeMode"),
             Some(json!("auto"))
         );
+    }
+
+    #[test]
+    fn typed_hosts_split_on_commas_spaces_and_lines() {
+        assert_eq!(
+            parse_hosts(" example.com, *.example.org\nhost:8443  example.com ,"),
+            vec!["example.com", "*.example.org", "host:8443"]
+        );
+        assert!(parse_hosts("  , \n").is_empty());
     }
 
     #[test]

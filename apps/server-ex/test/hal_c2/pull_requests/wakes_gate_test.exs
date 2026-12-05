@@ -2,9 +2,11 @@ defmodule HalC2.PullRequests.WakesGateTest do
   @moduledoc """
   The user's switch for the wakes (`pullRequestWakesEnabled`) at
   `HalC2.PullRequests.Wakes.check/1` and in a sweep: while off — or while the
-  settings cannot say — news wakes nothing and is not marked heard, so
+  settings cannot say, or the MC has no automatic actions — news wakes nothing and is not marked heard, so
   turning the wakes back on tells it once; a switch turned off mid-sweep
-  applies from the next thread on.
+  applies from the next thread on. A link's host plugin
+  (`HalC2.PullRequests.host_plugin_on?/1`) gates it the same way, link by
+  link, news recorded before the plugin went off included.
   """
 
   use ExUnit.Case, async: false
@@ -49,6 +51,20 @@ defmodule HalC2.PullRequests.WakesGateTest do
     # The first snapshot is the baseline either way.
     assert Wakes.check("t1") == :quiet
     :ok
+  end
+
+  test "an MC without automatic actions wakes nothing and hears nothing" do
+    sync("failing")
+    Application.put_env(:hal_c2, :auto_actions, false)
+    on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
+
+    assert Wakes.check("t1") == :quiet
+    assert wakes() == []
+    assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
+
+    Application.delete_env(:hal_c2, :auto_actions)
+    assert Wakes.check("t1") == :woken
+    assert [%{"heard" => %{"checksState" => "failing"}}] = pull_requests()
   end
 
   test "while the settings cannot say, a check wakes nothing and hears nothing" do
@@ -149,6 +165,91 @@ defmodule HalC2.PullRequests.WakesGateTest do
     assert Wakes.check("t1") == :quiet
   end
 
+  test "a host plugin off holds its link's recorded news unheard, on again tells it once" do
+    start_host_plugins!()
+
+    dispatch(%{
+      "type" => "thread.pull-request-link.notify",
+      "host" => "github.com",
+      "repository" => "acme/app",
+      "number" => 12,
+      "notify" => ["checks"]
+    })
+
+    dispatch(%{
+      "type" => "thread.pull-request.link",
+      "host" => "codeberg.org",
+      "repository" => "acme/shop",
+      "number" => 7,
+      "url" => "https://codeberg.org/acme/shop/pulls/7",
+      "source" => "manual"
+    })
+
+    sync_forgejo("passing")
+    # The Forgejo link's first snapshot is its baseline.
+    assert Wakes.check("t1") == :quiet
+
+    # News of both links, recorded while both plugins are on; the GitHub
+    # plugin goes off before the thread is checked, as when its run ends.
+    sync("failing")
+    sync_forgejo("failing")
+    assert {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => "github"})
+
+    # Only the Forgejo link wakes the thread; the GitHub link and its
+    # subscription stay, its news still unheard.
+    assert Wakes.check("t1") == :woken
+    assert [wake] = wakes()
+    assert wake["text"] =~ "acme/shop#7"
+    refute wake["text"] =~ "acme/app#12"
+
+    links = pull_requests()
+    github = Enum.find(links, &(&1["repository"] == "acme/app"))
+    forgejo = Enum.find(links, &(&1["repository"] == "acme/shop"))
+    assert github["notify"] == ["checks"]
+    assert github["heard"]["checksState"] == "passing"
+    assert forgejo["heard"]["checksState"] == "failing"
+
+    assert {:ok, _} =
+             HalC2.Plugins.handle("enable", %{"id" => "github", "acceptPermissions" => []})
+
+    assert Wakes.check("t1") == :woken
+    assert [_, wake] = wakes()
+    assert wake["text"] =~ "acme/app#12"
+    assert Wakes.check("t1") == :quiet
+  end
+
+  # The real bundled host packages, as `host_plugin_gate_test.exs` starts them.
+  defp start_host_plugins! do
+    keys = [:bundled_plugins, :bundled_packages, :bundled_packages_dir]
+    saved = Map.new(keys, &{&1, Application.fetch_env(:hal_c2, &1)})
+
+    on_exit(fn ->
+      for {key, value} <- saved do
+        case value do
+          {:ok, value} -> Application.put_env(:hal_c2, key, value)
+          :error -> Application.delete_env(:hal_c2, key)
+        end
+      end
+    end)
+
+    Application.put_env(:hal_c2, :settings_check_ms, nil)
+    # The thread's provider too: with a plugin host running and no provider
+    # plugin, a wake's dispatch would be refused for that, not for a gate.
+    Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+    Application.put_env(:hal_c2, :bundled_packages, ["github", "forgejo"])
+
+    Application.put_env(
+      :hal_c2,
+      :bundled_packages_dir,
+      Path.expand("../../../../../plugins", __DIR__)
+    )
+
+    start_supervised!(HalC2.Plugins)
+    # A call behind the host's first scan: the bundled plugins are running.
+    _ = :sys.get_state(HalC2.Plugins)
+    :ok
+  end
+
   defp create_thread(id) do
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
@@ -171,26 +272,41 @@ defmodule HalC2.PullRequests.WakesGateTest do
         "host" => "github.com",
         "repository" => "acme/app",
         "number" => number,
-        "snapshot" => %{
-          "state" => "open",
-          "title" => "PR #{number}",
-          "isDraft" => false,
-          "updatedAt" => "2030-01-01T00:00:00Z",
-          "mergedAt" => nil,
-          "closedAt" => nil,
-          "checksState" => checks,
-          "mergeability" => "mergeable",
-          "activity" => nil,
-          "ownActivity" => nil,
-          "activities" => [],
-          "ownActivities" => [],
-          "mergeQueue" => nil,
-          "mergeQueueRemoval" => nil
-        },
+        "snapshot" => snapshot(checks, number),
         "stack" => nil
       },
       thread_id
     )
+  end
+
+  defp sync_forgejo(checks) do
+    dispatch(%{
+      "type" => "thread.pull-request-link.sync",
+      "host" => "codeberg.org",
+      "repository" => "acme/shop",
+      "number" => 7,
+      "snapshot" => snapshot(checks, 7),
+      "stack" => nil
+    })
+  end
+
+  defp snapshot(checks, number) do
+    %{
+      "state" => "open",
+      "title" => "PR #{number}",
+      "isDraft" => false,
+      "updatedAt" => "2030-01-01T00:00:00Z",
+      "mergedAt" => nil,
+      "closedAt" => nil,
+      "checksState" => checks,
+      "mergeability" => "mergeable",
+      "activity" => nil,
+      "ownActivity" => nil,
+      "activities" => [],
+      "ownActivities" => [],
+      "mergeQueue" => nil,
+      "mergeQueueRemoval" => nil
+    }
   end
 
   defp dispatch(command, thread_id \\ "t1") do

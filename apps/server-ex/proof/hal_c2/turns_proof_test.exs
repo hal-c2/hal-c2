@@ -170,6 +170,14 @@ defmodule HalC2.TurnsProofTest do
         "for tests: answers when a try at an unrecorded end fails or records; changes nothing",
       "HalC2.Orchestration.TurnWatch handle_info {:retry, _}" => @unrecorded,
       "HalC2.Orchestration.TurnWatch handle_info {:attempted, _, _}" => @unrecorded,
+      "HalC2.Orchestration.TurnWatch.watch_leftover/2" => @unrecorded,
+      "HalC2.Orchestration.TurnWatch.leftover_ended/3" => @unrecorded,
+      "HalC2.Orchestration.TurnWatch.leftover_recorded/2" => @unrecorded,
+      "HalC2.Orchestration.TurnWatch handle_call {:watch_leftover, _, _, _}" => @unrecorded,
+      "HalC2.Orchestration.TurnWatch handle_cast {:leftover_ended, _, _, _}" => @unrecorded,
+      "HalC2.Orchestration.TurnWatch handle_cast {:leftover_recorded, _, _}" => @unrecorded,
+      "HalC2.Orchestration.TurnWatch handle_info {:retry_leftover, _}" => @unrecorded,
+      "HalC2.Orchestration.TurnWatch handle_info {:leftover_attempted, _, _}" => @unrecorded,
       "HalC2.Codex.ThreadRuntime handle_call {:steer, _, _}" => @steer,
       "HalC2.Codex.ThreadRuntime handle_call {:respond, _, _}" => @items,
       "HalC2.Codex.ThreadRuntime handle_call {:rollback, _}" =>
@@ -195,6 +203,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWatch.start_link/1" =>
         "starts the process TurnWatch's rules run in",
       "HalC2.Orchestration.IdleSessions.start_link/1" => "starts the timer the idle rules run on",
+      "HalC2.Orchestration.IdleSessions.settle_quiet_tasks/0" =>
+        "the periodic check's settling of delegated tasks, public for the delegation property; it ends no run and releases no session, and proof/models/delegation.maude has it as sweep",
       "HalC2.Orchestration.Recovery.leaving/1" =>
         "stands in for :init stopping in a test; stopping?/0 is abstracted",
       "HalC2.Orchestration.Recovery.start_reattach/0" =>
@@ -214,6 +224,8 @@ defmodule HalC2.TurnsProofTest do
         "a runtime stopping with the MC leaves its turn to Recovery, as restart's wipe does",
       "HalC2.Orchestration.Recovery.cut_off?/1" =>
         "reads whether a restart ended an item; changes nothing, and no run's status turns on it",
+      "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>
+        "ends the background items a finished run left marked running once no provider process is left to run them; no run's status changes",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>
         "checks a continuation is still wanted when its effect runs; one sent is a message as dispatch/1 has it, one not wanted sends nothing"
     },

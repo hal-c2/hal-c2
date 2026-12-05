@@ -211,6 +211,15 @@ impl McHandle {
         });
     }
 
+    /// Renews the access token (`/api/auth/session/renew`), within the
+    /// attempt's timeout. Answered by a [`McEvent::Reply`] for `id`.
+    pub fn renew(&self, id: u64) {
+        self.send(Command::Http {
+            id,
+            request: HttpCall::Renew,
+        });
+    }
+
     /// GETs `path` of the MC's origin (its HTTP API, as `/api/auth/session`),
     /// with the access token. Answered by a [`McEvent::Reply`] for `id`.
     pub fn get(&self, id: u64, path: impl Into<String>) {

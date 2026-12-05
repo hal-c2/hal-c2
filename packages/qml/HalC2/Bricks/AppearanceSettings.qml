@@ -1,14 +1,16 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
-import QtQuick.Dialogs
 import QtQuick.Layouts
 import HalC2.Shell
 import "js/settingsRows.js" as Rows
 
 // Settings → Appearance, natively: the appearance mode and theme this device
-// draws with (Themes), its own themes (created, edited, duplicated and
-// removed here), and the interface, font and motion rows.
+// draws with (Themes), its own themes, and the interface, font and motion
+// rows. Picking a theme is HAL-C2's own; making one is the Theme editor
+// plugin's, so creating, editing, duplicating, importing, exporting and
+// removing show only while it runs on an environment — and lead to turning
+// it on while it is installed but off.
 SettingsPage {
     id: page
 
@@ -17,6 +19,21 @@ SettingsPage {
     rows: Rows.appearance
 
     readonly property color muted: Theme.palette.color("inkTertiary", "#a1a1aa")
+    // The Theme editor plugin where an environment has it (one that runs
+    // first), and whether its part over the window has loaded: the editor
+    // is that part, so a plugin running without it edits nothing.
+    readonly property var themeEditorPlugin: {
+        let found = null;
+        for (const environment of Shell.state.mcPlugins?.environments ?? []) {
+            const plugin = (environment.plugins ?? []).find(each => each.id === "theme-editor");
+            if (plugin && plugin.status === "running")
+                return plugin;
+            found = found ?? plugin ?? null;
+        }
+        return found;
+    }
+    readonly property bool themeEditorReady: (Shell.state.mcPlugins?.slots ?? []).some(part => part.pluginId === "theme-editor" && part.slot === "window.overlays")
+    readonly property bool themeEditorFailed: !themeEditorReady && themeEditorPlugin !== null && themeEditorPlugin.status === "running" && (themeEditorPlugin.filesError ?? "").length > 0
     // The collection variants picked to remove together.
     property var selected: []
     // Whether any theme row has Edit and Remove: every row then keeps their
@@ -253,6 +270,7 @@ SettingsPage {
 
         ShellButton {
             objectName: "newTheme"
+            visible: page.themeEditorReady
             iconName: "plus"
             text: qsTr("New theme")
             onClicked: {
@@ -266,11 +284,22 @@ SettingsPage {
 
         ShellButton {
             objectName: "importTheme"
+            visible: page.themeEditorReady
             text: qsTr("Import theme")
             onClicked: {
                 Themes.clearImport();
-                importer.open();
+                Themes.importOpen = true;
             }
+        }
+
+        // Installed but off, or on without its part: say where editing went
+        // instead of hiding it. The plugin's page says why and can restart it.
+        ShellButton {
+            objectName: "themeEditorOff"
+            visible: !page.themeEditorReady && page.themeEditorPlugin !== null && (page.themeEditorPlugin.status !== "running" || page.themeEditorFailed)
+            text: page.themeEditorFailed ? qsTr("Edit themes… (the Theme editor did not load)") : qsTr("Edit themes… (turn on the Theme editor plugin)")
+            Accessible.name: qsTr("Edit themes")
+            onClicked: Shell.dispatch("settings.navigate", { to: "/settings/plugin/" + page.themeEditorPlugin.environment + "/theme-editor" })
         }
     }
 
@@ -293,6 +322,7 @@ SettingsPage {
             id: standardCopy
 
             objectName: "duplicate:hal-c2"
+            visible: page.themeEditorReady
             subtle: true
             iconName: "copy"
             Accessible.name: qsTr("Duplicate %1").arg(qsTr("HAL-C2"))
@@ -304,7 +334,7 @@ SettingsPage {
         // The room of the buttons it lacks (Export, and Edit and Remove when
         // a row has them), so its Duplicate is in the other rows' column.
         Repeater {
-            model: page.anyCustom ? 3 : 1
+            model: page.themeEditorReady ? (page.anyCustom ? 3 : 1) : 0
 
             delegate: Item {
                 objectName: "slot"
@@ -331,7 +361,7 @@ SettingsPage {
             // A collection's variants are picked to remove several at once.
             ShellCheckBox {
                 objectName: "select:" + themeRow.modelData.id
-                visible: themeRow.custom && themeRow.modelData.collection.length > 0
+                visible: page.themeEditorReady && themeRow.custom && themeRow.modelData.collection.length > 0
                 checked: page.selected.indexOf(themeRow.modelData.id) >= 0
                 Accessible.name: qsTr("Select %1").arg(themeRow.modelData.label)
                 onToggled: page.selected = checked ? page.selected.concat([themeRow.modelData.id]) : page.selected.filter(id => id !== themeRow.modelData.id)
@@ -362,6 +392,7 @@ SettingsPage {
 
             ShellButton {
                 objectName: "duplicate:" + themeRow.modelData.id
+                visible: page.themeEditorReady
                 subtle: true
                 iconName: "copy"
                 Accessible.name: qsTr("Duplicate %1").arg(themeRow.modelData.label)
@@ -373,7 +404,8 @@ SettingsPage {
             // Only a theme of one's own is edited or removed; the others
             // keep the room while one shows, so the columns hold.
             ShellButton {
-                visible: themeRow.custom || page.anyCustom
+                objectName: "edit:" + themeRow.modelData.id
+                visible: page.themeEditorReady && (themeRow.custom || page.anyCustom)
                 opacity: themeRow.custom ? 1 : 0
                 enabled: themeRow.custom
                 Accessible.ignored: !themeRow.custom
@@ -387,20 +419,18 @@ SettingsPage {
 
             ShellButton {
                 objectName: "export:" + themeRow.modelData.id
+                visible: page.themeEditorReady
                 subtle: true
                 iconName: "download"
                 Accessible.name: qsTr("Export %1").arg(themeRow.modelData.label)
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Export")
-                onClicked: {
-                    exporter.themeId = themeRow.modelData.id;
-                    exporter.currentFile = exporter.currentFolder + "/" + themeRow.modelData.id + ".json";
-                    exporter.open();
-                }
+                onClicked: Themes.exportId = themeRow.modelData.id
             }
 
             ShellButton {
-                visible: themeRow.custom || page.anyCustom
+                objectName: "remove:" + themeRow.modelData.id
+                visible: page.themeEditorReady && (themeRow.custom || page.anyCustom)
                 opacity: themeRow.custom ? 1 : 0
                 enabled: themeRow.custom
                 Accessible.ignored: !themeRow.custom
@@ -416,7 +446,7 @@ SettingsPage {
 
     ShellButton {
         objectName: "removeSelected"
-        visible: page.selected.length > 0
+        visible: page.themeEditorReady && page.selected.length > 0
         tint: Theme.palette.color("errorForeground", "#ef4444")
         text: qsTr("Remove selected (%1)").arg(page.selected.length)
         onClicked: {
@@ -471,21 +501,4 @@ SettingsPage {
         }
     }
 
-    ThemeImportDialog {
-        id: importer
-
-        parent: Overlay.overlay
-    }
-
-    FileDialog {
-        id: exporter
-
-        property string themeId: ""
-
-        title: qsTr("Export theme")
-        fileMode: FileDialog.SaveFile
-        nameFilters: [qsTr("Theme files (*.json)")]
-        defaultSuffix: "json"
-        onAccepted: Themes.exportTheme(themeId, selectedFile.toString().replace(/^file:\/\//, ""))
-    }
 }

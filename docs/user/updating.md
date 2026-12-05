@@ -81,6 +81,10 @@ Builds you made yourself, or started with `HAL_C2_DISABLE_AUTO_UPDATE=1`, do not
 themselves; **Settings → General** and **Check for Updates** say why. On an Apple Silicon Mac running the
 Intel build, the next update installs the Apple Silicon build.
 
+The app installs only an update signed with the HAL-C2 release key, and on macOS
+only an app signed by the same Apple developer team as the build you run. It refuses
+anything else and keeps the version you have.
+
 ## Update from your phone
 
 On the phone, open **Settings → Maintenance**. It lists the MC you paired with and

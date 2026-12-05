@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Fails unless <sha> passed what a release stands on:
+# - ci.yml's main check: a push to main runs only `MC check`, so the rest
+#   (properties, scenarios, proofs) is the scheduled or dispatched ci.yml run
+#   on main. Every such run on <sha> must have succeeded, and there must be
+#   one: a check that finds nothing new since `verified` passes without
+#   testing, so an earlier failure on the same commit still counts. The main
+#   check tests the commits since `verified`, `MC check` and its
+#   proof-coverage check among them whenever the MC changed;
+# - every desktop-ljos.yml job, its scenario shards included. A shard added
+#   there must be added here, or a release never sees it; one removed there
+#   fails here as never run.
+# A workflow that never ran on the commit (desktop-ljos runs only on its
+# paths, so dispatch it on the release commit first) counts as missing, not
+# as passed.
+set -euo pipefail
+
+sha="${1:?usage: release-required-checks.sh <sha>}"
+repo="${GITHUB_REPOSITORY:?release-required-checks: GITHUB_REPOSITORY is unset}"
+
+required=(
+  "Format"
+  "Clippy"
+  "QML compile check"
+  "Unit and hub tests"
+  "Features (navigation)"
+  "Features (settings)"
+  "Features (threads)"
+  "Features (composer)"
+  "Features (timeline)"
+)
+
+# The newest run of each name on the commit (a re-run supersedes the old one).
+runs="$(gh api --paginate "repos/$repo/commits/$sha/check-runs?per_page=100" \
+  --jq '.check_runs[] | [.id, .name, .status, (.conclusion // "")] | @tsv' |
+  sort -k2,2 -k1,1n |
+  awk -F '\t' '{ line[$2] = $0 } END { for (name in line) print line[name] }')"
+
+status=0
+
+main_checks="$(gh api --paginate "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&per_page=100" \
+  --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | [.id, .status, (.conclusion // "")] | @tsv')"
+if [[ -z "$main_checks" ]]; then
+  echo "release-required-checks: no main check ran on $sha; dispatch ci.yml on main (gh workflow run ci.yml --ref main) once it is main's head" >&2
+  status=1
+elif printf '%s\n' "$main_checks" | awk -F '\t' '$2 != "completed" || $3 != "success"' | grep -q .; then
+  echo "release-required-checks: a main check on $sha did not pass:" >&2
+  printf '%s\n' "$main_checks" | awk -F '\t' '$2 != "completed" || $3 != "success" { print "  run " $1 ": " $2 "/" $3 }' >&2
+  status=1
+fi
+
+for name in "${required[@]}"; do
+  row="$(printf '%s\n' "$runs" | awk -F '\t' -v name="$name" '$2 == name')"
+  if [[ -z "$row" ]]; then
+    echo "release-required-checks: '$name' never ran on $sha" >&2
+    status=1
+    continue
+  fi
+  run_status="$(printf '%s' "$row" | cut -f3)"
+  conclusion="$(printf '%s' "$row" | cut -f4)"
+  if [[ "$run_status" != completed || "$conclusion" != success ]]; then
+    echo "release-required-checks: '$name' on $sha is $run_status/${conclusion:-none}, not completed/success" >&2
+    status=1
+  fi
+done
+
+exit "$status"

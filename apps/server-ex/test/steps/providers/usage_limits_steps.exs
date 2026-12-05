@@ -702,7 +702,7 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   end
 
   step "a reset credit cannot be redeemed on the disabled Codex account", context do
-    drain_hub()
+    settle_hub()
 
     context =
       consume(context, %{
@@ -712,7 +712,16 @@ defmodule HalC2.Steps.Providers.UsageLimits do
       })
 
     assert {:error, "The Codex hub account is missing or disabled.", _} = context.reply
-    refute_received {:hub, "/v0/management/api-call", _}
+
+    # Only the redemption POST would prove the credit was forwarded; a usage
+    # read (a GET) landing here is the MC refreshing its snapshots, not this.
+    refute_received {:hub, "/v0/management/api-call",
+                     %{
+                       "method" => "POST",
+                       "url" =>
+                         "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
+                     }}
+
     context
   end
 
@@ -1037,12 +1046,21 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   end
 
   step "the user uses a reset credit naming an account the hub does not list", context do
-    drain_hub()
+    settle_hub()
     consume(context, %{"sourceId" => context.hub.id, "accountId" => "ghost", "creditId" => "c1"})
   end
 
+  # "Nothing upstream" is about the redemption: a usage read the MC makes for its
+  # own snapshots is a GET, and one landing here must not fail this. What must
+  # never reach the hub is the redemption POST for the unlisted account.
   step "the MC sends nothing to the hub's upstream", context do
-    refute_received {:hub, "/v0/management/api-call", _}
+    refute_received {:hub, "/v0/management/api-call",
+                     %{
+                       "method" => "POST",
+                       "url" =>
+                         "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
+                     }}
+
     context
   end
 
@@ -1299,6 +1317,17 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     after
       0 -> :ok
     end
+  end
+
+  # Waits out the hub reads and redemptions the source service already queued,
+  # then drops what they sent this scenario. Reads and redemptions run one at a
+  # time in that process, so the state call is answered only after them, and
+  # the hub reported each request here before it answered it. A bare drain
+  # races a read still in flight: its requests land after the drain and look
+  # like traffic from whatever the step does next.
+  defp settle_hub do
+    :sys.get_state(HalC2.UsageLimitSources, 120_000)
+    drain_hub()
   end
 
   # --- Grok, Cursor and OpenCode Go ------------------------------------------------

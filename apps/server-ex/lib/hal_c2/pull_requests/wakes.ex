@@ -24,8 +24,15 @@ defmodule HalC2.PullRequests.Wakes do
   between restarts, its table gone, the read reports `:unavailable` and this
   process holds what it last heard and wakes nothing until it watches again,
   for the same reason: watching again sweeps if they are on, so nothing is
-  lost. Syncing is not gated: links stay fresh for the
-  UI, and a delegated child's handover still runs.
+  lost. Each link's host plugin (`HalC2.PullRequests.host_plugin_on?/1`) gates
+  it the same way, link by link: while that host's bundled plugin is off, the
+  link's news — news recorded before it was turned off included — wakes nothing
+  and is not marked heard, so turning the plugin back on tells it at the next
+  check; the link and its subscription stay. Sync is not gated by the wakes
+  switch: links stay fresh for the UI, and a delegated child's handover still
+  runs. A host whose plugin is off answers no summaries, so its links are not
+  synced then (`HalC2.PullRequests.summaries/1`); this gate is what stops the
+  news synced before it went off.
   Unlinking drops the link and what it heard.
   A link's `notify` (`subscribed/1`) names the kinds of news that wake its thread;
   news of another kind is heard without telling, so subscribing again later does
@@ -184,7 +191,12 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
-  defp wakes_on?, do: known_wakes() == true
+  # An MC started without automatic actions (`HAL_C2_MC_NO_AUTO_ACTIONS`)
+  # wakes nothing either, whatever the switch: a wake starts a real agent,
+  # which is exactly what such an MC — a scratch copy of real data, say —
+  # must never do. Its news waits unheard, as with the switch off.
+  defp wakes_on?,
+    do: Application.get_env(:hal_c2, :auto_actions, true) and known_wakes() == true
 
   defp check_all(known) do
     for {{_mc, id}, {"thread", row}} <-
@@ -211,10 +223,15 @@ defmodule HalC2.PullRequests.Wakes do
     handing_over? = away? and row["activityRunStatus"] == nil and delegated?(row)
     # While the user has wakes off (or the settings cannot say), news is
     # never due (a new link's baseline and a handover still are): it
-    # waits, unheard, for them to come back on.
+    # waits, unheard, for them to come back on. A link whose host plugin
+    # is off is due the same way, for its host to come back on.
+    links = Links.visible(row["pullRequests"] || [])
+    gates = host_gates_of(links)
 
     row["deletedAt"] == nil and
-      Enum.any?(Links.visible(row["pullRequests"] || []), fn link ->
+      Enum.any?(links, fn link ->
+        host_off? = not host_on?(gates, link)
+
         case {link["heard"], link["snapshot"]} do
           {_, nil} ->
             false
@@ -225,7 +242,7 @@ defmodule HalC2.PullRequests.Wakes do
           _ when handing_over? ->
             true
 
-          _ when waiting? or not enabled? ->
+          _ when waiting? or not enabled? or host_off? ->
             false
 
           {heard, snapshot} ->
@@ -241,7 +258,8 @@ defmodule HalC2.PullRequests.Wakes do
   switch is read for this check (`gate/1`): a caller without the wakes process
   takes the settings' word now, the wakes process itself checks with what it
   last heard, and while the settings cannot say either way nothing is woken,
-  so a settings restart cannot briefly turn the wakes on.
+  so a settings restart cannot briefly turn the wakes on. Each link's host
+  plugin gate is read for this check too (`host_gates/1`).
   """
   def check(thread_id), do: check(thread_id, nil)
 
@@ -249,11 +267,12 @@ defmodule HalC2.PullRequests.Wakes do
     # Read inside this thread's check, not once for the sweep or batch it came
     # with: a switch turned off meanwhile applies from this thread on.
     enabled? = gate(known)
+    gates = host_gates(thread_id)
 
     HalC2.Streams.transact(thread_id, :thread, fn state ->
       case StreamState.get(state, "thread")[thread_id] do
         nil -> {[], :quiet}
-        thread -> decide(state, thread_id, thread, enabled?)
+        thread -> decide(state, thread_id, thread, enabled?, gates)
       end
     end)
     |> case do
@@ -268,7 +287,48 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
-  defp decide(state, thread_id, thread, enabled?) do
+  # The host plugin gate for each served kind among a thread's links, read
+  # before its transact as the user's switch is (`gate/1`), so the decision
+  # itself stays pure. The peek only names the kinds to ask for: a link added
+  # after it is absent from the map and heard as on (`host_on?/2`), and its
+  # first snapshot is only a baseline, so no news of it can be told until a
+  # later check reads the gate with the link there.
+  defp host_gates(thread_id) do
+    HalC2.Streams.read(thread_id, fn state ->
+      case StreamState.get(state, "thread")[thread_id] do
+        nil -> %{}
+        thread -> host_gates_of(Links.of(thread))
+      end
+    end)
+  end
+
+  defp host_gates_of(links),
+    do: HalC2.PullRequests.host_plugin_gates(Enum.map(links, &%{kind: link_kind(&1)}))
+
+  # A kind absent from a `host_plugin_gates/1` map has no plugin serving
+  # it, so it stays always-on.
+  defp host_on?(gates, link), do: Map.get(gates, link_kind(link), true)
+
+  # The host kind a link's gate is asked for: its host's kind, with a Forgejo
+  # server `host_kind/1` cannot name from the hostname alone read off the
+  # link's `/pulls/` URL, as `forgejo?/2` has it. A link that names no host
+  # (an old stored one) takes it from its URL; one that names neither is
+  # no package's, and always on.
+  defp link_kind(link) do
+    host = link_host(link)
+    if forgejo?(host, link["url"]), do: "forgejo", else: HalC2.PullRequests.host_kind(host)
+  end
+
+  defp link_host(%{"host" => host}) when is_binary(host) and host != "", do: host
+
+  defp link_host(link) do
+    case Links.parse_change_request_url(link["url"]) do
+      %{host: host} -> host
+      _ -> link["host"]
+    end
+  end
+
+  defp decide(state, thread_id, thread, enabled?, gates) do
     links = Links.of(thread)
     runs = StreamState.list(state, "run")
     idle? = not Enum.any?(runs, &(&1["status"] in @busy))
@@ -278,7 +338,7 @@ defmodule HalC2.PullRequests.Wakes do
       away?(thread) or not enabled? or
         (delegated?(thread) and Delegation.quiet?(state))
 
-    {quiet, told, news} = hear(links, away?, idle?, runs)
+    {quiet, told, news} = hear_links(links, away?, idle?, runs, gates)
 
     cond do
       news == [] ->
@@ -312,13 +372,17 @@ defmodule HalC2.PullRequests.Wakes do
   What a thread hears of `links`: `{quiet, told, news}`, the links as they are with
   everything heard that needs no telling, as they are once the news is told too, and
   the news as `[{link, changes}]`. Away (settled or archived), a thread hears nothing
-  but a new link's baseline; busy, news waits. `runs` are the thread's, for
-  `changes/3`.
+  but a new link's baseline; busy, news waits; a link whose host plugin is off
+  hears nothing but its baseline either, its news left unheard for when the
+  plugin is on again. `runs` are the thread's, for `changes/3`.
   """
-  def hear(links, away?, idle?, runs \\ []) do
+  def hear(links, away?, idle?, runs \\ []),
+    do: hear_links(links, away?, idle?, runs, host_gates_of(links))
+
+  defp hear_links(links, away?, idle?, runs, gates) do
     {quiet, told, news} =
       Enum.reduce(links, {[], [], []}, fn link, {quiet, told, news} ->
-        case hear_link(link, away?, idle?, runs) do
+        case hear_link(link, away?, idle?, runs, gates) do
           {link, []} -> {[link | quiet], [link | told], news}
           {next, changes} -> {[link | quiet], [next | told], [{link, changes} | news]}
         end
@@ -327,7 +391,7 @@ defmodule HalC2.PullRequests.Wakes do
     {Enum.reverse(quiet), Enum.reverse(told), Enum.reverse(news)}
   end
 
-  defp hear_link(link, away?, idle?, runs) do
+  defp hear_link(link, away?, idle?, runs, gates) do
     heard = link["heard"]
     snapshot = link["snapshot"]
 
@@ -338,7 +402,7 @@ defmodule HalC2.PullRequests.Wakes do
       heard == nil ->
         {Map.put(link, "heard", baseline(snapshot)), []}
 
-      away? ->
+      away? or not host_on?(gates, link) ->
         {link, []}
 
       true ->

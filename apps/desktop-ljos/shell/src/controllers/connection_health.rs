@@ -346,7 +346,7 @@ impl Controller for ConnectionHealth {
             me: init.me,
             mc: init.mc,
             active: false,
-            client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            client_version: crate::APP_VERSION.to_owned(),
             network: Network::default(),
             pairing_client: Client {
                 label: "HAL-C2 desktop".into(),

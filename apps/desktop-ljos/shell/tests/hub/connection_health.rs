@@ -434,9 +434,9 @@ fn versions_compare_by_core_and_nightlies_whole() {
 fn the_shell_is_not_ahead_of_the_mc_it_ships_with() {
     let mc = include_str!("../../../../server-ex/VERSION").trim();
     assert!(
-        !server_behind(env!("CARGO_PKG_VERSION"), mc),
+        !server_behind(hal_c2_shell::APP_VERSION, mc),
         "the shell ({}) is ahead of the MC ({mc})",
-        env!("CARGO_PKG_VERSION")
+        hal_c2_shell::APP_VERSION
     );
 }
 

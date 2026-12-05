@@ -4881,6 +4881,30 @@
               "constant": false,
               "group": false,
               "notify": "importConflictsChanged"
+            },
+            {
+              "name": "importOpen",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "importOpenChanged"
+            },
+            {
+              "name": "exportId",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": false,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "exportIdChanged"
             }
           ],
           "signals": [],

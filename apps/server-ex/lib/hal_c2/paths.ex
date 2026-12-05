@@ -83,6 +83,29 @@ defmodule HalC2.Paths do
   end
 
   @doc """
+  Creates an empty file at `path`, readable by its owner alone, unless one is there.
+  A file that is there is left as it is, never truncated, so of two writers that both
+  find `path` missing, the second does not erase what the first appended.
+  """
+  # Callers name a file in this MC's own directories.
+  # sobelow_skip ["Traversal.FileModule"]
+  def create_private!(path) do
+    # :exclusive refuses a file already at `path`, so only the writer that created it
+    # sets its mode.
+    case File.open(path, [:write, :exclusive]) do
+      {:ok, file} ->
+        File.close(file)
+        File.chmod!(path, 0o600)
+
+      {:error, :eexist} ->
+        :ok
+
+      {:error, reason} ->
+        raise File.Error, reason: reason, action: "create file", path: path
+    end
+  end
+
+  @doc """
   Replaces the file at `path` with `content` and `mode`, through a new file beside
   it renamed over it: a reader, or a crash, sees the old file or the new one whole,
   and a link at `path` is replaced rather than written through. The new file is

@@ -1251,10 +1251,12 @@ defmodule HalC2.Plugins do
     dir = Path.join(HalC2.Paths.data_dir(), "plugins")
 
     # Watchers of the last run stay registered, and its providers stay the answer
-    # until this run's first scan replaces them. The providers table is made in
-    # `sync/1`, not here: its being there is what says the host has scanned
-    # (`rows/0`), and an empty one made at start read as having no agents, so a
-    # thread move to this MC was refused while the host came back.
+    # until this run's first scan replaces them (`sync/1` drops the keys it does
+    # not re-register): a reader in the restart window sees the agents that were
+    # there, not none. The providers table is made in `sync/1`, not here: its
+    # being there is what says the host has scanned (`rows/0`), and an empty one
+    # made at start read as having no agents, so a thread move to this MC was
+    # refused while the host came back.
     claimed = HalC2.Heir.claim(@heir, [@watchers, @providers])
 
     if @watchers not in claimed,
@@ -2122,6 +2124,10 @@ defmodule HalC2.Plugins do
           {:ok, Code.compile_file(file)}
         rescue
           e -> {:error, Exception.message(e)}
+        catch
+          # A module body or macro that throws or exits as it compiles is a
+          # package that does not load, not a reason to take the host down.
+          kind, reason -> {:error, Exception.format_banner(kind, reason)}
         end
       end)
 
@@ -2658,7 +2664,9 @@ defmodule HalC2.Plugins do
   defp config(id), do: get_in(HalC2.Settings.settings(), ["plugins", id]) || %{}
 
   # `:ok`, or the settings document's `{:error, error}` when it refuses the save (a
-  # settings.json it cannot read): nothing is saved then.
+  # settings.json it cannot read): nothing is saved then. Settings between a crash
+  # and its restart refuses the same way: the toggle is answered with that error
+  # and the host keeps running, instead of the `noproc` exit taking it down too.
   defp update_config(id, fun) do
     {settings, version} = HalC2.Settings.get()
     plugins = settings["plugins"] || %{}
@@ -2669,6 +2677,15 @@ defmodule HalC2.Plugins do
       {:error, :stale} -> update_config(id, fun)
       {:error, error} -> {:error, error}
     end
+  catch
+    :exit, {:noproc, _} ->
+      {:error,
+       %{
+         "_tag" => "ServerSettingsError",
+         "settingsPath" => Path.join(HalC2.Paths.config_dir(), "settings.json"),
+         "operation" => "write",
+         "message" => "Settings are not running right now, so this change was not saved."
+       }}
   end
 
   # Each accepted save moves the plugin's `settingsRevision` on, kept with its settings

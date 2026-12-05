@@ -50,6 +50,7 @@ ShellBadge 1.0 ShellBadge.qml
 ShellButton 1.0 ShellButton.qml
 ShellCard 1.0 ShellCard.qml
 ShellIcon 1.0 ShellIcon.qml
+StatusIcon 1.0 StatusIcon.qml
 QrCode 1.0 QrCode.qml
 ShellSplitButton 1.0 ShellSplitButton.qml
 ShellChevron 1.0 ShellChevron.qml
@@ -81,9 +82,6 @@ ProjectActionsSettings 1.0 ProjectActionsSettings.qml
 SettingsBreadcrumb 1.0 SettingsBreadcrumb.qml
 GeneralSettings 1.0 GeneralSettings.qml
 AppearanceSettings 1.0 AppearanceSettings.qml
-ThemeEditor 1.0 ThemeEditor.qml
-ThemeImportDialog 1.0 ThemeImportDialog.qml
-ThemeInspector 1.0 ThemeInspector.qml
 TurnRequests 1.0 TurnRequests.qml
 ProjectRemovalDialog 1.0 ProjectRemovalDialog.qml
 ProjectRenameDialog 1.0 ProjectRenameDialog.qml

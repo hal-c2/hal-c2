@@ -459,13 +459,35 @@ step("the provider reported a command as completed", async (ctx: TurnWorld) => {
   await addItem(ctx, "command_execution", { input: "cat src/x.ts", status: "completed" });
 });
 
+step("the provider reported a command as completed with exit code 0", async (ctx: TurnWorld) => {
+  await startRun(ctx);
+  await addItem(ctx, "command_execution", {
+    input: "cat src/x.ts",
+    status: "completed",
+    exitCode: 0,
+  });
+});
+
 step("the command's output says {string}", async (ctx: TurnWorld, output: string) => {
   const { items } = await turns(ctx);
   const call = items.at(-1)!;
   call.output = output;
   // The MC reads the output when the command finishes (turn_writer.ex), as legacy
-  // toolOutputIndicatesFailure did: an exit code of 0 is not a failure.
-  if (!/exit code 0\b/.test(output)) call.outputIndicatesFailure = true;
+  // toolOutputIndicatesFailure did: an exit code of 0 is not a failure, reported
+  // (upstream #23351) or merely mentioned in the output.
+  if (call.exitCode !== 0 && !/exit code 0\b/.test(output)) call.outputIndicatesFailure = true;
+  await addItem(ctx, "assistant_message", { text: "Done." });
+  await settleRun(ctx, "completed", 30);
+});
+
+// A regex, not {string}: a command can itself hold quoted text (`rg "ENOENT"`).
+step(/^the command's command says "(.*)"$/, async (ctx: TurnWorld, raw: string) => {
+  const command = raw.replaceAll('\\"', '"');
+  const { items } = await turns(ctx);
+  const call = items.at(-1)!;
+  // The MC scans the output for failure text, never the command itself, so a
+  // command that merely mentions a failure keeps its reported exit code.
+  call.input = command;
   await addItem(ctx, "assistant_message", { text: "Done." });
   await settleRun(ctx, "completed", 30);
 });

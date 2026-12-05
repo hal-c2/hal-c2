@@ -67,52 +67,47 @@ defmodule HalC2.UsageLimitSources do
   key into that non-secret setting either. Sealed keys are never removed
   here: dropping the legacy key is the migration's move into the plugin,
   and adoption still needs the file. This goes away with the legacy key.
+
+  Returns the settings to store, whether a key changed (which the stored
+  document alone cannot show), and the pending secret-file changes sealing
+  calls for, as `HalC2.ProviderSecrets.seal/2` does: sealing itself writes
+  no key.
   """
   def seal_keys(next, _current) do
-    {next, changed} = seal_at(next, ["usageLimitSources"])
+    {next, changed, pending} = seal_at(next, ["usageLimitSources"])
 
-    {next, legacy_changed} =
+    {next, legacy_changed, legacy_pending} =
       seal_at(next, ["plugins", "cliproxyapi", "settings", "legacyHubs"])
 
-    {next, changed or legacy_changed}
+    {next, changed or legacy_changed, Map.merge(pending, legacy_pending)}
   end
 
   defp seal_at(settings, path) do
     case fetch_path(settings, path) do
       %{} = sources ->
-        {sealed, changed} =
-          Enum.map_reduce(sources, false, fn
-            {id, %{"managementKey" => key} = source}, _
+        {sealed, {changed, pending}} =
+          Enum.map_reduce(sources, {false, %{}}, fn
+            {id, %{"managementKey" => key} = source}, {_changed, pending}
             when is_binary(key) and key != "" and key != @marker ->
-              write_key(id, key)
-              {{id, Map.put(source, "managementKey", @marker)}, true}
+              {{id, Map.put(source, "managementKey", @marker)},
+               {true, Map.put(pending, key_path(id), key)}}
 
-            entry, changed ->
-              {entry, changed}
+            entry, acc ->
+              {entry, acc}
           end)
 
         if changed,
-          do: {put_in(settings, path, Map.new(sealed)), true},
-          else: {settings, false}
+          do: {put_in(settings, path, Map.new(sealed)), true, pending},
+          else: {settings, false, pending}
 
       _ ->
-        {settings, false}
+        {settings, false, %{}}
     end
   end
 
   defp fetch_path(value, []), do: value
   defp fetch_path(%{} = map, [key | rest]), do: fetch_path(map[key], rest)
   defp fetch_path(_other, _path), do: nil
-
-  defp write_key(id, key) do
-    path = key_path(id)
-    File.mkdir_p!(Path.dirname(path))
-    File.chmod!(Path.dirname(path), 0o700)
-    tmp = path <> ".tmp"
-    File.write!(tmp, key)
-    File.chmod!(tmp, 0o600)
-    File.rename!(tmp, path)
-  end
 
   defp key_path(id),
     do:

@@ -267,6 +267,19 @@ fn toast_items(world: &World) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// A toast offers the action `label`.
+pub fn offered_in_toast(world: &mut World, label: &str) -> Outcome {
+    world.sync()?;
+    for toast in toast_items(world) {
+        for action in at(&toast, "actions").as_array().into_iter().flatten() {
+            if text(&action["label"]) == label {
+                return Ok(());
+            }
+        }
+    }
+    fail!("the toasts are {}", show(&Value::Array(toast_items(world))))
+}
+
 /// The rows of Settings → General's "Legacy features", which starts folded:
 /// opened when `key`'s row is not shown yet.
 fn show_legacy_row(world: &mut World, key: &str) -> Outcome {
@@ -856,15 +869,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("the user is offered {Q}"), |world, c, _| {
-        world.sync()?;
-        for toast in toast_items(world) {
-            for action in at(&toast, "actions").as_array().into_iter().flatten() {
-                if text(&action["label"]) == c[0] {
-                    return Ok(());
-                }
-            }
-        }
-        fail!("the toasts are {}", show(&Value::Array(toast_items(world))))
+        offered_in_toast(world, &c[0])
     });
     steps.step(
         &format!("the user chooses {Q} and confirms"),

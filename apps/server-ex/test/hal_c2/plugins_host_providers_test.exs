@@ -50,6 +50,22 @@ defmodule HalC2.PluginsHostProvidersTest do
     Map.new(providers, &{&1["instanceId"], &1})
   end
 
+  test "the providers of the last run stay listed while a restarted host rescans" do
+    assert %{"codex" => _, "claudeAgent" => _} = listed()
+
+    :ok = Supervisor.terminate_child(HalC2.Plugins.Supervisor, HalC2.Plugins)
+
+    # The host is down and nothing has rescanned yet: its registrations are
+    # held by the heir, so a reader still sees the agents that were there.
+    drivers = HalC2.Plugins.providers() |> Enum.map(& &1["driver"]) |> MapSet.new()
+    assert "codex" in drivers
+    assert "claudeAgent" in drivers
+
+    {:ok, _} = Supervisor.restart_child(HalC2.Plugins.Supervisor, HalC2.Plugins)
+    _ = HalC2.Plugins.installed()
+    assert %{"codex" => _, "claudeAgent" => _} = listed()
+  end
+
   test "a user-named instance says which driver runs it, by the name the user gave it" do
     assert %{
              "codex" => %{"driverKind" => "codex"},

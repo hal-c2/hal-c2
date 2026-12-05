@@ -19,6 +19,9 @@ folder to install it, or start your own from one of them.
 | [observability](observability/)       | Monitor your own HAL-C2: a resource monitor page, and OTLP export of client trace spans to a collector of yours.                                                     | trace spans, resource samples                                 |
 | [dictation](dictation/)               | Voice input: a microphone beside the composer, and this machine transcribing recordings devices send it, with a program you name.                                    | speech backend, composer                                      |
 | [snapshot](snapshot/)                 | Snap Shot, bundled with every MC: a global shortcut captures the window in front into your draft. The desktop app does the capturing.                                | global shortcuts, drafts                                      |
+| [github](github/)                     | GitHub hosting: pull request list, review, checks, stacks, actions and thread wakes (bundled, on by default).                                                        | git host                                                      |
+| [forgejo](forgejo/)                   | Forgejo hosting: pull request list, review and thread wakes (bundled, on by default).                                                                                | git host                                                      |
+| [theme-editor](theme-editor/)         | Making your own themes: create, edit, duplicate, import, export and remove them, picking colours off the app. Bundled and on.                                        | this device's themes                                          |
 
 ## Writing one
 

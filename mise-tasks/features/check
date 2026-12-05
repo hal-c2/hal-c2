@@ -1,25 +1,20 @@
 #!/usr/bin/env python3
-#MISE description="Check that every scenario claimed passing on desktop/mobile is selected by that surface's native runner (--fix retags the rest @backlog-<surface>)"
+#MISE description="Check that every scenario claimed passing on desktop/mobile is held in that surface's Ljós RATCHET (--fix retags the rest @backlog-<surface>)"
 #USAGE flag "--fix" help="Add the missing @backlog-<surface> tags instead of only reporting"
 """The ledger claims a scenario passes on a surface when it carries that
 surface's tag ('@desktop', '@mobile', or '@shared' for both plus '@tui')
-and no '@backlog' / '@backlog-<surface>'. A runner, though, only runs
-the scenarios its globs name. This check mirrors
-runner::collectScenarios / parseFeature
-(apps/mobile-qt/tests/native/features/Runner.cpp) and fails on every
-scenario the ledger claims but no proof selects, so the claim and the
+and no '@backlog' / '@backlog-<surface>'. This check fails on every
+scenario the ledger claims but no proof holds, so the claim and the
 proof cannot drift apart. Scenarios a QML test proves instead still get
 the backlog tag: the ledger claims only what a counted runner runs
-(#213). The desktop's proof is the desktop-ljos RATCHET alone (#1661):
-its runner's default scope is its own default-globs.txt plus every file
-whose leading comment block names that runner (behaviour only that shell
-has, such as its bounded side streams); the scope says what runs, the
-RATCHET what passes. The phone still
-counts mobile-qt's tst_Features.cpp globs
-(apps/mobile-qt/tests/tst_Features.cpp) next to mobile-ljos's RATCHET.
-A RATCHET id that names no scenario fails here, where a rename is seen,
-and a held id outside its Ljós run's default scope fails here too, as
-that run fails it (missing).
+(#213). Each surface's proof is its Ljós runner's RATCHET alone: the
+desktop-ljos one (#1661) and the mobile-ljos one (#2072). A runner's
+default scope is its own default-globs.txt (plus, for the desktop, every
+file whose leading comment block names its runner: behaviour only that
+shell has, such as its bounded side streams); the scope says what runs,
+the RATCHET what passes. A RATCHET id that names no scenario fails
+here, where a rename is seen, and a held id outside its runner's default
+scope fails here too, as that run fails it (missing).
 
 Exit 1 while such a scenario remains; --fix writes the missing
 '@backlog-<surface>' tags (at the widest true scope: the scenario, its
@@ -37,16 +32,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FEATURES = ROOT / "features"
-# Qt runners whose globs still count as proof. The desktop's Qt runner
-# no longer counts (#1661): its proof is the Ljós RATCHET below alone.
-RUNNERS = {
-    "mobile": ROOT / "apps/mobile-qt/tests/tst_Features.cpp",
-}
 # A Ljós runner's own default scope, one glob per line: not proof (the
 # RATCHET is), but a held id outside it fails that runner's default run
 # as missing, so it fails here too.
 DEFAULT_SCOPES = {
     "desktop": ROOT / "apps/desktop-ljos/shell/tests/features/default-globs.txt",
+    "mobile": ROOT / "apps/mobile-ljos/tests/features/default-globs.txt",
 }
 # The Ljós shells' own proof: the scenario ids that pass there, held in
 # their RATCHETs.
@@ -118,22 +109,6 @@ def scope_globs(path: Path) -> list[str]:
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
-
-
-def runner_globs(path: Path) -> list[str]:
-    if not path.exists():
-        return []
-    text = path.read_text(encoding="utf-8")
-    start = text.index("kDefaultGlobs{")
-    block = text[start : text.index("};", start)]
-    globs = []
-    for raw in re.findall(r'QStringLiteral\("((?:[^"\\]|\\.)*)"\)', block):
-        globs.append(
-            raw.replace('\\"', '"').replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\")
-        )
-    if not globs:
-        sys.exit(f"features:check: no kDefaultGlobs found in {path}")
-    return globs
 
 
 def table_cells(line: str) -> list[str]:
@@ -309,14 +284,11 @@ def analyse():
         return picked, [wants[i][2] for i, hit in enumerate(glob_hit) if not hit]
 
     for surface in SURFACES:
-        # Proof globs: a Qt runner's, where that surface still counts one.
         # Scope globs: the Ljós runner's default run; they select what it
-        # runs, not what passes, so they never prove a claim.
-        selected, unmatched[surface] = select(
-            runner_globs(RUNNERS[surface]) if surface in RUNNERS else []
-        )
-        in_scope, scope_unmatched = select(scope_globs(DEFAULT_SCOPES.get(surface, Path())))
-        unmatched[surface] += scope_unmatched
+        # runs, not what passes, so they never prove a claim: the RATCHET
+        # does.
+        selected: set[int] = set()
+        in_scope, unmatched[surface] = select(scope_globs(DEFAULT_SCOPES[surface]))
         ratchet = ratchet_ids(RATCHETS[surface])
         row_ids = ratchet_row_ids(all_rows, surface)
         runner = HEADER_RUNNERS.get(surface)
@@ -337,14 +309,8 @@ def analyse():
                 if row_ids.get(id(row)) in ratchet:
                     held.add(id(row))
         # A held id outside the Ljós run's default scope fails that run as
-        # missing: reported here. Where the scope is a Qt runner's globs
-        # (the phone), such an id is not counted as proof either; where
-        # the RATCHET is the proof (the desktop), it still counts.
-        if surface in DEFAULT_SCOPES:
-            unrun[surface] = sorted(row_ids[i] for i in held - in_scope)
-        elif surface in RUNNERS and RUNNERS[surface].exists():
-            unrun[surface] = sorted(row_ids[i] for i in held - selected)
-            held &= selected
+        # missing: reported here (it still counts as proof).
+        unrun[surface] = sorted(row_ids[i] for i in held - in_scope)
         selected |= held
         # Backlogging a scenario renumbers the later ones of its name in
         # its file (`#2` becomes the bare id), so a held one among them
@@ -460,8 +426,7 @@ def describe(retag, ambiguous, unmatched, stale, unrun, unclaimed) -> list[str]:
         if unmatched.get(surface):
             out.append(
                 f"@{surface}: {len(unmatched[surface])} glob(s) name no scenario "
-                f"(a typo or a renamed scenario; the phone's runner fails on these, "
-                f"the desktop's silently runs nothing):"
+                f"(a typo or a renamed scenario; the Ljós runners silently run nothing for it):"
             )
             for g in unmatched[surface]:
                 out.append(f"  {g}")
@@ -500,7 +465,7 @@ def main() -> int:
         if not fix and retag:
             print("Run `mise run features:check --fix` to add the missing @backlog-<surface> tags.")
         return 1
-    print("features:check: every desktop/mobile scenario the ledger claims is selected by a runner or held in a RATCHET, and every RATCHET id names a scenario")
+    print("features:check: every desktop/mobile scenario the ledger claims is held in a RATCHET, and every RATCHET id names a scenario")
     return 0
 
 

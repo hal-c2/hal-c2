@@ -74,6 +74,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30686
 #   https://github.com/pingdotgg/t3code/pull/23588
 
+@plugin-github @plugin-forgejo
 Feature: Browsing pull requests
   The pull requests page gathers pull requests from every project in the workspace, with
   filters for who is involved, state, drafts, reviews, checks, labels and authors.

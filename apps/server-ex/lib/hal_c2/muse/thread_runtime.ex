@@ -511,6 +511,8 @@ defmodule HalC2.Muse.ThreadRuntime do
            runtime_mode: turn.runtime_mode,
            log: state.thread_id,
            durable: state.thread_id,
+           # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
+           contain: Map.get(turn, :contain),
            project: turn
          ) do
       {:ok, conn, granted} ->

@@ -771,6 +771,12 @@ for line in sys.stdin:
     if text.startswith("approve once"):
         ask_once()
         continue
+    # "approve future": an ask of a kind a newer Claude Code added, which HAL-C2 does
+    # not know whether bypassing permissions would skip (#1536).
+    if text.startswith("approve future"):
+        send({"type": "control_request", "request_id": "perm-future", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch y"},
+              "decision_reason": "a check this MC has never heard of", "decision_reason_type": "futureCheck"}})
+        continue
     if "approve" in text:
         cmd = text.split("run: ", 1)[1] if "run: " in text else "touch x"
         if cmd in session_rules or None in session_rules:

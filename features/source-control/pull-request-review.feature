@@ -128,6 +128,7 @@
 #   https://github.com/pingdotgg/t3code/pull/30704
 #   https://github.com/pingdotgg/t3code/pull/29774
 
+@plugin-github @plugin-forgejo
 Feature: Reviewing a pull request
   Opening a pull request shows its description, conversation, checks and code. The user
   can comment, review line by line, react, edit, and keep track of the files they viewed.

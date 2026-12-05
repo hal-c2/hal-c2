@@ -250,7 +250,11 @@ pub fn registrations() -> Vec<Registration> {
             &["slackSettings"],
             Scope::Window,
         ),
-        Registration::new::<slow_requests::SlowRequests>("slowRequests", &[], Scope::Window),
+        Registration::new::<slow_requests::SlowRequests>(
+            "slowRequests",
+            &["slowRequests"],
+            Scope::Window,
+        ),
         Registration::new::<snap_shot::SnapShot>("snapShot", &["snapShot"], Scope::Shared),
         Registration::new::<source_control_settings::SourceControlSettings>(
             "sourceControlSettings",

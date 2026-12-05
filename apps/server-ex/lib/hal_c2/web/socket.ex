@@ -1509,7 +1509,11 @@ defmodule HalC2.Web.Socket do
        when action in ["create_pr", "commit_push_pr"] and is_binary(thread),
        do: ["orchestration:operate", "orchestration:read"]
 
-  defp shape_scope({kind, _, _}) when kind in [:server_update, :git_action, :preview_automation],
+  # Starting a server upgrade is `server.updateServer` by subscription, so it asks
+  # what that RPC asks (#1782), not merely operate.
+  defp shape_scope({:server_update, _, _}), do: ["access:write", "terminal:operate"]
+
+  defp shape_scope({kind, _, _}) when kind in [:git_action, :preview_automation],
     do: "orchestration:operate"
 
   defp shape_scope({:desktop_update_control, _}), do: "orchestration:operate"

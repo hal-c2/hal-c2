@@ -423,7 +423,7 @@ impl ServerUpdates {
         // The app's version is the health controller's, which tests may set.
         self.app_version =
             controller::with::<ConnectionHealth, _>(engine, |health, _| health.client_version())
-                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+                .unwrap_or_else(|| crate::APP_VERSION.to_owned())
                 .trim()
                 .to_owned();
         self.machines = store::with(engine, |store| {

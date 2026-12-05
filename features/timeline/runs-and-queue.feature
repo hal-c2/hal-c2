@@ -151,7 +151,6 @@ Feature: Runs, interruptions and the queue
       | how                           | marked     |
       | queued behind the active turn | not marked |
 
-    @backlog-desktop @backlog-mobile
     Examples:
       | how                                  | marked                                                              |
       | sent as a steer                      | marked "Steered the active turn"                                    |

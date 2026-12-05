@@ -134,7 +134,8 @@ defmodule HalC2.CodeReviewTest do
         "workspaceRoot" => root
       })
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"api", _}]}}, 5_000
+    # Bounds only a project that never lists; 5 s failed setups at load ~200.
+    assert_receive {:hal_c2_shell, {:rows, _, [{"api", _}]}}, 30_000
     {:ok, nil} = HalC2.PullRequests.invalidate(%{})
 
     plugins = Path.join(HalC2.Paths.data_dir(), "plugins")
@@ -201,10 +202,10 @@ defmodule HalC2.CodeReviewTest do
 
   test "a commenter taken off the trusted logins while GitHub is read asks for no review",
        context do
-    save_settings(%{"trustedLogins" => ["hubot"]})
+    save_settings(%{"trustedLogins" => ["hubot[bot]"]})
 
     comment = %{
-      "author" => %{"__typename" => "Bot", "login" => "hubot"},
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-hubot"},
       "authorAssociation" => "NONE",
       "body" => "/review",
       "createdAt" => "2026-09-01T00:00:00Z"
@@ -220,7 +221,7 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "ready"} = review()
 
     # Trusted when the look is applied, the same comment asks.
-    save_settings(%{"trustedLogins" => ["hubot"]})
+    save_settings(%{"trustedLogins" => ["hubot[bot]"]})
     rules!(context, head: 1, comments: [comment], updated: "2026-09-06T00:00:00Z")
     refresh()
     assert %{"trigger" => "command"} = review()
@@ -461,6 +462,37 @@ defmodule HalC2.CodeReviewTest do
     :ok = apply(checkout, :release, [])
   end
 
+  # #1799: a checkout bound to a merge-base the fetched base does not have is
+  # refused before its worktree is made.
+  test "a checkout bound to another merge-base is refused with nothing checked out", context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    remote = %{"url" => Path.join(context.dir, "remotes/acme/api.git")}
+    clone = Path.join(context.dir, "bound/api.git")
+    path = Path.join(context.dir, "bound/work")
+    head = context.shas[1]
+
+    merge_base =
+      git!(Path.join(context.dir, "remotes/acme/api.git"), ["merge-base", "main", head])
+
+    bound = fn only -> apply(checkout, :prepare, [clone, path, remote, 1, "main", only]) end
+
+    assert {:error, {:merge_base, ^merge_base}} =
+             bound.(%{"headSha" => head, "mergeBase" => String.duplicate("0", 40)})
+
+    refute File.exists?(path)
+
+    # A binding with no merge-base in it binds a base no one saw: it is refused, never
+    # taken as a binding of the head alone.
+    assert {:error, {:merge_base, ^merge_base}} = bound.(%{"headSha" => head})
+    refute File.exists?(path)
+
+    assert {:ok, %{"mergeBase" => ^merge_base}} =
+             bound.(%{"headSha" => head, "mergeBase" => merge_base})
+
+    assert File.dir?(path)
+    :ok = apply(checkout, :release, [])
+  end
+
   test "a review checkout has the submodules its head pins, nested ones too, which its removal takes",
        context do
     checkout = HalC2Plugins.CodeReview.Checkout
@@ -670,7 +702,70 @@ defmodule HalC2.CodeReviewTest do
 
     assert {:ok, _} = apply(checkout, :prepare, [clone, path, remote, 3, "main", :any])
     assert {:error, reason} = apply(checkout, :submodules, [clone, path, remote])
-    assert reason =~ "transport 'git' not allowed"
+    # #1797: its host is one nothing here uses, so it is not contacted at all.
+    assert reason =~ "were not fetched"
+    refute File.exists?(Path.join(path, "lib/.git"))
+    assert File.regular?(Path.join(path, "README.md"))
+    :ok = apply(checkout, :release, [])
+  end
+
+  # #1797: the head's `.gitmodules` is the pull request's own writing. One it
+  # moved to a host neither the repository nor its base branch uses is never
+  # fetched on this machine (the rewrite below would serve it), while the ones
+  # its base already reaches are.
+  test "a submodule the pull request moved to a host nothing here uses is not fetched",
+       context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    lib = repo!(context.dir, "lib", "lib.txt")
+    inner = repo!(context.dir, "inner", "inner.txt")
+    seed = Path.join(context.dir, "seed")
+    bare = Path.join(context.dir, "remotes/acme/api.git")
+
+    # The base branch already pins both paths at acme/lib on GitHub.
+    git!(seed, ["checkout", "-q", "main"])
+
+    submodules!(seed, [
+      {"good", "https://github.com/acme/lib.git", lib},
+      {"moved", "https://github.com/acme/lib.git", lib}
+    ])
+
+    git!(seed, ["commit", "-q", "-m", "Base submodules"])
+    git!(seed, ["push", "-q", bare, "main:main"])
+
+    # The pull request moves one of them to evil.example, and adds a new one on
+    # the host the repository itself is on.
+    submodules!(seed, [
+      {"good", "https://github.com/acme/lib.git", lib},
+      {"moved", "https://evil.example/acme/inner.git", inner},
+      {"fresh", "https://github.com/acme/inner.git", inner}
+    ])
+
+    git!(seed, ["commit", "-q", "-m", "Move a submodule"])
+    git!(seed, ["push", "-q", bare, "HEAD:refs/pull/3/head"])
+
+    # Served from here if anything tried: evil.example reaches acme's remotes
+    # through the same fake SSH as github.com does.
+    System.put_env(%{
+      "GIT_CONFIG_COUNT" => "2",
+      "GIT_CONFIG_KEY_1" => "url.git@github.com:.insteadOf",
+      "GIT_CONFIG_VALUE_1" => "https://evil.example/"
+    })
+
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "subs/api.git")
+    path = Path.join(context.dir, "subs/moved")
+
+    assert {:ok, prepared} = apply(checkout, :prepare, [clone, path, remote, 3, "main", :any])
+
+    assert {:error, reason} =
+             apply(checkout, :submodules, [clone, path, remote, prepared["baseSha"]])
+
+    assert reason =~ "were not fetched"
+    assert reason =~ "moved"
+    assert File.read!(Path.join(path, "good/lib.txt")) == "lib\n"
+    assert File.read!(Path.join(path, "fresh/inner.txt")) == "inner\n"
+    refute File.exists?(Path.join(path, "moved/.git"))
+    refute File.exists?(Path.join(path, "moved/inner.txt"))
     assert File.regular?(Path.join(path, "README.md"))
     :ok = apply(checkout, :release, [])
   end
@@ -692,13 +787,13 @@ defmodule HalC2.CodeReviewTest do
 
     assert {:ok, _} = apply(checkout, :prepare, [clone, first, remote, 3, "main", :any])
     assert {:error, reason} = apply(checkout, :submodules, [clone, first, remote])
-    assert reason =~ "transport 'git' not allowed"
+    # #1797: z-lib's host is one nothing here uses, so only a-lib is fetched.
+    assert reason =~ "were not fetched"
     :ok = apply(checkout, :remove, [clone, first])
 
     assert {:ok, _} = apply(checkout, :prepare, [clone, second, remote, 3, "main", :any])
     assert {:error, _} = apply(checkout, :submodules, [clone, second, remote])
-    # The failed clone stops the update before any checkout, but the one cloned again
-    # borrowed everything from the store.
+    # The one cloned again borrowed everything from the store.
     counts = git!(Path.join(second, "a-lib"), ["count-objects", "-v"])
     assert counts =~ ~r/^count: 0$/m and counts =~ ~r/^in-pack: 0$/m
     :ok = apply(checkout, :release, [])
@@ -742,6 +837,25 @@ defmodule HalC2.CodeReviewTest do
 
     assert :ok = Task.await(making, :infinity)
     assert File.read!(Path.join(path, "lib/inner.txt")) == "inner\n"
+  end
+
+  # #1800: the worktree a review checks out here is bounded in what it writes,
+  # and past the bound the review fails with the reason and nothing is left.
+  test "a checkout that writes past its bound fails saying so and leaves nothing behind",
+       context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    restore = app([:code_review_checkout_bytes])
+    on_exit(restore)
+    Application.put_env(:hal_c2, :code_review_checkout_bytes, 10)
+
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "bounded/api.git")
+    path = Path.join(context.dir, "bounded/checkout")
+
+    assert {:error, reason} = apply(checkout, :prepare, [clone, path, remote, 1, "main", :any])
+    assert reason =~ "wrote more than 10 bytes"
+    refute File.exists?(path)
+    :ok = apply(checkout, :release, [])
   end
 
   test "a checkout git could not add leaves nothing behind", context do
@@ -816,7 +930,8 @@ defmodule HalC2.CodeReviewTest do
 
     assert {:ok, _} = apply(checkout, :prepare, [clone, path, remote, 3, "main", :any])
     assert {:error, reason} = apply(checkout, :submodules, [clone, path, remote])
-    assert reason =~ "transport 'file' not allowed"
+    # #1797: a local path is no host the base reaches, so it is not fetched.
+    assert reason =~ "were not fetched"
     refute File.exists?(Path.join(path, "lib/secret.txt"))
     assert File.regular?(Path.join(path, "README.md"))
     :ok = apply(checkout, :release, [])
@@ -930,6 +1045,27 @@ defmodule HalC2.CodeReviewTest do
     assert lines.(["a.txt"]) == :error
   end
 
+  # A submodule's address is read as git reads it, so one on a host already in use
+  # is fetched however it is written.
+  test "a submodule address names its host as git reads it" do
+    host = &apply(HalC2Plugins.CodeReview.Checkout, :host_of, [&1])
+
+    assert host.("git@Example.com:org/repo.git") == "example.com"
+    assert host.("example.com:org/repo.git") == "example.com"
+    assert host.("ssh://git@example.com:2222/org/repo.git") == "example.com"
+    assert host.("https://Example.com/org/repo.git") == "example.com"
+    assert host.("../repo.git") == :relative
+    assert host.("./repo.git") == :relative
+
+    # Local paths: a colon after a slash, a drive letter, a file URL, no colon at all.
+    assert host.("/srv/git/repo.git") == nil
+    assert host.("vendor/a:b") == nil
+    assert host.("C:\\src\\repo") == nil
+    assert host.("C:/src/repo") == nil
+    assert host.("file:///srv/git/repo.git") == nil
+    assert host.("repo.git") == nil
+  end
+
   test "an agent is told which submodules its checkout lacks" do
     settings = %{"prompt" => "Review", "readReviewMd" => false}
     review = %{"number" => 1, "repository" => "acme/api"}
@@ -957,8 +1093,16 @@ defmodule HalC2.CodeReviewTest do
   # #1795: a review on this machine quotes only what those it trusts wrote; anyone may
   # comment on a trusted pull request. A sandboxed one quotes everyone's.
   test "a review on this machine quotes the unresolved comments of those it trusts alone" do
-    settings = %{"trustedLogins" => ["hubot"]}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    hubot = %{"login" => "hubot[bot]", "id" => "id-hubot", "type" => "Bot"}
+
+    settings = %{
+      "trustedLogins" => ["hubot[bot]"],
+      "trustedBindings" => %{"github.com" => %{"hubot[bot]" => hubot}}
+    }
+
+    review = %{
+      "trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa", "host" => "github.com"}
+    }
 
     thread = fn login, extra, body ->
       %{
@@ -971,8 +1115,15 @@ defmodule HalC2.CodeReviewTest do
 
     threads = [
       thread.("octocat", %{"isUser" => true, "association" => "MEMBER"}, "a member's"),
-      thread.("monalisa", %{"isUser" => true}, "the viewer's"),
-      thread.("hubot", %{"isBot" => true}, "a listed bot's"),
+      thread.("monalisa", %{"isUser" => true, "id" => "id-monalisa"}, "the viewer's"),
+      # #1798: whoever took the viewer's login after a rename is not the viewer.
+      thread.(
+        "monalisa",
+        %{"isUser" => true, "id" => "id-taken"},
+        "the viewer's login's new holder's"
+      ),
+      thread.("hubot", %{"isBot" => true, "id" => "id-hubot", "type" => "Bot"}, "a listed bot's"),
+      thread.("hubot", %{"isBot" => true, "id" => "id-taken", "type" => "Bot"}, "a new holder's"),
       thread.("stranger", %{"isUser" => true, "association" => "NONE"}, "a stranger's"),
       thread.("monalisa", %{"isBot" => true}, "a bot named as the viewer's"),
       %{"isResolved" => false, "comments" => [%{"author" => nil, "body" => "a ghost's"}]},
@@ -988,20 +1139,32 @@ defmodule HalC2.CodeReviewTest do
     here = Enum.join(quoted.(false), "\n")
     assert here =~ "a member's" and here =~ "the viewer's" and here =~ "a listed bot's"
     refute here =~ "a stranger's"
+    refute here =~ "a new holder's"
     refute here =~ "a bot named as the viewer's"
+    refute here =~ "new holder's"
     refute here =~ "a ghost's"
     refute here =~ "resolved"
 
     sandboxed = Enum.join(quoted.(true), "\n")
     assert sandboxed =~ "a stranger's" and sandboxed =~ "a ghost's"
     refute sandboxed =~ "resolved"
+
+    # #1798: an account is its server's. A binding read on github.com trusts nobody on
+    # another server, and a login not bound there yet trusts nobody either.
+    elsewhere = put_in(review, ["trust", "host"], "ghe.example.com")
+
+    there =
+      Enum.join(apply(@server, :existing_comments, [settings, elsewhere, false, threads]), "\n")
+
+    assert there =~ "a member's"
+    refute there =~ "a listed bot's"
   end
 
   # C1: every comment in a thread, not only the first, with the thread's id (so a
   # later review can resolve it, #setThreadResolution) and whether it is outdated.
   test "an open thread is rendered with its id and every comment, oldest first" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    review = %{"trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa"}}
 
     threads = [
       %{
@@ -1029,7 +1192,7 @@ defmodule HalC2.CodeReviewTest do
 
   test "a thread with no id or outdated flag, as Forgejo gives, renders without them" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    review = %{"trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa"}}
 
     threads = [
       %{
@@ -1049,7 +1212,7 @@ defmodule HalC2.CodeReviewTest do
 
   test "each comment is cut at 600 characters" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    review = %{"trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa"}}
     long = String.duplicate("x", 1_000)
 
     threads = [
@@ -1069,7 +1232,7 @@ defmodule HalC2.CodeReviewTest do
 
   test "the whole block is cut to about 12 KB, dropping the oldest threads first" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    review = %{"trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa"}}
     body = String.duplicate("x", 500)
 
     threads =
@@ -1097,7 +1260,7 @@ defmodule HalC2.CodeReviewTest do
   # can tell which it opened (WP7 will let it resolve them by this id).
   test "this plugin's own threads are kept and marked, even resolved" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    review = %{"trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa"}}
 
     threads = [
       %{
@@ -1107,7 +1270,7 @@ defmodule HalC2.CodeReviewTest do
         "isResolved" => true,
         "comments" => [
           %{
-            "author" => %{"login" => "monalisa", "isUser" => true},
+            "author" => %{"login" => "monalisa", "isUser" => true, "id" => "id-monalisa"},
             "body" => "🔴 **High:**\n\nUnchecked input."
           }
         ]
@@ -1133,7 +1296,7 @@ defmodule HalC2.CodeReviewTest do
   # whether it is the plugin's own: an open own thread gets none.
   test "an open own thread's header carries no resolved marker" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    review = %{"trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa"}}
 
     threads = [
       %{
@@ -1143,7 +1306,7 @@ defmodule HalC2.CodeReviewTest do
         "isResolved" => false,
         "comments" => [
           %{
-            "author" => %{"login" => "monalisa", "isUser" => true},
+            "author" => %{"login" => "monalisa", "isUser" => true, "id" => "id-monalisa"},
             "body" => "🔴 **High:**\n\nUnchecked input."
           }
         ]
@@ -1158,7 +1321,7 @@ defmodule HalC2.CodeReviewTest do
   # thread is resolved the plugin must still recognise it by its marker alone.
   test "an own thread is kept once resolved by its marker alone, with no severity badge" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    review = %{"trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa"}}
 
     threads = [
       %{
@@ -1168,7 +1331,7 @@ defmodule HalC2.CodeReviewTest do
         "isResolved" => true,
         "comments" => [
           %{
-            "author" => %{"login" => "monalisa", "isUser" => true},
+            "author" => %{"login" => "monalisa", "isUser" => true, "id" => "id-monalisa"},
             "body" => "No rating here.\n\n<!-- hal-c2-code-review:acme/api#1@abc123 -->"
           }
         ]
@@ -1184,7 +1347,7 @@ defmodule HalC2.CodeReviewTest do
   # thread must not pass as the plugin and reach the unsandboxed agent's prompt.
   test "a stranger's thread carrying the plugin's marker is not taken as its own" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    review = %{"trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa"}}
 
     threads = [
       %{
@@ -1212,7 +1375,7 @@ defmodule HalC2.CodeReviewTest do
   # unsandboxed agent's prompt.
   test "a reply from someone untrusted is replaced, even in a thread a member opened" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    review = %{"trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa"}}
 
     threads = [
       %{
@@ -1247,7 +1410,7 @@ defmodule HalC2.CodeReviewTest do
   # from someone else still gets the per-comment check above.
   test "the plugin's own thread survives the trust check even when its posting account is not trusted" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "hal-c2-bot"}}
+    review = %{"trust" => %{"viewer" => "hal-c2-bot", "viewerId" => "id-hal-c2-bot"}}
 
     threads = [
       %{
@@ -1257,7 +1420,7 @@ defmodule HalC2.CodeReviewTest do
         "isResolved" => true,
         "comments" => [
           %{
-            "author" => %{"login" => "hal-c2-bot", "isBot" => true},
+            "author" => %{"login" => "hal-c2-bot", "isBot" => true, "id" => "id-hal-c2-bot"},
             "body" => "🔴 **High:**\n\nUnchecked input."
           },
           %{
@@ -1279,7 +1442,7 @@ defmodule HalC2.CodeReviewTest do
   # comments; when there are more, the prompt says so instead of fetching the rest.
   test "a thread with more comments than the host's first page says how many are not shown" do
     settings = %{}
-    review = %{"trust" => %{"viewer" => "monalisa"}}
+    review = %{"trust" => %{"viewer" => "monalisa", "viewerId" => "id-monalisa"}}
 
     threads = [
       %{
@@ -1455,8 +1618,15 @@ defmodule HalC2.CodeReviewTest do
     refute review["threadId"]
     assert why =~ "not a member or collaborator"
 
-    assert {:error, _} = call("approve", %{"key" => @key, "headSha" => context.shas[2]})
-    {:ok, _} = call("approve", %{"key" => @key, "headSha" => context.shas[1]})
+    assert {:error, _} =
+             call("approve", %{
+               "key" => @key,
+               "headSha" => context.shas[2],
+               "baseBranch" => "main"
+             })
+
+    {:ok, _} =
+      call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
 
     # It runs in a sandbox, whose agent reports an approval.
     assert_receive {:sandbox_reported, 200, _}, 15_000
@@ -1473,10 +1643,14 @@ defmodule HalC2.CodeReviewTest do
     {:error, _} = call("start", %{"repository" => "acme/api", "number" => 1})
     # GitHub still lists the approved commit, but the pull request's head is past it.
     push!(context, 2)
-    {:ok, _} = call("approve", %{"key" => @key, "headSha" => context.shas[1]})
+
+    {:ok, _} =
+      call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
+
     await_review(&(&1["status"] == "failed"))
 
     assert review()["error"] =~ "has new commits since you approved it"
+    assert review()["approved"] == nil
     checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
     assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
     refute_received {:openshell_request, "CreateSandbox", _}
@@ -1487,12 +1661,15 @@ defmodule HalC2.CodeReviewTest do
     sandboxed!(context)
     settle()
     {:error, _} = call("start", %{"repository" => "acme/api", "number" => 1})
-    {:ok, _} = call("approve", %{"key" => @key, "headSha" => context.shas[1]})
+
+    {:ok, _} =
+      call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
+
     assert_receive {:sandbox_reported, 200, _}, 15_000
     assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
     settle()
     first = context.shas[1]
-    assert %{"status" => "waiting", "approved" => ^first} = review()
+    assert %{"status" => "waiting", "approved" => %{"headSha" => ^first}} = review()
 
     rules!(context, head: 2, association: "NONE")
     refresh()
@@ -1504,6 +1681,455 @@ defmodule HalC2.CodeReviewTest do
     assert %{"approved" => nil, "headSha" => ^first} = review()
     assert {:error, %{"message" => message}} = call("retry", %{"key" => @key})
     assert message =~ "Approve it on the Reviews page"
+  end
+
+  # #1799: the approval binds the base and merge-base too, checked against a fresh
+  # fetch before anything is checked out.
+  test "a pull request nobody trusted whose base was rewritten past its approval is refused before anything is checked out",
+       context do
+    sandboxed!(context)
+    settle()
+    # The user approved it as GitHub read it then, from a merge-base the fetch no
+    # longer finds: the base was rewritten under the head since that read.
+    rules!(context, head: 1, association: "NONE", merge_base: String.duplicate("0", 40))
+    {:error, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+
+    {:ok, _} =
+      call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
+
+    await_review(&(&1["status"] == "failed"))
+    assert review()["error"] =~ "has a new base since you approved it"
+    # The approval goes with the run, so the Reviews page offers it again at once.
+    assert review()["approved"] == nil
+    checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
+    assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
+    refute_received {:openshell_request, "CreateSandbox", _}
+  end
+
+  # #1799: retargeting to another base branch takes the approval back at the next look.
+  test "retargeting a pull request nobody trusted takes back its approval", context do
+    sandboxed!(context)
+    settle()
+    {:error, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+
+    {:ok, _} =
+      call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
+
+    assert_receive {:sandbox_reported, 200, _}, 15_000
+    assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+    settle()
+    assert %{"approved" => %{"baseBranch" => "main"}} = review()
+
+    rules!(context, head: 1, association: "NONE", base: "release")
+    refresh()
+    assert %{"approved" => nil} = review()
+
+    # Back on main, it waits for the user again.
+    rules!(context, head: 1, association: "NONE")
+    refresh()
+    assert %{"approved" => nil} = review()
+    assert {:error, %{"message" => message}} = call("retry", %{"key" => @key})
+    assert message =~ "Approve it on the Reviews page"
+  end
+
+  # #1796: who opened a pull request says nothing of who supplied its head. The
+  # watch reviews every trusted pull request here, so one it leaves ready was refused.
+  test "a pull request its trusted author supplied is reviewed on its own", context do
+    save_settings(%{"activation" => "automatic"})
+    rules!(context, head: 1)
+    refresh()
+    assert %{"status" => "running", "threadId" => thread_id} = review()
+    assert is_binary(thread_id)
+  end
+
+  test "a pull request whose commits someone untrusted supplied is not reviewed on its own",
+       context do
+    save_settings(%{"activation" => "automatic"})
+    stranger = %{"__typename" => "User", "login" => "stranger", "id" => "id-stranger"}
+    rules!(context, head: 1, committers: [stranger])
+    refresh()
+
+    assert %{"status" => "ready", "untrusted" => why} = review = review()
+    assert why =~ "supplied by stranger"
+    refute review["threadId"]
+
+    assert {:error, %{"message" => message}} =
+             call("start", %{"repository" => "acme/api", "number" => 1})
+
+    assert message =~ "Approve it on the Reviews page"
+  end
+
+  test "a pull request force-pushed by someone untrusted is not reviewed on its own",
+       context do
+    pushed = %{
+      "__typename" => "HeadRefForcePushedEvent",
+      "createdAt" => "2026-09-01T00:00:00Z",
+      "actor" => %{"__typename" => "User", "login" => "stranger", "id" => "id-stranger"}
+    }
+
+    save_settings(%{"activation" => "automatic"})
+    rules!(context, head: 1, timeline: [pushed])
+    refresh()
+    assert %{"status" => "ready", "untrusted" => why} = review = review()
+    assert why =~ "supplied by stranger"
+    refute review["threadId"]
+  end
+
+  # A force-push by an account since deleted names nobody: who supplied the head is
+  # unknown, never no one.
+  test "a pull request force-pushed by an account since deleted is not reviewed on its own",
+       context do
+    save_settings(%{"activation" => "automatic"})
+
+    pushed = %{
+      "__typename" => "HeadRefForcePushedEvent",
+      "createdAt" => "2026-09-01T00:00:00Z",
+      "actor" => nil
+    }
+
+    rules!(context, head: 1, timeline: [pushed])
+    refresh()
+    assert %{"status" => "ready", "untrusted" => why} = review = review()
+    assert why =~ "Who last force-pushed it is not known"
+    refute review["threadId"]
+  end
+
+  test "a head with more commits than one read holds is not reviewed on its own", context do
+    save_settings(%{"activation" => "automatic"})
+    rules!(context, head: 1, commits_paged: true)
+    refresh()
+    assert %{"status" => "ready", "untrusted" => why} = review = review()
+    assert why =~ "not been read in full"
+    refute review["threadId"]
+  end
+
+  # #1798: a trusted login is bound to the account holding it; whoever takes the
+  # login after a rename does not take the trust, and the user is told.
+  test "a recycled trusted login does not inherit its trust, and is flagged", context do
+    save_settings(%{"trustedLogins" => ["hubot[bot]"]})
+    refresh()
+
+    {:ok, %{"trustedAccounts" => [%{"login" => "hubot[bot]", "id" => "id-hubot"}]}} =
+      call("settings", %{})
+
+    comment = %{
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-recycled"},
+      "authorAssociation" => "NONE",
+      "body" => "/review",
+      "createdAt" => "2026-09-01T00:00:00Z"
+    }
+
+    rules!(context,
+      head: 1,
+      comments: [comment],
+      updated: "2026-09-05T00:00:00Z",
+      accounts: %{"hubot" => "id-recycled"}
+    )
+
+    refresh()
+    assert %{"status" => "ready"} = review()
+
+    snapshot = GenServer.call(@server, :snapshot)
+    assert [%{"login" => "hubot[bot]", "message" => message}] = snapshot["trustedWarnings"]
+    assert message =~ "another account"
+
+    # The account that was trusted, under its new login, keeps the trust.
+    renamed = %{
+      comment
+      | "author" => %{"__typename" => "Bot", "login" => "hubot-ng", "id" => "id-hubot"}
+    }
+
+    rules!(context, head: 1, comments: [renamed], updated: "2026-09-06T00:00:00Z")
+    refresh()
+    assert %{"trigger" => "command"} = review()
+  end
+
+  # #1798: an account is its host's. Another host binds every trusted login afresh,
+  # and a binding made before does not come back with the host.
+  test "a trusted login's binding does not carry over to another host", context do
+    save_settings(%{"trustedLogins" => ["hubot[bot]"]})
+    refresh()
+
+    assert {:ok, %{"trustedAccounts" => [%{"host" => "github.com", "id" => "id-hubot"}]}} =
+             call("settings", %{})
+
+    save_settings(%{"trustedLogins" => ["hubot[bot]"], "host" => "forgejo"})
+    assert {:ok, %{"trustedAccounts" => [], "trustedWarnings" => []}} = call("settings", %{})
+
+    # Back on GitHub, the login binds to whoever holds it now.
+    rules!(context, head: 1, accounts: %{"hubot" => "id-later"})
+    save_settings(%{"trustedLogins" => ["hubot[bot]"], "host" => "github"})
+    refresh()
+
+    assert {:ok, %{"trustedAccounts" => [%{"host" => "github.com", "id" => "id-later"}]}} =
+             call("settings", %{})
+  end
+
+  # #1798: a trusted login no account holds any more trusts nobody, and is flagged.
+  test "a trusted login no account holds trusts nobody, and is flagged", context do
+    rules!(context, head: 1, accounts: %{"hubot" => nil})
+    save_settings(%{"trustedLogins" => ["hubot[bot]"]})
+    refresh()
+
+    {:ok, %{"trustedWarnings" => [%{"login" => "hubot[bot]", "message" => message}]}} =
+      call("settings", %{})
+
+    assert message =~ "names no account"
+
+    comment = %{
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-hubot"},
+      "authorAssociation" => "NONE",
+      "body" => "/review",
+      "createdAt" => "2026-09-01T00:00:00Z"
+    }
+
+    rules!(context,
+      head: 1,
+      comments: [comment],
+      updated: "2026-09-05T00:00:00Z",
+      accounts: %{"hubot" => nil}
+    )
+
+    refresh()
+    assert %{"status" => "ready"} = review()
+  end
+
+  # A login entered before its account existed binds to that account once it does,
+  # and is no longer warned of.
+  test "a trusted login that named no account binds once an account holds it", context do
+    rules!(context, head: 1, accounts: %{"hubot" => nil})
+    save_settings(%{"trustedLogins" => ["hubot[bot]"]})
+    refresh()
+    {:ok, %{"trustedAccounts" => [], "trustedWarnings" => [_]}} = call("settings", %{})
+
+    comment = %{
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-hubot"},
+      "authorAssociation" => "NONE",
+      "body" => "/review",
+      "createdAt" => "2026-09-01T00:00:00Z"
+    }
+
+    rules!(context, head: 1, comments: [comment], updated: "2026-09-05T00:00:00Z")
+    refresh()
+
+    assert {:ok,
+            %{
+              "trustedAccounts" => [%{"login" => "hubot[bot]", "id" => "id-hubot"}],
+              "trustedWarnings" => []
+            }} =
+             call("settings", %{})
+
+    assert %{"trigger" => "command"} = review()
+  end
+
+  # A login another account took is warned of while that account holds it, and its
+  # new holder stays untrusted; once the login is nobody's or its account's again,
+  # the warning goes.
+  test "a recycled trusted login is warned of until it is its account's again or nobody's",
+       context do
+    save_settings(%{"trustedLogins" => ["hubot[bot]"]})
+    refresh()
+
+    recycled = %{
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-recycled"},
+      "authorAssociation" => "NONE",
+      "body" => "/review",
+      "createdAt" => "2026-09-01T00:00:00Z"
+    }
+
+    rules!(context,
+      head: 1,
+      comments: [recycled],
+      updated: "2026-09-05T00:00:00Z",
+      accounts: %{"hubot" => "id-recycled"}
+    )
+
+    refresh()
+    warned = fn -> GenServer.call(@server, :snapshot)["trustedWarnings"] end
+    assert [%{"login" => "hubot[bot]", "message" => message}] = warned.()
+    assert message =~ "another account"
+
+    # Still held by the other account: still warned of, still not trusted.
+    rules!(context, head: 1, comments: [recycled], accounts: %{"hubot" => "id-recycled"})
+    refresh()
+    assert [%{"login" => "hubot[bot]"}] = warned.()
+    assert %{"status" => "ready"} = review()
+
+    # Its account took it back: the host says so, and the comment the other account
+    # left while it held the login, read again, does not bring the warning back.
+    rules!(context, head: 1, comments: [recycled], updated: "2026-09-05T12:00:00Z")
+    refresh()
+    assert warned.() == []
+
+    # Taken again, then nobody's.
+    rules!(context,
+      head: 1,
+      comments: [recycled],
+      updated: "2026-09-06T00:00:00Z",
+      accounts: %{"hubot" => "id-recycled"}
+    )
+
+    refresh()
+    assert [%{"login" => "hubot[bot]"}] = warned.()
+
+    rules!(context, head: 1, accounts: %{"hubot" => nil})
+    refresh()
+    assert warned.() == []
+
+    # The binding stands: the account it was bound to is still the one trusted.
+    assert {:ok, %{"trustedAccounts" => [%{"id" => "id-hubot"}]}} = call("settings", %{})
+  end
+
+  # Activity under a trusted login by another account is only a reason to read who
+  # holds the login now: once its account holds it again, an old comment its earlier
+  # holder left, read again, has the look read the login, at one read more, and
+  # does not bring the warning back however the look picks among the other logins.
+  test "an old comment by a trusted login's earlier holder has it read, not warned of",
+       context do
+    save_settings(%{"trustedLogins" => ["hubot[bot]", "custodian", "stranger", "octocat"]})
+    refresh()
+
+    recycled = %{
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-recycled"},
+      "authorAssociation" => "NONE",
+      "body" => "/review",
+      "createdAt" => "2026-09-01T00:00:00Z"
+    }
+
+    rules!(context,
+      head: 1,
+      comments: [recycled],
+      updated: "2026-09-05T00:00:00Z",
+      accounts: %{"hubot" => "id-recycled"}
+    )
+
+    refresh()
+    warned = fn -> GenServer.call(@server, :snapshot)["trustedWarnings"] end
+    assert [%{"login" => "hubot[bot]"}] = warned.()
+
+    for {updated, look} <- Enum.with_index(~w(06 07 08), 1) do
+      rules!(context, head: 1, comments: [recycled], updated: "2026-09-#{updated}T00:00:00Z")
+      before = length(account_reads(context))
+      refresh()
+      read = Enum.drop(account_reads(context), before)
+
+      assert warned.() == [], "look #{look} warned of hubot[bot] from the old comment"
+      assert "hubot" in read
+      # The login warned of at the first of these looks, or seen acted under after,
+      # and one other picked at random: no more.
+      assert length(read) == 2
+      assert %{"status" => "ready"} = review()
+    end
+
+    assert {:ok, %{"trustedAccounts" => accounts}} = call("settings", %{})
+    assert %{"id" => "id-hubot"} = Enum.find(accounts, &(&1["entered"] == "hubot[bot]"))
+  end
+
+  # A bare login trusts only a user of that name; a bot is trusted by its `name[bot]`.
+  test "a bare trusted login a bot holds trusts nobody, and is flagged", context do
+    save_settings(%{"trustedLogins" => ["hubot"]})
+    refresh()
+
+    {:ok,
+     %{
+       "trustedAccounts" => [],
+       "trustedWarnings" => [%{"login" => "hubot", "message" => message}]
+     }} = call("settings", %{})
+
+    assert message =~ "is a bot's"
+    assert message =~ "hubot[bot]"
+
+    comment = %{
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-hubot"},
+      "authorAssociation" => "NONE",
+      "body" => "/review",
+      "createdAt" => "2026-09-01T00:00:00Z"
+    }
+
+    rules!(context, head: 1, comments: [comment], updated: "2026-09-05T00:00:00Z")
+    refresh()
+    assert %{"status" => "ready"} = review()
+  end
+
+  # A look that began before a login went off the trusted ones and back on read
+  # whoever held it then, and binds nothing for it; the next look binds it.
+  test "a trusted login entered again while GitHub is read is bound by the next look",
+       context do
+    save_settings(%{"trustedLogins" => ["hubot[bot]"]})
+    release = hold_trust_read(context, head: 1, updated: "2026-09-05T00:00:00Z")
+    put_settings(%{"trustedLogins" => []})
+    put_settings(%{"trustedLogins" => ["hubot[bot]"]})
+    release.()
+    await_look()
+    settle()
+    assert {:ok, %{"trustedAccounts" => []}} = call("settings", %{})
+
+    rules!(context, head: 1, accounts: %{"hubot" => "id-later"})
+    refresh()
+
+    assert {:ok, %{"trustedAccounts" => [%{"login" => "hubot[bot]", "id" => "id-later"}]}} =
+             call("settings", %{})
+  end
+
+  # #1799: an approval names the base the user saw it go into, and binds the
+  # merge-base a look read with it; until one is read it binds nothing.
+  test "an approval is of the base the user saw, from a merge-base a look read", context do
+    rules!(context, head: 1, association: "NONE", merge_base: :unread)
+    refresh()
+    head = context.shas[1]
+    approve = &call("approve", %{"key" => @key, "headSha" => head, "baseBranch" => &1})
+
+    assert {:error, %{"message" => message}} = approve.("release")
+    assert message =~ "goes into main now, not release"
+    assert {:error, %{"message" => message}} = approve.("main")
+    assert message =~ "has not been read at this commit yet"
+    assert %{"status" => "ready"} = review = review()
+    refute review["approved"]
+  end
+
+  # #1799: a run refused for moving past the approval it ran on takes back that
+  # approval only: one the user gave since stands.
+  test "a refused run takes back only the approval it ran on", context do
+    %{"threadId" => thread_id} = start_review()
+
+    {:ok, _} =
+      call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
+
+    assert %{"approved" => %{"mergeBase" => _} = approved} = review()
+    older = %{approved | "mergeBase" => String.duplicate("0", 40)}
+    GenServer.cast(@server, {:start_failed, @key, thread_id, "Moved on.", {:unapproved, older}})
+    settle()
+    assert %{"status" => "failed", "approved" => ^approved} = review()
+  end
+
+  # #1796: a pull request the watch trusts is reviewed only at the head whose
+  # suppliers a look read; a push since is refused before anything is checked out.
+  test "a trusted pull request pushed since who supplied it was read is refused before anything is checked out",
+       context do
+    settle()
+    push!(context, 2)
+    {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+    await_review(&(&1["status"] == "failed"))
+    assert review()["error"] =~ "has new commits since who supplied them was read"
+    checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
+    assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
+  end
+
+  # #1796: who supplied a pull request is read again at each new head, even when the
+  # host gave it no new update time, so its next run is not refused for a push no
+  # look read.
+  test "who supplied a pull request is read again at a push that left its update time",
+       context do
+    rules!(context, head: 1)
+    refresh()
+    first = context.shas[1]
+    assert %{"trust" => %{"headSha" => ^first}, "updatedAt" => updated} = review()
+
+    push!(context, 2)
+    rules!(context, head: 2)
+    refresh()
+    second = context.shas[2]
+    assert %{"trust" => %{"headSha" => ^second}, "updatedAt" => ^updated} = review()
   end
 
   test "what an agent writes mentions nobody, loads nothing and hides nothing", _context do
@@ -1972,12 +2598,25 @@ defmodule HalC2.CodeReviewTest do
     rules!(context, head: 2, association: "NONE")
     second = context.shas[2]
     ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "user"}
-    assert take(Map.put(ask, "approved", second)) == {:ok, nil}
+
+    # The head alone, as a machine that did not bind the base sends it, vouches for
+    # no diff: it waits for the user here.
+    assert {:error, message} = take(Map.put(ask, "approved", second))
+    assert message =~ "Approve it on the Reviews page"
+    assert %{"approved" => nil} = review()
+
+    merge_base =
+      git!(Path.join(context.dir, "remotes/acme/api.git"), ["merge-base", "main", second])
+
+    approved = %{"headSha" => second, "baseBranch" => "main", "mergeBase" => merge_base}
+    assert take(Map.put(ask, "approved", approved)) == {:ok, nil}
 
     assert_receive {:sandbox_reported, 200, _}, 15_000
     assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
     settle()
-    assert %{"status" => "waiting", "headSha" => ^second, "approved" => ^second} = review()
+
+    assert %{"status" => "waiting", "headSha" => ^second, "approved" => %{"headSha" => ^second}} =
+             review()
   end
 
   # This machine kept the user's approval of the head, and its run of it failed. The
@@ -1990,9 +2629,9 @@ defmodule HalC2.CodeReviewTest do
     {:error, _} = call("start", %{"repository" => "acme/api", "number" => 1})
     first = context.shas[1]
     FakeOpenShell.failing(gateway, ["CreateSandbox"])
-    {:ok, _} = call("approve", %{"key" => @key, "headSha" => first})
+    {:ok, _} = call("approve", %{"key" => @key, "headSha" => first, "baseBranch" => "main"})
     await_review(&(&1["status"] == "failed"))
-    assert %{"approved" => ^first, "headSha" => ^first} = review()
+    assert %{"approved" => %{"headSha" => ^first}, "headSha" => ^first} = review()
     FakeOpenShell.failing(gateway, [])
 
     ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "user"}
@@ -2518,7 +3157,10 @@ defmodule HalC2.CodeReviewTest do
     context = Map.merge(context, sandboxed!(context))
     settle()
     {:error, _} = call("start", %{"repository" => "acme/api", "number" => 1})
-    {:ok, _} = call("approve", %{"key" => @key, "headSha" => context.shas[1]})
+
+    {:ok, _} =
+      call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
+
     assert_receive {:sandbox_turn, _}, 15_000
     assert %{"status" => "running", "threadId" => thread_id} = review()
     reset = DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.to_iso8601()
@@ -2547,7 +3189,9 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "ready"} = review()
 
     # Its commit was checked out, but nothing reviewed it: approved again, it is queued.
-    {:ok, _} = call("approve", %{"key" => @key, "headSha" => context.shas[1]})
+    {:ok, _} =
+      call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
+
     settle()
     assert review()["status"] in ~w(queued running)
   end
@@ -3810,6 +4454,17 @@ defmodule HalC2.CodeReviewTest do
     }
   end
 
+  # The logins the fake GitHub was asked for the account of, in order, by bare name.
+  defp account_reads(context) do
+    Path.join(context.dir, "gh.log")
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.flat_map(fn line ->
+      for "users/" <> login <- JSON.decode!(line)["args"],
+          do: login |> URI.decode() |> String.replace_suffix("[bot]", "")
+    end)
+  end
+
   # How many times the fake GitHub listed the pull requests.
   defp list_calls(context) do
     Path.join(context.dir, "gh.log")
@@ -4078,7 +4733,9 @@ defmodule HalC2.CodeReviewTest do
              call("start", %{"repository" => "acme/api", "number" => 1})
 
     assert message =~ "Approve it on the Reviews page"
-    {:ok, _} = call("approve", %{"key" => @key, "headSha" => review()["headSha"]})
+
+    {:ok, _} =
+      call("approve", %{"key" => @key, "headSha" => review()["headSha"], "baseBranch" => "main"})
   end
 
   defp put_instance(instance, config),
@@ -4195,7 +4852,7 @@ defmodule HalC2.CodeReviewTest do
       "url" => "https://github.com/acme/api/pull/1",
       "author" => %{"login" => "octocat"},
       "headRefName" => "feature/1",
-      "baseRefName" => "main",
+      "baseRefName" => opts[:base] || "main",
       "state" => "OPEN",
       "isDraft" => false,
       "createdAt" => "2026-09-01T00:00:00Z",
@@ -4221,89 +4878,174 @@ defmodule HalC2.CodeReviewTest do
               r
             )
 
-    # What GitHub answers for the role of each login in `permissions` on the repository.
+    # What GitHub answers for the role of each login in `permissions` on the repository,
+    # of the account holding the login (`accounts`), as a timeline actor gives it.
     permissions =
-      for {login, answer} <- opts[:permissions] || [],
-          do: %{"args" => ["collaborators/#{login}/permission"], "stdout" => answer}
+      for {login, answer} <- opts[:permissions] || [] do
+        holder = %{
+          "login" => login,
+          "node_id" => get_in(opts, [:accounts, login]) || "id-#{login}"
+        }
 
-    rules = [
-      %{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}},
-      # Who stands behind pull request #1: octocat, a member unless `association` says.
-      %{
-        "args" => ["api graphql"],
-        "stdin" => ["PullRequestTrust"],
-        "run" => opts[:trust] || "true",
-        "stdout" => %{
-          "data" => %{
-            "viewer" => %{"login" => "monalisa"},
-            "repository" => %{
-              "pullRequest" => %{
-                "author" => %{"__typename" => "User", "login" => "octocat"},
-                "authorAssociation" => opts[:association] || "MEMBER",
-                "isCrossRepository" => false,
-                "headRefOid" => context.shas[opts[:head]],
-                "headRepositoryOwner" => %{"login" => "acme"},
-                "comments" => %{"nodes" => opts[:comments] || []},
-                "timelineItems" => %{"nodes" => opts[:timeline] || []}
+        %{
+          "args" => ["collaborators/#{login}/permission"],
+          "stdout" => Map.put(answer, "user", holder)
+        }
+      end
+
+    # The account a login binds to when it is trusted, by the id the trust reads give
+    # it (`accounts` overrules a login's: another id, or none holding it with
+    # `{"stdout" => ..., "exit" => 1}` of its own shape — give the whole rule then).
+    # First among the rules, as `api user` matches their calls too.
+    accounts =
+      for {login, type} <- [
+            {"hubot", "Bot"},
+            {"octocat", "User"},
+            {"monalisa", "User"},
+            {"custodian", "User"},
+            {"stranger", "User"}
+          ] do
+        # An `accounts` entry of nil: no account holds the login any more.
+        if is_map(opts[:accounts]) and Map.has_key?(opts[:accounts], login) and
+             opts[:accounts][login] == nil do
+          %{"args" => ["users/#{login}"], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1}
+        else
+          %{
+            "args" => ["users/#{login}"],
+            "stdout" => %{
+              # GitHub's REST API names a bot with its `[bot]`.
+              "login" => if(type == "Bot", do: login <> "[bot]", else: login),
+              "node_id" => get_in(opts, [:accounts, login]) || "id-#{login}",
+              "type" => type
+            }
+          }
+        end
+      end
+
+    # The base as the remote has it: the seed's own main went on to the heads.
+    bare = Path.join(context.dir, "remotes/acme/api.git")
+    base_sha = git!(bare, ["rev-parse", "main"])
+
+    merge_base =
+      opts[:merge_base] || git!(bare, ["merge-base", base_sha, context.shas[opts[:head]]])
+
+    author = %{
+      "__typename" => "User",
+      "login" => "octocat",
+      "id" => opts[:author_id] || "id-octocat"
+    }
+
+    committers =
+      Enum.map(opts[:committers] || [author], fn
+        %{} = actor -> %{"commit" => %{"committer" => %{"user" => actor}}}
+        nil -> %{"commit" => %{"committer" => %{"user" => nil}}}
+      end)
+
+    rules =
+      accounts ++
+        [
+          # `merge_base: :unread`: GitHub would not compare the base with the head.
+          if merge_base == :unread do
+            %{
+              "args" => ["compare/", "...#{context.shas[opts[:head]]}"],
+              "stderr" => "gh: Not Found (HTTP 404)\n",
+              "exit" => 1
+            }
+          else
+            %{
+              "args" => ["compare/", "...#{context.shas[opts[:head]]}"],
+              "stdout" => %{"merge_base_commit" => %{"sha" => merge_base}}
+            }
+          end,
+          %{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}},
+          # Who stands behind pull request #1: octocat, a member unless `association` says.
+          %{
+            "args" => ["api graphql"],
+            "stdin" => ["PullRequestTrust"],
+            "run" => opts[:trust] || "true",
+            "stdout" => %{
+              "data" => %{
+                "viewer" => %{"login" => "monalisa", "id" => "id-monalisa"},
+                "repository" => %{
+                  "pullRequest" => %{
+                    "author" => author,
+                    "authorAssociation" => opts[:association] || "MEMBER",
+                    "isCrossRepository" => false,
+                    "headRefOid" => context.shas[opts[:head]],
+                    "baseRefName" => opts[:base] || "main",
+                    "baseRef" => %{"target" => %{"oid" => base_sha}},
+                    "headRepositoryOwner" => %{
+                      "__typename" => "Organization",
+                      "login" => "acme",
+                      "id" => "id-acme"
+                    },
+                    "commits" => %{
+                      "pageInfo" => %{"hasNextPage" => opts[:commits_paged] == true},
+                      "nodes" => committers
+                    },
+                    "comments" => %{"nodes" => opts[:comments] || []},
+                    "timelineItems" => %{
+                      "nodes" => Enum.map(opts[:timeline] || [], &with_actor_id/1)
+                    }
+                  }
+                }
+              }
+            }
+          },
+          list,
+          # The pull request's reviews, read before a post, and the post.
+          %{
+            "args" => ["pr view", "author,comments,reviews,commits"],
+            "stdout" => %{
+              "author" => %{"login" => "octocat"},
+              "comments" => [],
+              "reviews" => reviews,
+              "commits" => []
+            }
+          },
+          Map.merge(
+            %{"args" => ["--method POST", "pulls/1/reviews"], "stdout" => "{}"},
+            if(opts[:post], do: %{"run" => opts[:post]}, else: %{})
+          ),
+          # Pull request #1 read on its own, as asking for its review reads it.
+          %{
+            "args" => ["api graphql"],
+            "stdin" => ["viewerCanUpdateBranch"],
+            "run" => opts[:detail] || "true",
+            "stdout" => %{
+              "data" => %{
+                "repository" => %{
+                  "viewerPermission" => "WRITE",
+                  "pullRequest" =>
+                    Map.merge(pr, %{
+                      "body" => "",
+                      "changedFiles" => 1,
+                      "isCrossRepository" => false,
+                      "baseRef" => %{"compare" => %{"behindBy" => 0}},
+                      "labels" => %{"nodes" => []},
+                      "reviewRequests" => %{"nodes" => []},
+                      "commits" => %{"nodes" => []}
+                    })
+                }
+              }
+            }
+          },
+          %{
+            "args" => ["api graphql"],
+            "stdin" => ["viewerCanUpdate viewerDidAuthor }"],
+            "stdout" => %{
+              "data" => %{
+                "repository" => %{
+                  "mergeCommitAllowed" => true,
+                  "squashMergeAllowed" => true,
+                  "rebaseMergeAllowed" => true,
+                  "viewerPermission" => "WRITE",
+                  "pullRequest" => %{"viewerCanUpdate" => true, "viewerDidAuthor" => false}
+                }
               }
             }
           }
-        }
-      },
-      list,
-      # The pull request's reviews, read before a post, and the post.
-      %{
-        "args" => ["pr view", "author,comments,reviews,commits"],
-        "stdout" => %{
-          "author" => %{"login" => "octocat"},
-          "comments" => [],
-          "reviews" => reviews,
-          "commits" => []
-        }
-      },
-      Map.merge(
-        %{"args" => ["--method POST", "pulls/1/reviews"], "stdout" => "{}"},
-        if(opts[:post], do: %{"run" => opts[:post]}, else: %{})
-      ),
-      # Pull request #1 read on its own, as asking for its review reads it.
-      %{
-        "args" => ["api graphql"],
-        "stdin" => ["viewerCanUpdateBranch"],
-        "run" => opts[:detail] || "true",
-        "stdout" => %{
-          "data" => %{
-            "repository" => %{
-              "viewerPermission" => "WRITE",
-              "pullRequest" =>
-                Map.merge(pr, %{
-                  "body" => "",
-                  "changedFiles" => 1,
-                  "isCrossRepository" => false,
-                  "baseRef" => %{"compare" => %{"behindBy" => 0}},
-                  "labels" => %{"nodes" => []},
-                  "reviewRequests" => %{"nodes" => []},
-                  "commits" => %{"nodes" => []}
-                })
-            }
-          }
-        }
-      },
-      %{
-        "args" => ["api graphql"],
-        "stdin" => ["viewerCanUpdate viewerDidAuthor }"],
-        "stdout" => %{
-          "data" => %{
-            "repository" => %{
-              "mergeCommitAllowed" => true,
-              "squashMergeAllowed" => true,
-              "rebaseMergeAllowed" => true,
-              "viewerPermission" => "WRITE",
-              "pullRequest" => %{"viewerCanUpdate" => true, "viewerDidAuthor" => false}
-            }
-          }
-        }
-      }
-    ]
+        ]
 
     File.write!(Path.join(context.dir, "rules.json"), JSON.encode!(permissions ++ rules))
   end
@@ -4481,4 +5223,12 @@ defmodule HalC2.CodeReviewTest do
       end
     end
   end
+
+  # A timeline event's user actor with the id GitHub gives it, `id-<login>` unless
+  # the event names one.
+  defp with_actor_id(%{"actor" => %{"__typename" => "User", "login" => login} = actor} = event)
+       when not is_map_key(actor, "id"),
+       do: put_in(event, ["actor", "id"], "id-#{login}")
+
+  defp with_actor_id(event), do: event
 end

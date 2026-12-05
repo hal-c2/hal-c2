@@ -53,8 +53,8 @@ defmodule HalC2.StreamsProofTest do
       "HalC2.Streams.Server handle_info {:DOWN, _, :process, _, _}" => "monitor-down",
       "HalC2.Streams.Server handle_info :timeout" => "timeout",
       "HalC2.Streams.Server handle_info {:EXIT, _, _}" => "linked-exit",
-      # The supervisor's :shutdown: an exit from a linked process, terminate/2 run.
-      "HalC2.Streams.stop/1" => "linked-exit",
+      # The supervisor's :shutdown, which gen_server takes from its parent itself.
+      "HalC2.Streams.stop/1" => "stop",
       "HalC2.Streams.Server state :stream" => "durable",
       "HalC2.Streams.Server state :subscribers" => "srv"
     },
@@ -129,8 +129,8 @@ defmodule HalC2.StreamsProofTest do
       ]
     }
 
-  # Faults and the stop of an idle stream; the code's own steps may not stop.
-  @faults ~w(timeout linked-exit kill subscriber-dies crash-in-commit)
+  # Faults and the stops of a stream; the code's own steps may not stop.
+  @faults ~w(timeout stop linked-exit kill subscriber-dies crash-in-commit)
   @fair ~w(ensure lookup alive not-alive start-child already-started call call-noproc retry
            give-up subscribe commit transact transact-nothing transact-raises cast-unsubscribe
            monitor-down unsubscribe server-down finish call-exit deregister)
@@ -154,6 +154,10 @@ defmodule HalC2.StreamsProofTest do
          %{proof: proof} do
       refute_reachable(proof, unquote(init), "badD", [])
     end
+  end
+
+  test "Streams.stop/1 can stop a subscribed server under a waiting call", %{proof: proof} do
+    assert_reachable(proof, "warm(3, 1, 0, 0)", "stopped-under-call")
   end
 
   for init <- ["warm(3, 1, 0, 0)", "warm(3, 0, 1, 0)"] do

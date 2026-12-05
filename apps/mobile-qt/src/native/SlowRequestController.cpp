@@ -4,19 +4,18 @@
 #include <QLocale>
 
 #include "McClient.h"
-#include "NativeShell.h"
+#include "ShellBridge.h"
 #include "ShellStore.h"
-#include "ToastController.h"
 
 namespace {
 
-// No state of its own: the warning is a toast.
-const NativeControllerRegistrar<SlowRequestController> registrar(QStringLiteral("slowRequests"));
+const QString kKey = QStringLiteral("slowRequests");
+const NativeControllerRegistrar<SlowRequestController> registrar(kKey, {kKey});
 
 }  // namespace
 
-SlowRequestController::SlowRequestController(ShellBridge*, McClient* client, ShellStore* store, QObject* parent)
-    : QObject(parent), m_client(client), m_store(store) {
+SlowRequestController::SlowRequestController(ShellBridge* bridge, McClient* client, ShellStore* store, QObject* parent)
+    : QObject(parent), m_bridge(bridge), m_client(client), m_store(store) {
   m_timer.setSingleShot(true);
   connect(&m_timer, &QTimer::timeout, this, &SlowRequestController::expire);
   connect(client, &McClient::callStarted, this, [this](int id, const QString& environment, const QString& method) {
@@ -52,41 +51,26 @@ QString SlowRequestController::environmentLabel(const QString& environment) cons
   return label.isEmpty() ? environment : label;
 }
 
+// `slowRequests`: null while none is slow, else {title, description,
+// requests: [{id, method, environment, started}]}, which the window's status
+// chip (ConnectionNotice) shows.
 void SlowRequestController::publish() {
-  auto* window = NativeShell::of(this);
-  auto* toasts = window ? window->controller<ToastController>() : nullptr;
-  if (!toasts) return;
   const QList<SlowRequests::Request>& slow = m_requests.slow();
   if (slow.isEmpty()) {
-    if (!m_toast.isEmpty()) toasts->dismiss(std::exchange(m_toast, {}));
-    m_shown = false;
+    m_bridge->publish(kKey, QVariant::fromValue(nullptr));
     return;
   }
-  const QString title = tr("Some requests are slow");
-  ToastController::Action toggle{m_shown ? tr("Hide requests") : tr("Show requests"),
-                                 [this] {
-                                   m_shown = !m_shown;
-                                   publish();
-                                 },
-                                 true};
-  // Closed by the user: the next change shows it again.
-  if (m_toast.isEmpty() ||
-      !toasts->replace(m_toast, QStringLiteral("warning"), title, m_requests.description(), {toggle}, 0)) {
-    m_shown = false;
-    toggle.label = tr("Show requests");
-    m_toast = toasts->show(QStringLiteral("warning"), title, m_requests.description(), toggle, 0);
+  const QLocale locale;
+  QVariantList requests;
+  for (const SlowRequests::Request& request : slow) {
+    const QDateTime started = QDateTime::fromMSecsSinceEpoch(request.startedAtMs).toLocalTime();
+    requests.append(QVariantMap{
+        {QStringLiteral("id"), QString::number(request.id)},
+        {QStringLiteral("method"), request.method},
+        {QStringLiteral("environment"), environmentLabel(request.environment)},
+        {QStringLiteral("started"), tr("Started %1").arg(locale.toString(started.time(), QLocale::ShortFormat))}});
   }
-  QList<ToastController::Row> rows;
-  if (m_shown) {
-    const QLocale locale;
-    for (const SlowRequests::Request& request : slow) {
-      const QDateTime started = QDateTime::fromMSecsSinceEpoch(request.startedAtMs).toLocalTime();
-      rows.append(
-          {QString::number(request.id), request.method,
-           tr("%1 · Started %2")
-               .arg(environmentLabel(request.environment), locale.toString(started.time(), QLocale::ShortFormat)),
-           QStringLiteral("idle"), QString()});
-    }
-  }
-  toasts->setRows(m_toast, rows, nullptr);
+  m_bridge->publish(kKey, QVariantMap{{QStringLiteral("title"), tr("Some requests are slow")},
+                                      {QStringLiteral("description"), m_requests.description()},
+                                      {QStringLiteral("requests"), requests}});
 }

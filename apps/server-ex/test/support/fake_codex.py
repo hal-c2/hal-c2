@@ -39,8 +39,22 @@ def trace(entry):
         with open(TRACE, "a") as f:
             f.write(json.dumps(entry) + "\n")
 
-# The arguments the app-server was started with, first in the trace.
-trace({"argv": sys.argv[1:], "home": os.environ.get("CODEX_HOME")})
+# The arguments the app-server was started with, first in the trace, with the network
+# namespace it runs in (the agent sandbox gives it one of its own) and its proxy.
+def netns():
+    try:
+        return os.readlink("/proc/self/ns/net")
+    except OSError:
+        return None
+
+def boot_id():
+    try:
+        return open("/proc/sys/kernel/random/boot_id").read().strip()
+    except OSError:
+        return None
+
+trace({"argv": sys.argv[1:], "home": os.environ.get("CODEX_HOME"), "netns": netns(),
+       "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY")})
 
 send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.

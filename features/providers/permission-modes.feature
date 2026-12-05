@@ -37,6 +37,7 @@ Feature: Permission modes
     Then the thread is supervised
 
   # auto was acceptEdits on the MC; the Node server passes Claude's own auto mode.
+  @plugin-claude
   Scenario Outline: Each mode reaches Claude as its own permission mode
     Given a Claude thread in <mode>
     When the user sends a message
@@ -92,6 +93,7 @@ Feature: Permission modes
       | auto-accept edits | auto_edit     |
       | full access       | yolo          |
 
+  @plugin-claude
   Scenario: Claude still asks before a command in auto-accept edits
     Given a Claude thread in auto-accept edits
     When Claude asks to run a command
@@ -136,11 +138,13 @@ Feature: Permission modes
     Then the approval is closed as cancelled
     And the running turn is interrupted
 
+  @plugin-claude
   Scenario: Dismissing a Claude question tells Claude it was dismissed
     Given Claude asked the user a question
     When the user dismisses the question
     Then Claude is told "The user dismissed the question."
 
+  @plugin-claude
   Scenario: Plan mode captures Claude's plan and stops
     Given a Claude thread in plan mode
     When Claude proposes a plan
@@ -238,6 +242,7 @@ Feature: Permission modes
 
   # Claude Code changes a running session's permission mode (`set_permission_mode`), so a
   # turn waiting on an approval does not keep asking until it ends.
+  @plugin-claude
   Scenario: Switching a running Claude turn to full access stops it asking
     Given a Claude thread waiting on a command approval
     When the user switches the thread to full access
@@ -246,7 +251,9 @@ Feature: Permission modes
 
   # Claude still asks some approvals while it bypasses permissions: its ask rules, its
   # hooks, the safety checks it never bypasses, and an organisation's ask ceiling. Full
-  # access leaves those to the user.
+  # access leaves those to the user, and so any kind of ask it does not know (#1536):
+  # HAL-C2 does not pin the Claude CLI.
+  @plugin-claude
   Scenario Outline: Switching a running Claude turn to full access leaves an approval Claude asks in every mode waiting
     Given a supervised Claude turn asks to run a command because of <cause>
     When the user switches the thread to full access
@@ -263,8 +270,12 @@ Feature: Permission modes
       | a tool that needs the user                   |
       | a sandbox override under the read block      |
       | a compound command under the read block      |
+      | a kind of ask a newer Claude Code added      |
+      | a reason code a newer Claude Code added      |
+      | a safety check inside a compound command     |
 
   # Every other approval was Claude's mode asking, which Full access answers.
+  @plugin-claude
   Scenario Outline: Switching a running Claude turn to full access approves what only its mode asked
     Given a supervised Claude turn asks to run a command because of <cause>
     When the user switches the thread to full access
@@ -275,8 +286,11 @@ Feature: Permission modes
       | a compound command                     |
       | a path outside the working directories |
       | a shell operator Claude asks about     |
+      | the permission mode itself             |
+      | the auto-mode classifier               |
 
   # Claude can ask just before it reads the switch; that ask was for its old mode.
+  @plugin-claude
   Scenario: A command Claude asks to run as it takes a switch to full access is approved
     Given a supervised Claude thread with a running turn
     When Claude asks to run a command just before it takes a switch to full access
@@ -284,6 +298,7 @@ Feature: Permission modes
 
   # Settings that turn bypassing off limit a switch as they limit a turn started in Full
   # access (providers/claude.feature): Claude runs as they allow, and nothing is approved.
+  @plugin-claude
   Scenario: Switching a running Claude turn to full access its settings forbid keeps it asking
     Given the project's or the managed Claude settings restrict bypassing permissions
     And a Claude thread waiting on a command approval
@@ -292,6 +307,7 @@ Feature: Permission modes
     And Claude's approval still waits on the user
     And the thread says Claude's settings limited Full access
 
+  @plugin-claude
   Scenario: Switching a running Claude turn to supervised makes it ask again
     Given a full access Claude thread with a running turn
     When the user switches the thread to supervised

@@ -317,6 +317,23 @@ fn new_thread_runtime_mode(engine: &Engine, environment_id: &str, project_id: &s
     "full-access".into()
 }
 
+/// The project's containment as the owning MC names it: on, the reason it
+/// cannot be made, and its tier. An older MC that names no tier means `os`.
+fn sandbox(engine: &Engine, environment_id: &str, project_id: &str) -> (bool, String, String) {
+    store::with(engine, |s| {
+        let state = s
+            .project_row(environment_id, project_id)
+            .and_then(|row| row.get("agentSandbox"));
+        let field = |key: &str| state.and_then(|state| state.get(key));
+        if field("on").and_then(Json::as_bool) != Some(true) {
+            return (false, String::new(), "off".into());
+        }
+        let reason = field("reason").and_then(Json::as_str).unwrap_or_default();
+        let tier = field("tier").and_then(Json::as_str).unwrap_or("os");
+        (true, reason.to_owned(), tier.to_owned())
+    })
+}
+
 /// A hook that runs `f` on the composer, deferred as [`later`].
 fn hook(me: &Me<Composer>, f: fn(&mut Composer, &Engine)) -> impl Fn(&Engine) + 'static {
     let me = me.clone();
@@ -936,6 +953,21 @@ impl Composer {
         new_thread_runtime_mode(engine, "", "")
     }
 
+    /// The target's project's containment ([`sandbox`]), for the composer's chip.
+    fn sandbox_of(&self, engine: &Engine, target: &str) -> (bool, String, String) {
+        let (environment_id, project_id) =
+            if self.on_page() && target == page::page_key(&self.page_id) {
+                (self.mc.environment(), self.page_project(engine))
+            } else if let Some(thread) = thread_of(engine, target) {
+                (thread.environment_id.clone(), thread.project_id.clone())
+            } else if drafts::draft(engine, target).is_some() {
+                draft_launch_place(engine, target)
+            } else {
+                return (false, String::new(), "off".into());
+            };
+        sandbox(engine, &environment_id, &project_id)
+    }
+
     /// A new thread (`drafts::start_carrying` names `from` only then)
     /// opened on a draft with nothing of its own (just created, never
     /// written or picked in, or holding only what an earlier new thread
@@ -1073,11 +1105,20 @@ impl Composer {
                 )
             })
             .collect();
-        // A send waiting for this client's own answers is made past every
-        // one of them when it goes, those the row already shows included.
+        // A queued send (one storing its images, or one behind another) is
+        // made past every one of this client's own changes when it goes,
+        // those the row already shows included, so they stay until the
+        // thread's queue is done.
+        let queued: HashSet<String> = kept::read(engine, |d| {
+            d.queues
+                .iter()
+                .filter(|(_, sends)| !sends.is_empty())
+                .map(|(key, _)| key.clone())
+                .collect()
+        });
         let waiting = &self.after_own;
         self.own.retain(|key, changes| {
-            if waiting.get(key).is_some_and(|sends| !sends.is_empty()) {
+            if queued.contains(key) || waiting.get(key).is_some_and(|sends| !sends.is_empty()) {
                 return true;
             }
             let revision = revisions.get(key).copied().flatten();

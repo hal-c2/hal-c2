@@ -54,8 +54,8 @@ class ThemeController : public QObject, public NativeController {
   // open, and after an outside-press close until it is reopened or replaced
   // (see hideEditor). It outlives the page that opened it.
   Q_PROPERTY(QVariantMap editing READ editing NOTIFY editingChanged)
-  // Picking a colour off the app: while `inspecting`, the window's
-  // ThemeInspector hands the colour under the pointer to pick(), and `picked`
+  // Picking a colour off the app: while `inspecting`, the Theme editor
+  // plugin's colour picker hands the colour under the pointer to pick(), and `picked`
   // says which roles draw in it: {color, role (the first), roles, count}.
   Q_PROPERTY(bool inspecting READ inspecting WRITE setInspecting NOTIFY inspectChanged)
   Q_PROPERTY(QVariantMap picked READ picked NOTIFY inspectChanged)
@@ -67,6 +67,12 @@ class ThemeController : public QObject, public NativeController {
   // resolveImport() updates, copies or drops.
   Q_PROPERTY(QString importError READ importError NOTIFY importChanged)
   Q_PROPERTY(QStringList importConflicts READ importConflicts NOTIFY importChanged)
+  // Whether the import dialog is open: Appearance asks, the Theme editor
+  // plugin's part shows it and writes it back as it closes.
+  Q_PROPERTY(bool importOpen READ importOpen WRITE setImportOpen NOTIFY importOpenChanged)
+  // The theme Appearance asks the plugin's part to export; empty for none,
+  // and the part writes it back empty once it has asked where to.
+  Q_PROPERTY(QString exportId READ exportId WRITE setExportId NOTIFY exportIdChanged)
 
 public:
   ThemeController(ShellBridge* bridge, McClient* client, QObject* parent = nullptr);
@@ -153,6 +159,10 @@ public:
   // without activating. A theme already installed waits for resolveImport.
   static constexpr qint64 kMaxThemeFileBytes = 256 * 1024;
   QString importError() const { return m_importError; }
+  bool importOpen() const { return m_importOpen; }
+  void setImportOpen(bool open);
+  QString exportId() const { return m_exportId; }
+  void setExportId(const QString& id);
   QStringList importConflicts() const;
   Q_INVOKABLE bool importText(const QString& json);
   Q_INVOKABLE void importFiles(const QStringList& paths);
@@ -178,6 +188,8 @@ signals:
   void editingChanged();
   void inspectChanged();
   void importChanged();
+  void importOpenChanged();
+  void exportIdChanged();
 
 private:
   struct Definition {
@@ -197,6 +209,9 @@ private:
   bool save(const QJsonObject& device, const QString& failure = {});
   void resolve();
   void setEditorShown(bool open);
+  // The editor toggle follows the Theme editor plugin: listed and running
+  // only while it runs somewhere, and an open editor closes when it stops.
+  void followEditorPlugin();
 
   ShellBridge* m_bridge;
   SettingsController* m_settings;
@@ -211,6 +226,8 @@ private:
   bool m_inspecting = false;
   QVariantMap m_picked;
   QString m_importError;
+  bool m_importOpen = false;
+  QString m_exportId;
   // Parsed themes whose id is already installed.
   QJsonArray m_importConflicts;
   // Parses a theme file; `error` says why it is not one.

@@ -241,6 +241,16 @@ fn expect_every_turn(world: &mut World) -> Outcome {
     Ok(())
 }
 
+/// A long thread opened again with every earlier turn loaded; the frames
+/// sent its followers by then, for what is asked after.
+pub fn every_turn_loaded(world: &mut World) -> Outcome<usize> {
+    make_long(world)?;
+    open_again(world)?;
+    load_earlier(world)?;
+    expect_every_turn(world)?;
+    Ok(streams(world).sent.len())
+}
+
 fn load_earlier(world: &World) -> Outcome {
     let obj = timeline_object(world)?;
     hal_c2_shell::thread_view::timeline_model::TimelineModel::update(world.engine(), obj, |t| {

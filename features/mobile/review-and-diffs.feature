@@ -70,7 +70,7 @@ Feature: Reviewing changes on a phone
     When the user expands "src/cart.ts"
     Then the changes in "src/cart.ts" are shown
 
-  @mobile
+  @mobile @backlog-mobile
   Scenario: The user marks a file as viewed and unmarks it
     Given the user is reviewing "Fix checkout"
     When the user marks "src/cart.ts" as viewed
@@ -78,7 +78,7 @@ Feature: Reviewing changes on a phone
     When the user marks "src/cart.ts" as not viewed
     Then "src/cart.ts" is expanded again
 
-  @mobile
+  @mobile @backlog-mobile
   Scenario: Viewed files are remembered per diff source
     Given the user marked "src/cart.ts" as viewed in the latest turn
     When the user switches to the working tree and back
@@ -419,7 +419,7 @@ Feature: Reviewing changes on a phone
     When the user looks at the review header
     Then the header shows "1 comment"
 
-  @mobile
+  @mobile @backlog-mobile
   Scenario: A review that cannot be loaded says why above whatever is cached
     Given the user reviewed the latest turn earlier
     And reading the diff now fails with a reason
@@ -427,7 +427,7 @@ Feature: Reviewing changes on a phone
     Then the user is told the review is unavailable and why
     And the earlier diff is still shown below
 
-  @mobile @priority-high
+  @mobile @priority-high @backlog-mobile
   Scenario: A diff seen before is shown while offline
     Given the user reviewed the latest turn earlier
     And "My MacBook" is unreachable

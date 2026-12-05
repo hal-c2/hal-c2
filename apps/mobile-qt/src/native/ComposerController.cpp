@@ -4823,6 +4823,28 @@ QString ComposerController::defaultRuntimeModeOf(const QString& target) const {
   return newThreadRuntimeMode(QString(), QString());
 }
 
+// The target's project's containment as the owning MC names it: on, why it
+// cannot be made, and its tier. An older MC that names no tier means `os`.
+ComposerController::Sandbox ComposerController::sandboxOf(const QString& target) const {
+  QString environmentId;
+  QString projectId;
+  if (onPage() && target == pageKey(m_pageId)) {
+    environmentId = m_client->environment();
+    projectId = pageProject();
+  } else if (const auto thread = m_store->thread(target)) {
+    environmentId = thread->environmentId;
+    projectId = thread->projectId;
+  } else if (const auto kept = NativeShell::of(this)->controller<DraftController>()->draft(target)) {
+    environmentId = kept->environmentId;
+    projectId = kept->projectId;
+  }
+  if (projectId.isEmpty()) return {};
+  const QJsonObject state = m_store->projectRow(environmentId, projectId).value(QLatin1String("agentSandbox")).toObject();
+  if (!state.value(QLatin1String("on")).toBool()) return {};
+  const QString tier = state.contains(QLatin1String("tier")) ? state.value(QLatin1String("tier")).toString() : QStringLiteral("os");
+  return {true, state.value(QLatin1String("reason")).toString(), tier};
+}
+
 // The project's MC names what a new thread there starts in; from an MC that
 // does not, the settings this client's MC holds.
 QString ComposerController::newThreadRuntimeMode(const QString& environmentId, const QString& projectId) const {
@@ -5025,6 +5047,7 @@ QVariant ComposerController::composerState(const QVariantMap& turn) const {
       projects.append(entry);
     }
   }
+  const Sandbox sandbox = sandboxOf(target);
   QVariantMap state{
       {QStringLiteral("target"), target},
       {QStringLiteral("routeKind"), page ? QStringLiteral("page") : isDraft ? QStringLiteral("draft") : QStringLiteral("server")},
@@ -5079,6 +5102,9 @@ QVariant ComposerController::composerState(const QVariantMap& turn) const {
       {QStringLiteral("runtimeMode"), composer::shownRuntimeMode(instance, runtimeModeOf(target))},
       {QStringLiteral("defaultRuntimeMode"), composer::shownRuntimeMode(instance, defaultRuntimeModeOf(target))},
       {QStringLiteral("runtimeModes"), composer::runtimeModes(instance)},
+      {QStringLiteral("sandboxed"), sandbox.on},
+      {QStringLiteral("sandboxReason"), sandbox.reason},
+      {QStringLiteral("sandboxTier"), sandbox.tier},
       {QStringLiteral("interactionMode"), interactionModeOf(target)},
       {QStringLiteral("showInteractionModeToggle"), planOn},
       {QStringLiteral("usageLimits"), m_usageLimits.contains(target) ? QVariant(m_usageLimits.value(target)) : QVariant::fromValue(nullptr)},

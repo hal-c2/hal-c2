@@ -12,6 +12,8 @@
 //! phone's screens name (`TerminalEvents`, `TurnAgents`, #1624) are
 //! the shell's native types now, so `qml/HalC2/Shell` has no stubs.
 
+#[cfg(target_os = "android")]
+mod android;
 pub mod layout;
 pub mod maintenance;
 pub mod mobile_terminal;
@@ -25,6 +27,7 @@ pub mod qr_reader;
 pub mod resume;
 pub mod scan_camera;
 pub mod scanner;
+pub mod start;
 
 use std::path::{Path, PathBuf};
 
@@ -84,8 +87,7 @@ pub fn unpacked(pack: &ljos::MapSource) -> Vec<(String, String)> {
     failed
 }
 
-/// Registers `HalC2.Shell` as the desktop shell does; the phone's own
-/// types are QML (qml/HalC2/Shell) beside them, one module to the bricks.
+/// Registers `HalC2.Shell` as the desktop shell does.
 ///
 /// Also gives the engine the phone's bindings and handlers as build.rs
 /// compiled them, beside the desktop's the shell's register gave it: a
@@ -142,6 +144,7 @@ pub fn device() -> hal_c2_mc::pairing::Client {
             "linux" => "Linux",
             "macos" => "macOS",
             "windows" => "Windows",
+            "android" => "Android",
             other => other,
         }
         .into(),
@@ -159,9 +162,17 @@ pub fn install(engine: &Engine, data: Option<PathBuf>, config: Option<PathBuf>) 
     pairing::set_device(engine, device());
 }
 
+/// How long the phone waits for its connection's check to answer.
+pub const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Opens the environment the phone remembers, if it has one
 /// (MobileApp::start). After [`hal_c2_shell::start_with`], before the root.
 pub fn start(engine: &Engine) {
+    // A phone back in the foreground learns soon whether its connection
+    // survived (MobileApp's setProbeTimeout).
+    if let Some(mc) = hal_c2_shell::controller::mc(engine) {
+        mc.set_probe_timeout(PROBE_TIMEOUT);
+    }
     pairing::start(engine);
     notifications::start(engine);
 }
