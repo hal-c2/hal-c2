@@ -62,6 +62,8 @@ Rectangle {
     function statusLine(flow) {
         if (flow.held)
             return flow.held.reason;
+        if (flow.triggerError)
+            return flow.triggerError;
         return flow.enabled ? qsTr("On") : qsTr("Off");
     }
 
@@ -155,7 +157,7 @@ Rectangle {
                                     objectName: "flowStatus"
                                     Layout.fillWidth: true
                                     text: page.statusLine(row.modelData)
-                                    color: row.modelData.held ? page.warningColor : page.muted
+                                    color: row.modelData.held || row.modelData.triggerError ? page.warningColor : page.muted
                                     wrapMode: Text.Wrap
                                     maximumLineCount: 2
                                     elide: Text.ElideRight
@@ -411,6 +413,21 @@ Rectangle {
                     Accessible.name: qsTr("Show the node waiting for a grant")
                     onClicked: editor.select([page.heldNodeId], false)
                 }
+            }
+
+            // Why the flow's trigger cannot hear its source (GitHub not reached), while
+            // nothing above says more.
+            Label {
+                objectName: "flowTriggerError"
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.space.md
+                Layout.rightMargin: Theme.space.md
+                Layout.bottomMargin: Theme.space.xs
+                visible: text.length > 0 && page.flow.held === null && !(page.model && page.model.error)
+                text: page.flow && page.flow.triggerError ? page.flow.triggerError : ""
+                color: page.warningColor
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.type.meta.size
             }
 
             Label {

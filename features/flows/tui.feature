@@ -32,6 +32,13 @@ Feature: Flows in the terminal
       And the flows list shows "Digest" as "Off"
       And the flows list shows "Spend watch" as "Held: The aws-budget plugin is off."
 
+    Scenario: A flow whose trigger cannot reach its source says why until it can
+      Given the MC has a flow "Triage" whose trigger says "GitHub cannot be reached: timeout"
+      When the user opens the flows from the command palette
+      Then the flows list shows "Triage" as "GitHub cannot be reached: timeout"
+      When the trigger of "Triage" reaches its source again
+      Then the flows list shows "Triage" as "On"
+
     Scenario: Creating a flow opens its empty outline
       When the user opens the flows from the command palette
       And the user creates a flow named "Release notes"

@@ -192,7 +192,13 @@ function shownValue(field: PluginSettingField, value: unknown): string {
 
 const flowState = (flow: Flow): string =>
   [
-    flow.held ? `Held: ${flow.held.reason}` : flow.enabled ? "On" : "Off",
+    flow.held
+      ? `Held: ${flow.held.reason}`
+      : flow.triggerError
+        ? flow.triggerError
+        : flow.enabled
+          ? "On"
+          : "Off",
     flow.owner.type === "plugin" ? `plugin ${flow.owner.pluginId}` : null,
   ]
     .filter(Boolean)
@@ -614,7 +620,7 @@ export function flowsSection(
         id: `flow:${flow.id}`,
         label: flow.name,
         value: flowState(flow),
-        tone: flow.held ? "warning" : flow.enabled ? "success" : "dim",
+        tone: flow.held || flow.triggerError ? "warning" : flow.enabled ? "success" : "dim",
         run: () => openFlow(flow.id),
       });
     }
@@ -629,6 +635,9 @@ export function flowsSection(
     }
     if (flow.held) {
       items.push({ kind: "note", text: `Held: ${flow.held.reason}`, tone: "warning" });
+    }
+    if (flow.triggerError) {
+      items.push({ kind: "note", text: flow.triggerError, tone: "warning" });
     }
     items.push({
       kind: "row",

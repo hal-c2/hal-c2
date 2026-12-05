@@ -110,6 +110,8 @@ export const Flow = Schema.Struct({
   concurrency: Schema.Literal(1),
   owner: FlowOwner,
   held: Schema.NullOr(FlowHold),
+  /** Why a trigger cannot be watched just now (GitHub unreachable); the flow stays armed. */
+  triggerError: Schema.optional(Schema.NullOr(Schema.String)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });

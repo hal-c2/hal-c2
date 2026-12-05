@@ -79,6 +79,51 @@ defmodule HalC2.GitHubTest do
     end
   end
 
+  describe "a conditional read" do
+    @describetag :tmp_dir
+
+    # The fake answers 304 to a request carrying the ETag it gave, as GitHub does
+    # (gh prints the head with --include and exits 1), and 200 otherwise.
+    setup %{tmp_dir: dir} do
+      gh = Path.join(dir, "gh")
+
+      File.write!(gh, """
+      #!/bin/sh
+      for a in "$@"; do echo "$a" >> #{Path.join(dir, "args")}; done
+      case "$*" in
+        *'If-None-Match: "v1"'*)
+          printf 'HTTP/2.0 304 Not Modified\r\nEtag: "v1"\r\nX-Ratelimit-Remaining: 4000\r\n\r\n'
+          echo 'gh: HTTP 304' >&2
+          exit 1 ;;
+        *)
+          printf 'HTTP/2.0 200 OK\r\nEtag: "v1"\r\nX-Ratelimit-Remaining: 4000\r\n\r\n[]' ;;
+      esac
+      """)
+
+      File.chmod!(gh, 0o755)
+      previous = Application.get_env(:hal_c2, :gh_command)
+      Application.put_env(:hal_c2, :gh_command, gh)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:hal_c2, :gh_command, previous),
+          else: Application.delete_env(:hal_c2, :gh_command)
+      end)
+
+      start_supervised!(Limits)
+      :ok
+    end
+
+    test "answers the ETag, then not modified for it", %{tmp_dir: dir} do
+      args = ~w(api repos/acme/shop/issues --hostname github.com)
+      assert {:ok, "[]", ~s("v1")} = GitHub.gh(dir, args, etag: nil)
+      refute File.read!(Path.join(dir, "args")) =~ "If-None-Match"
+      assert {:ok, :not_modified} = GitHub.gh(dir, args, etag: ~s("v1"))
+      # A read without the option answers as it always has.
+      assert {:ok, "[]"} = GitHub.gh(dir, args)
+    end
+  end
+
   describe "a paused host" do
     @describetag :tmp_dir
 

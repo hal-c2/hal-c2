@@ -11,6 +11,8 @@
 #   apps/server-ex/lib/hal_c2/plugins.ex (the Slack fan-out flows listen on, topics)
 #   apps/server-ex/lib/hal_c2/mcp.ex (tools a flow offers agents)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (dispatch_once: one run per trigger key)
+#   apps/server-ex/lib/hal_c2/github.ex (the one way the MC runs gh, behind its rate-limit gate)
+#   apps/server-ex/lib/hal_c2/pull_requests.ex (host_plugin_on?: the github plugin's switch)
 #   plugins/planner/plugin.json (actions: the hand-made flow this generalises)
 
 Feature: Flows the user builds from nodes
@@ -50,6 +52,7 @@ Feature: Flows the user builds from nodes
         | trigger.manual   | source |
         | trigger.schedule | source |
         | trigger.slack    | source |
+        | trigger.github   | source |
         | trigger.mcpTool  | source |
         | tool.answer      | sink   |
         | text.template    | step   |
@@ -233,6 +236,99 @@ Feature: Flows the user builds from nodes
       And the flow "Ask" with a Slack mention trigger and a state writer
       When Slack delivers a mention
       Then "Ask" has not run
+
+    Scenario: A GitHub issue that opens starts the flow once, however often GitHub is polled
+      Given GitHub repository "acme/widgets" is empty
+      And the flow "Triage" with a GitHub trigger on "acme/widgets" and a state writer
+      And "Triage" is turned on
+      And GitHub is polled
+      When issue 1 "Crash on start" opens in "acme/widgets"
+      And GitHub is polled
+      And GitHub is polled
+      Then "Triage" has run once
+      And the run's trigger names the opened issue
+      And the run's GitHub text is "Issue #1 opened in acme/widgets: Crash on start"
+
+    Scenario: Turning a GitHub flow on does not start it for issues that already exist
+      Given GitHub repository "acme/widgets" has issue 1 "Old crash"
+      And the flow "Triage" with a GitHub trigger on "acme/widgets" and a state writer
+      When the user turns "Triage" on
+      And GitHub is polled
+      Then "Triage" has not run
+
+    Scenario: A GitHub trigger watching a label starts the flow only for that label
+      Given GitHub repository "acme/widgets" has issue 1 "Crash on start"
+      And the flow "Bugs" with a GitHub trigger on "acme/widgets" for the label "bug" and a state writer
+      And "Bugs" is turned on
+      And GitHub is polled
+      When issue 1 in "acme/widgets" gains the label "tidy-up"
+      And GitHub is polled
+      Then "Bugs" has not run
+      When issue 1 in "acme/widgets" gains the label "bug"
+      And GitHub is polled
+      Then "Bugs" has run once
+      And the run's GitHub text is "Issue #1 in acme/widgets gained the label bug: Crash on start"
+
+    Scenario: A comment on a pull request starts the flow with the comment
+      Given GitHub repository "acme/widgets" has pull request 2 "Fix the crash"
+      And the flow "Reviews" with a GitHub trigger on "acme/widgets" and a state writer
+      And "Reviews" is turned on
+      And GitHub is polled
+      When someone comments "Looks good to me" on number 2 in "acme/widgets"
+      And GitHub is polled
+      Then "Reviews" has run once
+      And the run's GitHub text is "New comment on pull request #2 in acme/widgets: Looks good to me"
+
+    Scenario: Two flows watching one repository share its polls
+      Given GitHub repository "acme/widgets" is empty
+      And the flow "Triage" with a GitHub trigger on "acme/widgets" and a state writer
+      And the flow "Digest" with a GitHub trigger on "acme/widgets" and a state writer
+      And "Triage" is turned on
+      And "Digest" is turned on
+      And GitHub is polled
+      When issue 1 "Crash on start" opens in "acme/widgets"
+      And GitHub is polled
+      Then "Triage" has run once
+      And "Digest" has run once
+      And GitHub was asked about "acme/widgets" 2 times
+
+    Scenario: A GitHub flow turned off and back on resumes from now
+      Given GitHub repository "acme/widgets" is empty
+      And the flow "Triage" with a GitHub trigger on "acme/widgets" and a state writer
+      And "Triage" is turned on
+      And GitHub is polled
+      When the user turns "Triage" off
+      And issue 1 "While you were away" opens in "acme/widgets"
+      And the user turns "Triage" on
+      And GitHub is polled
+      Then "Triage" has not run
+      When issue 2 "Fresh crash" opens in "acme/widgets"
+      And GitHub is polled
+      Then "Triage" has run once
+
+    Scenario: The MC restarting does not start a GitHub flow again for the same issue
+      Given GitHub repository "acme/widgets" is empty
+      And the flow "Triage" with a GitHub trigger on "acme/widgets" and a state writer
+      And "Triage" is turned on
+      And GitHub is polled
+      And issue 1 "Crash on start" opens in "acme/widgets"
+      And GitHub is polled
+      And "Triage" has run once
+      When the MC restarts
+      And GitHub is polled
+      Then "Triage" has run once
+
+    Scenario: GitHub being unreachable shows on the flow until it answers again
+      Given GitHub repository "acme/widgets" is empty
+      And the flow "Triage" with a GitHub trigger on "acme/widgets" and a state writer
+      And "Triage" is turned on
+      When GitHub cannot be reached
+      And GitHub is polled
+      Then the flow "Triage" says why GitHub cannot be reached
+      And "Triage" has not run
+      When GitHub can be reached again
+      And GitHub is polled
+      Then the flow "Triage" no longer says why GitHub cannot be reached
 
     Scenario: A flow offers a tool to agents and answers with its result
       Given the flow "Lookup" with a tool trigger "lookup_owner", a template "Owner of {{path}}" and a tool answer
