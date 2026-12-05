@@ -1,9 +1,14 @@
 # Devices
 
-The Device panel shows a live iOS Simulator or Android Emulator next to a
+Devices are a plugin that ships with every MC: turn it on in
+**Settings → Plugins** (it is on already if you used devices before they
+became a plugin, with your settings moved into it). The Device panel then
+shows a live iOS Simulator or Android Emulator next to a
 thread, so you can watch an agent verify mobile work and tap the device
 yourself. Agents get the same device through `device_*` tools and the
-`agent-device` command line, which HAL-C2 sets up for them.
+`agent-device` command line, which HAL-C2 sets up for them, where the
+plugin's agent access setting allows it. Turning the plugin off stops the
+hub and hides the tools; the rest of HAL-C2 works without it.
 
 ## Open a device
 

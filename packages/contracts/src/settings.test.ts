@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
+import { SshDeviceHostConfigs } from "./device.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import {
   ClientSettingsSchema,
@@ -1145,15 +1146,28 @@ describe("ServerSettings environment icon", () => {
   });
 });
 
-const decodeDeviceHostSettings = Schema.decodeSync(ServerSettings);
+// SSH device hosts are the Devices plugin's `deviceHosts` setting now; the
+// shape itself stays in device.ts, where the plugin's hosts are validated.
+const decodeDeviceHosts = Schema.decodeUnknownSync(SshDeviceHostConfigs);
 
 it("validates remote device hosts and rejects ambiguous host ids", () => {
   const host = { id: "mini", label: "Mac mini", target: "user@mini", port: 2222 };
-  expect(decodeDeviceHostSettings({ deviceHosts: [host] }).deviceHosts).toEqual([host]);
-  expect(() => decodeDeviceHostSettings({ deviceHosts: [host, host] })).toThrow();
-  expect(() => decodeDeviceHostSettings({ deviceHosts: [{ ...host, id: "local" }] })).toThrow();
-  expect(() =>
-    decodeDeviceHostSettings({ deviceHosts: [{ ...host, target: "-oProxyCommand=bad" }] }),
-  ).toThrow();
-  expect(() => decodeDeviceHostSettings({ deviceHosts: [{ ...host, port: 0 }] })).toThrow();
+  expect(decodeDeviceHosts([host])).toEqual([host]);
+  expect(() => decodeDeviceHosts([host, host])).toThrow();
+  expect(() => decodeDeviceHosts([{ ...host, id: "local" }])).toThrow();
+  expect(() => decodeDeviceHosts([{ ...host, target: "-oProxyCommand=bad" }])).toThrow();
+  expect(() => decodeDeviceHosts([{ ...host, port: 0 }])).toThrow();
+});
+
+it("drops the old top-level device keys when decoding an old document", () => {
+  const decoded = decodeServerSettings({
+    enableDeviceSupport: true,
+    enableAgentDeviceAccess: true,
+    deviceOnboardingCompleted: true,
+    deviceHosts: [{ id: "mini", label: "Mac mini", target: "user@mini" }],
+  }) as Record<string, unknown>;
+  expect(decoded.enableDeviceSupport).toBeUndefined();
+  expect(decoded.enableAgentDeviceAccess).toBeUndefined();
+  expect(decoded.deviceOnboardingCompleted).toBeUndefined();
+  expect(decoded.deviceHosts).toBeUndefined();
 });

@@ -50,7 +50,7 @@ fn cluster(laptop_hub: bool, build_box_hub: bool) -> Hub {
             &hub.engine,
             "config",
             environment,
-            json!({"t": "config", "config": {"settings": {"enableDeviceSupport": on, "enableAgentDeviceAccess": false},
+            json!({"t": "config", "config": {"settings": {"plugins": {"devices": {"settings": {"enabled": on, "agentAccessEnabled": false}}}},
                 "environment": {"capabilities": {}}}}),
         );
     }
@@ -61,7 +61,7 @@ fn cluster(laptop_hub: bool, build_box_hub: bool) -> Hub {
     hub.mc.reply(
         &hub.engine,
         own,
-        Ok(json!({"settings": {"enableDeviceSupport": laptop_hub, "enableAgentDeviceAccess": false}, "version": 1})),
+        Ok(json!({"settings": {"plugins": {"devices": {"settings": {"enabled": laptop_hub, "agentAccessEnabled": false}}}}, "version": 1})),
     );
     hub
 }

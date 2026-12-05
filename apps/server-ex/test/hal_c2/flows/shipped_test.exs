@@ -48,10 +48,13 @@ defmodule HalC2.Flows.ShippedTest do
 
     assert {:ok, _} = rpc("node.update", %{"nodeId" => "ask", "config" => %{"prompt" => "Mine."}})
     assert stored("ask")["overrides"] == ["config.prompt"]
+    # The plugin's value rides beside the user's, for the editor's ghost.
+    assert stored("ask")["base"] == %{"config.prompt" => "Answer in full."}
 
     # An update keeps what the user changed and takes the rest.
     package(actions(ask("m2", "Answer briefly.")))
     assert %{"model" => "m2", "prompt" => "Mine."} = stored("ask")["config"]
+    assert stored("ask")["base"] == %{"config.prompt" => "Answer briefly."}
 
     assert {:ok, %{"flowId" => copy}} = rpc("duplicate", %{"name" => "Mine"})
 
@@ -59,6 +62,7 @@ defmodule HalC2.Flows.ShippedTest do
     package(%{"nodes" => [vertex("go", "trigger.manual")], "edges" => []})
     assert %{"code" => "overrideConflict", "reason" => reason} = Flows.get(@flow)["held"]
     assert reason =~ "node ask"
+    assert Flows.get(@flow)["held"]["nodeId"] == "ask"
     assert {:error, %{"_tag" => "FlowHeld"}} = rpc("runNow", %{})
 
     assert {:ok, _} = rpc("node.reset", %{"nodeIds" => ["ask"]})
@@ -70,7 +74,9 @@ defmodule HalC2.Flows.ShippedTest do
     assert {:ok, _} = rpc("node.update", %{"nodeId" => "ask", "label" => "Mine"})
     assert {:ok, _} = rpc("reset", %{})
     assert %{"label" => nil, "overrides" => [], "config" => %{"model" => "m3"}} = stored("ask")
+    refute Map.has_key?(stored("ask"), "base")
     assert %{"config" => %{"prompt" => "Mine.", "model" => "m2"}} = stored("ask", copy)
+    refute Map.has_key?(stored("ask", copy), "base")
 
     assert {:error, message} = Rpc.handle("reset", %{"flowId" => copy})
     assert message =~ "Only a plugin's flow"
@@ -87,6 +93,8 @@ defmodule HalC2.Flows.ShippedTest do
     assert {:ok, _} = Plugins.handle("enable", %{"id" => "shipper", "acceptPermissions" => []})
     assert %{"code" => "overrideConflict", "reason" => reason} = Flows.get(@flow)["held"]
     assert reason =~ "The plugin's wire from the trigger.manual node go"
+    # A wire's conflict names no node, so the editor offers no node reset for it.
+    refute Map.has_key?(Flows.get(@flow)["held"], "nodeId")
 
     [edge] = Map.keys(Shipped.full_graph(Streams.state(Flows.stream_id(@flow))).edges)
     assert {:ok, _} = rpc("edge.disconnect", %{"edgeIds" => [edge]})

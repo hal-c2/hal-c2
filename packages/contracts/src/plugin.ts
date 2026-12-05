@@ -177,7 +177,9 @@ export type PluginThreadKind = typeof PluginThreadKind.Type;
 
 /**
  * Content for one of the shell's named slots (`statusbar`, `sidebar.sections`,
- * `sidebar.footer`, `composer.actions`, `window.overlays`). A part in
+ * `sidebar.footer`, `composer.actions`, `thread.sidePanel`, `window.overlays`).
+ * A part in `thread.sidePanel` shows in a thread's side panel and is given
+ * `slotData` `{threadKey, threadId}` naming the thread it is shown for. A part in
  * `window.overlays` fills the whole window, over the layout and under the
  * menus and dialogs, where the others take a place in a row.
  */

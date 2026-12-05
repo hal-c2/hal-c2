@@ -23,7 +23,13 @@ defmodule HalC2.StoreTest do
   # when the MC opens it, its WAL and SHM with it.
   test "opening a store makes its files readable by their owner alone", %{path: path} do
     assert {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
+
+    # The checkpointer closes its own connection once the store is down, and the
+    # last connection to close deletes the WAL and SHM: wait for it, or a file
+    # found here can be gone by the chmod.
+    checkpointer = Process.monitor(:sys.get_state(Store).checkpointer)
     :ok = stop_supervised(Store)
+    assert_receive {:DOWN, ^checkpointer, :process, _, _}, 5_000
 
     for file <- [path, path <> "-wal", path <> "-shm"], File.exists?(file) do
       File.chmod!(file, 0o644)

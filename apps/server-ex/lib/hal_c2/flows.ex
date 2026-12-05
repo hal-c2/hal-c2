@@ -291,9 +291,13 @@ defmodule HalC2.Flows do
                 else: &1
               )
             )
-            |> record(
-              Enum.map(Map.keys(input["config"] || %{}), &Overrides.config_key/1) ++
-                Enum.filter(["label"], &Map.has_key?(input, &1))
+            |> then(
+              &Overrides.record(
+                node,
+                &1,
+                Enum.map(Map.keys(input["config"] || %{}), fn key -> Overrides.config_key(key) end) ++
+                  Enum.filter(["label"], fn key -> Map.has_key?(input, key) end)
+              )
             )
 
           with :ok <- NodeTypes.validate(node["type"], next["config"]),
@@ -322,7 +326,8 @@ defmodule HalC2.Flows do
               for %{"nodeId" => id, "position" => p} <- moves,
                   node = nodes[id],
                   next = Map.put(node, "position", Map.take(p, ~w(x y))),
-                  next = if(next != node, do: record(next, ["position"]), else: next),
+                  next =
+                    if(next != node, do: Overrides.record(node, next, ["position"]), else: next),
                   next != node,
                   do: {"flowNode", id, Patch.diff(node, next)}
 
@@ -392,13 +397,6 @@ defmodule HalC2.Flows do
   end
 
   def disconnect(_input), do: invalid("flowId and edgeIds are required.")
-
-  # On a plugin's node, what the user changed joins its overrides, so the plugin's
-  # update keeps it (`HalC2.Flows.Overrides`).
-  defp record(%{"origin" => "plugin"} = node, keys),
-    do: Map.update(node, "overrides", keys, &Enum.sort(Enum.uniq(&1 ++ keys)))
-
-  defp record(node, _keys), do: node
 
   defp position(%{"x" => x, "y" => y}) when is_number(x) and is_number(y), do: :ok
   defp position(_), do: invalid("A position has a number x and y.")

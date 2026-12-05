@@ -196,7 +196,7 @@ defmodule HalC2.Mcp do
         Enum.reject(
           [
             if(settings["enableAgentBrowserAccess"] != false, do: "preview"),
-            if(settings["enableAgentDeviceAccess"] == true, do: "device")
+            if(HalC2.Devices.agent_access?(settings), do: "device")
           ],
           &is_nil/1
         )

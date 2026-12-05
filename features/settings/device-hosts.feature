@@ -24,6 +24,7 @@
 #     that is this machine, several hosts side by side; all dropped with SSH hosts, a remote machine is
 #     an MC of the cluster)
 
+@plugin-devices
 Feature: Device hosts
   Simulators and emulators on another machine used to be reached over SSH from an environment.
   On hal-c2 every machine is its own MC: a remote machine joins the cluster and its devices
