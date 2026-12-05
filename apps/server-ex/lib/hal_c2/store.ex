@@ -825,6 +825,8 @@ defmodule HalC2.Store do
   # --- server ------------------------------------------------------------------
 
   @impl true
+  # `path` is the store's configured location (`HalC2.Paths`), never client input.
+  # sobelow_skip ["Traversal.FileModule"]
   def init(path) do
     # A stop (a supervisor restarting the store) then ends it between calls. The
     # supervisor's exit signal queues as a message: the call in hand and any calls

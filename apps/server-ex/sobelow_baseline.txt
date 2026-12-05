@@ -155,7 +155,6 @@ Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/servic
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/service.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/settings.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/space/image_generation.ex | Elixir.HalC2.Attachments
-Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/store.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/terminal.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/thread_archive.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/thread_archive.ex | Elixir.Path
