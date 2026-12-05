@@ -105,42 +105,43 @@ Item {
     function faint(text) {
         return "<font color=\"" + Theme.palette.color("textMuted", "#a1a1aa") + "\">" + escaped(text) + "</font>";
     }
-    function section(title, detail, more) {
-        let html = "<b>" + escaped(title) + "</b>";
-        if (detail && detail.length > 0)
-            html += "<br>" + escaped(detail);
-        for (const line of more ?? [])
-            html += "<br>" + line;
-        return html;
-    }
-    // At most this many slow calls are named in the tooltip; the panel has all.
-    readonly property int tipRequests: 5
-    readonly property var slowLines: {
-        if (slow === null)
-            return [];
-        const lines = slow.requests.slice(0, tipRequests).map(r => "<tt>" + escaped(r.method) + "</tt> " + faint(r.environment + " · " + r.started));
-        if (slow.requests.length > tipRequests)
-            lines.push(faint(qsTr("and %1 more").arg(slow.requests.length - tipRequests)));
-        return lines;
-    }
-
-    // What hovering the chip says, every state that holds, as rich text.
-    readonly property string tip: {
-        const parts = [];
-        if (troubled) {
-            const more = model.state === "retrying" || model.state === "offline" ? [faint(qsTr("What was loaded stays readable until the connection returns."))] : [];
-            parts.push(section(model.title, model.detail, more));
-        }
+    // Every state that holds, in the chip's order: a title, its detail, and
+    // further lines, each as rich text and plain.
+    readonly property var sections: {
+        const all = [];
+        if (troubled)
+            all.push({
+                title: model.title,
+                detail: model.detail,
+                lines: model.state === "retrying" || model.state === "offline" ? [qsTr("What was loaded stays readable until the connection returns.")].map(t => ({ html: faint(t), plain: t })) : []
+            });
         if (computer !== null)
-            parts.push(section(computer.title, computer.detail, computer.canReconnect || computer.canDisconnect ? [faint(qsTr("Click for what you can do."))] : []));
-        if (slow !== null)
-            parts.push(section(slow.title, slow.description, slowLines));
+            all.push({
+                title: computer.title,
+                detail: computer.detail,
+                lines: computer.canReconnect || computer.canDisconnect ? [qsTr("Click for what you can do.")].map(t => ({ html: faint(t), plain: t })) : []
+            });
+        if (slow !== null) {
+            // At most this many slow calls are named; the panel has all.
+            const named = 5;
+            const lines = slow.requests.slice(0, named).map(r => ({
+                html: "<tt>" + escaped(r.method) + "</tt> " + faint(r.environment + " · " + r.started),
+                plain: r.method + " " + r.environment + " · " + r.started
+            }));
+            if (slow.requests.length > named) {
+                const more = qsTr("and %1 more").arg(slow.requests.length - named);
+                lines.push({ html: faint(more), plain: more });
+            }
+            all.push({ title: slow.title, detail: slow.description, lines: lines });
+        }
         if (warning !== null)
-            parts.push(section(qsTr("Server behind"), warning.text, []));
-        return parts.join("<br><br>");
+            all.push({ title: qsTr("Server behind"), detail: warning.text, lines: [] });
+        return all;
     }
+    // What hovering the chip says, as rich text.
+    readonly property string tip: sections.map(s => ["<b>" + escaped(s.title) + "</b>"].concat(s.detail && s.detail.length > 0 ? [escaped(s.detail)] : [], s.lines.map(l => l.html)).join("<br>")).join("<br><br>")
     // The same, plain, for assistive technology.
-    readonly property string plainTip: troubled ? model.title + (model.detail.length > 0 ? "\n" + model.detail : "") : computer !== null ? computer.title : slow !== null ? slow.title + "\n" + slow.description : warning ? warning.text : ""
+    readonly property string plainTip: sections.map(s => [s.title].concat(s.detail && s.detail.length > 0 ? [s.detail] : [], s.lines.map(l => l.plain)).join("\n")).join("\n\n")
 
     objectName: "connectionNotice"
     visible: shown
@@ -251,9 +252,21 @@ Item {
                 wrapMode: Text.Wrap
             }
 
-            // Each slow call by its method, environment and when it started.
-            Repeater {
+            // Each slow call by its method, environment and when it started;
+            // a long list scrolls inside the panel.
+            ListView {
+                objectName: "connectionSlowRequests"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(contentHeight, 240)
+                visible: count > 0
+                clip: true
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
+                spacing: 4
                 model: notice.source === "slow" ? notice.slow.requests : []
+                ScrollBar.vertical: ScrollBar {
+                    policy: parent.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+                }
 
                 delegate: RowLayout {
                     id: request
@@ -261,7 +274,7 @@ Item {
                     required property var modelData
 
                     objectName: "connectionSlowRequest"
-                    Layout.fillWidth: true
+                    width: ListView.view.width
                     spacing: 8
 
                     Label {

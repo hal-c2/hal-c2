@@ -2545,6 +2545,13 @@ fn slow_chip(world: &mut World) -> Outcome<Brick> {
     Ok(brick)
 }
 
+/// The plain text hovering the window's status gives.
+fn slow_tip(world: &mut World) -> Outcome<String> {
+    let chip = slow_chip(world)?;
+    let notice = chip.item(world, "connectionNotice")?;
+    Ok(chip.text_of(world, notice, "plainTip"))
+}
+
 fn describe_toasts(world: &World) -> String {
     let slow = slow_controller(world, |c| {
         c.requests()
@@ -2720,6 +2727,7 @@ fn register_slow(steps: &mut Steps) {
             )?;
             let label = environment_label(world);
             let warning = slow_warning(world).unwrap_or(Value::Null);
+            let tip = slow_tip(world)?;
             let mut methods = Vec::new();
             for row in warning["requests"].as_array().into_iter().flatten() {
                 methods.push(text(&row["method"]));
@@ -2729,6 +2737,10 @@ fn register_slow(steps: &mut Steps) {
                     show(row)
                 );
             }
+            expect!(
+                tip.contains(&label),
+                "hovering says \"{tip}\", which leaves out {label}"
+            );
             methods.sort();
             expect!(
                 methods == ["git.listBranches", "projects.searchEntries"],
@@ -2741,6 +2753,7 @@ fn register_slow(steps: &mut Steps) {
     steps.step("says when each request started", |world, _, _| {
         let warning = slow_warning(world).unwrap_or(Value::Null);
         let asked = world.mc.part::<HeldCalls>().asked_at.clone();
+        let tip = slow_tip(world)?;
         for row in warning["requests"].as_array().into_iter().flatten() {
             let Some(at) = asked.get(&text(&row["method"])) else {
                 fail!("the request {} is no request asked", show(row));
@@ -2751,6 +2764,10 @@ fn register_slow(steps: &mut Steps) {
                 text(&row["started"]) == when,
                 "the row {} does not say \"{when}\"",
                 show(row)
+            );
+            expect!(
+                tip.contains(&when),
+                "hovering says \"{tip}\", which leaves out \"{when}\""
             );
         }
         Ok(())
