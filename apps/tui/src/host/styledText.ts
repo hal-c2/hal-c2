@@ -579,8 +579,9 @@ export function markdownBlockLines(
     }
     tableCount += 1;
     table = [];
+    // A quote that goes on after its table keeps its bar unbroken, as the table's start does.
+    afterBlock = !tableQuoted;
     tableQuoted = false;
-    afterBlock = true;
   };
   for (const raw of markdown.replace(/\r\n?/g, "\n").split("\n")) {
     const fenceMatch = raw.match(FENCE);
