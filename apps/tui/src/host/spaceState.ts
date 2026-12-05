@@ -1000,7 +1000,32 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         first,
       } satisfies TuiSpaceRow;
     });
-    return [...aboveRows, ...textRows];
+    // What the last edit said of itself, and a concurrent edit that could
+    // not be merged, kept under the words the block kept for the reader to
+    // settle (e on the block).
+    const below = (text: string, fg: typeof palette.text): TuiSpaceRow => {
+      const drawn = clip(text, width());
+      return {
+        key,
+        kind: "block",
+        text: drawn,
+        line: styled(chunk(drawn, { fg, ...bg })),
+        selected: active,
+        blockKind: block.kind,
+        checked: block.checked,
+        first: false,
+      };
+    };
+    const belowRows: TuiSpaceRow[] = [];
+    if (block.editSummary) belowRows.push(below(`    ${block.editSummary}`, palette.faint));
+    if (block.conflict) {
+      const summary = block.conflict.summary ? ` (${block.conflict.summary})` : "";
+      belowRows.push(
+        below(`  ⚠ not merged${summary}: ${block.conflict.text}`, palette.warning),
+        below("    e settles this conflict", palette.faint),
+      );
+    }
+    return [...aboveRows, ...textRows, ...belowRows];
   };
 
   /** A note above a page's blocks, wrapped. Not selectable. */
@@ -2665,32 +2690,69 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
         visualize();
         return;
       }
-      if (block && asSource(block)) {
-        // As written, spaces and all: a source line's indent is part of its Markdown.
-        const source = bodyToField(block.text);
+      // The words and revision this edit starts from go with it, so words
+      // written meanwhile merge instead of being overwritten.
+      const base = { baseRevision: block?.revision ?? 0, baseText: block?.text ?? "" };
+      const askEdit = () => {
+        if (block && asSource(block)) {
+          // As written, spaces and all: a source line's indent is part of its Markdown.
+          const source = bodyToField(block.text);
+          options.ask({
+            label: "edit Markdown, \\n for a new line",
+            value: source,
+            untrimmed: true,
+            onSubmit: (text) => {
+              if (text !== source) {
+                void send(WS_METHODS.spaceBlockUpdate, {
+                  spaceId: id,
+                  blockId: entry.id,
+                  text: bodyFromField(text),
+                  ...base,
+                });
+              }
+            },
+          });
+          return;
+        }
         options.ask({
-          label: "edit Markdown, \\n for a new line",
-          value: source,
-          untrimmed: true,
+          label: "edit block",
+          value: block?.text ?? "",
           onSubmit: (text) => {
-            if (text !== source) {
-              void send(WS_METHODS.spaceBlockUpdate, {
+            void send(WS_METHODS.spaceBlockUpdate, {
+              spaceId: id,
+              blockId: entry.id,
+              text,
+              ...base,
+            });
+          },
+        });
+      };
+      if (block?.conflict) {
+        const conflict = block.conflict;
+        options.menu({
+          title: "Settle the conflict on this block",
+          options: [
+            { label: "Keep the block's words", value: "keep" },
+            { label: "Take the other edit", description: conflict.text, value: "take" },
+            { label: "Edit the block", value: "edit" },
+          ],
+          onChoose: (value) => {
+            if (value === "keep") {
+              void send(WS_METHODS.spaceBlockResolveConflict, { spaceId: id, blockId: entry.id });
+            } else if (value === "take") {
+              void send(WS_METHODS.spaceBlockResolveConflict, {
                 spaceId: id,
                 blockId: entry.id,
-                text: bodyFromField(text),
+                text: conflict.text,
               });
+            } else {
+              askEdit();
             }
           },
         });
         return;
       }
-      options.ask({
-        label: "edit block",
-        value: block?.text ?? "",
-        onSubmit: (text) => {
-          void send(WS_METHODS.spaceBlockUpdate, { spaceId: id, blockId: entry.id, text });
-        },
-      });
+      askEdit();
     }
   };
 

@@ -36,11 +36,20 @@ defmodule HalC2.Space.Blocks do
   (`HalC2.Space.Schedule`): a page has at most one, its text is the Markdown of the last
   run, and only `write_generated/4` writes it. Anyone may move or delete it or comment on
   it, but its text cannot be edited and it cannot be inserted.
+
+  Every block carries a `revision`, taken one on by each edit that changes it.
+  A text edit made from an older revision merges onto the words now there
+  (`HalC2.Space.Merge`, see `edit/4`): words only one side changed both
+  survive, and words both sides changed stay on the block as its `conflict`,
+  with the refused edit's origin and summary, for a person to settle: only a
+  person's text edit, a settling or a restore clears it. The
+  last edit's own origin and summary are the block's `editOrigin` and
+  `editSummary`.
   """
 
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState}
-  alias HalC2.Space.{Chart, Images, Markdown, Order, Pages, Table}
+  alias HalC2.Space.{Chart, Images, Markdown, Merge, Order, Pages, Table}
 
   @kinds ~w(paragraph heading checklist bullet numbered callout divider subpage_link image raw
              table code footnote details details_end)
@@ -105,12 +114,38 @@ defmodule HalC2.Space.Blocks do
       "checked" => spec["kind"] == "checklist" and spec["checked"] == true,
       "linkedPageId" => if(spec["kind"] == "subpage_link", do: spec["linkedPageId"]),
       "order" => order,
+      "revision" => 1,
       "createdBy" => author,
       "updatedBy" => author,
       "createdAt" => at,
       "updatedAt" => at
     }
+    |> put_extra("editSummary", summary_of(spec))
+    |> put_extra("editOrigin", origin_of(spec, author, false))
   end
+
+  # An edit's short summary, trimmed: what a reader sees beside the words it
+  # changed. Anything but a short string is no summary.
+  defp summary_of(%{"summary" => summary}) when is_binary(summary) do
+    case summary |> String.trim() |> String.slice(0, 200) do
+      "" -> nil
+      summary -> summary
+    end
+  end
+
+  defp summary_of(_spec), do: nil
+
+  # Where an edit came from, as its writer named it ("agent", a tool, a
+  # client); a text edit with none named is its author's kind.
+  defp origin_of(%{"origin" => origin}, _author, _text?) when is_binary(origin) do
+    case origin |> String.trim() |> String.slice(0, 80) do
+      "" -> nil
+      origin -> origin
+    end
+  end
+
+  defp origin_of(_spec, author, true), do: author["type"]
+  defp origin_of(_spec, _author, _text?), do: nil
 
   @doc "The text a block made from `spec` has: an image with no caption reads as its name."
   def text(_state, %{"kind" => "image", "url" => url} = spec) when is_binary(url),
@@ -241,24 +276,176 @@ defmodule HalC2.Space.Blocks do
   @doc """
   Changes a block's `text`, tick (`checked`), heading `level`, code `language` (nil for
   none), list item `depth`, numbered item `start` (nil for 1), callout `alert` (nil for
-  none), footnote `label` and the `url` of an image by its address in one step: either
-  refused, nothing changes. What `changes` leaves out, or gives as a nil text, tick,
+  none), footnote `label` and the `url` of an image by its address in one step: a
+  refused edit writes none of them (a conflict, below, writes only itself).
+  What `changes` leaves out, or gives as a nil text, tick,
   level, depth, label or url, stays as it is.
+
+  A text edit may carry the `baseRevision` and `baseText` it was made from, a
+  short `summary` of itself and its `origin`. On the revision the block is
+  at, it writes as it always did. On an older one, the words it proposes are
+  merged onto the words now there (`HalC2.Space.Merge`): edits to different
+  words both survive. Words both sides changed cannot merge: the edit is
+  refused as a `:conflict`, the block keeps the words it has, and the refused
+  words stay on it as its `conflict` for a person to settle
+  (`resolve_conflict/4`, or a person's own text edit that lands). An agent's
+  text edit that lands writes its words and leaves a waiting conflict as it
+  was. An edit with no base revision writes as older
+  clients always have, last write wins. Every edit that changes the block
+  takes its `revision` one on and records its origin and summary.
   """
   def edit(state, id, changes, author) do
+    with {:ok, block} <- fetch(state, id),
+         {:ok, _} <- Pages.fetch_live(state, block["pageId"]),
+         # Words the block cannot take are refused before any merge: kept as a
+         # conflict, no settling could ever write them.
+         {:ok, _} <- text_change(block, changes["text"]),
+         {:ok, changes} <- merged(block, changes) do
+      change(state, id, author, &fields(&1, changes, author))
+    else
+      {:conflict, block} -> conflict(block, changes, author)
+      refused -> Pages.refused(refused)
+    end
+  end
+
+  # The fields an edit writes, its origin and summary among them. A person's
+  # text edit that lands settles any conflict the block was carrying: they saw
+  # the block. Anyone else's, an agent's above all, leaves it waiting, since its
+  # writer was told a person would see those words.
+  defp fields(block, changes, author) do
+    with {:ok, text} <- text_change(block, changes["text"]),
+         {:ok, tick} <- tick_change(block, changes["checked"]),
+         {:ok, level} <- level_change(block, changes["level"]),
+         {:ok, language} <- language_change(block, changes),
+         {:ok, depth} <- depth_change(block, changes["depth"]),
+         {:ok, start} <- start_change(block, changes),
+         {:ok, alert} <- alert_change(block, changes),
+         {:ok, label} <- label_change(block, changes["label"]),
+         {:ok, url} <- url_change(block, changes["url"]) do
+      [tick, level, language, depth, start, alert, label, url, meta(changes, author)]
+      |> Enum.reduce(text, &Map.merge(&2, &1))
+      |> then(&{:ok, &1})
+    end
+  end
+
+  defp meta(changes, author) do
+    text? = is_binary(changes["text"])
+
+    %{}
+    |> put_meta("editOrigin", origin_of(changes, author, text?))
+    |> put_meta("editSummary", summary_of(changes), text?)
+    |> then(fn fields ->
+      if text? and person?(author), do: Map.put(fields, "conflict", :unset), else: fields
+    end)
+  end
+
+  defp person?(author), do: is_map(author) and author["type"] == "user"
+
+  defp put_meta(fields, _key, nil), do: fields
+  defp put_meta(fields, key, value), do: Map.put(fields, key, value)
+
+  # A text edit with no summary of its own does not keep the last one's.
+  defp put_meta(fields, "editSummary", nil, true), do: Map.put(fields, "editSummary", :unset)
+  defp put_meta(fields, key, value, _text?), do: put_meta(fields, key, value)
+
+  # What an edit's words become on the block as it stands: the edit itself on
+  # its own revision (or with none named), a merge on an older one, or a
+  # conflict when the merge cannot be made — no base text to merge from, a
+  # revision from the future, or words both sides changed.
+  defp merged(block, %{"text" => text, "baseRevision" => base} = changes)
+       when is_binary(text) and is_integer(base) and base >= 0 do
+    current = revision(block)
+    base_text = changes["baseText"]
+
+    cond do
+      text == block["text"] ->
+        {:ok, changes}
+
+      base == current and (not is_binary(base_text) or base_text == block["text"]) ->
+        {:ok, changes}
+
+      base > current ->
+        {:conflict, block}
+
+      is_binary(base_text) ->
+        case Merge.merge(base_text, block["text"], text) do
+          {:ok, merged} -> {:ok, Map.put(changes, "text", merged)}
+          :conflict -> {:conflict, block}
+        end
+
+      true ->
+        {:conflict, block}
+    end
+  end
+
+  defp merged(_block, %{"baseRevision" => base} = _changes)
+       when not is_nil(base) and not (is_integer(base) and base >= 0),
+       do: {:error, :invalid, "baseRevision is a block's revision, 0 or more."}
+
+  defp merged(_block, changes), do: {:ok, changes}
+
+  # A refused concurrent edit, kept on the block it could not change: both
+  # versions stay where a reader sees them, and the writer is told once, in
+  # words it must not retry over. The block's own words, author and revision
+  # are as they were.
+  defp conflict(%{"conflict" => %{}} = block, changes, _author) do
+    # One conflict at a time: the one waiting stays as it was told it would, and
+    # this edit is refused without being kept, so it can come again once settled.
+    {[],
+     {:error, :conflict,
+      "This block changed since revision #{changes["baseRevision"]} (it is at " <>
+        "#{revision(block)}) and already holds a conflict waiting for a person to " <>
+        "settle, so your words were neither written nor kept. Re-read the page and " <>
+        "make this edit again after the conflict is settled."}}
+  end
+
+  defp conflict(block, changes, author) do
+    conflict = %{
+      "text" => changes["text"],
+      "baseText" => changes["baseText"],
+      "currentText" => block["text"],
+      "baseRevision" => changes["baseRevision"],
+      "currentRevision" => revision(block),
+      "by" => author,
+      "summary" => summary_of(changes),
+      "origin" => origin_of(changes, author, true),
+      "at" => Entities.now()
+    }
+
+    next = Map.put(block, "conflict", conflict)
+
+    writes =
+      case Patch.diff(block, next) do
+        :unchanged -> []
+        patch -> [{"block", block["id"], patch}]
+      end
+
+    {writes,
+     {:error, :conflict,
+      "This block changed since revision #{changes["baseRevision"]} (it is at " <>
+        "#{revision(block)}) and your words touch the same words, so they were not " <>
+        "written. Your version is kept on the block as a conflict for a person to " <>
+        "settle. Do not retry this edit; re-read the page instead."}}
+  end
+
+  @doc """
+  Settles a block's conflict: with a `text`, those words are the block's;
+  without one, the words it has stay. Either way the conflict is gone and
+  the block is a new revision. A block carrying no conflict refuses.
+  """
+  def resolve_conflict(state, id, resolution, author) do
     change(state, id, author, fn block ->
-      with {:ok, text} <- text_change(block, changes["text"]),
-           {:ok, tick} <- tick_change(block, changes["checked"]),
-           {:ok, level} <- level_change(block, changes["level"]),
-           {:ok, language} <- language_change(block, changes),
-           {:ok, depth} <- depth_change(block, changes["depth"]),
-           {:ok, start} <- start_change(block, changes),
-           {:ok, alert} <- alert_change(block, changes),
-           {:ok, label} <- label_change(block, changes["label"]),
-           {:ok, url} <- url_change(block, changes["url"]) do
-        [tick, level, language, depth, start, alert, label, url]
-        |> Enum.reduce(text, &Map.merge(&2, &1))
-        |> then(&{:ok, &1})
+      if block["conflict"] do
+        text = if is_map_key(resolution, "text"), do: resolution["text"], else: block["text"]
+
+        with {:ok, fields} <- text_change(block, text) do
+          {:ok,
+           fields
+           |> Map.put("conflict", :unset)
+           |> Map.merge(meta(Map.put(resolution, "text", text), author))}
+        end
+      else
+        {:error, :invalid, "This block has no conflict to settle."}
       end
     end)
   end
@@ -470,10 +657,23 @@ defmodule HalC2.Space.Blocks do
         {[], {:ok, block}}
 
       block ->
-        next = Map.merge(block, %{"text" => markdown, "updatedBy" => author, "updatedAt" => at})
+        next =
+          Map.merge(block, %{
+            "text" => markdown,
+            "updatedBy" => author,
+            "updatedAt" => at,
+            "revision" => revision(block) + 1
+          })
+
         {[{"block", block["id"], Patch.diff(block, next)}], {:ok, next}}
     end
   end
+
+  @doc """
+  The revision a block is at: 0 for a block written before revisions, else the
+  count of edits that changed it, its creation counting as the first.
+  """
+  def revision(block), do: block["revision"] || 0
 
   @doc """
   Turns a page's generated part into ordinary blocks in the same place, from `specs`
@@ -497,7 +697,8 @@ defmodule HalC2.Space.Blocks do
             "checked" => first["kind"] == "checklist" and first["checked"] == true,
             "linkedPageId" => first["linkedPageId"],
             "updatedBy" => author,
-            "updatedAt" => Entities.now()
+            "updatedAt" => Entities.now(),
+            "revision" => revision(block) + 1
           })
           |> Map.drop(@extras)
           |> with_extras(first)
@@ -581,12 +782,31 @@ defmodule HalC2.Space.Blocks do
           {[], {:ok, block}}
 
         _ ->
-          next = Map.merge(next, %{"updatedBy" => author, "updatedAt" => Entities.now()})
+          next =
+            Map.merge(next, %{
+              "updatedBy" => author,
+              "updatedAt" => Entities.now(),
+              "revision" => revision(block) + 1
+            })
+            |> keep_current()
+
           {[{"block", id, Patch.diff(block, next)}], {:ok, next}}
       end
     end
     |> Pages.refused()
   end
+
+  # A conflict still waiting after an edit landed (an agent's leaves it) shows
+  # the words the block keeps now, so whoever settles it compares against them.
+  defp keep_current(%{"conflict" => %{} = conflict} = block) do
+    Map.put(block, "conflict", %{
+      conflict
+      | "currentText" => block["text"],
+        "currentRevision" => block["revision"]
+    })
+  end
+
+  defp keep_current(block), do: block
 
   # The order keys a block placed `after_id` sits between, leaving out `moving`.
   defp place(state, page_id, after_id, moving) do
