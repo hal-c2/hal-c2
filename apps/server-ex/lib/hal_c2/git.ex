@@ -17,7 +17,9 @@ defmodule HalC2.Git do
   an enumerable of binaries streamed to it),
   `:max_bytes` (default 50 MB), `:timeout` (ms; none by default), `:on_stderr` (called
   with each chunk of stderr as it arrives), `:on_stdout` (called with each chunk of
-  stdout as it arrives, which is then not held: the result's `out` is empty),
+  stdout as it arrives, which is then not held: the result's `out` is empty; git is
+  stopped once its output passes `:max_bytes`, no more of it is passed on, and the
+  result is `truncated` with the status `:stopped`),
   `:watch` with `:max_write_bytes` and `:stop_children` (the file or directory git
   may grow by at most that many bytes: past it git and what it started are killed
   and the run fails saying so) and `:stop_children` (a key: a git that does not
@@ -331,20 +333,31 @@ defmodule HalC2.Git do
     {out, {err, _}, size, status} =
       argv
       |> Exile.stream(exile_opts)
-      |> Enum.reduce({[], {[], 0}, 0, nil}, fn
+      |> Enum.reduce_while({[], {[], 0}, 0, nil}, fn
         {:stdout, data}, {out, err, size, status} when size < max ->
+          size = size + IO.iodata_length(data)
+
           # A caller taking stdout as it arrives (`:on_stdout`) does not have it
-          # held here as well; its size still counts toward `truncated`.
+          # held here as well. It has all it takes once the output passes `max`:
+          # git is stopped there (halting the stream closes its output and ends
+          # it) rather than drained to its deadline into a caller that gives the
+          # run up anyway.
           if on_stdout = opts[:on_stdout] do
             on_stdout.(IO.iodata_to_binary(data))
-            {out, err, size + IO.iodata_length(data), status}
+
+            if size > max,
+              do: {:halt, {out, err, size, :stopped}},
+              else: {:cont, {out, err, size, status}}
           else
-            {[out, data], err, size + IO.iodata_length(data), status}
+            {:cont, {[out, data], err, size, status}}
           end
 
         {:stdout, data}, {out, err, size, status} ->
-          if on_stdout = opts[:on_stdout], do: on_stdout.(IO.iodata_to_binary(data))
-          {out, err, size + IO.iodata_length(data), status}
+          size = size + IO.iodata_length(data)
+
+          if opts[:on_stdout],
+            do: {:halt, {out, err, size, :stopped}},
+            else: {:cont, {out, err, size, status}}
 
         {:stderr, data}, {out, {err, kept}, size, status} ->
           if on_stderr = opts[:on_stderr], do: on_stderr.(data)
@@ -360,10 +373,10 @@ defmodule HalC2.Git do
               do: {tail_bytes([err, data], max), max},
               else: {[err, data], kept + length}
 
-          {out, err, size + length, status}
+          {:cont, {out, err, size + length, status}}
 
         {:exit, status}, {out, err, size, _} ->
-          {out, err, size, status}
+          {:cont, {out, err, size, status}}
       end)
 
     out = IO.iodata_to_binary(out)

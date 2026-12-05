@@ -420,30 +420,33 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     end
   end
 
-  # The host an address fetches from, lowercased: an HTTP(S), SSH or `git://`
-  # address's, or an SCP-like SSH address's (`git@host:path`). `:relative` for
-  # one git resolves against the address of the repository that pins it, nil for
-  # a local path or anything with no host.
-  defp host_of(url) when is_binary(url) do
+  @doc """
+  The host the address `url` fetches from, lowercased, read as git reads it: a URL's
+  (`scheme://`), or an SCP-like SSH address's (`host:path`, `user@host:path`: a colon
+  before any slash, and not a one-letter drive such as `C:`). `:relative` for one git
+  resolves against the address of the repository that pins it (`./`, `../`), nil for
+  a local path or anything with no host.
+  """
+  def host_of(url) when is_binary(url) do
     cond do
       String.starts_with?(url, ["./", "../"]) ->
         :relative
 
-      true ->
+      url =~ ~r{^[A-Za-z][A-Za-z0-9+.-]*://} ->
         case URI.parse(url) do
-          %URI{host: host} when is_binary(host) and host != "" ->
-            String.downcase(host)
+          %URI{host: host} when is_binary(host) and host != "" -> String.downcase(host)
+          _ -> nil
+        end
 
-          _ ->
-            case Regex.run(~r{^[^@/:]+@([^/:]+):}, url) do
-              [_, host] -> String.downcase(host)
-              _ -> nil
-            end
+      true ->
+        case Regex.run(~r"^(?:[^@/:]+@)?([^@/:]{2,}):", url) do
+          [_, host] -> String.downcase(host)
+          _ -> nil
         end
     end
   end
 
-  defp host_of(_url), do: nil
+  def host_of(_url), do: nil
 
   # The submodules `.gitmodules` names at `sha` of the repository at `dir`, as
   # `{:ok, [%{name, path, url}]}`, read from git's tree and parsed by git as the
@@ -747,7 +750,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # The comment lines of one `git diff`, parsed from its output as it arrives:
   # chunks are fed a line at a time (`parse_line/2`), the last partial line kept
   # for the next chunk. The feed runs in git's streaming process, so the parse
-  # is kept in an agent of its own.
+  # is kept in an agent of its own. Git is stopped with the chunk that takes it
+  # past `:max_bytes` (`HalC2.Git.run/3`), so no more than that is ever parsed.
   defp streamed_diff(path, args, opts) do
     {:ok, agent} = Agent.start_link(fn -> {%{}, nil, 0, 0, false, ""} end)
 
@@ -1044,7 +1048,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
            max_write_bytes: opts[:max_write_bytes],
            stop_children: if(command(args) in @starting, do: {__MODULE__, make_ref()})
          ) do
-      {:ok, %{status: 0, truncated: true}} ->
+      # A git whose output is taken as it arrives is stopped past `max` (`:stopped`).
+      {:ok, %{status: status, truncated: true}} when status in [0, :stopped] ->
         {:error, "git #{command(args)} wrote more than #{max} bytes."}
 
       {:ok, %{status: 0, out: out}} ->

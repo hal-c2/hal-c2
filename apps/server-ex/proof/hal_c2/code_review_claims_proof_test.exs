@@ -145,6 +145,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.Checkout.position/4" => @agent,
       "HalC2Plugins.CodeReview.Checkout.submodules/4" =>
         "fills in the submodules of a checkout prepare made that its base branch already reaches, before its claim, and fails nothing; the model's checkout has no files",
+      "HalC2Plugins.CodeReview.Checkout.host_of/1" =>
+        "the host a submodule address names, read from the string alone; no claim or run state",
       "HalC2Plugins.CodeReview.Checkout.start/0" =>
         "the table of the attempt refs a machine's runs hold, made when its plugin starts; no claim or post goes through it",
       "HalC2Plugins.CodeReview.Checkout.same_patch?/4" =>

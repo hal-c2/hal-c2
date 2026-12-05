@@ -1013,6 +1013,27 @@ defmodule HalC2.CodeReviewTest do
     assert lines.(["a.txt"]) == :error
   end
 
+  # A submodule's address is read as git reads it, so one on a host already in use
+  # is fetched however it is written.
+  test "a submodule address names its host as git reads it" do
+    host = &apply(HalC2Plugins.CodeReview.Checkout, :host_of, [&1])
+
+    assert host.("git@Example.com:org/repo.git") == "example.com"
+    assert host.("example.com:org/repo.git") == "example.com"
+    assert host.("ssh://git@example.com:2222/org/repo.git") == "example.com"
+    assert host.("https://Example.com/org/repo.git") == "example.com"
+    assert host.("../repo.git") == :relative
+    assert host.("./repo.git") == :relative
+
+    # Local paths: a colon after a slash, a drive letter, a file URL, no colon at all.
+    assert host.("/srv/git/repo.git") == nil
+    assert host.("vendor/a:b") == nil
+    assert host.("C:\\src\\repo") == nil
+    assert host.("C:/src/repo") == nil
+    assert host.("file:///srv/git/repo.git") == nil
+    assert host.("repo.git") == nil
+  end
+
   test "an agent is told which submodules its checkout lacks" do
     settings = %{"prompt" => "Review", "readReviewMd" => false}
     review = %{"number" => 1, "repository" => "acme/api"}
