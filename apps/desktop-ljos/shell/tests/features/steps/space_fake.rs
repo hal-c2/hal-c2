@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use crate::fake_mc::FakeMc;
+use crate::fake_mc::{FakeMc, Rpc};
 use crate::harness::{Outcome, text};
 use crate::steps::fake_files::fake_files;
 use crate::steps::stream::{Change, FakeStreams, deliver, iso, now};
@@ -2749,16 +2749,25 @@ pub fn extension(mc: &mut FakeMc) {
             mc.reply(rpc, json!({"deadLinks": []}));
             return Ok(());
         }
-        fake(mc).last_method.clone_from(&name);
-        let answer = call(mc, &name, &rpc.payload);
-        fake(mc).last_error.clone_from(&answer.error);
-        fake(mc).last_result.clone_from(&answer.result);
-        if answer.error.is_empty() {
-            mc.reply(rpc, answer.result);
-        } else if answer.detail.is_null() {
-            mc.refuse(rpc, &answer.error);
+        let respond = move |mc: &mut FakeMc, rpc: &Rpc| {
+            fake(mc).last_method.clone_from(&name);
+            let answer = call(mc, &name, &rpc.payload);
+            fake(mc).last_error.clone_from(&answer.error);
+            fake(mc).last_result.clone_from(&answer.result);
+            if answer.error.is_empty() {
+                mc.reply(rpc, answer.result);
+            } else if answer.detail.is_null() {
+                mc.refuse(rpc, &answer.error);
+            } else {
+                mc.refuse_with(rpc, &answer.error, answer.detail);
+            }
+        };
+        // Writing a page from a thread takes as long as a step holds it.
+        if rpc.method == "space.page.createFromThread" && mc.holding("pageFromThread") {
+            let rpc = rpc.clone();
+            mc.defer(move |mc| respond(mc, &rpc));
         } else {
-            mc.refuse_with(rpc, &answer.error, answer.detail);
+            respond(mc, rpc);
         }
         Ok(())
     });

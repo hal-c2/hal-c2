@@ -2,11 +2,1098 @@
 # `cargo test -p hal_c2_mobile --test features` fails when one of them stops
 # passing; `-- --raise` adds the ones that newly pass. Never remove a line to
 # make a run pass: fix the regression.
+composer/question-answers.feature: A failed answer keeps what the user wrote
+composer/question-answers.feature: A question already being answered cannot be submitted twice
+composer/question-answers.feature: A question can be dismissed without an answer
+composer/question-answers.feature: A question that can no longer be answered disables its controls
+composer/question-answers.feature: A question that does not allow a typed answer ignores typed text
+composer/question-answers.feature: Picking an option again takes it back when a question allows several answers
+composer/question-answers.feature: Questions in one request are sent only when each has an answer
+composer/question-answers.feature: The question panel can be folded away to read the conversation
+composer/queue-and-steer.feature: A queued message can be removed on the phone
+composer/queue-and-steer.feature: A queued message cannot be edited while a question is open
+composer/queue-and-steer.feature: A queued message offers to send it now, edit it or remove it
+composer/queue-and-steer.feature: A queued message on a stopped thread is offered to send now
+composer/queue-and-steer.feature: A queued message that quotes the agent shows the quoted words
+composer/queue-and-steer.feature: A save that finishes after a newer edit began leaves the newer edit alone
+composer/queue-and-steer.feature: A second save of a queued message waits for the first
+composer/queue-and-steer.feature: An edit open when a question arrives comes back after the answer
+composer/queue-and-steer.feature: An edit whose message starts while its thread is closed ends then
+composer/queue-and-steer.feature: An unchanged edit whose message starts running closes quietly
+composer/queue-and-steer.feature: Deleting a thread ends its queued edit
+composer/queue-and-steer.feature: Leaving the thread keeps the edit
+composer/queue-and-steer.feature: The phone sends a follow-up the other way than its setting
+connections/connection-health.feature: A blocked environment is tried again when the app returns to the foreground
+connections/connection-health.feature: A change to a repository's branches drops every kept branch list for it
+connections/connection-health.feature: A client opened without a network waits for it
+connections/connection-health.feature: A cluster connection resumes each stream from where it stopped
+connections/connection-health.feature: A connection is ready only after the environment describes itself
+connections/connection-health.feature: A connection that does not answer the check on foregrounding is replaced at once
+connections/connection-health.feature: A connection that is not set up within 15 seconds counts as failed
+connections/connection-health.feature: A connection with nothing to say is kept alive every 25 seconds
+connections/connection-health.feature: A device that lost every network waits and says it is offline
+connections/connection-health.feature: A device that lost one of its two networks keeps trying
+connections/connection-health.feature: A dropped connection retries with growing delays
+connections/connection-health.feature: A failed renewal affects only its request
+connections/connection-health.feature: A failed shell subscription is not shown as reconnecting
+connections/connection-health.feature: A kept copy the client cannot read is dropped and never blocks live data
+connections/connection-health.feature: A long background suspension replaces the connection
+connections/connection-health.feature: A network that comes back is tried at once
+connections/connection-health.feature: A new task offline still offers the models the environment last reported
+connections/connection-health.feature: A protocol mismatch blocks the connection with advice [a newer protocol than the client, update HAL-C2 on this device]
+connections/connection-health.feature: A protocol mismatch blocks the connection with advice [an older protocol than the client, update HAL-C2 on that environment]
+connections/connection-health.feature: A reconnect within a second and a half is not shown
+connections/connection-health.feature: A refused credential waits for the user
+connections/connection-health.feature: A saved environment whose record or credential has gone is blocked, not retried [its connection record is gone, Connection profile studio is unavailable.]
+connections/connection-health.feature: A saved environment whose record or credential has gone is blocked, not retried [its credential is gone, Connection credential studio is unavailable.]
+connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.3.2, 1.4.0, does not warn]
+connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.4.0, 1.3.2, warns of a version mismatch]
+connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.4.0, 1.4.0-nightly.20260901, does not warn]
+connections/connection-health.feature: A server on another HAL-C2 version warns only when it is behind [1.4.0-nightly.20260902, 1.4.0-nightly.20260901, warns of a version mismatch]
+connections/connection-health.feature: A slow MC finishes opening a thread instead of loading it twice
+connections/connection-health.feature: A slow MC finishes the thread list instead of building it twice
+connections/connection-health.feature: A thread left for longer comes back from what the client kept
+connections/connection-health.feature: A thread left for under five minutes resumes without a snapshot
+connections/connection-health.feature: An action for an environment that is not connected fails by its name
+connections/connection-health.feature: An action waiting for its answer fails when the connection drops
+connections/connection-health.feature: An address that answers as a different environment is not used
+connections/connection-health.feature: An app that starts with its environment out of reach says so at once
+connections/connection-health.feature: An environment on this machine is reached without a network
+connections/connection-health.feature: An expiring credential does not close a healthy connection
+connections/connection-health.feature: An offline device waits instead of retrying
+connections/connection-health.feature: Cached data never overwrites newer live data
+connections/connection-health.feature: Cached data stays readable offline without looking live
+connections/connection-health.feature: Foregrounding probes a healthy connection instead of replacing it
+connections/connection-health.feature: Foregrounding wakes a waiting retry
+connections/connection-health.feature: One connection serves every MC of a cluster
+connections/connection-health.feature: Only the environment with the bad credential stops
+connections/connection-health.feature: Only the whole branch list of a repository is kept
+connections/connection-health.feature: Reconnecting does not repeat the user's actions
+connections/connection-health.feature: Removing an environment clears everything the client kept for it
+connections/connection-health.feature: Subscriptions follow a replaced connection
+connections/connection-health.feature: The connection's state is an icon with a word [connecting, circle-dashed, Connecting]
+connections/connection-health.feature: The connection's state is an icon with a word [on another protocol, octagon-alert, Update needed]
+connections/connection-health.feature: The connection's state is an icon with a word [refused its credential, lock, Needs pairing]
+connections/connection-health.feature: The connection's state is an icon with a word [retrying after a drop, refresh-cw, Reconnecting]
+connections/connection-health.feature: The connection's state is an icon with a word [waiting for the network, cloud, Offline]
+connections/connection-health.feature: The environment's status says it is reconnecting, in plain words
+connections/connection-health.feature: The phone gives the foreground check 3 seconds, not 15
+connections/connection-health.feature: The retry delays start over only after a connection has held for 30 seconds [40 seconds, the shortest delay]
+connections/connection-health.feature: The retry delays start over only after a connection has held for 30 seconds [5 seconds, the next longer delay than before]
+connections/connection-health.feature: The user copies a connection's trace id for a bug report
+connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the credential lacks a scope the connection needs, stops retrying, The environment credential does not grant the required access.]
+connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment answers with an internal error, keeps retrying, The environment could not authorize the connection.]
+connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment answers with something that is not a reply, keeps retrying, Remote environment endpoint returned an invalid response.]
+connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment has no such authentication endpoint, stops retrying, The environment endpoint could not be found.]
+connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment rejects the authentication request, stops retrying, The environment rejected the authentication request.]
+connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment says the credential is invalid, stops retrying, The environment credential is invalid.]
+files/adding-projects.feature: A clone on another machine of the cluster shows its progress too
+files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created
+files/adding-projects.feature: A finished clone offers to open its project
+files/adding-projects.feature: Clone progress is shown while the user keeps working
+files/file-viewer-and-editing.feature: A Mermaid file that cannot be drawn shows its source and says why
+files/file-viewer-and-editing.feature: A media preview that fails to load can be retried [assets/logo.png, image, is shown]
+files/file-viewer-and-editing.feature: A media preview that fails to load can be retried [media/theme.mp3, audio, plays]
+files/file-viewer-and-editing.feature: A partial preview says how much of the file is shown
+files/file-viewer-and-editing.feature: An attachment can be saved to this device
+files/file-viewer-and-editing.feature: An attachment in a sent message opens in the same viewer
+files/file-viewer-and-editing.feature: An attachment is shown as it was captured, not as the project's file of that name
+files/file-viewer-and-editing.feature: An attachment opens in a viewer for its kind [build.log, text]
+files/file-viewer-and-editing.feature: An attachment opens in a viewer for its kind [invoice.pdf, a document the user can page through]
+files/file-viewer-and-editing.feature: An attachment opens in a viewer for its kind [notes.md, rendered Markdown that can switch to source]
+files/file-viewer-and-editing.feature: An attachment opens in a viewer for its kind [receipt.png, an image]
+files/file-viewer-and-editing.feature: An attachment that cannot be fetched says why and can be retried [the attachment's environment is unreachable, Reconnect to the environment and try again.]
+files/file-viewer-and-editing.feature: An attachment that cannot be fetched says why and can be retried [the environment no longer has the attachment, The attachment is unavailable.]
+files/file-viewer-and-editing.feature: Copying a file larger than one megabyte copies its first megabyte and says so [from the command palette]
+files/file-viewer-and-editing.feature: Copying a file larger than one megabyte copies its first megabyte and says so [from the viewer]
+files/file-viewer-and-editing.feature: Images in the conversation open large and can be stepped through
+files/file-viewer-and-editing.feature: Media files are previewed instead of shown as text [assets/logo.png, an image]
+files/file-viewer-and-editing.feature: Media files are previewed instead of shown as text [docs/manual.pdf, a document]
+files/file-viewer-and-editing.feature: Media files are previewed instead of shown as text [media/intro.mp4, a video]
+files/file-viewer-and-editing.feature: Media files are previewed instead of shown as text [media/theme.mp3, audio]
+files/file-viewer-and-editing.feature: Media files are previewed instead of shown as text [public/index.html, a web page]
+files/file-viewer-and-editing.feature: Media files of a thread on another machine are previewed
+files/file-viewer-and-editing.feature: Mermaid diagrams are drawn in a rendered file [docs/flow.md, a "mermaid" code block]
+files/file-viewer-and-editing.feature: Mermaid diagrams are drawn in a rendered file [docs/flow.mmd, the whole file]
+files/file-viewer-and-editing.feature: The open file's text is copied whole [from the command palette]
+files/file-viewer-and-editing.feature: The open file's text is copied whole [from the viewer]
+files/file-viewer-and-editing.feature: The way back leaves a thread's files for the thread
+flows/editor.feature: A flow the MC holds says why
+flows/editor.feature: A node the run skipped is shown skipped, not failed
+flows/editor.feature: A wire the MC refuses is not drawn and the reason is said
+flows/editor.feature: Another client's edit shows without a reload
+flows/editor.feature: Closing a flow stops following it
+flows/editor.feature: Each node shows its status in the latest run
+flows/editor.feature: Opening a flow shows its nodes and wires
+flows/editor.feature: The Flows page lists the flows by name
+flows/editor.feature: The full value a node produced is fetched only when asked
+flows/editor.feature: The user adds a node from the add menu
+flows/editor.feature: The user cancels a running flow
+flows/editor.feature: The user changes a node's setting in the inspector
+flows/editor.feature: The user creates a flow and it opens
+flows/editor.feature: The user deletes a flow
+flows/editor.feature: The user opens the Flows page from the command palette
+flows/editor.feature: The user opens the Flows page with its keybinding
+flows/editor.feature: The user removes a wire
+flows/editor.feature: The user renames a flow
+flows/editor.feature: The user runs a flow now
+flows/editor.feature: The user turns a flow <state> [off]
+flows/editor.feature: The user turns a flow <state> [on]
+flows/editor.feature: The user wires a second feeder into an input that is already wired
+flows/editor.feature: The user wires an output to an input of the same type
+flows/editor.feature: Wiring the same two sockets again keeps the one wire
+flows/mobile.feature: "Connect…" offers an input that is already fed, but no pair already joined
+flows/mobile.feature: "Connect…" only offers the ends that fit
+flows/mobile.feature: An input with several feeders lists each in the order they run
+flows/mobile.feature: Back from an open flow goes to the list of flows, and back again leaves it
+flows/mobile.feature: Each node says what feeds it and what it feeds
+flows/mobile.feature: The outline lists the nodes in the order a run reaches them
+flows/mobile.feature: The phone's home screen leads to the flows
+flows/mobile.feature: The tablet's node editor takes touch
+flows/mobile.feature: The user removes a node from its menu
+flows/mobile.feature: The user runs a flow from one node
+mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
+mc/platform/openshell.feature: Settings asks again when another review started before the user agreed
+mc/platform/openshell.feature: Settings asks before an uninstall stops this MC's reviews
+mc/platform/openshell.feature: Settings installs OpenShell and shows each step
+mc/platform/openshell.feature: Settings says how to install OpenShell where it can run
+mc/platform/openshell.feature: Settings says review sandboxes can run once the MC has a gateway
+mc/platform/openshell.feature: Settings says what to install on a machine without Podman or Docker
+mc/platform/openshell.feature: Settings says when the MC could not answer, and can ask again
+mc/platform/openshell.feature: Settings says which machines take the reviews that need a sandbox
+mc/platform/openshell.feature: Settings shows whether review sandboxes can run, and what to fix
+mc/platform/openshell.feature: Settings' actions are off on a device that cannot manage the MC's machine
+mobile/composer.feature: A delegated task's result waits under its title behind the queued messages
+mobile/composer.feature: A draft survives the app being closed
+mobile/composer.feature: A failed upload can be retried
+mobile/composer.feature: A message sent while the agent works can restart the turn
+mobile/composer.feature: A message sent while the agent works can run later, steer or restart [run after the current turn, the message waits until the current turn ends]
+mobile/composer.feature: A message sent while the agent works can run later, steer or restart [steer now, the agent receives the message during the turn]
+mobile/composer.feature: A message the MC rejects says why in the thread
+mobile/composer.feature: A queue held after a restart is resumed from the queued messages
+mobile/composer.feature: A queue held with only the agent's own wakes can be resumed on the phone
+mobile/composer.feature: A queued message cannot be saved empty
+mobile/composer.feature: A queued message edit does not come back after the app restarts
+mobile/composer.feature: A queued message that starts running while it is edited keeps the edit when the draft was empty
+mobile/composer.feature: A usage limit is explained above the composer
+mobile/composer.feature: Dismissing the keyboard keeps the draft
+mobile/composer.feature: The composer keeps the caret in view as a prompt wraps past its height [FUTO, a new thread with no project]
+mobile/composer.feature: The composer keeps the caret in view as a prompt wraps past its height [Gboard, a saved draft reopened from the thread list]
+mobile/composer.feature: The composer keeps the caret in view as a prompt wraps past its height [HeliBoard, a new thread with no project]
+mobile/composer.feature: The composer stays above the on-screen keyboard
+mobile/composer.feature: The send control names what sending will do [the agent is idle and the message leaves at once, Send]
+mobile/composer.feature: The send control names what sending will do [the agent is working and the follow-up setting is queue, Queue]
+mobile/composer.feature: The send control names what sending will do [the agent is working and the follow-up setting is steer, Steer]
+mobile/composer.feature: The send control names what sending will do [the user is editing a queued message, Update queued message]
+mobile/composer.feature: The user cancels a queued message
+mobile/composer.feature: The user changes the model and reasoning level from the composer
+mobile/composer.feature: The user edits a queued message before it runs
+mobile/composer.feature: The user picks the model's other options from the composer
+mobile/composer.feature: The user removes an attachment from the draft
+mobile/composer.feature: The user stops the agent from the composer
+mobile/composer.feature: Typing after dictation reaches the draft
+mobile/files.feature: A file opens in the view that suits it [demo.mp4, preview]
+mobile/files.feature: A file opens in the view that suits it [index.html, preview]
+mobile/files.feature: A file opens in the view that suits it [shot.png, preview]
+mobile/files.feature: A file opens in the view that suits it [song.mp3, preview]
+mobile/files.feature: A file opens in the view that suits it [src/cart.ts, source]
+mobile/files.feature: A file search lists the files the MC's search found [cart total]
+mobile/files.feature: A file search lists the files the MC's search found [cart totla]
+mobile/files.feature: A file search lists the files the MC's search found [crttl]
+mobile/files.feature: A file search lists the files the MC's search found [src cart]
+mobile/files.feature: A file search lists the files the MC's search found [total]
+mobile/files.feature: Media files open in a native preview [demo.mp4, a playable video]
+mobile/files.feature: Media files open in a native preview [index.html, a web page]
+mobile/files.feature: Media files open in a native preview [shot.png, an image]
+mobile/files.feature: Media files open in a native preview [spec.pdf, a PDF]
+mobile/files.feature: The user copies from a file [contents]
+mobile/files.feature: The user switches how a file is shown [README.md, preview]
+mobile/files.feature: The user switches how a file is shown [README.md, source]
+mobile/files.feature: The user switches how a file is shown [prices.csv, source]
+mobile/files.feature: The user switches how a file is shown [prices.csv, table]
+mobile/files.feature: The user toggles word wrap
+mobile/home-and-thread-list.feature: A failed archive load can be tried again
+mobile/home-and-thread-list.feature: A project that is gone stops narrowing the list
+mobile/home-and-thread-list.feature: Archived threads are fetched again each time the user opens them
+mobile/home-and-thread-list.feature: Archived threads say they are loading the first time
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [asks the user a question, Input]
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [ended its last turn with an error, Failed]
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [finished work the user has not looked at, Done]
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [has a queued turn waiting to start, Waiting]
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [has a turn running, Working]
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [hit a provider usage limit, Limited]
+mobile/home-and-thread-list.feature: Each thread shows the status that needs the user most [waits for the user to approve a command, Approval]
+mobile/home-and-thread-list.feature: Home lists threads from every paired environment
+mobile/home-and-thread-list.feature: No archived threads says where they will appear
+mobile/home-and-thread-list.feature: Opening a finished thread on another device clears its Done label on the phone
+mobile/home-and-thread-list.feature: The user narrows the list to one project and back
+mobile/home-and-thread-list.feature: The user unarchives a thread from the phone
+mobile/navigation-and-deep-links.feature: A bare app link does not reset where the user was
+mobile/navigation-and-deep-links.feature: Opening a thread keeps the home screen one step back
+mobile/notifications.feature: A card that needs the user offers the action that answers it [is asking the user a question, Answer]
+mobile/notifications.feature: A card that needs the user offers the action that answers it [is waiting for approval, Approve]
+mobile/notifications.feature: A finished activity card can be swiped away and has no buttons
+mobile/notifications.feature: A force-stopped Android app receives alerts again once reopened
+mobile/notifications.feature: A grouped alert names every thread it covers
+mobile/notifications.feature: A new run shows its card again after the user dismissed the last one
+mobile/notifications.feature: A restarted MC does not alert about work that finished before it started
+mobile/notifications.feature: A running agent's card ends when two hours pass without an update
+mobile/notifications.feature: A status update that arrives after a newer one does not roll the card back
+mobile/notifications.feature: A tapped alert that does not name a thread opens nothing [is malformed]
+mobile/notifications.feature: A tapped alert that does not name a thread opens nothing [names neither an environment nor a thread]
+mobile/notifications.feature: A tapped alert that does not name a thread opens nothing [points outside HAL-C2]
+mobile/notifications.feature: Activity card updates make no sound while alerts do
+mobile/notifications.feature: Alerts and ongoing activity can be silenced separately in the system settings
+mobile/notifications.feature: Alerts and the activity card keep their text private while the phone is locked
+mobile/notifications.feature: Alerts stay off while the system has blocked HAL-C2 notifications
+mobile/notifications.feature: Alerts wait during quiet hours
+mobile/notifications.feature: Allowing notifications in the system settings is noticed on return
+mobile/notifications.feature: An alert delivered twice is shown only once
+mobile/notifications.feature: An alert dropped while notifications were blocked is shown after the user allows them
+mobile/notifications.feature: An alert that arrived while the app was open does not appear after it is closed
+mobile/notifications.feature: An alert that reaches the phone more than ten minutes late is not shown
+mobile/notifications.feature: An alert whose link is unusable still opens the thread it names
+mobile/notifications.feature: An app build too old for notifications says so
+mobile/notifications.feature: An update stamped far in the future is ignored and does not hold back later ones
+mobile/notifications.feature: Android 16 promotes ongoing activity to a live update
+mobile/notifications.feature: Android before 16 shows the activity card as an ordinary ongoing notification
+mobile/notifications.feature: Approval requests break through quiet hours when the user allows it
+mobile/notifications.feature: Coming back to the app repairs a live activity that drifted
+mobile/notifications.feature: Dismissing the Android activity card keeps alerts on
+mobile/notifications.feature: Forgetting the environment ends lock screen activity and stops its alerts
+mobile/notifications.feature: No alert is shown while the app is open
+mobile/notifications.feature: One tap on an alert opens the thread once
+mobile/notifications.feature: Ongoing activity on Android needs notification permission
+mobile/notifications.feature: Only one live activity is shown per phone
+mobile/notifications.feature: Opening the app while an agent started elsewhere is working shows its card
+mobile/notifications.feature: Opening the app while no agent is working starts no lock screen card
+mobile/notifications.feature: Reading the thread on another device does not silence the phone
+mobile/notifications.feature: Refusing the system prompt leaves notifications off
+mobile/notifications.feature: Repeated updates for a dismissed run do not bring its card back
+mobile/notifications.feature: Sending work from the phone starts a live activity
+mobile/notifications.feature: Tapping an alert opens the thread
+mobile/notifications.feature: Tapping an alert when the app was not running opens the thread with home behind it
+mobile/notifications.feature: The MC pushes alerts through the UnifiedPush distributor the user picked [fails]
+mobile/notifications.feature: The MC pushes alerts through the UnifiedPush distributor the user picked [finishes its turn]
+mobile/notifications.feature: The MC pushes alerts through the UnifiedPush distributor the user picked [needs the user's input]
+mobile/notifications.feature: The activity card counts its threads under the title
+mobile/notifications.feature: The activity card for one thread names it and its project
+mobile/notifications.feature: The activity card lists every thread with its status in front
+mobile/notifications.feature: The activity card shows no clock
+mobile/notifications.feature: The activity card sums up several threads in its title [one thread waiting for approval and others working, 1 needs you]
+mobile/notifications.feature: The activity card sums up several threads in its title [three threads finished, All finished]
+mobile/notifications.feature: The activity card sums up several threads in its title [three threads working, 3 working]
+mobile/notifications.feature: The activity card sums up several threads in its title [two threads finished and one failed, Finished, 1 failed]
+mobile/notifications.feature: The activity card sums up several threads in its title [two threads waiting for approval or answers, 2 need you]
+mobile/notifications.feature: The activity card sums up several threads in its title [two threads working and one failed, 1 failed]
+mobile/notifications.feature: The live activity follows the agent and shows the result
+mobile/notifications.feature: The live update chip says what the agent wants [an agent asking a question, Answer]
+mobile/notifications.feature: The live update chip says what the agent wants [an agent waiting for an update, Waiting]
+mobile/notifications.feature: The live update chip says what the agent wants [an agent waiting for approval, Approve]
+mobile/notifications.feature: The live update chip says what the agent wants [one agent working, Working]
+mobile/notifications.feature: The live update chip says what the agent wants [ten agents working, 9+ live]
+mobile/notifications.feature: The live update chip says what the agent wants [two agents working, 2 live]
+mobile/notifications.feature: The phone is alerted when an agent needs the user or is done [asks the user a question]
+mobile/notifications.feature: The phone is alerted when an agent needs the user or is done [fails]
+mobile/notifications.feature: The phone is alerted when an agent needs the user or is done [finishes its turn]
+mobile/notifications.feature: The phone is alerted when an agent needs the user or is done [needs approval for a command]
+mobile/notifications.feature: The user mutes alerts for one thread
+mobile/notifications.feature: The user turns live activity updates off and on
+mobile/notifications.feature: The user unmutes a thread
+mobile/notifications.feature: Turning off device notifications goes through the system settings
+mobile/notifications.feature: Turning on device notifications registers the phone
+mobile/offline-and-lifecycle.feature: A damaged record of paired environments is discarded
+mobile/offline-and-lifecycle.feature: Cached threads open without a connection
+mobile/offline-and-lifecycle.feature: Drafts are saved before the system suspends the app
+mobile/offline-and-lifecycle.feature: Environments saved by an earlier version of the app are still paired after updating
+mobile/offline-and-lifecycle.feature: Returning to the app after a longer break reconnects
+mobile/offline-and-lifecycle.feature: Returning to the app after a moment checks the connection quickly
+mobile/offline-and-lifecycle.feature: The app keeps retrying on its own
+mobile/pairing-and-environments.feature: A camera that gives no picture is explained [another app is using the camera, the camera cannot be used]
+mobile/pairing-and-environments.feature: A camera that gives no picture is explained [the device has no camera, the device has no camera]
+mobile/pairing-and-environments.feature: A camera that stops while scanning is explained
+mobile/pairing-and-environments.feature: A code that is not a pairing code is rejected
+mobile/pairing-and-environments.feature: A link from outside the app that is not a pairing link changes nothing [carries another link into the app]
+mobile/pairing-and-environments.feature: A link from outside the app that is not a pairing link changes nothing [carries no pairing link]
+mobile/pairing-and-environments.feature: A link from outside the app that is not a pairing link changes nothing [carries something other than a web address]
+mobile/pairing-and-environments.feature: A link from outside the app that is not a pairing link changes nothing [leads elsewhere in the app]
 mobile/pairing-and-environments.feature: A link that is not a pairing link is refused before any environment is paired
+mobile/pairing-and-environments.feature: A newer session saved beside an environment is kept when the app starts
+mobile/pairing-and-environments.feature: A paired phone is told pairing with another environment adds it beside the first
+mobile/pairing-and-environments.feature: A pairing code is scanned however the device is held [a phone on its side]
+mobile/pairing-and-environments.feature: A pairing code is scanned however the device is held [a tablet held upright]
+mobile/pairing-and-environments.feature: A pairing code is scanned however the device is held [a tablet]
+mobile/pairing-and-environments.feature: A pairing link opened from outside a paired app says it would add an environment
 mobile/pairing-and-environments.feature: A pairing link opened from outside the app fills the pairing form without pairing
+mobile/pairing-and-environments.feature: A pairing link that opens the app while it is scanning takes the scanner's place
+mobile/pairing-and-environments.feature: A session the phone cannot save adds no environment beside the one it has
 mobile/pairing-and-environments.feature: A session the phone cannot save is not paired with
 mobile/pairing-and-environments.feature: A spent or wrong pairing token is refused
+mobile/pairing-and-environments.feature: An environment kept beside itself is kept once when the app starts
+mobile/pairing-and-environments.feature: An environment running an incompatible version is explained
+mobile/pairing-and-environments.feature: An environment the phone cannot connect to can still be removed
 mobile/pairing-and-environments.feature: An unreachable address reports that the environment cannot be reached
+mobile/pairing-and-environments.feature: Backing out of pairing with another environment keeps the current one
+mobile/pairing-and-environments.feature: Cancelling removal keeps the environment
+mobile/pairing-and-environments.feature: Denied camera access explains how to recover
 mobile/pairing-and-environments.feature: First launch with no environments invites the user to add one
+mobile/pairing-and-environments.feature: Leaving the scanner turns the camera off [its back button]
+mobile/pairing-and-environments.feature: Leaving the scanner turns the camera off [the system's back]
+mobile/pairing-and-environments.feature: Pairing a paired phone with another environment lists both
+mobile/pairing-and-environments.feature: Pairing with an environment that is already paired updates it instead of duplicating it
 mobile/pairing-and-environments.feature: Pasting a pairing link adds the environment
+mobile/pairing-and-environments.feature: Removing an environment that is also kept beside itself signs the phone out
+mobile/pairing-and-environments.feature: Removing the copy kept beside itself in the connection settings keeps the environment
+mobile/pairing-and-environments.feature: Removing the first of two environments keeps the other
+mobile/pairing-and-environments.feature: Returning to the app resumes scanning
+mobile/pairing-and-environments.feature: Scanning a pairing code adds the environment
+mobile/pairing-and-environments.feature: Scanning asks for camera access the first time
+mobile/pairing-and-environments.feature: The camera is off while another app is in front
+mobile/pairing-and-environments.feature: The scanner keeps looking after a code that is not a pairing code
+mobile/pairing-and-environments.feature: The user copies a connection trace id for support
 mobile/pairing-and-environments.feature: The user pairs with a link opened from outside the app
+mobile/pairing-and-environments.feature: The user reconnects an environment by hand
+mobile/pairing-and-environments.feature: The user removes an environment from the phone
+mobile/pairing-and-environments.feature: The user removes one of two environments from the phone
+mobile/pairing-and-environments.feature: The user tries a camera that stopped again without leaving the scanner
+mobile/pairing-and-environments.feature: Turning down a pairing link opened from outside the app keeps the current environment
+mobile/review-and-diffs.feature: A diff cut short by the server is shown as partial and keeps whole-file counts
+mobile/review-and-diffs.feature: A diff that could not be loaded names the file and can be retried
+mobile/review-and-diffs.feature: A file that is no longer in the diff is no longer selected
+mobile/review-and-diffs.feature: A large file's diff is held back until the user asks for it
+mobile/review-and-diffs.feature: A non-text file shows no diff
+mobile/review-and-diffs.feature: A range cannot be carried into another file
+mobile/review-and-diffs.feature: A renamed file's header shows where it came from
+mobile/review-and-diffs.feature: A review comment names what it is about [line 10, Line 10]
+mobile/review-and-diffs.feature: A review comment names what it is about [lines 10 to 14, Lines 10-14]
+mobile/review-and-diffs.feature: A thread with nothing to review says so
+mobile/review-and-diffs.feature: An empty diff says so
+mobile/review-and-diffs.feature: Android offers to refresh the current diff from the menu
+mobile/review-and-diffs.feature: Changing the diff source drops a held range start
+mobile/review-and-diffs.feature: Switching the diff source clears the file being looked at
+mobile/review-and-diffs.feature: Tapping a line starts a comment on that line
+mobile/review-and-diffs.feature: Tapping the held line comments on that line alone
+mobile/review-and-diffs.feature: The list of changed files can be hidden and shown
+mobile/review-and-diffs.feature: The review header summarises the diff and the pending comments
+mobile/review-and-diffs.feature: The user chooses which changes to review [branch changes]
+mobile/review-and-diffs.feature: The user chooses which changes to review [latest turn]
+mobile/review-and-diffs.feature: The user chooses which changes to review [second turn]
+mobile/review-and-diffs.feature: The user chooses which changes to review [working tree]
+mobile/review-and-diffs.feature: The user collapses and expands a file's diff
+mobile/review-and-diffs.feature: The user comments on a range of lines
+mobile/review-and-diffs.feature: The user discards a review comment
+mobile/review-and-diffs.feature: Touching and holding a line then tapping another comments on the range
+mobile/review-and-diffs.feature: Turns are offered newest first and the newest is the latest turn
+mobile/spaces.feature: A page that opened in the wide layout is not awaited on the phone
+mobile/spaces.feature: A phone unfolded and folded again is back on the page it showed
+mobile/spaces.feature: Browsing Spaces while a page is written opens the written page
+mobile/spaces.feature: Leaving the Space screen from a page and opening it again starts at the Spaces
+mobile/tablet-and-hardware-keyboard.feature: A build without the terminal offers none
+mobile/tablet-and-hardware-keyboard.feature: A finger scrolls the thread list beside the thread
+mobile/tablet-and-hardware-keyboard.feature: A mouse arranges the threads a finger scrolls
+mobile/tablet-and-hardware-keyboard.feature: A mouse resting on a thread offers the thread's actions
+mobile/tablet-and-hardware-keyboard.feature: A phone paired with an empty environment says where projects are added
+mobile/tablet-and-hardware-keyboard.feature: A phone with a keyboard opens the thread's terminal on its own screen
+mobile/tablet-and-hardware-keyboard.feature: A project action on a phone runs in a terminal
+mobile/tablet-and-hardware-keyboard.feature: A split tablet keeps the full thread list [1024, 768]
+mobile/tablet-and-hardware-keyboard.feature: A split tablet keeps the full thread list [736, 480]
+mobile/tablet-and-hardware-keyboard.feature: A tablet paired with an empty environment is walked through setting it up
+mobile/tablet-and-hardware-keyboard.feature: A thread chosen in the split sidebar opens over another screen [a new task]
+mobile/tablet-and-hardware-keyboard.feature: A thread's menu opens beside the thread for a finger and for a mouse [holds a finger on]
+mobile/tablet-and-hardware-keyboard.feature: A thread's menu opens beside the thread for a finger and for a mouse [right-clicks]
+mobile/tablet-and-hardware-keyboard.feature: Choosing the thread already shown does nothing
+mobile/tablet-and-hardware-keyboard.feature: Cmd and a number jump to a thread in list order on a tablet [1, A]
+mobile/tablet-and-hardware-keyboard.feature: Cmd and a number jump to a thread in list order on a tablet [3, C]
+mobile/tablet-and-hardware-keyboard.feature: Cmd-K opens the command palette on a tablet
+mobile/tablet-and-hardware-keyboard.feature: Cmd-K searches threads on a phone
+mobile/tablet-and-hardware-keyboard.feature: Resizing the window keeps the thread and what the user typed
+mobile/tablet-and-hardware-keyboard.feature: Rotating the tablet keeps the selected thread
+mobile/tablet-and-hardware-keyboard.feature: The command palette is driven by arrows and closed with Escape
+mobile/tablet-and-hardware-keyboard.feature: The layout splits only when the screen is large enough [1024, 768, side by side]
+mobile/tablet-and-hardware-keyboard.feature: The layout splits only when the screen is large enough [390, 844, one at a time]
+mobile/tablet-and-hardware-keyboard.feature: The layout splits only when the screen is large enough [720, 600, one at a time]
+mobile/tablet-and-hardware-keyboard.feature: The layout splits only when the screen is large enough [736, 480, side by side]
+mobile/tablet-and-hardware-keyboard.feature: The layout splits only when the screen is large enough [844, 390, one at a time]
+mobile/tablet-and-hardware-keyboard.feature: The thread's header starts a new task beside the thread
+mobile/tablet-and-hardware-keyboard.feature: The user hides and shows the thread sidebar
+mobile/tablet-and-hardware-keyboard.feature: Typing a greater-than sign narrows the palette to actions
+mobile/terminal.feature: A clipboard that cannot be read types nothing
+mobile/terminal.feature: A keyboard attached to a tablet types control keys into the terminal [Backspace, the delete key]
+mobile/terminal.feature: A keyboard attached to a tablet types control keys into the terminal [Ctrl-C, Control-C]
+mobile/terminal.feature: A keyboard attached to a tablet types control keys into the terminal [Ctrl-Z, Control-Z]
+mobile/terminal.feature: A keyboard attached to a tablet types control keys into the terminal [Enter, Return]
+mobile/terminal.feature: A keyboard attached to a tablet types control keys into the terminal [Escape, Escape]
+mobile/terminal.feature: A keyboard attached to a tablet types control keys into the terminal [Left, the Left arrow]
+mobile/terminal.feature: A keyboard attached to a tablet types control keys into the terminal [Shift-Tab, back-tab]
+mobile/terminal.feature: A keyboard attached to a tablet types control keys into the terminal [Tab, Tab]
+mobile/terminal.feature: A keyboard attached to a tablet types control keys into the terminal [Up, the Up arrow]
+mobile/terminal.feature: A modifier key applies to the arrow keys too [Linux, alt, left, the Left arrow with Meta]
+mobile/terminal.feature: A modifier key applies to the arrow keys too [Linux, ctrl, up, the Up arrow with Control]
+mobile/terminal.feature: A modifier key applies to the arrow keys too [macOS, cmd, up, the Up arrow with Meta]
+mobile/terminal.feature: A modifier key applies to the next key only
+mobile/terminal.feature: A modifier key that is waiting is let go when the terminal is cleared
+mobile/terminal.feature: A project without scripts says so in the terminal menu
+mobile/terminal.feature: A quick flick keeps the terminal scrolling until a touch stops it
+mobile/terminal.feature: A script run while the only terminal is closing gets a terminal of its own
+mobile/terminal.feature: A script runs in a new terminal when a shell is already running
+mobile/terminal.feature: A script runs in the first terminal when no shell is running
+mobile/terminal.feature: A script that runs when a worktree is created is marked as setup
+mobile/terminal.feature: A script's command is typed once
+mobile/terminal.feature: A shell that came back before the user returned is kept
+mobile/terminal.feature: A shell that ends under the user's open terminal screen is left on return
+mobile/terminal.feature: A terminal of an environment that is not connected waits for it
+mobile/terminal.feature: A terminal opens in the folder the thread works in
+mobile/terminal.feature: A terminal remembers the size it had
+mobile/terminal.feature: A terminal that ended while away starts again on attach
+mobile/terminal.feature: A terminal with nothing on screen has nothing to add
+mobile/terminal.feature: A very long paste is sent in pieces
+mobile/terminal.feature: All visible lines are selected until the user narrows them
+mobile/terminal.feature: Back from a terminal opened over the thread's files returns to the files
+mobile/terminal.feature: Cancelling the list of lines adds nothing
+mobile/terminal.feature: Closing the selection menu clears the selection
+mobile/terminal.feature: Dragging a finger over the terminal scrolls its history
+mobile/terminal.feature: Dragging a selection handle extends the selection by whole words
+mobile/terminal.feature: Exiting a terminal falls back to the nearest live one below it
+mobile/terminal.feature: Exiting a terminal returns to the previous live session
+mobile/terminal.feature: Exiting the first terminal falls back to the nearest live one above it
+mobile/terminal.feature: Exiting the last terminal returns to the thread
+mobile/terminal.feature: Keys are not sent to a shell that is not running
+mobile/terminal.feature: New terminal output clears the selection
+mobile/terminal.feature: On a Mac, cmd with a key other than v sends the key with Meta
+mobile/terminal.feature: Opening the terminal attaches to the thread's session
+mobile/terminal.feature: Opening the terminal prefers the first shell when several are running
+mobile/terminal.feature: Opening the terminal shows a shell that is already running
+mobile/terminal.feature: Pasting keeps tabs and removes the control characters that could run commands
+mobile/terminal.feature: Pasting turns line breaks into Enter
+mobile/terminal.feature: Pressing a modifier key again lets it go
+mobile/terminal.feature: Select All in the selection menu selects the whole terminal screen
+mobile/terminal.feature: Terminals are listed in number order
+mobile/terminal.feature: The accessory row goes with the keyboard and the keyboard can be brought back
+mobile/terminal.feature: The accessory row offers the modifier keys of the computer the shell runs on [Linux, ctrl and alt]
+mobile/terminal.feature: The accessory row offers the modifier keys of the computer the shell runs on [Windows, ctrl and alt]
+mobile/terminal.feature: The accessory row offers the modifier keys of the computer the shell runs on [macOS, cmd and ctrl]
+mobile/terminal.feature: The accessory row types keys a touch keyboard lacks [alt, an Alt chord]
+mobile/terminal.feature: The accessory row types keys a touch keyboard lacks [ctrl, a Control chord]
+mobile/terminal.feature: The accessory row types keys a touch keyboard lacks [esc, Escape]
+mobile/terminal.feature: The accessory row types keys a touch keyboard lacks [paste, the clipboard contents]
+mobile/terminal.feature: The accessory row types keys a touch keyboard lacks [tab, Tab]
+mobile/terminal.feature: The accessory row types keys a touch keyboard lacks [up, the Up arrow]
+mobile/terminal.feature: The accessory row types keys a touch keyboard lacks [|, a pipe]
+mobile/terminal.feature: The accessory row types keys a touch keyboard lacks [~, a tilde]
+mobile/terminal.feature: The paste chord pastes the phone's clipboard [Linux, ctrl]
+mobile/terminal.feature: The paste chord pastes the phone's clipboard [Windows, ctrl]
+mobile/terminal.feature: The paste chord pastes the phone's clipboard [macOS, cmd]
+mobile/terminal.feature: The shell is told the size that fits when the phone changes shape
+mobile/terminal.feature: The terminal being viewed is always listed
+mobile/terminal.feature: The terminal is not offered for a thread with no workspace
+mobile/terminal.feature: The terminal menu of a thread lists its scripts and its terminals
+mobile/terminal.feature: The terminal menu says which folder a new terminal starts in
+mobile/terminal.feature: The terminal shows the state of its session [failed to start, Error]
+mobile/terminal.feature: The terminal shows the state of its session [finished, Exited]
+mobile/terminal.feature: The terminal shows the state of its session [not started yet, Not started]
+mobile/terminal.feature: The terminal shows the state of its session [running a task, Task running]
+mobile/terminal.feature: The terminal shows the state of its session [starting, Starting]
+mobile/terminal.feature: The terminal shows the state of its session [waiting for input, Ready]
+mobile/terminal.feature: The user changes the terminal text size within limits [10.5, decreases, 10]
+mobile/terminal.feature: The user changes the terminal text size within limits [10.5, increases, 11]
+mobile/terminal.feature: The user changes the terminal text size within limits [14, increases, 14]
+mobile/terminal.feature: The user changes the terminal text size within limits [6, decreases, 6]
+mobile/terminal.feature: The user clears the terminal screen
+mobile/terminal.feature: The user opens another terminal
+mobile/terminal.feature: The user picks which of the visible lines to add
+mobile/terminal.feature: The user runs a project script from the terminal
+mobile/terminal.feature: The user selects terminal text with a long press and copies it
+mobile/terminal.feature: The user sends visible terminal output to the agent
+mobile/terminal.feature: The user switches between terminals
+mobile/terminal.feature: Too many selected lines cannot be attached
+mobile/terminal.feature: Too much terminal context is refused
+mobile/terminal.feature: Touching the terminal brings up the keyboard
+mobile/terminal.feature: Two quick pastes arrive one after the other
+providers/codex.feature: A plan Codex marked finished can still be implemented
+settings/updates.feature: A desktop app's install that fails is shown and can be tried again
+settings/updates.feature: A dismissed update notice stays dismissed for that version
+settings/updates.feature: A machine that comes back after the wait ran out counts as updated
+settings/updates.feature: A server behind the app offers an update in the conversation
+settings/updates.feature: A successful update names the version it reconnected on
+settings/updates.feature: An update that never comes back on a new version stops waiting
+settings/updates.feature: Maintenance of an environment needs a live connection and the operate scope [is connected without the operate scope]
+settings/updates.feature: Maintenance of an environment needs a live connection and the operate scope [is not connected]
+settings/updates.feature: Provider updates on several machines report each machine
+settings/updates.feature: The phone checks an environment's release on the channel the host follows
+settings/updates.feature: The phone lists only the enabled providers of an environment for update
+settings/updates.feature: The phone shows a provider update until it ends
+settings/updates.feature: The user copies the update command instead
+settings/updates.feature: Updating every machine confirms desktop hosts first
+source-control/pull-request-threads.feature: A pull request from another repository on a host a project reads
+source-control/pull-request-threads.feature: A pull request on a host no project can read
+source-control/pull-request-threads.feature: A pull request the MC does not link says why
+source-control/pull-request-threads.feature: An Azure DevOps pull request needs a project of its own repository
+source-control/pull-request-threads.feature: Each linked pull request names its repository, even when two share a number
+source-control/pull-request-threads.feature: Linked pull requests of an unreachable environment stay as last synced
+source-control/pull-request-threads.feature: Linking from a pull request link in the conversation
+source-control/pull-request-threads.feature: Opening a linked pull request in the browser
+source-control/pull-request-threads.feature: Refreshing the linked pull requests reads them from the host again
+source-control/pull-request-threads.feature: Starting a pull request thread from a pasted link
+source-control/pull-request-threads.feature: The phone's git overview lists linked reviews and stacks
+source-control/review-diffs.feature: Choosing what to compare against
+source-control/review-diffs.feature: Commenting on lines adds review context to the composer
+source-control/review-diffs.feature: Switching between stacked and split views on the desktop and phone
+source-control/worktrees-and-setup-scripts.feature: Choosing a new worktree from the terminal client and phone
+source-control/worktrees-and-setup-scripts.feature: Picking the base ref for a new worktree
+source-control/worktrees-and-setup-scripts.feature: Returning to the previous worktree
+source-control/worktrees-and-setup-scripts.feature: The setup card shows the base, branch and path
+space/agent-in-page.feature: A deleted thread ends what the page says, and the page says why
+space/agent-in-page.feature: A failure shows on the page and leaves it as the agent last wrote it
+space/agent-in-page.feature: A page that updates itself says what its agent and its update are doing apart
+space/agent-in-page.feature: A refused ask keeps the user's words
+space/agent-in-page.feature: An agent slow to stop can be stopped again
+space/agent-in-page.feature: An agent that changed nothing says so
+space/agent-in-page.feature: Following an agent whose thread is gone says so
+space/agent-in-page.feature: The agent's edits land live and name its thread
+space/agent-in-page.feature: The page says its agent is working and links to its thread
+space/agent-in-page.feature: The page says when its agent has finished
+space/agent-in-page.feature: The user clears what the page says once its agent is done
+space/agent-in-page.feature: The user stops the agent, and the page stays as it last wrote it
+space/images.feature: A client watching the Space sees a new image
+space/images.feature: A failed generation makes no image
+space/images.feature: A file that is not really an image is refused
+space/images.feature: A page says when its image is in the trash, and shows it again on restore
+space/images.feature: A page says when its image was deleted for good
+space/images.feature: A placed image is fetched only when the page is open
+space/images.feature: A trashed image leaves the Space's images and waits in the trash
+space/images.feature: An image in the trash cannot be placed
+space/images.feature: No image is made without a provider that can generate one
+space/images.feature: Only a trashed image can be deleted for good
+space/images.feature: The Space's images can be browsed
+space/images.feature: The images have the prompt area of a page, offering image models
+space/images.feature: The prompt keeps its words until the image is made
+space/images.feature: The user adds an image from a file
+space/images.feature: The user deletes an image from the trash for good
+space/images.feature: The user generates an image from a prompt
+space/images.feature: The user generates with the image model they chose
+space/images.feature: The user is offered only the providers that can generate an image
+space/images.feature: The user places an image on a page
+space/images.feature: The user restores an image from the trash
+space/images.feature: Without a provider that can generate, the prompt area says so
+space/markdown.feature: A Mermaid diagram is drawn [flowchart]
+space/markdown.feature: A Mermaid diagram is drawn [gantt]
+space/markdown.feature: A Mermaid diagram is drawn [graph]
+space/markdown.feature: A Mermaid diagram is drawn [sequenceDiagram]
+space/markdown.feature: A Mermaid diagram is drawn [stateDiagram-v2]
+space/markdown.feature: A code block is shown as code
+space/markdown.feature: A diagram is drawn once, not over and over
+space/markdown.feature: A diagram type the renderer cannot draw shows its source and says why
+space/markdown.feature: A diagram with a mistake shows its source and the mistake
+space/markdown.feature: A link in a page never loads anything by itself
+space/markdown.feature: A list is shown with its markers and nesting
+space/markdown.feature: A table and code are edited as their source
+space/markdown.feature: A table is shown as a table
+space/markdown.feature: Blocks the clients do not draw yet are shown as the MC writes them
+space/markdown.feature: Each heading level is shown in its own size
+space/markdown.feature: Markdown a page keeps as written is shown as its source
+space/markdown.feature: Text is shown with its inline formatting [a link with a title]
+space/markdown.feature: Text is shown with its inline formatting [an autolinked address and a bare www link]
+space/markdown.feature: Text is shown with its inline formatting [bold and italic text]
+space/markdown.feature: Text is shown with its inline formatting [inline code]
+space/markdown.feature: Text is shown with its inline formatting [struck-through text]
+space/markdown.feature: The user copies a code block
+space/markdown.feature: The user edits a diagram's source
+space/page-history.feature: A client watching the Space sees a restore land
+space/page-history.feature: A restore can be undone by restoring the version before it
+space/page-history.feature: A restore keeps the page's update
+space/page-history.feature: A restore while the update is on leaves the generated part alone
+space/page-history.feature: A version an agent wrote names its thread
+space/page-history.feature: A version draws the chart it had
+space/page-history.feature: A version shows its image as the image is now
+space/page-history.feature: Reading a version changes nothing
+space/page-history.feature: Restoring a version from before the update was removed
+space/page-history.feature: Restoring a version makes the page look like it again
+space/page-history.feature: The history lists a page's versions, newest first
+space/page-history.feature: The history of a page in the trash can be read but not restored
+space/page-history.feature: The user closes a version they were reading
+space/page-history.feature: What a run writes is a version by the page's update
+space/pages.feature: A Space needs a name
+space/pages.feature: A Space with pages cannot be deleted
+space/pages.feature: A block can link to a subpage
+space/pages.feature: A block goes in between two others
+space/pages.feature: A client watching the Space sees an edit as it lands
+space/pages.feature: A client watching the Spaces sees a new one
+space/pages.feature: A comment needs a body
+space/pages.feature: A failed summary makes no page
+space/pages.feature: A page cannot move inside itself [Q3]
+space/pages.feature: A page cannot move inside itself [Roadmap]
+space/pages.feature: A trashed page cannot be edited
+space/pages.feature: A trashed page leaves the Space and waits in the trash
+space/pages.feature: Moving a block changes no other block
+space/pages.feature: No page is made without text generation
+space/pages.feature: Only a checklist item can be ticked
+space/pages.feature: Only a trashed page can be deleted for good
+space/pages.feature: Pages and their content survive a restart
+space/pages.feature: The Personal Space is made only once
+space/pages.feature: The first look at Spaces finds a Personal Space
+space/pages.feature: The user adds a block of each kind [callout]
+space/pages.feature: The user adds a block of each kind [checklist]
+space/pages.feature: The user adds a block of each kind [heading]
+space/pages.feature: The user adds a block of each kind [paragraph]
+space/pages.feature: The user comments on a block
+space/pages.feature: The user deletes a block
+space/pages.feature: The user deletes a page from the trash for good
+space/pages.feature: The user deletes an empty Space
+space/pages.feature: The user edits a block
+space/pages.feature: The user exports a page as Markdown
+space/pages.feature: The user imports Markdown as a new page
+space/pages.feature: The user makes a Space
+space/pages.feature: The user makes a page
+space/pages.feature: The user makes a page inside another page
+space/pages.feature: The user moves a block
+space/pages.feature: The user moves a page into another page
+space/pages.feature: The user moves a page to the top of the Space
+space/pages.feature: The user renames a Space
+space/pages.feature: The user renames a page
+space/pages.feature: The user reopens a resolved comment
+space/pages.feature: The user resolves a comment
+space/pages.feature: The user restores a page from the trash
+space/pages.feature: The user ticks and unticks a checklist item
+space/pages.feature: The user turns a thread into a page
+space/pages.feature: Trashing a page takes its subpages with it
+space/presence.feature: A device already on the page is shown
+space/presence.feature: A device arriving shows up without a refresh
+space/presence.feature: A device that leaves the page goes away without a refresh
+space/presence.feature: A device whose connection drops goes away without a refresh
+space/presence.feature: A user who leaves a page is gone from it for the others
+space/presence.feature: An agent is gone from the page when its turn ends
+space/presence.feature: An agent working on the page is shown by its thread
+space/presence.feature: Another page has its own viewers
+space/presence.feature: Back on the page from a deck, the user is on it again
+space/presence.feature: Folded back to the list of pages, the phone is no longer on the page
+space/presence.feature: In the wide layout a deck on show is not being on the page
+space/presence.feature: In the wide layout the images on show are not being on the page
+space/presence.feature: In the wide layout the page on show is being on it
+space/presence.feature: Nobody else is on the page
+space/presence.feature: Opening a deck leaves the page
+space/presence.feature: Opening the images leaves the page
+space/presence.feature: The list of a Space's pages is not being on a page
+space/presence.feature: The user on several devices counts once
+space/presence.feature: Who else is on the page comes back when the MC can say again
+space/project-files.feature: A client asks for a project's files once while its thread runs
+space/project-files.feature: A file only in a thread's worktree has no page to edit
+space/project-files.feature: A file opened as a page opens the folders it is in
+space/project-files.feature: A file that is not Space content is not offered
+space/project-files.feature: A file-backed page shows its file
+space/project-files.feature: A page the file won over says where the user's edit went
+space/project-files.feature: A page whose file is gone says so
+space/project-files.feature: A project's section starts collapsed
+space/project-files.feature: Collapsing a folder hides its files
+space/project-files.feature: Collapsing a project's section hides its files
+space/project-files.feature: Expanding a folder shows its files
+space/project-files.feature: Expanding a project's section shows its folders collapsed
+space/project-files.feature: From a worktree thread the user edits the project's copy
+space/project-files.feature: Going to a page's file passes over a thread in a worktree
+space/project-files.feature: Showing a file-backed page reads its file again
+space/project-files.feature: The client remembers which folders are expanded
+space/project-files.feature: The client remembers which sections are expanded
+space/project-files.feature: The sidebar has a section for each project with Space files
+space/project-files.feature: The user edits a file as a page from the file explorer
+space/project-files.feature: The user edits a file from its project's section
+space/project-files.feature: The user edits a file the agent mentioned as a page
+space/project-files.feature: The user edits a project file as a page from the command palette
+space/project-files.feature: The user edits the file they are reading as a page
+space/project-files.feature: The user folds a folder from the keyboard
+space/project-files.feature: The user goes back to the Space's pages in one step
+space/project-files.feature: The user goes from a page to its file
+space/project-files.feature: The user runs the scan from the command palette
+space/prompt.feature: A page's draft can be stashed and brought back
+space/prompt.feature: A page's draft is not a thread's
+space/prompt.feature: A refused ask keeps the user's words and attachments
+space/prompt.feature: A slash on a page's prompt picks the kind of block
+space/prompt.feature: An ask can be started from anywhere the page is [its keybinding]
+space/prompt.feature: An ask can be started from anywhere the page is [the command palette]
+space/prompt.feature: An ask can be started from anywhere the page is [the page's menu]
+space/prompt.feature: An ask from a page's prompt takes what the user chose [a mention of "README.md"]
+space/prompt.feature: An ask from a page's prompt takes what the user chose [another model]
+space/prompt.feature: An ask from a page's prompt takes what the user chose [approval for each action]
+space/prompt.feature: An ask from a page's prompt takes what the user chose [high effort]
+space/prompt.feature: An ask from a page's prompt takes what the user chose [planning]
+space/prompt.feature: An ask from a page's prompt takes what the user chose [the file "notes.pdf"]
+space/prompt.feature: An ask from a page's prompt takes what the user chose [the image "sketch.png"]
+space/prompt.feature: An ask from a page's prompt takes what the user chose [the project "docs"]
+space/prompt.feature: An ask from a page's prompt takes what the user chose [the skill "review"]
+space/prompt.feature: An ask in another project takes the model the user last used there
+space/prompt.feature: Each page keeps its own draft
+space/prompt.feature: Plain words on a page's prompt write a block
+space/prompt.feature: Starting an ask keeps what the user had written
+space/prompt.feature: Taking @agent back out writes a block again
+space/prompt.feature: The page's prompt edits as the thread's prompt does [rich text]
+space/prompt.feature: The page's prompt edits as the thread's prompt does [vim keys]
+space/prompt.feature: The page's prompt stops its agent as a thread's prompt stops a turn
+space/prompt.feature: The prompt says where an ask would run before it is sent
+space/prompt.feature: Words to @agent on a page's prompt ask an agent
+space/self-updating-pages.feature: A failed run leaves the page as it was and says so
+space/self-updating-pages.feature: The generated part cannot be edited by hand
+space/self-updating-pages.feature: The user changes the instruction and the cadence
+space/self-updating-pages.feature: The user has a page update itself at a time of day
+space/self-updating-pages.feature: The user has a page update itself every few hours
+space/self-updating-pages.feature: The user pauses a page's updates
+space/self-updating-pages.feature: The user removes the update and keeps what it wrote
+space/self-updating-pages.feature: The user resumes a page's updates
+space/self-updating-pages.feature: The user runs a page's update now
+space/sites.feature: A link only this machine can open says so
+space/sites.feature: A page in the trash cannot be published
+space/sites.feature: Every client watching the Space sees the page published
+space/sites.feature: Publishing again updates the site and keeps the link
+space/sites.feature: Restoring a page from the trash does not publish it again
+space/sites.feature: The page shows when its site is behind
+space/sites.feature: The user copies the link of a published page
+space/sites.feature: The user publishes a page and sees that it is published
+space/sites.feature: The user publishes over Tailscale
+space/sites.feature: The user unpublishes a page and the link stops working
+space/sites.feature: Trashing a page takes its site down
+space/slides.feature: A Space with a deck cannot be deleted
+space/slides.feature: A Space with a deck in the trash cannot be deleted
+space/slides.feature: A client watching the Space sees a new deck
+space/slides.feature: A client watching the Space sees a slide edit as it lands
+space/slides.feature: A deck can lose its last slide and gain another
+space/slides.feature: A deck from a page has a slide for each section
+space/slides.feature: A deck from a page is a copy
+space/slides.feature: A deck needs a title
+space/slides.feature: A deck with no slides cannot be presented
+space/slides.feature: A page in the trash makes no deck
+space/slides.feature: A page with no headings makes one slide
+space/slides.feature: A slide goes in between two others
+space/slides.feature: A slide moved by another client keeps the presenter on it
+space/slides.feature: A trashed deck cannot be edited
+space/slides.feature: A trashed deck leaves the Space and waits in the trash
+space/slides.feature: An edit from another client shows while presenting
+space/slides.feature: Decks and their slides survive a restart
+space/slides.feature: Only a trashed deck can be deleted for good
+space/slides.feature: Presenting starts at the first slide
+space/slides.feature: Stepping stops at either end
+space/slides.feature: The presenter closes when the deck goes to the trash
+space/slides.feature: The slide on show is deleted by another client
+space/slides.feature: The user adds a slide at the end
+space/slides.feature: The user deletes a deck from the trash for good
+space/slides.feature: The user deletes a slide
+space/slides.feature: The user edits a slide's title and body
+space/slides.feature: The user leaves the presenter
+space/slides.feature: The user makes a deck from nothing
+space/slides.feature: The user moves a slide
+space/slides.feature: The user renames a deck
+space/slides.feature: The user restores a deck from the trash
+space/slides.feature: The user steps through the slides and back
+space/visualize.feature: A chart comes back with its page from the trash
+space/visualize.feature: A chart is a line when that is what was asked for
+space/visualize.feature: A chart whose numbers do not match its labels is not drawn
+space/visualize.feature: A client watching the Space sees the chart land
+space/visualize.feature: A failed second ask keeps the chart
+space/visualize.feature: A request the MC's data cannot answer draws nothing
+space/visualize.feature: Asking again replaces the chart where it is
+space/visualize.feature: Reading a chart needs no provider
+space/visualize.feature: The user deletes a chart
+space/visualize.feature: The user sees the numbers behind a chart
+space/visualize.feature: The user visualises data on a page
+space/visualize.feature: Without a provider nothing is drawn
+terminal/composer-context.feature: The user adds terminal output to a message on the phone
+terminal/io.feature: The user types into a terminal from the phone
+terminal/reconnect.feature: The phone reattaches to a terminal after losing its connection
+terminal/sessions.feature: The user opens a thread's terminal on the phone
+terminal/tabs.feature: The user switches between a thread's terminals on the phone
+threads/creating.feature: A failed thread creation is reported
+threads/creating.feature: A new thread cannot be created while the environment is offline
+threads/creating.feature: A new thread from another thread takes that thread's model and mode
+threads/creating.feature: A new thread keeps the current model and mode
+threads/creating.feature: A new thread started while the last one sets up its worktree opens a fresh draft
+threads/creating.feature: A new thread uses the project default model when the project has one
+threads/creating.feature: A thread whose start fails gets its prompt back without touching a newer draft
+threads/creating.feature: Starting a thread from another thread's branch
+threads/settle.feature: A thread whose pull request merges leaves the phone's active list on its own
+threads/settle.feature: A thread's auto-settle can be turned off and back on
+threads/settle.feature: An offline environment keeps its auto-settle rules
+threads/settle.feature: Choosing auto-settle rules for an environment [after 7 days, the environment "home", "home" only]
+threads/settle.feature: Choosing auto-settle rules for an environment [never on inactivity, all environments, every environment]
+threads/settle.feature: Choosing auto-settle rules for an environment [when the PR merges, all environments, every environment]
+threads/settle.feature: Different rules across environments are shown as mixed
+threads/settle.feature: Settling a pinned thread removes the pin
+threads/settle.feature: Settling a snoozed thread ends the snooze
+threads/settle.feature: Settling a thread with auto-settle off still works
+threads/settle.feature: Settling dismisses questions the agent is waiting on
+threads/sidebar-list.feature: Settled threads a plugin started stay out of the settled section
+threads/sidebar-list.feature: The user can list settled plugin threads in the settled section
+threads/sidebar-list.feature: Very long settled shelves are shown a page at a time
+timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to
+timeline/approvals-and-questions.feature: A question stays answerable after its turn ends
+timeline/approvals-and-questions.feature: A request says what kind of permission it wants [a permission for an app, App permission approval]
+timeline/approvals-and-questions.feature: A request says what kind of permission it wants [access for an app, App access approval]
+timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to change a file, File change approval]
+timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to read a file, File read approval]
+timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to run a command, Command approval]
+timeline/approvals-and-questions.feature: A request that was settled stays settled whatever order the news arrived in
+timeline/approvals-and-questions.feature: A request whose agent is gone cannot be answered
+timeline/approvals-and-questions.feature: Several pending approvals are answered one at a time
+timeline/approvals-and-questions.feature: The user answers an approval request [always allow it this session, the command runs and matching requests stop asking this session]
+timeline/approvals-and-questions.feature: The user answers an approval request [approve it, the command runs and the agent continues]
+timeline/approvals-and-questions.feature: The user answers an approval request [cancel the request, the command is not run and the turn stops waiting]
+timeline/approvals-and-questions.feature: The user answers an approval request [decline it, the command is not run and the agent is told it was declined]
+timeline/approvals-and-questions.feature: The user answers the agent's question [one answer, "SQLite", "SQLite"]
+timeline/approvals-and-questions.feature: The user answers the agent's question [several answers, "Postgres" and "MySQL", "Postgres" and "MySQL"]
+timeline/approvals-and-questions.feature: The user writes their own answer
+timeline/plans-and-subagents.feature: A background tool with no title stays listed
+timeline/plans-and-subagents.feature: A delegated task's result shows as a notification, not a message of the user's
+timeline/plans-and-subagents.feature: A finished subagent shows its result, a working one its latest progress
+timeline/plans-and-subagents.feature: A finished subagent with work still running is shown as pending
+timeline/plans-and-subagents.feature: A finished task's notification names its worker and links to it
+timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [one is waiting for the user and one is not started yet, 2 working]
+timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [one is working, one is done, one failed, one stopped, one idle, 1 working · 1 done · 1 failed · 1 stopped · 1 idle]
+timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [two are done, one failed and one was stopped, 2 done · 1 failed · 1 stopped]
+timeline/plans-and-subagents.feature: A group of subagents counts what is still working first and then the outcomes [two are working and one is done, 2 working · 1 done]
+timeline/plans-and-subagents.feature: A lone subagent is shown as its own row without a group
+timeline/plans-and-subagents.feature: A long plan is shown as a preview that can be opened [of 1,000 characters on 5 lines, the whole plan and no way to collapse it]
+timeline/plans-and-subagents.feature: A long plan is shown as a preview that can be opened [of 15 short lines, the whole plan and no way to collapse it]
+timeline/plans-and-subagents.feature: A long plan is shown as a preview that can be opened [of 30 short lines, its first 10 lines followed by an ellipsis]
+timeline/plans-and-subagents.feature: A message from another agent says which thread it came from
+timeline/plans-and-subagents.feature: A plan card does not repeat its title
+timeline/plans-and-subagents.feature: A previewed plan is opened and closed again
+timeline/plans-and-subagents.feature: A proposed plan appears as a card titled by its first heading
+timeline/plans-and-subagents.feature: A pull request that woke the agent shows as a notification, not a message of the user's
+timeline/plans-and-subagents.feature: A result a thread stored as a user message still shows as a notification
+timeline/plans-and-subagents.feature: A subagent shows the model it runs on
+timeline/plans-and-subagents.feature: A subagent the provider manages is listed but cannot be opened
+timeline/plans-and-subagents.feature: A subagent's approval request shows up in the parent thread
+timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [cancelled, Stopped]
+timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [completed, Completed]
+timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [failed, Failed]
+timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [idle and resumable, Idle · resumable]
+timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [running, Working]
+timeline/plans-and-subagents.feature: A subagent's status is shown in the parent [waiting on a request, Working]
+timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [/root/baz_qux, Baz Qux]
+timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [/root/team/review_docs/, Review Docs]
+timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [Review the docs, Review the docs]
+timeline/plans-and-subagents.feature: A subagent's title is shown without its provider's prefix or task path [Subagent: Fix the cart, Fix the cart]
+timeline/plans-and-subagents.feature: A thread's subagents are listed for the latest turn only
+timeline/plans-and-subagents.feature: A wake-up a thread stored as a user message is not from another agent either
+timeline/plans-and-subagents.feature: A working subagent shows its latest progress
+timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the agent creates a thread, Created thread]
+timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the context is compacted, Context compacted]
+timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the context is handed to another agent, Context handoff]
+timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the conversation is forked, Conversation fork]
+timeline/plans-and-subagents.feature: Saving the plan fails when the workspace is unavailable
+timeline/plans-and-subagents.feature: Starting the implementation thread fails
+timeline/plans-and-subagents.feature: Subagents started together are one group that opens to its rows
+timeline/plans-and-subagents.feature: The agent's own background wake-up is not a message from another agent
+timeline/plans-and-subagents.feature: The subagents of the turn are listed with their state and time
+timeline/plans-and-subagents.feature: The thread's status counts the subagents of the turn [all three have finished, 3 agents done]
+timeline/plans-and-subagents.feature: The thread's status counts the subagents of the turn [two of them are still working, 2 of 3 agents working]
+timeline/plans-and-subagents.feature: The thread's status says nothing about subagents once the turn has settled
+timeline/plans-and-subagents.feature: The user implements the plan in a new thread
+timeline/plans-and-subagents.feature: The user implements the proposed plan
+timeline/plans-and-subagents.feature: The user keeps a copy of the plan [copies the plan, the plan's markdown is on the clipboard]
+timeline/plans-and-subagents.feature: The user keeps a copy of the plan [downloads the plan, a markdown file of the plan is saved]
+timeline/plans-and-subagents.feature: The user keeps a copy of the plan [saves the plan to "docs/tax-plan.md", "docs/tax-plan.md" holds the plan in the workspace]
+timeline/plans-and-subagents.feature: The user moves between a subagent and its parent
+timeline/plans-and-subagents.feature: The user refines the plan with feedback
+timeline/runs-and-queue.feature: A context count that rounds up to a million reads as a million [1,000,000, 1m used]
+timeline/runs-and-queue.feature: A context count that rounds up to a million reads as a million [999,499, 999k used]
+timeline/runs-and-queue.feature: A context count that rounds up to a million reads as a million [999,500, 1m used]
+timeline/runs-and-queue.feature: A later run that fails the same way shows its error again
+timeline/runs-and-queue.feature: A later run that succeeds does not bring a dismissed error back
+timeline/runs-and-queue.feature: A reply cut off by a steer is folded as cut off
+timeline/runs-and-queue.feature: A reply that finished before a steer stays the turn's answer
+timeline/runs-and-queue.feature: A reply that stopped without a steer is not folded as cut off
+timeline/runs-and-queue.feature: A sent file shows its name, kind and size
+timeline/runs-and-queue.feature: A sent message is marked only when it steered the agent [queued and later promoted to a steer, marked "Originally queued, then promoted to steer the active turn"]
+timeline/runs-and-queue.feature: A sent message is marked only when it steered the agent [sent as a steer, marked "Steered the active turn"]
+timeline/runs-and-queue.feature: A sent message says how it reached the agent [queued and later promoted to a steer, Originally queued, then promoted to steer the active turn]
+timeline/runs-and-queue.feature: A sent message says how it reached the agent [queued behind the active turn, Queued behind the active turn]
+timeline/runs-and-queue.feature: A sent message says how it reached the agent [sent as a steer, Steered the active turn]
+timeline/runs-and-queue.feature: A sent message shows its images
+timeline/runs-and-queue.feature: A usage limit is one warning line naming when to retry
+timeline/runs-and-queue.feature: An image is still shown after its address stops working
+timeline/runs-and-queue.feature: The thread shows how full the context window is [of a 200,000 token window, 72% · 144k/200k]
+timeline/runs-and-queue.feature: The thread shows how full the context window is [of an unknown window, 144k used]
+timeline/runs-and-queue.feature: The user dismisses a thread's error
+timeline/scrolling-and-links.feature: <action> lands on the real end of a thread with a tall new reply [the user presses "Scroll to end" in "Fix checkout"]
+timeline/scrolling-and-links.feature: <action> lands on the real end of a thread with a tall new reply [the user switches to "Fix checkout"]
+timeline/scrolling-and-links.feature: A bare web address in a message can be opened
+timeline/scrolling-and-links.feature: A long thread opens as its newest turns
+timeline/scrolling-and-links.feature: A running thread opens at its latest output while its messages are still loading
+timeline/scrolling-and-links.feature: A thread that does not fill the view loads earlier turns by itself
+timeline/scrolling-and-links.feature: Another thread opens at its end however far the last was scrolled
+timeline/scrolling-and-links.feature: Earlier turns load when the user reaches the top
+timeline/scrolling-and-links.feature: Nothing is offered once every turn is loaded
+timeline/scrolling-and-links.feature: Scrolling away stops the view from following
+timeline/scrolling-and-links.feature: Switching threads shows only the chosen thread's messages
+timeline/scrolling-and-links.feature: The end of the thread holds still while nothing new is written
+timeline/scrolling-and-links.feature: The user cites part of a reply in the next message
+timeline/scrolling-and-links.feature: The user returns to the end of the thread
+timeline/scrolling-and-links.feature: The view follows new output while the user is at the end
+timeline/streaming.feature: A catch-up cut off part-way is not applied twice
+timeline/streaming.feature: A code block that is not one complete shell command offers no run [a Python snippet]
+timeline/streaming.feature: A code block that is not one complete shell command offers no run [a shell command ending in a backslash]
+timeline/streaming.feature: A code block that is not one complete shell command offers no run [a shell command still streaming]
+timeline/streaming.feature: A code block that is not one complete shell command offers no run [a shell command that spans several lines]
+timeline/streaming.feature: A code block that is not one complete shell command offers no run [an empty shell block]
+timeline/streaming.feature: A complete shell command in a reply runs in the thread's terminal
+timeline/streaming.feature: A duration is written in hours, minutes and seconds, leaving out empty steps [1 hour 5 seconds, 1h 5s]
+timeline/streaming.feature: A duration is written in hours, minutes and seconds, leaving out empty steps [2 minutes, 2m]
+timeline/streaming.feature: A duration is written in hours, minutes and seconds, leaving out empty steps [340 milliseconds, 340ms]
+timeline/streaming.feature: A duration is written in hours, minutes and seconds, leaving out empty steps [38 seconds, 38s]
+timeline/streaming.feature: A duration is written in hours, minutes and seconds, leaving out empty steps [4.26 seconds, 4.3s]
+timeline/streaming.feature: A duration is written in hours, minutes and seconds, leaving out empty steps [62 seconds, 1m 2s]
+timeline/streaming.feature: A duration under ten seconds drops a trailing zero [7 seconds, 7s]
+timeline/streaming.feature: A duration under ten seconds drops a trailing zero [7.4 seconds, 7.4s]
+timeline/streaming.feature: A finished turn folds its work behind how long it took
+timeline/streaming.feature: A folded turn can be opened and closed again
+timeline/streaming.feature: A long message can be expanded and collapsed
+timeline/streaming.feature: A message from an earlier day also says which day it was sent [on December 30, 2025, 12/30/2025 9:05 AM, 9:05 AM, 30th December 2025]
+timeline/streaming.feature: A message from an earlier day also says which day it was sent [on September 20, 9/20 9:05 AM, 9:05 AM, 20th September 2026]
+timeline/streaming.feature: A message from an earlier day also says which day it was sent [yesterday, yesterday at 9:05 AM, 9:05 AM, 22nd September 2026]
+timeline/streaming.feature: A message says when it was sent, in the time format the user chose [12-hour, 9:05 AM]
+timeline/streaming.feature: A message says when it was sent, in the time format the user chose [24-hour, 09:05]
+timeline/streaming.feature: A message says when it was sent, in the time format the user chose [locale, 9:05 AM]
+timeline/streaming.feature: A reply that finishes while the connection is down is caught up
+timeline/streaming.feature: A running turn shows how long the agent has been working
+timeline/streaming.feature: A stopped turn says who stopped it [after 40 seconds, You stopped after 40s]
+timeline/streaming.feature: A stopped turn says who stopped it [before it did any work, You stopped this response]
+timeline/streaming.feature: A thread that falls behind is caught up from the MC
+timeline/streaming.feature: A thread whose MC leaves the cluster says so until the MC returns
+timeline/streaming.feature: A thread with no conversation yet suggests what to ask
+timeline/streaming.feature: A turn interrupted in this session stays open
+timeline/streaming.feature: A turn that is still streaming a reply is not folded
+timeline/streaming.feature: A turn that only compacted the context has nothing to fold
+timeline/streaming.feature: Finished reasoning is labelled by what was thought
+timeline/streaming.feature: Only a turn's last reply carries its time and actions
+timeline/streaming.feature: Reasoning shows while it is written
+timeline/streaming.feature: Reasoning written in Markdown is labelled by its words alone
+timeline/streaming.feature: The user copies an assistant reply
+timeline/streaming.feature: The working time counts from the message while the agent is still starting up
+timeline/tool-calls.feature: A HAL-C2 tool call that answered with an error counts as failed though the provider finished it
+timeline/tool-calls.feature: A call is labelled by what it did
+timeline/tool-calls.feature: A call that was stopped or declined stays listed
+timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [delegate_task, Delegate a child task]
+timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [device_screenshot, Take a screenshot of the device]
+timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [hal_c2_thread_interrupt, Interrupt a HAL-C2 thread]
+timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [hal_c2_thread_read, Read a HAL-C2 thread]
+timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [hal_c2_thread_wait, Wait for a HAL-C2 thread]
+timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [link_pull_request, Link a pull request]
+timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [preview_open, Open a page in the preview browser]
+timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [subscribe_pull_request, Subscribe to pull request news]
+timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [task_cancel, Cancel delegated task]
+timeline/tool-calls.feature: A command is named by the program it runs, through the shells and set-up around it ["/bin/zsh -lc 'git diff --check'", git]
+timeline/tool-calls.feature: A command is named by the program it runs, through the shells and set-up around it ["CI=1 env -u DEBUG sudo -u root vp test run", vp]
+timeline/tool-calls.feature: A command is named by the program it runs, through the shells and set-up around it ["bash -lc \"zsh -c 'git status'\"", git]
+timeline/tool-calls.feature: A command is named by the program it runs, through the shells and set-up around it ["cd apps/web && vp test run", vp]
+timeline/tool-calls.feature: A command is named by the program it runs, through the shells and set-up around it ["export CI=1 && vp test run", vp]
+timeline/tool-calls.feature: A command is named by the program it runs, through the shells and set-up around it ["pwsh -NoProfile -Command \"Set-Location C:\\work; pnpm test\"", pnpm]
+timeline/tool-calls.feature: A command is named by the program it runs, through the shells and set-up around it ["timeout 10 pnpm test", pnpm]
+timeline/tool-calls.feature: A command is named by the program it runs, through the shells and set-up around it ["vp test && git status", vp]
+timeline/tool-calls.feature: A command is shown without the shell the provider wrapped it in ["/bin/zsh -lc 'git diff --stat'", "git diff --stat"]
+timeline/tool-calls.feature: A command is shown without the shell the provider wrapped it in ["bash -c \"printf hi; git status\"", "printf hi; git status"]
+timeline/tool-calls.feature: A command is shown without the shell the provider wrapped it in ["git status", "git status"]
+timeline/tool-calls.feature: A command is shown without the shell the provider wrapped it in ["zsh -lc 'echo $1' name value", "zsh -lc 'echo $1' name value"]
+timeline/tool-calls.feature: A command is shown without the shell the provider wrapped it in ["zsh -lc 'pwd'; git status", "zsh -lc 'pwd'; git status"]
+timeline/tool-calls.feature: A command is shown without the shell the provider wrapped it in ["zsh script.sh", "zsh script.sh"]
+timeline/tool-calls.feature: A command that exited 0 is a success whatever its text says [command, "rg \"ENOENT\""]
+timeline/tool-calls.feature: A command that exited 0 is a success whatever its text says [output, "ENOENT: no such file or directory"]
+timeline/tool-calls.feature: A command that exited 0 is a success whatever its text says [output, "exit code 2"]
+timeline/tool-calls.feature: A command the provider called finished is shown as failed when its output says it failed ["Cannot find path 'C:\x' because it does not exist"]
+timeline/tool-calls.feature: A command the provider called finished is shown as failed when its output says it failed ["No such file or directory"]
+timeline/tool-calls.feature: A command the provider called finished is shown as failed when its output says it failed ["command not found"]
+timeline/tool-calls.feature: A command the provider called finished is shown as failed when its output says it failed ["exited with exit code 1"]
+timeline/tool-calls.feature: A command whose output merely mentions a zero exit code stays a success
+timeline/tool-calls.feature: A command with no program to name is called "command" ["cd packages/client-runtime"]
+timeline/tool-calls.feature: A command with no program to name is called "command" ["export NODE_ENV=test"]
+timeline/tool-calls.feature: A command with no program to name is called "command" ["if test -f package.json; then vp test; fi"]
+timeline/tool-calls.feature: A command with no program to name is called "command" ["zsh -lc 'git status"]
+timeline/tool-calls.feature: A command's own text is not shown again as its output
+timeline/tool-calls.feature: A delegation without a card stays visible as a tool call [no subagent card matches the delegation]
+timeline/tool-calls.feature: A delegation without a card stays visible as a tool call [the delegation failed]
+timeline/tool-calls.feature: A delegation without a card stays visible as a tool call [the delegation is still being started]
+timeline/tool-calls.feature: A group of only reasoning reads as a thought [one thought, Thought]
+timeline/tool-calls.feature: A group of only reasoning reads as a thought [three thoughts, Thought (×3)]
+timeline/tool-calls.feature: A group of tool calls reads as a summary of what the agent did
+timeline/tool-calls.feature: A group opens into each call's details
+timeline/tool-calls.feature: A group with a failed call is marked as having a failure
+timeline/tool-calls.feature: A long group opens again where the user had left it
+timeline/tool-calls.feature: A question the user answered is previewed in the tool call by what they said ["SQLite" and "WAL on", "SQLite · WAL on"]
+timeline/tool-calls.feature: A question the user answered is previewed in the tool call by what they said [nothing but the question "Which database?", "Which database?"]
+timeline/tool-calls.feature: A question the user answered is previewed in the tool call by what they said [only the files "schema.sql" and "seed.sql", "schema.sql, seed.sql"]
+timeline/tool-calls.feature: A running command's progress does not split the agent's message in two
+timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call is still running, what that call is doing]
+timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call succeeded and none followed, what that call did]
+timeline/tool-calls.feature: A summary names at most two kinds of work
+timeline/tool-calls.feature: A summary of calls that all failed says what the agent tried
+timeline/tool-calls.feature: A summary says what kind of work the calls were [edits to three different files, Changed 3 files]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [one command, Ran 1 command]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [one file read, Read 1 file]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [one pull request unlinked, Unlinked 1 pull request]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [one search of the project's code, Searched code 1 time]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [one thread the agent created, Created 1 thread]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [one tool with no more specific kind, Used 1 tool]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [three browser calls, Used browser 3 times]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [two checks of the linked pull requests, Checked linked pull requests 2 times]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [two device controls, Used device controls 2 times]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [two edits to the same file, Changed 1 file]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [two links of a pull request and one check, Linked 2 pull requests and checked linked pull requests]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [two progress updates, Received 2 updates]
+timeline/tool-calls.feature: A summary says what kind of work the calls were [two web searches, Searched the web 2 times]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [a pending question answered, Answered 1 pending question request]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [a queued message edited and another reordered, Edited 1 queued message and reordered 1 queued run]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [one handoff to a worktree, Handed off to 1 worktree]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [one project registered and one cloned, Registered 1 project and cloned 1 repository]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [one scheduled task created, Scheduled 1 task]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [one scheduled task run on request, Requested 1 scheduled task run]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [one thread read and the same thread read again, Read 1 thread]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [one wait on a thread, Waited on 1 thread]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [the same task cancelled twice, Requested cancellation of 1 task]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [two attachments sent to one thread, Sent 2 attachments to 1 thread]
+timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [two tasks delegated to subagents, Delegated 2 tasks]
+timeline/tool-calls.feature: A tool call shows how it ended [failed, Failed]
+timeline/tool-calls.feature: A tool call shows how it ended [is still running, Running]
+timeline/tool-calls.feature: A tool call shows how it ended [was declined by the user, Declined]
+timeline/tool-calls.feature: A tool call shows how it ended [was interrupted, Stopped]
+timeline/tool-calls.feature: A tool call's icon says what kind of work it was [asked for approval, message-circle]
+timeline/tool-calls.feature: A tool call's icon says what kind of work it was [called an MCP tool, wrench]
+timeline/tool-calls.feature: A tool call's icon says what kind of work it was [changed a file, square-pen]
+timeline/tool-calls.feature: A tool call's icon says what kind of work it was [ran a command, terminal]
+timeline/tool-calls.feature: A tool call's icon says what kind of work it was [searched the files, search]
+timeline/tool-calls.feature: A tool call's icon says what kind of work it was [searched the web, globe]
+timeline/tool-calls.feature: A tool of another server with the same name is not shown as HAL-C2's
+timeline/tool-calls.feature: A turn that failed says why in the activity log [at a provider usage limit that resets at 17:00, "Usage limit reached. Retry after" that time, without the message]
+timeline/tool-calls.feature: A turn that failed says why in the activity log [at a provider usage limit with no reset time, "Usage limit reached." alone]
+timeline/tool-calls.feature: A turn that failed says why in the activity log [with an error, the error's title, its message and when it happened]
+timeline/tool-calls.feature: A turn's failure cannot be opened for more detail
+timeline/tool-calls.feature: A usage limit is not marked as a failed call
+timeline/tool-calls.feature: An ACP agent's read, search and fetch tools keep their meaning [fetch, a web search]
+timeline/tool-calls.feature: An ACP agent's read, search and fetch tools keep their meaning [read, a file read]
+timeline/tool-calls.feature: An ACP agent's read, search and fetch tools keep their meaning [search, a file search]
+timeline/tool-calls.feature: An image the agent looked at is shown in the call's details only when it is in the workspace ["/tmp/outside.png" outside the workspace, the path is shown and no image is loaded]
+timeline/tool-calls.feature: An image the agent looked at is shown in the call's details only when it is in the workspace ["assets/logo.png" in the thread's workspace, the image is shown]
+timeline/tool-calls.feature: An image the agent looked at is shown in the call's details only when it is in the workspace ["notes.txt" in the thread's workspace, the path is shown and no image is loaded]
+timeline/tool-calls.feature: Calls a summary leaves out are counted
+timeline/tool-calls.feature: Calls through a named integration are summarised by its name
+timeline/tool-calls.feature: Consecutive tool calls in a running turn show only the latest
+timeline/tool-calls.feature: Failed calls are not counted as work done
+timeline/tool-calls.feature: Files changed by a turn are listed under its reply
+timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [hal-c2 · hal_c2_thread_read]
+timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [hal-c2.hal_c2_thread_read]
+timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [hal-c2:hal_c2_thread_read]
+timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [hal_c2_thread_read completed]
+timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [hal_c2_thread_read]
+timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [mcp__hal-c2__hal_c2_thread_read]
+timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [mcp__hal_c2__hal_c2_thread_read]
+timeline/tool-calls.feature: Reasoning is left out of a group's counts
+timeline/tool-calls.feature: Several integrations are named in a list [the "Chrome" and "Slack" integrations, Used Chrome and Slack integrations]
+timeline/tool-calls.feature: Several integrations are named in a list [the "Chrome", "Slack" and "Linear" integrations, Used Chrome, Slack, and Linear integrations]
+timeline/tool-calls.feature: Several integrations are named in a list [the built-in browser and computer controls, Used Browser and Computer Use]
+timeline/tool-calls.feature: Some rows stand alone between groups of tool calls [a context compaction]
+timeline/tool-calls.feature: Some rows stand alone between groups of tool calls [a context handoff]
+timeline/tool-calls.feature: Some rows stand alone between groups of tool calls [a notification]
+timeline/tool-calls.feature: Some rows stand alone between groups of tool calls [a provider error that failed the turn]
+timeline/tool-calls.feature: The command as the provider ran it stays available in the call's details
+timeline/tool-calls.feature: The live row's verb follows how the command ended [fails, Failed npm]
+timeline/tool-calls.feature: The live row's verb follows how the command ended [is declined by the user, Declined npm]
+timeline/tool-calls.feature: The live row's verb follows how the command ended [is running, Running npm]
+timeline/tool-calls.feature: The live row's verb follows how the command ended [is stopped, Stopped npm]
+timeline/tool-calls.feature: The live row's verb follows how the command ended [succeeds, Ran npm]
+timeline/tool-calls.feature: The previous tool calls can be shown and hidden again
+timeline/tool-calls.feature: The user opens the diff of a single changed file
+timeline/tool-calls.feature: The user opens the diff of one turn

@@ -1636,9 +1636,7 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step("the user reviews the changes", |world, _, _| {
-        panel(world).map(drop)
-    });
+    steps.step("the user reviews the changes", reviews_the_changes);
     steps.step(
         "the diff says it is incomplete while its totals still cover every change",
         |world, _, _| {
@@ -1746,15 +1744,7 @@ pub fn register(steps: &mut Steps) {
     steps.step(&format!("the user opens {Q} in the diff"), |world, c, _| {
         open_in_diff(world, &c[0])
     });
-    steps.step("the file is marked as a partial preview", |world, _, _| {
-        let view = panel(world)?;
-        in_heading(world, view, "src/cart.ts", "diffFilePartial")?;
-        expect!(
-            lines_of(world, view, "src/cart.ts") > 0,
-            "the partial file shows no lines"
-        );
-        Ok(())
-    });
+    steps.step("the file is marked as a partial preview", marked_partial);
     steps.step(
         "the mark explains that the file is too large to show in full and that the counts include all changes",
         |world, _, _| {
@@ -2014,33 +2004,7 @@ pub fn register(steps: &mut Steps) {
         }
         world.sync()
     });
-    steps.step("the diff shows the latest turn", |world, _, _| {
-        let view = panel(world)?;
-        world.wait_for_with(
-            |w| {
-                view.tab(w, |t| t.latest_turn() == 2 && t.shown_turn() == 2)
-                    .unwrap_or(false)
-                    && view.status(w) == "ready"
-            },
-            |w| {
-                format!(
-                    "turn 2; the diff shows turn {:?} of {:?}: {}",
-                    view.tab(w, |t| t.shown_turn()),
-                    view.tab(w, |t| t.latest_turn()),
-                    view.describe(w)
-                )
-            },
-        )?;
-        expect!(
-            view.paths(world) == ["src/turn2.ts"],
-            "{}",
-            view.describe(world)
-        );
-        let picker = view.brick.item(world, "diffTurnPicker")?;
-        let picked = view.brick.text_of(world, picker, "currentText");
-        expect!(picked.contains("Latest"), "the picker reads {picked}");
-        Ok(())
-    });
+    steps.step("the diff shows the latest turn", shows_latest_turn);
 
     // The file tree.
     steps.step(&format!("{Q} is collapsed in the diff"), |world, c, _| {
@@ -2482,4 +2446,61 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+}
+
+/// The user opens the diff of the thread's changes (the phone defers to it when its review is not up).
+pub fn reviews_the_changes(
+    world: &mut World,
+    _: &crate::harness::Captures,
+    _: &crate::gherkin::Table,
+) -> Outcome {
+    panel(world).map(drop)
+}
+
+/// The diff shows turn 2, the latest, picked as such (the phone defers to it when its review is not up).
+pub fn shows_latest_turn(
+    world: &mut World,
+    _: &crate::harness::Captures,
+    _: &crate::gherkin::Table,
+) -> Outcome {
+    let view = panel(world)?;
+    world.wait_for_with(
+        |w| {
+            view.tab(w, |t| t.latest_turn() == 2 && t.shown_turn() == 2)
+                .unwrap_or(false)
+                && view.status(w) == "ready"
+        },
+        |w| {
+            format!(
+                "turn 2; the diff shows turn {:?} of {:?}: {}",
+                view.tab(w, |t| t.shown_turn()),
+                view.tab(w, |t| t.latest_turn()),
+                view.describe(w)
+            )
+        },
+    )?;
+    expect!(
+        view.paths(world) == ["src/turn2.ts"],
+        "{}",
+        view.describe(world)
+    );
+    let picker = view.brick.item(world, "diffTurnPicker")?;
+    let picked = view.brick.text_of(world, picker, "currentText");
+    expect!(picked.contains("Latest"), "the picker reads {picked}");
+    Ok(())
+}
+
+/// src/cart.ts is marked as a partial preview with its lines shown (the phone defers to it when its review is not up).
+pub fn marked_partial(
+    world: &mut World,
+    _: &crate::harness::Captures,
+    _: &crate::gherkin::Table,
+) -> Outcome {
+    let view = panel(world)?;
+    in_heading(world, view, "src/cart.ts", "diffFilePartial")?;
+    expect!(
+        lines_of(world, view, "src/cart.ts") > 0,
+        "the partial file shows no lines"
+    );
+    Ok(())
 }

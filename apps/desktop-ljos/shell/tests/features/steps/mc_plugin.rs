@@ -2355,7 +2355,7 @@ pub fn entry_of(id: &str, manifest: &Json, settings: &Json) -> Json {
 
 /// The directory of the real package `name` under plugins/.
 pub fn package(name: &str) -> String {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins");
+    let root = std::path::Path::new(crate::surface::SHELL_DIR).join("../../../plugins");
     let dir = root.join(name);
     dir.canonicalize()
         .unwrap_or(dir)

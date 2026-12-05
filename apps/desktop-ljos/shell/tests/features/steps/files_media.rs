@@ -164,65 +164,103 @@ fn source_is_media(world: &World, image: ObjectId) -> bool {
     matches!(&source, Value::String(s) | Value::Url(s) if s.as_str() == url)
 }
 
+/// The open file previewed as `kind` (an image, a video, audio, a document
+/// or a web page) from what the MC served, never read as its text.
+pub fn expect_previewed(world: &mut World, kind: &str) -> Outcome {
+    let path = open_path(world);
+    if kind == "a web page" {
+        let brick = show_panel(world)?;
+        // The page is drawn, from the file the MC served: its markup as
+        // rich text, with its words painted, in a panel with room for it.
+        let Some(served) = fake_files(&mut world.mc).files.get(&path).cloned() else {
+            fail!("{path} is not a file the MC serves");
+        };
+        let page = move |w: &World| -> Option<ObjectId> {
+            let page = brick.find(w, "fileRenderedPage").ok()??;
+            let sized = |name: &str| brick.read(w, page, name).to_number() > 0.0;
+            (super::files_workspace::flag_prop(w, "rendered")
+                && brick.flag(w, page, "visible")
+                && sized("width")
+                && sized("height")
+                && brick.text_of(w, page, "text") == served
+                && w.painted(page) > 0
+                && matches!(brick.find(w, "fileOpenPreview"),
+                    Ok(Some(item)) if brick.flag(w, item, "visible")))
+            .then_some(page)
+        };
+        world.wait_for_with(
+            |w| page(w).is_some(),
+            |w| {
+                let drawn = brick
+                    .find(w, "fileRenderedPage")
+                    .ok()
+                    .flatten()
+                    .map(|p| {
+                        format!(
+                            "the page draws {:?} at {}x{}, {} painted",
+                            brick.text_of(w, p, "text"),
+                            brick.text_of(w, p, "width"),
+                            brick.text_of(w, p, "height"),
+                            w.painted(p)
+                        )
+                    })
+                    .unwrap_or_else(|| "no page".into());
+                format!("{drawn}; {}", describe_media(w))
+            },
+        )?;
+        expect!(
+            !drawn(world, "fileLines")?,
+            "the page shows as its source too"
+        );
+        return Ok(());
+    }
+    if kind == "a document" {
+        let brick = show_panel(world)?;
+        let document = shown_media(world, "documentView")?;
+        world.wait_for_with(
+            |w| brick.text_of(w, document, "pageCount") != "0",
+            describe_media,
+        )?;
+    } else if kind == "an image" {
+        let image = loaded_image(world)?;
+        expect!(source_is_media(world, image), "{}", describe_media(world));
+    } else {
+        let brick = show_panel(world)?;
+        let player = shown_media(world, "mediaPlayerView")?;
+        expect!(
+            url_is_media(world, player, "source")
+                && brick.flag(world, player, "video") == (kind == "a video"),
+            "{}",
+            describe_media(world)
+        );
+        world.wait_for_with(
+            |w| brick.flag(w, player, "loaded"),
+            |w| format!("the media to load; {}", describe_media(w)),
+        )?;
+    }
+    let downloaded = fake_files(&mut world.mc)
+        .downloads()
+        .downloaded
+        .contains(&path);
+    expect!(downloaded, "{}", describe_media(world));
+    expect!(
+        !drawn(world, "fileLines")? && !drawn(world, "fileEdit")?,
+        "the file shows as text too"
+    );
+    // Never read as text.
+    for rpc in &world.mc.calls {
+        expect!(
+            rpc.method != "projects.readFile" || rpc.payload["relativePath"] != json!(path),
+            "{path} was read as text"
+        );
+    }
+    Ok(())
+}
+
 pub fn register(steps: &mut Steps) {
     steps.step(
         "the file is previewed as (an image|a video|audio|a document|a web page)",
-        |world, c, _| {
-            let path = open_path(world);
-            if c[0] == "a web page" {
-                let brick = show_panel(world)?;
-                world.wait_for_with(
-                    |w| {
-                        super::files_workspace::flag_prop(w, "rendered")
-                            && matches!(brick.find(w, "fileOpenPreview"),
-                                Ok(Some(item)) if brick.flag(w, item, "visible"))
-                    },
-                    describe_media,
-                )?;
-                return Ok(());
-            }
-            if c[0] == "a document" {
-                let brick = show_panel(world)?;
-                let document = shown_media(world, "documentView")?;
-                world.wait_for_with(
-                    |w| brick.text_of(w, document, "pageCount") != "0",
-                    describe_media,
-                )?;
-            } else if c[0] == "an image" {
-                let image = loaded_image(world)?;
-                expect!(source_is_media(world, image), "{}", describe_media(world));
-            } else {
-                let brick = show_panel(world)?;
-                let player = shown_media(world, "mediaPlayerView")?;
-                expect!(
-                    url_is_media(world, player, "source")
-                        && brick.flag(world, player, "video") == (c[0] == "a video"),
-                    "{}",
-                    describe_media(world)
-                );
-                world.wait_for_with(
-                    |w| brick.flag(w, player, "loaded"),
-                    |w| format!("the media to load; {}", describe_media(w)),
-                )?;
-            }
-            let downloaded = fake_files(&mut world.mc)
-                .downloads()
-                .downloaded
-                .contains(&path);
-            expect!(downloaded, "{}", describe_media(world));
-            expect!(
-                !drawn(world, "fileLines")? && !drawn(world, "fileEdit")?,
-                "the file shows as text too"
-            );
-            // Never read as text.
-            for rpc in &world.mc.calls {
-                expect!(
-                    rpc.method != "projects.readFile" || rpc.payload["relativePath"] != json!(path),
-                    "{path} was read as text"
-                );
-            }
-            Ok(())
-        },
+        |world, c, _| expect_previewed(world, &c[0]),
     );
     steps.step(&format!("loading {Q} fails once"), |world, c, _| {
         ensure_viewer_file(world, &c[0]);

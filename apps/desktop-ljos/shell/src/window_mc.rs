@@ -271,6 +271,10 @@ impl Mc for WindowMc {
         self.inner.set_online(online);
     }
 
+    fn set_probe_timeout(&self, timeout: std::time::Duration) {
+        self.inner.set_probe_timeout(timeout);
+    }
+
     fn origin(&self) -> Option<String> {
         self.inner.origin()
     }

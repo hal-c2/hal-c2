@@ -22,9 +22,16 @@ use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::world::World;
 use crate::{expect, fail};
 
+/// The exit code the provider reported for the command a scenario is about
+/// (a World part): 0 when `zero`, none otherwise.
+#[derive(Default)]
+struct ReportedExit {
+    zero: bool,
+}
+
 const SEND: &str = "mcp__hal-c2__hal_c2_thread_send";
 
-fn entries(world: &World) -> Outcome<Vec<Value>> {
+pub fn entries(world: &World) -> Outcome<Vec<Value>> {
     let row = last_row_of(world, "work")?;
     Ok(role(world, row, "entries")
         .as_array()
@@ -32,13 +39,13 @@ fn entries(world: &World) -> Outcome<Vec<Value>> {
         .unwrap_or_default())
 }
 
-fn summary(world: &World) -> Outcome<String> {
+pub fn summary(world: &World) -> Outcome<String> {
     let row = last_row_of(world, "work")?;
     Ok(text(&role(world, row, "summary")))
 }
 
 /// The open thread's timeline as the Timeline brick draws it.
-fn timeline_brick(world: &mut World) -> Outcome<Brick> {
+pub fn timeline_brick(world: &mut World) -> Outcome<Brick> {
     if world.part::<brick::Shown>().0.is_none() {
         let brick = Brick::new(
             world,
@@ -57,7 +64,7 @@ fn timeline_brick(world: &mut World) -> Outcome<Brick> {
 }
 
 /// The visible item named `name` the brick drew last.
-fn drawn(world: &mut World, name: &str) -> Outcome<ObjectId> {
+pub fn drawn(world: &mut World, name: &str) -> Outcome<ObjectId> {
     let brick = timeline_brick(world)?;
     let wanted = format!("the timeline to draw {name}");
     world.wait_for(&wanted, |w| {
@@ -69,7 +76,7 @@ fn drawn(world: &mut World, name: &str) -> Outcome<ObjectId> {
     }
 }
 
-fn click(world: &mut World, item: ObjectId) -> Outcome {
+pub fn click(world: &mut World, item: ObjectId) -> Outcome {
     let brick = timeline_brick(world)?;
     let (x, y) = brick.at(world, item, 0.3, 0.5)?;
     world.click_at(x, y)
@@ -93,7 +100,7 @@ fn send_message(world: &mut World, thread: &str, n: i64, failed: bool) -> Outcom
 }
 
 /// The turn's reply, and its end: the work folds behind how long it took.
-fn finish_turn(world: &mut World) -> Outcome {
+pub fn finish_turn(world: &mut World) -> Outcome {
     add_item(world, "assistant_message", json!({"text": "Done."}))?;
     settle_run(world, "completed", 30)
 }
@@ -107,7 +114,7 @@ fn toggle(world: &World, row_id: &str) -> Outcome {
     Ok(())
 }
 
-fn open_fold(world: &mut World) -> Outcome {
+pub fn open_fold(world: &mut World) -> Outcome {
     let fold = last_row_of(world, "fold")?;
     if role(world, fold, "expanded") != json!(true) {
         toggle(world, &text(&role(world, fold, "rowId")))?;
@@ -121,7 +128,7 @@ fn approvals(world: &World) -> usize {
         .map_or(0, Vec::len)
 }
 
-fn toggle_group(world: &mut World) -> Outcome {
+pub fn toggle_group(world: &mut World) -> Outcome {
     // The line the user clicks: the group's summary.
     let item = drawn(world, "workGroupToggle")?;
     click(world, item)
@@ -139,7 +146,7 @@ fn group_line(world: &World) -> Outcome<String> {
 }
 
 /// The latest call the group shows.
-fn last_call(world: &World) -> Outcome<Value> {
+pub fn last_call(world: &World) -> Outcome<Value> {
     match entries(world)?.pop() {
         Some(call) => Ok(call),
         None => fail!("the group shows no call; {}", describe(world)),
@@ -165,7 +172,7 @@ fn unescaped(quoted: &str) -> String {
 
 /// A call to one of HAL-C2's own tools, as Codex names it, that returned
 /// `result`.
-fn hal_c2_call(tool: &str, input: Value, result: Value) -> Value {
+pub fn hal_c2_call(tool: &str, input: Value, result: Value) -> Value {
     json!({"toolName": format!("mcp__hal-c2__{tool}"), "input": input,
            "output": {"structuredContent": result}})
 }
@@ -464,7 +471,7 @@ fn call_tool(world: &mut World, name: &str) -> Outcome {
 }
 
 /// Waits for the timeline brick to draw `line`.
-fn draws(world: &mut World, line: &str) -> Outcome {
+pub fn draws(world: &mut World, line: &str) -> Outcome {
     let brick = timeline_brick(world)?;
     let line = line.to_owned();
     world.wait_for(&format!("the timeline to draw \"{line}\""), move |w| {
@@ -1061,8 +1068,11 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(
-        "the provider reported a (?:HAL-C2 tool call|command) as completed",
-        |world, _, _| start_run(world, 30, "running").map(drop),
+        "the provider reported a (?:HAL-C2 tool call|command) as completed( with exit code 0)?",
+        |world, c, _| {
+            world.part::<ReportedExit>().zero = !c[0].is_empty();
+            start_run(world, 30, "running").map(drop)
+        },
     );
     steps.step("the tool's answer says it is an error", |world, _, _| {
         send_message(world, "thread-2", 1, true)?;
@@ -1127,17 +1137,29 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step(&format!("the command's output says {Q}"), |world, c, _| {
-        // The wire carries no output, only what the MC made of it:
-        // TurnWriter flags a completed command whose output says it failed
-        // (orchestration/command_output.ex).
-        let mut fields = json!({"input": "npm test", "status": "completed"});
-        if c[0] != "exited with exit code 0" {
-            fields["outputIndicatesFailure"] = json!(true);
-        }
-        add_item(world, "command_execution", fields)?;
-        finish_turn(world)
-    });
+    steps.step(
+        "the command's (output|command) says \"(.*)\"",
+        |world, c, _| {
+            // The wire carries no output, only what the MC made of it:
+            // TurnWriter flags a completed command whose output says it failed
+            // (orchestration/command_output.ex), unless it exited 0, when the
+            // flag is dropped (web/wire.ex).
+            let exit_zero = world.part::<ReportedExit>().zero;
+            let input = if c[0] == "command" {
+                c[1].replace("\\\"", "\"")
+            } else {
+                "npm test".to_owned()
+            };
+            let mut fields = json!({"input": input, "status": "completed"});
+            if exit_zero {
+                fields["exitCode"] = json!(0);
+            } else if c[1] != "exited with exit code 0" {
+                fields["outputIndicatesFailure"] = json!(true);
+            }
+            add_item(world, "command_execution", fields)?;
+            finish_turn(world)
+        },
+    );
 
     // The running turn's latest command.
     steps.step(

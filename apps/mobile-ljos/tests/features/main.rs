@@ -1,8 +1,11 @@
-//! mobile-qt's Gherkin scenarios (features/) against this shell: the
-//! scenarios mobile-qt's runner runs (apps/mobile-qt/tests/
-//! tst_Features.cpp's kDefaultGlobs), their steps ported from
-//! mobile-qt's (tests/features/*Steps.cpp) to `steps/`, each scenario
-//! on a phone of its own (`world.rs`) against an exchange it sets.
+//! The phone's Gherkin scenarios (features/, `@mobile`) against this
+//! shell: the ones `default-globs.txt` beside this file names (taken from
+//! mobile-qt's tst_Features.cpp when this runner became the phone's proof,
+//! #2072), each on an app of its own. The World, the fake MC and every
+//! step the desktop has are desktop-ljos's, included where they live
+//! (apps/desktop-ljos/shell/tests/features); `surface.rs` makes the app
+//! they start the phone's, and `phone/` holds what only the phone does,
+//! its steps ported from mobile-qt's (tests/features/*Steps.cpp).
 //!
 //! ```text
 //! cargo test -p hal_c2_mobile --test features -- [globs] [--backlog] [--raise] [--list]
@@ -11,7 +14,11 @@
 //!
 //! Globs are relative to features/ and may name scenarios after a colon
 //! (`mobile/pairing-and-environments.feature:First launch*`);
-//! HAL_C2_FEATURES (space separated) does the same. `--backlog` (or
+//! HAL_C2_FEATURES (space separated) does the same.
+//! HAL_C2_FEATURES_SHARD=`k/n` keeps the k-th of n shares of the scope,
+//! split by a hash of each scenario's id, so every scenario (and every
+//! RATCHET id gone missing) lands in exactly one share: CI's shards.
+//! `--backlog` (or
 //! HAL_C2_BACKLOG=1) runs the @backlog and @backlog-mobile scenarios
 //! instead, as mobile-qt's runner does.
 //!
@@ -20,20 +27,28 @@
 //! RATCHET holds the ids (`<file>: <name>`) of the scenarios that pass:
 //! the run fails when one of them does not, and `--raise` adds the ones
 //! that newly pass (only while none of the held ones fails). The ledger
-//! counts this RATCHET as the mobile surface's proof beside mobile-qt's
-//! globs (mise-tasks/features/check), as it counts desktop-ljos's.
-//!
-//! The Gherkin reader is desktop-ljos's, included where it lives so
-//! both runs name and pick the same scenarios.
+//! counts this RATCHET as the mobile surface's proof
+//! (mise-tasks/features/check), as it counts desktop-ljos's.
 
 // The helpers are a vocabulary for every domain's steps; a domain not
 // ported yet leaves some unused.
 #![allow(dead_code)]
 
+#[path = "../../../desktop-ljos/shell/tests/features/brick.rs"]
+mod brick;
+#[path = "../../../desktop-ljos/shell/tests/features/fake_mc.rs"]
+mod fake_mc;
 #[path = "../../../desktop-ljos/shell/tests/features/gherkin.rs"]
 mod gherkin;
+#[path = "../../../desktop-ljos/shell/tests/features/harness.rs"]
 mod harness;
+mod phone;
+#[path = "../../../desktop-ljos/shell/tests/features/steps/mod.rs"]
 mod steps;
+mod surface;
+#[path = "../../../desktop-ljos/shell/tests/features/user_shell.rs"]
+mod user_shell;
+#[path = "../../../desktop-ljos/shell/tests/features/world.rs"]
 mod world;
 
 use std::cell::RefCell;
@@ -104,22 +119,34 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// What mobile-qt runs: tst_Features.cpp's kDefaultGlobs.
-fn default_globs(repo: &Path) -> Vec<String> {
-    let native = repo.join("apps/mobile-qt/tests/tst_Features.cpp");
-    let source = std::fs::read_to_string(&native)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", native.display()));
-    let start = source
-        .find("kDefaultGlobs{")
-        .expect("tst_Features.cpp names kDefaultGlobs");
-    let block = &source[start..start + source[start..].find("};").expect("its end")];
-    let literal =
-        fancy_regex::Regex::new(r#"QStringLiteral\("((?:[^"\\]|\\.)*)"\)"#).expect("a pattern");
-    literal
-        .captures_iter(block)
-        .flatten()
-        .map(|captures| captures[1].replace("\\\"", "\""))
+/// This runner's default scope: `default-globs.txt` beside this file
+/// (one glob per line; `#` lines are comments).
+fn default_globs() -> Vec<String> {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/features/default-globs.txt");
+    std::fs::read_to_string(&file)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", file.display()))
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
         .collect()
+}
+
+/// HAL_C2_FEATURES_SHARD's `k/n` (k from 1), when set.
+fn shard() -> Option<(u64, u64)> {
+    let value = std::env::var("HAL_C2_FEATURES_SHARD").ok()?;
+    let (k, n) = value.trim().split_once('/')?;
+    let (k, n) = (k.parse().ok()?, n.parse().ok()?);
+    (1..=n).contains(&k).then_some((k, n))
+}
+
+/// Whether `id` is in the share `(k, n)`: FNV-1a of the id, so the split
+/// stays put from one run and toolchain to the next.
+fn in_shard(id: &str, (k, n): (u64, u64)) -> bool {
+    let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    hash % n == k - 1
 }
 
 enum Verdict {
@@ -156,9 +183,11 @@ fn run(steps: &Steps, scenario: &Scenario) -> Verdict {
     let mut at = (0, String::new());
     PANICS.with(|p| p.borrow_mut().clear());
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), Failure> {
-        let mut world = World::new();
+        let mut world = World::new(&steps.extensions);
+        world.part::<phone::Scenario>().file = scenario.file.clone();
         for (step, (index, captures)) in scenario.steps.iter().zip(&found) {
             at = (step.line, step.text.clone());
+            world.checking = step.outcome;
             steps.run(*index, &mut world, captures, &step.table)?;
             world.pump()?;
         }
@@ -252,6 +281,17 @@ fn main() -> ExitCode {
     // SAFETY: nothing else runs yet.
     unsafe { std::env::set_var("TZ", "UTC") };
     let _runtime = own_runtime_dir();
+    // Chromium draws off screen, with a clipboard of its own (desktop-ljos's
+    // main.rs says why).
+    if std::env::var_os("LJOS_WEBENGINE_CHROMIUM_FLAGS").is_none() {
+        // SAFETY: nothing else runs yet.
+        unsafe {
+            std::env::set_var(
+                "LJOS_WEBENGINE_CHROMIUM_FLAGS",
+                "--ozone-platform=headless --use-fake-device-for-media-stream --proxy-server=127.0.0.1:9",
+            )
+        };
+    }
     std::panic::set_hook(Box::new(|info| {
         PANICS.with(|p| p.borrow_mut().push(info.to_string()));
     }));
@@ -267,7 +307,7 @@ fn main() -> ExitCode {
     } else if let Some(globs) = &from_env {
         globs.split_whitespace().map(str::to_owned).collect()
     } else {
-        default_globs(&repo)
+        default_globs()
     };
     let scenarios = gherkin::collect(
         &features,
@@ -291,6 +331,18 @@ fn main() -> ExitCode {
             if *n == 1 { row } else { format!("{row} #{n}") }
         })
         .collect();
+    let shard = shard();
+    if std::env::var("HAL_C2_FEATURES_SHARD").is_ok_and(|v| !v.trim().is_empty()) && shard.is_none()
+    {
+        eprintln!("HAL_C2_FEATURES_SHARD is not k/n with 1 <= k <= n");
+        return ExitCode::FAILURE;
+    }
+    let mine = |id: &str| shard.is_none_or(|shard| in_shard(id, shard));
+    let (scenarios, ids): (Vec<_>, Vec<_>) = scenarios
+        .into_iter()
+        .zip(ids)
+        .filter(|(_, id)| mine(id))
+        .unzip();
     if args.list {
         for id in &ids {
             println!("{id}");
@@ -299,6 +351,7 @@ fn main() -> ExitCode {
     }
     let mut steps = Steps::default();
     steps::register(&mut steps);
+    phone::register(&mut steps);
     let ratchet_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/features/RATCHET");
     // Said here: a panic would only be kept by the hook, never printed.
     let held = match read_ratchet(&ratchet_path) {
@@ -353,9 +406,7 @@ fn main() -> ExitCode {
         }
     }
 
-    println!(
-        "\ncoverage of the scenarios mobile-qt runs, by domain (passing / failing / undefined / total):"
-    );
+    println!("\ncoverage of the scenarios, by domain (passing / failing / undefined / total):");
     for (domain, [p, f, u]) in &domains {
         println!("  {domain:<16} {p:>5} {f:>5} {u:>5} {:>6}", p + f + u);
     }
@@ -382,7 +433,8 @@ fn main() -> ExitCode {
     let regressed: Vec<&String> = held
         .iter()
         .filter(|id| {
-            !passing.contains(*id)
+            mine(id)
+                && !passing.contains(*id)
                 && (whole
                     || ran.contains(id)
                     || (!args.backlog && wanted_by(id, &globs, &features)))

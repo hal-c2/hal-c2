@@ -30,7 +30,6 @@ use hal_c2_shell::session::Session;
 use hal_c2_shell::streams::Pump;
 use hal_c2_shell::thread_view::time::Clock;
 use hal_c2_shell::{Launch, this_machine};
-use ljos::App;
 use ljos::prelude::{
     ClipboardError, ClipboardImage, ClipboardMode, ClipboardService, Engine, OpenUrlService,
     Platform, Value,
@@ -56,7 +55,7 @@ const WAIT: Duration = Duration::from_secs(5);
 /// disk, a starved CPU) is time no answer could arrive in, not a lost one.
 const PASS: Duration = Duration::from_millis(50);
 /// The test window's size until a brick gives it its own (Brick::new).
-const WINDOW: (f64, f64) = (1280.0, 800.0);
+const WINDOW: (f64, f64) = crate::surface::WINDOW;
 
 /// The longest a wait sleeps before it lets the shell's clock catch up.
 const FRAME: Duration = Duration::from_millis(16);
@@ -364,11 +363,7 @@ impl World {
 
     /// As main.rs wires it.
     fn start(&mut self) {
-        // en-US, as desktop-qt's World sets the sidebar's locale.
-        let engine = App::new("features")
-            .locale("en_US")
-            .register(hal_c2_shell::register)
-            .build_engine();
+        let engine = crate::surface::engine();
         install_text_compiler(&engine);
         // Before the shell starts, for its timers to start on the window's clock.
         let mut window = TestWindow::new(&engine, WINDOW.0, WINDOW.1);
@@ -388,14 +383,12 @@ impl World {
             .client()
             .set_retry_delays(vec![Duration::from_millis(20)]);
         let home = self.home.path();
-        let launch = Launch {
+        let mut launch = Launch {
             config_dir: Some(home.join("config")),
             // desktop-qt's NativeShell has its store from the start and
             // activates on the MC's first snapshot, once `connect` opens it;
             // a shell started with no origin would be active at once.
             mc_origin: Some(self.mc.origin()),
-            // The shell runs its own local MC, so local folders are its to open.
-            allow_local_folder_import: true,
             cache_dir: Some(home.join("cache")),
             data_dir: Some(home.join("data")),
             state_dir: Some(home.join("state")),
@@ -408,7 +401,8 @@ impl World {
             &engine,
             self.secrets.clone(),
         );
-        hal_c2_shell::start(&engine, &launch, connection.clone() as Rc<dyn Mc>);
+        crate::surface::launch(&mut launch);
+        crate::surface::start(self, &engine, &launch, connection.clone() as Rc<dyn Mc>);
         hal_c2_shell::controllers::threads::set_wake(&engine, wired.local_cache.waker());
         hal_c2_shell::controllers::sidebar::set_time_zone(
             &engine,
@@ -450,6 +444,7 @@ impl World {
             streams,
             frames: Vec::new(),
         });
+        crate::surface::started(self);
         let now = self.now;
         self.set_time(now);
     }
@@ -1207,6 +1202,21 @@ impl World {
         Ok(taken)
     }
 
+    /// The user's fingers do what `events` makes of the window's time: what
+    /// refuses the mouse (`MultiPointTouchArea { mouseEnabled: false }`)
+    /// still takes them. Whether an item took them.
+    pub fn fingers(
+        &mut self,
+        events: impl FnOnce(ljos::prelude::Time) -> Vec<ljos::item::TouchEvent>,
+    ) -> Outcome<bool> {
+        let Some(shell) = &mut self.shell else {
+            return Err(Failure("the app is not running".into()));
+        };
+        let taken = shell.window.touch(&events(shell.window.now()));
+        self.pump()?;
+        Ok(taken)
+    }
+
     /// The user turns the mouse wheel `notches` over (x, y) of the window
     /// (positive: away from the user, showing what is further up). Whether
     /// an item used it.
@@ -1352,7 +1362,7 @@ impl ljos::prelude::Fetcher for LocalFetcher {
 /// brick's pack names its files by key (`file:///HalC2/Bricks/X.qml`), so
 /// what they name beside themselves (TerminalSplits' bundled font) is
 /// mounted from where the keys' files are, as the app finds it on disk.
-fn install_text_compiler(engine: &ljos::Engine) {
+pub fn install_text_compiler(engine: &ljos::Engine) {
     let dirs = hal_c2_shell::qml::Roots::checkout()
         .dirs()
         .expect("the shell's QML");

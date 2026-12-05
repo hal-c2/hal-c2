@@ -209,8 +209,15 @@ pub fn editor_calls(world: &mut World) -> Outcome<Vec<Json>> {
         .collect())
 }
 
-/// The Files tab as the right panel draws it.
+/// The Files tab as the right panel draws it: on a surface whose own
+/// screen holds it (the phone's thread, `surface::files_panel`), that
+/// panel, opened as the user opens it; else the panel shown as a brick.
 pub fn show_panel(world: &mut World) -> Outcome<Brick> {
+    if let Some(panel) = crate::surface::files_panel(world)? {
+        world.part::<brick::Shown>().0 = Some(panel);
+        wait_for_tree(world)?;
+        return Ok(panel);
+    }
     open_files_tab(world)?;
     let current = world
         .part::<brick::Shown>()

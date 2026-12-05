@@ -41,7 +41,7 @@ pub fn register(steps: &mut Steps) {
             drop(probe);
             let origin = format!("http://127.0.0.1:{port}");
             let shot = home.join("shot.png");
-            let child = Command::new(env!("CARGO_BIN_EXE_hal-c2-ljos"))
+            let child = Command::new(crate::surface::DESKTOP_BIN)
                 .arg("--home-dir")
                 .arg(&home)
                 .arg("--config-dir")

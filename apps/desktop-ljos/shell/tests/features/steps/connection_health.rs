@@ -122,6 +122,12 @@ fn health(mc: &mut FakeMc) -> &mut FakeHealth {
     mc.part::<FakeHealth>()
 }
 
+/// The MC's descriptor declares `protocol` from now on (the phone's
+/// scenarios of an environment that moved on).
+pub fn set_protocol(mc: &mut FakeMc, protocol: i64) {
+    health(mc).protocol = protocol;
+}
+
 /// The whole of an HTTP request, head and body.
 fn read_request(stream: &mut TcpStream) -> String {
     // Bounded: a client that never finishes its request fails its own step.
