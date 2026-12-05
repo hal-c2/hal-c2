@@ -143,25 +143,7 @@ pub fn be_in_thread(world: &mut World, title: &str) -> Outcome {
 }
 
 pub fn register(steps: &mut Steps) {
-    // The thread the phone shows (TabletSteps's; a terminal's is not
-    // ported).
-    steps.surface_step(&format!("{Q} is shown"), |world, c, _| {
-        if c[0].starts_with("term-") {
-            crate::fail!("not ported: the phone's terminal {}", c[0]);
-        }
-        world.wait_until(
-            |world| shown_thread(world) == c[0],
-            |world| {
-                format!(
-                    "{}; the screen shows {} and says: {}",
-                    c[0],
-                    shown_thread(world),
-                    world.texts().join(" | ")
-                )
-            },
-        )
-    });
-
+    // "X is shown" (the thread or terminal the phone shows) is tablet.rs's.
     steps.surface_step(&format!("{Q} has the thread {Q}"), |world, c, _| {
         expect!(
             c[0] == world.mc.label,

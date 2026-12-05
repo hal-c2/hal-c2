@@ -394,10 +394,11 @@ pub fn register(steps: &mut Steps) {
         resize(world, (TABLET.1, TABLET.0))
     });
 
+    // Shared with mobile/spaces.feature's unfolded phone: the window's
+    // last chosen size, else a phone's.
     steps.step("the window narrows to a phone's width", |world, _, _| {
-        let (_, height) = tablet(world).size;
-        let wide = tablet(world).size;
-        resize(world, (400.0, height))?;
+        let wide = world.phone().size.unwrap_or(PHONE);
+        resize(world, (400.0, wide.1))?;
         tablet(world).asked = wide;
         Ok(())
     });

@@ -618,7 +618,7 @@ pub fn register(steps: &mut Steps) {
         }
         Ok(())
     });
-    steps.step("the user is reviewing the working tree", |world, _, _| {
+    steps.surface_step("the user is reviewing the working tree", |world, _, _| {
         review_screen(world)?;
         pick(world, "Working tree")
     });

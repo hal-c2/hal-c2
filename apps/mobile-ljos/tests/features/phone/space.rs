@@ -6,7 +6,7 @@
 use serde_json::json;
 
 use crate::harness::{Outcome, Q, Steps, text};
-use crate::phone::{PHONE, PhoneWorld};
+use crate::phone::PhoneWorld;
 use crate::steps::space::{describe, id_of_space, with_space};
 use crate::steps::space_fake as fake;
 use crate::world::World;
@@ -16,10 +16,6 @@ use crate::{expect, fail};
 const ORDER: [&str; 8] = [
     "spaces", "pages", "images", "page", "deck", "comments", "history", "version",
 ];
-
-/// The window's size before a step narrowed it (a TestWindow says none).
-#[derive(Default)]
-struct Window(Option<(f64, f64)>);
 
 /// The step of the Space screen on show, "" when it is not.
 pub fn shown(world: &World) -> String {
@@ -207,12 +203,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step("the user unfolds the phone", |world, _, _| {
-        world.part::<Window>().0 = Some((1024.0, 800.0));
-        world.resize(1024.0, 800.0)
-    });
-    steps.step("the window narrows to a phone's width", |world, _, _| {
-        let height = world.part::<Window>().0.map_or(PHONE.1, |(_, h)| h);
-        world.resize(400.0, height)
+        crate::phone::set_size(world, 1024.0, 800.0)
     });
     steps.step(
         &format!("the Space screen shows the pages of {Q}"),
