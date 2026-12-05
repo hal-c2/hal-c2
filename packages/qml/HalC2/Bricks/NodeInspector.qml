@@ -12,6 +12,12 @@ import "js/nodeGraph.js" as Graph
 // finished (a field left, a switch flipped), through `edited`, so the editor
 // can undo it. The full value of an output is asked for only when the user
 // asks (flow.run.value); the run itself carries a short preview.
+//
+// On a plugin's flow it says where a node came from, shows the plugin's value
+// as a ghost beside each setting the user changed, and puts the node back
+// (flow.node.reset). A held flow's grant the node lacks is asked for here, in
+// the words of its consent (flow.grant); a grant given is taken back the
+// same way (flow.revoke).
 Rectangle {
     id: inspector
 
@@ -22,12 +28,21 @@ Rectangle {
     // FlowsController's `value`: the full value last asked for.
     property var value: null
     property bool readOnly: false
+    // The plugin that ships the open flow, or "" for a flow of the user's.
+    property string pluginId: ""
+    // The open flow's `held` ({code, reason, missing?, nodeId?}) and its grants.
+    property var held: null
+    property var grants: []
 
     readonly property var spec: node ? Graph.specOf(nodeTypes, node.type) : null
     readonly property var entry: node && run && run.nodes ? (run.nodes[node.id] ?? null) : null
     // The latest run's word for the node; a skipped one says why (the run
     // started from another trigger, or an input had no completed feeder).
     readonly property string statusText: !entry ? "" : entry.status !== "skipped" ? entry.status : spec && spec.inputs.length === 0 ? qsTr("skipped: the run started elsewhere") : qsTr("skipped: an input had nothing that completed")
+    readonly property bool fromPlugin: node !== null && node.origin === "plugin"
+    readonly property var overrides: fromPlugin ? (node.overrides ?? []) : []
+    readonly property var needs: node && held && held.code === "awaitingGrant" ? (held.missing ?? []).filter(need => need.nodeId === node.id) : []
+    readonly property var granted: node ? (grants ?? []).filter(grant => grant.nodeId === node.id) : []
     readonly property var shownValue: value && node && run && value.nodeId === node.id && value.runId === run.id ? value : null
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
@@ -49,6 +64,32 @@ Rectangle {
         const config = {};
         config[key] = value;
         edited(node, { config: config });
+    }
+
+    // Whether the user changed `key` ("config.<key>" or "label") of the node.
+    function changed(key) {
+        return overrides.indexOf(key) >= 0;
+    }
+
+    // The plugin's value beside the user's: what it ships for `key`.
+    function ghost(key, type) {
+        const base = node && node.base ? node.base : ({});
+        if (!(key in base))
+            return qsTr("The plugin sets none.");
+        const value = base[key];
+        if (value === null || value === undefined)
+            return key === "label" && spec ? qsTr("The plugin's: %1").arg(spec.label) : qsTr("The plugin sets none.");
+        if (type === "list" && Array.isArray(value))
+            return qsTr("The plugin's: %1").arg(value.join(", "));
+        if (type === "boolean")
+            return qsTr("The plugin's: %1").arg(value ? qsTr("on") : qsTr("off"));
+        if (type === "secret")
+            return qsTr("The plugin's: ••••");
+        return qsTr("The plugin's: %1").arg(typeof value === "string" ? value : JSON.stringify(value));
+    }
+
+    function scopeText(scope) {
+        return Object.keys(scope ?? {}).map(key => (scope[key] ?? []).join(", ")).filter(text => text.length > 0).join("; ");
     }
 
     function pretty(value) {
@@ -114,6 +155,54 @@ Rectangle {
             }
 
             Label {
+                objectName: "nodeLabelGhost"
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.space.md
+                Layout.rightMargin: Theme.space.md
+                visible: inspector.changed("label")
+                text: visible ? inspector.ghost("label", "text") : ""
+                color: inspector.muted
+                elide: Text.ElideRight
+                font.italic: true
+                font.pixelSize: Theme.type.caption.size
+            }
+
+            // Where the node came from, and the way back for a plugin's node the user changed.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.space.md
+                Layout.rightMargin: Theme.space.md
+                visible: inspector.fromPlugin
+                spacing: Theme.space.xs
+
+                ShellIcon {
+                    name: "package"
+                    size: Theme.icon.sm
+                    color: inspector.muted
+                }
+
+                Label {
+                    objectName: "nodeInspectorOrigin"
+                    Layout.fillWidth: true
+                    text: inspector.overrides.length > 0 ? qsTr("From the plugin %1, changed by you").arg(inspector.pluginId) : qsTr("From the plugin %1").arg(inspector.pluginId)
+                    color: inspector.muted
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.type.meta.size
+                }
+
+                ShellButton {
+                    objectName: "nodeReset"
+                    visible: inspector.overrides.length > 0 && !inspector.readOnly
+                    subtle: true
+                    iconName: "rotate-ccw"
+                    text: qsTr("Reset")
+                    toolTip: qsTr("Put this node back as the plugin ships it")
+                    Accessible.name: qsTr("Reset the node to the plugin's")
+                    onClicked: Shell.dispatch("flow.node.reset", { flowId: inspector.flowId, nodeIds: [inspector.node.id] })
+                }
+            }
+
+            Label {
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.space.md
                 Layout.rightMargin: Theme.space.md
@@ -122,6 +211,81 @@ Rectangle {
                 color: inspector.spec && inspector.spec.missing === true ? inspector.errorColor : inspector.muted
                 wrapMode: Text.Wrap
                 font.pixelSize: Theme.type.meta.size
+            }
+
+            // What the node may do: a grant it lacks, asked for by its consent, and
+            // the grants it has, each taken back here.
+            Heading {
+                Layout.leftMargin: Theme.space.md
+                visible: inspector.needs.length + inspector.granted.length > 0
+                text: qsTr("Access")
+            }
+
+            Repeater {
+                model: inspector.needs
+
+                delegate: ColumnLayout {
+                    id: need
+
+                    required property var modelData
+
+                    objectName: "nodeGrantNeed:" + modelData.permission
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space.md
+                    Layout.rightMargin: Theme.space.md
+                    spacing: 2
+
+                    Label {
+                        objectName: "nodeGrantConsent"
+                        Layout.fillWidth: true
+                        text: need.modelData.consent
+                        color: Theme.palette.color("warningForeground", "#f59e0b")
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.type.meta.size
+                    }
+
+                    ShellButton {
+                        objectName: "nodeGrant"
+                        visible: !inspector.readOnly
+                        primary: true
+                        text: qsTr("Grant")
+                        Accessible.name: qsTr("Grant: %1").arg(need.modelData.consent)
+                        onClicked: Shell.dispatch("flow.grant", { flowId: inspector.flowId, nodeId: need.modelData.nodeId, permission: need.modelData.permission, scope: need.modelData.scope })
+                    }
+                }
+            }
+
+            Repeater {
+                model: inspector.granted
+
+                delegate: RowLayout {
+                    id: grant
+
+                    required property var modelData
+
+                    objectName: "nodeGranted:" + modelData.permission
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space.md
+                    Layout.rightMargin: Theme.space.md
+                    spacing: Theme.space.xs
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Granted %1: %2").arg(grant.modelData.permission).arg(inspector.scopeText(grant.modelData.scope))
+                        color: inspector.foreground
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.type.meta.size
+                    }
+
+                    ShellButton {
+                        objectName: "nodeRevoke"
+                        visible: !inspector.readOnly
+                        subtle: true
+                        text: qsTr("Revoke")
+                        Accessible.name: qsTr("Revoke %1").arg(grant.modelData.permission)
+                        onClicked: Shell.dispatch("flow.revoke", { flowId: inspector.flowId, nodeId: grant.modelData.nodeId, permission: grant.modelData.permission })
+                    }
+                }
             }
 
             Heading {
@@ -240,6 +404,29 @@ Rectangle {
                             else
                                 inspector.setConfig(field.modelData.key, options[index].value);
                         }
+                    }
+
+                    // The plugin's value, beside the user's.
+                    Label {
+                        objectName: "nodeSettingGhost"
+                        Layout.fillWidth: true
+                        visible: inspector.changed("config." + field.modelData.key)
+                        text: {
+                            if (!visible)
+                                return "";
+                            const type = field.modelData.type;
+                            if (type !== "choice")
+                                return inspector.ghost("config." + field.modelData.key, type);
+                            const base = inspector.node.base ?? ({});
+                            const option = (field.modelData.options ?? []).find(option => option.value === base["config." + field.modelData.key]);
+                            return option ? qsTr("The plugin's: %1").arg(option.label) : inspector.ghost("config." + field.modelData.key, type);
+                        }
+                        color: inspector.muted
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 4
+                        elide: Text.ElideRight
+                        font.italic: true
+                        font.pixelSize: Theme.type.caption.size
                     }
                 }
             }

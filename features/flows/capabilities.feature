@@ -146,7 +146,7 @@ Feature: What a flow's nodes may do
       And a run already under way fails that node as not granted
       And nothing reached AWS
 
-  @desktop @mobile @tui @backlog
+  @desktop @mobile @tui @backlog-mobile @backlog-tui
   Rule: The editor shows what a held flow waits for
 
     Scenario: The user accepts a node's grant from the flow editor

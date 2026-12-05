@@ -811,6 +811,14 @@ flows/capabilities.feature:The user adds a connection with access keys*
 flows/capabilities.feature:An SSO profile signs in*
 flows/capabilities.feature:A role is taken on*
 flows/capabilities.feature:The user forgets a connection's access key
+flows/capabilities.feature:The user accepts a node's grant from the flow editor
+flows/plugin-flows.feature:A plugin's node looks different*
+flows/plugin-flows.feature:A changed setting shows*
+flows/plugin-flows.feature:The user resets one node from the editor
+flows/plugin-flows.feature:A held flow says why in the editor
+flows/plugin-flows.feature:The user resets a plugin's flow from the editor
+flows/plugin-flows.feature:The user duplicates a plugin's flow from the editor
+flows/plugin-flows.feature:Accepting a plugin names*
 settings/projects.feature
 settings/project-defaults.feature
 settings/licenses.feature
