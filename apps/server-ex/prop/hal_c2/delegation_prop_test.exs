@@ -52,7 +52,14 @@ defmodule HalC2.DelegationPropTest do
     names it for the caller to watch (upstream #19801), also when a handover
     (`hand_over_pull_requests/1`, as `HalC2.PullRequests.Wakes` calls it on PR news
     for a quiet child) tombstoned the child's link and gave the caller its copy
-    before the task settled.
+    before the task settled;
+  - a wake the MC queued for the child that a stop held for the user (a pull
+    request's news, say) is not work the task owes: a report or check settles it from
+    the run before, and once resumed the wake is a run like any other
+    (upstream #17028, hal-c2#1757);
+  - the periodic check meets a child that owes a background command no process is
+    left to run, its own having gone, and ends the command: the task settles as
+    interrupted rather than waiting on it forever (hal-c2#525).
   """
 
   use ExUnit.Case, async: false
@@ -100,7 +107,8 @@ defmodule HalC2.DelegationPropTest do
   # --- model ----------------------------------------------------------------------
 
   # runs: the child's runs in ordinal order, %{id, status, ended_as}, `ended_as` how
-  # the run ended before any rollback; held: runs whose end is yet to be reported;
+  # the run ended before any rollback; a wake held for the user is `held` until it is
+  # resumed (`running`) or `discarded`; held: runs whose end is yet to be reported;
   # commands: background commands, %{id, run, open}; monitors: monitors left running
   # unmarked, which never owe; continuing: the run a restart interrupted and asked
   # the child to continue, while that continuation is unsent.
@@ -112,7 +120,8 @@ defmodule HalC2.DelegationPropTest do
     queued = for %{status: "queued"} = run <- state.runs, do: run.id
     ended = for %{status: s} = run <- state.runs, s in @ended, do: run.id
     reported = for %{ended_as: s} = run <- state.runs, s != nil, do: [run.id, s]
-    held = for [id, _] = args <- reported, id in state.held, do: args
+    held = held_runs(state)
+    unreported = for [id, _] = args <- reported, id in state.held, do: args
     open = for %{open: true} = command <- state.commands, do: command.id
 
     frequency(
@@ -127,6 +136,20 @@ defmodule HalC2.DelegationPropTest do
         {1, {:call, __MODULE__, :read_status, []}}
       ] ++
         if(state.runs == [], do: [{1, {:call, __MODULE__, :stop_child, []}}], else: []) ++
+        case held do
+          [] ->
+            if working?(state),
+              do: [],
+              else: [{2, {:call, __MODULE__, :hold_wake, [next(state)]}}]
+
+          [id | _] ->
+            if working?(state),
+              do: [],
+              else: [
+                {2, {:call, __MODULE__, :resume_held, [id]}},
+                {1, {:call, __MODULE__, :discard_held, [id]}}
+              ]
+        end ++
         if(running == [],
           do: [],
           else: [
@@ -148,7 +171,7 @@ defmodule HalC2.DelegationPropTest do
             {1, {:call, __MODULE__, :abandon_continuation, [state.continuing]}}
           ]
         ) ++
-        if(working?(state),
+        if(working?(state) or held != [],
           do: [],
           else: [
             {4, {:call, __MODULE__, :start, [next(state)]}},
@@ -188,10 +211,14 @@ defmodule HalC2.DelegationPropTest do
             {3, {:call, __MODULE__, :end_background, [oneof(open), oneof([:wakes, :quiet])]}}
           ]
         ) ++
-        if(held == [],
+        if(unreported == [],
           do: [],
           else: [
-            {3, let([id, s] <- oneof(held), do: {:call, __MODULE__, :report, [id, s, busy()]})}
+            {3,
+             let(
+               [id, s] <- oneof(unreported),
+               do: {:call, __MODULE__, :report, [id, s, busy()]}
+             )}
           ]
         ) ++
         if(reported == [],
@@ -224,19 +251,25 @@ defmodule HalC2.DelegationPropTest do
 
   # The child's turn ended (completed) with a background command of it still running.
   defp waiting?(state) do
-    latest = List.last(state.runs)
+    latest = state.runs |> Enum.reject(&(&1.status in ~w(held discarded))) |> List.last()
 
     not working?(state) and latest != nil and latest.status == "completed" and
       Enum.any?(state.commands, &(&1.open and &1.run == latest.id))
   end
+
+  defp held_runs(state), do: for(%{status: "held", id: id} <- state.runs, do: id)
 
   defp working?(state),
     do:
       state.continuing != nil or
         Enum.any?(state.runs, &(&1.status in ~w(preparing running queued)))
 
-  def precondition(state, {:call, _, call, _}) when call in [:start, :start_preparing],
-    do: not working?(state)
+  def precondition(state, {:call, _, call, _})
+      when call in [:start, :start_preparing, :hold_wake],
+      do: not working?(state) and held_runs(state) == []
+
+  def precondition(state, {:call, _, call, [id]}) when call in [:resume_held, :discard_held],
+    do: not working?(state) and id in held_runs(state)
 
   def precondition(state, {:call, _, :restart_waiting, _}), do: waiting?(state)
 
@@ -292,6 +325,15 @@ defmodule HalC2.DelegationPropTest do
   def next_state(state, _result, {:call, _, :prepare_end, [id, status]}),
     do: update(state, id, &%{&1 | status: status})
 
+  def next_state(state, _result, {:call, _, :hold_wake, [id]}),
+    do: %{state | runs: state.runs ++ [%{id: id, status: "held", ended_as: nil}]}
+
+  def next_state(state, _result, {:call, _, :resume_held, [id]}),
+    do: update(state, id, &%{&1 | status: "running"})
+
+  def next_state(state, _result, {:call, _, :discard_held, [id]}),
+    do: update(state, id, &%{&1 | status: "discarded"})
+
   def next_state(state, _result, {:call, _, :queue, [id]}),
     do: %{state | runs: state.runs ++ [%{id: id, status: "queued", ended_as: nil}]}
 
@@ -334,8 +376,13 @@ defmodule HalC2.DelegationPropTest do
   # check reads once the task has settled.
   def next_state(state, _result, {:call, _, :cancel, []}) do
     runs =
-      for run <- state.runs,
-          do: if(run.status == "queued", do: %{run | status: "cancelled"}, else: run)
+      for run <- state.runs do
+        case run.status do
+          "queued" -> %{run | status: "cancelled"}
+          "held" -> %{run | status: "discarded"}
+          _ -> run
+        end
+      end
 
     %{state | runs: runs}
   end
@@ -599,10 +646,21 @@ defmodule HalC2.DelegationPropTest do
         &(&1["status"] == "rolled_back" or HalC2.Projection.Shell.held_never_started?(&1))
       )
 
-  defp quiet?(child),
+  # A wake held for the user is never started, so it is no work the task owes. A held
+  # message someone wrote still is.
+  defp quiet?(child) do
+    messages = StreamState.get(child, "message")
+
+    not Enum.any?(
+      Enum.reject(runs(child), &held_wake?(messages, &1)),
+      &(&1["status"] in ~w(preparing running queued))
+    ) and not owing?(child)
+  end
+
+  defp held_wake?(messages, run),
     do:
-      not Enum.any?(runs(child), &(&1["status"] in ~w(preparing running queued))) and
-        not owing?(child)
+      HalC2.Projection.Shell.held_never_started?(run) and run["status"] == "queued" and
+        match?(%{"notification" => %{}}, messages[run["userMessageId"]])
 
   # A background command still running, of a run not rolled back, after a latest run
   # that was not.
@@ -617,7 +675,8 @@ defmodule HalC2.DelegationPropTest do
       )
   end
 
-  # A run that ended to wait on background work a restart ended was interrupted.
+  # A run that ended to wait on background work a restart ended, or the periodic check
+  # once no process was left to run it, was interrupted.
   defp ended_as(child) do
     case List.last(kept_runs(child)) do
       %{"status" => "completed", "id" => id} ->
@@ -625,7 +684,8 @@ defmodule HalC2.DelegationPropTest do
           Enum.any?(
             StreamState.list(child, "turn-item"),
             &(&1["runId"] == id and &1["status"] == "interrupted" and
-                &1["statusDetail"] =~ "because the server restarted")
+                &1["statusDetail"] =~
+                  ~r/because the server restarted|because the provider's process stopped/)
           )
 
         if cut?, do: "interrupted", else: "completed"
@@ -783,6 +843,38 @@ defmodule HalC2.DelegationPropTest do
   def reporting(_pid, _stage, _id), do: :ok
 
   def queue(id), do: observe(fn -> commit(@child, [{"run", id, run(id, "queued")}]) end)
+
+  # A wake the MC queued for the child, news of its pull request, that a stop held for
+  # the user to resume or discard.
+  def hold_wake(id) do
+    observe(fn ->
+      message = "wake-#{id}"
+
+      commit(@child, [
+        {"message", message,
+         %{
+           "id" => message,
+           "runId" => id,
+           "role" => "user",
+           "text" => "Checks passed on acme/app#7.",
+           "notification" => %{"kind" => "pull_request", "outcome" => "completed"}
+         }},
+        {"run", id,
+         Map.merge(run(id, "queued"), %{"queueHeld" => true, "userMessageId" => message})}
+      ])
+    end)
+  end
+
+  # The user resumes the queue: the wake starts.
+  def resume_held(id),
+    do:
+      observe(fn ->
+        commit(@child, [{"run", id, %{"status" => "running", "queueHeld" => false}}])
+      end)
+
+  # The user discards it: it never starts.
+  def discard_held(id),
+    do: observe(fn -> commit(@child, [{"run", id, %{"status" => "cancelled"}}]) end)
 
   def cancel_queued(id),
     do: observe(fn -> commit(@child, [{"run", id, ended(id, "cancelled")}]) end)
