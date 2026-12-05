@@ -48,8 +48,9 @@ defmodule HalC2.Mcp.Tools.Pages do
       Map.take(
         args,
         ~w(kind text checked linkedPageId imageId url level table language depth start alert
-           label)
+           label summary origin)
       )
+      |> Map.put_new("origin", "agent")
 
     s
     |> Space.insert_block(p, spec, Map.get(args, "afterBlockId", :last), author(caller))
@@ -57,8 +58,16 @@ defmodule HalC2.Mcp.Tools.Pages do
   end
 
   # What is given changes together; a block given nothing to change is returned as is.
+  # An agent's text edit names where it came from unless it says otherwise, and
+  # carries the revision and words it was made from so concurrent words merge
+  # instead of overwriting (`HalC2.Space.Blocks.edit/4`).
   def run("hal_c2_page_block_update", %{"spaceId" => s, "blockId" => b} = args, caller) do
-    changes = Map.take(args, ~w(text checked level language depth start alert label url))
+    changes =
+      args
+      |> Map.take(~w(text checked level language depth start alert label url baseRevision baseText
+           summary origin))
+      |> Map.put_new("origin", "agent")
+
     s |> Space.edit_block(b, changes, author(caller)) |> block(caller, s)
   end
 
@@ -159,5 +168,9 @@ defmodule HalC2.Mcp.Tools.Pages do
   end
 
   defp reply({:ok, _} = ok), do: ok
+
+  # A conflict is not a request to fix and send again: the words are kept on
+  # the block for a person to settle.
+  defp reply({:error, :conflict, message}), do: {:error, "conflict", message}
   defp reply({:error, _reason, message}), do: {:error, "invalid_request", message}
 end

@@ -86,6 +86,7 @@ defmodule HalC2.Plugins do
     HalC2.Plugins.NotificationChannel => "notificationChannel",
     HalC2.Plugins.TextGeneration => "textGeneration",
     HalC2.Plugins.SpeechBackend => "speechBackend",
+    HalC2.Plugins.UsageLimitSource => "usageLimitSource",
     HalC2.Plugins.Extension => "extension"
   }
   # A plugin of several kinds declares each kind's `Own` behaviour (`HalC2.Plugins.Kind`).
@@ -695,6 +696,82 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # --- usage limit sources ------------------------------------------------------
+
+  @doc """
+  Every running usage-limit-source plugin's sources as `{plugin_id, snapshot}`:
+  the `UsageLimitSourceSnapshot`s the plugins shaped, each with `kind` set to
+  its plugin's id and `checkedAt` and `accounts` filled in when left out. A
+  plugin that fails to report, or reports what is not JSON, contributes
+  nothing this round. Source ids are the plugins' own; on a clash between
+  plugins the first reported wins.
+  """
+  def usage_limit_sources do
+    running("usageLimitSource")
+    |> Enum.flat_map(fn {id, module, settings} ->
+      reported =
+        safely(fn ->
+          case module.usage_limit_sources(settings) do
+            {:ok, snapshots} when is_list(snapshots) -> {:ok, Enum.map(snapshots, &json/1)}
+            other -> other
+          end
+        end)
+
+      case reported do
+        {:ok, snapshots} when is_list(snapshots) ->
+          for %{} = snapshot <- snapshots, is_binary(snapshot["id"]) do
+            snapshot =
+              snapshot
+              |> Map.put("kind", id)
+              |> Map.put_new_lazy("checkedAt", &HalC2.Orchestration.Entities.now/0)
+              |> Map.put_new("accounts", [])
+
+            {id, snapshot}
+          end
+
+        _ ->
+          []
+      end
+    end)
+    |> Enum.uniq_by(fn {_id, snapshot} -> snapshot["id"] end)
+  end
+
+  @doc """
+  Redeems a reset credit through the usage-limit-source plugin `id` that
+  reported the account (`HalC2.UsageLimitSources`).
+  """
+  def consume_usage_limit_reset_credit(id, source_id, account_id, credit_id) do
+    case List.keyfind(running("usageLimitSource"), id, 0) do
+      {^id, module, settings} ->
+        if function_exported?(module, :consume_reset_credit, 4) do
+          case safely(fn ->
+                 case module.consume_reset_credit(source_id, account_id, credit_id, settings) do
+                   {:ok, %{} = result} ->
+                     try do
+                       {:ok, json(result)}
+                     rescue
+                       _ ->
+                         {:error,
+                          "The plugin #{id} answered the reset credit request with a result that is not JSON; the credit may already be applied."}
+                     end
+
+                   other ->
+                     other
+                 end
+               end) do
+            {:ok, %{} = result} -> {:ok, result}
+            {:error, message} -> {:error, text(message)}
+            _ -> {:error, "The plugin #{id} answered the reset credit request unexpectedly."}
+          end
+        else
+          {:error, "This usage limit source does not redeem reset credits."}
+        end
+
+      nil ->
+        {:error, "The usage limit source is missing or disabled."}
+    end
+  end
+
   # --- providers ----------------------------------------------------------------------
 
   @doc """
@@ -822,7 +899,8 @@ defmodule HalC2.Plugins do
   @doc """
   The `ServerProvider` snapshots of the running provider plugins, and an
   unavailable one for each configured instance whose plugin is gone (its settings
-  stay in the settings document); nil when plugins are not running.
+  stay in the settings document); nil when plugins are not running, or have not
+  finished their first scan yet (the built-in providers answer until then).
   """
   def providers do
     case rows() do
@@ -1258,22 +1336,17 @@ defmodule HalC2.Plugins do
     :ok = HalC2.Settings.watch(self())
     dir = Path.join(HalC2.Paths.data_dir(), "plugins")
 
-    # Watchers of the last run stay registered, and its provider registrations
-    # stay listed until this run's scan replaces them (`sync/1` drops the keys
-    # it does not re-register): a reader in the restart window sees the agents
-    # that were there, not none.
+    # Watchers of the last run stay registered, and its providers stay the answer
+    # until this run's first scan replaces them (`sync/1` drops the keys it does
+    # not re-register): a reader in the restart window sees the agents that were
+    # there, not none. The providers table is made in `sync/1`, not here: its
+    # being there is what says the host has scanned (`rows/0`), and an empty one
+    # made at start read as having no agents, so a thread move to this MC was
+    # refused while the host came back.
     claimed = HalC2.Heir.claim(@heir, [@watchers, @providers])
 
     if @watchers not in claimed,
       do: :ets.new(@watchers, [:named_table, :protected, :set] ++ HalC2.Heir.option(@heir))
-
-    if @providers not in claimed,
-      do:
-        :ets.new(
-          @providers,
-          [:named_table, :protected, :set, read_concurrency: true] ++
-            HalC2.Heir.option(@heir)
-        )
 
     # A topic's last value has no watcher (`nil` filters it out) and stays as it was.
     for {key, entry} <- :ets.tab2list(@watchers),
@@ -2477,6 +2550,14 @@ defmodule HalC2.Plugins do
            rank: Enum.find_index(bundled, &(&1.manifest().id == id)) || length(bundled)
          }}
       end
+
+    # Made here, once a scan says which providers run (`init/1`).
+    if :ets.whereis(@providers) == :undefined,
+      do:
+        :ets.new(
+          @providers,
+          [:named_table, :protected, :set, read_concurrency: true] ++ HalC2.Heir.option(@heir)
+        )
 
     keys = MapSet.new(rows, &elem(&1, 0))
     for {key, _} <- :ets.tab2list(@providers), key not in keys, do: :ets.delete(@providers, key)

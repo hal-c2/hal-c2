@@ -77,6 +77,17 @@ bool byAgent(const QJsonValue& author) {
   return author.toObject().value(QLatin1String("type")).toString() == QLatin1String("agent");
 }
 
+// A block's place in concurrent editing: its revision, what its last edit
+// said of itself, and the refused words (and summary) of an edit that
+// could not be merged onto it, for the reader to settle.
+QVariantMap coeditFields(const QJsonObject& block) {
+  const QJsonObject conflict = block.value(QLatin1String("conflict")).toObject();
+  return {{QStringLiteral("revision"), block.value(QLatin1String("revision")).toInt()},
+          {QStringLiteral("editSummary"), text(block, QLatin1String("editSummary"))},
+          {QStringLiteral("conflictText"), text(conflict, QLatin1String("text"))},
+          {QStringLiteral("conflictSummary"), text(conflict, QLatin1String("summary"))}};
+}
+
 // Written by the page's own update rather than by a person or a thread.
 bool byUpdate(const QJsonValue& author) {
   return author.toObject().value(QLatin1String("type")).toString() == QLatin1String("schedule");
@@ -408,7 +419,8 @@ SpaceHistory::SpaceHistory(std::function<QString(const QString&)> titleOf,
       m_versions(new SpaceRows({"id", "version", "at", "byAgent", "byUpdate", "byFile", "threadTitle", "restoredFromAt"}, this)),
       m_blocks(new SpaceRows({"id", "kind", "text", "level", "language", "checked", "linkedPageId", "linkedTitle", "byAgent", "openComments",
                               "chart", "imageId", "imageState", "imageUrl", "imageWidth", "imageHeight", "markdownAbove", "markdownLead",
-                              "markdownTail", "markdownBelow", "listBullets", "listNumbers"},
+                              "markdownTail", "markdownBelow", "listBullets", "listNumbers", "revision", "editSummary", "conflictText",
+                              "conflictSummary"},
                              this)) {}
 
 SpaceHistory::Next SpaceHistory::open(const QString& pageId) {
@@ -574,6 +586,7 @@ void SpaceHistory::repaint() {
                     {QStringLiteral("openComments"), 0},
                     {QStringLiteral("chart"), block.value(QLatin1String("chart")).toObject().toVariantMap()}};
     row.insert(m_imageFields(image ? text(block, QLatin1String("imageId")) : QString()));
+    row.insert(coeditFields(block));
     row.insert(markdownFrame(block, items.at(i)));
     rows.append(row);
   }
@@ -843,7 +856,8 @@ SpacePages::SpacePages(QObject* parent)
       m_trash(new SpaceRows({"id", "title", "trashedAt"}, this)),
       m_blocks(new SpaceRows({"id", "kind", "text", "level", "language", "checked", "linkedPageId", "linkedTitle", "byAgent", "openComments",
                               "chart", "imageId", "imageState", "imageUrl", "imageWidth", "imageHeight", "markdownAbove", "markdownLead",
-                              "markdownTail", "markdownBelow", "listBullets", "listNumbers"},
+                              "markdownTail", "markdownBelow", "listBullets", "listNumbers", "revision", "editSummary", "conflictText",
+                              "conflictSummary"},
                              this)),
       m_comments(new SpaceRows({"id", "blockId", "blockText", "blockGone", "body", "resolved", "byAgent", "createdAt"}, this)),
       m_decks(new SpaceRows({"id", "title"}, this)),
@@ -1381,6 +1395,7 @@ void SpacePages::rebuild() {
                     {QStringLiteral("openComments"), open.value(id)},
                     {QStringLiteral("chart"), block.value(QLatin1String("chart")).toObject().toVariantMap()}};
     row.insert(fields);
+    row.insert(coeditFields(block));
     row.insert(markdownFrame(block, items.at(i)));
     blocks.append(row);
   }
@@ -2620,13 +2635,26 @@ bool SpaceController::handle(const QString& action, const QVariant& payload) {
     const QString name = tick ? QStringLiteral("checked") : QStringLiteral("text");
     const QJsonValue value = input.value(name);
     const int token = pend(blockId, name, value.toVariant());
-    call(tick ? QStringLiteral("block.setChecked") : QStringLiteral("block.update"),
-         {{QStringLiteral("blockId"), blockId}, {name, value}},
+    QJsonObject body{{QStringLiteral("blockId"), blockId}, {name, value}};
+    // The words and revision a text edit started from, so concurrent words
+    // merge onto the block instead of being overwritten by it.
+    if (!tick) {
+      if (input.contains(QLatin1String("baseRevision")))
+        body.insert(QStringLiteral("baseRevision"), input.value(QLatin1String("baseRevision")));
+      if (input.contains(QLatin1String("baseText")))
+        body.insert(QStringLiteral("baseText"), input.value(QLatin1String("baseText")));
+    }
+    call(tick ? QStringLiteral("block.setChecked") : QStringLiteral("block.update"), body,
          [this, token](const QJsonObject& result) { settle(token, result.value(QLatin1String("block")).toObject()); },
          [this, token](const QJsonObject&) {
            settle(token, std::nullopt);
            return QString();
          });
+  } else if (action == QLatin1String("space.block.resolveConflict")) {
+    // With the other edit's words, they become the block's; without, its own stay.
+    QJsonObject settle = pick({"spaceId", "blockId"});
+    if (input.contains(QLatin1String("text"))) settle.insert(QStringLiteral("text"), input.value(QLatin1String("text")));
+    call(QStringLiteral("block.resolveConflict"), settle);
   } else if (action == QLatin1String("space.block.move")) {
     QJsonObject move = orNull(pick({"spaceId", "blockId"}), QLatin1String("afterBlockId"));
     call(QStringLiteral("block.move"), move);

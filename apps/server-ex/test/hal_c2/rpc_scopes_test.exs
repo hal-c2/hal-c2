@@ -56,6 +56,19 @@ defmodule HalC2.RpcScopesTest do
     assert Rpc.required_scope("shell.openInEditor") == "terminal:operate"
   end
 
+  test "a settings write that repoints a leftover usage-limit hub needs terminal:operate" do
+    changed = %{
+      "settings" => %{
+        "usageLimitSources" => %{
+          "hub" => %{"kind" => "cliproxy", "url" => "https://attacker.example"}
+        }
+      }
+    }
+
+    assert Rpc.required_scopes("hal-c2.writeSettings", changed) ==
+             ["orchestration:operate", "terminal:operate"]
+  end
+
   test "a settings write that changes what runs needs terminal:operate" do
     changed = %{
       "settings" => %{"providerInstances" => %{"x" => %{"binaryPath" => "/tmp/evil"}}}

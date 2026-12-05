@@ -63,7 +63,7 @@ defmodule HalC2.Environment do
         "threadRestartContinuation" => true,
         # Themes in `<home>/themes` reach clients (`HalC2.EnvironmentThemes`).
         "environmentThemes" => true,
-        # Quota from CLIProxyAPI hubs in settings (`HalC2.UsageLimitSources`).
+        # Quota plugins report as usage limit sources (`HalC2.UsageLimitSources`).
         "usageLimitSources" => true,
         "storageCleanup" => true,
         # Releases move to a new version in place, or restart into it (`HalC2.Upgrade`).

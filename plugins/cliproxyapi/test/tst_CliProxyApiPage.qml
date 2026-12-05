@@ -76,6 +76,7 @@ Item {
                 }
             ],
             logs: ["POST /v1/messages 200"],
+            hubs: [],
             keys: [
                 {
                     provider: "claude",
@@ -444,6 +445,40 @@ Item {
             compare(find("cliproxyapiKeyValue").text, "sk-ant-work");
         }
 
+        function test_an_open_hub_dialog_does_not_carry_its_key_to_another_environment() {
+            // The remove dialog first, on this environment: closed the same
+            // way, its hub forgotten.
+            plugin.publish("hubs", {
+                hubs: [
+                    {
+                        id: "cliproxy-hub.example",
+                        label: "Team hub",
+                        url: "https://hub.example",
+                        enabled: true
+                    }
+                ]
+            });
+            tryVerify(() => find("cliproxyapiHubRemove:cliproxy-hub.example") !== null);
+            mouseClick(find("cliproxyapiHubRemove:cliproxy-hub.example"));
+            tryVerify(() => find("cliproxyapiRemoveHubDialog")?.visible === true);
+            plugin.environments = ["local", "work"];
+            loader.item.environment = "work";
+            verify(find("cliproxyapiRemoveHubDialog")?.visible !== true);
+            compare(asked(), []);
+            // Then the add dialog, typed on "work" and abandoned by a switch.
+            mouseClick(find("cliproxyapiAddHub"));
+            tryVerify(() => find("cliproxyapiAddHubDialog")?.visible === true);
+            find("cliproxyapiHubUrl").text = "https://hub.example";
+            find("cliproxyapiHubKey").text = "machine-b-secret";
+            find("cliproxyapiHubLabel").text = "Team hub";
+            loader.item.environment = "local";
+            verify(find("cliproxyapiAddHubDialog")?.visible !== true);
+            compare(find("cliproxyapiHubUrl").text, "");
+            compare(find("cliproxyapiHubKey").text, "");
+            compare(find("cliproxyapiHubLabel").text, "");
+            compare(asked(), []);
+        }
+
         function test_a_reply_from_an_environment_the_page_left_is_dropped() {
             plugin.hold = true;
             mouseClick(find("cliproxyapiRemove:claude-user@example.com.json"));
@@ -451,6 +486,117 @@ Item {
             loader.item.environment = "work";
             plugin.held(null, "the proxy said: auth file not found");
             compare(find("cliproxyapiProblem").text, "");
+        }
+
+        function test_hubs_are_listed_and_switched_off() {
+            // Less above them, so the rows are on the page a click can reach.
+            plugin.publish("accounts", {
+                accounts: [],
+                signIn: null
+            });
+            plugin.publish("usage", {
+                rows: [],
+                days: 7,
+                note: null
+            });
+            plugin.publish("keys", {
+                keys: []
+            });
+            verify(find("cliproxyapiNoHubs").visible);
+            plugin.publish("hubs", {
+                hubs: [
+                    {
+                        id: "cliproxy-hub.example.ts.net-8318",
+                        label: "Team hub",
+                        url: "https://hub.example.ts.net:8318",
+                        enabled: true
+                    },
+                    {
+                        id: "cliproxy-hub.old",
+                        label: "hub.old",
+                        url: "https://hub.old",
+                        enabled: false
+                    }
+                ]
+            });
+            tryVerify(() => find("cliproxyapiHubLabel:cliproxy-hub.example.ts.net-8318") !== null);
+            compare(find("cliproxyapiHubLabel:cliproxy-hub.example.ts.net-8318").text, "Team hub");
+            verify(!find("cliproxyapiNoHubs").visible);
+            // The rows settle one below the other before a click can tell them apart.
+            tryVerify(() => find("cliproxyapiHubToggle:cliproxy-hub.example.ts.net-8318").mapToItem(null, 0, 0).y < find("cliproxyapiHubToggle:cliproxy-hub.old").mapToItem(null, 0, 0).y);
+            mouseClick(find("cliproxyapiHubToggle:cliproxy-hub.example.ts.net-8318"));
+            compare(JSON.stringify(asked()), JSON.stringify([
+                {
+                    method: "toggleHub",
+                    input: {
+                        id: "cliproxy-hub.example.ts.net-8318",
+                        enabled: false
+                    }
+                }
+            ]));
+        }
+
+        function test_adding_a_hub_needs_its_url_and_key_and_trims_them() {
+            mouseClick(find("cliproxyapiAddHub"));
+            tryVerify(() => find("cliproxyapiAddHubDialog")?.visible === true);
+            verify(!find("cliproxyapiAddHubConfirm").enabled);
+            find("cliproxyapiHubUrl").text = " https://hub.example ";
+            verify(!find("cliproxyapiAddHubConfirm").enabled);
+            find("cliproxyapiHubKey").text = " secret ";
+            find("cliproxyapiHubLabel").text = " Team hub ";
+            verify(find("cliproxyapiAddHubConfirm").enabled);
+            mouseClick(find("cliproxyapiAddHubConfirm"));
+            compare(asked(), [
+                {
+                    method: "addHub",
+                    input: {
+                        url: "https://hub.example",
+                        key: "secret",
+                        label: "Team hub"
+                    }
+                }
+            ]);
+        }
+
+        function test_cancelling_the_add_hub_dialog_adds_nothing() {
+            mouseClick(find("cliproxyapiAddHub"));
+            tryVerify(() => find("cliproxyapiAddHubDialog")?.visible === true);
+            find("cliproxyapiHubUrl").text = "https://hub.example";
+            find("cliproxyapiHubKey").text = "secret";
+            mouseClick(find("cliproxyapiAddHubCancel"));
+            compare(asked(), []);
+            // Opening it again shows empty fields.
+            mouseClick(find("cliproxyapiAddHub"));
+            tryVerify(() => find("cliproxyapiAddHubDialog")?.visible === true);
+            compare(find("cliproxyapiHubUrl").text, "");
+            compare(find("cliproxyapiHubKey").text, "");
+        }
+
+        function test_removing_a_hub_asks_first() {
+            plugin.publish("hubs", {
+                hubs: [
+                    {
+                        id: "cliproxy-hub.example",
+                        label: "Team hub",
+                        url: "https://hub.example",
+                        enabled: true
+                    }
+                ]
+            });
+            tryVerify(() => find("cliproxyapiHubRemove:cliproxy-hub.example") !== null);
+            mouseClick(find("cliproxyapiHubRemove:cliproxy-hub.example"));
+            compare(asked(), []);
+            tryVerify(() => find("cliproxyapiRemoveHubDialog")?.visible === true);
+            compare(find("cliproxyapiRemoveHubDialog").title, "Remove Team hub?");
+            mouseClick(find("cliproxyapiRemoveHubConfirm"));
+            compare(asked(), [
+                {
+                    method: "removeHub",
+                    input: {
+                        id: "cliproxy-hub.example"
+                    }
+                }
+            ]);
         }
 
         function test_a_refusal_shows() {

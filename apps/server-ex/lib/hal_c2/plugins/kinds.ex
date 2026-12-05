@@ -403,6 +403,42 @@ defmodule HalC2.Plugins.SpeechBackend do
   @optional_callbacks speech_capabilities: 1
 end
 
+defmodule HalC2.Plugins.UsageLimitSource do
+  @moduledoc """
+  Subscription limits this MC cannot read through a provider it runs: a hub
+  pooling accounts, a team plan read from its own API. The plugin reports
+  `UsageLimitSourceSnapshot`s (`id`, `label`, `accounts`, and `error` when a
+  source could not be read, beside an empty account list), which
+  `HalC2.UsageLimitSources` pools next to the MC's own providers' limits; the
+  MC sets each snapshot's `kind` to the plugin's id. An account is a
+  `UsageLimitSourceAccount` (`id`, `driver`, `usageLimits`, and the `email`
+  and `plan` when known); `HalC2.Plugins.Host.provider_usage_limits/3` maps a
+  provider's own reading to the `usageLimits` shape, so an account pools with
+  the same account read natively.
+
+  `usage_limit_sources/1` is called in the aggregator's process whenever
+  limits are read (at boot, on refresh, and on the health-check interval
+  while a client shows them), so it reads promptly and keeps no state of its
+  own. A plugin whose sources change outside those reads (the user edits
+  them on its page) calls `HalC2.Plugins.Host.usage_limit_sources_changed/1`.
+
+  `consume_reset_credit/4` (optional) redeems one banked reset credit of one
+  account this plugin reported, answering the `provider.consumeResetCredit`
+  result (`%{"outcome" => ...}`, with a `"warning"` when the reset applied
+  but something beside it did not). The source is read again afterwards.
+  """
+  use HalC2.Plugins.Kind
+
+  @callback usage_limit_sources(settings :: map) :: {:ok, [map]} | {:error, String.t()}
+  @callback consume_reset_credit(
+              source_id :: String.t(),
+              account_id :: String.t(),
+              credit_id :: String.t(),
+              settings :: map
+            ) :: {:ok, map} | {:error, String.t()}
+  @optional_callbacks consume_reset_credit: 4
+end
+
 defmodule HalC2.Plugins.Extension do
   @moduledoc """
   The MC part of a plugin package that has UI parts or does work of its own. Every

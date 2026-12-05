@@ -15,7 +15,6 @@ CI.System: Command Injection via `System` function | lib/hal_c2/tailscale_serve.
 CI.System: Command Injection via `System` function | lib/hal_c2/terminal/hub.ex | ps
 Config.HTTPS: HTTPS Not Enabled | config/prod.exs | -
 Crypto.WeakHash: Weak or Inappropriate Hash | lib/hal_c2/settings.ex | md5
-Crypto.WeakHash: Weak or Inappropriate Hash | lib/hal_c2/usage_limit_sources/cliproxy.ex | sha
 DOS.BinToAtom: Unsafe atom interpolation | lib/hal_c2/cluster.ex | host
 DOS.BinToAtom: Unsafe atom interpolation | lib/hal_c2/service.ex | exe
 DOS.BinToAtom: Unsafe atom interpolation | lib/hal_c2/source_control.ex | exe
@@ -321,7 +320,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/upgrade/so
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/usage.ex | cache_path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/usage/pricing.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/usage/pricing.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/usage_limit_sources.ex | key_path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/web.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm!` | lib/hal_c2/service.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp.ex | dir
