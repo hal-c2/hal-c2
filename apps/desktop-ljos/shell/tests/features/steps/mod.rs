@@ -16,6 +16,7 @@ pub mod checkpoint_edit;
 pub mod cliproxyapi;
 pub mod clone;
 pub mod cluster;
+pub mod code_fence;
 pub mod code_review;
 pub mod composer;
 pub mod composer_attach;

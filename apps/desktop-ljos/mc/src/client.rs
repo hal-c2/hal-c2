@@ -289,9 +289,28 @@ impl McClient {
         self.inner.handle.close();
     }
 
-    /// Drops the socket and connects again.
+    /// Drops the socket and connects again. A credential about to run out
+    /// is renewed first, as it is before a request; a renewal that is
+    /// refused, or unanswered within the attempt's timeout, does not keep it
+    /// from connecting (the socket's own answer says what the credential is
+    /// worth), and one for a session since left connects nothing.
     pub fn reconnect(&self) {
-        self.inner.handle.reconnect();
+        if !self.renewal_due() {
+            self.inner.handle.reconnect();
+            return;
+        }
+        let client = self.downgrade();
+        // Every open and close moves `switches`, so an unchanged count is
+        // the same session, even after a close and reopen of the same MC.
+        let session = self.inner.handle.switches();
+        self.renew(Box::new(move |_| {
+            let Some(client) = client.upgrade() else {
+                return;
+            };
+            if client.inner.handle.switches() == session {
+                client.inner.handle.reconnect();
+            }
+        }));
     }
 
     /// Whether this device has a network. Offline, a drop is not retried until
@@ -734,9 +753,7 @@ impl McClient {
                 }
             },
         )));
-        self.inner
-            .handle
-            .post(id, "/api/auth/session/renew", Value::Object(Map::new()));
+        self.inner.handle.renew(id);
     }
 
     /// GETs `path` of the MC's origin (its HTTP API, as `/api/auth/session`)

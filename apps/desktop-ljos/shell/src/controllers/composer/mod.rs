@@ -1105,11 +1105,20 @@ impl Composer {
                 )
             })
             .collect();
-        // A send waiting for this client's own answers is made past every
-        // one of them when it goes, those the row already shows included.
+        // A queued send (one storing its images, or one behind another) is
+        // made past every one of this client's own changes when it goes,
+        // those the row already shows included, so they stay until the
+        // thread's queue is done.
+        let queued: HashSet<String> = kept::read(engine, |d| {
+            d.queues
+                .iter()
+                .filter(|(_, sends)| !sends.is_empty())
+                .map(|(key, _)| key.clone())
+                .collect()
+        });
         let waiting = &self.after_own;
         self.own.retain(|key, changes| {
-            if waiting.get(key).is_some_and(|sends| !sends.is_empty()) {
+            if queued.contains(key) || waiting.get(key).is_some_and(|sends| !sends.is_empty()) {
                 return true;
             }
             let revision = revisions.get(key).copied().flatten();

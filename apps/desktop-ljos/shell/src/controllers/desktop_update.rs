@@ -591,6 +591,9 @@ impl DesktopUpdate {
                     if self.check_run != run || self.active_action != "check" {
                         continue;
                     }
+                    // Cleared first: the state published below says the
+                    // track can change again (canChangeTrack).
+                    self.active_action.clear();
                     match result {
                         Err(error) => {
                             let state =
@@ -624,7 +627,6 @@ impl DesktopUpdate {
                             }
                         }
                     }
-                    self.active_action.clear();
                     if let Some(from_menu) = self.check_from_menu.take() {
                         self.told_check(engine, from_menu);
                     }
@@ -691,6 +693,8 @@ impl DesktopUpdate {
                             let state = logic::on_install_failure(self.state.clone(), &error);
                             self.apply(engine, state);
                             self.active_action.clear();
+                            // The state may be unchanged; canChangeTrack is not.
+                            self.publish(engine);
                             if std::mem::take(&mut self.joined) {
                                 self.commit_failed(engine, &error);
                             }
@@ -798,6 +802,8 @@ impl DesktopUpdate {
         self.active_action = "install".into();
         self.install_ask = Some(ask);
         self.quitting = true;
+        // No state changes, but canChangeTrack does.
+        self.publish(engine);
         if let Some(stop) = with_platform(|p| p.stop_mc.clone()) {
             stop();
         }

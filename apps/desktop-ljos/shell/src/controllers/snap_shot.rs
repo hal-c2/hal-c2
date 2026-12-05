@@ -2116,11 +2116,15 @@ impl SnapShot {
         }
         // A permission can change in System Settings while setup or the
         // panel shows it, and one granted again brings the shortcut back
-        // without a restart.
+        // without a restart. A permission check that failed is tried again
+        // until one works, as its message promises.
         let watch = !self.testing
             && (self.wizard.as_ref().is_some_and(|w| w.step == ACCESS)
                 || (self.enabled(engine)
-                    && (self.panel_open(engine) || !self.backend.session().message.is_empty())));
+                    && (self.panel_open(engine) || {
+                        let session = self.backend.session();
+                        !session.message.is_empty() || !session.permissions_error.is_empty()
+                    })));
         self.backend.watch_permissions(watch);
         let next = self.state(engine);
         if next == self.published {
