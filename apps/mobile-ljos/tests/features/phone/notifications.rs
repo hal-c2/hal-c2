@@ -90,6 +90,30 @@ fn ntfy() -> Distributor {
 }
 
 impl FakePushSystem {
+    /// What the lock screen shows of a posted alert or card, as Android
+    /// does: nothing of a secret one; a private one's public version while
+    /// sensitive content is hidden; otherwise all of it.
+    pub fn on_lock_screen(&self, item: &Json) -> String {
+        match item["visibility"].as_str() {
+            Some("secret") => String::new(),
+            Some("private") if self.hide_sensitive.get() => {
+                format!(
+                    "{}\n{}",
+                    text(&item["publicTitle"]),
+                    text(&item["publicText"])
+                )
+            }
+            _ => {
+                let mut all = item.clone();
+                if let Some(fields) = all.as_object_mut() {
+                    fields.remove("publicTitle");
+                    fields.remove("publicText");
+                }
+                all.to_string()
+            }
+        }
+    }
+
     fn new(data_dir: PathBuf) -> FakePushSystem {
         FakePushSystem {
             data_dir,
@@ -2888,16 +2912,17 @@ pub fn register(steps: &mut Steps) {
                 "the activity card on the lock screen",
             )?);
             for item in shown {
-                let lock_screen = format!(
-                    "{}\n{}",
-                    text(&item["publicTitle"]),
-                    text(&item["publicText"])
-                );
+                // Each has the thread in it, so hiding it is what passes.
                 expect!(
-                    item["visibility"] == "private"
-                        && !lock_screen.contains("Fix checkout")
+                    item.to_string().contains("Fix checkout"),
+                    "nothing to hide in {}",
+                    show(&item)
+                );
+                let lock_screen = system(world).on_lock_screen(&item);
+                expect!(
+                    !lock_screen.contains("Fix checkout")
                         && !lock_screen.contains("Agent finished"),
-                    "the lock screen shows {}",
+                    "the lock screen shows {lock_screen:?} of {}",
                     show(&item)
                 );
             }
