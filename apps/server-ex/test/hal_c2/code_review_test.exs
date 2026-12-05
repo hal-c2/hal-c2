@@ -1525,6 +1525,7 @@ defmodule HalC2.CodeReviewTest do
     await_review(&(&1["status"] == "failed"))
 
     assert review()["error"] =~ "has new commits since you approved it"
+    assert review()["approved"] == nil
     checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
     assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
     refute_received {:openshell_request, "CreateSandbox", _}
@@ -1567,6 +1568,8 @@ defmodule HalC2.CodeReviewTest do
     {:ok, _} = call("approve", %{"key" => @key, "headSha" => context.shas[1]})
     await_review(&(&1["status"] == "failed"))
     assert review()["error"] =~ "has a new base since you approved it"
+    # The approval goes with the run, so the Reviews page offers it again at once.
+    assert review()["approved"] == nil
     checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
     assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
     refute_received {:openshell_request, "CreateSandbox", _}
@@ -1707,9 +1710,94 @@ defmodule HalC2.CodeReviewTest do
       "createdAt" => "2026-09-01T00:00:00Z"
     }
 
-    rules!(context, head: 1, comments: [comment], updated: "2026-09-05T00:00:00Z")
+    rules!(context,
+      head: 1,
+      comments: [comment],
+      updated: "2026-09-05T00:00:00Z",
+      accounts: %{"hubot" => nil}
+    )
+
     refresh()
     assert %{"status" => "ready"} = review()
+  end
+
+  # A login entered before its account existed binds to that account once it does,
+  # and is no longer warned of.
+  test "a trusted login that named no account binds once an account holds it", context do
+    rules!(context, head: 1, accounts: %{"hubot" => nil})
+    save_settings(%{"trustedLogins" => ["hubot"]})
+    refresh()
+    {:ok, %{"trustedAccounts" => [], "trustedWarnings" => [_]}} = call("settings", %{})
+
+    comment = %{
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-hubot"},
+      "authorAssociation" => "NONE",
+      "body" => "/review",
+      "createdAt" => "2026-09-01T00:00:00Z"
+    }
+
+    rules!(context, head: 1, comments: [comment], updated: "2026-09-05T00:00:00Z")
+    refresh()
+
+    assert {:ok,
+            %{
+              "trustedAccounts" => [%{"login" => "hubot", "id" => "id-hubot"}],
+              "trustedWarnings" => []
+            }} =
+             call("settings", %{})
+
+    assert %{"trigger" => "command"} = review()
+  end
+
+  # A login another account took is warned of while that account holds it, and its
+  # new holder stays untrusted; once the login is nobody's or its account's again,
+  # the warning goes.
+  test "a recycled trusted login is warned of until it is its account's again or nobody's",
+       context do
+    save_settings(%{"trustedLogins" => ["hubot"]})
+    refresh()
+
+    recycled = %{
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-recycled"},
+      "authorAssociation" => "NONE",
+      "body" => "/review",
+      "createdAt" => "2026-09-01T00:00:00Z"
+    }
+
+    rules!(context,
+      head: 1,
+      comments: [recycled],
+      updated: "2026-09-05T00:00:00Z",
+      accounts: %{"hubot" => "id-recycled"}
+    )
+
+    refresh()
+    warned = fn -> GenServer.call(@server, :snapshot)["trustedWarnings"] end
+    assert [%{"login" => "hubot", "message" => message}] = warned.()
+    assert message =~ "another account"
+
+    # Still held by the other account: still warned of, still not trusted.
+    rules!(context, head: 1, comments: [recycled], accounts: %{"hubot" => "id-recycled"})
+    refresh()
+    assert [%{"login" => "hubot"}] = warned.()
+    assert %{"status" => "ready"} = review()
+
+    # Its account took it back.
+    rules!(context, head: 1)
+    refresh()
+    assert warned.() == []
+
+    # Taken again, then nobody's.
+    rules!(context, head: 1, comments: [recycled], updated: "2026-09-06T00:00:00Z")
+    refresh()
+    assert [%{"login" => "hubot"}] = warned.()
+
+    rules!(context, head: 1, accounts: %{"hubot" => nil})
+    refresh()
+    assert warned.() == []
+
+    # The binding stands: the account it was bound to is still the one trusted.
+    assert {:ok, %{"trustedAccounts" => [%{"id" => "id-hubot"}]}} = call("settings", %{})
   end
 
   test "what an agent writes mentions nobody, loads nothing and hides nothing", _context do

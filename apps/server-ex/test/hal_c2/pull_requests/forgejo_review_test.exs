@@ -353,6 +353,25 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
              Forgejo.account(ctx(base), "agent")
   end
 
+  test "an account's login is one encoded path segment, so it cannot address another route",
+       %{tmp_dir: tmp} do
+    {base, log} =
+      serve(
+        tmp,
+        routes("reviewer", %{
+          "/api/v1/users/release%5Bbot%5D" => {200, %{"id" => 8, "login" => "release[bot]"}}
+        })
+      )
+
+    assert {:ok, %{"login" => "release[bot]", "id" => "8"}} =
+             Forgejo.account(ctx(base), "release[bot]")
+
+    assert {:ok, nil} = Forgejo.account(ctx(base), "../repos/acme/shop")
+
+    paths = for %{"path" => "/api/v1/users/" <> _ = path} <- FakeHttp.requests(log), do: path
+    assert paths == ["/api/v1/users/release%5Bbot%5D", "/api/v1/users/..%2Frepos%2Facme%2Fshop"]
+  end
+
   test "a review posts its verdict, its body and each comment on its line, on the head commit",
        %{tmp_dir: tmp} do
     {base, log} =

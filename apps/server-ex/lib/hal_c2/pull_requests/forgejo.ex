@@ -350,7 +350,7 @@ defmodule HalC2.PullRequests.Forgejo do
   account holds it, or an error when it could not be read.
   """
   def account(ctx, login) do
-    case get(ctx.cwd, target(ctx), "users/#{login}") do
+    case get(ctx.cwd, target(ctx), "users/#{URI.encode(login, &URI.char_unreserved?/1)}") do
       {:ok, %{"login" => name} = user} when is_binary(name) ->
         {:ok, %{"login" => name, "id" => account_id(user), "type" => "User"}}
 

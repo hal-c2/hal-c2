@@ -58,6 +58,9 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:handed, _, _, _}" => ~w(offer elsewhere peer-claims),
       "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _}" =>
         ~w(start-failed sandbox-failed),
+      # The same failure, taking back an approval the checkout found stale (which the
+      # claims do not model).
+      "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _, _}" => "start-failed",
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
       "HalC2Plugins.CodeReview handle_call {:take, _, _}" => ~w(offer takes failedAt taken),
       "HalC2Plugins.CodeReview handle_info :poll" => ~w(look peers),

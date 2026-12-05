@@ -249,8 +249,14 @@ defmodule HalC2Plugins.CodeReview do
 
   # Asking to look is the user's say-so, as a start is: it ends a pause too.
   def call("refresh", _input, context) do
-    # With the bindings held, so the look binds only the trusted logins not bound yet.
-    settings = Map.put(context.settings, "trustedBindings", server(:settings)["trustedBindings"])
+    # With the bindings and warnings held, so the look reads only the trusted logins
+    # not bound to an account yet or warned of (`bind_logins/3`).
+    settings =
+      Map.merge(
+        context.settings,
+        Map.take(server(:settings), ~w(trustedBindings trustedWarnings))
+      )
+
     server({:looked, look(settings, server(:reviews)), :asked})
     {:ok, server(:snapshot)}
   end
@@ -475,8 +481,9 @@ defmodule HalC2Plugins.CodeReview do
         else: {%{}, %{}}
 
     state = %{
-      # The settings with the trusted logins' bindings beside them (`on_host/2`).
-      settings: Map.put(settings, "trustedBindings", bindings),
+      # The settings with the trusted logins' bindings and warnings beside them
+      # (`on_host/2`, `bind_logins/3`).
+      settings: with_trust(settings, bindings, warnings),
       bindings: bindings,
       trusted_warnings: warnings,
       reviews: loaded.reviews,
@@ -639,7 +646,7 @@ defmodule HalC2Plugins.CodeReview do
 
     state = %{
       state
-      | settings: Map.put(settings, "trustedBindings", bindings),
+      | settings: with_trust(settings, bindings, warnings),
         bindings: bindings,
         trusted_warnings: warnings
     }
@@ -1323,7 +1330,12 @@ defmodule HalC2Plugins.CodeReview do
   def handle_cast({:elsewhere, key, thread_id, other}, state),
     do: {:noreply, left_to(state, key, thread_id, other) || state}
 
-  def handle_cast({:start_failed, key, thread_id, message}, state) do
+  def handle_cast({:start_failed, key, thread_id, message}, state),
+    do: handle_cast({:start_failed, key, thread_id, message, :approved}, state)
+
+  # `:unapproved`: the fetch found the pull request moved on from the approval, which
+  # goes with the run.
+  def handle_cast({:start_failed, key, thread_id, message, approval}, state) do
     case state.reviews[key] do
       %{"threadId" => ^thread_id, "status" => "running"} = review ->
         close_sandbox(%{"threadId" => thread_id, "sandboxed" => true})
@@ -1337,6 +1349,7 @@ defmodule HalC2Plugins.CodeReview do
           review =
             Map.merge(review, %{"status" => "failed", "error" => message, "finishedAt" => now()})
 
+          review = if approval == :unapproved, do: Map.put(review, "approved", nil), else: review
           {:noreply, state |> put(review) |> failed_run() |> pump() |> changed()}
         end
 
@@ -2560,6 +2573,9 @@ defmodule HalC2Plugins.CodeReview do
         server({:carried, key, thread_id})
         Checkout.remove(clone, checkout["path"])
 
+      {:error, {:unapproved, why}} ->
+        GenServer.cast(__MODULE__, {:start_failed, key, thread_id, why, :unapproved})
+
       {:error, error} ->
         GenServer.cast(__MODULE__, {:start_failed, key, thread_id, message(error)})
     end
@@ -2631,19 +2647,23 @@ defmodule HalC2Plugins.CodeReview do
   # A pull request the watch does not trust is reviewed only as the user approved
   # it: one pushed since the approval, or whose base was rewritten under it, is
   # refused as soon as its head and base are fetched, before anything is checked
-  # out for the agent. The three are checked against this fresh fetch, not the
-  # read the approval was given on.
+  # out for the agent, and the approval is taken back (`{:unapproved, why}`), so the
+  # Reviews page offers to approve it again at once rather than after the next look.
+  # The three are checked against this fresh fetch, not the read the approval was
+  # given on.
   defp prepare(settings, review, clone, path, remote) do
     only = if untrusted(settings, review) == nil, do: :any, else: approval(review)
 
     case Checkout.prepare(clone, path, remote, review["number"], review["baseBranch"], only) do
       {:error, {:head, _sha}} ->
         {:error,
-         "#{review["key"]} has new commits since you approved it. Look at them, then approve it again."}
+         {:unapproved,
+          "#{review["key"]} has new commits since you approved it. Look at them, then approve it again."}}
 
       {:error, {:merge_base, _sha}} ->
         {:error,
-         "#{review["key"]} has a new base since you approved it. Look at it, then approve it again."}
+         {:unapproved,
+          "#{review["key"]} has a new base since you approved it. Look at it, then approve it again."}}
 
       result ->
         result
@@ -4275,12 +4295,15 @@ defmodule HalC2Plugins.CodeReview do
     {keep.(bindings), keep.(warnings)}
   end
 
-  # Reads, for a look, the account holding each trusted login not bound yet on every
-  # server this MC has a project of the host on: `%{server => %{login, downcased =>
-  # account}}`, a login no account holds as `%{"login", "dead" => true}`. A login
-  # that could not be read is left out, to be read by the next look.
+  # Reads, for a look, the account holding each trusted login on every server this
+  # MC has a project of the host on, where it is not bound to an account yet or is
+  # warned of (`bind/2`): `%{server => %{login, downcased => account}}`, a login no
+  # account holds as `%{"login", "dead" => true}`. A login bound to its account and
+  # not warned of is not read again. A login that could not be read is left out, to
+  # be read by the next look.
   defp bind_logins(found, settings, projects) do
     held = settings["trustedBindings"] || %{}
+    warned = settings["trustedWarnings"] || %{}
     logins = settings |> entered_logins() |> Enum.uniq_by(&String.downcase/1)
 
     bindings =
@@ -4289,8 +4312,15 @@ defmodule HalC2Plugins.CodeReview do
       |> Enum.uniq_by(& &1["host"])
       |> Map.new(fn project ->
         bound = held[project["host"]] || %{}
-        unbound = Enum.reject(logins, &Map.has_key?(bound, String.downcase(&1)))
-        {project["host"], resolve_logins(project, unbound)}
+        flagged = warned[project["host"]] || %{}
+
+        settled =
+          Enum.reject(logins, fn login ->
+            key = String.downcase(login)
+            not is_binary(bound[key]["id"]) or Map.has_key?(flagged, key)
+          end)
+
+        {project["host"], resolve_logins(project, logins -- settled)}
       end)
 
     Map.put(found, :bindings, bindings)
@@ -4329,9 +4359,13 @@ defmodule HalC2Plugins.CodeReview do
     |> Map.new()
   end
 
-  # Binds what a look read (`bind_logins/3`) for the logins still trusted and not
-  # bound yet: a binding is never replaced by a later read, so whoever takes a login
-  # later does not take its trust. A look begun under another host binds nothing.
+  # Binds what a look read (`bind_logins/3`) for the logins still trusted, and
+  # warns of each afresh. A login bound to an account keeps it whoever holds the
+  # login now, so whoever takes a login later does not take its trust: it is warned
+  # of while another account of its kind holds the login, and no longer once the
+  # login is its account's again or nobody's. A login no account held binds to the
+  # account that holds it once one does, and is warned of until then. A look begun
+  # under another host binds nothing.
   defp bind(state, found) do
     read = Map.get(found, :bindings, %{})
 
@@ -4342,38 +4376,72 @@ defmodule HalC2Plugins.CodeReview do
 
       {bindings, warnings} =
         for {server, logins} <- read,
-            {key, binding} <- logins,
+            {key, holder} <- logins,
             Map.has_key?(entered, key),
-            not Map.has_key?(state.bindings[server] || %{}, key),
             reduce: {state.bindings, state.trusted_warnings} do
           {bindings, warnings} ->
-            bindings = put_per_server(bindings, server, key, binding)
+            binding =
+              case (bindings[server] || %{})[key] do
+                %{"id" => id} = binding when is_binary(id) -> binding
+                _ -> holder
+              end
 
-            warnings =
-              if binding["dead"],
-                do:
-                  put_per_server(
-                    warnings,
-                    server,
-                    key,
-                    "Trusted login #{entered[key]} names no account on #{server}, so it trusts nobody there. Enter the login of the account you mean to trust."
-                  ),
-                else: warnings
+            warning =
+              case warning(binding, holder, entered[key], server) do
+                :unknown -> (warnings[server] || %{})[key]
+                warning -> warning
+              end
 
-            {bindings, warnings}
+            {put_per_server(bindings, server, key, binding),
+             put_per_server(warnings, server, key, warning)}
         end
 
-      %{
-        state
-        | bindings: bindings,
-          trusted_warnings: warnings,
-          settings: Map.put(state.settings, "trustedBindings", bindings)
-      }
+      put_trust(state, bindings, warnings)
     end
   end
 
+  # What to warn of `login`, bound to `binding`, now that `holder` holds it, or
+  # :unknown when the read says nothing of it: an account of another kind holds a
+  # name of its own (`flag_mismatches/2`), not the one bound.
+  defp warning(%{"dead" => true}, _holder, login, server),
+    do:
+      "Trusted login #{login} names no account on #{server}, so it trusts nobody there. Enter the login of the account you mean to trust."
+
+  defp warning(binding, holder, _login, _server) do
+    cond do
+      not is_binary(holder["id"]) or holder["id"] == binding["id"] -> nil
+      binding["type"] in [nil, holder["type"]] or holder["type"] == nil -> taken(binding)
+      true -> :unknown
+    end
+  end
+
+  # The warning of a trusted login another account holds now than the one it is
+  # bound to.
+  defp taken(binding),
+    do:
+      "Trusted login #{binding["login"]} is held by another account now, so its new holder is not trusted. The account you trusted keeps the trust under its new login; take #{binding["login"]} off Trusted logins if it is not that account."
+
+  # Puts `value` at `server` and `key`, or takes the key away for a nil one.
+  defp put_per_server(per_server, server, key, nil),
+    do: Map.update(per_server, server, %{}, &Map.delete(&1, key))
+
   defp put_per_server(per_server, server, key, value),
     do: Map.update(per_server, server, %{key => value}, &Map.put(&1, key, value))
+
+  # `state` with these bindings and warnings, its settings carrying them too
+  # (`with_trust/3`).
+  defp put_trust(state, bindings, warnings),
+    do: %{
+      state
+      | bindings: bindings,
+        trusted_warnings: warnings,
+        settings: with_trust(state.settings, bindings, warnings)
+    }
+
+  # `settings` with the trusted logins' bindings and warnings beside them, as a look
+  # reads them (`bind_logins/3`) and `on_host/2` applies them.
+  defp with_trust(settings, bindings, warnings),
+    do: Map.merge(settings, %{"trustedBindings" => bindings, "trustedWarnings" => warnings})
 
   # The trusted accounts as the settings page shows them: each bound login's
   # account on each server, by the login entered.
@@ -4402,9 +4470,10 @@ defmodule HalC2Plugins.CodeReview do
 
   # Flags a trusted login the look just read in another account's hands on the same
   # server: the account bound for it keeps the trust (under whatever login it has
-  # now), this one does not have it, and the user is told. An account of another
-  # kind under the same name — a bot and a user — is a different name, not a taken
-  # one.
+  # now), this one does not have it, and the user is told until a later look reads
+  # the login back in its account's hands or nobody's (`bind/2`). An account of
+  # another kind under the same name — a bot and a user — is a different name, not a
+  # taken one.
   defp flag_mismatches(state, found) do
     actors =
       Enum.flat_map(found.entries, fn pr ->
@@ -4425,24 +4494,19 @@ defmodule HalC2Plugins.CodeReview do
     warnings =
       Enum.reduce(actors, state.trusted_warnings, fn {server, actor}, warnings ->
         with %{"login" => login, "id" => id} when is_binary(login) and is_binary(id) <- actor,
-             {key, %{"login" => bound_login}} <-
+             {key, binding} <-
                Enum.find(state.bindings[server] || %{}, fn {_key, binding} ->
                  is_binary(binding["id"]) and binding["id"] != id and
                    same?(binding["login"], login) and
                    (binding["type"] in [nil, actor["type"]] or actor["type"] == nil)
                end) do
-          put_per_server(
-            warnings,
-            server,
-            key,
-            "Trusted login #{bound_login} is held by another account now, so its new holder is not trusted. The account you trusted keeps the trust under its new login; take #{bound_login} off Trusted logins if it is not that account."
-          )
+          put_per_server(warnings, server, key, taken(binding))
         else
           _ -> warnings
         end
       end)
 
-    %{state | trusted_warnings: warnings}
+    put_trust(state, state.bindings, warnings)
   end
 
   # Whether whoever made a label or review request event did so trusted: its actor, and
