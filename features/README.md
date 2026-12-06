@@ -170,22 +170,22 @@ The mise tasks in `mise-tasks/` are the way to run them (`mise tasks ls`); globs
 `@backlog-tui` respectively, run only with `--backlog` or `INCLUDE_BACKLOG=1`, and are expected
 to fail there.
 
-| Surface   | Task                                                | Raw command                                                                                   |
-| --------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| MC        | `mise run features:mc <globs>`, `features:mc:all`   | `mix features [--backlog] <globs>` in `apps/server-ex`                                        |
-| TUI       | `mise run features:tui <globs>`, `features:tui:all` | `TUI_FEATURES="<globs>" [TUI_INCLUDE_BACKLOG=1] bun test ./features/runner.ts` in `apps/tui`  |
-| Desktop   | `mise run features:desktop [globs]`                 | `HAL_C2_FEATURES="<globs>" cargo test -p hal_c2_shell --test features` in `apps/desktop-ljos` |
-| QML phone | `mise run features:mobile [--backlog] [globs]`      | `[HAL_C2_FEATURES="<globs>"] [HAL_C2_BACKLOG=1]` ctest per `apps/mobile-qt/README.md`         |
+| Surface | Task                                                | Raw command                                                                                                      |
+| ------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| MC      | `mise run features:mc <globs>`, `features:mc:all`   | `mix features [--backlog] <globs>` in `apps/server-ex`                                                           |
+| TUI     | `mise run features:tui <globs>`, `features:tui:all` | `TUI_FEATURES="<globs>" [TUI_INCLUDE_BACKLOG=1] bun test ./features/runner.ts` in `apps/tui`                     |
+| Desktop | `mise run features:desktop [globs]`                 | `HAL_C2_FEATURES="<globs>" cargo test -p hal_c2_shell --test features` in `apps/desktop-ljos`                    |
+| Phone   | `mise run features:mobile [--backlog] [globs]`      | `HAL_C2_FEATURES="<globs>" [HAL_C2_BACKLOG=1] cargo test -p hal_c2_mobile --test features` in `apps/mobile-ljos` |
 
 MC globs are required; `features:mc:all` runs the suite one top-level directory at a time,
 because one run of everything is slow. `features:tui:all` runs every file with a `@tui` or
 `@shared` scenario. On the desktop, desktop-ljos's runner runs its default scope
 (`apps/desktop-ljos/shell/tests/features/default-globs.txt`) against a fake MC and holds what
-passes in its `RATCHET` (`HAL_C2_FEATURES="<globs>"` picks other files). On the phone, the tests' `tst_Features`
-runs the `@mobile` and `@shared` scenarios of the `mobile/` files it lists against the same fake MC, tapping and typing into the phone's real
-root; like the desktop's it leaves out `@backlog` and its own surface's `@backlog-mobile`, and `--backlog` runs only those instead.
+passes in its `RATCHET` (`HAL_C2_FEATURES="<globs>"` picks other files). On the phone, mobile-ljos's runner
+runs the `@mobile` and `@shared` scenarios of the files its `default-globs.txt` lists against the same fake MC, tapping and typing into the phone's real
+root, and holds what passes in its own `RATCHET`; like the desktop's it leaves out `@backlog` and its own surface's `@backlog-mobile`, and `--backlog` runs only those instead.
 `mise run features` runs all four and reports each. Step definitions live in `apps/server-ex/test/steps/`, `apps/tui/features/`,
-`apps/desktop-ljos/shell/tests/features/steps/` and `apps/mobile-qt/tests/features/` (its harness in `apps/mobile-qt/tests/native/features/`).
+`apps/desktop-ljos/shell/tests/features/steps/` and `apps/mobile-ljos/tests/features/phone/` (beside the desktop's, which it reuses).
 
 The runners select by their own glob lists and RATCHETs, not by tag alone, so a scenario can
 look passing here while no runner runs it. `mise run features:check` fails on those (CI's Ledger

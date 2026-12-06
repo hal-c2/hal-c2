@@ -6,7 +6,7 @@ import HalC2.Bricks
 // The built-in layout of the bricks in a ShellWindow: sidebar, header strip,
 // timeline, composer, right panel, settings and terminal drawer. DefaultShell
 // fills its window with it, and so does any other root that wants the
-// desktop's layout beside a layout of its own (apps/mobile-qt).
+// desktop's layout beside a layout of its own (apps/mobile-ljos).
 //
 //   ShellWindow { id: root; DefaultLayout { anchors.fill: parent; window: root } }
 Item {

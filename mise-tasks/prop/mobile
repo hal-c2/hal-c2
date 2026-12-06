@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-#MISE description="Build (when needed) and run the QML phone client's property tests (apps/mobile-qt/tests/prop) with ctest"
-#MISE dir="{{config_root}}"
-#USAGE arg "[name]" var=#true help="Test names to run, e.g. PairingProp; every property when none. RC_PARAMS=max_success=1000 soaks"
+#MISE description="Run the phone's property tests (apps/mobile-ljos/tests/*_prop.rs) with cargo test"
+#MISE dir="{{config_root}}/apps/mobile-ljos"
+#USAGE arg "[name]" var=#true help="Test targets to run, e.g. pairing_parity_prop; every *_prop target when none. PROPTEST_CASES=1000 soaks"
 set -euo pipefail
-"$MISE_CONFIG_ROOT/mise-tasks/deps/check" --require native >/dev/null
-build=apps/mobile-qt/build/prop
-# A configure cut off leaves CMakeCache.txt without the build files.
-if [[ ! -f $build/Makefile && ! -f $build/build.ninja ]]; then
-  # QT_PREFIX or CMAKE_PREFIX_PATH says where Qt 6 lives; the default is qmake6's (or qmake's) on PATH, then Homebrew's.
-  qt=${QT_PREFIX:-${CMAKE_PREFIX_PATH:-$(qmake6 -query QT_INSTALL_PREFIX 2>/dev/null || qmake -query QT_INSTALL_PREFIX 2>/dev/null || brew --prefix qt 2>/dev/null || true)}}
-  cmake -S apps/mobile-qt/tests/prop -B "$build" -DCMAKE_BUILD_TYPE=Debug ${qt:+"-DCMAKE_PREFIX_PATH=$qt"}
+names=("$@")
+if ((${#names[@]} == 0)); then
+  for file in tests/*_prop.rs; do
+    names+=("$(basename "$file" .rs)")
+  done
 fi
-cmake --build "$build" --parallel "${HAL_C2_BUILD_JOBS:-$(( ($(getconf _NPROCESSORS_ONLN) + 1) / 2 ))}"
-filter=()
-(($# == 0)) || filter=(-R "^($(IFS='|'; echo "$*"))\$")
-exec ctest --test-dir "$build" --output-on-failure "${filter[@]}"
+targets=()
+for name in "${names[@]}"; do
+  [[ -f tests/$name.rs ]] || { echo "prop:mobile: no property test tests/$name.rs in apps/mobile-ljos." >&2; exit 1; }
+  targets+=(--test "$name")
+done
+exec mise exec -- cargo test -q -p hal_c2_mobile "${targets[@]}"

@@ -1,6 +1,6 @@
 # Sources:
-#   apps/mobile-qt/qml/HalC2/Mobile/MobileShell.qml (the page written from a thread, awaited by the phone's Space screen)
-#   apps/mobile-qt/qml/HalC2/Mobile/SpaceScreen.qml (the Space screen's steps, opening the awaited page)
+#   packages/qml/HalC2/Mobile/MobileShell.qml (the page written from a thread, awaited by the phone's Space screen)
+#   packages/qml/HalC2/Mobile/SpaceScreen.qml (the Space screen's steps, opening the awaited page)
 # Pages themselves are specified in features/space/pages.feature. This file covers
 # how the phone's one-step-at-a-time Space screen keeps up with a page on its way.
 

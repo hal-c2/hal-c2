@@ -1,5 +1,5 @@
 // Run from a hal-c2 checkout, with QT_QPA_PLATFORM=offscreen:
-//   qmltestrunner -import apps/mobile-qt/tests/imports -import packages/qml \
+//   qmltestrunner -import apps/desktop-ljos/shell/tests/imports -import packages/qml \
 //     -input plugins/code-review/test
 import QtQuick
 import QtTest
