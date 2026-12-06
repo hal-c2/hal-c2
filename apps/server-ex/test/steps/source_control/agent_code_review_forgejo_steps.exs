@@ -299,6 +299,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
           {200, []}
         end
       end,
+      # The head's one commit, committed by the pull request's author.
+      "#{base}/pulls/7/commits" => fn _conn ->
+        author = Agent.get(pr, & &1.author)
+        user = %{"login" => author}
+        {200, [%{"sha" => Agent.get(pr, & &1.head), "author" => user, "committer" => user}]}
+      end,
       "#{base}/issues/7/comments" => {200, []},
       "#{base}/issues/7/timeline" => {200, []},
       "#{git}/info/refs" => &git_http(&1, git_root),
