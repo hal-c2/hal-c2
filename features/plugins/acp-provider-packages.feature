@@ -2,7 +2,7 @@
 #   apps/server-ex/lib/hal_c2/plugins/bundled.ex (HalC2.Plugins.Bundled.AcpAgent and the stand-ins)
 #   apps/server-ex/lib/hal_c2/plugins.ex (provider/1 routes an instance to its driver's plugin)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (runtime/1 runs a bundled plugin's agent on the core engine)
-#   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for cursor, antigravity and pi
+#   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for cursor, antigravity, pi and muse
 #   apps/desktop-ljos/shell/tests/hub/provider_settings.rs, apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp
 #
 # The MC scenarios run from apps/server-ex with
@@ -89,4 +89,26 @@ Feature: The ACP providers ship as plugin packages
     Given the bundled plugin package "pi"
     When the user disables the "pi" plugin
     Then the "pi" driver is not offered as a provider
+    And Claude keeps working
+
+  @mc @plugin-muse
+  Scenario: A Muse Code instance saved before Muse Code became a plugin keeps working
+    Given a "muse" provider instance saved before its driver became a plugin
+    When the MC starts with the bundled plugin package "muse"
+    Then the instance is offered with its settings as saved
+    And a new turn on the instance starts
+
+  @mc @plugin-muse
+  Scenario: With the Muse Code plugin absent, Muse Code is not offered and nothing else changes
+    Given a "muse" provider instance saved before its driver became a plugin
+    And an MC with no "muse" plugin
+    Then the "muse" driver is not offered as a provider
+    And a new turn on the instance is refused naming the missing provider
+    And Claude and Codex are still offered
+
+  @mc @plugin-muse
+  Scenario: Turning the Muse Code plugin off stops offering Muse Code and nothing else
+    Given the bundled plugin package "muse"
+    When the user disables the "muse" plugin
+    Then the "muse" driver is not offered as a provider
     And Claude keeps working

@@ -183,7 +183,7 @@ their original values.
 For provider-specific setup and accounts, see [Codex](./providers-codex.md),
 [Claude](./providers-claude.md), [OpenCode](./providers-opencode.md),
 [Antigravity](./antigravity.md), [Pi](./pi.md), and
-[Muse Code](./providers-muse.md).
+[Muse Code](./muse.md).
 
 ## Next steps
 

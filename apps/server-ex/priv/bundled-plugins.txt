@@ -16,3 +16,4 @@ grok
 cursor
 antigravity
 pi
+muse

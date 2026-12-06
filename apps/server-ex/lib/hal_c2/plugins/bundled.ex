@@ -48,6 +48,7 @@ defmodule HalC2.Plugins.Bundled do
         __MODULE__.Cursor,
         __MODULE__.Antigravity,
         __MODULE__.Pi,
+        __MODULE__.Muse,
         __MODULE__.Acp
       ])
 
@@ -57,7 +58,13 @@ defmodule HalC2.Plugins.Bundled do
   off or absent, by nothing, never by the shared ACP adapter.
   """
   def agents,
-    do: [__MODULE__.Grok, __MODULE__.Cursor, __MODULE__.Antigravity, __MODULE__.Pi]
+    do: [
+      __MODULE__.Grok,
+      __MODULE__.Cursor,
+      __MODULE__.Antigravity,
+      __MODULE__.Pi,
+      __MODULE__.Muse
+    ]
 
   @doc "The ids of the bundled plugin packages, from `priv/bundled-plugins.txt`."
   def packages, do: Application.get_env(:hal_c2, :bundled_packages, @packages)
@@ -379,6 +386,11 @@ defmodule HalC2.Plugins.Bundled.Pi do
   use HalC2.Plugins.Bundled.AcpAgent, id: "pi", runtime: HalC2.Pi.ThreadRuntime
 end
 
+defmodule HalC2.Plugins.Bundled.Muse do
+  @moduledoc "Muse Code's stand-in for its package `plugins/muse` (`HalC2.Plugins.Bundled.AcpAgent`)."
+  use HalC2.Plugins.Bundled.AcpAgent, id: "muse", runtime: HalC2.Muse.ThreadRuntime
+end
+
 defmodule HalC2.Plugins.Bundled.Acp do
   @moduledoc """
   The ACP agents with no package of their own yet (`HalC2.Acp`). One with a
@@ -405,15 +417,6 @@ defmodule HalC2.Plugins.Bundled.Acp do
         instance_settings_by_driver: %{
           # Each of these moves into its driver's own package in wave 2 of the
           # plugin moves; until then the fields live here, with their driver.
-          "muse" => [
-            Bundled.binary_path(
-              "Path to the Muse Code binary on this environment. Sign in with `muse login` on that host.",
-              "muse",
-              0
-            ),
-            Bundled.hidden("enabled", "boolean"),
-            Bundled.hidden("customModels")
-          ],
           "opencode" => [
             Bundled.binary_path("Path to the OpenCode binary.", "opencode", 0),
             %{
