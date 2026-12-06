@@ -1761,9 +1761,12 @@ defmodule HalC2.OrchestrationTest do
   # the launching process is suspended in its stream as it is about to make
   # the second of the launch's calls to it (the streams_hook stage).
   def hold_launch(test, :ensured, id) do
-    # Only a thread's own stream (a bare id) is the launch's; the run's flow
-    # stream is ensured along the way too, and holding it would hold the run.
-    count = if String.contains?(id, ":"), do: 0, else: Process.get({:ensured, id}, 0) + 1
+    # Only a thread's own stream (a bare uuid) is the launch's; the run's flow
+    # stream and the flows index are ensured along the way too, and holding
+    # either would hold the run. Regression: the flow's Live reads the index on
+    # every fire, and the hook held the index in place of the thread.
+    thread? = id =~ ~r/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+    count = if thread?, do: Process.get({:ensured, id}, 0) + 1, else: 0
     Process.put({:ensured, id}, count)
 
     if count == 2 do

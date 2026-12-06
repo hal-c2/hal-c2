@@ -1464,10 +1464,92 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     comments = [comment(3001, 7), comment(3002, 7), comment(3003, 7), comment(3004, 7, 800)]
     github(github, %{comments: comments, items: %{7 => item(7)}})
+    test = self()
+
+    # The ask stepping through second 60 lists from 59.
+    on_ask(github, fn
+      {:comments, 1, since} when since == @joined + 59 ->
+        github(github, %{comments: tl(comments), items: %{7 => item(7)}})
+        send(test, :deleted)
+
+      _ ->
+        :ok
+    end)
+
+    :ok = GitHubPoll.poll_now()
+    assert_received :deleted
+    on_ask(github, nil)
+    refute key(7, "commented", 3003) in heard(flow_id)
+    :ok = GitHubPoll.poll_now()
+
+    assert key(7, "commented", 3003) in heard(flow_id)
+  end
+
+  # Regression: a look compared the ask it stepped from (a second before) with
+  # its cursor, so a second paged through at the cursor itself held nothing, and
+  # a later row moved the cursor past a comment a deletion had shifted.
+  test "a comment shifted in a paged second at the cursor is heard", %{github: github} do
+    per_page(2)
+    flow_id = flow(%{"events" => ["commented"]})
+    :ok = GitHubPoll.poll_now()
+
+    items = %{7 => item(7)}
+    github(github, %{comments: [comment(3001, 7, 100)], items: items})
+    :ok = GitHubPoll.poll_now()
+
+    rest = [comment(3002, 7, 100), comment(3003, 7, 100), comment(4001, 7, 800)]
+    github(github, %{comments: [comment(3001, 7, 100) | rest], items: items})
+    test = self()
 
     on_ask(github, fn
-      {:comments, 1, since} when since == @joined + 60 ->
-        github(github, %{comments: tl(comments), items: %{7 => item(7)}})
+      {:comments, 1, since} when since == @joined + 99 ->
+        github(github, %{comments: rest, items: items})
+        send(test, :deleted)
+
+      _ ->
+        :ok
+    end)
+
+    :ok = GitHubPoll.poll_now()
+    assert_received :deleted
+    on_ask(github, nil)
+    refute key(7, "commented", 3003) in heard(flow_id)
+    assert key(7, "commented", 4001) in heard(flow_id)
+    :ok = GitHubPoll.poll_now()
+
+    assert key(7, "commented", 3003) in heard(flow_id)
+  end
+
+  # Regression: a look reading a held second again let its cursor go on however
+  # that read went, so a second deletion while it paged through hid a comment
+  # for good. A look holds the second again while it finds rows there.
+  test "a second deletion while a held second is read again hides none", %{github: github} do
+    per_page(2)
+    flow_id = flow(%{"events" => ["commented"]})
+    :ok = GitHubPoll.poll_now()
+
+    items = %{7 => item(7)}
+    all = for(id <- 3001..3007, do: comment(id, 7)) ++ [comment(4001, 7, 800)]
+    without = fn ids -> %{comments: Enum.reject(all, &(&1["id"] in ids)), items: items} end
+    github(github, without.([]))
+
+    # The first look loses 3003 and 3006 to one deletion each between its pages.
+    on_ask(github, fn
+      {:comments, 1, since} when since == @joined + 59 -> github(github, without.([3001]))
+      {:comments, 2, since} when since == @joined + 59 -> github(github, without.([3001, 3002]))
+      _ -> :ok
+    end)
+
+    :ok = GitHubPoll.poll_now()
+    heard = heard(flow_id)
+    assert key(7, "commented", 4001) in heard
+    refute key(7, "commented", 3003) in heard
+    refute key(7, "commented", 3006) in heard
+
+    # The next finds 3003 and loses 3006 again; the one after finds it.
+    on_ask(github, fn
+      {:comments, 1, since} when since == @joined + 59 ->
+        github(github, without.([3001, 3002, 3003, 3004]))
 
       _ ->
         :ok
@@ -1475,9 +1557,11 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     :ok = GitHubPoll.poll_now()
     on_ask(github, nil)
+    assert key(7, "commented", 3003) in heard(flow_id)
+    refute key(7, "commented", 3006) in heard(flow_id)
     :ok = GitHubPoll.poll_now()
 
-    assert key(7, "commented", 3003) in heard(flow_id)
+    assert key(7, "commented", 3006) in heard(flow_id)
   end
 
   # Regression: a look capped its cursor only for the first second it paged
@@ -1527,7 +1611,8 @@ defmodule HalC2.Flows.GitHubPollTest do
     github(github, %{issues: [item(7, [], -3600, 70)]})
     :ok = GitHubPoll.poll_now()
     :ok = GitHubPoll.poll_now()
-    assert [_] = asked(github, {:events, 7})
+    # Read new, then once more as of the newest second read.
+    assert [_, _] = asked(github, {:events, 7})
 
     github(github, %{
       issues: [item(7, ["bug"], -3600, 70)],
@@ -1535,8 +1620,201 @@ defmodule HalC2.Flows.GitHubPollTest do
     })
 
     :ok = GitHubPoll.poll_now()
-    assert [_, _] = asked(github, {:events, 7})
+    assert [_, _, _] = asked(github, {:events, 7})
     assert heard(flow_id) == [key(7, "labelled", 5001)]
+
+    # Once a look reads that second again and finds nothing new, no more.
+    for _ <- 1..3, do: :ok = GitHubPoll.poll_now()
+    assert [_, _, _, _] = asked(github, {:events, 7})
+  end
+
+  defp unlabelled(id, label, at),
+    do: %{labelled(id, label, at) | "event" => "unlabeled"}
+
+  # Regression: a label put on and taken off in the second the look read its
+  # item left the item as read, so its event was never asked for.
+  for variant <- [:changed, :unchanged] do
+    test "a label put on and off in the second its item was read is heard (#{variant} feed)",
+         %{github: github} do
+      flow_id = flow(%{"events" => ["labelled"]})
+      :ok = GitHubPoll.poll_now()
+
+      # A 304 answers only an ask from where the last one asked, so the cursor is
+      # at 70 before the look that reads 7.
+      shown = [item(6, [], -3600, 70), item(7, [], -3600, 70)]
+      github(github, %{issues: [hd(shown)]})
+      :ok = GitHubPoll.poll_now()
+      github(github, %{issues: shown})
+      :ok = GitHubPoll.poll_now()
+      forget(github)
+
+      events = %{7 => [labelled(5001, "bug", 70), unlabelled(5002, "bug", 70)]}
+
+      if unquote(variant) == :changed,
+        do: github(github, %{issues: shown ++ [item(8, [], 90)], events: events}),
+        else: github(github, %{issues: shown, events: events})
+
+      :ok = GitHubPoll.poll_now()
+
+      if unquote(variant) == :unchanged do
+        tag = "\"#{:erlang.phash2(shown)}\""
+        assert [{1, ^tag}] = asked(github, :issues)
+      end
+
+      assert [_] = asked(github, {:events, 7})
+      assert heard(flow_id) == [key(7, "labelled", 5001)]
+
+      # A one-time read: the second is over.
+      :ok = GitHubPoll.poll_now()
+      :ok = GitHubPoll.poll_now()
+      assert [_] = asked(github, {:events, 7})
+      assert heard(flow_id) == [key(7, "labelled", 5001)]
+    end
+  end
+
+  # Regression: an item's issue events were read to their end in one look, so one
+  # long item cost more than the twenty pages a look may ask.
+  test "a look asks at most twenty pages of one item's events, and the next reads on",
+       %{github: github} do
+    per_page(2)
+    flow_id = flow(%{"events" => ["labelled"]})
+    :ok = GitHubPoll.poll_now()
+
+    history = for(n <- 1..44, do: closed(6000 + n, 70)) ++ [labelled(5001, "bug", 70)]
+    github(github, %{issues: [item(7, ["bug"], -3600, 70)], events: %{7 => history}})
+    forget(github)
+
+    :ok = GitHubPoll.poll_now()
+    assert length(asked(github, {:events, 7})) == 20
+    assert heard(flow_id) == []
+    forget(github)
+
+    :ok = GitHubPoll.poll_now()
+    assert Enum.map(asked(github, {:events, 7}), &elem(&1, 0)) == [21, 22, 23]
+    assert heard(flow_id) == [key(7, "labelled", 5001)]
+  end
+
+  # Regression: a flow that is on with no arm record yet (its Live never started)
+  # held back no look, so the cursor, what was read and the ETag moved on, and
+  # the flow, once started, never heard what happened before.
+  test "a flow on with no arm yet holds the cursor until it hears", %{github: github} do
+    healthy = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    stored = HalC2.Store.meta(HalC2.Store.path(), "flow-github:" <> @watch)
+
+    {:ok, %{"id" => waiting}} = Flows.create("Waiting")
+    trigger(waiting, %{})
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(waiting)]})
+    {:ok, _} = Flows.set_enabled(waiting, true)
+
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+    # One ten minutes and more on, past what a look reads again behind its cursor.
+    github(github, %{issues: [item(1, [], 60), item(2, [], 1000)]})
+    :ok = GitHubPoll.poll_now()
+    :ok = GitHubPoll.poll_now()
+
+    assert HalC2.Store.meta(HalC2.Store.path(), "flow-github:" <> @watch) == stored
+    assert Enum.sort(heard(healthy)) == [key(1, "opened"), key(2, "opened")]
+
+    Application.delete_env(:hal_c2, :streams_hook)
+    :ok = GitHubPoll.poll_now()
+
+    assert Enum.sort(heard(waiting)) == [key(1, "opened"), key(2, "opened")]
+    assert Enum.sort(heard(healthy)) == [key(1, "opened"), key(2, "opened")]
+  end
+
+  # Regression: a label put on just after an opening the node heard under an
+  # earlier turning on was taken as part of that run, though the node was turned
+  # off and on since.
+  test "a label after a turning off and on starts its own run though the opening ran",
+       %{github: github, clock: clock} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+
+    tick(clock, 60)
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "opened")]
+
+    {:ok, _} = Flows.set_enabled(flow_id, false)
+    tick(clock, 2)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 63)],
+      events: %{1 => [labelled(5001, "bug", 63)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert Enum.sort(heard(flow_id)) == [key(1, "labelled", 5001), key(1, "opened")]
+  end
+
+  # Regression: a startup failure of one turning on was written on the flow after
+  # it had been turned off and on again, and showed on the later turning on.
+  test "a trigger error of an earlier turning on is not shown on a later one" do
+    flow_id = flow(%{})
+    earlier = Flows.get(flow_id)["enabledId"]
+    {:ok, _} = Flows.set_enabled(flow_id, false)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    now = Flows.get(flow_id)["enabledId"]
+
+    Flows.set_trigger_error(flow_id, "could not start", earlier)
+    assert Flows.get(flow_id)["triggerError"] == nil
+    Flows.set_trigger_error(flow_id, "could not start", now)
+    assert Flows.get(flow_id)["triggerError"] == "could not start"
+  end
+
+  # Regression: an edit commits before the flow's Live arms again, so a delivery
+  # the Live took in between was taken under the settings the node had left.
+  test "a delivery taken before an edited node is armed again is refused" do
+    flow_id = flow(%{})
+    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    node_id = trigger_of(flow_id)
+    arm = :sys.get_state(live).github[node_id]
+
+    trigger = %{
+      node_id: node_id,
+      payload: %{"kind" => "opened"},
+      key: "github:#{node_id}:x",
+      arm: arm,
+      summary: "Opened",
+      coalesce: false
+    }
+
+    :ok = :sys.suspend(live)
+    :erlang.trace(live, true, [:receive])
+    fire = Task.async(fn -> HalC2.Flows.Live.fire(flow_id, trigger) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, _}}}, 5_000
+
+    edit =
+      Task.async(fn ->
+        Flows.update_node(%{
+          "flowId" => flow_id,
+          "nodeId" => node_id,
+          "config" => %{"repository" => "acme/gadgets"}
+        })
+      end)
+
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, 5_000
+    :erlang.trace(live, false, [:receive])
+    :ok = :sys.resume(live)
+
+    assert {:error, :rearmed} = Task.await(fire)
+    {:ok, _} = Task.await(edit)
+    assert HalC2.Flows.Live.receipt(flow_id, trigger.key) == nil
+
+    # A delivery whose key already started a run is still answered with it.
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => flow_id,
+        "nodeId" => node_id,
+        "config" => %{"repository" => @repo}
+      })
+
+    arm = :sys.get_state(live).github[node_id]
+    assert {:ok, run} = HalC2.Flows.Live.fire(flow_id, %{trigger | arm: arm})
+    assert {:ok, ^run} = HalC2.Flows.Live.fire(flow_id, %{trigger | arm: :gone})
   end
 
   # Regression: a look read the issue events of every item changed, however many,

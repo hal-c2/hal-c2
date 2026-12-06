@@ -332,7 +332,7 @@ defmodule HalC2.Flows.Nodes.GitHub do
         "host" => String.downcase(host),
         "owner" => owner,
         "name" => name,
-        "key" => Enum.join([String.downcase(host), owner, name], "/")
+        "key" => [host, owner, name] |> Enum.join("/") |> String.downcase()
       }
     end
   end

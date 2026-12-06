@@ -158,4 +158,14 @@ defmodule HalC2.Flows.GitHubEventsTest do
     assert {:error, _} = GitHub.validate(%{"everyMinutes" => 1.0e308})
     assert :ok = GitHub.validate(%{"everyMinutes" => 10_080})
   end
+
+  # Regression: GitHub names repositories without regard to case, but the poller
+  # looked at each spelling of one as its own repository.
+  test "a repository spelled in another case is the same watch" do
+    assert GitHub.repository(%{"repository" => "Acme/Widgets"})["key"] ==
+             GitHub.repository(%{"repository" => "acme/widgets"})["key"]
+
+    assert GitHub.repository(%{"repository" => "GHE.Example.com/Acme/Widgets"})["key"] ==
+             "ghe.example.com/acme/widgets"
+  end
 end

@@ -161,6 +161,18 @@ defmodule HalC2.Flows.Live do
   @doc "`fire/2`, answered once the run ends: `{:ok, run, tool_answer}`."
   def call(flow_id, trigger), do: live_call(flow_id, {:fire, trigger, true}, :infinity)
 
+  # Whether the node's settings now are other than those this Live armed it with:
+  # an edit commits before its flow's Live arms again (`Flows.transact/2`).
+  defp edited?(flow_id, node_id) do
+    armed =
+      for {^flow_id, ^node_id, config, _} <-
+            Registry.values(HalC2.Flows.Triggers, :github, self()),
+          do: config
+
+    node = Flows.graph(Streams.state(Flows.stream_id(flow_id))).nodes[node_id] || %{}
+    armed != [node["config"] || %{}]
+  end
+
   # A Live of a flow that is off stops once it is idle; one asked as it stopped is
   # started again.
   defp live_call(flow_id, message, timeout, tries \\ 3) do
@@ -280,11 +292,14 @@ defmodule HalC2.Flows.Live do
     flow = Flows.get(state.flow_id)
     armed = Map.get(trigger, :by_hand, false) or match?(%{"enabled" => true, "held" => nil}, flow)
 
-    # A GitHub delivery read under an arm its node no longer holds, or before this
-    # Live armed the flow's latest turning on, waits for the poller to read it anew.
+    # A GitHub delivery read under an arm its node no longer holds, before this
+    # Live armed the flow's latest turning on, or with settings the node has since
+    # left but this Live has not armed again for yet, waits for the poller to read
+    # it anew.
     stale? =
       Map.has_key?(trigger, :arm) and
-        (state.github[trigger.node_id] != trigger.arm or state.armed != (flow || %{})["enabledId"])
+        (state.github[trigger.node_id] != trigger.arm or
+           state.armed != (flow || %{})["enabledId"] or edited?(state.flow_id, trigger.node_id))
 
     case receipt_run(Store.meta(Store.path(), receipt)) do
       run_id when is_binary(run_id) ->

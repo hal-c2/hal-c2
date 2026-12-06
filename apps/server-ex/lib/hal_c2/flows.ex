@@ -78,7 +78,7 @@ defmodule HalC2.Flows do
         HalC2.ScheduledTasks.refresh_flow(id)
 
         with {:error, message} <- Live.sync(id),
-             {:ok, shown} <- set_trigger_error(id, message),
+             {:ok, shown} <- set_trigger_error(id, message, flow["enabledId"]),
              do: {:ok, shown},
              else: (_ -> {:ok, flow})
       else
@@ -722,12 +722,16 @@ defmodule HalC2.Flows do
   rides the `flow` entity beside `held`, so every client following the flow
   sees it; unlike a hold the flow stays armed, ready for the poll that
   clears it. A flow that is gone is left alone, and one turned off (which
-  cleared it) is not given one by a poll that read it as it went off.
+  cleared it) is not given one by a poll that read it as it went off; given
+  the `enabledId` of the turning on it is about, nor is one turned on again
+  since.
   """
-  def set_trigger_error(id, message) do
-    put = fn
-      %{"enabled" => enabled} = flow when message != nil and enabled != true -> flow
-      flow -> Map.put(flow, "triggerError", message)
+  def set_trigger_error(id, message, enabled_id \\ nil) do
+    put = fn flow ->
+      if message != nil and
+           (flow["enabled"] != true or (enabled_id != nil and flow["enabledId"] != enabled_id)),
+         do: flow,
+         else: Map.put(flow, "triggerError", message)
     end
 
     case update_flow(id, put) do
