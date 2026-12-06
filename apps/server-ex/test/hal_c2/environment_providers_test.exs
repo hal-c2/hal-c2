@@ -45,16 +45,17 @@ defmodule HalC2.EnvironmentProvidersTest do
     assert "grok" in drivers
   end
 
-  test "without the plugin host, Grok is not offered when its bundled plugin is absent" do
-    bundled = HalC2.Plugins.Bundled.modules() -- [HalC2.Plugins.Bundled.Grok]
+  # Cursor, not Grok: a fallback that still hard-coded Grok out would pass a Grok-absent test.
+  test "without the plugin host, a provider is not offered when its bundled plugin is absent" do
+    bundled = HalC2.Plugins.Bundled.modules() -- [HalC2.Plugins.Bundled.Cursor]
     Application.put_env(:hal_c2, :bundled_plugins, bundled)
     on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
 
     drivers = Enum.map(HalC2.Environment.providers(), & &1["driver"])
 
     assert "codex" in drivers
-    assert "cursor" in drivers
-    refute "grok" in drivers
+    assert "grok" in drivers
+    refute "cursor" in drivers
   end
 
   test "a blank name is left out" do
