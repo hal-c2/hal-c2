@@ -211,6 +211,13 @@ class ProviderDriversManifest : public QObject {
                                    QStringLiteral("gemini-api-key"), QStringLiteral("agent-platform")}));
   }
 
+  void opencodesPackageKeepsItsServerPasswordSecret() {
+    const QList<ProviderDrivers::Field> fields =
+        ProviderDrivers::formFields(QStringLiteral("opencode"), packageEntry(QStringLiteral("opencode")));
+    QCOMPARE(keysAndControls(fields), (QStringList{QStringLiteral("binaryPath:text"), QStringLiteral("serverUrl:text"),
+                                                   QStringLiteral("serverPassword:password")}));
+  }
+
   void theStaticTableIsOnlyTheFallback() {
     const QList<ProviderDrivers::Field> fields = ProviderDrivers::formFields(QStringLiteral("grok"), QJsonObject{});
     QCOMPARE(fields.size(), 1);

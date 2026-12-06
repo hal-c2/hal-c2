@@ -700,6 +700,22 @@ fn antigravitys_package_builds_a_sign_in_choice_and_a_secret_key() {
 }
 
 #[test]
+fn opencodes_package_keeps_its_server_password_secret() {
+    let (form, _card) = package_form(
+        include_str!("../../../../../plugins/opencode/plugin.json"),
+        "opencode",
+    );
+    assert_eq!(
+        form,
+        pairs(&[
+            ("binaryPath", "text"),
+            ("serverUrl", "text"),
+            ("serverPassword", "password"),
+        ])
+    );
+}
+
+#[test]
 fn a_visible_boolean_manifest_field_saves_as_a_json_boolean() {
     let mut grok = provider("grok", "grok");
     grok["instanceSettings"] = json!([

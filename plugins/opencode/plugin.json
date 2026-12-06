@@ -1,0 +1,72 @@
+{
+  "id": "opencode",
+  "name": "OpenCode",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Runs the OpenCode you install yourself (`opencode acp`), or talks to an OpenCode server you name: sign-in stays with `opencode auth login`. OpenCode is off until you enable it in Settings → Providers, and turning this plugin off takes OpenCode out without touching any other provider.",
+  "author": {
+    "name": "HAL-C2",
+    "url": "https://github.com/hal-c2/hal-c2"
+  },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/opencode",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "defaultEnabled": true,
+  "provider": {
+    "driver": "opencode",
+    "name": "OpenCode",
+    "capabilities": [
+      "interrupt",
+      "rollback",
+      "approvals",
+      "plan_updates",
+      "model_switching",
+      "interaction_mode",
+      "native_sessions",
+      "sign_in"
+    ],
+    "defaultEnabled": false,
+    "instanceSettings": [
+      {
+        "key": "binaryPath",
+        "label": "Binary path",
+        "type": "text",
+        "exec": true,
+        "description": "Path to the OpenCode binary.",
+        "placeholder": "opencode",
+        "clearWhenEmpty": "omit",
+        "order": 0
+      },
+      {
+        "key": "serverUrl",
+        "label": "Server URL",
+        "type": "text",
+        "description": "Leave blank to let HAL-C2 spawn the server when needed.",
+        "placeholder": "http://127.0.0.1:4096",
+        "clearWhenEmpty": "omit",
+        "order": 1
+      },
+      {
+        "key": "serverPassword",
+        "label": "Server password",
+        "type": "secret",
+        "description": "Kept in the secret store, never in the settings file.",
+        "placeholder": "Optional",
+        "clearWhenEmpty": "omit",
+        "order": 2
+      },
+      {
+        "key": "enabled",
+        "label": "enabled",
+        "type": "boolean",
+        "hidden": true
+      },
+      {
+        "key": "customModels",
+        "label": "customModels",
+        "type": "object",
+        "hidden": true
+      }
+    ]
+  }
+}

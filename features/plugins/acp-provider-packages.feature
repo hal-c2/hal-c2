@@ -2,7 +2,7 @@
 #   apps/server-ex/lib/hal_c2/plugins/bundled.ex (HalC2.Plugins.Bundled.AcpAgent and the stand-ins)
 #   apps/server-ex/lib/hal_c2/plugins.ex (provider/1 routes an instance to its driver's plugin)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (runtime/1 runs a bundled plugin's agent on the core engine)
-#   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for cursor, antigravity, pi and muse
+#   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for cursor, antigravity, pi, muse and opencode
 #   apps/desktop-ljos/shell/tests/hub/provider_settings.rs, apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp
 #
 # The MC scenarios run from apps/server-ex with
@@ -112,3 +112,34 @@ Feature: The ACP providers ship as plugin packages
     When the user disables the "muse" plugin
     Then the "muse" driver is not offered as a provider
     And Claude keeps working
+
+  @mc @plugin-opencode
+  Scenario: An OpenCode instance saved before OpenCode became a plugin keeps working
+    Given a "opencode" provider instance saved before its driver became a plugin
+    When the MC starts with the bundled plugin package "opencode"
+    Then the instance is offered with its settings as saved
+    And a new turn on the instance starts
+
+  @mc @plugin-opencode
+  Scenario: With the OpenCode plugin absent, OpenCode is not offered and nothing else changes
+    Given a "opencode" provider instance saved before its driver became a plugin
+    And an MC with no "opencode" plugin
+    Then the "opencode" driver is not offered as a provider
+    And a new turn on the instance is refused naming the missing provider
+    And Claude and Codex are still offered
+
+  @mc @plugin-opencode
+  Scenario: Turning the OpenCode plugin off stops offering OpenCode and nothing else
+    Given the bundled plugin package "opencode"
+    When the user disables the "opencode" plugin
+    Then the "opencode" driver is not offered as a provider
+    And Claude keeps working
+
+  # Proved by apps/desktop-ljos/shell/tests/hub/provider_settings.rs and
+  # apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp, which build the
+  # form from plugins/opencode/plugin.json and check the same fields in the same order.
+  @desktop @mobile @plugin-opencode @backlog-desktop @backlog-mobile
+  Scenario: OpenCode's Providers form keeps its server password secret
+    Given the MC reports OpenCode's instance settings from the "opencode" package
+    When the user opens Settings → Providers
+    Then OpenCode's form shows the fields the package declares, in their order, on the desktop and the phone

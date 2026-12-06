@@ -49,6 +49,7 @@ defmodule HalC2.Plugins.Bundled do
         __MODULE__.Antigravity,
         __MODULE__.Pi,
         __MODULE__.Muse,
+        __MODULE__.OpenCode,
         __MODULE__.Acp
       ])
 
@@ -63,7 +64,8 @@ defmodule HalC2.Plugins.Bundled do
       __MODULE__.Cursor,
       __MODULE__.Antigravity,
       __MODULE__.Pi,
-      __MODULE__.Muse
+      __MODULE__.Muse,
+      __MODULE__.OpenCode
     ]
 
   @doc "The ids of the bundled plugin packages, from `priv/bundled-plugins.txt`."
@@ -391,6 +393,11 @@ defmodule HalC2.Plugins.Bundled.Muse do
   use HalC2.Plugins.Bundled.AcpAgent, id: "muse", runtime: HalC2.Muse.ThreadRuntime
 end
 
+defmodule HalC2.Plugins.Bundled.OpenCode do
+  @moduledoc "OpenCode's stand-in for its package `plugins/opencode` (`HalC2.Plugins.Bundled.AcpAgent`)."
+  use HalC2.Plugins.Bundled.AcpAgent, id: "opencode", runtime: HalC2.Acp.ThreadRuntime
+end
+
 defmodule HalC2.Plugins.Bundled.Acp do
   @moduledoc """
   The ACP agents with no package of their own yet (`HalC2.Acp`). One with a
@@ -417,29 +424,6 @@ defmodule HalC2.Plugins.Bundled.Acp do
         instance_settings_by_driver: %{
           # Each of these moves into its driver's own package in wave 2 of the
           # plugin moves; until then the fields live here, with their driver.
-          "opencode" => [
-            Bundled.binary_path("Path to the OpenCode binary.", "opencode", 0),
-            %{
-              key: "serverUrl",
-              label: "Server URL",
-              type: "text",
-              description: "Leave blank to let HAL-C2 spawn the server when needed.",
-              placeholder: "http://127.0.0.1:4096",
-              clear_when_empty: "omit",
-              order: 1
-            },
-            %{
-              key: "serverPassword",
-              label: "Server password",
-              type: "secret",
-              description: "Kept in the secret store, never in the settings file.",
-              placeholder: "Optional",
-              clear_when_empty: "omit",
-              order: 2
-            },
-            Bundled.hidden("enabled", "boolean"),
-            Bundled.hidden("customModels")
-          ],
           "acpRegistry" => [
             %{
               key: "agentId",

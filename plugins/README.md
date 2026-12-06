@@ -28,6 +28,7 @@ folder to install it, or start your own from one of them.
 | [antigravity](antigravity/)           | The Antigravity provider: Google's ACP agent from a runtime HAL-C2 installs, off until enabled.                                                                      | provider adapter                                              |
 | [pi](pi/)                             | The Pi provider: runs the Pi coding agent you install yourself over its RPC mode, off until enabled.                                                                 | provider adapter                                              |
 | [muse](muse/)                         | The Muse Code provider: runs your Muse Code install and login over its host protocol, off until enabled.                                                             | provider adapter                                              |
+| [opencode](opencode/)                 | The OpenCode provider: runs your OpenCode install over ACP, with a server it spawns or one you name, off until enabled.                                              | provider adapter                                              |
 
 ## Writing one
 

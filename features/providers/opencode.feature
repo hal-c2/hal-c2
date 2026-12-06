@@ -42,7 +42,7 @@
 #   https://github.com/pingdotgg/t3code/pull/13368
 #   https://github.com/pingdotgg/t3code/pull/13328
 #   https://github.com/pingdotgg/t3code/pull/2829
-#   docs/user/providers-opencode.md
+#   docs/user/opencode.md
 #   docs/internals/providers.md (OpenCode server per thread, full-access replies once)
 #   apps/server-ex/lib/hal_c2/acp.ex (opencode acp, models split into subProvider)
 #   apps/server-ex/lib/hal_c2/acp/thread_runtime.ex, apps/server-ex/lib/hal_c2/acp/opencode.ex (rewind, fork)
