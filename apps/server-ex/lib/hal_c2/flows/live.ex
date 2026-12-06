@@ -93,6 +93,19 @@ defmodule HalC2.Flows.Live do
     :exit, _ -> :ok
   end
 
+  @doc """
+  Brings the flow's Live in line with whether the flow is on now: armed while it
+  is, and otherwise stopped as `stop/1` does. It is decided in the Live, started if
+  need be, so a flow turned off and on again at once ends as the last turn left it,
+  however their calls cross: the arm records are only ever written and dropped there.
+  """
+  def sync(flow_id) do
+    live_call(flow_id, :sync, 5_000)
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
   @doc "Arms the flow's triggers again after its nodes changed."
   def rearm(flow_id) do
     case whereis(flow_id) do
@@ -219,6 +232,12 @@ defmodule HalC2.Flows.Live do
 
   @impl true
   def handle_call(:rearm, _from, state), do: {:reply, :ok, arm(state)}
+
+  def handle_call(:sync, from, state) do
+    if enabled?(state.flow_id),
+      do: {:reply, :ok, arm(state)},
+      else: handle_call(:shutdown, from, state)
+  end
 
   def handle_call(:shutdown, _from, state) do
     state = Enum.reduce(state.queue, state, &drop_queued(&2, &1))
@@ -405,29 +424,42 @@ defmodule HalC2.Flows.Live do
   end
 
   # A pruned run's file and receipts go with it, but for GitHub's, which go once they
-  # are `@github_receipts_s` old.
+  # are `@github_receipts_s` old and their repository's watch has looked past them
+  # (`GitHubPoll.checked/0`): a look failing on the same events for longer still
+  # delivers them again.
   defp forget(_flow_id, []), do: :ok
 
   defp forget(flow_id, gone) do
     ids = MapSet.new(gone)
     Enum.each(gone, &Flows.State.drop_run(flow_id, &1))
-    oldest = GitHubEvents.unix(GitHubPoll.now()) - @github_receipts_s
+    github = {GitHubEvents.unix(GitHubPoll.now()) - @github_receipts_s, GitHubPoll.checked()}
 
     for {meta, text} <- Store.metas(Store.path(), receipt_prefix(flow_id)),
-        expired?(String.replace_prefix(meta, receipt_prefix(flow_id), ""), text, ids, oldest),
+        expired?(String.replace_prefix(meta, receipt_prefix(flow_id), ""), text, ids, github),
         do: Store.delete_meta(meta)
 
     :ok
   end
 
-  defp expired?("github:" <> _, text, _ids, oldest) do
+  # A GitHub key is `github:<node>:<repository key>:...`; a repository no longer
+  # watched delivers nothing again.
+  defp expired?("github:" <> key, text, _ids, {oldest, checked}) do
+    rest = key |> String.split(":", parts: 2) |> List.last()
+
     case JSON.decode(text) do
-      {:ok, %{"at" => at}} when is_integer(at) -> at < oldest
-      _ -> true
+      {:ok, %{"at" => at}} when is_integer(at) ->
+        at < oldest and
+          case Enum.find(checked, fn {repo, _} -> String.starts_with?(rest, repo <> ":") end) do
+            nil -> true
+            {_repo, seen} -> is_integer(seen) and at < seen
+          end
+
+      _ ->
+        true
     end
   end
 
-  defp expired?(_key, text, ids, _oldest), do: MapSet.member?(ids, receipt_run(text))
+  defp expired?(_key, text, ids, _github), do: MapSet.member?(ids, receipt_run(text))
 
   defp update_queued(state, run_id, fun),
     do: %{state | queue: Enum.map(state.queue, &if(&1.run_id == run_id, do: fun.(&1), else: &1))}

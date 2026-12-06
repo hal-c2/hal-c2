@@ -417,8 +417,13 @@ defmodule HalC2.FlowGitHubPropTest do
     heard()
   end
 
+  # Shows every held comment, once two looks have read the pages above them as
+  # they stand (the first may move the cursor, and with it the listing asked for):
+  # a held comment older than a shown one then shows below a first page that does
+  # not change.
   def reveal do
     tick()
+    for _ <- 1..2, do: :ok = GitHubPoll.poll_now()
     Agent.update(__MODULE__.GitHub, &show(&1, fn _ -> true end))
     heard()
   end

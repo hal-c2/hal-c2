@@ -130,20 +130,32 @@ defmodule HalC2.Flows.GitHubEventsTest do
     refute GitHub.hears?(%{"label" => "bug"}, later)
   end
 
-  test "each label put on is keyed by its own id, and one put on as its item opened claims the opening" do
+  test "each label put on is keyed by its own id, and one its item opened with claims the opening" do
     [opened, label] =
       GitHubEvents.derive([item(1, labels: ["bug"])], [], [labelled(40, 1, "bug", 0)])
 
-    assert GitHub.key("n", @watched, label) == "github:n:github.com/acme/widgets:1:labelled:40"
-    # The label answers the opening's run, the first time that label is put on.
-    assert GitHub.opening("n", @watched, label) ==
-             {GitHub.key("n", @watched, opened), "github:n:github.com/acme/widgets:1:opening:bug"}
+    base = "github:n:github.com/acme/widgets:1"
+    assert GitHub.key("n", @watched, label) == base <> ":labelled:40"
+    nothing = fn _key -> false end
+    # The opening marks the labels it carried.
+    assert GitHub.also("n", @watched, opened, nothing) == [base <> ":with", base <> ":with:bug"]
+    # Heard before its opening, the label answers the opening's run.
+    claims = [GitHub.key("n", @watched, opened), base <> ":opening:bug"]
+    assert GitHub.also("n", @watched, label, nothing) == claims
+    # Heard after it, as the opening carried it.
+    marked = &(&1 in [base <> ":with", base <> ":with:bug"])
+    assert GitHub.also("n", @watched, label, marked) == claims
+    # Put on again once claimed, it is its own.
+    assert GitHub.also("n", @watched, label, &(&1 == base <> ":opening:bug")) == []
 
-    assert GitHub.opening("n", @watched, opened) == nil
+    # A label the opening did not carry is its own, however soon.
+    [docs] = GitHubEvents.derive([], [], [labelled(42, 1, "docs", 0)])
+    assert GitHub.also("n", @watched, docs, marked) == []
+
     # A label put on later is its own happening.
     [later] = GitHubEvents.derive([], [], [labelled(41, 1, "bug", 9)])
-    assert GitHub.key("n", @watched, later) == "github:n:github.com/acme/widgets:1:labelled:41"
-    assert GitHub.opening("n", @watched, later) == nil
+    assert GitHub.key("n", @watched, later) == base <> ":labelled:41"
+    assert GitHub.also("n", @watched, later, nothing) == []
   end
 
   test "how often a node looks is between a minute and a week" do

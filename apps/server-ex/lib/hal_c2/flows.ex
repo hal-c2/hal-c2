@@ -73,14 +73,13 @@ defmodule HalC2.Flows do
     with {:ok, flow} <- update_flow(id, &(&1 |> Map.put("enabled", enabled) |> Map.merge(off))) do
       # The task list hears the switch before arming tells it the next run,
       # so a flow turned on never shows as off with its next run.
+      # In the Live either way, so a flow turned off and on at once is left as
+      # the last turn set it (`Live.sync/1`).
       if enabled do
         HalC2.ScheduledTasks.refresh_flow(id)
-        Live.ensure(id)
-        # A Live already going while the flow was off (a run by hand, or the flows
-        # starting) armed nothing as it started.
-        Live.rearm(id)
+        Live.sync(id)
       else
-        Live.stop(id)
+        Live.sync(id)
         HalC2.ScheduledTasks.refresh_flow(id)
       end
 

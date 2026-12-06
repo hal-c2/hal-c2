@@ -276,6 +276,7 @@ defmodule HalC2.Flows.GitHubPoll do
              else: delivered
            ) do
         :ok ->
+          watch = checked(state.watches[key] || %{}, watch, events)
           if state.watches[key] != watch, do: Store.put_meta(@prefix <> key, JSON.encode!(watch))
 
           %{
@@ -298,6 +299,31 @@ defmodule HalC2.Flows.GitHubPoll do
         message = "Could not read #{repo["owner"]}/#{repo["name"]} on GitHub: #{reason}"
         %{state | errors: Map.put(state.errors, key, message)}
     end
+  end
+
+  # The watch a look taken whole leaves, stamped `checked` now if it read events
+  # or moved on: no later look delivers what this one did (`checked/0`).
+  defp checked(before, watch, events) do
+    checked =
+      if events != [] or Map.delete(before, "checked") != watch,
+        do: GitHubEvents.unix(now()),
+        else: before["checked"]
+
+    if checked, do: Map.put(watch, "checked", checked), else: watch
+  end
+
+  @doc """
+  When each watched repository's watch was last taken whole after reading
+  events or moving on, in unix seconds by repository key (nil for none yet). A
+  GitHub receipt written before it is of an event no later look delivers again,
+  so it may go (`HalC2.Flows.Live`); one after it is still needed, however old,
+  while a look keeps failing on the same events.
+  """
+  def checked do
+    for {meta, text} <- Store.metas(Store.path(), @prefix),
+        {:ok, %{} = watch} <- [JSON.decode(text)],
+        into: %{},
+        do: {String.replace_prefix(meta, @prefix, ""), watch["checked"]}
   end
 
   # Each event to each node armed before it whose settings hear it, until one is
@@ -329,13 +355,9 @@ defmodule HalC2.Flows.GitHubPoll do
       if Nodes.GitHub.hears?(config, event) do
         key = Nodes.GitHub.key(node_id, repo, event)
 
-        # A label put on as its item opened is the opening's, until that label
-        # was taken as one already (`Nodes.GitHub.opening/3`).
-        also =
-          case Nodes.GitHub.opening(node_id, repo, event) do
-            {opening, claim} -> if Live.receipt(flow_id, claim), do: [], else: [opening, claim]
-            nil -> []
-          end
+        # A label its item opened with answers the opening's run, once
+        # (`Nodes.GitHub.also/4`).
+        also = Nodes.GitHub.also(node_id, repo, event, &(Live.receipt(flow_id, &1) != nil))
 
         case fire(flow_id, %{
                node_id: node_id,
@@ -591,7 +613,11 @@ defmodule HalC2.Flows.GitHubPoll do
   # The pages of one feed's range: `{:ok, fresh rows, :done | {:more, page to
   # carry on from}, etag}`, at most `@max_pages` asked a look. Only a first page
   # is asked with the ETag of its last answer, for the same endpoint: a 304 says
-  # that page is the one already read, so nothing is new.
+  # that page is the one already read, so nothing is new. That holds only of a
+  # range read from page 1 whose reach ended there: a row coming in late on a
+  # later page, or one a range carried on from met on page 1 and left for the
+  # next look, changes nothing page 1 shows. Any other range keeps no ETag, so
+  # the next look reads page 1 whole.
   #
   # A new range reads from page 1. One carried on first finds where its unread
   # rows begin, because rows deleted above since the last look shift them up by
@@ -612,7 +638,7 @@ defmodule HalC2.Flows.GitHubPoll do
   # `left`: the pages this look may still ask, this one among them.
   defp back(walk, page, low, left, etag) do
     case fetch(walk, page, etag) do
-      {:ok, rows, etag} ->
+      {:ok, rows, _page_one} ->
         read? = Enum.any?(rows, &((row_id(walk.name, &1) || low - 1) >= low))
 
         cond do
@@ -649,7 +675,7 @@ defmodule HalC2.Flows.GitHubPoll do
         {:ok, all, :done, etag}
 
       Enum.all?(rows, &(not walk.fresh?.(&1) or walk.reach?.(&1))) ->
-        forward(walk, page + 1, limit, etag, all, rows)
+        forward(walk, page + 1, limit, if(page == 1, do: nil, else: etag), all, rows)
 
       true ->
         peek(walk, page + 1, rows, all, etag)

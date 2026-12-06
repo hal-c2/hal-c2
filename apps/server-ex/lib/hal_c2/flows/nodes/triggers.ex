@@ -441,26 +441,42 @@ defmodule HalC2.Flows.Nodes.GitHub do
   end
 
   @doc """
-  For a label put on within ten seconds of its item opening, `{opening, claim}`:
-  the opening's key, and the key that says this label was already taken as one
-  the item opened with. Nil for any other event.
+  The keys besides its own an event fires under (`HalC2.Flows.Live.fire/2`), with
+  `taken?` saying which keys already have a run.
 
   GitHub reports each label an item is opened with as put on, a second or two
-  after the opening, and nothing in the event tells it from a label put on
-  just after. So the first time each label is put on that soon counts as the
-  opening's: it answers the run the opening started, or starts the one the
-  opening then answers (`HalC2.Flows.Live.fire/2`), and leaves the claim. That
-  label put on again (taken off and put back) has its claim taken, and starts
-  its own run.
+  after the opening, and nothing in that event tells it from a label put on just
+  after. So an opening leaves a mark of each label its item carried, and a label
+  put on within ten seconds of the opening answers the opening's run only when
+  the opening carried it; one it did not is its own. Each label answers the
+  opening once: it leaves a claim, and the same label taken off and put on again
+  has its claim taken and starts its own run.
+
+  A label heard before its opening has no mark to go by: GitHub listed the item
+  opened between a look's asks of its issues and its issue events. Within the
+  ten seconds it counts as the opening's, and starts the run the opening then
+  answers; a later label stays its own, as the opening's mark says.
   """
-  def opening(node_id, repo, %{"kind" => "labelled", "number" => number} = event) do
-    if at_opening?(event) do
-      base = Enum.join(["github", node_id, repo["key"], number], ":")
-      {base <> ":opened", base <> ":opening:" <> to_string(event["label"])}
+  def also(node_id, repo, %{"kind" => "opened", "number" => number} = event, _taken?) do
+    mark = base(node_id, repo, number) <> ":with"
+    [mark | for(label <- event["item"]["labels"] || [], do: mark <> ":" <> to_string(label))]
+  end
+
+  def also(node_id, repo, %{"kind" => "labelled", "number" => number} = event, taken?) do
+    base = base(node_id, repo, number)
+    label = to_string(event["label"])
+    claim = base <> ":opening:" <> label
+
+    cond do
+      not at_opening?(event) or taken?.(claim) -> []
+      taken?.(base <> ":with") and not taken?.(base <> ":with:" <> label) -> []
+      true -> [base <> ":opened", claim]
     end
   end
 
-  def opening(_node_id, _repo, _event), do: nil
+  def also(_node_id, _repo, _event, _taken?), do: []
+
+  defp base(node_id, repo, number), do: Enum.join(["github", node_id, repo["key"], number], ":")
 
   @doc "The event in one line a person reads, as the run records and `text` gives."
   def text(%{"kind" => kind, "item" => item} = event) do
