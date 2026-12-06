@@ -104,6 +104,6 @@ chmod 0644 "$output/vmlinux" "$output/initramfs.cpio.gz" "$output/PACKAGES"
 (
   cd "$output"
   sha256sum cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz PACKAGES > SHA256SUMS
-  wc -c cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz > SIZES
+  wc -c cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz PACKAGES > SIZES
 )
 cat "$output/SIZES"
