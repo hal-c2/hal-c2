@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#1f1f1f"/>
+  <!-- A pointer for Cursor. -->
+  <path d="M22 16l22 14-10 3 6 13-5 2-6-13-7 8z" fill="#ffffff"/>
+</svg>

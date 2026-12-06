@@ -260,7 +260,7 @@ defmodule HalC2.Acp do
 
   @doc """
   Provider entries for one driver's instances, as that driver's own plugin
-  offers them (`HalC2.Plugins.Bundled.Grok`): the built-in instance named for
+  offers them (`HalC2.Plugins.Bundled.AcpAgent`): the built-in instance named for
   the driver and the instances settings add for it.
   """
   def entries_for(driver) do

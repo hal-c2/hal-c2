@@ -1,0 +1,38 @@
+# Sources:
+#   apps/server-ex/lib/hal_c2/plugins/bundled.ex (HalC2.Plugins.Bundled.AcpAgent and the stand-ins)
+#   apps/server-ex/lib/hal_c2/plugins.ex (provider/1 routes an instance to its driver's plugin)
+#   apps/server-ex/lib/hal_c2/orchestration.ex (runtime/1 runs a bundled plugin's agent on the core engine)
+#   plugins/cursor/plugin.json, plugins/cursor/mc/cursor.ex
+#
+# The MC scenarios run from apps/server-ex with
+#   mise exec -- mix features plugins/acp-provider-packages.feature
+
+Feature: The ACP providers ship as plugin packages
+  Cursor, Antigravity, Pi, Muse Code, OpenCode and the ACP registry each ship as a
+  bundled plugin package, as Grok does. The ACP engine and each agent's protocol
+  stay in the core; the package is what offers the provider. Instances saved
+  before the move keep working with their settings untouched, and with a package
+  off or absent its provider is not offered, its threads refuse a new turn naming
+  the missing provider, and nothing else changes.
+
+  @mc @plugin-cursor
+  Scenario: A Cursor instance saved before Cursor became a plugin keeps working
+    Given a "cursor" provider instance saved before its driver became a plugin
+    When the MC starts with the bundled plugin package "cursor"
+    Then the instance is offered with its settings as saved
+    And a new turn on the instance starts
+
+  @mc @plugin-cursor
+  Scenario: With the Cursor plugin absent, Cursor is not offered and nothing else changes
+    Given a "cursor" provider instance saved before its driver became a plugin
+    And an MC with no "cursor" plugin
+    Then the "cursor" driver is not offered as a provider
+    And a new turn on the instance is refused naming the missing provider
+    And Claude and Codex are still offered
+
+  @mc @plugin-cursor
+  Scenario: Turning the Cursor plugin off stops offering Cursor and nothing else
+    Given the bundled plugin package "cursor"
+    When the user disables the "cursor" plugin
+    Then the "cursor" driver is not offered as a provider
+    And Claude keeps working

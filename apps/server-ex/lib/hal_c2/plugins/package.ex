@@ -760,7 +760,10 @@ defmodule HalC2.Plugins.Package do
   # A package's provider declaration in the shape a bundled module's manifest
   # holds (`HalC2.Plugins.ProviderAdapter`): capability names HAL-C2 knows
   # become their atoms, the rest are left out rather than made into atoms.
-  defp provider_manifest(provider) do
+  # A bundled package's stand-in reads its own through this too
+  # (`HalC2.Plugins.Bundled.package_manifest/1`).
+  @doc false
+  def provider_manifest(provider) do
     known =
       Map.new(HalC2.Plugins.ProviderAdapter.capabilities(), &{Atom.to_string(&1), &1})
 

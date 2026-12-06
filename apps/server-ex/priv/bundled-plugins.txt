@@ -13,3 +13,4 @@ theme-editor
 cliproxyapi
 devices
 grok
+cursor

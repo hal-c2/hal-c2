@@ -1,0 +1,56 @@
+{
+  "id": "cursor",
+  "name": "Cursor",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Runs Cursor through the Cursor SDK (`@cursor/sdk`), which HAL-C2 starts behind ACP: sign in from Settings → Providers, or with `CURSOR_API_KEY` in the instance's environment. Cursor is off until you enable it in Settings → Providers, and turning this plugin off takes Cursor out without touching any other provider.",
+  "author": {
+    "name": "HAL-C2",
+    "url": "https://github.com/hal-c2/hal-c2"
+  },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/cursor",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "defaultEnabled": true,
+  "provider": {
+    "driver": "cursor",
+    "name": "Cursor",
+    "capabilities": [
+      "interrupt",
+      "rollback",
+      "approvals",
+      "plan_updates",
+      "model_switching",
+      "interaction_mode",
+      "native_sessions",
+      "sign_in"
+    ],
+    "defaultEnabled": false,
+    "instanceSettings": [
+      {
+        "key": "enabled",
+        "label": "enabled",
+        "type": "boolean",
+        "hidden": true
+      },
+      {
+        "key": "binaryPath",
+        "label": "binaryPath",
+        "type": "text",
+        "hidden": true
+      },
+      {
+        "key": "apiEndpoint",
+        "label": "apiEndpoint",
+        "type": "text",
+        "hidden": true
+      },
+      {
+        "key": "customModels",
+        "label": "customModels",
+        "type": "object",
+        "hidden": true
+      }
+    ]
+  }
+}

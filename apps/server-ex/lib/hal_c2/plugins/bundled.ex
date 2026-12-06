@@ -45,8 +45,16 @@ defmodule HalC2.Plugins.Bundled do
         __MODULE__.Codex,
         __MODULE__.Claude,
         __MODULE__.Grok,
+        __MODULE__.Cursor,
         __MODULE__.Acp
       ])
+
+  @doc """
+  The ACP agents with a package of their own (`HalC2.Plugins.Bundled.AcpAgent`),
+  whatever `modules/0` holds: each is served by its own plugin or, with that
+  off or absent, by nothing, never by the shared ACP adapter.
+  """
+  def agents, do: [__MODULE__.Grok, __MODULE__.Cursor]
 
   @doc "The ids of the bundled plugin packages, from `priv/bundled-plugins.txt`."
   def packages, do: Application.get_env(:hal_c2, :bundled_packages, @packages)
@@ -113,6 +121,21 @@ defmodule HalC2.Plugins.Bundled do
   @doc false
   def hidden(key, type \\ "object") do
     %{key: key, label: key, type: type, hidden: true}
+  end
+
+  # A bundled package's `plugin.json` as its stand-in module's manifest
+  # (`HalC2.Plugins.Bundled.AcpAgent`): versioned with the MC, as every bundled
+  # module is, and declaring what the package declares.
+  @doc false
+  def package_manifest(json) do
+    %{
+      id: json["id"],
+      name: json["name"],
+      version: HalC2.Upgrade.version(),
+      api_version: HalC2.Plugins.api_version(),
+      settings: [],
+      provider: HalC2.Plugins.Package.provider_manifest(json["provider"])
+    }
   end
 end
 
@@ -274,57 +297,79 @@ defmodule HalC2.Plugins.Bundled.Claude do
       )
 end
 
-defmodule HalC2.Plugins.Bundled.Grok do
+defmodule HalC2.Plugins.Bundled.AcpAgent do
   @moduledoc """
-  Grok (`grok agent stdio`, over ACP) as a bundled provider plugin. Its
-  package is `plugins/grok` in the repository (in `priv/bundled-plugins.txt`):
-  the same adapter, manifest and fields, which replaces this module under
-  the id `grok` wherever the package is staged. The ACP engine that runs it
-  (`HalC2.Acp`) stays in core; this plugin is what offers Grok, so with it
-  off or absent no Grok provider is listed and nothing else changes.
+  The stand-in for an ACP agent's bundled package (`plugins/<id>`, listed in
+  `priv/bundled-plugins.txt`): the same id, manifest and adapter, so the agent
+  is offered wherever the package is not staged, and a staged package replaces
+  it under the same id, as a plugin file replaces a bundled one. The manifest
+  is the package's own `plugin.json`, read when the MC is built, so the fields
+  are declared once.
+
+  The engine that runs the agent stays in core (`runtime`: `HalC2.Acp`, or
+  Pi's and Muse's own protocols), and the orchestration runs a bundled ACP
+  agent's turns on it directly (`HalC2.Orchestration.runtime/1`). The plugin
+  is what offers the agent: with it off or absent, the agent's provider is not
+  listed and its threads refuse a new turn naming it.
+
+  It does not implement `await_background/3` (`hal_c2_background_wait` answers
+  unsupported for every ACP agent), so their background commands and monitors
+  never hold a thread Working or block settlement; only their subagents do.
+  The work still counts in `runningBackgroundTasks` for idle release and
+  recovery.
+
+      use HalC2.Plugins.Bundled.AcpAgent, id: "cursor", runtime: HalC2.Acp.ThreadRuntime
   """
-  @behaviour HalC2.Plugins.ProviderAdapter
-  alias HalC2.Acp.ThreadRuntime
-  alias HalC2.Plugins.Bundled
 
-  @impl true
-  def manifest,
-    do:
-      Bundled.manifest(
-        "grok",
-        "Grok",
-        "grok",
-        ~w(interrupt rollback approvals plan_updates model_switching interaction_mode native_sessions sign_in text_generation)a,
-        # Off by default, as Grok has always been: users opt in from Settings.
-        default_enabled: false,
-        instance_settings: [
-          Bundled.binary_path("Path to the Grok CLI binary.", "grok", 0),
-          Bundled.hidden("enabled", "boolean"),
-          Bundled.hidden("customModels")
-        ]
-      )
+  defmacro __using__(opts) do
+    id = Keyword.fetch!(opts, :id)
+    runtime = Keyword.fetch!(opts, :runtime)
 
-  @impl true
-  defdelegate start_turn(thread_id, turn), to: ThreadRuntime
-  @impl true
-  defdelegate interrupt(thread_id, run_id), to: ThreadRuntime
-  @impl true
-  defdelegate steer(thread_id, run_id, text), to: ThreadRuntime
-  @impl true
-  defdelegate respond(thread_id, request_id, response), to: ThreadRuntime
-  @impl true
-  defdelegate rollback(thread_id, plan), to: ThreadRuntime
+    quote bind_quoted: [id: id, runtime: runtime] do
+      @behaviour HalC2.Plugins.ProviderAdapter
 
-  @impl true
-  def providers(_settings), do: HalC2.Acp.entries_for("grok")
+      @package_json Path.expand("../../../../../plugins/#{id}/plugin.json", __DIR__)
+      @external_resource @package_json
+      @package @package_json |> File.read!() |> JSON.decode!()
+      @driver @package["provider"]["driver"]
+      @runtime runtime
+
+      @impl true
+      def manifest, do: HalC2.Plugins.Bundled.package_manifest(@package)
+
+      @impl true
+      def start_turn(thread_id, turn), do: @runtime.start_turn(thread_id, turn)
+      @impl true
+      def interrupt(thread_id, run_id), do: @runtime.interrupt(thread_id, run_id)
+      @impl true
+      def steer(thread_id, run_id, text), do: @runtime.steer(thread_id, run_id, text)
+      @impl true
+      def respond(thread_id, request_id, response),
+        do: @runtime.respond(thread_id, request_id, response)
+
+      @impl true
+      def rollback(thread_id, plan), do: @runtime.rollback(thread_id, plan)
+
+      @impl true
+      def providers(_settings), do: HalC2.Acp.entries_for(@driver)
+    end
+  end
+end
+
+defmodule HalC2.Plugins.Bundled.Grok do
+  @moduledoc "Grok's stand-in for its package `plugins/grok` (`HalC2.Plugins.Bundled.AcpAgent`)."
+  use HalC2.Plugins.Bundled.AcpAgent, id: "grok", runtime: HalC2.Acp.ThreadRuntime
+end
+
+defmodule HalC2.Plugins.Bundled.Cursor do
+  @moduledoc "Cursor's stand-in for its package `plugins/cursor` (`HalC2.Plugins.Bundled.AcpAgent`)."
+  use HalC2.Plugins.Bundled.AcpAgent, id: "cursor", runtime: HalC2.Acp.ThreadRuntime
 end
 
 defmodule HalC2.Plugins.Bundled.Acp do
   @moduledoc """
-  The ACP agents with no package of their own yet (`HalC2.Acp`): the built-in
-  OpenCode, Cursor, Pi, Muse and Antigravity, and those added from the ACP
-  registry, which need no plugin of their own. Grok has its own plugin
-  (`HalC2.Plugins.Bundled.Grok`), so it is not offered from here.
+  The ACP agents with no package of their own yet (`HalC2.Acp`). One with a
+  package (`HalC2.Plugins.Bundled.AcpAgent`) is offered by it, not from here.
 
   It does not implement `await_background/3` (`hal_c2_background_wait` answers
   unsupported for every ACP agent), so their background commands and monitors
@@ -347,12 +392,6 @@ defmodule HalC2.Plugins.Bundled.Acp do
         instance_settings_by_driver: %{
           # Each of these moves into its driver's own package in wave 2 of the
           # plugin moves; until then the fields live here, with their driver.
-          "cursor" => [
-            Bundled.hidden("enabled", "boolean"),
-            Bundled.hidden("binaryPath", "text"),
-            Bundled.hidden("apiEndpoint", "text"),
-            Bundled.hidden("customModels")
-          ],
           "antigravity" => [
             %{
               key: "authMethod",
@@ -515,7 +554,8 @@ defmodule HalC2.Plugins.Bundled.Acp do
   defdelegate rollback(thread_id, plan), to: ThreadRuntime
 
   @impl true
-  # Grok is offered by its own plugin, never from here.
-  def providers(_settings),
-    do: Enum.reject(HalC2.Acp.entries(), &(&1["driver"] == "grok"))
+  def providers(_settings) do
+    own = for module <- Bundled.agents(), do: module.manifest()[:provider][:driver]
+    Enum.reject(HalC2.Acp.entries(), &(&1["driver"] in own))
+  end
 end

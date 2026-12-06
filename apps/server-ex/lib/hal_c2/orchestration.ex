@@ -2907,11 +2907,21 @@ defmodule HalC2.Orchestration do
   @doc "The runtime (a `HalC2.Plugins.ProviderAdapter`) for a provider instance."
   def runtime(instance) do
     case is_binary(instance) && HalC2.Plugins.provider(instance) do
-      # The bundled ACP plugin serves Pi and Muse too, but each runs its own protocol.
-      {:ok, _driver, HalC2.Plugins.Bundled.Acp} -> builtin_runtime(instance)
-      {:ok, _driver, module} -> module
-      _ -> builtin_runtime(instance)
+      {:ok, _driver, module} ->
+        if core_agent?(instance), do: builtin_runtime(instance), else: module
+
+      _ ->
+        builtin_runtime(instance)
     end
+  end
+
+  # A bundled plugin offers an ACP agent (`HalC2.Plugins.Bundled.AcpAgent`), but
+  # the agent runs on the core's engine for it (ACP, or Pi's and Muse's own
+  # protocols), which the sandbox, session release and provider commands here
+  # know by name. A plugin of someone else's that claims the driver runs its own.
+  defp core_agent?(instance) do
+    driver = HalC2.Acp.driver(instance)
+    driver != nil and HalC2.Plugins.declared(driver) == nil
   end
 
   defp builtin_runtime("claudeAgent"), do: HalC2.Claude.ThreadRuntime

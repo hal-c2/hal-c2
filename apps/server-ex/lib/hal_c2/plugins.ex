@@ -835,13 +835,13 @@ defmodule HalC2.Plugins do
     end
   end
 
-  # Whether a bundled provider other than the shared ACP adapter serves
-  # `driver`: the drivers the ACP runtime knows are the bundled ones, so a
-  # bundled manifest claiming one is the whole claim there is to check.
+  # Whether an ACP agent with a package of its own serves `driver`, whether
+  # or not its plugin is running here: the drivers the ACP runtime knows are
+  # the bundled ones, so a bundled manifest claiming one is the whole claim
+  # there is to check.
   defp claimed_driver?(driver) when is_binary(driver) do
-    Enum.any?(HalC2.Plugins.Bundled.modules(), fn module ->
-      module != HalC2.Plugins.Bundled.Acp and
-        to_string(module.manifest()[:provider][:driver] || "") == driver
+    Enum.any?(HalC2.Plugins.Bundled.agents(), fn module ->
+      to_string(module.manifest()[:provider][:driver] || "") == driver
     end)
   rescue
     _ -> false
