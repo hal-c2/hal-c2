@@ -895,6 +895,11 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
     context
   end
 
+  step "no provider plugin runs", context do
+    assert HalC2.Plugins.provider(context.instance) == :none
+    context
+  end
+
   step "the user sends a message in that thread", context do
     {reply, context} = World.dispatch(context, Turns.message(context.thread, "m1", "carry on"))
     Map.put(context, :reply, reply)

@@ -103,6 +103,17 @@ Feature: Agent providers are plugins
     And no other provider started the turn
 
   @mc
+  Scenario: A message queued before the last provider plugin went away fails when it comes up
+    Given an MC with no provider plugins installed
+    And a thread that used the instance "acme_work"
+    And a message waiting in that thread's queue
+    And the plugin behind "acme_work" has been removed
+    And no provider plugin runs
+    When the thread's queue comes up
+    Then the queued message fails naming the missing provider
+    And no other provider started the turn
+
+  @mc
   Scenario: Removing a provider plugin leaves its threads readable
     Given threads in "shop" that ran on "acme"
     When the user removes the "acme" plugin

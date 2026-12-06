@@ -1768,8 +1768,9 @@ defmodule HalC2.Orchestration do
         HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", off(reason))
 
       # A turn queued while its provider's plugin was there, coming up after the
-      # plugin was turned off or removed: no other runtime stands in for it.
-      match?({:missing, _driver}, HalC2.Plugins.provider(turn.ids.instance)) ->
+      # plugin was turned off or removed (`:none` when it was the last one): no
+      # other runtime stands in for it.
+      provider_gone?(turn.ids.instance) ->
         HalC2.Orchestration.TurnWriter.abandon(
           thread_id,
           turn.ids.run,
@@ -5460,6 +5461,16 @@ defmodule HalC2.Orchestration do
 
       true ->
         unavailable(instance)
+    end
+  end
+
+  # The instance's provider plugin is not running, or no provider plugin is; nil
+  # (the plugin host is not running) keeps the MC's built-in routing.
+  defp provider_gone?(instance) do
+    case HalC2.Plugins.provider(instance) do
+      {:missing, _driver} -> true
+      :none -> true
+      _ -> false
     end
   end
 
