@@ -46,11 +46,14 @@ defmodule HalC2.ThreadMoveTest do
     :ok = GenServer.call(HalC2.ThreadMove, {:watch, mover, id, "move-1"})
     assert {:ok, "files"} = HalC2.ThreadMove.read(carried, 0, 5)
 
-    # A kill is a signal, not a call: wait for the mover to be dead, so its `:DOWN` has
-    # reached ThreadMove and is handled before the state call below is answered.
-    dead = Process.monitor(mover)
+    # A kill is a signal, not a call, and Erlang orders signals only per sender: the test
+    # learns ThreadMove has the mover's `:DOWN` by tracing what ThreadMove receives. The
+    # state call is then queued behind that `:DOWN`, so it is handled first.
+    thread_move = Process.whereis(HalC2.ThreadMove)
+    :erlang.trace(thread_move, true, [:receive, {:tracer, self()}])
     Process.exit(mover, :kill)
-    assert_receive {:DOWN, ^dead, :process, ^mover, :killed}
+    assert_receive {:trace, ^thread_move, :receive, {:DOWN, _, :process, ^mover, :killed}}, 30_000
+    :erlang.trace(thread_move, false, [:receive])
     :sys.get_state(HalC2.ThreadMove)
 
     assert_raise ArgumentError, fn -> HalC2.ThreadMove.read(carried, 0, 5) end
