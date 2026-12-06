@@ -303,8 +303,9 @@ defmodule HalC2.Plugins.Bundled.AcpAgent do
   The engine that runs the agent stays in core (`runtime`: `HalC2.Acp`, or
   Pi's and Muse's own protocols), and the orchestration runs a bundled ACP
   agent's turns on it directly (`HalC2.Orchestration.runtime/1`). The plugin
-  is what offers the agent: with it off or absent, the agent's provider is not
-  listed and its threads refuse a new turn naming it.
+  is what offers the agent: with it off or absent, the agent is not offered, a
+  configured instance is listed as unavailable, and its threads refuse a new
+  turn naming it.
 
   It does not implement `await_background/3` (`hal_c2_background_wait` answers
   unsupported for every ACP agent), so their background commands and monitors

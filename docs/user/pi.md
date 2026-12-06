@@ -4,7 +4,7 @@ HAL-C2 can use your existing Pi coding agent installation while keeping Pi's mod
 extensions, skills, context files, and native session history.
 
 Pi runs as the `pi` plugin, which ships with HAL-C2. Turning that plugin off
-in Settings → Plugins takes Pi out of every provider and model list. Threads
+in Settings → Plugins takes Pi out of every model list, and an instance you set up stays in Settings → Providers marked unavailable. Threads
 that ran on Pi stay readable, and sending in one is refused naming the missing
 provider until you turn the plugin back on or switch the thread to another
 provider. Its instances keep their settings, so they come back as they were.

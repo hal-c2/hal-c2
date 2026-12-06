@@ -6,8 +6,7 @@ own models, tools, and sign-in, while HAL-C2 provides projects, threads, checkpo
 delegation.
 
 Registry agents run through the `acp-registry` plugin, which ships with HAL-C2
-and is on by default. Turning that plugin off in Settings → Plugins takes every
-registry agent out of the provider and model lists. Threads that ran on one
+and is on by default. Turning that plugin off in Settings → Plugins takes every registry agent out of the model lists, and the agents you added stay in Settings → Providers marked unavailable. Threads that ran on one
 stay readable, and sending in one is refused naming the missing provider until
 you turn the plugin back on or switch the thread to another provider. The
 agents you added keep their settings, so they come back as they were.

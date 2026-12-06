@@ -11,8 +11,7 @@ scenario, is in
 
 It is a bundled MC plugin package: it ships with HAL-C2, and copying the
 folder into an MC's `plugins` folder replaces the bundled copy. Turning it off
-takes every registry agent out of Settings → Providers and out of every model
-picker; their threads stay readable, and a new turn in one is refused
+takes every registry agent out of every model picker and leaves the agents you added in Settings → Providers marked unavailable; their threads stay readable, and a new turn in one is refused
 naming the missing provider.
 
 ## The package

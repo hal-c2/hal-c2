@@ -10,8 +10,7 @@ by scenario, is in
 
 It is a bundled MC plugin package: it ships with HAL-C2, and copying the
 folder into an MC's `plugins` folder replaces the bundled copy (how the Grok
-adapter is updated without a new MC version). Turning it off takes Grok out
-of Settings → Providers and out of every model picker; its threads stay
+adapter is updated without a new MC version). Turning it off takes Grok out of every model picker and leaves a configured instance in Settings → Providers marked unavailable; its threads stay
 readable, and a new turn in one is refused naming the missing provider.
 
 ## The package
