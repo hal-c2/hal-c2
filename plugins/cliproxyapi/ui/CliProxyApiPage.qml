@@ -9,14 +9,15 @@ import HalC2.Bricks
 // its key, an update out) with a Retry, the provider instances the plugin keeps
 // with an Add back for one the user deleted, the accounts signed in to it (sign in
 // to Claude or Codex, switch one off, remove it), what each account and model used,
-// the upstream API keys (masked, added and removed here) and the proxy's log.
+// the upstream API keys (masked, added and removed here), the usage limit hubs
+// whose pooled accounts join Limits, and the proxy's log.
 //
 // Signing in works from any device: the page shows the address to open, and the
 // browser ends on a localhost page that only loads on the MC's machine. The user
 // pastes that page's address back here, and the MC hands it to the proxy.
 //
-// Follows the plugin's `status`, `accounts`, `usage`, `keys` and `logs` topics,
-// asked once by `status` and then pushed as they change; it never polls.
+// Follows the plugin's `status`, `accounts`, `usage`, `keys`, `hubs` and `logs`
+// topics, asked once by `status` and then pushed as they change; it never polls.
 Item {
     id: page
 
@@ -29,6 +30,7 @@ Item {
     property var usage: []
     property string usageNote: ""
     property var keys: []
+    property var hubs: []
     property var logs: []
     property string refusal: ""
 
@@ -56,6 +58,7 @@ Item {
         page.usage = [];
         page.usageNote = "";
         page.keys = [];
+        page.hubs = [];
         page.logs = [];
         page.refusal = "";
         // Typed for the environment just left: a key or sign-in address for it must
@@ -63,6 +66,15 @@ Item {
         apiKey.clear();
         baseUrl.clear();
         address.clear();
+        // An open hub dialog holds the old environment's typed key (or hub)
+        // too: accepting it now would send it to this environment.
+        addHubDialog.close();
+        hubUrl.clear();
+        hubKey.clear();
+        hubLabel.clear();
+        removeHubDialog.close();
+        removeHubDialog.hubId = "";
+        removeHubDialog.label = "";
         if (page.environment.length === 0)
             return;
         const environment = page.environment;
@@ -76,7 +88,7 @@ Item {
             }, environment), page.plugin.watch("usage", value => {
                 page.usage = value?.rows ?? [];
                 page.usageNote = value?.note ?? "";
-            }, environment), page.plugin.watch("keys", value => page.keys = value?.keys ?? [], environment), page.plugin.watch("logs", value => page.logs = value?.lines ?? [], environment)];
+            }, environment), page.plugin.watch("keys", value => page.keys = value?.keys ?? [], environment), page.plugin.watch("hubs", value => page.hubs = value?.hubs ?? [], environment), page.plugin.watch("logs", value => page.logs = value?.lines ?? [], environment)];
     }
 
     // The answer of `status`, `refresh`, `retry` and `addInstance`: everything the page shows.
@@ -89,6 +101,7 @@ Item {
         page.usage = view.usage ?? [];
         page.usageNote = view.usageNote ?? "";
         page.keys = view.keys ?? [];
+        page.hubs = view.hubs ?? [];
         page.logs = view.logs ?? [];
     }
 
@@ -162,6 +175,10 @@ Item {
 
     function tokens(count) {
         return count >= 1000000 ? qsTr("%1M").arg((count / 1000000).toFixed(1)) : count >= 1000 ? qsTr("%1k").arg((count / 1000).toFixed(1)) : String(count);
+    }
+
+    function hubLine(hub) {
+        return [qsTr("CLI Proxy"), hub.enabled ? "" : qsTr("Disabled"), hub.url].filter(part => part.length > 0).join(" · ");
     }
 
     function environmentLabel(environment) {
@@ -643,6 +660,90 @@ Item {
                 }
             }
 
+            // --- usage limit hubs ---
+            Rule {}
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                Heading {
+                    text: qsTr("Usage limit hubs")
+                }
+
+                ShellButton {
+                    objectName: "cliproxyapiAddHub"
+                    text: qsTr("Add hub")
+                    onClicked: addHubDialog.open()
+                }
+            }
+
+            Note {
+                text: qsTr("A hub pools many provider accounts. Its accounts' limits appear in Limits next to the providers on %1. The management key is kept on that machine and never shown again.").arg(page.environmentLabel(page.environment))
+            }
+
+            Note {
+                objectName: "cliproxyapiNoHubs"
+                visible: page.hubs.length === 0
+                text: qsTr("No usage providers configured.")
+            }
+
+            Repeater {
+                model: page.hubs
+
+                delegate: RowLayout {
+                    id: hub
+
+                    required property var modelData
+
+                    objectName: "cliproxyapiHub:" + modelData.id
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Text {
+                            objectName: "cliproxyapiHubLabel:" + hub.modelData.id
+                            Layout.fillWidth: true
+                            text: hub.modelData.label
+                            color: page.foreground
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: Font.Medium
+                            textFormat: Text.PlainText
+                        }
+
+                        Note {
+                            text: page.hubLine(hub.modelData)
+                        }
+                    }
+
+                    ShellButton {
+                        objectName: "cliproxyapiHubToggle:" + hub.modelData.id
+                        subtle: true
+                        text: hub.modelData.enabled ? qsTr("Switch off") : qsTr("Switch on")
+                        onClicked: page.start("toggleHub", {
+                            id: hub.modelData.id,
+                            enabled: !hub.modelData.enabled
+                        }, result => page.take(result))
+                    }
+
+                    ShellButton {
+                        objectName: "cliproxyapiHubRemove:" + hub.modelData.id
+                        subtle: true
+                        destructive: true
+                        text: qsTr("Remove")
+                        onClicked: {
+                            removeHubDialog.hubId = hub.modelData.id;
+                            removeHubDialog.label = hub.modelData.label;
+                            removeHubDialog.open();
+                        }
+                    }
+                }
+            }
+
             // --- the log ---
             Rule {}
 
@@ -672,6 +773,178 @@ Item {
                 font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
                 font.pixelSize: Theme.type.caption.size
                 textFormat: Text.PlainText
+            }
+        }
+    }
+
+    component HubDialog: Dialog {
+        id: hubDialog
+
+        parent: Overlay.overlay
+        modal: true
+        anchors.centerIn: parent
+        scale: Shell.state.layout?.zoom ?? 1
+        transformOrigin: Item.TopLeft
+        width: Math.min(460, (parent?.width ?? 492) / scale - 32)
+        padding: Theme.space.xl
+
+        Overlay.modal: ShellScrim {}
+        background: ShellPopoverSurface {}
+        header: Label {
+            text: hubDialog.title
+            padding: Theme.space.xl
+            bottomPadding: Theme.space.xs
+            font.pixelSize: Theme.type.title.size
+            font.weight: Font.DemiBold
+            color: page.foreground
+            elide: Text.ElideRight
+        }
+    }
+
+    // A URL and a management key are needed; the text is trimmed as it is sent.
+    HubDialog {
+        id: addHubDialog
+
+        readonly property bool complete: hubUrl.text.trim().length > 0 && hubKey.text.trim().length > 0
+
+        objectName: "cliproxyapiAddHubDialog"
+        title: qsTr("Add a CLIProxyAPI hub")
+        onAboutToShow: {
+            hubUrl.clear();
+            hubKey.clear();
+            hubLabel.clear();
+        }
+        onAccepted: page.start("addHub", {
+            url: hubUrl.text.trim(),
+            key: hubKey.text.trim(),
+            label: hubLabel.text.trim()
+        }, result => page.take(result))
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space.sm
+
+            Note {
+                text: qsTr("Shows the quota of every account the hub pools, next to the providers on %1. The management key stays on that machine.").arg(page.environmentLabel(page.environment))
+            }
+
+            Label {
+                text: qsTr("Hub URL")
+                color: page.foreground
+                font.pixelSize: Theme.type.body.size
+            }
+
+            ShellTextField {
+                id: hubUrl
+
+                objectName: "cliproxyapiHubUrl"
+                Layout.fillWidth: true
+                placeholderText: "https://hub.example.ts.net:8318"
+                Accessible.name: qsTr("Hub URL")
+                onAccepted: if (addHubDialog.complete)
+                    addHubDialog.accept()
+            }
+
+            Label {
+                text: qsTr("Management key")
+                color: page.foreground
+                font.pixelSize: Theme.type.body.size
+            }
+
+            ShellTextField {
+                id: hubKey
+
+                objectName: "cliproxyapiHubKey"
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                Accessible.name: qsTr("Management key")
+                onAccepted: if (addHubDialog.complete)
+                    addHubDialog.accept()
+            }
+
+            Label {
+                text: qsTr("Label (optional)")
+                color: page.foreground
+                font.pixelSize: Theme.type.body.size
+            }
+
+            ShellTextField {
+                id: hubLabel
+
+                objectName: "cliproxyapiHubLabel"
+                Layout.fillWidth: true
+                placeholderText: qsTr("Defaults to the hub's host name")
+                Accessible.name: qsTr("Hub label")
+                onAccepted: if (addHubDialog.complete)
+                    addHubDialog.accept()
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Theme.space.xs
+                spacing: Theme.space.sm
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                ShellButton {
+                    objectName: "cliproxyapiAddHubCancel"
+                    subtle: true
+                    text: qsTr("Cancel")
+                    onClicked: addHubDialog.reject()
+                }
+
+                ShellButton {
+                    objectName: "cliproxyapiAddHubConfirm"
+                    primary: true
+                    enabled: addHubDialog.complete
+                    text: qsTr("Add hub")
+                    onClicked: addHubDialog.accept()
+                }
+            }
+        }
+    }
+
+    HubDialog {
+        id: removeHubDialog
+
+        property string hubId
+        property string label
+
+        objectName: "cliproxyapiRemoveHubDialog"
+        title: qsTr("Remove %1?").arg(label)
+        onAccepted: page.start("removeHub", {
+            id: hubId
+        }, result => page.take(result))
+
+        contentItem: ColumnLayout {
+            spacing: Theme.space.md
+
+            Note {
+                text: qsTr("Its management key is deleted from this machine. Its accounts leave Limits; the hub itself is untouched. Add it again with the URL and key to bring them back.")
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space.sm
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                ShellButton {
+                    objectName: "cliproxyapiRemoveHubCancel"
+                    subtle: true
+                    text: qsTr("Cancel")
+                    onClicked: removeHubDialog.reject()
+                }
+
+                ShellButton {
+                    objectName: "cliproxyapiRemoveHubConfirm"
+                    destructive: true
+                    text: qsTr("Remove hub")
+                    onClicked: removeHubDialog.accept()
+                }
             }
         }
     }

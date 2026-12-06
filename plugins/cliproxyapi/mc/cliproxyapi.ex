@@ -16,8 +16,9 @@ defmodule HalC2Plugins.CliProxyApi do
 
   Everything it keeps is in the plugin's data folder: the management secret and the
   client key agents use (`0600`), the config it starts the proxy with, the port it
-  picked, the accounts (`auths/`), the downloaded release, the usage and its ledger of
-  instances.
+  picked, the accounts (`auths/`), the downloaded release, the usage, its ledger of
+  instances, and its hubs (`hubs.json` and their keys), whose pooled accounts it
+  reports to Limits as a usage limit source (`UsageLimits`).
 
   Each MC on a machine runs a proxy of its own, so the port is the MC's: without one
   in the settings, the plugin picks a free one on 127.0.0.1 once and keeps it in
@@ -28,10 +29,12 @@ defmodule HalC2Plugins.CliProxyApi do
   """
 
   use GenServer
-  @behaviour HalC2.Plugins.Extension
+  @behaviour HalC2.Plugins.Kind
+  @behaviour HalC2.Plugins.Extension.Own
+  @behaviour HalC2.Plugins.UsageLimitSource.Own
 
   alias HalC2.Plugins.Host
-  alias HalC2Plugins.CliProxyApi.{Api, Instances, Proxy, Release, Usage}
+  alias HalC2Plugins.CliProxyApi.{Api, Hubs, Instances, Proxy, Release, Usage, UsageLimits}
 
   @id "cliproxyapi"
   @drain_ms 15_000
@@ -44,7 +47,7 @@ defmodule HalC2Plugins.CliProxyApi do
 
   @settings Module.concat(__MODULE__, Settings)
 
-  @impl HalC2.Plugins.Extension
+  @impl HalC2.Plugins.Kind
   def start_link(settings) do
     Supervisor.start_link(
       [
@@ -58,13 +61,13 @@ defmodule HalC2Plugins.CliProxyApi do
 
   # The host calls this from its own server: hand the settings over and return. The
   # Agent keeps them for this server started again after a crash.
-  @impl HalC2.Plugins.Extension
+  @impl HalC2.Plugins.Kind
   def settings_changed(_pid, settings, _old) do
     Agent.update(@settings, fn _ -> settings end)
     GenServer.cast(__MODULE__, {:settings, settings})
   end
 
-  @impl HalC2.Plugins.Extension
+  @impl HalC2.Plugins.Kind
   def validate_settings(settings) do
     port = settings["port"]
     url = String.trim(settings["url"] || "")
@@ -96,14 +99,33 @@ defmodule HalC2Plugins.CliProxyApi do
     end
   end
 
-  @impl HalC2.Plugins.Extension
+  @impl HalC2.Plugins.Extension.Own
   def call(method, input, _context),
     do: GenServer.call(__MODULE__, {:call, method, input || %{}}, 30_000)
+
+  # The hubs' pooled accounts, read from the plugin's own ledger each time:
+  # the aggregator calls this in its process, not through this server, and
+  # may ask before this server first ran, so legacy hubs are adopted here too.
+  @impl HalC2.Plugins.UsageLimitSource.Own
+  def usage_limit_sources(settings) do
+    dir = Host.data_dir(@id)
+    Hubs.migrate_legacy(dir, settings)
+    {:ok, UsageLimits.sources(dir)}
+  end
+
+  @impl HalC2.Plugins.UsageLimitSource.Own
+  def consume_reset_credit(source_id, account_id, credit_id, settings) do
+    dir = Host.data_dir(@id)
+    Hubs.migrate_legacy(dir, settings)
+    UsageLimits.consume_source(dir, source_id, account_id, credit_id)
+  end
 
   @impl GenServer
   def init(nil) do
     Process.flag(:trap_exit, true)
     dir = Host.data_dir(@id)
+    # Hubs configured in core settings before they moved here, adopted once.
+    Hubs.migrate_legacy(dir, Agent.get(@settings, & &1))
 
     state = %{
       settings: Agent.get(@settings, & &1),
@@ -111,6 +133,7 @@ defmodule HalC2Plugins.CliProxyApi do
       management: secret(dir, "management.key", ""),
       client: secret(dir, "client.key", "hal-c2-"),
       ledger: read_json(dir, "providers.json", %{}),
+      hubs: Hubs.list(dir),
       # The port when the settings name none (`auto_port/1`), and whether it was picked
       # again since the proxy last answered: a second taken port is not chased.
       auto_port: auto_port(dir),
@@ -357,6 +380,29 @@ defmodule HalC2Plugins.CliProxyApi do
     end)
   end
 
+  defp handle("addHub", input, state) do
+    case Hubs.add(state.dir, input) do
+      {:ok, _hub} ->
+        state = hubs_changed(state)
+        {:ok, view(state), state}
+
+      {:error, message} ->
+        {:error, message, state}
+    end
+  end
+
+  defp handle("removeHub", %{"id" => id}, state) when is_binary(id) do
+    Hubs.remove(state.dir, id)
+    state = hubs_changed(state)
+    {:ok, view(state), state}
+  end
+
+  defp handle("toggleHub", %{"id" => id, "enabled" => enabled}, state) when is_binary(id) do
+    Hubs.set_enabled(state.dir, id, enabled == true)
+    state = hubs_changed(state)
+    {:ok, view(state), state}
+  end
+
   defp handle("clearLogs", _input, state) do
     with {:ok, conn} <- usable(state),
          {:ok, _, _} <- api(state, Api.delete(conn, "/observability/logs")) do
@@ -366,6 +412,13 @@ defmodule HalC2Plugins.CliProxyApi do
 
   defp handle(method, _input, state),
     do: {:error, "CLIProxyAPI has no method #{method} taking that input.", state}
+
+  # The ledger is the state; Limits reads it again now rather than at the
+  # next health check.
+  defp hubs_changed(state) do
+    Host.usage_limit_sources_changed(@id)
+    %{state | hubs: Hubs.list(state.dir)}
+  end
 
   # --- the proxy ---
 
@@ -771,6 +824,7 @@ defmodule HalC2Plugins.CliProxyApi do
   # plugin's client key: the next drain checks its access keys afresh.
   defp refused(state, :down, message),
     do: %{state | answering: false, unreachable: message, allowed: false}
+
   defp refused(state, _kind, message), do: %{state | error: message}
 
   defp usable(%{blocked: blocked} = state) when blocked != nil,
@@ -862,10 +916,17 @@ defmodule HalC2Plugins.CliProxyApi do
         ledger =
           Enum.reduce(state.ledger, %{}, fn {name, entry}, ledger ->
             cond do
-              entry["state"] == "dismissed" -> Map.put(ledger, name, entry)
-              Map.has_key?(failed, name) -> Map.put(ledger, name, entry)
-              name not in present and name not in released -> Map.put(ledger, name, %{"state" => "dismissed"})
-              true -> ledger
+              entry["state"] == "dismissed" ->
+                Map.put(ledger, name, entry)
+
+              Map.has_key?(failed, name) ->
+                Map.put(ledger, name, entry)
+
+              name not in present and name not in released ->
+                Map.put(ledger, name, %{"state" => "dismissed"})
+
+              true ->
+                ledger
             end
           end)
 
@@ -933,7 +994,8 @@ defmodule HalC2Plugins.CliProxyApi do
       "accounts" => %{"accounts" => state.accounts, "signIn" => state.sign_in},
       "usage" => %{"rows" => usage_rows(state), "days" => @usage_days, "note" => state.usage_note},
       "logs" => %{"lines" => state.logs},
-      "keys" => %{"keys" => state.keys}
+      "keys" => %{"keys" => state.keys},
+      "hubs" => %{"hubs" => hub_rows(state)}
     }
 
     Enum.reduce(views, state, fn {topic, value}, state ->
@@ -954,8 +1016,22 @@ defmodule HalC2Plugins.CliProxyApi do
       "usage" => usage_rows(state),
       "usageNote" => state.usage_note,
       "logs" => state.logs,
-      "keys" => state.keys
+      "keys" => state.keys,
+      "hubs" => hub_rows(state)
     }
+  end
+
+  # What the page lists: the display label is the one Limits shows, and no
+  # key ever crosses to a client.
+  defp hub_rows(state) do
+    for hub <- state.hubs do
+      %{
+        "id" => hub["id"],
+        "label" => UsageLimits.label(hub),
+        "url" => hub["url"],
+        "enabled" => hub["enabled"] != false
+      }
+    end
   end
 
   defp usage_rows(state) do
@@ -1005,13 +1081,26 @@ defmodule HalC2Plugins.CliProxyApi do
   # validated, and the plugin does not know where the instance stands.
   defp instance_status(state, name) do
     cond do
-      state.ledger[name]["state"] == "dismissed" -> {"dismissed", nil}
-      state.unlisted -> {"unknown", state.unlisted}
-      state.invalid != nil and Map.has_key?(state.taken, name) -> {"remove_failed", state.taken[name]}
-      state.invalid -> {"withheld", state.invalid}
-      Map.has_key?(state.taken, name) -> {"taken", state.taken[name]}
-      state.ledger[name]["state"] == "created" -> {"added", nil}
-      true -> {"unknown", nil}
+      state.ledger[name]["state"] == "dismissed" ->
+        {"dismissed", nil}
+
+      state.unlisted ->
+        {"unknown", state.unlisted}
+
+      state.invalid != nil and Map.has_key?(state.taken, name) ->
+        {"remove_failed", state.taken[name]}
+
+      state.invalid ->
+        {"withheld", state.invalid}
+
+      Map.has_key?(state.taken, name) ->
+        {"taken", state.taken[name]}
+
+      state.ledger[name]["state"] == "created" ->
+        {"added", nil}
+
+      true ->
+        {"unknown", nil}
     end
   end
 

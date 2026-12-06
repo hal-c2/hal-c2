@@ -1284,6 +1284,22 @@ impl McPlugin {
                 self.label(engine, environment)
             ));
         }
+        // The flows it lists beside the user's and the node types it adds.
+        for (key, field, says) in [
+            ("flows", "name", "Flows it ships"),
+            ("nodeTypes", "label", "Node types it ships"),
+        ] {
+            let names: Vec<&str> = entry["contributes"][key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| text(c, field))
+                .filter(|n| !n.is_empty())
+                .collect();
+            if !names.is_empty() {
+                lines.push(format!("{says}: {}", names.join(", ")));
+            }
+        }
         let input = json!({"id": id, "acceptPermissions": accepted});
         let failed = "The plugin could not be enabled";
         if lines.is_empty() {

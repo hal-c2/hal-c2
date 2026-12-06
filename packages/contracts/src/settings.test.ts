@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
+import { SshDeviceHostConfigs } from "./device.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import {
   ClientSettingsSchema,
   ClientSettingsPatch,
-  ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
   McSettingsDocument,
   type ProjectSettingsOverrides,
@@ -20,7 +20,6 @@ const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
-const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 const decodeMcSettingsDocument = Schema.decodeUnknownSync(McSettingsDocument);
 
 describe("McSettingsDocument", () => {
@@ -308,10 +307,17 @@ describe("custom model settings", () => {
   };
 
   it("accepts legacy bare slugs alongside full entries", () => {
-    const decoded = decodeClaudeSettings({
-      customModels: ["bare-slug", { slug: "named", name: "Named", capabilities }],
+    // Provider settings are an open record now: a driver's fields (including
+    // what its custom models may hold) are declared by its plugin manifest
+    // and checked by the MC on save, not by this schema.
+    const decoded = decodeServerSettings({
+      providers: {
+        claudeAgent: {
+          customModels: ["bare-slug", { slug: "named", name: "Named", capabilities }],
+        },
+      },
     });
-    expect(decoded.customModels).toEqual([
+    expect(decoded.providers.claudeAgent?.customModels).toEqual([
       "bare-slug",
       { slug: "named", name: "Named", capabilities },
     ]);
@@ -323,35 +329,38 @@ describe("custom model settings", () => {
         providers: { codex: { customModels: [{ slug: "x", capabilities }] } },
       }).providers?.codex?.customModels,
     ).toEqual([{ slug: "x", capabilities }]);
-    expect(() =>
-      decodeServerSettingsPatch({ providers: { codex: { customModels: [{ name: "no slug" }] } } }),
-    ).toThrow();
   });
 });
 
-describe("ClaudeSettings auto-compaction", () => {
-  it("uses Claude's default threshold when no override is configured", () => {
-    expect(decodeClaudeSettings({}).autoCompactWindow).toBe("");
+describe("saved provider settings decode unchanged", () => {
+  it("round-trips a document written before manifest-declared fields", () => {
+    const written = {
+      providers: {
+        grok: { enabled: true, binaryPath: "~/bin/grok", customModels: [] },
+        claudeAgent: { binaryPath: "claude", autoCompactWindow: "300000" },
+        antigravity: { authMethod: "gemini-api-key", apiKey: "key", gcpProject: "p" },
+        aDriverFromTheFuture: { whatever: [1, "two"] },
+      },
+      providerInstances: {
+        grok_work: { driver: "grok", config: { binaryPath: "/opt/grok", futureKey: true } },
+      },
+    };
+    const decoded = decodeServerSettings(written);
+    expect(decoded.providers).toEqual(written.providers);
+    expect(encodeServerSettings(decoded).providers).toEqual(written.providers);
+    expect(decoded.providerInstances[ProviderInstanceId.make("grok_work")]?.config).toEqual({
+      binaryPath: "/opt/grok",
+      futureKey: true,
+    });
   });
 
-  it.each(["100000", "300000", "1000000"])(
-    "accepts a supported auto-compaction threshold: %s",
-    (value) => {
-      expect(decodeClaudeSettings({ autoCompactWindow: value }).autoCompactWindow).toBe(value);
-    },
-  );
-
-  it.each(["99999", "1000001", "300k", "invalid"])(
-    "rejects an unsupported auto-compaction threshold: %s",
-    (value) => {
-      expect(() => decodeClaudeSettings({ autoCompactWindow: value })).toThrow();
-    },
-  );
-
-  it("rejects an unsupported threshold at the settings patch boundary", () => {
-    expect(() =>
-      decodeServerSettingsPatch({ providers: { claudeAgent: { autoCompactWindow: "300k" } } }),
-    ).toThrow();
+  it("keeps values the MC would refuse, so reading never rewrites them away", () => {
+    // The contract preserves; the MC validates a save against Claude's
+    // manifest pattern, so an unsupported window still decodes here.
+    const decoded = decodeServerSettings({
+      providers: { claudeAgent: { autoCompactWindow: "300k" } },
+    });
+    expect(decoded.providers.claudeAgent?.autoCompactWindow).toBe("300k");
     expect(
       decodeServerSettingsPatch({ providers: { claudeAgent: { autoCompactWindow: "300000" } } }),
     ).toBeDefined();
@@ -804,9 +813,9 @@ describe("ServerSettings.providerInstances (slice-2 invariant)", () => {
   it("decodes a fully empty config (legacy on-disk shape) without complaint", () => {
     const decoded = decodeServerSettings({});
     expect(decoded.providerInstances).toEqual({});
-    // Legacy `providers` struct is still hydrated with its per-driver defaults
-    // so existing call sites keep working through the migration.
-    expect(decoded.providers.codex.enabled).toBe(true);
+    // The legacy `providers` record carries nothing until a driver was
+    // configured: per-driver defaults come from each plugin's manifest.
+    expect(decoded.providers).toEqual({});
   });
 
   it("decodes a multi-instance map mixing first-party and fork drivers", () => {
@@ -853,18 +862,6 @@ describe("ServerSettings.providerInstances (slice-2 invariant)", () => {
 });
 
 describe("provider enabled defaults", () => {
-  it("enables only the stable bindings by default", () => {
-    const decoded = decodeServerSettings({});
-    expect(decoded.providers.codex.enabled).toBe(true);
-    expect(decoded.providers.claudeAgent.enabled).toBe(true);
-    expect(decoded.providers.cursor.enabled).toBe(false);
-    expect(decoded.providers.grok.enabled).toBe(false);
-    expect(decoded.providers.opencode.enabled).toBe(false);
-    expect(decoded.providers.pi.enabled).toBe(false);
-    expect(decoded.providers.muse.enabled).toBe(false);
-    expect(decoded.providers.muse.binaryPath).toBe("muse");
-  });
-
   it("keeps Cursor enabled when an existing user explicitly opted in", () => {
     const cursor = ProviderDriverKind.make("cursor");
     const cursorId = ProviderInstanceId.make("cursor");
@@ -875,27 +872,31 @@ describe("provider enabled defaults", () => {
       },
     });
 
-    expect(decoded.providers.cursor.enabled).toBe(true);
+    expect(decoded.providers.cursor?.enabled).toBe(true);
     expect(resolveProviderInstanceEnabled(decoded.providerInstances[cursorId]!)).toBe(true);
   });
 
   it("resolves instance enabled state with explicit false winning", () => {
     const grok = ProviderDriverKind.make("grok");
     const codex = ProviderDriverKind.make("codex");
-    // No flags anywhere: driver default applies.
-    expect(resolveProviderInstanceEnabled({ driver: grok, config: {} })).toBe(false);
+    // No flags anywhere: the default from the driver's plugin manifest
+    // applies (Grok declares `defaultEnabled: false`); without one, enabled.
+    expect(resolveProviderInstanceEnabled({ driver: grok, config: {} }, false)).toBe(false);
     expect(resolveProviderInstanceEnabled({ driver: codex, config: {} })).toBe(true);
-    // Unknown fork drivers stay enabled.
     expect(
       resolveProviderInstanceEnabled({ driver: ProviderDriverKind.make("ollama"), config: {} }),
     ).toBe(true);
-    // Envelope flag wins over the driver default.
-    expect(resolveProviderInstanceEnabled({ driver: grok, enabled: true, config: {} })).toBe(true);
+    // Envelope flag wins over the manifest default.
+    expect(resolveProviderInstanceEnabled({ driver: grok, enabled: true, config: {} }, false)).toBe(
+      true,
+    );
     expect(resolveProviderInstanceEnabled({ driver: codex, enabled: false, config: {} })).toBe(
       false,
     );
     // Legacy in-config flag fills in when the envelope is silent.
-    expect(resolveProviderInstanceEnabled({ driver: grok, config: { enabled: true } })).toBe(true);
+    expect(resolveProviderInstanceEnabled({ driver: grok, config: { enabled: true } }, false)).toBe(
+      true,
+    );
     // Conflicting flags: the explicit false wins, whichever side it is on.
     expect(
       resolveProviderInstanceEnabled({ driver: grok, enabled: true, config: { enabled: false } }),
@@ -978,14 +979,14 @@ describe("ServerSettings Cursor legacy settings", () => {
       },
     });
 
-    expect(decoded.providers.cursor.enabled).toBe(true);
+    expect(decoded.providers.cursor?.enabled).toBe(true);
     expect(encodeServerSettings(decoded).providers?.cursor).toMatchObject({
       binaryPath: "cursor-agent",
       apiEndpoint: "http://127.0.0.1:3774",
     });
   });
 
-  it("ignores obsolete Cursor CLI settings in patches", () => {
+  it("preserves Cursor CLI settings in patches", () => {
     const patch = decodeServerSettingsPatch({
       providers: {
         cursor: {
@@ -996,9 +997,13 @@ describe("ServerSettings Cursor legacy settings", () => {
       },
     });
 
-    expect(patch.providers?.cursor?.enabled).toBe(true);
-    expect(patch.providers?.cursor).not.toHaveProperty("binaryPath");
-    expect(patch.providers?.cursor).not.toHaveProperty("apiEndpoint");
+    // A patch carries a driver's open record as written: what its fields
+    // mean belongs to its plugin manifest, not to this schema.
+    expect(patch.providers?.cursor).toEqual({
+      enabled: true,
+      binaryPath: "cursor-agent",
+      apiEndpoint: "http://127.0.0.1:3774",
+    });
   });
 });
 
@@ -1082,9 +1087,11 @@ describe("ServerSettingsPatch string normalization", () => {
 
     expect(patch.addProjectBaseDirectory).toBe("~/Development");
     expect(patch.textGenerationModelSelection?.model).toBe("gpt-5.4-mini");
-    expect(patch.providers?.codex?.binaryPath).toBe("/opt/homebrew/bin/codex");
-    expect(patch.providers?.codex?.homePath).toBe("~/.codex");
-    expect(patch.providers?.codex?.launchArgs).toBe("--strict-config --enable foo");
+    // A driver's own settings are its plugin's to normalize now: the record
+    // is carried as written, as an instance's `config` always was.
+    expect(patch.providers?.codex?.binaryPath).toBe("  /opt/homebrew/bin/codex  ");
+    expect(patch.providers?.codex?.homePath).toBe("  ~/.codex  ");
+    expect(patch.providers?.codex?.launchArgs).toBe("  --strict-config --enable foo  ");
     expect(patch.providerInstances?.[ProviderInstanceId.make("codex_personal")]?.driver).toBe(
       "codex",
     );
@@ -1104,7 +1111,6 @@ describe("ServerSettingsPatch string normalization", () => {
       providers: {
         ...defaultSettings.providers,
         codex: {
-          ...defaultSettings.providers.codex,
           binaryPath: "  /opt/homebrew/bin/codex  ",
           launchArgs: "  --strict-config  ",
         },
@@ -1112,8 +1118,8 @@ describe("ServerSettingsPatch string normalization", () => {
     });
 
     expect(encoded.addProjectBaseDirectory).toBe("~/Development");
-    expect(encoded.providers?.codex?.binaryPath).toBe("/opt/homebrew/bin/codex");
-    expect(encoded.providers?.codex?.launchArgs).toBe("--strict-config");
+    expect(encoded.providers?.codex?.binaryPath).toBe("  /opt/homebrew/bin/codex  ");
+    expect(encoded.providers?.codex?.launchArgs).toBe("  --strict-config  ");
   });
 });
 
@@ -1140,15 +1146,28 @@ describe("ServerSettings environment icon", () => {
   });
 });
 
-const decodeDeviceHostSettings = Schema.decodeSync(ServerSettings);
+// SSH device hosts are the Devices plugin's `deviceHosts` setting now; the
+// shape itself stays in device.ts, where the plugin's hosts are validated.
+const decodeDeviceHosts = Schema.decodeUnknownSync(SshDeviceHostConfigs);
 
 it("validates remote device hosts and rejects ambiguous host ids", () => {
   const host = { id: "mini", label: "Mac mini", target: "user@mini", port: 2222 };
-  expect(decodeDeviceHostSettings({ deviceHosts: [host] }).deviceHosts).toEqual([host]);
-  expect(() => decodeDeviceHostSettings({ deviceHosts: [host, host] })).toThrow();
-  expect(() => decodeDeviceHostSettings({ deviceHosts: [{ ...host, id: "local" }] })).toThrow();
-  expect(() =>
-    decodeDeviceHostSettings({ deviceHosts: [{ ...host, target: "-oProxyCommand=bad" }] }),
-  ).toThrow();
-  expect(() => decodeDeviceHostSettings({ deviceHosts: [{ ...host, port: 0 }] })).toThrow();
+  expect(decodeDeviceHosts([host])).toEqual([host]);
+  expect(() => decodeDeviceHosts([host, host])).toThrow();
+  expect(() => decodeDeviceHosts([{ ...host, id: "local" }])).toThrow();
+  expect(() => decodeDeviceHosts([{ ...host, target: "-oProxyCommand=bad" }])).toThrow();
+  expect(() => decodeDeviceHosts([{ ...host, port: 0 }])).toThrow();
+});
+
+it("drops the old top-level device keys when decoding an old document", () => {
+  const decoded = decodeServerSettings({
+    enableDeviceSupport: true,
+    enableAgentDeviceAccess: true,
+    deviceOnboardingCompleted: true,
+    deviceHosts: [{ id: "mini", label: "Mac mini", target: "user@mini" }],
+  }) as Record<string, unknown>;
+  expect(decoded.enableDeviceSupport).toBeUndefined();
+  expect(decoded.enableAgentDeviceAccess).toBeUndefined();
+  expect(decoded.deviceOnboardingCompleted).toBeUndefined();
+  expect(decoded.deviceHosts).toBeUndefined();
 });

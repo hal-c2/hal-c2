@@ -22,18 +22,26 @@ defmodule HalC2.Steps.Settings.Integrations do
     Map.put(context, :reply, reply)
   end
 
+  # Stored means the Devices plugin's own settings now; the old top-level
+  # keys are gone from the document.
   step "device support is stored as on", context do
-    assert HalC2.Settings.settings()["enableDeviceSupport"] == true
+    settings = HalC2.Settings.settings()
+    assert get_in(settings, ["plugins", "devices", "settings", "enabled"]) == true
+    refute Map.has_key?(settings, "enableDeviceSupport")
     context
   end
 
   step "device support is stored as off", context do
-    assert HalC2.Settings.settings()["enableDeviceSupport"] == false
+    settings = HalC2.Settings.settings()
+    assert get_in(settings, ["plugins", "devices", "settings", "enabled"]) == false
+    refute Map.has_key?(settings, "enableDeviceSupport")
     context
   end
 
   step "agent device access is stored as off", context do
-    assert HalC2.Settings.settings()["enableAgentDeviceAccess"] == false
+    settings = HalC2.Settings.settings()
+    assert get_in(settings, ["plugins", "devices", "settings", "agentAccessEnabled"]) == false
+    refute Map.has_key?(settings, "enableAgentDeviceAccess")
     context
   end
 
@@ -47,6 +55,8 @@ defmodule HalC2.Steps.Settings.Integrations do
   end
 
   step "the device hub and agent device access are on", context do
+    # An unmigrated document: configure carries these into the plugin's
+    # settings and drops the keys, which the stored-as steps check.
     context =
       World.update_settings(context, %{
         "enableDeviceSupport" => true,

@@ -10,3 +10,6 @@ snapshot
 github
 forgejo
 theme-editor
+cliproxyapi
+devices
+grok

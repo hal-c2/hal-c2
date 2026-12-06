@@ -7,18 +7,22 @@ defmodule HalC2.PluginsNodeTypesTest do
   @moduletag capture_log: true
 
   setup %{tmp_dir: dir} do
-    bundled = Application.fetch_env(:hal_c2, :bundled_plugins)
+    bundled =
+      Map.new([:bundled_plugins, :bundled_packages], &{&1, Application.fetch_env(:hal_c2, &1)})
 
     on_exit(fn ->
-      case bundled do
-        {:ok, value} -> Application.put_env(:hal_c2, :bundled_plugins, value)
-        :error -> Application.delete_env(:hal_c2, :bundled_plugins)
+      for {key, value} <- bundled do
+        case value do
+          {:ok, value} -> Application.put_env(:hal_c2, key, value)
+          :error -> Application.delete_env(:hal_c2, key)
+        end
       end
     end)
 
     Application.put_env(:hal_c2, :home, dir)
     Application.put_env(:hal_c2, :settings_check_ms, nil)
     Application.put_env(:hal_c2, :bundled_plugins, [])
+    Application.put_env(:hal_c2, :bundled_packages, [])
     start_supervised!(HalC2.Settings)
     start_supervised!(Plugins)
     :ok

@@ -1452,6 +1452,66 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    // What a plugin ships, named before it runs (plugin-flows.feature).
+    steps.step(
+        &format!("a plugin {Q} waiting for the user to accept it"),
+        |world, c, _| {
+            let mut entry = code_review();
+            entry["id"] = json!(c[0]);
+            entry["name"] = json!("Shipper");
+            entry["status"] = json!("disabled");
+            entry["runsCode"] = json!(false);
+            entry["permissions"] = json!([]);
+            entry["contributes"] = json!({
+                "flows": [{"id": "actions", "name": "Actions", "path": "flows/actions.json"}],
+                "nodeTypes": [{"type": "action", "label": "Action"}],
+            });
+            let environment = world.mc.environment_id.clone();
+            fake(world)
+                .plugins
+                .entry(environment)
+                .or_default()
+                .push(entry);
+            announce(world);
+            shell(world)?;
+            wait_status(world, &c[0], "disabled")
+        },
+    );
+    steps.step("the user looks at what it asks for", |world, _, _| {
+        let id = text(
+            &published(world)["environments"][0]["plugins"]
+                .as_array()
+                .and_then(|plugins| plugins.iter().find(|p| p["status"] == "disabled"))
+                .map(|p| p["id"].clone())
+                .unwrap_or(Json::Null),
+        );
+        expect!(
+            !id.is_empty(),
+            "no plugin waits to be accepted; {}",
+            describe(world)
+        );
+        switch_mc_plugin(world, &id)?;
+        world.wait_for("the shell to ask", |w| w.state("confirmation").is_object())
+    });
+    steps.step(
+        &format!("it names the flow {Q} and the node type {Q}"),
+        |world, c, _| {
+            let question = world.state("confirmation");
+            let description = text(&question["description"]);
+            for line in [
+                format!("Flows it ships: {}", c[0]),
+                format!("Node types it ships: {}", c[1]),
+            ] {
+                expect!(
+                    description.lines().any(|l| l == line),
+                    "the question does not say \"{}\": {}",
+                    line,
+                    description
+                );
+            }
+            answer_question(world, false)
+        },
+    );
     steps.step(
         &format!("{Q} runs only after the user accepts them"),
         |world, c, _| {

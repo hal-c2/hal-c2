@@ -21,7 +21,11 @@ defmodule HalC2.IssueTrackerClaimsTest do
   @settings Map.new(@manifest["settings"], &{&1["key"], &1["default"]})
 
   setup %{tmp_dir: dir} do
-    previous = Map.new([:home, :bundled_plugins], &{&1, Application.fetch_env(:hal_c2, &1)})
+    previous =
+      Map.new(
+        [:home, :bundled_plugins, :bundled_packages],
+        &{&1, Application.fetch_env(:hal_c2, &1)}
+      )
 
     on_exit(fn ->
       for {key, value} <- previous do
@@ -34,6 +38,7 @@ defmodule HalC2.IssueTrackerClaimsTest do
 
     Application.put_env(:hal_c2, :home, dir)
     Application.put_env(:hal_c2, :bundled_plugins, [])
+    Application.put_env(:hal_c2, :bundled_packages, [])
     start_supervised!(HalC2.Settings)
     start_supervised!(Plugins)
     start_supervised!(%{id: IssueTracker, start: {IssueTracker, :start_link, [@settings]}})

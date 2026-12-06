@@ -127,7 +127,7 @@ defmodule HalC2.Space.Rpc do
       Map.take(
         i,
         ~w(kind text checked linkedPageId imageId url level table language depth start alert
-           label)
+           label summary origin)
       )
 
     block(Space.insert_block(s, p, spec, Map.get(i, "afterBlockId", :last)))
@@ -136,8 +136,19 @@ defmodule HalC2.Space.Rpc do
   defp call("block.update", %{"spaceId" => s, "blockId" => b} = i),
     do:
       block(
-        Space.edit_block(s, b, Map.take(i, ~w(text level language depth start alert label url)))
+        Space.edit_block(
+          s,
+          b,
+          Map.take(
+            i,
+            ~w(text level language depth start alert label url baseRevision baseText summary
+               origin)
+          )
+        )
       )
+
+  defp call("block.resolveConflict", %{"spaceId" => s, "blockId" => b} = i),
+    do: block(Space.resolve_block_conflict(s, b, Map.take(i, ~w(text summary origin))))
 
   defp call("block.editTable", %{"spaceId" => s, "blockId" => b, "edit" => edit}),
     do: block(Space.edit_table(s, b, edit))
@@ -223,7 +234,7 @@ defmodule HalC2.Space.Rpc do
     page.history page.version page.restoreVersion search page.links links.dead
     page.schedule.set page.schedule.setEnabled page.schedule.runNow page.schedule.remove
     page.askAgent page.agentTarget page.stopAgent page.dismissAgent block.insert block.update block.setChecked
-    block.editTable block.move block.delete block.visualize comment.add comment.resolve comment.reopen
+    block.resolveConflict block.editTable block.move block.delete block.visualize comment.add comment.resolve comment.reopen
     deck.create deck.createFromPage deck.rename deck.trash deck.restore deck.delete
     slide.insert slide.update slide.move slide.delete image.add image.generate image.trash
     image.restore image.delete image.providers)
@@ -260,7 +271,8 @@ defmodule HalC2.Space.Rpc do
     cycle: "cycle",
     unavailable: "unavailable",
     not_space_file: "notSpaceFile",
-    file_backed: "fileBacked"
+    file_backed: "fileBacked",
+    conflict: "conflict"
   }
 
   defp reply({:ok, _} = ok), do: ok

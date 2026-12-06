@@ -85,6 +85,10 @@ defmodule HalC2Plugins.CodeReview do
   @day_seconds 24 * 60 * 60
   # Where this machine shares the reviews started in the last day (`starts/0`).
   @starts HalC2Plugins.CodeReview.Starts
+  # How long a run has from its start to its sandbox, or to its claim for a review on
+  # this machine (`begun/3`): longer than its fetch, worktree, submodules and reads
+  # may take together (`Checkout`'s bounds), so only a run that blocks runs past it.
+  @start_ms 90 * 60 * 1000
   @choices %{
     "activation" => ~w(automatic selective),
     "display" => ~w(page threads both),
@@ -514,7 +518,10 @@ defmodule HalC2Plugins.CodeReview do
       # The next look's timer, armed while none runs.
       timer: nil,
       # The process listing the review threads as the display says, while one does.
-      lister: nil
+      lister: nil,
+      # The runs not yet begun (`begun/3`), by pid: their review and their deadline's
+      # timer (`@start_ms`).
+      runs: %{}
     }
 
     # The tables go up with what this machine holds in them: until then a peer reads
@@ -1240,16 +1247,15 @@ defmodule HalC2Plugins.CodeReview do
 
   # Whether the run of `thread_id` is still the review's: `:finished` when its agent
   # already reported, `:over` when it was stopped or the review started again.
-  def handle_call({:run, key, thread_id}, _from, state) do
-    reply =
-      case state.reviews[key] do
-        %{"threadId" => ^thread_id, "status" => "running"} -> :running
-        %{"threadId" => ^thread_id, "stopped" => true} -> :over
-        %{"threadId" => ^thread_id} -> :finished
-        _ -> :over
-      end
+  def handle_call({:run, key, thread_id}, _from, state),
+    do: {:reply, run_status(state, key, thread_id), state}
 
-    {:reply, reply, state}
+  # The run calling has its sandbox: its start is over, and so is its deadline, unless
+  # the deadline or Stop came first (`:finished`, `:over`). Such a run stays tracked, so
+  # its exit still clears up after it. Answers as `{:run, key, thread_id}` does.
+  def handle_call({:begun, key, thread_id}, {pid, _tag}, state) do
+    status = run_status(state, key, thread_id)
+    {:reply, status, if(status == :running, do: begin(state, pid), else: state)}
   end
 
   # Whether `sha` is the head the run of `thread_id` may check out as trusted: the
@@ -1307,8 +1313,9 @@ defmodule HalC2Plugins.CodeReview do
     end
   end
 
-  # Answered once the claim is shared, so the lock it was made under covers it.
-  def handle_call({:started, key, thread_id, checkout}, _from, state) do
+  # Answered once the claim is shared, so the lock it was made under covers it. A run
+  # without a sandbox has begun with its claim (`begun/3`).
+  def handle_call({:started, key, thread_id, checkout}, {pid, _tag}, state) do
     case state.reviews[key] do
       %{"threadId" => ^thread_id, "status" => "running"} = review ->
         # A look while the checkout was fetched saw a newer head than the run began with.
@@ -1321,6 +1328,7 @@ defmodule HalC2Plugins.CodeReview do
           |> Map.put("claimed", true)
 
         state = %{state | claimed_at: Map.put(state.claimed_at, key, System.monotonic_time())}
+        state = if checkout["sandboxed"] == true, do: state, else: begin(state, pid)
         {:reply, :ok, state |> put(review) |> changed()}
 
       # Stopped, or started again, while its checkout was fetched: this run is over.
@@ -1385,7 +1393,22 @@ defmodule HalC2Plugins.CodeReview do
   # approval `binding`, which goes with the run, unless the user has approved it
   # anew since. `:stale_trust`: the fetch found a head the trust read did not cover,
   # so who stands behind the pull request is read again at the next look.
-  def handle_cast({:start_failed, key, thread_id, message, approval}, state) do
+  def handle_cast({:start_failed, key, thread_id, message, approval}, state),
+    do: {:noreply, start_failed(state, key, thread_id, message, approval)}
+
+  # Where the run `thread_id` of the review at `key` stands (`{:run, key, thread_id}`).
+  defp run_status(state, key, thread_id) do
+    case state.reviews[key] do
+      %{"threadId" => ^thread_id, "status" => "running"} -> :running
+      %{"threadId" => ^thread_id, "stopped" => true} -> :over
+      %{"threadId" => ^thread_id} -> :finished
+      _ -> :over
+    end
+  end
+
+  # The run `thread_id` of the review at `key` did not start: the review is failed,
+  # so it can be tried again and its place among the `concurrency` runs frees.
+  defp start_failed(state, key, thread_id, message, approval) do
     case state.reviews[key] do
       %{"threadId" => ^thread_id, "status" => "running"} = review ->
         close_sandbox(%{"threadId" => thread_id, "sandboxed" => true})
@@ -1394,7 +1417,7 @@ defmodule HalC2Plugins.CodeReview do
         if limited?(%{"message" => message}) do
           state = limited(state, review, %{"message" => message})
 
-          {:noreply, state |> changed()}
+          state |> changed()
         else
           review =
             Map.merge(review, %{"status" => "failed", "error" => message, "finishedAt" => now()})
@@ -1413,11 +1436,11 @@ defmodule HalC2Plugins.CodeReview do
                 review
             end
 
-          {:noreply, state |> put(review) |> failed_run() |> pump() |> changed()}
+          state |> put(review) |> failed_run() |> pump() |> changed()
         end
 
       _ ->
-        {:noreply, state}
+        state
     end
   end
 
@@ -1578,6 +1601,40 @@ defmodule HalC2Plugins.CodeReview do
 
   def handle_info({:EXIT, pid, _reason}, %{lister: pid} = state),
     do: {:noreply, %{state | lister: nil}}
+
+  # A run that ended before it began (`begun/3`) and did not say why, by a crash, an
+  # exit or its deadline, fails its review, unless something else ended it first. What
+  # it made goes, as no agent will work in it: its checkout, which is named for its
+  # thread (`launch/2`), and a sandbox or thread made for it.
+  def handle_info({:EXIT, pid, reason}, %{runs: runs} = state) when is_map_key(runs, pid) do
+    {%{review: review, timer: timer}, runs} = Map.pop(runs, pid)
+    Process.cancel_timer(timer)
+    %{"key" => key, "threadId" => thread_id} = review
+    state = start_failed(%{state | runs: runs}, key, thread_id, ended(reason), :approved)
+    if reason != :normal, do: spawn_link(fn -> abandon(review) end)
+    {:noreply, state}
+  end
+
+  # A run that raised once it began: its review fails as one that could not start.
+  def handle_info({:EXIT, _pid, {:start_failed, key, thread_id, message}}, state),
+    do: {:noreply, start_failed(state, key, thread_id, message, :approved)}
+
+  # A run past its deadline is stopped and its review failed; the exit above clears up
+  # after it. A run that began already, or ended, has nothing left to stop.
+  def handle_info({:start_deadline, thread_id}, state) do
+    case Enum.find(state.runs, fn {_pid, run} -> run.review["threadId"] == thread_id end) do
+      {pid, %{review: %{"key" => key}}} ->
+        Process.exit(pid, {:shutdown, :start_deadline})
+
+        message =
+          "The review did not start within #{div(@start_ms, 60_000)} minutes, so it was stopped. Retry it."
+
+        {:noreply, start_failed(state, key, thread_id, message, :approved)}
+
+      nil ->
+        {:noreply, state}
+    end
+  end
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -2435,10 +2492,64 @@ defmodule HalC2Plugins.CodeReview do
         })
 
       settings = state.settings
-      spawn_link(fn -> run(review, settings) end)
+      pid = spawn_link(fn -> run(review, settings) end)
+      timer = Process.send_after(self(), {:start_deadline, thread_id}, @start_ms)
+      state = %{state | runs: Map.put(state.runs, pid, %{review: review, timer: timer})}
       put(state, review)
     end)
   end
+
+  # The run `pid` has begun: its deadline is over, and its exit no longer fails its
+  # review.
+  defp begin(state, pid) do
+    case Map.pop(state.runs, pid) do
+      {%{timer: timer}, runs} ->
+        Process.cancel_timer(timer)
+        %{state | runs: runs}
+
+      {nil, _runs} ->
+        state
+    end
+  end
+
+  # Why a run ended before it began, for its review to say.
+  defp ended({:start_failed, _key, _thread_id, message}), do: message
+
+  defp ended(:normal),
+    do: "The review ended before its agent started. Retry it."
+
+  defp ended(reason),
+    do: "The review ended before its agent started (#{inspect(reason, limit: 5)}). Retry it."
+
+  # What a run that ended before it began made, which nothing else would remove: the
+  # thread and sandbox it may have started on, and its checkout, removed from the
+  # clone it was made from while the project is still here.
+  defp abandon(review) do
+    path = checkout_path(review, review["threadId"])
+
+    clone =
+      with {:ok, projects} <- Host.projects(@id),
+           %{} = project <- Enum.find(projects, &(&1["id"] == review["projectId"])) do
+        clone_path(project, review)
+      else
+        _ -> nil
+      end
+
+    retire(%{"checkout" => path, "root" => clone})
+  end
+
+  defp checkout_path(review, thread_id),
+    do:
+      Path.join([
+        Host.data_dir(@id),
+        "checkouts",
+        review["projectId"],
+        "pr-#{review["number"]}",
+        thread_id
+      ])
+
+  defp clone_path(project, review),
+    do: Path.join([Host.data_dir(@id), "repos", project["host"], review["repository"] <> ".git"])
 
   # Checks the pull request out and starts the review's thread, if the review limits
   # leave room for it; tells the server how it went. A review that needs a sandbox
@@ -2463,11 +2574,9 @@ defmodule HalC2Plugins.CodeReview do
         if budget(review) == :ok, do: launch(review, settings)
     end
   rescue
-    e ->
-      GenServer.cast(
-        __MODULE__,
-        {:start_failed, review["key"], review["threadId"], Exception.message(e)}
-      )
+    # Said as an exit, so the server also clears up what a run that had not begun made
+    # (`abandon/1`).
+    e -> exit({:start_failed, review["key"], review["threadId"], Exception.message(e)})
   end
 
   # A review that needs a sandbox, on a machine that cannot open one now, is offered to
@@ -2555,21 +2664,8 @@ defmodule HalC2Plugins.CodeReview do
            sandboxed = sandboxed?(settings, review),
            # Before the checkout, which nothing would remove if this failed after it.
            {:ok, model} <- model(settings, sandboxed),
-           path =
-             Path.join([
-               Host.data_dir(@id),
-               "checkouts",
-               review["projectId"],
-               "pr-#{review["number"]}",
-               thread_id
-             ]),
-           clone =
-             Path.join([
-               Host.data_dir(@id),
-               "repos",
-               project["host"],
-               review["repository"] <> ".git"
-             ]),
+           path = checkout_path(review, thread_id),
+           clone = clone_path(project, review),
            {:ok, remote} <- remote(project, review),
            {:ok, checkout} <- prepare(settings, review, clone, path, remote),
            # A push that only rebased what was reviewed is claimed, as a run would
@@ -2601,6 +2697,7 @@ defmodule HalC2Plugins.CodeReview do
            :ok <- if(carried, do: {:carried, clone, checkout}, else: :ok),
            :ok <-
              if(sandboxed, do: open_sandbox(review, settings, model, clone, checkout), else: :ok),
+           :ok <- begun(key, thread_id, %{"root" => clone, "checkout" => checkout["path"]}),
            :ok <- Checkout.release() do
         review = Map.merge(review, %{"reviewedSha" => checkout["headSha"]})
         review = Map.merge(review, pull_request_context(settings, review, sandboxed))
@@ -2802,6 +2899,15 @@ defmodule HalC2Plugins.CodeReview do
     end
   end
 
+  # The run has its sandbox, or its claim: its deadline is over (`@start_ms`). A run the
+  # deadline or Stop ended first goes no further.
+  defp begun(key, thread_id, started) do
+    case server({:begun, key, thread_id}) do
+      :running -> :ok
+      _over -> {:stopped, started}
+    end
+  end
+
   # Off the server: deleting a sandbox waits on OpenShell.
   defp close_sandbox(%{"sandboxed" => true, "threadId" => thread_id}) when is_binary(thread_id) do
     spawn(fn -> Host.close_sandbox(@id, thread_id) end)
@@ -2821,9 +2927,14 @@ defmodule HalC2Plugins.CodeReview do
       :exit, _ -> :ok
     end
 
-    Host.close_sandbox(@id, Path.basename(checkout))
+    try do
+      Host.close_sandbox(@id, Path.basename(checkout))
+    catch
+      :exit, _ -> :ok
+    end
 
-    Checkout.remove(root, checkout)
+    # Without its clone, which went with its project, the checkout is files alone.
+    if root, do: Checkout.remove(root, checkout), else: File.rm_rf(checkout)
   end
 
   defp retire(_review), do: :ok

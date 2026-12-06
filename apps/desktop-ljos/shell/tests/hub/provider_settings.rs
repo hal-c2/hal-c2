@@ -355,6 +355,35 @@ fn the_wizard_adds_an_instance_named_after_its_label() {
 }
 
 #[test]
+fn the_wizard_keeps_a_cleared_persist_field_as_an_empty_value() {
+    let mut codex = provider("codex", "codex");
+    codex["instanceSettings"] = json!([
+        {"key": "homePath", "label": "Home", "type": "text", "clearWhenEmpty": "persist"},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![codex], true);
+
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    hub.dispatch("providerSettings.wizardLabel", json!({"label": "Work"}));
+    hub.dispatch("providerSettings.wizardStep", json!({"step": 2}));
+    hub.dispatch(
+        "providerSettings.wizardField",
+        json!({"key": "homePath", "value": "/work"}),
+    );
+    hub.dispatch(
+        "providerSettings.wizardField",
+        json!({"key": "homePath", "value": ""}),
+    );
+    hub.dispatch("providerSettings.wizardSubmit", json!({}));
+
+    assert_eq!(
+        written(&hub)["providerInstances"]["codex_work"]["config"],
+        json!({"homePath": ""}),
+        "a cleared persist field keeps its key, as when editing an instance"
+    );
+    accept_write(&hub, 2);
+}
+
+#[test]
 fn a_taken_instance_id_keeps_the_wizard_on_identity() {
     let (hub, _dir) = codex_and_claude();
     hub.dispatch("providerSettings.wizardOpen", json!({}));
@@ -528,6 +557,164 @@ fn deleting_a_registry_instance_cleans_up_its_managed_binary() {
 }
 
 // ---- Instances -------------------------------------------------------------
+
+#[test]
+fn manifest_fields_build_the_form_and_save() {
+    // Grok's entry carries the fields its plugin manifest declares, in an
+    // order and wording the static table does not have, plus a hidden one.
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "apiKey", "label": "xAI API key", "type": "secret", "placeholder": "Optional", "clearWhenEmpty": "omit", "order": 1},
+        {"key": "binaryPath", "label": "Grok binary", "type": "text", "description": "From the manifest.", "placeholder": "grok", "clearWhenEmpty": "omit", "order": 0},
+        {"key": "enabled", "label": "enabled", "type": "boolean", "hidden": true},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![grok], true);
+
+    let fields = card(&hub, "grok")["fields"].clone();
+    assert_eq!(
+        fields.as_array().map(Vec::len),
+        Some(2),
+        "hidden fields are not shown: {fields}"
+    );
+    assert_eq!(
+        fields[0]["key"], "binaryPath",
+        "manifest order wins: {fields}"
+    );
+    assert_eq!(fields[0]["label"], "Grok binary");
+    assert_eq!(fields[0]["description"], "From the manifest.");
+    assert_eq!(fields[1]["key"], "apiKey");
+    assert_eq!(
+        fields[1]["control"], "password",
+        "a secret edits as a password"
+    );
+
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "binaryPath", "value": "/opt/grok"}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"]["binaryPath"],
+        "/opt/grok"
+    );
+    accept_write(&hub, 2);
+}
+
+#[test]
+fn disabled_manifest_options_are_not_offered_or_started_on() {
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "authMethod", "label": "Sign-in method", "type": "choice", "options": [
+            {"value": "legacy", "label": "Legacy", "disabled": true},
+            {"value": "oauth", "label": "OAuth"},
+        ]},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![grok], true);
+
+    let fields = card(&hub, "grok")["fields"].clone();
+    assert_eq!(
+        fields[0]["options"],
+        json!([{"value": "oauth", "label": "OAuth"}]),
+        "the disabled option is not offered: {fields}"
+    );
+    assert_eq!(fields[0]["value"], "oauth", "nor started on: {fields}");
+}
+
+#[test]
+fn a_hidden_only_declaration_shows_no_static_form() {
+    // Cursor's bundled declaration hides every field; the static table's
+    // Cursor API key field must not reappear in its place.
+    let mut cursor = provider("cursor", "cursor");
+    cursor["instanceSettings"] = json!([
+        {"key": "apiKey", "label": "API key", "type": "secret", "hidden": true},
+        {"key": "enabled", "label": "enabled", "type": "boolean", "hidden": true},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![cursor], true);
+
+    assert_eq!(card(&hub, "cursor")["fields"], json!([]));
+}
+
+#[test]
+fn a_visible_boolean_manifest_field_saves_as_a_json_boolean() {
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "telemetry", "label": "Telemetry", "type": "boolean"},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![grok], true);
+
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "telemetry", "value": " False "}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"]["telemetry"],
+        json!(false),
+        "a boolean field saves as a JSON boolean, the only kind the MC takes"
+    );
+    accept_write(&hub, 2);
+}
+
+#[test]
+fn a_visible_number_manifest_field_saves_as_a_json_number() {
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "retries", "label": "Retries", "type": "number"},
+        {"key": "binaryPath", "label": "Grok binary", "type": "text"},
+    ]);
+    let (hub, _dir) = opened(json!({}), vec![grok], true);
+
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "retries", "value": " 3 "}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"]["retries"],
+        json!(3),
+        "a number field saves as a JSON number, the only kind the MC takes"
+    );
+    accept_write(&hub, 2);
+
+    // Words a number cannot take are passed on for the MC to refuse, and
+    // a text field's "3" stays text.
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "retries", "value": "many"}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"]["retries"],
+        json!("many")
+    );
+    accept_write(&hub, 3);
+    hub.dispatch(
+        "providerSettings.field",
+        json!({"instanceId": "grok", "key": "binaryPath", "value": "3"}),
+    );
+    assert_eq!(
+        written(&hub)["providerInstances"]["grok"]["config"]["binaryPath"],
+        json!("3")
+    );
+    accept_write(&hub, 4);
+}
+
+#[test]
+fn a_saved_number_shows_its_digits_unrounded() {
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "seed", "label": "Seed", "type": "number"},
+        {"key": "ratio", "label": "Ratio", "type": "number"},
+    ]);
+    let settings = json!({"providerInstances": {"grok": {
+        "driver": "grok",
+        "config": {"seed": 9_007_199_254_740_993_i64, "ratio": 0.25},
+    }}});
+    let (hub, _dir) = opened(settings, vec![grok], true);
+
+    let fields = card(&hub, "grok")["fields"].clone();
+    assert_eq!(
+        fields[0]["value"], "9007199254740993",
+        "past 2^53: {fields}"
+    );
+    assert_eq!(fields[1]["value"], "0.25", "{fields}");
+}
 
 #[test]
 fn renaming_and_an_accent_edit_the_instance() {
@@ -752,38 +939,6 @@ fn the_health_interval_saves_and_resets() {
     hub.dispatch("providerSettings.resetHealthInterval", json!({}));
     accept_write(&hub, 3);
     assert_eq!(page(&hub)["health"]["seconds"], preset);
-}
-
-#[test]
-fn a_hub_is_named_after_its_host_and_removed_by_its_id() {
-    let (hub, _dir) = codex_and_claude();
-    hub.dispatch(
-        "providerSettings.addHub",
-        json!({"url": "https://proxy.example:8317", "key": ""}),
-    );
-    assert_eq!(writes(&hub), 0);
-    hub.dispatch(
-        "providerSettings.addHub",
-        json!({"url": "https://proxy.example:8317", "key": "k-1"}),
-    );
-    let sources = written(&hub)["usageLimitSources"].clone();
-    let (id, saved) = sources.as_object().unwrap().iter().next().unwrap();
-    assert_eq!(
-        saved,
-        &json!({"kind": "cliproxy", "url": "https://proxy.example:8317",
-                "managementKey": "k-1", "enabled": true})
-    );
-    let id = id.clone();
-    accept_write(&hub, 2);
-    let hubs = &page(&hub)["hubs"];
-    assert_eq!(hubs[0]["label"], "proxy.example:8317");
-    assert_eq!(
-        hubs[0]["description"],
-        "CLI Proxy · https://proxy.example:8317"
-    );
-
-    hub.dispatch("providerSettings.removeHub", json!({"id": id}));
-    assert_eq!(written(&hub)["usageLimitSources"], json!({}));
 }
 
 // ---- Sign-in ---------------------------------------------------------------

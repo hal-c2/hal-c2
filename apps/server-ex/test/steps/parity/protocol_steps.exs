@@ -916,8 +916,14 @@ defmodule HalC2.Steps.Parity.Shapes do
         await(context, t, id)
 
       "config.usageLimitSources" ->
-        source = %{"kind" => "cliproxy", "url" => "http://127.0.0.1:1", "enabled" => true}
-        context = World.update_settings(context, %{"usageLimitSources" => %{"parity" => source}})
+        # A plugin reporting a source is what publishes the frame now.
+        Mc.ensure(HalC2.UsageLimitSources)
+
+        context =
+          context
+          |> HalC2.Steps.Plugins.Fixtures.install("acme-limits")
+          |> HalC2.Steps.Plugins.Fixtures.enable("acme-limits")
+
         :ok = HalC2.UsageLimitSources.refresh()
         await(context, t, id)
 

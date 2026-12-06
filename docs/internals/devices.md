@@ -51,9 +51,12 @@ current with its own releases. `device_open` returns the command that runs the p
 `--config` and `--session` flags pinned to the thread's device; a launcher refuses commands
 without them, so an agent never drives the user's other devices by accident.
 
-The tools are offered only where the user allowed agent access (`enableAgentDeviceAccess`, or the
-project's override of it), and the MC readies agent-device only when device support and agent
-access are both enabled and the machine can run at least one platform.
+The tools are offered only where the user allowed agent access (the Devices plugin's
+`agentAccessEnabled` setting, or a project's `enableAgentDeviceAccess` override of it, and never
+while that plugin is off), and the MC readies agent-device only when the plugin's hub and agent
+access are both enabled and the machine can run at least one platform. The plugin is
+[`plugins/devices`](../../plugins/devices): its bundled migration took the old top-level device
+settings over, and this hub service reads them from the plugin's settings from then on.
 
 How to drive a device is returned from `device_open`, not kept in an always-loaded prompt or
 skill: it costs nothing in threads that never open a device and cannot drift from the pinned CLI
@@ -66,14 +69,14 @@ an HTTP body of AVCC envelopes, with input on a separate binary WebSocket;
 Android multiplexes SEMU-framed H.264 and JSON gestures over one WebSocket.
 The viewer speaks both so one panel covers both platforms.
 
-The Qt client's [`DeviceStream`](../../apps/mobile-qt/src/native/DeviceStream.cpp)
+The desktop's [device stream](../../apps/desktop-ljos/shell/src/device/stream.rs)
 decodes in software with libavcodec on its own thread
-([`DeviceDecoder`](../../apps/mobile-qt/src/native/DeviceDecoder.cpp)), so
+([decoder](../../apps/desktop-ljos/shell/src/device/decoder.rs)), so
 every profile decodes and MJPEG only seeds the first picture. QtMultimedia was
 not used: its player paces by timestamp and buffers, and cannot drop frames or
 ask for keyframes. A decoder that falls behind drops its backlog and waits for
 the next keyframe instead of showing old pictures late. FFmpeg is not linked or
-shipped (licensing and size): [`FFmpeg.cpp`](../../apps/mobile-qt/src/native/FFmpeg.cpp)
+shipped (licensing and size): the [decoder](../../apps/desktop-ljos/shell/src/device/decoder.rs)
 loads the user's libraries at run time, and only at the major versions of the
 headers the app was built with, since the decoder reads FFmpeg's structs
 directly. Without them the app runs and the Device tab says to install FFmpeg.

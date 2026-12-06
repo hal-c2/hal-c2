@@ -95,6 +95,8 @@ export const FlowHold = Schema.Struct({
   reason: Schema.String,
   /** For `awaitingGrant`: each grant a node lacks. */
   missing: Schema.optional(Schema.Array(FlowGrantNeed)),
+  /** For `overrideConflict` over a node: the node, which `flow.node.reset` puts back. */
+  nodeId: Schema.optional(FlowNodeId),
 });
 export type FlowHold = typeof FlowHold.Type;
 
@@ -144,6 +146,11 @@ export const FlowNode = Schema.Struct({
    * `"label"` and `"position"`.
    */
   overrides: Schema.Array(Schema.String),
+  /**
+   * The plugin's value of each override, keyed like `overrides`; a key the plugin has
+   * no value for is left out, and so is `base` when no override has one.
+   */
+  base: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   hidden: Schema.Boolean,
 });
 export type FlowNode = typeof FlowNode.Type;

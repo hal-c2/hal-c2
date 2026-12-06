@@ -9,6 +9,9 @@ import HalC2.Shell
 // environment's flows down the side, to create, rename, delete, turn on and
 // off, and run; the open one in the node editor, with the selected node's
 // inspector beside it. Every change is the flow.* action of the same name.
+// A plugin's flow has the way back: reset it as the plugin ships it
+// (flow.reset), or take a copy of one's own (flow.duplicate, which opens it);
+// a held one says why and offers what unblocks it.
 Rectangle {
     id: page
 
@@ -22,6 +25,11 @@ Rectangle {
     readonly property var run: model ? model.run : null
     readonly property bool running: run !== null && ["queued", "running", "waiting"].indexOf(run.status) >= 0
     readonly property bool narrow: width < 900
+    readonly property string pluginId: flow && flow.owner && flow.owner.type === "plugin" ? flow.owner.pluginId : ""
+    readonly property var held: flow ? flow.held : null
+    // The node a held flow names: the one an override conflicts on, or the first a grant is missing for.
+    readonly property string heldNodeId: !held ? "" : held.nodeId ? held.nodeId : held.code === "awaitingGrant" && (held.missing ?? []).length > 0 ? held.missing[0].nodeId : ""
+    readonly property var heldNode: heldNodeId.length > 0 && model ? (model.nodes.find(node => node.id === heldNodeId) ?? null) : null
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property color errorColor: Theme.palette.color("errorForeground", "#ef4444")
@@ -32,16 +40,21 @@ Rectangle {
         Shell.dispatch("flow.open", { flowId: flowId });
     }
 
-    // Asks for a name: a new flow's (flowId "") or a flow's new one.
-    function askName(flowId, name, at) {
+    // Asks for a name: a new flow's (flowId ""), a flow's new one, or with
+    // `copy` the name of a copy of the flow.
+    function askName(flowId, name, at, copy) {
         nameBox.flowId = flowId;
+        nameBox.copy = copy === true;
         nameField.text = name;
         nameBox.parent = at ?? page;
         nameBox.open();
     }
 
-    function askDelete(target, at) {
+    // Deleting a flow, or with `reset` putting a plugin's flow back as it
+    // ships, which drops the user's changes and the nodes they added.
+    function askDelete(target, at, reset) {
         deleteBox.target = target;
+        deleteBox.reset = reset === true;
         deleteBox.parent = at ?? page;
         deleteBox.open();
     }
@@ -189,6 +202,22 @@ Rectangle {
                                     onTriggered: page.askName(row.modelData.id, row.modelData.name, moreButton)
                                 }
 
+                                ShellMenuItem {
+                                    objectName: "flowMenuDuplicate"
+                                    text: qsTr("Duplicate…")
+                                    iconName: "copy"
+                                    onTriggered: page.askName(row.modelData.id, qsTr("%1 copy").arg(row.modelData.name), moreButton, true)
+                                }
+
+                                ShellMenuItem {
+                                    objectName: "flowMenuReset"
+                                    visible: !!row.modelData.owner && row.modelData.owner.type === "plugin"
+                                    height: visible ? implicitHeight : 0
+                                    text: qsTr("Reset to the plugin's")
+                                    iconName: "rotate-ccw"
+                                    onTriggered: page.askDelete(row.modelData, moreButton, true)
+                                }
+
                                 ShellMenuSeparator {}
 
                                 ShellMenuItem {
@@ -300,6 +329,37 @@ Rectangle {
                 }
 
                 ShellButton {
+                    id: flowMoreButton
+
+                    objectName: "flowEditorMore"
+                    iconName: "ellipsis"
+                    subtle: true
+                    toolTip: qsTr("More")
+                    Accessible.name: qsTr("More for this flow")
+                    onClicked: flowMenu.popup(flowMoreButton, 0, flowMoreButton.height)
+
+                    ShellMenu {
+                        id: flowMenu
+
+                        ShellMenuItem {
+                            objectName: "flowEditorDuplicate"
+                            text: qsTr("Duplicate…")
+                            iconName: "copy"
+                            onTriggered: page.askName(page.openFlowId, page.flow ? qsTr("%1 copy").arg(page.flow.name) : "", flowMoreButton, true)
+                        }
+
+                        ShellMenuItem {
+                            objectName: "flowEditorReset"
+                            visible: page.pluginId.length > 0
+                            height: visible ? implicitHeight : 0
+                            text: qsTr("Reset to the plugin's")
+                            iconName: "rotate-ccw"
+                            onTriggered: page.askDelete(page.flow, flowMoreButton, true)
+                        }
+                    }
+                }
+
+                ShellButton {
                     objectName: "flowCancelRun"
                     visible: page.running
                     text: qsTr("Cancel run")
@@ -316,17 +376,43 @@ Rectangle {
                 }
             }
 
-            Label {
-                objectName: "flowHeld"
+            // Why the flow is held, and what unblocks it: putting back the node an
+            // override conflicts on, or showing the node a grant is missing for.
+            RowLayout {
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.space.md
                 Layout.rightMargin: Theme.space.md
                 Layout.bottomMargin: Theme.space.xs
-                visible: page.flow !== null && page.flow.held !== null
-                text: page.flow && page.flow.held ? page.flow.held.reason : ""
-                color: page.warningColor
-                wrapMode: Text.Wrap
-                font.pixelSize: Theme.type.meta.size
+                visible: page.held !== null
+                spacing: Theme.space.sm
+
+                Label {
+                    objectName: "flowHeld"
+                    Layout.fillWidth: true
+                    text: page.held ? page.held.reason : ""
+                    color: page.warningColor
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.type.meta.size
+                }
+
+                ShellButton {
+                    objectName: "flowHeldResetNode"
+                    visible: page.held !== null && page.held.code === "overrideConflict" && page.heldNode !== null
+                    subtle: true
+                    iconName: "rotate-ccw"
+                    text: page.heldNode ? qsTr("Reset %1").arg(page.heldNode.label || page.heldNode.id) : ""
+                    Accessible.name: qsTr("Reset the node it names to the plugin's")
+                    onClicked: Shell.dispatch("flow.node.reset", { flowId: page.openFlowId, nodeIds: [page.heldNodeId] })
+                }
+
+                ShellButton {
+                    objectName: "flowHeldShowNode"
+                    visible: page.held !== null && page.held.code === "awaitingGrant" && page.heldNode !== null
+                    subtle: true
+                    text: qsTr("Review")
+                    Accessible.name: qsTr("Show the node waiting for a grant")
+                    onClicked: editor.select([page.heldNodeId], false)
+                }
             }
 
             // Why the flow's trigger cannot hear its source (GitHub not reached), while
@@ -382,6 +468,8 @@ Rectangle {
                     run: page.run
                     replies: page.model ? page.model.replies : ({})
                     error: page.model ? page.model.error : ""
+                    pluginId: page.pluginId
+                    held: page.held
                     touchTargets: page.touch
                     pinchZoom: page.touch
                     longPressAddMenu: page.touch
@@ -406,6 +494,9 @@ Rectangle {
                     nodeTypes: page.model ? page.model.nodeTypes : []
                     run: page.run
                     value: page.model ? page.model.value : null
+                    pluginId: page.pluginId
+                    held: page.held
+                    grants: page.model ? (page.model.grants ?? []) : []
                     onEdited: (node, changes) => editor.update(node, changes)
                 }
 
@@ -438,9 +529,18 @@ Rectangle {
         id: nameBox
 
         property string flowId: ""
+        property bool copy: false
 
         objectName: "flowNameBox"
         y: parent ? parent.height + 4 : 0
+        // Under the button that asked, kept inside the page: the editor's
+        // More button sits at its right edge.
+        x: {
+            if (!parent || parent === page)
+                return 0;
+            const left = parent.mapToItem(page, 0, 0).x;
+            return Math.max(-left, Math.min(0, page.width - left - width));
+        }
         width: 280
         focus: true
 
@@ -455,6 +555,8 @@ Rectangle {
                 return;
             if (flowId.length === 0)
                 Shell.dispatch("flow.create", { name: name });
+            else if (copy)
+                Shell.dispatch("flow.duplicate", { flowId: flowId, name: name });
             else
                 Shell.dispatch("flow.rename", { flowId: flowId, name: name });
             close();
@@ -464,7 +566,7 @@ Rectangle {
             spacing: Theme.space.sm
 
             Label {
-                text: nameBox.flowId.length === 0 ? qsTr("New flow") : qsTr("Rename flow")
+                text: nameBox.flowId.length === 0 ? qsTr("New flow") : nameBox.copy ? qsTr("Duplicate flow") : qsTr("Rename flow")
                 color: page.foreground
                 font.pixelSize: Theme.type.body.size
                 font.weight: Font.DemiBold
@@ -493,7 +595,7 @@ Rectangle {
                     objectName: "flowNameSave"
                     primary: true
                     enabled: nameField.text.trim().length > 0
-                    text: nameBox.flowId.length === 0 ? qsTr("Create") : qsTr("Rename")
+                    text: nameBox.flowId.length === 0 ? qsTr("Create") : nameBox.copy ? qsTr("Duplicate") : qsTr("Rename")
                     onClicked: nameBox.submit()
                 }
             }
@@ -504,6 +606,7 @@ Rectangle {
         id: deleteBox
 
         property var target: null
+        property bool reset: false
 
         objectName: "flowDeleteBox"
         y: parent ? parent.height + 4 : 0
@@ -515,7 +618,7 @@ Rectangle {
 
             Label {
                 Layout.fillWidth: true
-                text: deleteBox.target ? qsTr("Delete %1? Its nodes and runs go with it.").arg(deleteBox.target.name) : ""
+                text: !deleteBox.target ? "" : deleteBox.reset ? qsTr("Reset %1 to the plugin's? Your changes and the nodes you added go.").arg(deleteBox.target.name) : qsTr("Delete %1? Its nodes and runs go with it.").arg(deleteBox.target.name)
                 color: page.foreground
                 wrapMode: Text.Wrap
                 font.pixelSize: Theme.type.body.size
@@ -531,11 +634,11 @@ Rectangle {
                 }
 
                 ShellButton {
-                    objectName: "flowDeleteConfirm"
+                    objectName: deleteBox.reset ? "flowResetConfirm" : "flowDeleteConfirm"
                     destructive: true
-                    text: qsTr("Delete")
+                    text: deleteBox.reset ? qsTr("Reset") : qsTr("Delete")
                     onClicked: {
-                        Shell.dispatch("flow.delete", { flowId: deleteBox.target.id });
+                        Shell.dispatch(deleteBox.reset ? "flow.reset" : "flow.delete", { flowId: deleteBox.target.id });
                         deleteBox.close();
                     }
                 }

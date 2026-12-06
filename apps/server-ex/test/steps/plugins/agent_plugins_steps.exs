@@ -272,7 +272,10 @@ defmodule HalC2.Steps.Plugins.Fixtures do
     "ntfy" => "NotificationChannel",
     "broken" => "NotificationChannel",
     "local-llama" => "TextGeneration",
-    "parrot" => "SpeechBackend"
+    "parrot" => "SpeechBackend",
+    "acme-limits" => "UsageLimitSource",
+    "other-limits" => "UsageLimitSource",
+    "broken-limits" => "UsageLimitSource"
   }
 
   @api %{"old-host" => 0, "future-tools" => 2}
@@ -284,6 +287,7 @@ defmodule HalC2.Steps.Plugins.Fixtures do
   def kind("notification channel"), do: "notificationChannel"
   def kind("text-generation backend"), do: "textGeneration"
   def kind("speech backend"), do: "speechBackend"
+  def kind("usage limit source"), do: "usageLimitSource"
 
   @doc "The fixture's plugin module."
   def module(id),
@@ -503,6 +507,56 @@ defmodule HalC2.Steps.Plugins.Fixtures do
 
         {:ok, %{"text" => "run the tests", "language" => recording["language"] || "en"}}
       end
+    """
+  end
+
+  defp callbacks(id) when id in ["acme-limits", "other-limits"] do
+    """
+      def usage_limit_sources(_settings) do
+        if probe = Process.whereis(:hal_c2_plugin_probe),
+          do: send(probe, {:limits_read, #{inspect(id)}})
+
+        {:ok,
+         [
+           %{
+             "id" => #{inspect(id <> "-source")},
+             "label" => #{inspect(id)},
+             "accounts" => [
+               %{
+                 "id" => #{inspect(id <> "-account")},
+                 "driver" => "codex",
+                 "email" => #{inspect(id <> "@example.com")},
+                 "usageLimits" => %{
+                   "checkedAt" => "2026-09-24T15:00:00.000Z",
+                   "windows" => [
+                     %{
+                       "id" => "primary",
+                       "kind" => "session",
+                       "label" => "Session",
+                       "usedPercent" => 10,
+                       "windowDurationMins" => 300
+                     }
+                   ],
+                   "resetCredits" => %{"availableCount" => 1, "nextCreditId" => "credit-1"}
+                 }
+               }
+             ]
+           }
+         ]}
+      end
+
+      def consume_reset_credit(source_id, account_id, credit_id, _settings) do
+        if probe = Process.whereis(:hal_c2_plugin_probe),
+          do: send(probe, {:credit_redeemed, #{inspect(id)}, source_id, account_id, credit_id})
+
+        {:ok, %{"outcome" => "reset"}}
+      end
+    """
+  end
+
+  defp callbacks("broken-limits") do
+    ~S"""
+      def usage_limit_sources(_settings), do: raise("the limits service is down")
     """
   end
 
@@ -925,7 +979,13 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
 
   step "an MC with no provider plugins installed", context do
     Application.put_env(:hal_c2, :bundled_plugins, [])
-    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
+    Application.put_env(:hal_c2, :bundled_packages, [])
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Application.delete_env(:hal_c2, :bundled_plugins)
+      Application.delete_env(:hal_c2, :bundled_packages)
+    end)
+
     context = Fixtures.ensure(context)
 
     assert Enum.filter(
@@ -1537,7 +1597,8 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
 
   step "a provider plugin {string} built on the ACP contract", %{args: [agent]} = context do
     context = context |> Fixtures.ensure() |> FakeAcp.install(agent, %{}, enabled: true)
-    assert {:ok, ^agent, HalC2.Plugins.Bundled.Acp} = HalC2.Plugins.provider(agent)
+    # Grok is served by its own bundled package, which delegates to the ACP runtime.
+    assert {:ok, ^agent, HalC2Plugins.Grok} = HalC2.Plugins.provider(agent)
     context
   end
 
@@ -1628,8 +1689,13 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
 
   step "the user is asked for a binary path and an API key", context do
     assert context.plugin_entry["provider"]["instanceSettings"] == [
-             %{"key" => "binaryPath", "label" => "Binary path", "secret" => false},
-             %{"key" => "apiKey", "label" => "API key", "secret" => true}
+             %{
+               "key" => "binaryPath",
+               "label" => "Binary path",
+               "type" => "text",
+               "secret" => false
+             },
+             %{"key" => "apiKey", "label" => "API key", "type" => "text", "secret" => true}
            ]
 
     context

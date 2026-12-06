@@ -225,6 +225,39 @@ Feature: Editing flows as nodes
       And the user sets its "template" to "Hello {{name}}"
       Then the MC is asked to set the "Template" node's "template" to "Hello {{name}}"
 
+    # A setting's control follows its type, and the MC is sent the typed value, not its text.
+    @desktop @mobile @backlog-mobile
+    Scenario: A number setting is sent as a number
+      Given the flow "Triage" has a "Filter" node
+      And the user has the flow "Triage" open
+      When the user selects the "Filter" node
+      And the user sets its "limit" to "25"
+      Then the MC is asked to set the "Filter" node's "limit" to the number 25
+
+    @desktop @mobile @backlog-mobile
+    Scenario: An on/off setting is a switch
+      Given the flow "Triage" has a "Filter" node
+      And the user has the flow "Triage" open
+      When the user selects the "Filter" node
+      And the user turns on its "ignoreCase"
+      Then the MC is asked to set the "Filter" node's "ignoreCase" to on
+
+    @desktop @mobile @backlog-mobile
+    Scenario: A choice setting offers the node type's options
+      Given the flow "Triage" has a "Filter" node
+      And the user has the flow "Triage" open
+      When the user selects the "Filter" node
+      And the user chooses "Starts with" for its "match"
+      Then the MC is asked to set the "Filter" node's "match" to "prefix"
+
+    @desktop @mobile @backlog-mobile
+    Scenario: A list setting takes one entry per line, so an entry may hold a comma
+      Given the flow "Triage" has a "Filter" node
+      And the user has the flow "Triage" open
+      When the user selects the "Filter" node
+      And the user writes the lines "#ops, alerts" and "#dev" in its "channels"
+      Then the MC is asked to set the "Filter" node's "channels" to the entries "#ops, alerts" and "#dev"
+
     @desktop @mobile @backlog-mobile
     Scenario: The user undoes and redoes an edit
       Given the flow "Triage" has a "Template" node

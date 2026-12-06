@@ -24,7 +24,7 @@
 #   packages/contracts/src/space.ts (SpaceBlock, SpaceWritableBlockKind, SpaceTable, SpaceTableEdit,
 #     SpaceCalloutAlert)
 #   packages/qml/HalC2/Bricks/SpaceBlock.qml (a page's diagram on the desktop)
-#   apps/mobile-qt/qml/HalC2/Mobile/SpaceBlockRow.qml (a page's diagram on the phone)
+#   packages/qml/HalC2/Mobile/SpaceBlockRow.qml (a page's diagram on the phone)
 
 Feature: GitHub Markdown in a page
   A page reads and writes GitHub Markdown. Whatever a page models (headings, paragraphs,

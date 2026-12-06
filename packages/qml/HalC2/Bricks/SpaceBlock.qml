@@ -57,6 +57,19 @@ Item {
     // The bulleted and numbered lists a list item sits inside (SpaceController).
     property int listBullets: 0
     property int listNumbers: 0
+    // The block's revision, the last edit's summary of itself, and a concurrent
+    // edit that could not be merged (its refused words and its summary), which
+    // the reader settles here. Empty and 0 on a block that has none.
+    property int revision: 0
+    property string editSummary: ""
+    property string conflictText: ""
+    property string conflictSummary: ""
+    // The words and revision this edit started from, taken when the editor
+    // takes the keyboard, so the MC merges concurrent words instead of
+    // overwriting them.
+    property string editBaseText: ""
+    property int editBaseRevision: 0
+    property bool editBaseCaptured: false
 
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
@@ -122,13 +135,22 @@ Item {
         return fence + language + "\n" + code + "\n" + fence;
     }
 
-    // Writes what the user typed, if it differs from the block's text.
+    // Writes what the user typed, if it differs from the block's text. The
+    // words and revision the edit started from go with it, so words someone
+    // wrote meanwhile merge with these instead of being overwritten; words
+    // both sides changed come back as this block's conflict.
     function commit() {
         if (editor === null)
             return;
         const typed = editor.text;
-        if (typed !== block.text && !block.readOnly)
-            Shell.dispatch("space.block.update", { blockId: block.blockId, text: typed });
+        if (typed === block.text || block.readOnly)
+            return;
+        const edit = { blockId: block.blockId, text: typed };
+        if (block.editBaseCaptured) {
+            edit.baseRevision = block.editBaseRevision;
+            edit.baseText = block.editBaseText;
+        }
+        Shell.dispatch("space.block.update", edit);
     }
 
     // `source` with its fenced code, inline code spans and escaped brackets
@@ -538,6 +560,11 @@ Item {
                             Component.onCompleted: text = block.text
                             // Leaving it writes it, and a drawn block is drawn again.
                             onActiveFocusChanged: {
+                                if (activeFocus) {
+                                    block.editBaseText = block.text;
+                                    block.editBaseRevision = block.revision;
+                                    block.editBaseCaptured = true;
+                                }
                                 if (!activeFocus) {
                                     block.commit();
                                     sourceEditor.text = block.text;
@@ -610,6 +637,65 @@ Item {
                 font.family: block.mono
                 font.pixelSize: Theme.fontSizeCode
                 font.features: { "liga": 0, "calt": 0 }
+            }
+
+            // What the last edit said of itself, under the words it wrote.
+            Text {
+                objectName: "spaceEditSummary:" + block.text
+                visible: block.editSummary.length > 0
+                text: block.editSummary
+                color: block.muted
+                font.pixelSize: Theme.type.caption.size
+                font.italic: true
+            }
+
+            // A concurrent edit that could not be merged: its words stay here,
+            // beside the words the block kept, until the reader settles it.
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: block.conflictText.length > 0
+                spacing: 2
+
+                Text {
+                    objectName: "spaceConflict:" + block.text
+                    Layout.fillWidth: true
+                    text: block.conflictSummary.length > 0 ? qsTr("A concurrent edit could not be merged (%1):").arg(block.conflictSummary) : qsTr("A concurrent edit could not be merged:")
+                    color: block.muted
+                    font.pixelSize: Theme.type.caption.size
+                }
+
+                Text {
+                    objectName: "spaceConflictText:" + block.text
+                    Layout.fillWidth: true
+                    text: block.conflictText
+                    color: block.foreground
+                    font.pixelSize: Theme.type.body.size
+                    wrapMode: Text.Wrap
+                }
+
+                RowLayout {
+                    spacing: 4
+
+                    ShellButton {
+                        objectName: "spaceConflictKeep:" + block.text
+                        subtle: true
+                        text: qsTr("Keep the block's words")
+                        implicitHeight: 26
+                        Accessible.name: text
+                        visible: !block.readOnly
+                        onClicked: Shell.dispatch("space.block.resolveConflict", { blockId: block.blockId })
+                    }
+
+                    ShellButton {
+                        objectName: "spaceConflictTake:" + block.text
+                        subtle: true
+                        text: qsTr("Take the other edit")
+                        implicitHeight: 26
+                        Accessible.name: text
+                        visible: !block.readOnly
+                        onClicked: Shell.dispatch("space.block.resolveConflict", { blockId: block.blockId, text: block.conflictText })
+                    }
+                }
             }
         }
 

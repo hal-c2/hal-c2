@@ -1,7 +1,7 @@
 # Linux window capture
 
 Wayland only. The shells capture through the Screenshot portal
-(desktop-ljos's `snap_shot/portal.rs`; the Qt shell's `apps/mobile-qt/src/native/PortalSnapShot`), or on Niri outside a sandbox over its socket
+(desktop-ljos's `snap_shot/portal.rs`), or on Niri outside a sandbox over its socket
 (`NiriSnapShot`), GNOME adding its extension for the active window when the portal cannot take it,
 and never falls back to another backend on failure, cancellation, or denial. Session detection comes
 from `XDG_CURRENT_DESKTOP`: a stale `NIRI_SOCKET` or a reachable GNOME extension must not select
@@ -61,18 +61,18 @@ inside the extension with coordinates relative to HAL-C2's content area.
 GNOME 50 removed `Meta.is_wayland_compositor`. Shell internals change across majors; verify each
 version before adding it to `metadata.json`.
 
-## Qt shell
+## Desktop shell
 
-The Qt shell (mobile-qt's shared `src/native`) captures through the portal (`PortalSnapShot`, over QtDBus) on any Wayland desktop
+The desktop (desktop-ljos's `snap_shot/`) captures through the portal (`portal.rs`) on any Wayland desktop
 without a backend of its own, with the window picker unless the portal offers the active-window target.
 Outside a sandbox, Niri captures through its socket, and KDE and Hyprland through their helpers
-(`HelperSnapShot`, `CaptureHelper`) with the shortcut still in the portal. The helpers' capture effects
+(`helper.rs`) with the shortcut still in the portal. The helpers' capture effects
 are not driven yet: setup says they are unavailable, and captures go without them. On GNOME
-`GnomeSnapShot` wraps the portal and installs the extension from a Qt resource; a capture takes the bus
+`gnome.rs` wraps the portal and installs the extension bundled with the app; a capture takes the bus
 name on a connection of its own, so it is held only for that capture. The landing flight is not wired
 yet: captures ask only for the flash.
 
 On Niri and Hyprland the capture shortcut lives in the compositor's config, written only after the
-user reviews the diff (`CaptureShortcutConfig`). Hyprland's binding still reaches HAL-C2 through a
+user reviews the diff (`config.rs`). Hyprland's binding still reaches HAL-C2 through a
 GlobalShortcuts session, so the controller opens one even when the saved keys cannot name a portal
 trigger. A sandbox reaches neither the config nor the endpoint, and uses the portal alone.

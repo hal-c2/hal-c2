@@ -6,7 +6,7 @@
 use hal_c2_shell::commands::Commands;
 use hal_c2_shell::controllers::keybindings::{Focus, Keymap};
 use hal_c2_shell::keybindings as keymap;
-use ljos::item::{MouseButtons, PointerEvent};
+use ljos::item::{KeyEvent, MouseButtons, PointerEvent};
 use ljos::prelude::{ObjectId, Value as Qml};
 use serde_json::{Value, json};
 
@@ -108,7 +108,7 @@ pub fn calls(world: &World, method: &str) -> Vec<Value> {
 fn find_flow(world: &mut World, name: &str) -> Option<String> {
     fake::flows(&mut world.mc)
         .into_iter()
-        .find(|f| text(&f["name"]) == name)
+        .find(|f| text(&f["name"]) == name || text(&f["id"]) == name)
         .map(|f| text(&f["id"]))
 }
 
@@ -234,6 +234,34 @@ fn row(world: &mut World, brick: Brick, name: &str) -> Outcome<ObjectId> {
 fn click_item(world: &mut World, brick: Brick, item: ObjectId) -> Outcome {
     let (x, y) = brick.at(world, item, 0.5, 0.5)?;
     world.click_at(x, y)
+}
+
+/// The inspector's control for the setting `key`: the one its type shows.
+fn setting_control(world: &mut World, key: &str) -> Outcome<(Brick, ObjectId)> {
+    let brick = page(world)?;
+    let setting = brick.item(world, &format!("nodeSetting:{key}"))?;
+    let Some(control) = brick.visible_in(world, setting, "control")? else {
+        fail!("the setting {key} shows no control");
+    };
+    Ok((brick, control))
+}
+
+/// Waits for a `flow.node.update` of the open flow's node `label` whose
+/// `key` passes `wanted`.
+fn asked_to_set(
+    world: &mut World,
+    label: &str,
+    key: &str,
+    wanted: impl Fn(&Value) -> bool + 'static,
+) -> Outcome {
+    let flow_id = open_flow_id(world);
+    let node = node_named(world, &flow_id, label)?;
+    let key = key.to_owned();
+    expect_shown(world, &format!("flow.node.update of {key}"), move |w| {
+        calls(w, "flow.node.update")
+            .iter()
+            .any(|p| text(&p["nodeId"]) == node && wanted(&p["config"][&key]))
+    })
 }
 
 fn click_under(world: &mut World, brick: Brick, root: ObjectId, name: &str) -> Outcome {
@@ -521,7 +549,373 @@ pub fn editor_wires(world: &mut World, count: usize) -> Outcome {
     )
 }
 
+// --- A plugin's flow -------------------------------------------------------
+
+/// The flow a plugin's scenario is about, for the steps that say "it".
+#[derive(Default)]
+struct PluginFlow(String);
+
+/// Lists the plugin's flow `id` with a node of the user's own beside the
+/// plugin's, and returns its name.
+fn plugin_flow(world: &mut World, id: &str) -> Outcome<String> {
+    expect!(id == fake::SHIPPER_FLOW, "the fake MC ships no flow {id}");
+    connected(world)?;
+    fake::put_shipper_flow(&mut world.mc);
+    world.sync()?;
+    world.part::<PluginFlow>().0 = id.to_owned();
+    let name = fake::flows(&mut world.mc)
+        .into_iter()
+        .find(|f| f["id"] == id)
+        .map(|f| text(&f["name"]))
+        .unwrap_or_default();
+    given_node(world, &name, "Template")?;
+    Ok(name)
+}
+
+fn open_plugin_flow(world: &mut World) -> Outcome<Brick> {
+    let id = world.part::<PluginFlow>().0.clone();
+    let name = plugin_flow(world, &id)?;
+    open_flow(world, &name)
+}
+
+/// The title the editor gives the node `node_id` of the open flow.
+fn title_of(world: &World, node_id: &str) -> Outcome<String> {
+    let nodes = flows(world)["nodes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let Some(at) = nodes.iter().position(|n| text(&n["id"]) == node_id) else {
+        fail!("the open flow has no node {node_id}; {}", describe(world));
+    };
+    Ok(titles(world)[at].clone())
+}
+
+/// Opens the inspector on the node `node_id` of the open flow.
+fn inspect(world: &mut World, node_id: &str) -> Outcome<Brick> {
+    let brick = page(world)?;
+    let title = title_of(world, node_id)?;
+    pick(world, &title)?;
+    expect_shown(world, &format!("the inspector to show {title}"), move |w| {
+        brick
+            .find_visible(w, "nodeInspectorLabel")
+            .ok()
+            .flatten()
+            .is_some_and(|l| {
+                brick.text_of(w, l, "text") == title
+                    || brick.text_of(w, l, "placeholderText") == title
+            })
+    })?;
+    Ok(brick)
+}
+
+/// Whether `name` under `root` is shown.
+fn shows(world: &World, brick: Brick, root: ObjectId, name: &str) -> bool {
+    brick
+        .find_under(world, root, name)
+        .ok()
+        .flatten()
+        .is_some_and(|item| brick.flag(world, item, "visible"))
+}
+
+/// Changes the plugin's prompt on `node` of the plugin's flow, as the MC takes it.
+fn change_prompt(world: &mut World, flow: &str, node: &str, prompt: &str) -> Outcome {
+    plugin_flow(world, flow)?;
+    given(
+        world,
+        "node.update",
+        json!({"flowId": flow, "nodeId": node, "config": {"prompt": prompt}}),
+    )
+    .map(drop)
+}
+
+/// The open flow shows no node as changed from its plugin's.
+fn no_changes(world: &mut World) -> Outcome {
+    let brick = page(world)?;
+    expect_shown(world, "no node to show changes", move |w| {
+        let nodes = flows(w)["nodes"].as_array().cloned().unwrap_or_default();
+        let titles = titles(w);
+        !nodes.is_empty()
+            && nodes.iter().zip(&titles).all(|(node, title)| {
+                node["overrides"].as_array().is_none_or(Vec::is_empty)
+                    && brick
+                        .find_visible(w, &format!("flowNode:{title}"))
+                        .ok()
+                        .flatten()
+                        .is_some_and(|card| !shows(w, brick, card, "flowNodeChanged"))
+            })
+            && brick.find_visible(w, "nodeReset").ok().flatten().is_none()
+    })
+}
+
+fn register_plugin_flows(steps: &mut Steps) {
+    steps.step(
+        &format!("the flow {Q} open in the editor"),
+        |world, c, _| {
+            plugin_flow(world, &c[0])?;
+            open_plugin_flow(world).map(drop)
+        },
+    );
+    steps.step(
+        &format!("the node {Q} shows that it came from the plugin {Q}"),
+        |world, c, _| {
+            let brick = page(world)?;
+            let title = title_of(world, &c[0])?;
+            let mine = card(world, brick, "Template")?;
+            let theirs = card(world, brick, &title)?;
+            expect!(
+                shows(world, brick, theirs, "flowNodeOrigin"),
+                "the {title} node does not show it came from a plugin"
+            );
+            expect!(
+                !shows(world, brick, mine, "flowNodeOrigin"),
+                "the user's own node shows it came from a plugin"
+            );
+            inspect(world, &c[0])?;
+            let said = format!("From the plugin {}", c[1]);
+            expect_shown(world, &format!("the inspector to say {said}"), move |w| {
+                brick
+                    .find_visible(w, "nodeInspectorOrigin")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|l| brick.text_of(w, l, "text") == said)
+            })
+        },
+    );
+    steps.step(
+        &format!("the user set the prompt of the node {Q} in the flow {Q} to {Q}"),
+        |world, c, _| change_prompt(world, &c[1], &c[0], &c[2]),
+    );
+    steps.step(
+        &format!("the user changed the node {Q} in the flow {Q}"),
+        |world, c, _| change_prompt(world, &c[1], &c[0], "Be brief."),
+    );
+    steps.step(&format!("the user inspects the node {Q}"), |world, c, _| {
+        open_plugin_flow(world)?;
+        inspect(world, &c[0]).map(drop)
+    });
+    steps.step(
+        &format!("the prompt shows {Q} with the plugin's prompt as a ghost beside it"),
+        |world, c, _| {
+            let brick = page(world)?;
+            let theirs = text(&fake::spec_shipped(&mut world.mc, "ask")["config"]["prompt"]);
+            let (mine, ghost) = (c[0].clone(), format!("The plugin's: {theirs}"));
+            expect_shown(
+                world,
+                &format!("the prompt to show {mine} beside {ghost}"),
+                move |w| {
+                    let Ok(Some(setting)) = brick.find_visible(w, "nodeSetting:prompt") else {
+                        return false;
+                    };
+                    let field = brick.find_under(w, setting, "control").ok().flatten();
+                    let shadow = brick
+                        .find_under(w, setting, "nodeSettingGhost")
+                        .ok()
+                        .flatten();
+                    field.is_some_and(|f| brick.text_of(w, f, "text") == mine)
+                        && shadow.is_some_and(|g| {
+                            brick.flag(w, g, "visible") && brick.text_of(w, g, "text") == ghost
+                        })
+                },
+            )
+        },
+    );
+    steps.step(
+        &format!("the user resets the node {Q} from the editor"),
+        |world, c, _| {
+            open_plugin_flow(world)?;
+            let brick = inspect(world, &c[0])?;
+            click_visible(world, brick, "nodeReset")?;
+            world.sync()
+        },
+    );
+    steps.step(&format!("the node {Q} shows no changes"), |world, c, _| {
+        let node = c[0].clone();
+        expect_shown(world, "the MC to be asked to reset it", move |w| {
+            calls(w, "flow.node.reset")
+                .iter()
+                .any(|p| p["nodeIds"] == json!([node]))
+        })?;
+        no_changes(world)
+    });
+    steps.step(
+        &format!("the flow {Q} held because an override conflicts"),
+        |world, c, _| {
+            change_prompt(world, &c[0], "ask", "Be brief.")?;
+            crate::steps::space_fake::put(
+                &mut world.mc,
+                fake::INDEX,
+                "flow",
+                &c[0],
+                json!({"s": {"held": {
+                    "code": "overrideConflict", "nodeId": "ask",
+                    "reason": "The plugin's update made “Ask” a different kind of node. Reset it to take the plugin's.",
+                }}}),
+            );
+            world.sync()
+        },
+    );
+    steps.step("the user opens it in the editor", |world, _, _| {
+        open_plugin_flow(world).map(drop)
+    });
+    steps.step(
+        "the editor says why it is held and offers to reset the node it names",
+        |world, _, _| {
+            let brick = page(world)?;
+            let flow_id = open_flow_id(world);
+            let reason = text(
+                &fake::flows(&mut world.mc)
+                    .into_iter()
+                    .find(|f| text(&f["id"]) == flow_id)
+                    .map(|f| f["held"]["reason"].clone())
+                    .unwrap_or(Value::Null),
+            );
+            expect!(!reason.is_empty(), "the MC does not hold the flow");
+            expect_shown(world, &format!("the editor to say {reason}"), move |w| {
+                brick
+                    .find_visible(w, "flowHeld")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|l| brick.text_of(w, l, "text") == reason)
+                    && brick
+                        .find_visible(w, "flowHeldResetNode")
+                        .ok()
+                        .flatten()
+                        .is_some_and(|b| brick.text_of(w, b, "text") == "Reset Ask")
+            })?;
+            // Taking the offer puts the node back and lets the flow go.
+            click_visible(world, brick, "flowHeldResetNode")?;
+            expect_shown(world, "the hold to go once the node is reset", move |w| {
+                calls(w, "flow.node.reset")
+                    .iter()
+                    .any(|p| text(&p["flowId"]) == flow_id && p["nodeIds"] == json!(["ask"]))
+                    && flows(w)["flow"]["held"].is_null()
+                    && brick.find_visible(w, "flowHeld").ok().flatten().is_none()
+            })
+        },
+    );
+    steps.step("the user resets the flow from the editor", |world, _, _| {
+        let brick = open_plugin_flow(world)?;
+        brick.click(world, "flowEditorMore")?;
+        click_visible(world, brick, "flowEditorReset")?;
+        click_visible(world, brick, "flowResetConfirm")?;
+        world.sync()
+    });
+    steps.step("no node of the flow shows changes", |world, _, _| {
+        let flow_id = open_flow_id(world);
+        expect_shown(world, "the MC to be asked to reset the flow", move |w| {
+            calls(w, "flow.reset")
+                .iter()
+                .any(|p| text(&p["flowId"]) == flow_id)
+        })?;
+        no_changes(world)?;
+        let brick = page(world)?;
+        expect_shown(
+            world,
+            "the user's own node to go with the reset",
+            move |w| {
+                brick
+                    .find_visible(w, "flowNode:Template")
+                    .ok()
+                    .flatten()
+                    .is_none()
+            },
+        )
+    });
+    steps.step(
+        &format!("the user duplicates the flow from the editor as {Q}"),
+        |world, c, _| {
+            let brick = page(world)?;
+            brick.click(world, "flowEditorMore")?;
+            click_visible(world, brick, "flowEditorDuplicate")?;
+            name_box(world, brick, &c[0])
+        },
+    );
+    steps.step(
+        &format!("the editor opens the user's flow {Q}"),
+        |world, c, _| {
+            open_in_editor(world, &c[0])?;
+            let brick = page(world)?;
+            expect_shown(world, "the copy to be the user's own", move |w| {
+                let f = flows(w);
+                f["flow"]["owner"]["type"] == "user"
+                    && f["nodes"].as_array().is_some_and(|nodes| {
+                        !nodes.is_empty() && nodes.iter().all(|n| n["origin"] == "user")
+                    })
+                    && brick
+                        .find_visible(w, "flowNodeOrigin")
+                        .ok()
+                        .flatten()
+                        .is_none()
+            })
+        },
+    );
+
+    // --- What a held flow waits for (capabilities.feature) ---
+    steps.step(
+        &format!("the flow {Q} held for its aws.billing node reading with {Q}"),
+        |world, c, _| {
+            let node = given_node(world, &c[0], "AWS Cost Explorer")?;
+            let flow_id = flow_named(world, &c[0])?;
+            given(
+                world,
+                "node.update",
+                json!({"flowId": flow_id, "nodeId": node, "config": {"connections": ["prod"]}}),
+            )?;
+            let need = json!({
+                "nodeId": node, "permission": "aws:read",
+                "scope": {"connections": ["prod"], "ops": ["ce:GetCostAndUsage"]},
+                "consent": format!("AWS Cost Explorer may read billing data with {}", c[1]),
+            });
+            fake::fake(&mut world.mc)
+                .needs
+                .insert(flow_id.clone(), vec![need]);
+            fake::rehold(&mut world.mc, &flow_id);
+            world.sync()
+        },
+    );
+    steps.step(&format!("the aws.billing node says {Q}"), |world, c, _| {
+        let brick = page(world)?;
+        let said = c[0].clone();
+        expect_shown(world, &format!("the node to say {said}"), move |w| {
+            brick
+                .find_visible(w, "flowNode:AWS Cost Explorer")
+                .ok()
+                .flatten()
+                .and_then(|card| brick.find_under(w, card, "flowNodeNeeds").ok().flatten())
+                .is_some_and(|l| brick.flag(w, l, "visible") && brick.text_of(w, l, "text") == said)
+        })
+    });
+    steps.step("the user grants it", |world, _, _| {
+        let brick = page(world)?;
+        // The held banner shows the node; its inspector asks for the grant.
+        click_visible(world, brick, "flowHeldShowNode")?;
+        click_visible(world, brick, "nodeGrant")?;
+        world.sync()
+    });
+    steps.step(&format!("the flow {Q} is no longer held"), |world, c, _| {
+        let flow_id = flow_named(world, &c[0])?;
+        let brick = page(world)?;
+        expect_shown(
+            world,
+            "the hold to go, and the grant to be listed",
+            move |w| {
+                calls(w, "flow.grant").iter().any(|p| {
+                text(&p["flowId"]) == flow_id && text(&p["permission"]) == "aws:read"
+            }) && flows(w)["flow"]["held"].is_null()
+                && brick.find_visible(w, "flowHeld").ok().flatten().is_none()
+                // The way back: the grant is listed with its revoke.
+                && brick
+                    .find_visible(w, "nodeGranted:aws:read")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|g| shows(w, brick, g, "nodeRevoke"))
+            },
+        )
+    });
+}
+
 pub fn register(steps: &mut Steps) {
+    register_plugin_flows(steps);
     steps.extension(fake::extension);
 
     // --- The page ---
@@ -1092,6 +1486,98 @@ pub fn register(steps: &mut Steps) {
         brick.press(world, "enter")?;
         world.sync()
     });
+    steps.step(&format!("the user turns on its {Q}"), |world, c, _| {
+        let (brick, control) = setting_control(world, &c[0])?;
+        expect!(
+            !brick.flag(world, control, "checked"),
+            "{} is already on",
+            c[0]
+        );
+        click_item(world, brick, control)?;
+        world.sync()
+    });
+    steps.step(
+        &format!("the user chooses {Q} for its {Q}"),
+        |world, c, _| {
+            let (brick, combo) = setting_control(world, &c[1])?;
+            let offered: Vec<String> =
+                hal_c2_shell::json::from_value(world.engine(), &brick.read(world, combo, "model"))
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(text)
+                    .collect();
+            let Some(index) = offered.iter().position(|l| *l == c[0]) else {
+                fail!("{} offers {}", c[1], offered.join(", "));
+            };
+            let popup = match brick.read(world, combo, "popup") {
+                Qml::Object(popup) => popup,
+                _ => fail!("the setting {} is not a choice", c[1]),
+            };
+            click_item(world, brick, combo)?;
+            world.wait_for_with(
+                |w| brick.flag(w, popup, "opened"),
+                |_| format!("the {} options to open", c[1]),
+            )?;
+            let highlighted = |w: &World| {
+                brick
+                    .text_of(w, combo, "highlightedIndex")
+                    .parse::<f64>()
+                    .map_or(-1, |n| n as i64)
+            };
+            for _ in 0..offered.len() + 1 {
+                let at = highlighted(world);
+                if at == index as i64 {
+                    break;
+                }
+                brick.press(world, if at < index as i64 { "down" } else { "up" })?;
+                world.sync()?;
+            }
+            expect!(
+                highlighted(world) == index as i64,
+                "the {} options cannot reach {}",
+                c[1],
+                c[0]
+            );
+            // A ComboBox picks on the key's release.
+            let event = brick::key_event("return")?;
+            world.key(&event)?;
+            world.key(&KeyEvent::release(event.key).with_modifiers(event.modifiers))?;
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the user writes the lines {Q} and {Q} in its {Q}"),
+        |world, c, _| {
+            let (brick, area) = setting_control(world, &c[2])?;
+            click_item(world, brick, area)?;
+            world.type_text(&c[0])?;
+            brick.press(world, "enter")?;
+            world.type_text(&c[1])?;
+            // Leaving the field sends what it holds.
+            let label = brick.item(world, "nodeInspectorLabel")?;
+            click_item(world, brick, label)?;
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the MC is asked to set the {Q} node's {Q} to the number (\\d+)"),
+        |world, c, _| {
+            let want: f64 = c[2].parse().unwrap_or(f64::NAN);
+            asked_to_set(world, &c[0], &c[1], move |v| v.as_f64() == Some(want))
+        },
+    );
+    steps.step(
+        &format!("the MC is asked to set the {Q} node's {Q} to on"),
+        |world, c, _| asked_to_set(world, &c[0], &c[1], |v| *v == json!(true)),
+    );
+    steps.step(
+        &format!("the MC is asked to set the {Q} node's {Q} to the entries {Q} and {Q}"),
+        |world, c, _| {
+            let want = json!([c[2], c[3]]);
+            asked_to_set(world, &c[0], &c[1], move |v| *v == want)
+        },
+    );
     steps.step(
         &format!("the MC is asked to set the {Q} node's {Q} to {Q}"),
         |world, c, _| {

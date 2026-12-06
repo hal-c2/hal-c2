@@ -53,7 +53,7 @@ export function resolveProjectAutoPull(
   );
 }
 
-type LegacyProviderSettings = ServerSettings["providers"][keyof ServerSettings["providers"]];
+type LegacyProviderSettings = { readonly enabled?: unknown };
 
 const getLegacyProviderSettings = (
   settings: ServerSettings,
@@ -61,19 +61,48 @@ const getLegacyProviderSettings = (
 ): LegacyProviderSettings | undefined =>
   (settings.providers as Record<string, LegacyProviderSettings | undefined>)[provider];
 
+// Whether each built-in driver is on until turned off, as its settings always
+// defaulted before `providers` became a plain record (Codex, Claude and the ACP
+// registry on; the rest opt-in, like a plugin manifest's `defaultEnabled: false`).
+// This only reads settings, without the MC's plugin list, so it falls back to
+// this table; a driver it does not list defaults on for an instance, as unknown
+// (fork) drivers always have, and off for a bare driver-kind selection with
+// nothing saved. The MC's provider entries carry the resolved `enabled`.
+const BUILT_IN_DRIVER_DEFAULT_ENABLED: Readonly<Record<string, boolean>> = {
+  codex: true,
+  claudeAgent: true,
+  acpRegistry: true,
+  cursor: false,
+  grok: false,
+  antigravity: false,
+  pi: false,
+  muse: false,
+  opencode: false,
+};
+
+const builtInDefaultEnabled = (driver: string): boolean | undefined =>
+  Object.hasOwn(BUILT_IN_DRIVER_DEFAULT_ENABLED, driver)
+    ? BUILT_IN_DRIVER_DEFAULT_ENABLED[driver]
+    : undefined;
+
 export function isModelSelectionProviderEnabled(
   settings: ServerSettings,
   selection: ModelSelection,
 ): boolean {
   const instanceConfig = settings.providerInstances[selection.instanceId];
   if (instanceConfig !== undefined) {
-    return resolveProviderInstanceEnabled(instanceConfig);
+    return resolveProviderInstanceEnabled(
+      instanceConfig,
+      builtInDefaultEnabled(instanceConfig.driver),
+    );
   }
-
-  return (
-    isProviderDriverKind(selection.instanceId) &&
-    getLegacyProviderSettings(settings, selection.instanceId)?.enabled === true
-  );
+  if (!isProviderDriverKind(selection.instanceId)) {
+    return false;
+  }
+  const legacyEnabled = getLegacyProviderSettings(settings, selection.instanceId)?.enabled;
+  return typeof legacyEnabled === "boolean"
+    ? legacyEnabled
+    : (builtInDefaultEnabled(selection.instanceId) ?? false);
 }
 
 export function resolveSourceControlWriterModelSelection(
@@ -235,7 +264,6 @@ export function applyServerSettingsPatch(
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
-    usageLimitSources: usageLimitSourcesPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
@@ -340,14 +368,6 @@ export function applyServerSettingsPatch(
     ...(patch.mcpConnectors !== undefined ? { mcpConnectors: patch.mcpConnectors } : {}),
     ...(patch.disabledMcpConnectors !== undefined
       ? { disabledMcpConnectors: patch.disabledMcpConnectors }
-      : {}),
-    ...(usageLimitSourcesPatch !== undefined
-      ? {
-          usageLimitSources: mergeSettingsEntries(
-            current.usageLimitSources,
-            usageLimitSourcesPatch,
-          ),
-        }
       : {}),
     ...(usagePriceOverridesPatch !== undefined
       ? {

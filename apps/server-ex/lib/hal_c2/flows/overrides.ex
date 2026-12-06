@@ -160,6 +160,7 @@ defmodule HalC2.Flows.Overrides do
 
   defp plugin_node(node) do
     node
+    |> Map.delete("base")
     |> Map.merge(%{"origin" => "plugin", "overrides" => [], "hidden" => false})
     |> Map.put_new("collapsed", false)
   end
@@ -208,21 +209,54 @@ defmodule HalC2.Flows.Overrides do
         fields = Map.take(changes, @fields)
         keys = Enum.map(Map.keys(config), &config_key/1) ++ Map.keys(fields)
 
-        node =
+        next =
           node
           |> Map.merge(fields)
           |> Map.put("config", new_config)
           |> Map.merge(Map.take(changes, ["collapsed"]))
-          |> record(keys)
 
-        put_in(graph, [:nodes, id], node)
+        put_in(graph, [:nodes, id], record(node, next, keys))
     end
   end
 
-  defp record(%{"origin" => "plugin"} = node, keys),
-    do: Map.update!(node, "overrides", &Enum.sort(Enum.uniq(&1 ++ keys)))
+  @doc """
+  `next` after the user changed `keys` of `node`: on a plugin's node the keys join its
+  overrides and the plugin's value of each newly overridden one joins `"base"` (the
+  ghost the editor shows beside the user's). A key the plugin had no value for has no
+  ghost; `"base"` is left out when empty. A node of the user's comes back as it is.
+  """
+  @spec record(map(), map(), [String.t()]) :: map()
+  def record(%{"origin" => "plugin"} = node, next, keys) do
+    overrides = node["overrides"] || []
+    fresh = Enum.reject(keys, &(&1 in overrides))
+    base = Map.merge(Map.get(node, "base", %{}), base_of(node, fresh))
 
-  defp record(node, _keys), do: node
+    next
+    |> Map.put("overrides", Enum.sort(Enum.uniq(overrides ++ keys)))
+    |> put_base(base)
+  end
+
+  def record(_node, next, _keys), do: next
+
+  @doc """
+  The plugin's values of `overrides` on `base_node`, keyed like the overrides
+  (`"config.<key>"`, `"label"`, `"position"`); a key the plugin has no value for is
+  left out.
+  """
+  @spec base_of(map(), [String.t()]) :: map()
+  def base_of(base_node, overrides) do
+    for key <- overrides,
+        {:ok, value} <- [base_value(base_node, key)],
+        into: %{},
+        do: {key, value}
+  end
+
+  defp base_value(node, "config." <> key), do: Map.fetch(node["config"] || %{}, key)
+  defp base_value(node, field) when field in @fields, do: Map.fetch(node, field)
+  defp base_value(_node, _key), do: :error
+
+  defp put_base(node, base) when base == %{}, do: Map.delete(node, "base")
+  defp put_base(node, base), do: Map.put(node, "base", base)
 
   @doc """
   Removes nodes and every edge that touches them. A plugin node or edge is hidden, so
@@ -414,6 +448,7 @@ defmodule HalC2.Flows.Overrides do
       "hidden" => node["hidden"],
       "collapsed" => node["collapsed"]
     })
+    |> put_base(base_of(base_node, overrides))
   end
 
   @doc "The plugin's flow as it ships: every change and every node of the user's gone."

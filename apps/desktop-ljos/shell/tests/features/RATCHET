@@ -925,13 +925,18 @@ files/search.feature: The result count summarises matches and files
 files/search.feature: The search is cleared when the user switches project
 flows/capabilities.feature: A role is taken on with another connection, which stays while it is used
 flows/capabilities.feature: An SSO profile signs in with a device code
+flows/capabilities.feature: The user accepts a node's grant from the flow editor
 flows/capabilities.feature: The user adds a connection with access keys and checks who it is
 flows/capabilities.feature: The user forgets a connection's access key
+flows/editor.feature: A choice setting offers the node type's options
 flows/editor.feature: A dragged wire only offers sockets of a matching type
 flows/editor.feature: A flow the MC holds says why
+flows/editor.feature: A list setting takes one entry per line, so an entry may hold a comma
 flows/editor.feature: A node added on the canvas lands where the add menu was opened
 flows/editor.feature: A node the run skipped is shown skipped, not failed
+flows/editor.feature: A number setting is sent as a number
 flows/editor.feature: A wire the MC refuses is not drawn and the reason is said
+flows/editor.feature: An on/off setting is a switch
 flows/editor.feature: Another client's edit shows without a reload
 flows/editor.feature: Closing a flow stops following it
 flows/editor.feature: Collapsing a node keeps its wires
@@ -962,6 +967,13 @@ flows/editor.feature: The user wires an output to an input of the same type
 flows/editor.feature: Undoing a deletion brings the node and its wires back
 flows/editor.feature: Wiring the same two sockets again keeps the one wire
 flows/editor.feature: Zoom moves in steps and frames the whole graph on request
+flows/plugin-flows.feature: A changed setting shows the plugin's value beside the user's
+flows/plugin-flows.feature: A held flow says why in the editor
+flows/plugin-flows.feature: A plugin's node looks different from the user's own
+flows/plugin-flows.feature: Accepting a plugin names the flows and node types it ships
+flows/plugin-flows.feature: The user duplicates a plugin's flow from the editor
+flows/plugin-flows.feature: The user resets a plugin's flow from the editor
+flows/plugin-flows.feature: The user resets one node from the editor
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
 mc/orchestration/runs.feature: A failed turn keeps the output it had already produced
 mc/orchestration/runs.feature: A provider retry is recorded as a retry
@@ -2711,13 +2723,10 @@ settings/updates.feature: The user switches update track [Stable]
 settings/updates.feature: Updating a server run by a desktop app says the app relaunched
 settings/updates.feature: Updating every machine confirms desktop hosts first
 settings/updates.feature: Windows and WSL are offered their updates separately
-settings/usage-limit-sources.feature: A hub cannot be added without a URL and key
 settings/usage-limit-sources.feature: A hub that cannot be read is named in limits
 settings/usage-limit-sources.feature: A hub's accounts are pooled into limits
 settings/usage-limit-sources.feature: A reset credit a hub also reports is spent through the hub
 settings/usage-limit-sources.feature: An account both a hub and this machine report counts once
-settings/usage-limit-sources.feature: The user adds a hub
-settings/usage-limit-sources.feature: The user removes a hub
 settings/usage.feature: A banked reset credit is spent once the user confirms
 settings/usage.feature: A provider whose limits could not be read is named
 settings/usage.feature: A refresh still under way keeps every provider on the chart

@@ -152,7 +152,10 @@ export const PROJECT_FILE_BACKED_SETTINGS = {
   defaultThreadEnvMode: { field: "defaultThreadEnvMode", builtIn: "local" },
   worktreeSubmodules: { field: "worktreeSubmodules", builtIn: "recursive" },
 } as const satisfies {
-  readonly [K in ProjectScopedServerSettingKey]?: {
+  // A project-scoped key whose environment value is not a server setting
+  // (the Devices plugin's agent access, overridden per project) cannot be
+  // file-backed, so only keys ServerSettings itself carries qualify.
+  readonly [K in ProjectScopedServerSettingKey & keyof ServerSettings]?: {
     readonly field: {
       readonly [F in keyof HalC2ProjectFile]: HalC2ProjectFile[F] extends
         | Exclude<ServerSettings[K], null>

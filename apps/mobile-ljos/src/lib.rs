@@ -1,6 +1,6 @@
-//! The HAL-C2 phone shell on Ljós: mobile-qt's `HalC2.Mobile`
-//! (`MobileShell.qml`) over desktop-ljos's `HalC2.Shell`, as mobile-qt is
-//! the shared Qt shell with another root (docs/internals/mobile-qt.md).
+//! The HAL-C2 phone shell on Ljós: `HalC2.Mobile` (`MobileShell.qml`,
+//! in packages/qml) over desktop-ljos's `HalC2.Shell`, the desktop's
+//! shell with another root (docs/internals/mobile.md).
 //!
 //! Everything the desktop already has in Rust is reused as it is: the MC
 //! client (`hal_c2_mc`), the controllers behind `Shell.state`, the Theme
@@ -35,10 +35,8 @@ use hal_c2_shell::controller::{Registration, Scope};
 use hal_c2_shell::qml::Roots;
 use ljos::prelude::Engine;
 
-/// The QML roots in this checkout: the bricks (packages/qml's, until they
-/// move), this app's entry and stubs, and the phone's own screens
-/// (mobile-qt's `HalC2.Mobile`, read where they live so both clients show
-/// the same files).
+/// The QML roots in this checkout: packages/qml (the bricks and the
+/// phone's own screens, `HalC2.Mobile`) and this app's entry.
 pub fn roots() -> Roots {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -51,7 +49,7 @@ pub fn roots_at(apps: &Path) -> Roots {
     Roots {
         bricks: apps.join("../packages/qml"),
         shell: apps.join("mobile-ljos/qml"),
-        extra: vec![apps.join("mobile-qt/qml")],
+        extra: Vec::new(),
         user: None,
     }
 }
@@ -182,11 +180,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_roots_name_the_bricks_the_entry_and_the_phone_qml() {
+    fn the_roots_name_the_bricks_and_the_entry() {
         let roots = roots_at(Path::new("/apps"));
         assert_eq!(roots.bricks, PathBuf::from("/apps/../packages/qml"));
         assert_eq!(roots.shell, PathBuf::from("/apps/mobile-ljos/qml"));
-        assert_eq!(roots.extra, [PathBuf::from("/apps/mobile-qt/qml")]);
+        assert!(roots.extra.is_empty());
     }
 
     #[test]

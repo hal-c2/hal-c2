@@ -51,8 +51,7 @@ pub struct FakeConfig {
     pub edit_on_read: bool,
     pub refuse_writes: String,
     /// Sensitive provider variables sealed out of the document, by
-    /// "<instance>/<name>" (HalC2.ProviderSecrets), and hub management keys
-    /// by "hub/<source id>" (HalC2.UsageLimitSources).
+    /// "<instance>/<name>" (HalC2.ProviderSecrets).
     pub secrets: BTreeMap<String, String>,
 }
 
@@ -121,25 +120,6 @@ fn sealed(fake: &mut FakeConfig, mut settings: Map<String, Value>) -> Map<String
                 .retain(|secret, _| !secret.starts_with(&prefix) || kept.contains(secret));
         }
     }
-    // As HalC2.UsageLimitSources.seal_keys: a hub's management key moves to
-    // the secret store, the marker stays, and a dropped hub's key is deleted.
-    const MARKER: &str = "••••••";
-    let mut hubs = Map::new();
-    if let Some(Value::Object(sources)) = settings.get_mut("usageLimitSources") {
-        for (id, hub) in sources.iter_mut() {
-            let key = text(&hub["managementKey"]);
-            if !key.is_empty() && key != MARKER {
-                fake.secrets.insert(format!("hub/{id}"), key);
-                hub["managementKey"] = json!(MARKER);
-            }
-        }
-        hubs = sources.clone();
-    }
-    fake.secrets.retain(|secret, _| {
-        secret
-            .strip_prefix("hub/")
-            .is_none_or(|hub| hubs.contains_key(hub))
-    });
     settings
 }
 
@@ -200,8 +180,8 @@ pub fn document_of<'a>(mc: &'a mut FakeMc, environment: &str) -> &'a mut Documen
         .or_default()
 }
 
-/// The environment's usage-limit sources (hubs), as `config.usageLimitSources`
-/// brings them.
+/// The environment's usage-limit sources, as `config.usageLimitSources` brings
+/// them (plugins report them; a scenario's are set here).
 pub fn publish_sources(mc: &mut FakeMc, sources: Vec<Value>) {
     let environment = mc.environment_id.clone();
     fake_config(mc)
@@ -349,24 +329,6 @@ fn write_settings(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         &environment,
         json!({"t": "config.settings", "settings": settings}),
     );
-    // A dropped hub's accounts leave what the MC publishes.
-    let fake = fake_config(mc);
-    if let Some(sources) = fake.sources.get(&environment).cloned() {
-        let hubs = settings.get("usageLimitSources");
-        let kept: Vec<Value> = sources
-            .iter()
-            .filter(|source| hubs.is_some_and(|h| h.get(text(&source["id"])).is_some()))
-            .cloned()
-            .collect();
-        if kept.len() != sources.len() {
-            fake.sources.insert(environment.clone(), kept.clone());
-            send_config(
-                mc,
-                &environment,
-                json!({"t": "config.usageLimitSources", "sources": kept}),
-            );
-        }
-    }
     // As HalC2.Settings provider_enabled? reads it: an instance's own entry
     // first, then its driver's; an added instance that was removed is no
     // longer listed, and one's name and colour show as HalC2.Environment

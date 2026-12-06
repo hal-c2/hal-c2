@@ -119,6 +119,47 @@ defmodule HalC2.PluginsHostProvidersTest do
              listed()["claude-work"]
   end
 
+  # A restarted host keeps the last run's provider rows until its rescan
+  # replaces them: the providers table is heir-held and claimed in `init/1`.
+  # Acme's process holds its second start, so the new run is still rescanning
+  # (its `sync/1` has not run) when the rows are read: what answers then can
+  # only be the previous run's rows, claimed from the heir. Killing only the
+  # server leaves the heir, and the table it holds, under `rest_for_one`.
+  test "a restarted host still lists a plugin provider while it rescans" do
+    acme_provider()
+    HalC2.Plugins.handle("rescan", %{})
+
+    assert {:ok, _} =
+             HalC2.Plugins.handle("enable", %{"id" => "acme", "acceptPermissions" => []})
+
+    assert %{"driver" => "acme"} =
+             HalC2.Plugins.providers() |> Enum.find(&(&1["instanceId"] == "acme"))
+
+    on_exit(fn -> :persistent_term.erase(:hal_c2_plugins_host_providers_test_hold) end)
+    :persistent_term.put(:hal_c2_plugins_host_providers_test_hold, self())
+
+    old = Process.whereis(HalC2.Plugins)
+    ref = Process.monitor(old)
+    Process.exit(old, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^old, :killed}, 5_000
+
+    # The new run has claimed its tables and is held starting Acme, before its
+    # first scan writes any provider rows of its own.
+    assert_receive {:acme_starting, worker}, 30_000
+    restarted = Process.whereis(HalC2.Plugins)
+    assert is_pid(restarted) and restarted != old
+    assert :ets.info(HalC2.Plugins.Providers, :owner) == restarted
+
+    assert %{"driver" => "acme"} =
+             HalC2.Plugins.providers() |> Enum.find(&(&1["instanceId"] == "acme"))
+
+    send(worker, :release_acme)
+    _ = :sys.get_state(HalC2.Plugins, 60_000)
+
+    assert %{"driver" => "acme"} =
+             HalC2.Plugins.providers() |> Enum.find(&(&1["instanceId"] == "acme"))
+  end
+
   test "an instance's environment and settings are not shown" do
     entries = listed()
     encoded = JSON.encode!(entries)
@@ -135,5 +176,56 @@ defmodule HalC2.PluginsHostProvidersTest do
                ~w(instanceId name driverKind enabled installed status availability auth sandboxable sandboxRefusal models) ==
                []
     end
+  end
+
+  defp plugins_dir, do: Path.join(HalC2.Paths.data_dir(), "plugins")
+
+  # A provider plugin of the user's own (not a bundled one), as a file in the
+  # plugins directory. Its process holds a start the test armed through
+  # `:persistent_term`, once, until the test releases it.
+  defp acme_provider do
+    File.mkdir_p!(plugins_dir())
+
+    File.write!(Path.join(plugins_dir(), "acme.ex"), """
+    defmodule HalC2PluginsHostProvidersTest.Acme do
+      @behaviour HalC2.Plugins.ProviderAdapter
+      use GenServer
+
+      def manifest do
+        %{
+          id: "acme",
+          name: "Acme",
+          version: "1.0.0",
+          api_version: 1,
+          settings: [],
+          provider: %{
+            driver: "acme",
+            name: "Acme",
+            capabilities: [],
+            models: [%{slug: "acme-1", name: "Acme One"}]
+          }
+        }
+      end
+
+      def start_link(settings), do: GenServer.start_link(__MODULE__, settings)
+
+      def start_turn(_thread_id, _turn), do: :ok
+
+      def init(settings) do
+        case :persistent_term.get(:hal_c2_plugins_host_providers_test_hold, nil) do
+          nil ->
+            {:ok, settings}
+
+          test ->
+            :persistent_term.erase(:hal_c2_plugins_host_providers_test_hold)
+            send(test, {:acme_starting, self()})
+
+            receive do
+              :release_acme -> {:ok, settings}
+            end
+        end
+      end
+    end
+    """)
   end
 end

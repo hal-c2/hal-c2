@@ -2,8 +2,8 @@
 
 Each client keeps one connection owner per environment: the TUI's
 [`makeTuiSupervisor`](../../apps/tui/src/connection.ts) over the RPC client and state in
-`packages/client-runtime`, and the Qt desktop and phone clients'
-[`McClient`](../../apps/mobile-qt/src/native/McClient.h). Keeping retries and session
+`packages/client-runtime`, and the Ljós desktop and phone clients'
+[`McClient`](../../apps/desktop-ljos/mc/src/client.rs). Keeping retries and session
 lifetime in one place prevents competing reconnect loops when several views need the same
 environment.
 

@@ -1,5 +1,5 @@
-//! Compiles the phone's QML (the bricks, this app's entry and stubs, and
-//! mobile-qt's `HalC2.Mobile`, as `hal_c2_mobile::roots` lays them out)
+//! Compiles the phone's QML (packages/qml's bricks and `HalC2.Mobile`,
+//! and this app's entry, as `hal_c2_mobile::roots` lays them out)
 //! into the pack the app runs, `$OUT_DIR/qml.pack`
 //! (`hal_c2_mobile::pack`), and its bindings and handlers to Rust in
 //! `$OUT_DIR/qml.rs`, against the native types desktop-ljos's
@@ -24,11 +24,7 @@ fn main() {
         println!("cargo::rustc-link-arg-bins=-Wl,-rpath,$ORIGIN");
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
-    let dirs = [
-        Path::new("../../packages/qml"),
-        Path::new("qml"),
-        Path::new("../mobile-qt/qml"),
-    ];
+    let dirs = [Path::new("../../packages/qml"), Path::new("qml")];
     let files = ljos::build::Options::new()
         .with_sources()
         .compile_dirs_with_types_to_rust(

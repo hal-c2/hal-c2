@@ -30,7 +30,7 @@ body:
       options:
         - apps/server-ex (the MC)
         - apps/desktop-ljos
-        - apps/mobile-qt
+        - apps/mobile-ljos
         - apps/tui
         - packages/contracts or packages/shared
         - Build, CI, or release tooling

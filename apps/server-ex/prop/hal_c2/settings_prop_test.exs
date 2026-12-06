@@ -5,7 +5,9 @@ defmodule HalC2.SettingsPropTest do
   is owed. Commands write through the RPC a client uses (validate, then a versioned
   put), merge and drop keys with `update/1`, edit the file from outside as
   `mix hal_c2.theme` does, edit it by hand just before a client saves the document it
-  read (the save keeps every setting the client left alone, nested ones too), break it,
+  read (the save keeps every setting the client left alone, nested ones too), save
+  over a provider value its manifest now refuses (held values are kept, a changed
+  one is refused), break it,
   and restart the server, which must keep the
   document but starts counting versions again. Some keys are shared with the cluster
   (`HalC2.Settings.Shared`), and so are the keybinding rules: every change to one is
@@ -32,6 +34,10 @@ defmodule HalC2.SettingsPropTest do
   @own "mc-m"
   # Members' clocks are far behind (1..3) or far ahead (from here) of this one's.
   @future 4_000_000_000_000
+  # Claude's auto-compact window as saved before its manifest declared a pattern
+  # (the runtime reads "0300000" as 300000), and a change to one it refuses.
+  @legacy_provider %{"providers" => %{"claudeAgent" => %{"autoCompactWindow" => "0300000"}}}
+  @changed_provider %{"autoCompactWindow" => "0400000"}
 
   setup do
     previous = :persistent_term.get({HalC2.Environment, :id}, nil)
@@ -123,6 +129,9 @@ defmodule HalC2.SettingsPropTest do
           [
             {2, {:call, __MODULE__, :external_edit, [doc(), boolean()]}},
             {3, {:call, __MODULE__, :put_over_hand_edit, [edits(), edits()]}},
+            {1, {:call, __MODULE__, :merge, [@legacy_provider]}},
+            {2, {:call, __MODULE__, :put_on_read, [doc()]}},
+            {1, {:call, __MODULE__, :put_provider_changed, []}},
             {1, {:call, __MODULE__, :external_garbage, [oneof(["{not json", "[]", "7", ""])]}},
             {2, {:call, __MODULE__, :saved, []}},
             {2, {:call, __MODULE__, :watch, []}},
@@ -219,6 +228,9 @@ defmodule HalC2.SettingsPropTest do
 
   def precondition(state, {:call, _, :put_over_hand_edit, _}), do: state.file != :garbage
 
+  def precondition(state, {:call, _, op, _}) when op in [:put_on_read, :put_provider_changed],
+    do: state.file != :garbage and not state.held
+
   # A shrunk sequence can leave a version that is no longer stale.
   def precondition(%{parallel: false} = state, {:call, _, :put_stale, [version, _]}),
     do: version != state.version
@@ -235,7 +247,7 @@ defmodule HalC2.SettingsPropTest do
       when op in [:put_retry, :put_queued_before_upgrade],
       do: accepted(state, doc)
 
-  def next_state(state, _result, {:call, _, :merge, [patch]}),
+  def next_state(state, _result, {:call, _, op, [patch]}) when op in [:merge, :put_on_read],
     do: accepted(state, Map.merge(state.doc, patch))
 
   def next_state(state, _result, {:call, _, :drop, [keys]}),
@@ -468,8 +480,11 @@ defmodule HalC2.SettingsPropTest do
   def postcondition(state, {:call, _, :put_over_hand_edit, _}, result),
     do: result == {:ok, state.version + 2}
 
-  def postcondition(state, {:call, _, op, _}, result) when op in [:merge, :drop],
+  def postcondition(state, {:call, _, op, _}, result) when op in [:merge, :drop, :put_on_read],
     do: result == {:ok, state.version + 1}
+
+  def postcondition(_state, {:call, _, :put_provider_changed, _}, result),
+    do: match?({:error, %{"_tag" => "ServerSettingsError"}}, result)
 
   def postcondition(_state, {:call, _, :put_stale, _}, result),
     do: result == {:error, :stale}
@@ -580,6 +595,25 @@ defmodule HalC2.SettingsPropTest do
   end
 
   def merge(patch), do: Settings.update(&Map.merge(&1, patch))
+
+  # A client's save of the document it read with `patch` over it: a provider
+  # value held from before its manifest's pattern (`@legacy_provider`) is
+  # kept, never a reason to refuse the rest.
+  def put_on_read(patch) do
+    {base, version} = Settings.get()
+
+    case write(Map.merge(base, patch), version) do
+      {:ok, %{"version" => version}} -> {:ok, version}
+      other -> other
+    end
+  end
+
+  # A save that changes Claude's auto-compact window to one its pattern refuses.
+  def put_provider_changed do
+    {base, version} = Settings.get()
+    write(put_in(base, [Access.key("providers", %{}), "claudeAgent"], @changed_provider), version)
+  end
+
   def drop(keys), do: Settings.update(&Map.drop(&1, keys))
 
   def update_raises do

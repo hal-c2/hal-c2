@@ -61,6 +61,16 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       # The same failure, taking back an approval the checkout found stale (which the
       # claims do not model).
       "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _, _}" => "start-failed",
+      # A run that ended, or ran past its time to start, before it began (`begun/3`):
+      # before its claim, at any step to it, the lock too, it fails as a failed checkout
+      # does; after it, as a sandbox that could not open, its claim standing. A run
+      # without a sandbox begins with its claim. The lister's exit, the same message, only
+      # changes what is shown.
+      "HalC2Plugins.CodeReview handle_info {:EXIT, _, _}" => ~w(start-failed sandbox-failed),
+      "HalC2Plugins.CodeReview handle_info {:EXIT, _, {:start_failed, _, _, _}}" =>
+        ~w(start-failed sandbox-failed),
+      "HalC2Plugins.CodeReview handle_info {:start_deadline, _}" =>
+        ~w(start-failed sandbox-failed),
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
       "HalC2Plugins.CodeReview handle_call {:take, _, _}" => ~w(offer takes failedAt taken),
       "HalC2Plugins.CodeReview handle_info :poll" => ~w(look peers),
@@ -120,7 +130,6 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:settings, _}" =>
         "a save applies from the next step: the model looks at any time, starts a queued review in the step that queues it and has no display",
       "HalC2Plugins.CodeReview handle_cast {:launched, _}" => @shown,
-      "HalC2Plugins.CodeReview handle_info {:EXIT, _, _}" => @shown,
       "HalC2Plugins.CodeReview handle_info {:nodeup, _}" =>
         "a machine back in reach no longer shows out of reach, nor a review held while it was apart as held; " <>
           @shown,
@@ -162,6 +171,10 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.push_subscriptions/1" => @host,
       "HalC2.Plugins.Host.drop_push_subscription/2" => @host,
       "HalC2.Plugins.Host.data_dir/1" => @host,
+      "HalC2.Plugins.Host.provider_usage_limits/3" => @host,
+      "HalC2.Plugins.Host.usage_limits_unavailable/3" => @host,
+      "HalC2.Plugins.Host.provider_plan_label/2" => @host,
+      "HalC2.Plugins.Host.usage_limit_sources_changed/1" => @host,
       "HalC2.Plugins.Host.stop_thread/2" => @agent,
       "HalC2.Plugins.Host.projects/1" => @look,
       "HalC2.Plugins.Host.providers/1" => @host,
@@ -171,6 +184,11 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.threads/1" => @rows,
       "HalC2.Plugins.Host.watch_threads/1" => @rows,
       "HalC2Plugins.CodeReview handle_call {:run, _, _}" => @agent,
+      "HalC2Plugins.CodeReview handle_call {:begun, _, _}" =>
+        "a run past its claim, and its sandbox if it has one, ends its time to start and is told what {:run, _, _} tells it; " <>
+          @agent,
+      "HalC2Plugins.CodeReview state :runs" =>
+        "the runs not yet begun and the timers of their time to start; one that ends or runs out of time fails as start-failed or sandbox-failed, which the model has",
       "HalC2.Plugins.Host.launch_thread/4" => @agent,
       "HalC2.Plugins.Host.organize_thread/3" => @shown,
       "HalC2.Plugins.Host.granted?/2" => @host,

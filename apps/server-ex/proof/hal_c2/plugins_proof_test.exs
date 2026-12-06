@@ -49,6 +49,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.adapters/0" => @reads,
       "HalC2.Plugins.api_version/0" => @reads,
       "HalC2.Plugins.declared/1" => @consent,
+      "HalC2.Plugins.instance_settings/1" => @consent,
       "HalC2.Plugins.denied/2" => @consent,
       "HalC2.Plugins.granted/1" => @consent,
       "HalC2.Plugins.git_host/1" => @reads,
@@ -86,6 +87,10 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.speech_backends/0" => @reads,
       "HalC2.Plugins.transcribe/2" => "runs a plugin's speech backend in the caller's process",
       "HalC2.Plugins.pull_requests/2" => "asks a plugin's git host in the caller's process",
+      "HalC2.Plugins.usage_limit_sources/0" =>
+        "asks each running usage-limit-source plugin in the caller's process; changes nothing the model keeps",
+      "HalC2.Plugins.consume_usage_limit_reset_credit/4" =>
+        "redeems a reset credit through one plugin in the caller's process; changes nothing the model keeps",
       "HalC2.Plugins.observing?/0" => @hooks,
       "HalC2.Plugins.observe/1" => @hooks,
       "HalC2.Plugins.shape_run/1" => @hooks,

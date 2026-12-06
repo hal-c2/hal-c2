@@ -1,17 +1,161 @@
-defmodule HalC2.Steps.Settings.UsageLimitSources do
+defmodule HalC2.Steps.HubSetup do
   @moduledoc """
-  Settings → Usage providers: CLIProxyAPI hubs added as usage limit sources
-  (`usageLimitSources` in settings, `HalC2.UsageLimitSources`). A local fake hub serves
-  the management API the MC reads; hub URLs in the scenarios stand for it.
+  Installs the repository's CLIProxyAPI plugin in the scenario's MC (copied in
+  as a user would), turns it on with the fake binary, and adds hubs through
+  the plugin's page calls, as the page does. Shared by the usage-limit source
+  scenarios and the hub parts of the subscription-limits scenarios.
   """
-  use Cucumber.StepDefinition
+
   import ExUnit.Assertions
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+
+  @id "cliproxyapi"
+  @binary Path.expand("../../support/fake_cli_proxy_api.sh", __DIR__)
+
+  @doc "The plugin's data folder in this MC."
+  def dir, do: HalC2.Plugins.Host.data_dir(@id)
+
+  @doc "A hub's management key as the plugin keeps it, or \"\"."
+  def hub_key(id) do
+    path =
+      Path.join([dir(), "hub-keys", Base.url_encode64(id, padding: false) <> ".key"])
+
+    case File.read(path) do
+      {:ok, key} -> key
+      _ -> ""
+    end
+  end
+
+  @doc "Deletes a hub's key file, as a lost secret would."
+  def drop_hub_key(id) do
+    File.rm!(Path.join([dir(), "hub-keys", Base.url_encode64(id, padding: false) <> ".key"]))
+    :ok
+  end
+
+  @doc """
+  Copies the package into the MC (once per scenario), points it at the fake
+  binary on an unused port, and turns it on. The plugin's own proxy never
+  answers there, which its hubs do not care about.
+  """
+  def ensure_plugin(%{cliproxyapi_plugin: true} = context), do: context
+
+  def ensure_plugin(context) do
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.Plugins)
+    Mc.ensure(HalC2.UsageLimitSources)
+
+    previous = Application.get_env(:hal_c2, :cliproxyapi)
+
+    Application.put_env(:hal_c2, :cliproxyapi,
+      releases: "http://127.0.0.1:1/releases",
+      path: "",
+      drain_ms: 3_600_000
+    )
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :cliproxyapi, previous),
+        else: Application.delete_env(:hal_c2, :cliproxyapi)
+    end)
+
+    # The package ships bundled with the MC (priv/bundled-plugins.txt); from
+    # a checkout it is found in place, so there is nothing to copy in. Its
+    # upgrade migration runs on this scan.
+    {:ok, _} = HalC2.Plugins.handle("rescan", %{})
+
+    {_, context} =
+      World.call!(context, "plugins.saveSettings", %{
+        "id" => @id,
+        "settings" => %{"mode" => "run", "binaryPath" => @binary, "port" => unused_port()}
+      })
+
+    {_, context} =
+      World.call!(context, "plugins.enable", %{
+        "id" => @id,
+        "acceptPermissions" => ["providers:configure"]
+      })
+
+    assert %{"status" => "running"} =
+             HalC2.Plugins.handle("list", %{})
+             |> elem(1)
+             |> Map.fetch!("plugins")
+             |> Enum.find(&(&1["id"] == @id))
+
+    # These scenarios are about hubs, not routing: the user deletes the
+    # plugin's provider instances (which stays deleted), so provider checks
+    # measure the MC's own Codex and Claude alone.
+    {view, context} = call!(context, "status")
+    ids = Enum.map(view["status"]["instances"], & &1["instanceId"])
+
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    settings =
+      Map.put(settings, "providerInstances", Map.drop(settings["providerInstances"] || %{}, ids))
+
+    {_, context} =
+      World.call!(context, "hal-c2.writeSettings", %{"settings" => settings, "version" => version})
+
+    Map.put(context, :cliproxyapi_plugin, true)
+  end
+
+  @doc """
+  Adds a hub through the plugin and answers its id. `extra` may set `label`,
+  or `enabled: false` (switched off after adding, as the page does).
+  """
+  def add_hub(context, url, key \\ "hub-key", extra \\ %{}) do
+    context = ensure_plugin(context)
+    input = %{"url" => url, "key" => key}
+    input = if extra["label"], do: Map.put(input, "label", extra["label"]), else: input
+
+    {view, context} = call!(context, "addHub", input)
+    hub = view["hubs"] |> Enum.find(&(&1["url"] == url))
+    assert hub, "the plugin did not list the hub at #{url}"
+
+    context =
+      if extra["enabled"] == false do
+        {_, context} = call!(context, "toggleHub", %{"id" => hub["id"], "enabled" => false})
+        context
+      else
+        context
+      end
+
+    {hub["id"], context}
+  end
+
+  @doc "A `plugins.call` to the CLIProxyAPI plugin, asserted."
+  def call!(context, method, input \\ %{}) do
+    World.call!(context, "plugins.call", %{
+      "id" => @id,
+      "method" => method,
+      "input" => input
+    })
+  end
+
+  defp unused_port do
+    {:ok, socket} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(socket)
+    :gen_tcp.close(socket)
+    port
+  end
+end
+
+defmodule HalC2.Steps.Settings.UsageLimitSources do
+  @moduledoc """
+  Usage limit sources: the CLIProxyAPI plugin's hubs pooled into Limits. A
+  local fake hub serves the management API the plugin reads; hub URLs in the
+  scenarios stand for it.
+  """
+  use Cucumber.StepDefinition
+  import ExUnit.Assertions
+
+  alias HalC2.Steps.HubSetup
+  alias HalC2.Test.Mc
+  alias HalC2.Test.Mc.World
   alias HalC2.UsageLimitSources
 
-  @marker "••••••"
   @key "hub-key"
 
   # A CLIProxyAPI hub: its management API, and the upstream answers its `api-call`
@@ -161,7 +305,9 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
   end
 
   step "the hub's Codex and Claude accounts appear in limits", context do
-    assert [%{"id" => "hub", "label" => label, "accounts" => accounts} = source] = context.sources
+    assert [%{"id" => id, "label" => label, "accounts" => accounts} = source] = context.sources
+    assert id == context.hub.id
+    assert source["kind"] == "cliproxyapi"
     refute Map.has_key?(source, "error")
     assert label == "127.0.0.1:#{context.hub.port}"
 
@@ -184,30 +330,97 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
     Map.merge(context, %{settings: settings, version: version})
   end
 
-  step "the settings hold only a marker in place of the key", context do
-    assert get_in(context.settings, ["usageLimitSources", "hub", "managementKey"]) == @marker
-    refute inspect(context.settings) =~ @key
+  step "the settings do not hold the key", context do
+    settings = context[:settings] || read_settings(context)
+    refute Map.has_key?(settings, "usageLimitSources")
+    refute inspect(settings) =~ @key
     context
   end
 
-  step "saving the settings back with the marker keeps the key", context do
-    settings = put_in(context.settings, ["usageLimitSources", "hub", "label"], "Team hub")
+  step "the plugin's page shows the hub without its key", context do
+    {view, context} = HubSetup.call!(context, "status")
+    assert [%{"id" => id}] = view["hubs"]
+    assert id == context.hub.id
+    refute inspect(view) =~ @key
+    context
+  end
 
-    {{:ok, _}, context} =
-      World.call(context, "hal-c2.writeSettings", %{
-        "settings" => settings,
-        "version" => context.version
-      })
+  step "a hub {string} whose accounts appear in limits", %{args: [label]} = context do
+    context = add_hub(context, %{"label" => label})
+    :ok = UsageLimitSources.refresh()
+    assert [%{"label" => ^label, "accounts" => [_, _]}] = UsageLimitSources.current()
+    context
+  end
 
-    assert get_in(HalC2.Settings.settings(), ["usageLimitSources", "hub", "label"]) == "Team hub"
-    assert UsageLimitSources.key("hub") == @key
+  step "its accounts leave limits", context do
+    :ok = UsageLimitSources.refresh()
+    assert UsageLimitSources.current() == []
+    context
+  end
+
+  step "no usage limit sources are reported", context do
+    if Map.has_key?(context, :sources), do: assert(context.sources == [])
+    assert UsageLimitSources.current() == []
+    context
+  end
+
+  step "settings written before hubs moved, with a hub and its key sealed by the MC", context do
+    context = serve_hub(context)
+    Mc.ensure(HalC2.Settings)
+
+    # The core's sealed key file, and the document's marker in place of the key.
+    path = legacy_key_path(context, "hub-old")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, @key)
+
+    World.update_settings(context, %{
+      "usageLimitSources" => %{
+        "hub-old" => %{
+          "kind" => "cliproxy",
+          "label" => "Old hub",
+          "url" => "http://127.0.0.1:#{context.hub.port}",
+          "managementKey" => "••••••",
+          "enabled" => true
+        }
+      }
+    })
+
+    put_in(context.hub.id, "hub-old")
+  end
+
+  step "the CLIProxyAPI plugin first runs", context do
+    HubSetup.ensure_plugin(context)
+  end
+
+  step "the hub is the plugin's, with its label, address and key", context do
+    {view, context} = HubSetup.call!(context, "status")
+
+    assert [%{"id" => "hub-old", "label" => "Old hub", "url" => url, "enabled" => true}] =
+             view["hubs"]
+
+    assert url == "http://127.0.0.1:#{context.hub.port}"
+    assert HubSetup.hub_key("hub-old") == @key
+    context
+  end
+
+  step "the hub's accounts appear in limits", context do
+    :ok = UsageLimitSources.refresh()
+    assert [%{"id" => "hub-old", "accounts" => [_, _]}] = UsageLimitSources.current()
+    context
+  end
+
+  step "core settings no longer hold the hub", context do
+    settings = read_settings(context)
+    refute Map.has_key?(settings, "usageLimitSources")
+    refute File.exists?(legacy_key_path(context, "hub-old"))
     context
   end
 
   step "the hub is still listed with the error", context do
-    assert [%{"id" => "hub", "accounts" => [], "error" => "The hub could not list accounts."}] =
+    assert [%{"id" => id, "accounts" => [], "error" => "The hub could not list accounts."}] =
              context.sources
 
+    assert id == context.hub.id
     context
   end
 
@@ -230,7 +443,13 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
   # unanswered, so the hub drops every attempt until the user tries again.
   step "the redeem request is sent again after a dropped connection", context do
     Agent.update(context.hub.state, &%{&1 | drop: true})
-    input = %{"sourceId" => "hub", "accountId" => "codex-a", "creditId" => context.credit}
+
+    input = %{
+      "sourceId" => context.hub.id,
+      "accountId" => "codex-a",
+      "creditId" => context.credit
+    }
+
     {first, context} = World.call(context, "provider.consumeResetCredit", input)
     assert {:error, _, _} = first
     Agent.update(context.hub.state, &%{&1 | drop: false})
@@ -247,7 +466,12 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
     context
   end
 
-  defp add_hub(context) do
+  defp add_hub(context, extra \\ %{}) do
+    context = serve_hub(context)
+    add_source(context, "http://127.0.0.1:#{context.hub.port}", extra)
+  end
+
+  defp serve_hub(context) do
     state =
       ExUnit.Callbacks.start_supervised!(
         {Agent, fn -> %{requests: [], redeemed: %{}, drop: false} end}
@@ -257,19 +481,26 @@ defmodule HalC2.Steps.Settings.UsageLimitSources do
       ExUnit.Callbacks.start_supervised!({Bandit, plug: {Hub, state}, port: 0, ip: :loopback})
 
     {:ok, {_, port}} = ThousandIsland.listener_info(server)
-
-    context
-    |> Map.put(:hub, %{state: state, port: port})
-    |> add_source("http://127.0.0.1:#{port}")
+    Map.put(context, :hub, %{state: state, port: port, id: nil})
   end
 
-  defp add_source(context, url) do
-    World.update_settings(context, %{
-      "usageLimitSources" => %{
-        "hub" => %{"kind" => "cliproxy", "url" => url, "managementKey" => @key}
-      }
-    })
+  defp add_source(context, url, extra \\ %{}) do
+    {id, context} = HubSetup.add_hub(context, url, @key, extra)
+    Map.put(context, :hub, Map.put(context[:hub] || %{}, :id, id))
   end
+
+  defp read_settings(context) do
+    {%{"settings" => settings}, _context} = World.call!(context, "hal-c2.readSettings")
+    settings
+  end
+
+  defp legacy_key_path(context, id),
+    do:
+      Path.join([
+        context.mc.home,
+        "secrets",
+        "usage-limit-source-#{Base.url_encode64(id, padding: false)}.bin"
+      ])
 
   defp config_shape, do: %{"type" => "config", "mc" => Atom.to_string(node())}
 end

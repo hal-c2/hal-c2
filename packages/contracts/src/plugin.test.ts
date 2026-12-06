@@ -75,6 +75,34 @@ describe("PluginManifest", () => {
     ).toThrow();
   });
 
+  it("takes a provider driver only as a slug an instance can name", () => {
+    const provider = (driver: string, instanceSettings: unknown[] = []) => ({
+      ...minimal,
+      provider: { driver, instanceSettings },
+    });
+    for (const driver of ["two words", "9lives", "dots.in.it", "a".repeat(65)]) {
+      expect(() => decodeManifest(provider(driver))).toThrow();
+    }
+    for (const driver of ["claudeAgent", "my_driver-2", "a".repeat(64)]) {
+      expect(decodeManifest(provider(driver)).provider?.driver).toBe(driver);
+    }
+  });
+
+  it("takes a list or object instance setting only hidden", () => {
+    for (const type of ["list", "object"]) {
+      const field = { key: "models", label: "Models", type };
+      expect(() =>
+        decodeManifest({ ...minimal, provider: { driver: "acme", instanceSettings: [field] } }),
+      ).toThrow();
+      expect(
+        decodeManifest({
+          ...minimal,
+          provider: { driver: "acme", instanceSettings: [{ ...field, hidden: true }] },
+        }).provider?.instanceSettings,
+      ).toEqual([{ ...field, hidden: true }]);
+    }
+  });
+
   it("types each settings field", () => {
     const decode = Schema.decodeUnknownSync(PluginSettingField);
     expect(

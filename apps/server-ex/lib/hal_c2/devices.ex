@@ -83,13 +83,17 @@ defmodule HalC2.Devices do
 
   def list(_input), do: refresh_all()
 
-  @doc "`device.configure`: stores the device settings, then lists."
+  @doc """
+  `device.configure`: stores the device settings in the Devices plugin's
+  (`plugins.devices.settings`), then lists. The old top-level keys leave the
+  document, as the bundled plugin's upgrade migration also moves them.
+  """
   def configure(input) do
     changes =
       %{
-        "enableDeviceSupport" => input["enabled"],
-        "enableAgentDeviceAccess" => input["agentAccessEnabled"],
-        "deviceOnboardingCompleted" => input["onboardingCompleted"]
+        "enabled" => input["enabled"],
+        "agentAccessEnabled" => input["agentAccessEnabled"],
+        "onboardingCompleted" => input["onboardingCompleted"]
       }
       |> Map.reject(fn {_, value} -> not is_boolean(value) end)
 
@@ -1031,19 +1035,73 @@ defmodule HalC2.Devices do
 
   defp settings, do: read_settings(HalC2.Settings.settings())
 
-  defp read_settings(settings),
-    do: %{
-      enabled: settings["enableDeviceSupport"] == true,
-      agent: settings["enableAgentDeviceAccess"] == true,
-      onboarding: settings["deviceOnboardingCompleted"] == true,
-      ssh: Enum.filter(settings["deviceHosts"] || [], &is_map/1)
+  # The device settings are the Devices plugin's (`plugins.devices.settings`:
+  # `enabled`, `agentAccessEnabled`, `onboardingCompleted`, `deviceHosts`).
+  # A document the upgrade migration has not run on yet still holds the old
+  # top-level keys, which stand until the plugin's own say otherwise. A
+  # plugin the user turned off (`plugins.devices.enabled` false, where the
+  # plugin host has recorded it) holds the hub off whatever its settings say.
+  defp read_settings(settings) do
+    plugin = get_in(settings, ["plugins", "devices"]) || %{}
+    own = plugin["settings"] || %{}
+    flag = fn key, old -> if is_boolean(own[key]), do: own[key], else: settings[old] == true end
+    on = plugin["enabled"] != false
+
+    %{
+      enabled: on and flag.("enabled", "enableDeviceSupport"),
+      agent: on and flag.("agentAccessEnabled", "enableAgentDeviceAccess"),
+      onboarding: flag.("onboardingCompleted", "deviceOnboardingCompleted"),
+      ssh: Enum.filter(own["deviceHosts"] || settings["deviceHosts"] || [], &is_map/1)
     }
+  end
+
+  @doc false
+  # Whether agents may drive devices in `settings` (a document
+  # `HalC2.Settings.for_project/1` resolved, so a project's
+  # `enableAgentDeviceAccess` override already stands in it): the plugin's
+  # setting, the old top-level key until the migration moves it, and never
+  # while the plugin is recorded off.
+  def agent_access?(settings) do
+    plugin = get_in(settings, ["plugins", "devices"]) || %{}
+    own = plugin["settings"] || %{}
+
+    plugin["enabled"] != false and
+      (settings["enableAgentDeviceAccess"] == true or
+         (not is_boolean(settings["enableAgentDeviceAccess"]) and
+            own["agentAccessEnabled"] == true))
+  end
+
+  @legacy ~w(enableDeviceSupport enableAgentDeviceAccess deviceOnboardingCompleted deviceHosts)
 
   defp update_settings(changes) do
     {settings, version} = HalC2.Settings.get()
-    next = Map.merge(settings, changes)
+    plugin = get_in(settings, ["plugins", "devices"]) || %{}
 
-    case HalC2.Settings.put(next, version) do
+    # What an unmigrated document still holds at the top level moves under
+    # the plugin's own settings instead of being dropped with its keys.
+    moved =
+      %{
+        "enabled" => settings["enableDeviceSupport"],
+        "agentAccessEnabled" => settings["enableAgentDeviceAccess"],
+        "onboardingCompleted" => settings["deviceOnboardingCompleted"],
+        "deviceHosts" => settings["deviceHosts"]
+      }
+      |> Map.reject(fn {_, value} -> value == nil end)
+
+    own = moved |> Map.merge(plugin["settings"] || %{}) |> Map.merge(changes)
+
+    next =
+      settings
+      |> Map.drop(@legacy)
+      |> Map.put(
+        "plugins",
+        Map.put(settings["plugins"] || %{}, "devices", Map.put(plugin, "settings", own))
+      )
+
+    # `device.configure` is the Devices plugin's own settings entry point, so
+    # it writes its plugin's settings as the host does (`HalC2.Plugins`'
+    # `update_config`), not as a client editing the document.
+    case HalC2.Settings.put(next, version, :host) do
       {:ok, _} -> {:ok, next}
       {:error, :stale} -> update_settings(changes)
       # A settings.json the MC cannot read refuses the save (`ServerSettingsError`).

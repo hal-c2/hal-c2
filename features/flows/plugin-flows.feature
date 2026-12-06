@@ -297,7 +297,7 @@ Feature: Plugins made of flows, and the user's changes to them
       When the MC starts with the planner enabled
       Then the node "validate" in the flow "plugin:planner:actions" has that prompt as the user's change
 
-  @desktop @backlog
+  @desktop @mobile @backlog-mobile
   Rule: The editor shows what the user changed on a plugin's flow
 
     Scenario: A plugin's node looks different from the user's own

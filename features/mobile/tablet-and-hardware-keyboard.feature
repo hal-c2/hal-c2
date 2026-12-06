@@ -27,9 +27,9 @@
 #   apps/mobile/app.config.ts (supportsTablet)
 #   apps/mobile/plugins/withAndroidTabletOrientation
 #   apps/mobile/modules/hal-c2-composer-editor/ios/HalC2ComposerEditorView.swift (send keys named in the Cmd-hold list)
-#   apps/mobile-qt/qml/HalC2/Mobile/MobileShell.qml (the desktop's layout from 736 by 480, the phone's below)
+#   packages/qml/HalC2/Mobile/MobileShell.qml (the desktop's layout from 736 by 480, the phone's below)
 #   apps/desktop-qt/src/native/LayoutController.cpp (sidebarMode: the slim rows and rail a window without modes never gets)
-#   docs/internals/mobile-qt.md (one root, two layouts)
+#   docs/internals/mobile.md (one root, two layouts)
 #   apps/mobile/src/lib/adaptive-navigation.ts, layout.ts (thread and file selection beside the list, sidebar and inspector widths, reading width)
 # Keybinding ids and the desktop command palette are specified in features/navigation/.
 # This file covers the tablet layout and hardware keyboards attached to phones and tablets.
@@ -445,7 +445,7 @@ Feature: Tablet layout and hardware keyboards
     When the user pairs a phone with it
     Then the user is told projects are added on the environment's machine
 
-  # The terminal is left out of a build with -DHAL_C2_TERMINAL=OFF (apps/mobile-qt/cmake/Terminal.cmake).
+  # The root's terminal switch, which mobile-qt's -DHAL_C2_TERMINAL=OFF set; mobile-ljos's runner sets it.
   @mobile
   Scenario: A build without the terminal offers none
     Given the app was built without the terminal
