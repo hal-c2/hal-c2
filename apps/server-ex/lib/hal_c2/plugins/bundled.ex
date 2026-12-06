@@ -47,6 +47,7 @@ defmodule HalC2.Plugins.Bundled do
         __MODULE__.Grok,
         __MODULE__.Cursor,
         __MODULE__.Antigravity,
+        __MODULE__.Pi,
         __MODULE__.Acp
       ])
 
@@ -55,7 +56,8 @@ defmodule HalC2.Plugins.Bundled do
   whatever `modules/0` holds: each is served by its own plugin or, with that
   off or absent, by nothing, never by the shared ACP adapter.
   """
-  def agents, do: [__MODULE__.Grok, __MODULE__.Cursor, __MODULE__.Antigravity]
+  def agents,
+    do: [__MODULE__.Grok, __MODULE__.Cursor, __MODULE__.Antigravity, __MODULE__.Pi]
 
   @doc "The ids of the bundled plugin packages, from `priv/bundled-plugins.txt`."
   def packages, do: Application.get_env(:hal_c2, :bundled_packages, @packages)
@@ -372,6 +374,11 @@ defmodule HalC2.Plugins.Bundled.Antigravity do
   use HalC2.Plugins.Bundled.AcpAgent, id: "antigravity", runtime: HalC2.Acp.ThreadRuntime
 end
 
+defmodule HalC2.Plugins.Bundled.Pi do
+  @moduledoc "Pi's stand-in for its package `plugins/pi` (`HalC2.Plugins.Bundled.AcpAgent`)."
+  use HalC2.Plugins.Bundled.AcpAgent, id: "pi", runtime: HalC2.Pi.ThreadRuntime
+end
+
 defmodule HalC2.Plugins.Bundled.Acp do
   @moduledoc """
   The ACP agents with no package of their own yet (`HalC2.Acp`). One with a
@@ -398,19 +405,6 @@ defmodule HalC2.Plugins.Bundled.Acp do
         instance_settings_by_driver: %{
           # Each of these moves into its driver's own package in wave 2 of the
           # plugin moves; until then the fields live here, with their driver.
-          "pi" => [
-            Bundled.binary_path("Path to the Pi coding agent binary.", "pi", 0),
-            %{
-              key: "launchArgs",
-              label: "Launch arguments",
-              type: "text",
-              description: "Additional CLI arguments passed to pi --mode rpc on session start.",
-              clear_when_empty: "omit",
-              order: 1
-            },
-            Bundled.hidden("enabled", "boolean"),
-            Bundled.hidden("customModels")
-          ],
           "muse" => [
             Bundled.binary_path(
               "Path to the Muse Code binary on this environment. Sign in with `muse login` on that host.",

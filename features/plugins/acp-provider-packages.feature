@@ -2,7 +2,7 @@
 #   apps/server-ex/lib/hal_c2/plugins/bundled.ex (HalC2.Plugins.Bundled.AcpAgent and the stand-ins)
 #   apps/server-ex/lib/hal_c2/plugins.ex (provider/1 routes an instance to its driver's plugin)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (runtime/1 runs a bundled plugin's agent on the core engine)
-#   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for cursor and antigravity
+#   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for cursor, antigravity and pi
 #   apps/desktop-ljos/shell/tests/hub/provider_settings.rs, apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp
 #
 # The MC scenarios run from apps/server-ex with
@@ -68,3 +68,25 @@ Feature: The ACP providers ship as plugin packages
     Given the MC reports Antigravity's instance settings from the "antigravity" package
     When the user opens Settings → Providers
     Then Antigravity's form shows the fields the package declares, in their order, on the desktop and the phone
+
+  @mc @plugin-pi
+  Scenario: A Pi instance saved before Pi became a plugin keeps working
+    Given a "pi" provider instance saved before its driver became a plugin
+    When the MC starts with the bundled plugin package "pi"
+    Then the instance is offered with its settings as saved
+    And a new turn on the instance starts
+
+  @mc @plugin-pi
+  Scenario: With the Pi plugin absent, Pi is not offered and nothing else changes
+    Given a "pi" provider instance saved before its driver became a plugin
+    And an MC with no "pi" plugin
+    Then the "pi" driver is not offered as a provider
+    And a new turn on the instance is refused naming the missing provider
+    And Claude and Codex are still offered
+
+  @mc @plugin-pi
+  Scenario: Turning the Pi plugin off stops offering Pi and nothing else
+    Given the bundled plugin package "pi"
+    When the user disables the "pi" plugin
+    Then the "pi" driver is not offered as a provider
+    And Claude keeps working

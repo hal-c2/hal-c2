@@ -1,0 +1,62 @@
+{
+  "id": "pi",
+  "name": "Pi",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Runs the Pi coding agent you install yourself (`pi --mode rpc`): sign-in and API keys stay with Pi. Pi is off until you enable it in Settings → Providers, and turning this plugin off takes Pi out without touching any other provider.",
+  "author": {
+    "name": "HAL-C2",
+    "url": "https://github.com/hal-c2/hal-c2"
+  },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/pi",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "defaultEnabled": true,
+  "provider": {
+    "driver": "pi",
+    "name": "Pi",
+    "capabilities": [
+      "interrupt",
+      "rollback",
+      "approvals",
+      "plan_updates",
+      "model_switching",
+      "interaction_mode",
+      "native_sessions",
+      "sign_in"
+    ],
+    "defaultEnabled": false,
+    "instanceSettings": [
+      {
+        "key": "binaryPath",
+        "label": "Binary path",
+        "type": "text",
+        "exec": true,
+        "description": "Path to the Pi coding agent binary.",
+        "placeholder": "pi",
+        "clearWhenEmpty": "omit",
+        "order": 0
+      },
+      {
+        "key": "launchArgs",
+        "label": "Launch arguments",
+        "type": "text",
+        "description": "Additional CLI arguments passed to pi --mode rpc on session start.",
+        "clearWhenEmpty": "omit",
+        "order": 1
+      },
+      {
+        "key": "enabled",
+        "label": "enabled",
+        "type": "boolean",
+        "hidden": true
+      },
+      {
+        "key": "customModels",
+        "label": "customModels",
+        "type": "object",
+        "hidden": true
+      }
+    ]
+  }
+}

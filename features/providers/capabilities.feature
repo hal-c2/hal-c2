@@ -13,7 +13,7 @@
 #   apps/server/src/orchestration-v2/Adapters/*AdapterV2.ts (per-provider capabilities), packages/contracts/src/server.ts
 #   apps/web/src/components/chat/ChatComposer.tsx (capability-gated controls)
 #   docs/user/providers-claude.md, docs/user/providers-codex.md, docs/user/providers-opencode.md,
-#   docs/user/providers-pi.md, docs/user/providers-muse.md, docs/user/antigravity.md, docs/user/providers-acp.md, docs/user/cursor.md
+#   docs/user/pi.md, docs/user/providers-muse.md, docs/user/antigravity.md, docs/user/providers-acp.md, docs/user/cursor.md
 #   https://github.com/pingdotgg/t3code/pull/14542
 #   https://github.com/pingdotgg/t3code/pull/29605
 #   https://github.com/pingdotgg/t3code/pull/28409

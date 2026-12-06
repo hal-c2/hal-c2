@@ -26,6 +26,7 @@ folder to install it, or start your own from one of them.
 | [grok](grok/)                         | The Grok provider: runs the local Grok CLI as an ACP agent, off until enabled.                                                                                       | provider adapter                                              |
 | [cursor](cursor/)                     | The Cursor provider: runs Cursor through the Cursor SDK behind ACP, off until enabled.                                                                               | provider adapter                                              |
 | [antigravity](antigravity/)           | The Antigravity provider: Google's ACP agent from a runtime HAL-C2 installs, off until enabled.                                                                      | provider adapter                                              |
+| [pi](pi/)                             | The Pi provider: runs the Pi coding agent you install yourself over its RPC mode, off until enabled.                                                                 | provider adapter                                              |
 
 ## Writing one
 

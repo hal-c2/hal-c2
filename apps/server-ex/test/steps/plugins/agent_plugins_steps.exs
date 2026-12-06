@@ -1722,7 +1722,9 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
   step "the provider plugin {string} supports every mode except auto",
        %{args: [agent]} = context do
     context = context |> Fixtures.ensure() |> FakeAcp.install(agent, %{}, enabled: true)
-    assert {:ok, ^agent, HalC2.Plugins.Bundled.Acp} = HalC2.Plugins.provider(agent)
+    # Pi's own plugin serves it: the package, or its bundled stand-in.
+    assert {:ok, ^agent, module} = HalC2.Plugins.provider(agent)
+    assert module in [HalC2Plugins.Pi, HalC2.Plugins.Bundled.Pi]
     context
   end
 
