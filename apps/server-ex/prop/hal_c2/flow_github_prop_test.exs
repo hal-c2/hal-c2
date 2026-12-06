@@ -24,8 +24,9 @@ defmodule HalC2.FlowGitHubPropTest do
   comments deleted while a look pages through them, once or twice, the second
   time as the next look reads the held second again; comments GitHub shows in a
   second already read, at or behind the cursor; a node pointed at another
-  repository and back, or at the same one spelled in another case (which keeps
-  what it hears); the repository going out of sight of the sign-in during a
+  repository, or at none, and back, or at the same one spelled in another case
+  (which keeps what it hears), or collapsed and opened (which keeps it too); the
+  repository going out of sight of the sign-in during a
   look, once its feeds have answered (GitHub then answers its items as gone);
   and the clock jumping past the poller's overlap.
 
@@ -258,7 +259,8 @@ defmodule HalC2.FlowGitHubPropTest do
         {1, {:call, __MODULE__, :wait, []}},
         {1,
          {:call, __MODULE__, :point,
-          [oneof(@flows), oneof(~w(acme/widgets Acme/Widgets acme/gadgets))]}}
+          [oneof(@flows), oneof(["acme/widgets", "Acme/Widgets", "acme/gadgets", nil])]}},
+        {1, {:call, __MODULE__, :tidy, [oneof(@flows)]}}
       ] ++
         if(off == [],
           do: [],
@@ -378,12 +380,12 @@ defmodule HalC2.FlowGitHubPropTest do
   defp happen(state, {:call, _, :turn_off, [flow]}),
     do: relisten(state, flow, &%{&1 | on: &1.on -- [flow]})
 
-  # Pointed away it hears nothing; pointed back it hears from then; the same
-  # repository spelled in another case keeps what it hears.
+  # Pointed away, or at nothing, it hears nothing; pointed back it hears from
+  # then; the same repository spelled in another case keeps what it hears.
   defp happen(state, {:call, _, :point, [flow, repo]}) do
     relisten(state, flow, fn state ->
       away = state.away -- [flow]
-      %{state | away: if(repo == "acme/gadgets", do: [flow | away], else: away)}
+      %{state | away: if(repo in ["acme/gadgets", nil], do: [flow | away], else: away)}
     end)
   end
 
@@ -597,6 +599,22 @@ defmodule HalC2.FlowGitHubPropTest do
     heard()
   end
 
+  # Collapses the flow's GitHub trigger, or opens it: what it hears stays.
+  def tidy(flow) do
+    tick()
+    id = flow_id(flow)
+    [node] = Map.values(Flows.graph(HalC2.Streams.state(Flows.stream_id(id))).nodes)
+
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => id,
+        "nodeId" => node["id"],
+        "collapsed" => !node["collapsed"]
+      })
+
+    heard()
+  end
+
   @doc false
   def fail(stream, :ensured, stream) do
     if Process.get(:"$initial_call") == {HalC2.Flows.Live, :init, 1},
@@ -687,7 +705,7 @@ defmodule HalC2.FlowGitHubPropTest do
   defp watches?(flow) do
     id = flow_id(flow)
     [node] = Map.values(Flows.graph(HalC2.Streams.state(Flows.stream_id(id))).nodes)
-    String.downcase(node["config"]["repository"]) == "acme/widgets"
+    String.downcase(node["config"]["repository"] || "") == "acme/widgets"
   end
 
   defp called(live) do

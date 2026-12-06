@@ -154,9 +154,6 @@ defmodule HalC2.Flows do
 
       HalC2.Store.delete_meta(Live.armed_key(id))
 
-      for {key, _} <- HalC2.Store.metas(HalC2.Store.path(), Live.bound_prefix(id)),
-          do: HalC2.Store.delete_meta(key)
-
       {:ok, id}
     end
   end
@@ -230,17 +227,12 @@ defmodule HalC2.Flows do
   again, so the edit that settles it lets the flow run (`HalC2.Flows.Shipped.settle/1`).
   """
   def transact(flow_id, fun) when is_binary(flow_id) do
-    # Taken before the commit, so a node it binds hears from no later (`Live.bind/3`).
-    at = HalC2.Flows.GitHubPoll.now()
-
     reply =
       Streams.transact(stream_id(flow_id), :flow, fn state ->
-        if get(flow_id), do: fun.(state), else: {[], not_found(flow_id)}
+        if get(flow_id), do: Live.bind(state, fun.(state)), else: {[], not_found(flow_id)}
       end)
 
-    with {:ok, result} <- reply do
-      Live.bind(flow_id, result, at)
-
+    with {:ok, _result} <- reply do
       case get(flow_id)["held"] do
         %{"code" => code} when code != "awaitingGrant" -> Shipped.settle(flow_id)
         _ -> settle_grants(flow_id)

@@ -2193,22 +2193,102 @@ defmodule HalC2.Flows.GitHubPollTest do
     assert heard(flow_id) == [key(1, "opened")]
   end
 
-  # Regression: a node's binding outlived the node, and its pointing at nothing.
-  test "a node removed or pointed at nothing keeps no binding" do
-    flow_id = flow(%{})
-    cleared = trigger_of(flow_id)
-    removed = trigger(flow_id, %{})
-    bound = fn -> HalC2.Store.metas(HalC2.Store.path(), Flows.Live.bound_prefix(flow_id)) end
-    assert map_size(bound.()) == 2
+  # Regression: a node's binding was written after its edit committed, in the
+  # order edits got there, so an edit keeping its repository that committed after
+  # the pointing but got there first bound the node from its own, later, time.
+  test "an edit that keeps a node's repository keeps when it was pointed there",
+       %{github: github, clock: clock} do
+    {:ok, %{"id" => flow_id}} = Flows.create("Triage")
+    node_id = trigger(flow_id, %{"repository" => nil})
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(flow_id)]})
+    {:ok, %{"enabled" => true}} = Flows.set_enabled(flow_id, true)
+    tick(clock, 100)
 
+    # The pointing commits, then waits while a later edit commits and returns.
+    stream = Streams.ensure(Flows.stream_id(flow_id))
+    :ok = Streams.watch(Flows.stream_id(flow_id), self())
+    assert_receive {:hal_c2_stream, _, {:live, _}}
+    :ok = :sys.suspend(stream)
+    :erlang.trace(stream, true, [:receive])
+
+    edit = fn input ->
+      Flows.update_node(Map.merge(%{"flowId" => flow_id, "nodeId" => node_id}, input))
+    end
+
+    point = Task.async(fn -> edit.(%{"config" => %{"repository" => @repo}}) end)
+    pid = point.pid
+
+    assert_receive {:trace, ^stream, :receive, {:"$gen_call", {^pid, _}, {:transact, _, _}}},
+                   5_000
+
+    :erlang.trace(stream, false, [:receive])
+    :erlang.suspend_process(pid)
+    :ok = :sys.resume(stream)
+    assert_receive {:hal_c2_stream, _, {:changed, _}}, 5_000
+
+    tick(clock, 100)
+    {:ok, _} = edit.(%{"collapsed" => true})
+    true = :erlang.resume_process(pid)
+    {:ok, _} = Task.await(point)
+
+    github(github, %{issues: [item(1, [], 150)]})
+    Application.delete_env(:hal_c2, :streams_hook)
+    :ok = GitHubPoll.poll_now()
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(flow_id) == [key(1, "opened")]
+  end
+
+  # Regression: a node pointed at nothing kept when it was first pointed at its
+  # repository, so pointed back before its Live armed it, it heard what happened
+  # while it watched nothing.
+  test "a node pointed at nothing and back hears from when it was pointed back",
+       %{github: github, clock: clock} do
+    {:ok, %{"id" => flow_id}} = Flows.create("Triage")
+    node_id = trigger(flow_id, %{})
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(flow_id)]})
+    {:ok, %{"enabled" => true}} = Flows.set_enabled(flow_id, true)
+
+    tick(clock, 100)
+    point(flow_id, node_id, nil)
+    tick(clock, 100)
+    point(flow_id, node_id, @repo)
+    tick(clock, 100)
+    github(github, %{issues: [item(1, [], 150), item(2, [], 250)]})
+    Application.delete_env(:hal_c2, :streams_hook)
+    :ok = GitHubPoll.poll_now()
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(flow_id) == [key(2, "opened")]
+  end
+
+  # Regression: and pointed back after its Live armed it, but while the Live was
+  # down, it kept its arm, and heard the same.
+  test "a node armed, then pointed at nothing and back while its Live is down, hears no gap",
+       %{github: github, clock: clock} do
+    flow_id = flow(%{})
+    node_id = trigger_of(flow_id)
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(flow_id)]})
+    kill_live(flow_id)
+    tick(clock, 100)
+    point(flow_id, node_id, nil)
+    tick(clock, 100)
+    point(flow_id, node_id, @repo)
+    tick(clock, 100)
+    github(github, %{issues: [item(1, [], 150)]})
+    Application.delete_env(:hal_c2, :streams_hook)
+    :ok = GitHubPoll.poll_now()
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(flow_id) == []
+  end
+
+  defp point(flow_id, node_id, repo) do
     {:ok, _} =
       Flows.update_node(%{
         "flowId" => flow_id,
-        "nodeId" => cleared,
-        "config" => %{"repository" => nil}
+        "nodeId" => node_id,
+        "config" => %{"repository" => repo}
       })
-
-    {:ok, _} = Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [removed]})
-    assert bound.() == %{}
   end
 end

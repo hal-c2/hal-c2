@@ -15,7 +15,8 @@ defmodule HalC2.Flows.Live do
   starts the flow. A flow turned on hears from when it was (`enabledAt`), however
   late its Live arms it; a node added, pointed elsewhere or let go of a hold after
   its Live armed the flow hears from then, and one added or pointed elsewhere
-  before, from then too (`bind/3`). A Live stopping drops only the
+  before, from then too: the commit that points a node at a repository stamps it
+  `boundAt` (`bind/2`). A Live stopping drops only the
   records of its own arms, so one a Live started after it wrote stays. A schedule's
   record stays
   when the flow goes off, turned off with it, so its next run and run history — what
@@ -223,34 +224,38 @@ defmodule HalC2.Flows.Live do
   @doc "The meta key of the `enabledId` a flow's Lives last armed under (`arm/1`)."
   def armed_key(flow_id), do: "flow-github-on:#{flow_id}"
 
-  def bound_prefix(flow_id), do: "flow-github-bound:#{flow_id}:"
-
   @doc """
-  Notes that a GitHub node just committed (`HalC2.Flows.transact/2`) began watching
-  its repository at `at`, taken before the commit, when it watched another or none:
-  arming it anew hears from no earlier, however late its Live gets to it.
+  `{changes, reply}` with each GitHub node `changes` points at another repository,
+  or at none, stamped `boundAt` now, in the commit that does it
+  (`HalC2.Flows.transact/2`), so commits stamp in their order: arming it anew hears
+  from no earlier, however late its Live gets to it. Any other change keeps the stamp.
   """
-  def bind(flow_id, %{"type" => "trigger.github", "id" => node_id} = node, at) do
-    key = Nodes.GitHub.repository(node["config"] || %{})["key"]
+  def bind(state, {changes, reply}) do
+    at = GitHubPoll.now()
+    nodes = StreamState.get(state, "flowNode")
 
-    if key != nil and bound(flow_id, node_id, key) == nil,
-      do:
-        Store.put_meta(
-          bound_prefix(flow_id) <> node_id,
-          JSON.encode!(%{"key" => key, "at" => at})
-        )
+    changes =
+      for change <- changes do
+        with {"flowNode", id, patch} when is_map(patch) <- change,
+             was = nodes[id],
+             next when next != nil <- Patch.apply(was, patch),
+             bound = if(watches(was) == watches(next), do: was["boundAt"], else: at),
+             false <- next["boundAt"] == bound do
+          next = if bound, do: Map.put(next, "boundAt", bound), else: Map.delete(next, "boundAt")
+          {"flowNode", id, Patch.diff(was, next)}
+        else
+          _ -> change
+        end
+      end
 
-    :ok
+    {changes, reply}
   end
 
-  def bind(_flow_id, _result, _at), do: :ok
+  # The repository a node is armed on, or nil (`arm/1`).
+  defp watches(%{"type" => "trigger.github"} = node),
+    do: if(node["hidden"] != true, do: Nodes.GitHub.repository(node["config"] || %{})["key"])
 
-  defp bound(flow_id, node_id, key) do
-    with text when is_binary(text) <- Store.meta(Store.path(), bound_prefix(flow_id) <> node_id),
-         {:ok, %{"key" => ^key, "at" => at}} <- JSON.decode(text),
-         do: at,
-         else: (_ -> nil)
-  end
+  defp watches(_node), do: nil
 
   def task_id(flow_id, node_id), do: "flow:#{flow_id}:#{node_id}"
 
@@ -660,14 +665,15 @@ defmodule HalC2.Flows.Live do
           repo <- [Nodes.GitHub.repository(config)],
           repo != nil,
           into: %{} do
-        arm = arm_of(state.flow_id, node["id"], {repo["key"], flow["enabledId"]}, config, floor)
+        arm = arm_of(state.flow_id, node, {repo["key"], flow["enabledId"]}, config, floor)
         Registry.register(HalC2.Flows.Triggers, :github, {state.flow_id, node["id"], config, arm})
         {node["id"], arm}
       end
 
-    # A node that watches nothing now, or is gone, keeps no arm or binding.
-    for prefix <- [arm_prefix(state.flow_id), bound_prefix(state.flow_id)],
-        {meta, _} <- Store.metas(Store.path(), prefix),
+    # A node that watches nothing now, or is gone, keeps no arm.
+    prefix = arm_prefix(state.flow_id)
+
+    for {meta, _} <- Store.metas(Store.path(), prefix),
         not Map.has_key?(github, String.replace_prefix(meta, prefix, "")),
         do: Store.delete_meta(meta)
 
@@ -684,17 +690,19 @@ defmodule HalC2.Flows.Live do
   # new record with a new id, which every delivery read under the old one fails
   # (`fire/2`), so a node armed again within the second it was last armed, when its
   # `since` is the same, still tells the two apart. New settings on the same repository
-  # keep `since`; a new repository, or the flow turned on again, starts from `floor`,
-  # even when this Live never saw it go off.
-  defp arm_of(flow_id, node_id, {key, enabled}, config, floor) do
-    meta = arm_prefix(flow_id) <> node_id
+  # keep `since`; a new repository, the flow turned on again, or the node pointed
+  # away and back since (`boundAt` past `since`), starts from `floor`, even when this
+  # Live never saw it go off.
+  defp arm_of(flow_id, node, {key, enabled}, config, floor) do
+    meta = arm_prefix(flow_id) <> node["id"]
     settings = :erlang.phash2(config)
+    bound = node["boundAt"]
 
     found =
       with text when is_binary(text) <- Store.meta(Store.path(), meta),
            {:ok, %{"key" => ^key, "since" => since} = record} when is_binary(since) <-
              JSON.decode(text),
-           true <- record["enabledId"] == enabled,
+           true <- record["enabledId"] == enabled and since >= (bound || since),
            do: record,
            else: (_ -> nil)
 
@@ -703,7 +711,7 @@ defmodule HalC2.Flows.Live do
         {key, since, id}
 
       _ ->
-        since = (found && found["since"]) || max(floor, bound(flow_id, node_id, key))
+        since = (found && found["since"]) || max(floor, bound)
         id = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
 
         record = %{
