@@ -45,7 +45,7 @@ use super::{
 };
 use crate::json::Json;
 use crate::mc::McError;
-use crate::provider::drivers::{self, Driver, Field};
+use crate::provider::drivers::{self, Field};
 use crate::provider::{custom_models, instances};
 
 const STEPS: [&str; 3] = ["Provider", "Identity", "Config"];
@@ -61,32 +61,165 @@ fn steps(driver: &str, manual: bool) -> &'static [&'static str] {
     }
 }
 
-/// A config value as text.
+/// A config value as text. A number keeps its JSON digits, so an integer
+/// past 2^53 edits (and saves back through `field_value`) unrounded.
 fn config_text(value: &Json) -> String {
     match value {
         Json::String(s) => s.clone(),
-        Json::Number(n) => n.as_f64().map(super::number_text).unwrap_or_default(),
+        Json::Number(n) => n.to_string(),
         Json::Bool(b) => b.to_string(),
         _ => String::new(),
     }
 }
 
-/// A driver's settings with `config`'s values.
-fn fields(driver: &Driver, config: &Map<String, Json>) -> Vec<Json> {
-    driver
-        .fields
+/// One setting of a driver's form, owned because it usually comes from the
+/// driver's plugin manifest on the MC, not from the static table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FormField {
+    key: String,
+    label: String,
+    description: String,
+    placeholder: String,
+    control: String,
+    options: Vec<(String, String)>,
+    keep_empty: bool,
+    // The manifest declares a boolean: it edits as text (`true`/`false`)
+    // and saves as a JSON boolean, the only kind the MC takes for it.
+    boolean: bool,
+    // The manifest declares a number: it edits as text and saves as a
+    // JSON number, the only kind the MC takes for it.
+    number: bool,
+}
+
+impl From<&Field> for FormField {
+    fn from(field: &Field) -> Self {
+        FormField {
+            key: field.key.to_owned(),
+            label: field.label.to_owned(),
+            description: field.description.to_owned(),
+            placeholder: field.placeholder.to_owned(),
+            control: field.control.to_owned(),
+            options: field
+                .options
+                .iter()
+                .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+                .collect(),
+            keep_empty: field.keep_empty,
+            boolean: false,
+            number: false,
+        }
+    }
+}
+
+/// The fields a provider entry's `instanceSettings` declare, in order: what
+/// the driver's plugin manifest says its instances need, which the MC also
+/// validates a save against. Hidden fields are saved, never shown. A number
+/// edits as text and saves as a JSON number (`field_value`); a list or an
+/// object has no control here, and the MC only takes one declared hidden.
+pub(super) fn manifest_fields(entry: &Json) -> Vec<FormField> {
+    let mut declared: Vec<(i64, usize, FormField)> = array_at(entry, "instanceSettings")
         .iter()
+        .enumerate()
+        .filter(|(_, field)| !super::bool_at(field, "hidden") && !str_at(field, "key").is_empty())
+        .map(|(index, field)| {
+            let control = match str_at(field, "type") {
+                "secret" => "password",
+                "choice" => "select",
+                _ if super::bool_at(field, "secret") => "password",
+                _ => "text",
+            };
+            let order = field
+                .get("order")
+                .and_then(Json::as_i64)
+                .unwrap_or(10_000 + index as i64);
+            (
+                order,
+                index,
+                FormField {
+                    key: str_at(field, "key").to_owned(),
+                    label: {
+                        let label = str_at(field, "label");
+                        if label.is_empty() {
+                            str_at(field, "key").to_owned()
+                        } else {
+                            label.to_owned()
+                        }
+                    },
+                    description: str_at(field, "description").to_owned(),
+                    placeholder: str_at(field, "placeholder").to_owned(),
+                    control: control.to_owned(),
+                    // A disabled option is not one this form offers: the
+                    // MC refuses its value, so it is neither listed nor
+                    // picked as the value a select starts on.
+                    options: array_at(field, "options")
+                        .iter()
+                        .filter(|option| !super::bool_at(option, "disabled"))
+                        .map(|option| {
+                            (
+                                str_at(option, "value").to_owned(),
+                                str_at(option, "label").to_owned(),
+                            )
+                        })
+                        .collect(),
+                    keep_empty: str_at(field, "clearWhenEmpty") == "persist",
+                    boolean: str_at(field, "type") == "boolean",
+                    number: str_at(field, "type") == "number",
+                },
+            )
+        })
+        .collect();
+    declared.sort_by_key(|(order, index, _)| (*order, *index));
+    declared.into_iter().map(|(_, _, field)| field).collect()
+}
+
+/// What a field's typed text saves as: a JSON boolean for a boolean field
+/// (`true`/`false`, trimmed, any case), a JSON number for a number field
+/// (trimmed, finite), and the text itself otherwise — including words a
+/// boolean or number cannot take, which the MC then refuses.
+fn field_value(field: &FormField, text: &str) -> Json {
+    if field.boolean {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "true" => return Json::Bool(true),
+            "false" => return Json::Bool(false),
+            _ => {}
+        }
+    }
+    if field.number
+        && let Ok(value) = text.trim().parse::<Json>()
+        && value.is_number()
+    {
+        return value;
+    }
+    Json::String(text.to_owned())
+}
+
+/// A driver's form fields: its manifest's, when the MC sent them on a
+/// provider entry, and the static table only as the fallback for an MC (or a
+/// driver) that declares none at all. A declaration of only hidden fields
+/// is still a declaration: its form is empty, not the static table's.
+fn form_fields(driver: &str, entry: &Json) -> Vec<FormField> {
+    if !array_at(entry, "instanceSettings").is_empty() {
+        return manifest_fields(entry);
+    }
+    drivers::find(driver)
+        .map(|d| d.fields.iter().map(FormField::from).collect())
+        .unwrap_or_default()
+}
+
+/// A driver's settings with `config`'s values.
+fn fields(form: &[FormField], config: &Map<String, Json>) -> Vec<Json> {
+    form.iter()
         .map(|field| {
             let options: Vec<Json> = field
                 .options
                 .iter()
                 .map(|(value, label)| json!({"value": value, "label": label}))
                 .collect();
-            let mut value = config_text(config.get(field.key).unwrap_or(&NULL));
+            let mut value = config_text(config.get(&field.key).unwrap_or(&NULL));
             if value.is_empty()
                 && let Some((first, _)) = field.options.first()
             {
-                value = (*first).to_owned();
+                value = first.clone();
             }
             json!({
                 "key": field.key,
@@ -101,8 +234,10 @@ fn fields(driver: &Driver, config: &Map<String, Json>) -> Vec<Json> {
         .collect()
 }
 
-fn field(driver: &str, key: &str) -> Option<&'static Field> {
-    drivers::find(driver)?.fields.iter().find(|f| f.key == key)
+fn field(driver: &str, entry: &Json, key: &str) -> Option<FormField> {
+    form_fields(driver, entry)
+        .into_iter()
+        .find(|f| f.key == key)
 }
 
 /// The variables a driver asks for by name, which the generic rows leave out.
@@ -307,21 +442,22 @@ impl ProviderSettings {
                 );
             }
             "providerSettings.field" => {
-                let Some(found) = field(&driver, &input_string(payload, "key")) else {
+                let entry = self.provider(&instance_id);
+                let Some(found) = field(&driver, &entry, &input_string(payload, "key")) else {
                     return true;
                 };
-                let key = found.key;
-                let keep_empty = found.keep_empty;
                 let value = input_string(payload, "value");
+                let typed = field_value(&found, &value);
+                let key = found.key;
+                let keep_empty = found.keep_empty && !found.boolean && !found.number;
                 self.edit_instance(
                     engine,
                     &instance_id,
                     move |instance| {
-                        let mut instance =
-                            instances::with_config(instance, key, &Json::String(value.clone()));
+                        let mut instance = instances::with_config(instance, &key, &typed);
                         if keep_empty && value.trim().is_empty() {
                             let mut config = object_at(&instance, "config");
-                            config.insert(key.into(), Json::String(String::new()));
+                            config.insert(key.clone(), Json::String(String::new()));
                             instance["config"] = Json::Object(config);
                         }
                         instance
@@ -498,6 +634,15 @@ impl ProviderSettings {
             self.search_registry(engine, String::new());
             return true;
         }
+        // The built-in instance of a driver is named for it, so its entry
+        // carries the manifest fields the wizard shows; read it before the
+        // wizard is borrowed.
+        let wizard_driver = self
+            .wizard
+            .as_ref()
+            .map(|w| w.driver.clone())
+            .unwrap_or_default();
+        let wizard_entry = self.provider(&wizard_driver);
         let Some(wizard) = self.wizard.as_mut().filter(|w| !w.saving) else {
             return true;
         };
@@ -535,7 +680,7 @@ impl ProviderSettings {
             }
             "providerSettings.wizardField" => {
                 let key = input_string(payload, "key");
-                let Some(found) = field(&wizard.driver, &key) else {
+                let Some(found) = field(&wizard.driver, &wizard_entry, &key) else {
                     return true;
                 };
                 let current = wizard
@@ -543,12 +688,18 @@ impl ProviderSettings {
                     .get(&wizard.driver)
                     .cloned()
                     .unwrap_or_default();
+                let value = input_string(payload, "value");
                 let config = instances::with_config(
                     json!({"config": current}),
-                    found.key,
-                    &Json::String(input_string(payload, "value")),
+                    &found.key,
+                    &field_value(&found, &value),
                 );
-                let config = object_at(&config, "config");
+                let mut config = object_at(&config, "config");
+                // As when editing an instance: a `persist` field cleared
+                // keeps its key, set empty, instead of losing it.
+                if found.keep_empty && !found.boolean && !found.number && value.trim().is_empty() {
+                    config.insert(found.key.clone(), Json::String(String::new()));
+                }
                 wizard.config.insert(wizard.driver.clone(), config);
             }
             "providerSettings.wizardStep" | "providerSettings.wizardSubmit" => {
@@ -816,11 +967,10 @@ impl ProviderSettings {
         );
         result.insert(
             "fields".into(),
-            Json::Array(
-                found
-                    .map(|d| fields(d, &object_at(&instance, "config")))
-                    .unwrap_or_default(),
-            ),
+            Json::Array(fields(
+                &form_fields(driver, &self.provider(instance_id)),
+                &object_at(&instance, "config"),
+            )),
         );
         let environment = array_at(&instance, "environment");
         let secrets: Vec<Json> = found
@@ -970,7 +1120,7 @@ impl ProviderSettings {
             "accentColor": str_at(&identity, "accentColor"),
             "instanceId": id,
             "instanceIdError": if wizard.attempted { drivers::validate_id(&id, &taken) } else { String::new() },
-            "fields": fields(driver, &config),
+            "fields": fields(&form_fields(driver.id, &self.provider(driver.id)), &config),
             "saving": wizard.saving,
         })
     }

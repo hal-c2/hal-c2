@@ -791,9 +791,17 @@ defmodule HalC2.Plugins do
 
       rows ->
         acp = HalC2.Acp.agent?(instance)
+        acp_driver = if acp, do: HalC2.Acp.driver(instance)
 
         key =
           cond do
+            # A driver with a plugin of its own (Grok) is served by that
+            # plugin, not by the shared ACP adapter: with its plugin off or
+            # absent the instance is missing its provider, never quietly
+            # rerouted to the ACP adapter.
+            acp and (List.keyfind(rows, acp_driver, 0) || claimed_driver?(acp_driver)) ->
+              acp_driver
+
             acp ->
               "acp"
 
@@ -804,6 +812,9 @@ defmodule HalC2.Plugins do
               instance
           end
 
+        # An ACP instance's driver, as the rest of the MC names it, is the
+        # instance's own id; only the serving plugin's row is keyed by the
+        # ACP driver behind it.
         driver = if acp, do: instance, else: key
 
         case List.keyfind(rows, key, 0) do
@@ -824,6 +835,67 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # Whether a bundled provider other than the shared ACP adapter serves
+  # `driver`: the drivers the ACP runtime knows are the bundled ones, so a
+  # bundled manifest claiming one is the whole claim there is to check.
+  defp claimed_driver?(driver) when is_binary(driver) do
+    Enum.any?(HalC2.Plugins.Bundled.modules(), fn module ->
+      module != HalC2.Plugins.Bundled.Acp and
+        to_string(module.manifest()[:provider][:driver] || "") == driver
+    end)
+  rescue
+    _ -> false
+  end
+
+  defp claimed_driver?(_driver), do: false
+
+  @doc """
+  The instance settings the provider plugin serving `driver` declares in its
+  manifest (`HalC2.Plugins.ProviderSettings`), as clients are shown them.
+  A driver the shared ACP adapter still serves takes its fields from that
+  adapter's per-driver declaration. With no plugin host running, the bundled
+  manifests answer, so a settings save is checked the same either way.
+  """
+  def instance_settings(driver) when is_binary(driver) do
+    HalC2.Plugins.ProviderSettings.wire(declared_fields(driver))
+  end
+
+  def instance_settings(_driver), do: []
+
+  defp declared_fields(driver) do
+    rows = rows() || []
+
+    from_row =
+      case List.keyfind(rows, driver, 0) do
+        {_, %{provider: provider}} -> provider[:instance_settings]
+        nil -> nil
+      end
+
+    from_acp =
+      case List.keyfind(rows, "acp", 0) do
+        {_, %{provider: provider}} ->
+          (provider[:instance_settings_by_driver] || %{})[driver]
+
+        nil ->
+          nil
+      end
+
+    from_row || from_acp || bundled_fields(driver) || []
+  end
+
+  defp bundled_fields(driver) do
+    Enum.find_value(HalC2.Plugins.Bundled.modules(), fn module ->
+      provider = module.manifest()[:provider] || %{}
+
+      cond do
+        to_string(provider[:driver] || "") == driver -> provider[:instance_settings]
+        true -> (provider[:instance_settings_by_driver] || %{})[driver]
+      end
+    end)
+  rescue
+    _ -> nil
+  end
+
   @doc """
   The `ServerProvider` snapshots of the running provider plugins, and an
   unavailable one for each configured instance whose plugin is gone (its settings
@@ -842,6 +914,7 @@ defmodule HalC2.Plugins do
           rows
           |> Enum.sort_by(fn {key, adapter} -> {adapter.rank, key} end)
           |> Enum.flat_map(fn {key, adapter} -> adapter_providers(key, adapter, instances) end)
+          |> Enum.map(&with_instance_settings/1)
 
         missing =
           for {id, %{"driver" => _} = config} <- Enum.sort(instances),
@@ -880,6 +953,19 @@ defmodule HalC2.Plugins do
   rescue
     ArgumentError -> nil
   end
+
+  # A provider entry carries the fields its driver's manifest declares, so
+  # every client builds the instance's form from the same declaration the MC
+  # validates against; an entry that already carries them keeps its own.
+  defp with_instance_settings(%{"driver" => driver} = entry) do
+    case {entry["instanceSettings"], instance_settings(driver)} do
+      {[_ | _], _} -> entry
+      {_, [_ | _] = fields} -> Map.put(entry, "instanceSettings", fields)
+      _ -> entry
+    end
+  end
+
+  defp with_instance_settings(entry), do: entry
 
   defp adapter_providers(key, adapter, instances) do
     if function_exported?(adapter.module, :providers, 1) do
@@ -2747,6 +2833,7 @@ defmodule HalC2.Plugins do
   defp expected(%{"type" => "boolean"}), do: "on or off"
   defp expected(%{"type" => "number"}), do: "a number"
   defp expected(%{"type" => "list"}), do: "a list of text"
+  defp expected(%{"type" => "object"}), do: "an object or a list"
   defp expected(%{"type" => "choice"}), do: "one of the choices offered"
   defp expected(_field), do: "text"
 
@@ -2915,18 +3002,16 @@ defmodule HalC2.Plugins do
       provider = manifest[:provider] || %{}
 
       %{
-        "provider" => %{
-          "driver" => to_string(provider[:driver] || plugin.id),
-          "capabilities" => Enum.map(provider[:capabilities] || [], &to_string/1),
-          "instanceSettings" =>
-            for field <- provider[:instance_settings] || [] do
-              %{
-                "key" => to_string(field[:key]),
-                "label" => field[:label] || to_string(field[:key]),
-                "secret" => field[:secret] == true
-              }
-            end
-        }
+        "provider" =>
+          %{
+            "driver" => to_string(provider[:driver] || plugin.id),
+            "name" => provider[:name],
+            "capabilities" => Enum.map(provider[:capabilities] || [], &to_string/1),
+            "defaultEnabled" => provider[:default_enabled],
+            "instanceSettings" =>
+              HalC2.Plugins.ProviderSettings.wire(provider[:instance_settings] || [])
+          }
+          |> Map.reject(fn {_key, value} -> value == nil end)
       }
     else
       %{}

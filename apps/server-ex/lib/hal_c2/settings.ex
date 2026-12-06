@@ -330,7 +330,11 @@ defmodule HalC2.Settings do
   @doc """
   What makes `settings` unusable, as a `ServerSettingsError`, or `:ok`. The MC keeps
   the document as clients write it, except for a provider variable no process could
-  be given: its name has to be one a shell accepts (`ProviderInstanceEnvironmentVariableName`).
+  be given: its name has to be one a shell accepts
+  (`ProviderInstanceEnvironmentVariableName`), and a provider instance's
+  settings it changes have to fit the fields its driver's plugin declares in its
+  manifest (`HalC2.Plugins.ProviderSettings`). A key no manifest declares is kept as
+  written, so settings from another version never fail to save.
   """
   def validate(settings) do
     invalid =
@@ -343,7 +347,8 @@ defmodule HalC2.Settings do
 
     case invalid do
       [] ->
-        with :ok <- validate_allowed_hosts(settings),
+        with :ok <- validate_provider_settings(settings),
+             :ok <- validate_allowed_hosts(settings),
              do: validate_temporary_files_folder(settings)
 
       [{id, name} | _] ->
@@ -360,6 +365,60 @@ defmodule HalC2.Settings do
          }}
     end
   end
+
+  # Each instance's `config`, and each driver's legacy `providers` entry,
+  # against the fields that driver's plugin declares. An instance whose
+  # driver nobody serves declares nothing and is kept as written. Only the
+  # values a write changes are checked: one the MC already holds (saved
+  # before its driver declared a pattern, say) is the user's to fix, not
+  # held against other changes, as with allowed hosts.
+  defp validate_provider_settings(settings) do
+    held = Map.new(provider_configs(settings()))
+
+    Enum.find_value(provider_configs(settings), :ok, fn {{_kind, id, driver} = at, config} ->
+      unchanged = Map.get(held, at, %{})
+
+      changed =
+        Map.reject(config, fn {key, value} -> Map.fetch(unchanged, key) == {:ok, value} end)
+
+      case HalC2.Plugins.ProviderSettings.validate(
+             HalC2.Plugins.instance_settings(driver),
+             changed
+           ) do
+        :ok ->
+          nil
+
+        {:error, _key, message} ->
+          {:error,
+           %{
+             "_tag" => "ServerSettingsError",
+             "settingsPath" => path(),
+             "operation" => "normalize",
+             "providerInstanceId" => id,
+             "message" => "Provider instance #{inspect(id)}: #{message}."
+           }}
+      end
+    end)
+  end
+
+  # Each instance's `config` and each legacy `providers` entry, in order, by
+  # where it is and its driver: a held value counts as unchanged only under
+  # the same driver.
+  defp provider_configs(settings) do
+    instances =
+      for {id, %{"driver" => driver, "config" => %{} = config}} <-
+            Enum.sort(map(settings["providerInstances"])),
+          do: {{:instance, id, driver}, config}
+
+    drivers =
+      for {driver, %{} = config} <- Enum.sort(map(settings["providers"])),
+          do: {{:legacy, driver, driver}, config}
+
+    instances ++ drivers
+  end
+
+  defp map(%{} = value), do: value
+  defp map(_value), do: %{}
 
   # An agent sandbox's allowed host that names no host is refused when it is written;
   # one the MC already holds is left for the user to fix, not held against other changes.

@@ -357,10 +357,30 @@ defmodule HalC2.Environment do
   defp with_identity(entry), do: entry
 
   defp builtin_providers do
+    # Grok is offered by its own plugin, never from here (as in
+    # `HalC2.Plugins.Bundled`'s ACP module), so it is not listed while its
+    # plugin is absent.
     for entry <-
-          HalC2.Codex.Provider.entries() ++ HalC2.Claude.Provider.entries() ++ HalC2.Acp.entries(),
-        do: HalC2.ProviderUpdates.put_state(entry)
+          HalC2.Codex.Provider.entries() ++
+            HalC2.Claude.Provider.entries() ++ HalC2.Acp.entries(),
+        entry["driver"] != "grok" do
+      entry
+      |> HalC2.ProviderUpdates.put_state()
+      |> with_instance_settings()
+    end
   end
+
+  # As `HalC2.Plugins.providers/0` does when the host runs: the fields the
+  # driver's manifest declares ride on its entry.
+  defp with_instance_settings(%{"driver" => driver} = entry) do
+    case {entry["instanceSettings"], HalC2.Plugins.instance_settings(driver)} do
+      {[_ | _], _} -> entry
+      {_, [_ | _] = fields} -> Map.put(entry, "instanceSettings", fields)
+      _ -> entry
+    end
+  end
+
+  defp with_instance_settings(entry), do: entry
 
   # The model ids the user added in settings (`customModels`: bare slugs or
   # `{slug, name, capabilities}`) follow the provider's own models; one it already

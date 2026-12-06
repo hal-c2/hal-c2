@@ -258,6 +258,18 @@ defmodule HalC2.Acp do
   @doc "Provider entries for the ACP instances on this MC whose agent is available."
   def entries, do: for(id <- instances(), entry = entry(id), do: entry)
 
+  @doc """
+  Provider entries for one driver's instances, as that driver's own plugin
+  offers them (`HalC2.Plugins.Bundled.Grok`): the built-in instance named for
+  the driver and the instances settings add for it.
+  """
+  def entries_for(driver) do
+    for id <- instances(),
+        driver(id) == driver,
+        entry = entry(id),
+        do: entry
+  end
+
   def entry(id) do
     with {driver, instance} <- instance(id),
          {:ok, base} <- base_entry(id, driver, instance) do
