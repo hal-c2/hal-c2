@@ -740,6 +740,77 @@ describe("Markdown a page keeps as written", () => {
       spaceId: "s1",
       blockId: "r1",
       text: "  | a |\n  | - |\n  | b |",
+      // The words and revision the edit started from go with it, so a
+      // concurrent edit merges instead of being overwritten.
+      baseRevision: 0,
+      baseText: "  | a |\n  | - |",
+    });
+  });
+});
+
+describe("a block written while it was being read", () => {
+  const conflicted = (id: string, text: string, order: string) => {
+    const [kind, key, fields] = block(id, "p1", text, order);
+    return [
+      kind,
+      key,
+      {
+        ...fields,
+        revision: 3,
+        editSummary: "Recoloured the fox",
+        conflict: {
+          text: "The quick grey fox jumps",
+          baseText: "The quick brown fox jumps",
+          currentText: text,
+          baseRevision: 2,
+          currentRevision: 3,
+          by: { type: "agent", threadId: "t1" },
+          summary: "Recoloured the fox",
+          origin: "agent",
+          at,
+        },
+      },
+    ] as const;
+  };
+
+  test("shows the summary and the unmerged words, and settles them from e", () => {
+    const t = inResearch([page("p1", "Plan"), conflicted("b1", "The quick red fox jumps", "a")]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    const shown = t
+      .view()
+      .rows.filter((row) => row.kind === "block")
+      .map((row) => row.text)
+      .join("\n");
+    expect(shown).toContain("Recoloured the fox");
+    expect(shown).toContain("not merged");
+    expect(shown).toContain("The quick grey fox jumps");
+
+    t.select("block:b1");
+    t.controller.dispatch("space.edit", {});
+    const menu = t.menus.at(-1)!;
+    menu.onChoose("take");
+    expect(t.calls.find((call) => call.method === "space.block.resolveConflict")?.payload).toEqual({
+      spaceId: "s1",
+      blockId: "b1",
+      text: "The quick grey fox jumps",
+    });
+  });
+
+  test("an edit names the revision and words it was made from", () => {
+    const t = inResearch([page("p1", "Plan"), conflicted("b1", "The quick red fox jumps", "a")]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    t.select("block:b1");
+    t.controller.dispatch("space.edit", {});
+    t.menus.at(-1)!.onChoose("edit");
+    t.asks.at(-1)!.onSubmit("The quick red fox leaps");
+    expect(t.calls.find((call) => call.method === "space.block.update")?.payload).toEqual({
+      spaceId: "s1",
+      blockId: "b1",
+      text: "The quick red fox leaps",
+      baseRevision: 3,
+      baseText: "The quick red fox jumps",
     });
   });
 });

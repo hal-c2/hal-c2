@@ -1334,11 +1334,32 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     sandbox(context, refuse_input: true)
   end
 
+  # The checkout's first piece waits at the gateway, as at a gateway that stopped
+  # answering, until the review's time to start runs out.
+  step "OpenShell stalls taking the review's checkout into its sandbox", context do
+    sandbox(context, hold: :checkout)
+  end
+
+  # The plugin is sent what the timer of the review's time to start sends, 90 minutes
+  # in; then the gateway goes on, too late, and takes the next review's checkout.
+  step "the review of \#{int} has not started when its time to start runs out",
+       %{args: [number]} = context do
+    assert_receive {:sandbox_held, handler}, 15_000
+    {review, context} = await_review(context, number, &(&1["status"] == "running"))
+    send(HalC2Plugins.CodeReview, {:start_deadline, review["threadId"]})
+    context = await_review!(context, number, &(&1["status"] == "failed"))
+    Agent.update(context.sandbox_options, &Keyword.delete(&1, :hold))
+    send(handler, :release)
+    # The stopped run's clean-up runs linked to the plugin, after the review failed.
+    drain_plugin()
+    Map.put(context, :thread, review["threadId"])
+  end
+
   # Returns once every process the plugin started has ended: runs, clean-ups, posts.
   defp drain_plugin do
     pid = Process.whereis(HalC2Plugins.CodeReview)
     {:parent, parent} = Process.info(pid, :parent)
-    # Syncs first, so an exit the plugin already has has started its clean-up.
+    # Syncs first, so an exit already handled has started its clean-up and linked it.
     :sys.get_state(pid)
     {:links, links} = Process.info(pid, :links)
 

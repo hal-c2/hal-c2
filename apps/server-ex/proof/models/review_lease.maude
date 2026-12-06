@@ -7,7 +7,10 @@ sload model-checker
 --- and its sandbox and provider are deleted. The agent reports through the broker, which
 --- takes one report per token. The review process restarts, the whole MC goes down and
 --- comes back, the gateway refuses a step (a reap's listing too), and the reaper's timer
---- deletes what is past its lease whether the MC runs or not.
+--- deletes what is past its lease whether the MC runs or not. The opener's caller may end
+--- mid-open (a run stopped at its time to start, #2007): the review process watches each
+--- opener from its first call until it returns, deletes what an ended one made and ends
+--- its thread, so no later opening makes what that deletion takes.
 --- proof/hal_c2/review_lease_proof_test.exs maps it to the code and checks it.
 
 mod REVIEW-LEASE is
@@ -31,6 +34,8 @@ mod REVIEW-LEASE is
   op mc : Mc -> Item [ctor] .
   --- The binding, the ended marker, the deadline timer, the close a taken report asks for.
   ops bound ended timer closing : Bool -> Item [ctor] .
+  --- The review process watching the opener (its monitor), from its first call to its return.
+  op watched : Bool -> Item [ctor] .
   --- The sandbox and the provider on the gateway, and whether the lease has run out.
   ops box prov late : Bool -> Item [ctor] .
   --- Reports with the plugin now, reports the plugin took, and deletions under way.
@@ -84,14 +89,16 @@ mod REVIEW-LEASE is
   eq drop(dels(N) C) = dels(0) drop(C) .
   eq drop(C) = C [owise] .
 
-  --- The review process's ETS tables go with it: bindings, ended markers and tokens.
+  --- The review process's ETS tables go with it: bindings, ended markers and tokens, and
+  --- its monitors.
   op lose : Conf -> Conf .
-  eq lose(tok(T) bound(B) ended(B') timer(B'') closing(B3) calls(N) C)
+  eq lose(tok(T) bound(B) ended(B') timer(B'') closing(B3) calls(N) watched(B4) C)
    = tok(if T == none then none else gone fi) bound(false) ended(false) timer(false)
-     closing(false) calls(0) C .
+     closing(false) calls(0) watched(false) C .
 
   --- open/1 ----------------------------------------------------------------------------
-  rl [opening] : opener(ask) ended(false) mc(up) => opener(checked) ended(false) mc(up) .
+  rl [opening] : opener(ask) ended(false) mc(up) watched(B)
+    => opener(checked) ended(false) mc(up) watched(true) .
   rl [stopped-first] : opener(ask) ended(true) mc(up) => opener(dead) ended(true) mc(up) .
   rl [issue] : opener(checked) tok(T) => opener(issued) tok(live) .
   rl [create-provider] : opener(issued) prov(B) => opener(provided) prov(true) .
@@ -103,6 +110,15 @@ mod REVIEW-LEASE is
   --- The gateway refuses a step, or the sandbox is not ready or its checkout fails.
   crl [open-fails] : { opener(S) fails(s N) tok(T) box(B) prov(B') C }
     => { opener(dead) fails(N) tok(revoke(T)) box(false) prov(false) C } if inflight(S) .
+
+  --- The opener returns and is no longer watched.
+  crl [opened] : opener(S) watched(true) => opener(S) watched(false) if settledOpener(S) .
+  --- Its caller ends mid-open: the review process revokes the token, ends the thread and
+  --- deletes the sandbox and provider off the server. A caller that ends unwatched, after
+  --- the review process restarted, leaves them to the reconcile or the reaper; that is
+  --- not modeled.
+  crl [opener-ends] : opener(S) watched(true) tok(T) ended(B) dels(N)
+    => opener(dead) watched(false) tok(revoke(T)) ended(true) dels(s N) if inflight(S) .
 
   --- close/2, the deadline, a budget used up ---------------------------------------------
   --- remove/2 off the server; a deletion that fails or never settles is left there.
@@ -146,7 +162,7 @@ mod REVIEW-LEASE is
   op start : Nat Nat Nat Nat -> Sys .
   eq start(N, K, J, F) =
     { opener(ask) tok(none) mc(up) bound(false) ended(false) timer(false) closing(false)
-      box(false) prov(false) late(false) calls(0) taken(0) dels(0)
+      box(false) prov(false) late(false) calls(0) taken(0) dels(0) watched(false)
       downs(N) restarts(K) stops(J) fails(F) } .
 
   --- Two reports taken; a binding on an ended thread; a token that takes reports on a

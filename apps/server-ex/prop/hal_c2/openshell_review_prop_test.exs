@@ -2,7 +2,7 @@ defmodule HalC2.OpenShellReviewPropTest do
   @moduledoc """
   `HalC2.OpenShell.Review` (#1412) against a model of a review sandbox's lease, over
   any sequence of reviews opened (some on a gateway whose answers to their setup come
-  too late), stopped, past their budget or their time, ended
+  too late, some whose caller ends while their sandbox is made), stopped, past their budget or their time, ended
   threads forgotten, sandboxes left on the gateway from before, reconciles and
   restarts of the review process, reaps (some on a gateway that will not list
   sandboxes or providers), and a gateway that for a while only accepts provider
@@ -13,6 +13,9 @@ defmodule HalC2.OpenShellReviewPropTest do
       while its end is kept;
     * a review whose setup calls the gateway answered too late, a provider made
       before its answer was lost among them, still opens once tried again (#1900);
+    * a review whose caller ends while its sandbox is made leaves no sandbox, provider
+      or token, and its thread ends as a close ends it, so no later opening of it is
+      taken by that deletion (#2007);
     * a thread's sandbox is the first owner's to open or close it: another owner's
       open or close is refused and changes nothing, until a restart, or its end
       being forgotten, forgets owners;
@@ -82,6 +85,7 @@ defmodule HalC2.OpenShellReviewPropTest do
             exec: fn command, io, start ->
               root = Path.join(roots, start.sandbox)
               File.mkdir_p!(root)
+              checkout_hold(command)
               FakeSandbox.exec(root, sink).(command, io, start)
             end
           )
@@ -151,6 +155,7 @@ defmodule HalC2.OpenShellReviewPropTest do
     frequency(
       [
         {4, {:call, __MODULE__, :open, [oneof(@threads), oneof(@owners), oneof(@losses)]}},
+        {1, {:call, __MODULE__, :open_ended, [oneof(@threads), oneof(@owners)]}},
         {3,
          {:call, __MODULE__, :close,
           [oneof(@threads), oneof(["stopped", "discarded"]), oneof(@owners)]}},
@@ -183,6 +188,12 @@ defmodule HalC2.OpenShellReviewPropTest do
   def precondition(state, {:call, _, :open, [t, _owner, _lost]}),
     do: not open?(state, t) and Review.name(t) not in state.pending
 
+  # Only an open that gets as far as the checkout can end there.
+  def precondition(state, {:call, _, :open_ended, [t, owner]}),
+    do:
+      state.threads[t] == nil and not theirs?(state, t, owner) and
+        Review.name(t) not in state.pending
+
   # A reap here deletes everything past a far deadline, open reviews' sandboxes too.
   def precondition(state, {:call, _, op, _}) when op in [:reap, :reap_unlisted],
     do: not Enum.any?(Map.keys(state.threads), &open?(state, &1))
@@ -203,6 +214,11 @@ defmodule HalC2.OpenShellReviewPropTest do
       true -> put_in(claimed(state, t, owner).threads[t], %{spent: %{}})
     end
   end
+
+  # The thread ends as a close ends it, its owner claimed, and its provider is asked
+  # to go.
+  defp model(state, {:call, _, :open_ended, [t, owner]}),
+    do: kept(ended(claimed(state, t, owner), t, "closed"), [Review.name(t)])
 
   defp model(state, {:call, _, :close, [t, reason, owner]}) do
     if theirs?(state, t, owner), do: state, else: ended(claimed(state, t, owner), t, reason)
@@ -388,6 +404,59 @@ defmodule HalC2.OpenShellReviewPropTest do
   end
 
   def close(t, reason, owner), do: ending(t, fn -> Review.close(t, reason, owner) end)
+
+  # The caller of an open is killed once the gateway is taking its checkout, as a run
+  # stopped at its deadline, or a plugin restarting, kills it. The held command is
+  # never let go: its caller is gone.
+  def open_ended(t, owner) do
+    observe(fn ->
+      test = self()
+      :persistent_term.put({__MODULE__, :hold}, test)
+
+      # The spec is read here: it is in this process's dictionary.
+      spec = Map.put(spec(t), :owner, owner)
+      opener = spawn(fn -> send(test, {:open_returned, Review.open(spec)}) end)
+
+      try do
+        receive do
+          {:checkout_held, _handler} -> :ok
+          {:open_returned, result} -> raise "the open of #{t} answered #{inspect(result)}"
+        after
+          @wait -> raise "the open of #{t} never reached its checkout"
+        end
+      after
+        :persistent_term.erase({__MODULE__, :hold})
+      end
+
+      ref = Process.monitor(opener)
+      Process.exit(opener, :kill)
+
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      end
+
+      {:ok, [Review.name(t)]}
+    end)
+  end
+
+  # Run by the gateway for each command: the checkout's first piece waits while a step
+  # holds it (`open_ended/2`).
+  defp checkout_hold(["sh", "-c", "cat " <> _, "sh", "/review/review.bundle"]) do
+    case :persistent_term.get({__MODULE__, :hold}, nil) do
+      nil ->
+        :ok
+
+      test ->
+        :persistent_term.erase({__MODULE__, :hold})
+        send(test, {:checkout_held, self()})
+
+        receive do
+          :release -> :ok
+        end
+    end
+  end
+
+  defp checkout_hold(_command), do: :ok
 
   def spent(t, key, n) do
     ending(t, fn ->

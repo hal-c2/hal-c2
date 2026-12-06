@@ -277,20 +277,20 @@ Feature: Usage, diagnostics and devices on a phone
     When the phone connects to "My MacBook"
     Then a trace of the connection is sent with the app's version and device
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: The user watches and controls a device an agent is using
     Given an agent in "Fix checkout" has an iOS simulator open
     When the user opens the device viewer from "Fix checkout"
     Then the simulator's live screen is shown
     And the user's touches reach the simulator
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: The user chooses among several open devices
     Given an agent in "Fix checkout" has an iOS simulator and an Android emulator open
     When the user opens the device viewer from "Fix checkout"
     Then the user is asked which device to view
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: Closing the device viewer leaves the device to the agent
     Given the user is viewing the agent's simulator
     When the user closes the device viewer
@@ -298,7 +298,7 @@ Feature: Usage, diagnostics and devices on a phone
     And the simulator stays open for the agent
 
   # Upstream #28622: the phone forced iOS simulators onto still images, and connecting input hid Close.
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: The device viewer streams video where it can and keeps Close in reach
     Given an agent in "Fix checkout" has an iOS simulator open
     When the user opens the device viewer
@@ -306,7 +306,7 @@ Feature: Usage, diagnostics and devices on a phone
     When the user's touches start reaching the simulator and the controls hide
     Then the user can still close the viewer and show the controls again
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario Outline: The device viewer adapts to an insecure remote connection
     Given the phone reaches "My MacBook" over plain HTTP from another network
     And the user is on <platform>
@@ -319,7 +319,7 @@ Feature: Usage, diagnostics and devices on a phone
       | an Android phone | the user is told video is unavailable       |
 
   # Upstream #14284: an Android phone streams an iOS simulator over a plain-HTTP connection.
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: An Android phone shows an iOS simulator over a plain HTTP connection
     Given the phone reaches "My MacBook" over plain HTTP
     And the user is on an Android phone
@@ -327,14 +327,14 @@ Feature: Usage, diagnostics and devices on a phone
     Then the simulator's screen is shown
     And the user's touches reach the simulator
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: A dropped device stream can be reconnected
     Given the device stream stopped unexpectedly
     Then the user is told to reconnect to try again
     When the user reloads the stream
     Then the device's live screen is shown again
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario Outline: The user controls the device from its options
     Given the user is viewing the agent's simulator
     When the user chooses to <action>
@@ -347,19 +347,19 @@ Feature: Usage, diagnostics and devices on a phone
       | shut down the device      | the simulator shuts down                 |
       | check device tool versions | the installed device tool versions are listed |
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: A device that fails to shut down says so
     Given the simulator cannot be shut down
     When the user chooses to shut down the device
     Then the user is told the device could not be shut down
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: The device viewer closes when the thread has no device left open
     Given the user is viewing the agent's simulator
     When the agent closes the simulator
     Then the device viewer closes by itself
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: Device buttons wait until the device takes input
     Given the user opens the device viewer from "Fix checkout"
     And the device is not yet taking input
@@ -367,7 +367,7 @@ Feature: Usage, diagnostics and devices on a phone
     When the device starts taking input
     Then the home button can be used
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario Outline: The device options only offer buttons the platform has
     Given the user is viewing an agent's <device>
     When the user opens the device options
@@ -379,7 +379,7 @@ Feature: Usage, diagnostics and devices on a phone
       | iOS simulator    | Rotate device | Back          |
       | Android emulator | Back          | Rotate device |
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: The device viewer stops streaming while the app is in the background
     Given the user is viewing the agent's simulator
     When the user switches to another app
@@ -387,7 +387,7 @@ Feature: Usage, diagnostics and devices on a phone
     When the user returns to HAL-C2
     Then the device's live screen is shown again
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: A device host that failed can be retried from the viewer
     Given the environment's device host "Build Mac" failed to start
     When the user opens the device options
@@ -395,14 +395,14 @@ Feature: Usage, diagnostics and devices on a phone
     When the user chooses "Retry Build Mac"
     Then the environment tries "Build Mac" again
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: The device viewer explains who updates the device tools
     Given the user is viewing the agent's simulator
     When the user chooses device tool versions
     Then the user is told which tools are installed on that device's host
     And the user is told whether HAL-C2 or the user updates them
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: A device viewer that cannot get access to the device says why and can retry
     Given the environment cannot hand the phone access to the device
     When the user opens the device viewer
@@ -410,13 +410,13 @@ Feature: Usage, diagnostics and devices on a phone
     When the user chooses to retry
     Then the phone asks the environment for access again
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: A device viewer that never starts says so
     Given the device viewer has not started streaming after 15 seconds
     Then the user is told the viewer could not start
     And the user is offered to reconnect
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario: A device viewer that stops working restarts once by itself
     Given the user is viewing the agent's simulator
     When the viewer stops working
@@ -425,7 +425,7 @@ Feature: Usage, diagnostics and devices on a phone
     Then the user is told the viewer stopped
     And the user is offered to reconnect
 
-  @backlog @mobile @priority-low
+  @backlog @mobile @priority-low @plugin-devices
   Scenario Outline: A thread says how many devices are open
     Given the agent in "Fix checkout" has <count> devices open
     Then the thread offers <offer>

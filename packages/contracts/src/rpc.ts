@@ -345,6 +345,7 @@ import {
   SpaceBlockMoveInput,
   SpaceBlockResult,
   SpaceBlockEditTableInput,
+  SpaceBlockResolveConflictInput,
   SpaceBlockSetCheckedInput,
   SpaceBlockUpdateInput,
   SpaceCommentAddInput,
@@ -656,6 +657,7 @@ export const WS_METHODS = {
   spacePageScheduleRemove: "space.page.schedule.remove",
   spaceBlockInsert: "space.block.insert",
   spaceBlockUpdate: "space.block.update",
+  spaceBlockResolveConflict: "space.block.resolveConflict",
   spaceBlockSetChecked: "space.block.setChecked",
   spaceBlockEditTable: "space.block.editTable",
   spaceBlockMove: "space.block.move",
@@ -2244,6 +2246,12 @@ const WsSpaceBlockUpdateRpc = Rpc.make(WS_METHODS.spaceBlockUpdate, {
   error: SpaceRpcError,
 });
 
+const WsSpaceBlockResolveConflictRpc = Rpc.make(WS_METHODS.spaceBlockResolveConflict, {
+  payload: SpaceBlockResolveConflictInput,
+  success: SpaceBlockResult,
+  error: SpaceRpcError,
+});
+
 const WsSpaceBlockSetCheckedRpc = Rpc.make(WS_METHODS.spaceBlockSetChecked, {
   payload: SpaceBlockSetCheckedInput,
   success: SpaceBlockResult,
@@ -2634,6 +2642,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSpacePageScheduleRemoveRpc,
   WsSpaceBlockInsertRpc,
   WsSpaceBlockUpdateRpc,
+  WsSpaceBlockResolveConflictRpc,
   WsSpaceBlockSetCheckedRpc,
   WsSpaceBlockEditTableRpc,
   WsSpaceBlockMoveRpc,

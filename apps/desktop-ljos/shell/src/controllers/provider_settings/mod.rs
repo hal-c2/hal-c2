@@ -10,8 +10,8 @@
 //! Publishes `providerSettings`: {open, environmentId, environments [{id,
 //! label, local, online}], status (none | offline | loading | ready), title,
 //! description, refreshing, checkedAt (ISO, "" for never), providers [entry],
-//! health (null | {seconds, defaultSeconds, step}), hubs (null | [{id, label,
-//! description}]), wizard (null | see [`instances`])}.
+//! health (null | {seconds, defaultSeconds, step}), wizard (null | see
+//! [`instances`])}.
 //!
 //! An entry: {instanceId, driver, name, version, enabled, installed, status,
 //! headline, detail, email, models [{slug, name, labels, favorite, hidden}],
@@ -26,8 +26,8 @@
 //! Actions: `providerSettings.environment {id}`, `.refresh`, `.enable
 //! {instanceId, enabled}`, `.filterModels {instanceId, query}`, `.modelHidden
 //! {instanceId, slug, hidden}`, `.modelMove {instanceId, slug, by}` (this
-//! device's picker), `.healthInterval {seconds}`, `.resetHealthInterval`,
-//! `.addHub {url, key, label}`, `.removeHub {id}`; sign-in: `.signIn
+//! device's picker), `.healthInterval {seconds}`, `.resetHealthInterval`;
+//! sign-in: `.signIn
 //! {instanceId, methodId?}`, `.signInTerminal {instanceId, data, columns?,
 //! rows?}`, `.signInCredentials {instanceId, values}`, `.signInCallback
 //! {instanceId, url}`, `.copySignInLink`, `.openSignIn`, `.cancelSignIn`,
@@ -195,32 +195,6 @@ fn authority(url: &str) -> String {
 
 fn http(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
-}
-
-// ---- what the page shows of a provider ---------------------------------
-
-/// A hub's settings key, stable per hub (AddUsageLimitSourceDialog's
-/// sourceIdFromUrl): its host with dots and dashes kept, anything else folded
-/// to a dash.
-fn hub_id(url: &str) -> String {
-    let host = match authority(url) {
-        a if a.is_empty() => url.to_owned(),
-        a => a,
-    };
-    let mut slug = String::new();
-    let mut run = false;
-    for c in host.to_lowercase().chars() {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' {
-            slug.push(c);
-            run = false;
-        } else if !run {
-            // A run of anything else is one dash.
-            slug.push('-');
-            run = true;
-        }
-    }
-    let slug = slug.trim_matches('-');
-    format!("cliproxy-{}", if slug.is_empty() { "hub" } else { slug })
 }
 
 /// The MC's background activity presets' provider health intervals
@@ -856,26 +830,6 @@ impl Controller for ProviderSettings {
                 );
                 return true;
             }
-            "providerSettings.addHub" => {
-                self.add_hub(engine, payload);
-                return true;
-            }
-            "providerSettings.removeHub" => {
-                let id = input_string(payload, "id");
-                self.save(
-                    engine,
-                    move |settings, _| {
-                        let mut hubs = object_at(&settings, "usageLimitSources");
-                        hubs.remove(&id);
-                        let mut root = settings.as_object().cloned().unwrap_or_default();
-                        root.insert("usageLimitSources".into(), Json::Object(hubs));
-                        Json::Object(root)
-                    },
-                    None,
-                    "",
-                );
-                return true;
-            }
             _ => {}
         }
         if self.handle_instance(engine, action, payload)
@@ -1321,34 +1275,6 @@ impl ProviderSettings {
                     c.publish(engine);
                 });
             }),
-        );
-    }
-
-    fn add_hub(&mut self, engine: &Engine, payload: &Json) {
-        let url = input_string(payload, "url").trim().to_owned();
-        let key = input_string(payload, "key").trim().to_owned();
-        let name = input_string(payload, "label").trim().to_owned();
-        if url.is_empty() || key.is_empty() {
-            return;
-        }
-        // The MC moves the key to its secret store; settings keep a marker.
-        let mut hub =
-            json!({"kind": "cliproxy", "url": url, "managementKey": key, "enabled": true});
-        if !name.is_empty() {
-            hub["label"] = Json::String(name);
-        }
-        let id = hub_id(&url);
-        self.save(
-            engine,
-            move |settings, _| {
-                let mut hubs = object_at(&settings, "usageLimitSources");
-                hubs.insert(id.clone(), hub.clone());
-                let mut root = settings.as_object().cloned().unwrap_or_default();
-                root.insert("usageLimitSources".into(), Json::Object(hubs));
-                Json::Object(root)
-            },
-            None,
-            "",
         );
     }
 
@@ -2055,36 +1981,6 @@ impl ProviderSettings {
         })
     }
 
-    /// The environment's usage-limit hubs, named by their label or else the
-    /// host the MC names them by.
-    fn hubs(&self) -> Json {
-        let Some(settings) = self.shown_settings().filter(|_| self.open) else {
-            return Json::Null;
-        };
-        let hubs: Vec<Json> = object_at(&settings, "usageLimitSources")
-            .iter()
-            .map(|(id, hub)| {
-                let url = str_at(hub, "url");
-                let mut name = str_at(hub, "label").trim().to_owned();
-                if name.is_empty() {
-                    name = authority(url);
-                }
-                if name.is_empty() {
-                    name = url.to_owned();
-                }
-                let mut description = vec!["CLI Proxy"];
-                if !at(hub, "enabled").as_bool().unwrap_or(true) {
-                    description.push("Disabled");
-                }
-                if name != url {
-                    description.push(url);
-                }
-                json!({"id": id, "label": name, "description": description.join(" · ")})
-            })
-            .collect();
-        Json::Array(hubs)
-    }
-
     fn publish(&self, engine: &Engine) {
         if !self.active {
             return;
@@ -2177,7 +2073,6 @@ impl ProviderSettings {
                 "checkedAt": checked_at,
                 "providers": providers,
                 "health": self.health(),
-                "hubs": self.hubs(),
                 "wizard": self.wizard_entry(),
             }),
         );
@@ -2203,17 +2098,6 @@ mod tests {
             version_label("agy_acp_server_2026010_7"),
             "agy_acp_server_2026010_7"
         );
-    }
-
-    #[test]
-    fn hub_ids() {
-        assert_eq!(
-            hub_id("https://Hub.Example.com:8317/x"),
-            "cliproxy-hub.example.com-8317"
-        );
-        assert_eq!(hub_id("not a url"), "cliproxy-not-a-url");
-        assert_eq!(hub_id("http://user@h_o_st/"), "cliproxy-user-h-o-st");
-        assert_eq!(hub_id("://"), "cliproxy-hub");
     }
 
     #[test]

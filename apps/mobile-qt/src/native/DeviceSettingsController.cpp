@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <memory>
 
+#include "DevicePluginSettings.h"
 #include "NativeController.h"
 #include "NativeShell.h"
 #include "NavigationController.h"
@@ -44,8 +45,9 @@ namespace {
 
 const QString kKey = QStringLiteral("deviceSettings");
 const QString kSection = QStringLiteral("/settings/integrations");
-const QString kHub = QStringLiteral("enableDeviceSupport");
-const QString kAgent = QStringLiteral("enableAgentDeviceAccess");
+// The plugin's keys, and the old top-level ones they replaced (the agent
+// one is also still the per-project override's key).
+namespace dps = DevicePluginSettings;
 
 QString platformName(const QString& platform) {
   return platform == QLatin1String("ios") ? QStringLiteral("iOS") : QStringLiteral("Android");
@@ -112,7 +114,7 @@ public:
     } else if (name == QLatin1String("agent")) {
       if (scope()->projectScope()) {
         scope()->write([enabled](QJsonObject settings, const QString& projectId) {
-          return SettingsScopeController::withOverride(settings, projectId, kAgent, enabled);
+          return SettingsScopeController::withOverride(settings, projectId, dps::kAgentLegacy, enabled);
         });
       } else {
         configure(QStringLiteral("agent"), {{QStringLiteral("agentAccessEnabled"), enabled}});
@@ -248,9 +250,9 @@ private:
     publish();
   }
 
-  QVariantMap toggle(const QString& key, bool enabled, const QString& status, const QString& update) const {
-    const auto reading = scope()->read([key](const QJsonObject& settings, const QString& projectId) {
-      QJsonValue value = settings.value(key);
+  QVariantMap toggle(const QString& key, const QString& pluginKey, bool enabled, const QString& status, const QString& update) const {
+    const auto reading = scope()->read([key, pluginKey](const QJsonObject& settings, const QString& projectId) {
+      QJsonValue value(dps::flag(settings, pluginKey, key));
       if (!projectId.isEmpty()) {
         const QJsonValue own = SettingsScopeController::overrideOf(settings, projectId, key);
         if (!own.isUndefined()) value = own;
@@ -351,20 +353,20 @@ private:
     }
     SettingsScopeController* scope = this->scope();
     const bool project = scope->projectScope();
-    const bool hubOn = scope->read([](const QJsonObject& settings, const QString&) { return QJsonValue(settings.value(kHub).toBool()); }).value.toBool();
+    const bool hubOn = scope->read([](const QJsonObject& settings, const QString&) { return QJsonValue(dps::flag(settings, dps::kHub, dps::kHubLegacy)); }).value.toBool();
     // Diagnostics stay once the hub was ready, through later agent setup.
     if (!hubOn) m_platformsShown = false;
     else if (m_state.value(QLatin1String("hostStatus")) == QLatin1String("ready") && m_pending != QLatin1String("hub")) m_platformsShown = true;
     const QStringList targets = scope->targets();
     const bool anyHub = std::any_of(targets.begin(), targets.end(),
-                                    [scope](const QString& id) { return scope->settings(id).value_or(QJsonObject()).value(kHub).toBool(); });
+                                    [scope](const QString& id) { return dps::flag(scope->settings(id).value_or(QJsonObject()), dps::kHub, dps::kHubLegacy); });
     const bool idle = m_pending.isEmpty();
     const bool connected = !m_environmentId.isEmpty();
     const QJsonObject tools = localHost().value(QLatin1String("tools")).toObject();
 
-    QVariantMap hub = toggle(kHub, !project && m_loaded && connected && !busy() && idle, progress(QStringLiteral("hub")), updateLabel(tools, QStringLiteral("hub")));
+    QVariantMap hub = toggle(dps::kHubLegacy, dps::kHub, !project && m_loaded && connected && !busy() && idle, progress(QStringLiteral("hub")), updateLabel(tools, QStringLiteral("hub")));
     hub.insert(QStringLiteral("version"), versionLabel(tools, QStringLiteral("hub")));
-    QVariantMap agent = toggle(kAgent, !targets.isEmpty() && (project || (m_loaded && anyHub && !busy())) && idle, progress(QStringLiteral("agent")),
+    QVariantMap agent = toggle(dps::kAgentLegacy, dps::kAgent, !targets.isEmpty() && (project || (m_loaded && anyHub && !busy())) && idle, progress(QStringLiteral("agent")),
                                updateLabel(tools, QStringLiteral("agent")));
     agent.insert(QStringLiteral("version"), versionLabel(tools, QStringLiteral("agent")));
 

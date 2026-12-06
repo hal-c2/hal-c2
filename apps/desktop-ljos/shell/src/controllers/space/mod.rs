@@ -217,6 +217,34 @@ fn by_agent(author: Option<&JsonValue>) -> bool {
         .is_some_and(|a| a.get("type").and_then(JsonValue::as_str) == Some("agent"))
 }
 
+/// A block's place in concurrent editing: its revision, what its last edit
+/// said of itself, and the refused words (and summary) of an edit that
+/// could not be merged onto it, for the reader to settle.
+fn coedit_fields(block: &Entity) -> Vec<(String, JsonValue)> {
+    let conflict = block.get("conflict").and_then(JsonValue::as_object);
+    let conflict_text = |field: &str| {
+        conflict
+            .and_then(|c| c.get(field))
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    vec![
+        (
+            "revision".into(),
+            json!(
+                block
+                    .get("revision")
+                    .and_then(JsonValue::as_i64)
+                    .unwrap_or(0)
+            ),
+        ),
+        ("editSummary".into(), json!(text(block, "editSummary"))),
+        ("conflictText".into(), json!(conflict_text("text"))),
+        ("conflictSummary".into(), json!(conflict_text("summary"))),
+    ]
+}
+
 fn trashed(entity: &Entity) -> bool {
     !text(entity, "trashedAt").is_empty()
 }
@@ -427,7 +455,7 @@ struct Address {
     expires_at: i64,
 }
 
-const BLOCK_ROLES: [&str; 22] = [
+const BLOCK_ROLES: [&str; 26] = [
     "id",
     "kind",
     "text",
@@ -450,6 +478,10 @@ const BLOCK_ROLES: [&str; 22] = [
     "markdownBelow",
     "listBullets",
     "listNumbers",
+    "revision",
+    "editSummary",
+    "conflictText",
+    "conflictSummary",
 ];
 
 const IMAGE_ROLES: [&str; 8] = [
@@ -1719,6 +1751,9 @@ impl Space {
                 "chart".into(),
                 block.get("chart").cloned().unwrap_or_else(|| json!({})),
             );
+            for (k, v) in coedit_fields(block) {
+                row.insert(k, v);
+            }
             for (k, v) in fields {
                 row.insert(k, v);
             }
@@ -4490,6 +4525,16 @@ impl Controller for Space {
                 let mut body = Entity::new();
                 body.insert("blockId".into(), json!(block_id));
                 body.insert(name.into(), value);
+                // The words and revision a text edit started from, so
+                // concurrent words merge onto the block instead of being
+                // overwritten by it.
+                if !tick {
+                    for base in ["baseRevision", "baseText"] {
+                        if let Some(v) = payload.get(base) {
+                            body.insert(base.into(), v.clone());
+                        }
+                    }
+                }
                 self.call_full(
                     engine,
                     if tick {
@@ -4507,6 +4552,12 @@ impl Controller for Space {
                         String::new()
                     },
                 );
+            }
+            "space.block.resolveConflict" => {
+                // With the other edit's words, they become the block's;
+                // without, its own stay.
+                let settle = pick(&["spaceId", "blockId", "text"]);
+                self.call_plain(engine, "block.resolveConflict", Json::Object(settle));
             }
             "space.block.move" => {
                 let moved = or_null(pick(&["spaceId", "blockId"]), "afterBlockId");

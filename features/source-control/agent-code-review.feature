@@ -749,6 +749,21 @@ Feature: Agent code review
       When the user starts a review of #12
       Then the review of #12 is failed saying "OpenShell refused to take the review's checkout into its sandbox. Starting the review again may get through."
 
+    # A review whose start stalled before its agent ran stayed running for good, and
+    # kept its place among the reviews that run at once (#2007).
+    @mc
+    Scenario: A review whose sandbox is not ready in time fails, keeps nothing and can run again
+      Given pull requests are not trusted and OpenShell is installed
+      And "code-review" runs at most 1 reviews at once
+      And OpenShell stalls taking the review's checkout into its sandbox
+      When the user starts a review of #12
+      And the review of #12 has not started when its time to start runs out
+      Then the review of #12 is failed saying "The review did not start within 90 minutes, so it was stopped. Retry it."
+      And no checkout of #12 is left
+      And its sandbox and the sandbox's provider are deleted
+      When the user retries the review of #12
+      Then a new review of #12 starts
+
     # The gateway makes its changes one at a time behind a lock it waits 10 s for, so
     # while another change holds it a review's provider may be made after the MC
     # stopped waiting for the answer (#1900).

@@ -61,7 +61,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (0..FLOWS.len(), any::<bool>()).prop_map(|(flow, runs)| Op::Open { flow, runs }),
         1 => Just(Op::Close),
         3 => Just(Op::Copy),
-        6 => (0..FLOWS.len(), 0..3usize, 0..4u8, 0..4u8)
+        6 => (0..FLOWS.len(), 0..KINDS.len(), 0..4u8, 0..4u8)
             .prop_map(|(flow, kind, n, change)| Op::Edit { flow, kind, n, change }),
         2 => (0..4u8).prop_map(|n| Op::Stale { n }),
         1 => (0..FLOWS.len()).prop_map(|flow| Op::IndexGone { flow }),
@@ -72,7 +72,7 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-const KINDS: [&str; 3] = ["flowNode", "flowEdge", "flowRun"];
+const KINDS: [&str; 4] = ["flowNode", "flowEdge", "flowGrant", "flowRun"];
 
 /// One flow's stream on the MC: kind -> id -> entity, and its offset.
 #[derive(Default)]
@@ -151,7 +151,7 @@ proptest! {
                 }
                 Op::Copy => {
                     if let Some(flow) = open {
-                        let followed: &[&str] = if runs { &KINDS } else { &KINDS[..2] };
+                        let followed: &[&str] = if runs { &KINDS } else { &KINDS[..3] };
                         let rows: Vec<Value> = mc[flow]
                             .entities
                             .iter()
@@ -249,7 +249,7 @@ proptest! {
             let open_id = open.map_or("", |f| FLOWS[f]);
             prop_assert_eq!(published["openFlowId"].as_str().unwrap(), open_id);
             prop_assert_eq!(published["loading"].as_bool().unwrap(), open.is_some() && !copied);
-            for (kind, key) in [("flowNode", "nodes"), ("flowEdge", "edges")] {
+            for (kind, key) in [("flowNode", "nodes"), ("flowEdge", "edges"), ("flowGrant", "grants")] {
                 let want: Vec<String> = match open {
                     Some(flow) if copied => mc[flow]
                         .entities

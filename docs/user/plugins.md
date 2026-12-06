@@ -91,8 +91,9 @@ Some plugins do work on a machine rather than in one app, such as
 [CLIProxyAPI](#cliproxyapi), [browser import](browser-import.md),
 [dictation](dictation.md), [web push](web-push.md), which carries the MC's
 alerts to your phones, [SnapShots](snapshot.md) (the bundled Snap Shot
-plugin), [GitHub](github.md) and [Forgejo](forgejo.md) hosting, and the
-[theme editor](theme-editor.md). They are
+plugin), [GitHub](github.md) and [Forgejo](forgejo.md) hosting, the
+[theme editor](theme-editor.md), and [devices](devices.md), the simulators and
+emulators beside a thread. They are
 folders with a `plugin.json`, and each MC runs its own: put the folder in
 `plugins` under the MC's data directory
 (`~/.local/share/hal-c2/elixir/plugins/` on Linux). **Settings → Plugins** lists
@@ -304,6 +305,28 @@ the proxy's log.
   since the proxy locks out an address that keeps failing. Fix the key in the
   plugin's settings, or click **Retry** on the page.
 - Errors from the proxy, such as a key it refuses, show its own message.
+
+#### Usage limit hubs
+
+A CLIProxyAPI hub pools many provider accounts. Under **Usage limit hubs** on
+the plugin's page, click **Add hub**, choose the machine that will connect to
+the hub, and enter its URL and management key (a label is optional; without
+one the hub is listed under its host name). The key is kept on that machine
+and never shown again.
+
+The hub's accounts appear under **Usage → Limits**, pooled next to the
+machine's own providers; the same account reported both ways counts once.
+Codex accounts show banked reset credits; select an account and choose **Use
+reset** to redeem one through the hub. Switch a hub off to take its accounts
+out of Limits without forgetting it, or remove it to delete its key from the
+machine; the hub itself is untouched either way. Adding the same address
+again updates that hub's key and label.
+
+A hub only supplies usage information. To send agent requests through it,
+use the plugin's **Claude via CLIProxyAPI** and **Codex via CLIProxyAPI**
+instances above, pointing the plugin at that proxy. Hubs you added in
+**Settings → Providers** before they moved here are kept: the first time the
+plugin runs, they become its hubs with their labels and keys.
 
 ## Connect Slack for plugins
 

@@ -31,6 +31,90 @@ defmodule HalC2.SettingsTest do
     assert {^doc, 0} = Settings.get()
   end
 
+  test "a leftover legacy hub key in plain text is sealed, never what a client reads", %{
+    path: path
+  } do
+    plain = "plain-" <> "legacy-key"
+
+    sealed_path =
+      Path.join([
+        HalC2.Paths.data_dir(),
+        "secrets",
+        "usage-limit-source-#{Base.url_encode64("hub-old", padding: false)}.bin"
+      ])
+
+    legacy = %{
+      "usageLimitSources" => %{
+        "hub-old" => %{
+          "kind" => "cliproxy",
+          "url" => "https://hub.example",
+          "managementKey" => plain
+        }
+      }
+    }
+
+    # The save path.
+    assert {:ok, 1} = Settings.put(legacy, 0)
+    {settings, 1} = Settings.get()
+    assert settings["usageLimitSources"]["hub-old"]["managementKey"] == "••••••"
+    refute File.read!(path) =~ plain
+    assert File.read!(sealed_path) == plain
+
+    # The bundled migration's landing place is sealed the same way, so
+    # moving the core key there can never put a plain key in that setting.
+    plain2 = "plain-" <> "legacy-hubs-key"
+
+    moved = %{
+      "plugins" => %{
+        "cliproxyapi" => %{
+          "settings" => %{
+            "legacyHubs" => %{
+              "hub-new" => %{
+                "kind" => "cliproxy",
+                "url" => "https://hub.example",
+                "managementKey" => plain2
+              }
+            }
+          }
+        }
+      }
+    }
+
+    # As the bundled migration writes it: through the host's own update.
+    {:ok, _} = Settings.update(fn _ -> moved end)
+    {settings, _version} = Settings.get()
+
+    assert get_in(settings, [
+             "plugins",
+             "cliproxyapi",
+             "settings",
+             "legacyHubs",
+             "hub-new",
+             "managementKey"
+           ]) == "••••••"
+
+    refute File.read!(path) =~ plain2
+
+    sealed2 =
+      Path.join([
+        HalC2.Paths.data_dir(),
+        "secrets",
+        "usage-limit-source-#{Base.url_encode64("hub-new", padding: false)}.bin"
+      ])
+
+    assert File.read!(sealed2) == plain2
+
+    # The startup path: a key written by hand while the MC was down.
+    :ok = stop_supervised(Settings)
+    File.write!(path, JSON.encode!(legacy))
+    File.rm!(sealed_path)
+    start_supervised!(Settings)
+    {settings, 0} = Settings.get()
+    assert settings["usageLimitSources"]["hub-old"]["managementKey"] == "••••••"
+    refute File.read!(path) =~ plain
+    assert File.read!(sealed_path) == plain
+  end
+
   test "a write queued by the release before writers were named is the plugin host's from its process, else a client's" do
     doc = %{"enableAssistantStreaming" => false}
     assert {:ok, 1} = GenServer.call(Settings, {:put, doc, 0})
@@ -102,29 +186,6 @@ defmodule HalC2.SettingsTest do
     :ok = :sys.suspend(Settings)
     assert {^doc, 1} = Settings.get()
     :ok = :sys.resume(Settings)
-  end
-
-  test "the usage-limit sources refresh a write asks for reads the written sources" do
-    test = self()
-
-    # Stands in for `HalC2.UsageLimitSources`: reads the settings as the refresh
-    # arrives, as the real one does when it handles it.
-    start_supervised!(
-      {Task,
-       fn ->
-         Process.register(self(), HalC2.UsageLimitSources)
-         send(test, :registered)
-
-         receive do
-           {:"$gen_cast", :refresh} -> send(test, {:read, Settings.settings()})
-         end
-       end}
-    )
-
-    assert_receive :registered
-    sources = %{"hub" => %{"kind" => "cliproxy", "url" => "http://hub"}}
-    assert {:ok, 1} = Settings.put(%{"usageLimitSources" => sources}, 0)
-    assert_receive {:read, %{"usageLimitSources" => ^sources}}
   end
 
   test "a project's overrides apply over the environment's, except models on disabled providers" do
@@ -323,7 +384,15 @@ defmodule HalC2.SettingsTest do
 
       assert Settings.instance_env("claudeAgent_work") == %{"TOKEN" => "sk-1"}
       assert HalC2.ProviderSecrets.server_password({:provider, "opencode"}, password.()) == "pw-1"
-      assert HalC2.UsageLimitSources.key("hub") == "key-1"
+
+      sealed_key =
+        Path.join([
+          HalC2.Paths.data_dir(),
+          "secrets",
+          "usage-limit-source-#{Base.url_encode64("hub", padding: false)}.bin"
+        ])
+
+      assert File.read!(sealed_key) == "key-1"
       assert {_, 1} = Settings.get()
     end
 

@@ -3,7 +3,7 @@
   "name": "CLIProxyAPI",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "Runs CLIProxyAPI on this machine and routes Claude and Codex through it, so your agents use the accounts you sign in to there: several Claude or Codex subscriptions taking turns, or API keys of your own. Adds \"Claude via CLIProxyAPI\" and \"Codex via CLIProxyAPI\" to Settings → Providers and keeps them pointed at the proxy. Its page signs accounts in, shows what each account and model used, the proxy's log, and the upstream API keys.",
+  "description": "Runs CLIProxyAPI on this machine and routes Claude and Codex through it, so your agents use the accounts you sign in to there: several Claude or Codex subscriptions taking turns, or API keys of your own. Adds \"Claude via CLIProxyAPI\" and \"Codex via CLIProxyAPI\" to Settings → Providers and keeps them pointed at the proxy. Its page signs accounts in, shows what each account and model used, the proxy's log, and the upstream API keys. CLIProxyAPI hubs added on its page pool their accounts' subscription limits into Limits.",
   "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
   "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/cliproxyapi",
   "license": "MIT",
@@ -14,7 +14,17 @@
       "reason": "To add \"Claude via CLIProxyAPI\" and \"Codex via CLIProxyAPI\" to Settings → Providers and keep their address and key in step with the proxy. Rename, switch off or delete them like your own; one you delete stays deleted until you add it back from the plugin's page."
     }
   ],
-  "execCalls": ["signIn", "finishSignIn", "removeAccount", "toggleAccount", "addKey", "removeKey"],
+  "execCalls": [
+    "signIn",
+    "finishSignIn",
+    "removeAccount",
+    "toggleAccount",
+    "addKey",
+    "removeKey",
+    "addHub",
+    "removeHub",
+    "toggleHub"
+  ],
   "settings": [
     {
       "key": "mode",
@@ -57,8 +67,18 @@
       "type": "secret",
       "default": "",
       "description": "With Connect: the proxy's management key (remote-management.secret-key). Run makes its own."
+    },
+    {
+      "key": "legacyHubs",
+      "label": "Hubs from before they moved here",
+      "type": "object",
+      "description": "Set once by the upgrade that moved usage limit hubs from core settings into this plugin. The plugin adopts them into its own ledger the first time it runs and then removes this; it is only their landing place and holds no keys, which the MC seals in its secret store for the adoption to read."
     }
   ],
+  "migration": {
+    "fromSettingsKeys": ["usageLimitSources"],
+    "moveSettings": { "usageLimitSources": "legacyHubs" }
+  },
   "contributes": {
     "pages": [{ "id": "cliproxyapi", "title": "CLIProxyAPI", "qml": "ui/CliProxyApiPage.qml" }]
   }

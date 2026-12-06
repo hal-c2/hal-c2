@@ -37,9 +37,10 @@ pub fn shape(environment: &str, stream: &str, kinds: &[&str]) -> Json {
     shape
 }
 
-/// The kinds an editor follows, plus `flowRun` for a run overlay.
+/// The kinds an editor follows (its grants, for revoking them), plus
+/// `flowRun` for a run overlay.
 pub fn flow_kinds(runs: bool) -> Vec<&'static str> {
-    let mut kinds = vec!["flowNode", "flowEdge"];
+    let mut kinds = vec!["flowNode", "flowEdge", "flowGrant"];
     if runs {
         kinds.push("flowRun");
     }
@@ -300,6 +301,7 @@ impl FlowsState {
             "loading": open && !self.flow.borrow().has_copy(),
             "nodes": if open { self.shown("flowNode") } else { Vec::new() },
             "edges": if open { self.shown("flowEdge") } else { Vec::new() },
+            "grants": if open { self.shown("flowGrant") } else { Vec::new() },
             "run": runs.first().cloned().unwrap_or(Json::Null),
             "runs": runs,
             "nodeTypes": self.node_types,

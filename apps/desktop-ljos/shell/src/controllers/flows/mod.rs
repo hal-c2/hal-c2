@@ -5,7 +5,7 @@
 //! applied ahead of the MC: the stream's patches move the view.
 //!
 //! Publishes `flows` ([`state::FlowsState::json`]): {flows, openFlowId,
-//! flow, loading, nodes, edges, run, runs, nodeTypes, value, error,
+//! flow, loading, nodes, edges, grants, run, runs, nodeTypes, value, error,
 //! followsRuns, replies}. The node type catalog is asked for once per
 //! connection.
 //!
@@ -14,6 +14,8 @@
 //! {name}` (opens it), `flow.rename`, `flow.delete` (closes it),
 //! `flow.setEnabled`, `flow.node.add|update|move|remove`,
 //! `flow.edge.connect|disconnect`, `flow.runNow`, `flow.run.cancel`,
+//! `flow.node.reset`, `flow.reset`, `flow.duplicate {name}` (opens the
+//! copy), `flow.grant`, `flow.revoke`,
 //! `flow.run.value {runId, nodeId, port}` (fills `value`) and
 //! `flow.run.value.clear`. A payload's `token` keeps the answer in
 //! `replies`; a refusal is `error` and an error toast. `flows.open
@@ -41,7 +43,7 @@ const NO_FLOW: &str = "Open a flow first.";
 const KEY: &str = "flows";
 
 /// The calls the editor and the page send as they are.
-const CALLS: [&str; 12] = [
+const CALLS: [&str; 17] = [
     "flow.rename",
     "flow.delete",
     "flow.setEnabled",
@@ -54,6 +56,11 @@ const CALLS: [&str; 12] = [
     "flow.runNow",
     "flow.run.cancel",
     "flow.create",
+    "flow.node.reset",
+    "flow.reset",
+    "flow.duplicate",
+    "flow.grant",
+    "flow.revoke",
 ];
 
 fn str_of<'a>(payload: &'a Json, key: &str) -> &'a str {
@@ -337,7 +344,7 @@ impl Flows {
             Ok(answer) => {
                 self.state.answered(token, Ok(answer.clone()));
                 match method {
-                    "flow.create" => {
+                    "flow.create" | "flow.duplicate" => {
                         let created = str_of(&answer, "flowId").to_owned();
                         self.open(engine, &created, true);
                     }

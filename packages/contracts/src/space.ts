@@ -276,6 +276,30 @@ export const SpaceCalloutAlert = Schema.Literals([
 ]);
 export type SpaceCalloutAlert = typeof SpaceCalloutAlert.Type;
 
+/**
+ * A concurrent edit that could not be merged, kept on the block it proposed
+ * to change: the refused words beside the words the block kept, who wrote
+ * them, and the revisions either side stands on. A person settles it with
+ * `space.block.resolveConflict`; the writer is told not to retry.
+ */
+export const SpaceBlockConflict = Schema.Struct({
+  /** The refused words. */
+  text: Schema.String,
+  /** The words the refused edit was made from; null when it named none. */
+  baseText: Schema.NullOr(Schema.String),
+  /** The words the block kept. */
+  currentText: Schema.String,
+  baseRevision: NonNegativeInt,
+  currentRevision: NonNegativeInt,
+  by: SpaceAuthor,
+  /** The refused edit's own summary of itself, when it gave one. */
+  summary: Schema.NullOr(Schema.String),
+  /** Where the refused edit came from, as its writer named it. */
+  origin: Schema.NullOr(Schema.String),
+  at: IsoDateTime,
+});
+export type SpaceBlockConflict = typeof SpaceBlockConflict.Type;
+
 export const SpaceBlock = Schema.Struct({
   id: SpaceBlockId,
   pageId: SpacePageId,
@@ -329,6 +353,19 @@ export const SpaceBlock = Schema.Struct({
    * gets a key between its neighbours', so no other block changes.
    */
   order: Schema.String,
+  /**
+   * How many edits have changed the block, its creation the first. An edit
+   * made from older words names the revision (and words) it started from, so
+   * the MC merges it onto these words instead of overwriting them; absent on
+   * a block written before revisions, which counts as 0.
+   */
+  revision: Schema.optional(NonNegativeInt),
+  /** Where the last edit came from, as its writer named it (an agent, a client). */
+  editOrigin: Schema.optional(Schema.String),
+  /** The last edit's short summary of itself, when it gave one. */
+  editSummary: Schema.optional(Schema.String),
+  /** A concurrent edit that could not be merged, kept for a person to settle. */
+  conflict: Schema.optional(Schema.NullOr(SpaceBlockConflict)),
   createdBy: SpaceAuthor,
   updatedBy: SpaceAuthor,
   createdAt: IsoDateTime,
@@ -683,6 +720,10 @@ export const SpaceBlockInsertInput = Schema.Struct({
   start: Schema.optional(SpaceListStart),
   /** For `callout`: a plain quote when left out. */
   alert: Schema.optional(SpaceCalloutAlert),
+  /** A short summary of the edit, shown beside the block it wrote. */
+  summary: Schema.optional(Schema.String),
+  /** Where the edit came from, as its writer names it. */
+  origin: Schema.optional(Schema.String),
   afterBlockId: AfterBlockId,
 });
 export type SpaceBlockInsertInput = typeof SpaceBlockInsertInput.Type;
@@ -706,8 +747,34 @@ export const SpaceBlockUpdateInput = Schema.Struct({
   alert: Schema.optional(Schema.NullOr(SpaceCalloutAlert)),
   label: Schema.optional(SpaceFootnoteLabel),
   url: Schema.optional(SpaceImageUrl),
+  /**
+   * The block revision this edit was made from, with `baseText` the words it
+   * started from. Named, a concurrent edit merges onto the words now there
+   * (edits to different words both survive) or is refused as a conflict and
+   * kept on the block, never overwriting. Left out, the edit writes as older
+   * clients always have, last write wins.
+   */
+  baseRevision: Schema.optional(NonNegativeInt),
+  baseText: Schema.optional(Schema.String),
+  /** A short summary of the edit, shown beside the block it wrote. */
+  summary: Schema.optional(Schema.String),
+  /** Where the edit came from, as its writer names it. */
+  origin: Schema.optional(Schema.String),
 });
 export type SpaceBlockUpdateInput = typeof SpaceBlockUpdateInput.Type;
+
+/**
+ * Settles a block's conflict: with `text`, those words are the block's;
+ * without, the words it has stay. The conflict is gone either way.
+ */
+export const SpaceBlockResolveConflictInput = Schema.Struct({
+  spaceId: SpaceId,
+  blockId: SpaceBlockId,
+  text: Schema.optional(Schema.String),
+  summary: Schema.optional(Schema.String),
+  origin: Schema.optional(Schema.String),
+});
+export type SpaceBlockResolveConflictInput = typeof SpaceBlockResolveConflictInput.Type;
 
 /**
  * One edit of a table, where it stands. Rows count from the header, row 0, which stays;
@@ -1169,6 +1236,8 @@ export class SpaceError extends Schema.TaggedError<SpaceError>()("SpaceError", {
     "notSpaceFile",
     /** What a page that is a file cannot have: a chart, an update of its own. */
     "fileBacked",
+    /** A concurrent edit that cannot merge; its words stay on the block to settle. */
+    "conflict",
   ]),
 }) {}
 
