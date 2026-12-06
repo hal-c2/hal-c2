@@ -919,6 +919,8 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
     context
     |> World.add_message("Acme work", "user", "carry on", nil, %{"id" => "msg-queued"})
     |> World.add_run("Acme work", "queued", nil, %{
+      "providerInstanceId" => context.instance,
+      "modelSelection" => %{"instanceId" => context.instance, "model" => "acme-1"},
       "userMessageId" => "msg-queued",
       "queuePosition" => 0,
       "queueHeld" => true,
