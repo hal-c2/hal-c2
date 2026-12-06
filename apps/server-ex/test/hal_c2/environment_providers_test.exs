@@ -38,10 +38,22 @@ defmodule HalC2.EnvironmentProvidersTest do
     assert %{"displayName" => "Work Codex", "accentColor" => "#ff8800"} = codex()
   end
 
-  test "without the plugin host, Grok is not offered from the built-in fallback" do
+  test "without the plugin host, the bundled plugins' providers are offered" do
     drivers = Enum.map(HalC2.Environment.providers(), & &1["driver"])
 
     assert "codex" in drivers
+    assert "grok" in drivers
+  end
+
+  test "without the plugin host, Grok is not offered when its bundled plugin is absent" do
+    bundled = HalC2.Plugins.Bundled.modules() -- [HalC2.Plugins.Bundled.Grok]
+    Application.put_env(:hal_c2, :bundled_plugins, bundled)
+    on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
+
+    drivers = Enum.map(HalC2.Environment.providers(), & &1["driver"])
+
+    assert "codex" in drivers
+    assert "cursor" in drivers
     refute "grok" in drivers
   end
 
