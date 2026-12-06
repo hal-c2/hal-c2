@@ -46,8 +46,11 @@ defmodule HalC2.ThreadMoveTest do
     :ok = GenServer.call(HalC2.ThreadMove, {:watch, mover, id, "move-1"})
     assert {:ok, "files"} = HalC2.ThreadMove.read(carried, 0, 5)
 
+    # A kill is a signal, not a call: wait for the mover to be dead, so its `:DOWN` has
+    # reached ThreadMove and is handled before the state call below is answered.
+    dead = Process.monitor(mover)
     Process.exit(mover, :kill)
-    # Its `:DOWN` is handled before this call is answered.
+    assert_receive {:DOWN, ^dead, :process, ^mover, :killed}
     :sys.get_state(HalC2.ThreadMove)
 
     assert_raise ArgumentError, fn -> HalC2.ThreadMove.read(carried, 0, 5) end
