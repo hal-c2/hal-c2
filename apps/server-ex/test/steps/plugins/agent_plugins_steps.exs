@@ -914,6 +914,46 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
     context
   end
 
+  # Queued while the queue was held (as after a restart), so it comes up when resumed.
+  step "a message waiting in that thread's queue", context do
+    context
+    |> World.add_message("Acme work", "user", "carry on", nil, %{"id" => "msg-queued"})
+    |> World.add_run("Acme work", "queued", nil, %{
+      "userMessageId" => "msg-queued",
+      "queuePosition" => 0,
+      "queueHeld" => true,
+      "startedAt" => nil
+    })
+  end
+
+  step "the thread's queue comes up", context do
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "queue.resume",
+               "threadId" => context.thread
+             })
+
+    context
+  end
+
+  step "the queued message fails naming the missing provider", context do
+    World.await_runs(context, "Acme work", ["failed"])
+
+    assert Enum.any?(
+             StreamState.list(World.state(context, "Acme work"), "turn-item"),
+             &(&1["type"] == "error" and
+                 &1["failure"]["message"] =~ ~s("#{context.instance}" is not available on this MC))
+           )
+
+    context
+  end
+
+  step "no other provider started the turn", context do
+    assert Registry.lookup(HalC2.Codex.Registry, context.thread) == []
+    assert Registry.lookup(HalC2.Claude.Registry, context.thread) == []
+    context
+  end
+
   # --- provider plugins ----------------------------------------------------------------
 
   # A thread on `instance` working in a git checkout of its own, so its turns take

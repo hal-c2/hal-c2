@@ -1767,6 +1767,16 @@ defmodule HalC2.Orchestration do
       reason = HalC2.Settings.provider_off(Map.get(turn, :project_id), turn.ids.instance) ->
         HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", off(reason))
 
+      # A turn queued while its provider's plugin was there, coming up after the
+      # plugin was turned off or removed: no other runtime stands in for it.
+      match?({:missing, _driver}, HalC2.Plugins.provider(turn.ids.instance)) ->
+        HalC2.Orchestration.TurnWriter.abandon(
+          thread_id,
+          turn.ids.run,
+          "failed",
+          off(unavailable(turn.ids.instance))
+        )
+
       # A bare `/compact` with nothing to compact, or a goal command the provider
       # cannot run (`new_run/5`), never reaches the provider.
       refusal = Map.get(turn, :command_refusal) ->
@@ -5449,9 +5459,13 @@ defmodule HalC2.Orchestration do
         "No provider instance bound to id '#{instance}'"
 
       true ->
-        "The provider \"#{instance}\" is not available on this MC; its plugin may have been removed. Pick another provider for this thread."
+        unavailable(instance)
     end
   end
+
+  defp unavailable(instance),
+    do:
+      "The provider \"#{instance}\" is not available on this MC; its plugin may have been removed. Pick another provider for this thread."
 
   # A provider plugin that cannot switch models in a session keeps the thread's model
   # once its session exists; a new thread takes the other model (the transition is
