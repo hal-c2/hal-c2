@@ -22,7 +22,10 @@ defmodule HalC2.Flows.GitHubPoll do
   one, and skips the rows read before with the same change time (`seen`, those
   in that window). Each next ask in a look starts from the last row's change
   time rather than a page number, so rows changed or deleted meanwhile move none
-  past it. A look reads at most `@max_pages` pages of rows it had not read, and
+  past it. A page all changed in one second is followed by its next page, where
+  a row deleted above shifts one past unread, so the first look to page through
+  a second moves its cursor no further than the next look reads that second
+  again. A look reads at most `@max_pages` pages of rows it had not read, and
   the next carries on from where it got to. What a row holds is new when it
   happened at or after where the look reads from, or, after a look that did not
   reach the end, where that one read from (`from`): an old item changed again
@@ -351,8 +354,15 @@ defmodule HalC2.Flows.GitHubPoll do
         key = Nodes.GitHub.key(node_id, repo, event)
 
         # A label its item opened with answers the opening's run, once
-        # (`Nodes.GitHub.also/4`).
-        also = Nodes.GitHub.also(node_id, repo, event, &(Live.receipt(flow_id, &1) != nil))
+        # under the same arm (`Nodes.GitHub.also/5`).
+        also =
+          Nodes.GitHub.also(
+            node_id,
+            repo,
+            event,
+            elem(arm, 2),
+            &(Live.receipt(flow_id, &1) != nil)
+          )
 
         case fire(flow_id, %{
                node_id: node_id,
@@ -455,12 +465,21 @@ defmodule HalC2.Flows.GitHubPoll do
     known = with {^first, tag} <- etag, do: tag, else: (_ -> nil)
     walk = %{repo: repo, name: name, seen: seen, known: known}
 
-    case pages(walk, start, 1, @max_pages, {[], MapSet.new()}) do
+    case pages(walk, start, 1, @max_pages, {[], MapSet.new(), nil}) do
       :not_modified ->
         {:ok, %{rows: [], new: [], opened: [], low: low, next: feed}, etag}
 
-      {:ok, rows, whole?, tag} ->
+      {:ok, rows, whole?, tag, stepped} ->
         at = Enum.max([feed["at"] || floor | Enum.map(rows, &changed/1)])
+
+        # Read page by page, a second's rows shift when one above goes between
+        # asks, and one passes unread. The first look to read that second past
+        # where the last stopped moves on no further than the next starts at it,
+        # so the next reads it whole again; that one moves on.
+        at =
+          if stepped != nil and stepped >= (feed["at"] || floor),
+            do: min(at, stepped + @overlap_s),
+            else: at
 
         seen =
           rows
@@ -492,8 +511,9 @@ defmodule HalC2.Flows.GitHubPoll do
   # one read before. After a full page the next ask starts from its last row's
   # change, or with the page all changed in one second, asks the page after it.
   # A page holding only rows read before costs nothing of the `left` a look may
-  # read, so a window full of them never keeps a feed from moving on.
-  defp pages(walk, since, page, left, {rows, taken}) do
+  # read, so a window full of them never keeps a feed from moving on. `stepped` is
+  # the first second it asked past the first page of.
+  defp pages(walk, since, page, left, {rows, taken, stepped}) do
     first? = rows == []
 
     case api(walk.repo, endpoint(walk.repo, walk.name, since, page), if(first?, do: walk.known)) do
@@ -511,10 +531,10 @@ defmodule HalC2.Flows.GitHubPoll do
         last = answer |> List.last() |> changed()
 
         cond do
-          length(answer) < per_page() -> {:ok, rows, true, if(first?, do: tag)}
-          left == 0 -> {:ok, rows, false, nil}
-          last <= since -> pages(walk, since, page + 1, left, {rows, taken})
-          true -> pages(walk, last, 1, left, {rows, taken})
+          length(answer) < per_page() -> {:ok, rows, true, if(first?, do: tag), stepped}
+          left == 0 -> {:ok, rows, false, nil, stepped}
+          last <= since -> pages(walk, since, page + 1, left, {rows, taken, stepped || since})
+          true -> pages(walk, last, 1, left, {rows, taken, stepped})
         end
 
       {:error, _} = error ->

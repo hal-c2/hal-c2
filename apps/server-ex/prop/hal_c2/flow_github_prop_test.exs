@@ -13,7 +13,10 @@ defmodule HalC2.FlowGitHubPropTest do
   ones already read (held, then revealed by hand or once `@reveal_s` old, as
   GitHub shows a row well within the poller's overlap); the poller losing its
   cursor, so everything since the earliest arm is delivered again, runs long
-  pruned among it; and a flow turned off and on within one second.
+  pruned among it; a flow turned off and on within one second, or while its
+  process is busy, armed only once the clock has moved past something that
+  happened after it was turned on; comments deleted while a look pages through
+  them; and the clock jumping past the poller's overlap.
 
   The model keeps, for each flow, the spans it was on, apart from the arm
   records the code keeps. After every command:
@@ -49,6 +52,8 @@ defmodule HalC2.FlowGitHubPropTest do
   @pages 5
   # A held comment shows by this age at the latest.
   @reveal_s 300
+  # What `wait` moves the clock, past the poller's ten-minute overlap.
+  @wait_s 700
 
   property "a flow starts once for each happening while it is on, and for nothing else",
     numtests: HalC2.Prop.numtests(40),
@@ -80,7 +85,15 @@ defmodule HalC2.FlowGitHubPropTest do
           {Agent, :start_link,
            [
              fn ->
-               %{clock: @start, items: %{}, comments: [], held: [], events: %{}, ids: 0}
+               %{
+                 clock: @start,
+                 items: %{},
+                 comments: [],
+                 held: [],
+                 events: %{},
+                 ids: 0,
+                 deleting: nil
+               }
              end,
              [name: __MODULE__.GitHub]
            ]}
@@ -117,7 +130,22 @@ defmodule HalC2.FlowGitHubPropTest do
   # The two feeds as GitHub sorts and filters them (changed at or after `since`,
   # oldest change first) and an item's issue events (oldest first), `per_page`
   # at a time, with an ETag per page; and an issue on its own.
-  defp answer(_repo, endpoint, etag) do
+  defp answer(repo, endpoint, etag) do
+    answer = answer_now(repo, endpoint, etag)
+
+    # A delete `look_deleting/2` holds goes once the look is to ask the next page
+    # of one second's comments: after a full page all changed at the second asked.
+    with true <- String.contains?(endpoint, "/issues/comments?"),
+         {:ok, [_ | _] = rows, _tag} <- answer,
+         true <- length(rows) == @per_page,
+         %{"since" => since} <- URI.decode_query(URI.parse(endpoint).query),
+         true <- GitHubEvents.unix(List.last(rows)["updated_at"]) == GitHubEvents.unix(since),
+         do: Agent.update(__MODULE__.GitHub, &delete_held/1)
+
+    answer
+  end
+
+  defp answer_now(_repo, endpoint, etag) do
     %{path: path, query: query} = URI.parse(endpoint)
     query = URI.decode_query(query || "")
     state = github(& &1)
@@ -185,14 +213,16 @@ defmodule HalC2.FlowGitHubPropTest do
         {3, {:call, __MODULE__, :look, []}},
         {1, {:call, __MODULE__, :settle, []}},
         {1, {:call, __MODULE__, :restart, []}},
-        {1, {:call, __MODULE__, :rewind, []}}
+        {1, {:call, __MODULE__, :rewind, []}},
+        {1, {:call, __MODULE__, :wait, []}}
       ] ++
         if(off == [], do: [], else: [{2, {:call, __MODULE__, :turn_on, [oneof(off)]}}]) ++
         if(on == [],
           do: [],
           else: [
             {1, {:call, __MODULE__, :turn_off, [oneof(on)]}},
-            {1, {:call, __MODULE__, :bounce, [oneof(on)]}}
+            {1, {:call, __MODULE__, :bounce, [oneof(on)]}},
+            {1, {:call, __MODULE__, :late_bounce, [oneof(on)]}}
           ]
         ) ++
         if(state.items == 0,
@@ -210,6 +240,9 @@ defmodule HalC2.FlowGitHubPropTest do
             # Among the newest, where what a look read sits above what it did not.
             {2,
              {:call, __MODULE__, :delete,
+              [choose(1, min(length(state.comments), 6)), choose(1, 5)]}},
+            {2,
+             {:call, __MODULE__, :look_deleting,
               [choose(1, min(length(state.comments), 6)), choose(1, 5)]}}
           ]
         )
@@ -218,15 +251,16 @@ defmodule HalC2.FlowGitHubPropTest do
 
   def precondition(state, {:call, _, :turn_on, [flow]}), do: not on?(state, flow)
 
-  def precondition(state, {:call, _, fun, [flow]}) when fun in [:turn_off, :bounce],
-    do: on?(state, flow)
+  def precondition(state, {:call, _, fun, [flow]})
+      when fun in [:turn_off, :bounce, :late_bounce],
+      do: on?(state, flow)
 
   def precondition(state, {:call, _, fun, [n | _]}) when fun in [:comment, :hold, :label],
     do: n <= state.items
 
   def precondition(state, {:call, _, :reveal, []}), do: state.held != []
 
-  def precondition(state, {:call, _, :delete, [from, _count]}),
+  def precondition(state, {:call, _, fun, [from, _count]}) when fun in [:delete, :look_deleting],
     do: from <= length(state.comments)
 
   def precondition(_state, _call), do: true
@@ -234,7 +268,11 @@ defmodule HalC2.FlowGitHubPropTest do
   defp on?(state, flow), do: match?([{_, nil} | _], state.spans[flow])
 
   def next_state(state, _result, call) do
-    state = %{state | clock: state.clock + @tick}
+    state = %{
+      state
+      | clock: state.clock + @tick + if(match?({:call, _, :wait, []}, call), do: @wait_s, else: 0)
+    }
+
     happen(reveal(state, &(elem(&1, 2) <= state.clock - @reveal_s)), call)
   end
 
@@ -284,6 +322,17 @@ defmodule HalC2.FlowGitHubPropTest do
     [{from, nil} | rest] = state.spans[flow]
     put_in(state.spans[flow], [{state.clock, nil}, {from, state.clock} | rest])
   end
+
+  # Turned off and on at the clock, and an item opened three seconds on, before
+  # the flow's process arms it.
+  defp happen(state, {:call, _, :late_bounce, [flow]}) do
+    state = happen(state, {:call, nil, :bounce, [flow]})
+    n = state.items + 1
+    %{state | items: n, happened: [{"#{n}:opened", state.clock + 3} | state.happened]}
+  end
+
+  defp happen(state, {:call, _, :look_deleting, [from, count]}),
+    do: happen(state, {:call, nil, :delete, [from, count]})
 
   defp happen(state, {:call, _, :delete, [from, count]}) do
     gone = Enum.slice(state.comments, from - 1, count)
@@ -335,9 +384,9 @@ defmodule HalC2.FlowGitHubPropTest do
   # --- commands -------------------------------------------------------------------------
 
   # Moves the clock, and shows the held comments `@reveal_s` old.
-  defp tick do
+  defp tick(seconds \\ @tick) do
     Agent.update(__MODULE__.GitHub, fn state ->
-      state = %{state | clock: state.clock + @tick}
+      state = %{state | clock: state.clock + seconds}
       show(state, &(GitHubEvents.unix(&1["created_at"]) <= state.clock - @reveal_s))
     end)
   end
@@ -369,9 +418,51 @@ defmodule HalC2.FlowGitHubPropTest do
     heard()
   end
 
+  # Off and on again while the flow's process is busy, which arms it only once the
+  # clock is five seconds on, past an item opened three seconds on.
+  def late_bounce(flow) do
+    tick()
+    id = flow_id(flow)
+    live = HalC2.Flows.Live.ensure(id)
+    :ok = :sys.suspend(live)
+    :erlang.trace(live, true, [:receive])
+    off = Task.async(fn -> Flows.set_enabled(id, false) end)
+    called(live)
+    on = Task.async(fn -> Flows.set_enabled(id, true) end)
+    called(live)
+    :erlang.trace(live, false, [:receive])
+    shift(3)
+    add_item()
+    shift(2)
+    :ok = :sys.resume(live)
+    {:ok, _} = Task.await(off, 30_000)
+    {:ok, _} = Task.await(on, 30_000)
+    shift(-5)
+    heard()
+  end
+
+  defp called(live) do
+    receive do
+      {:trace, ^live, :receive, {:"$gen_call", _, _}} -> :ok
+    after
+      10_000 -> raise "the flow's process was never asked"
+    end
+  end
+
+  defp shift(seconds), do: Agent.update(__MODULE__.GitHub, &%{&1 | clock: &1.clock + seconds})
+
+  def wait do
+    tick(@tick + @wait_s)
+    heard()
+  end
+
   def open do
     tick()
+    add_item()
+    heard()
+  end
 
+  defp add_item do
     Agent.update(__MODULE__.GitHub, fn state ->
       n = map_size(state.items) + 1
 
@@ -387,8 +478,6 @@ defmodule HalC2.FlowGitHubPropTest do
 
       put_in(state.items[n], item)
     end)
-
-    heard()
   end
 
   # `count` comments on item `n` in the same second, so a look can find more than
@@ -473,13 +562,25 @@ defmodule HalC2.FlowGitHubPropTest do
   # Deletes `count` comments from the `from`th newest on, as `happen/2` does.
   def delete(from, count) do
     tick()
-
-    Agent.update(__MODULE__.GitHub, fn state ->
-      gone = state.comments |> Enum.slice(from - 1, count) |> MapSet.new(& &1["id"])
-      %{state | comments: Enum.reject(state.comments, &(&1["id"] in gone))}
-    end)
-
+    Agent.update(__MODULE__.GitHub, &delete_held(%{&1 | deleting: {from, count}}))
     heard()
+  end
+
+  # A look during which the same delete goes, as it pages through one second's
+  # comments (a row a page), or else after it.
+  def look_deleting(from, count) do
+    tick()
+    Agent.update(__MODULE__.GitHub, &%{&1 | deleting: {from, count}})
+    :ok = GitHubPoll.poll_now()
+    Agent.update(__MODULE__.GitHub, &delete_held/1)
+    heard()
+  end
+
+  defp delete_held(%{deleting: nil} = state), do: state
+
+  defp delete_held(%{deleting: {from, count}} = state) do
+    gone = state.comments |> Enum.slice(from - 1, count) |> MapSet.new(& &1["id"])
+    %{state | comments: Enum.reject(state.comments, &(&1["id"] in gone)), deleting: nil}
   end
 
   def look do

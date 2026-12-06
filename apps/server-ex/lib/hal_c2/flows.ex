@@ -95,13 +95,19 @@ defmodule HalC2.Flows do
   def set_enabled(_id, _enabled), do: invalid("enabled is true or false.")
 
   # A flow turned off watches nothing, so it has nothing to say about it. One turned
-  # on from off is stamped with when, so its GitHub triggers hear from then even if
-  # its Live never saw it go off (`HalC2.Flows.Live`).
+  # on from off is stamped with when, which its GitHub triggers hear from however late
+  # its Live arms them, and an id new to this turning on, so two within one second are
+  # still two even if its Live never saw it go off (`HalC2.Flows.Live`).
   defp switch(flow, false), do: Map.merge(flow, %{"enabled" => false, "triggerError" => nil})
   defp switch(%{"enabled" => true} = flow, true), do: flow
 
-  defp switch(flow, true),
-    do: Map.merge(flow, %{"enabled" => true, "enabledAt" => HalC2.Flows.GitHubPoll.now()})
+  defp switch(flow, true) do
+    Map.merge(flow, %{
+      "enabled" => true,
+      "enabledAt" => HalC2.Flows.GitHubPoll.now(),
+      "enabledId" => Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    })
+  end
 
   @doc """
   Deletes a flow with its nodes, edges, runs, files and receipts. A plugin's flow goes

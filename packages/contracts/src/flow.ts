@@ -106,6 +106,8 @@ export const Flow = Schema.Struct({
   enabled: Schema.Boolean,
   /** When it was last turned on from off; its GitHub triggers hear from then. */
   enabledAt: Schema.optional(IsoDateTime),
+  /** New each time it is turned on from off, so two turnings on in one second differ. */
+  enabledId: Schema.optional(Schema.String),
   /** Runs at once; extra triggers while one runs coalesce into one more run. */
   concurrency: Schema.Literal(1),
   owner: FlowOwner,

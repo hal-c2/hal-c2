@@ -9,10 +9,12 @@ defmodule HalC2.Flows.Live do
   `HalC2.Flows.tools/0` and `HalC2.Flows.GitHubPoll` look up. They go with the process.
   A GitHub trigger is also an arm record in the store's meta
   (`flow-github-arm:<flowId>:<nodeId>`): the repository it watches, the moment it
-  was armed, which it hears from, and an id naming that arming. The MC restarting
+  hears from, the turning on it was armed under (the flow's `enabledId`, new each
+  time it is turned on from off) and an id naming that arming. The MC restarting
   arms it again from the same moment, so what happened while it was down still
-  starts the flow; turning the flow off, holding it or pointing the node elsewhere
-  ends that arm, and the next one starts from then. A Live stopping drops only the
+  starts the flow. A flow turned on hears from when it was (`enabledAt`), however
+  late its Live arms it; a node added, pointed elsewhere or let go of a hold after
+  its Live armed the flow hears from then. A Live stopping drops only the
   records of its own arms, so one a Live started after it wrote stays. A schedule's
   record stays
   when the flow goes off, turned off with it, so its next run and run history — what
@@ -113,24 +115,27 @@ defmodule HalC2.Flows.Live do
   is, and otherwise stopped as `stop/1` does. It is decided in the Live, started if
   need be, so a flow turned off and on again at once ends as the last turn left it,
   however their calls cross: the arm records are only ever written and dropped there.
-  Answers `{:error, message}` when the flow is on and no Live could arm it.
+  Answers `{:error, message}` when the flow is on and no Live armed it in time.
+
+  Nothing outside a Live drops an arm record here: an off flow whose Live could
+  not start keeps its records until a Live does (the GitHub poller wakes one
+  each round), as a drop here could cross a turning on and take its arms.
   """
   def sync(flow_id) do
-    live_call(flow_id, :sync, 5_000)
+    live_call(flow_id, :sync, Application.get_env(:hal_c2, :flow_live_sync_ms, 5_000))
   catch
-    # Busy: it syncs once it is free.
-    :exit, {:timeout, _} ->
-      :ok
-
-    # A Live that could not start or went down arms nothing: an off flow's
-    # records go as `stop/1` drops them, and an on one says why it is not armed.
     :exit, reason ->
       if Flows.get(flow_id)["enabled"] == true,
         do: {:error, not_armed(reason)},
-        else: stop(flow_id)
+        else: :ok
   end
 
   defp not_armed({:not_started, message}), do: message
+
+  # Busy: it arms once it is free, but a Live that goes down first arms nothing.
+  defp not_armed({:timeout, _}),
+    do: "The flow could not start: it did not answer in time. Try turning it on again."
+
   defp not_armed(reason), do: "The flow could not start: " <> Exception.format_exit(reason)
 
   @doc "Arms the flow's triggers again after its nodes changed."
@@ -225,7 +230,8 @@ defmodule HalC2.Flows.Live do
       running: nil,
       queue: [],
       tasks: MapSet.new(),
-      github: %{}
+      github: %{},
+      armed: nil
     }
 
     {:ok, arm(state)}
@@ -579,7 +585,12 @@ defmodule HalC2.Flows.Live do
 
     # The poller looks at a repository once for every flow on it; a node naming
     # none it could ask about arms nothing until its settings name one.
+    #
+    # The first arming under a turning on hears from when the flow was turned on,
+    # however long its Live took to get there; a later one (a node added, pointed
+    # elsewhere, or a hold let go) hears from now.
     now = GitHubPoll.now()
+    floor = if(state.armed != flow["enabledId"], do: flow["enabledAt"] || now, else: now)
 
     github =
       for %{"type" => "trigger.github"} = node <- nodes,
@@ -587,7 +598,7 @@ defmodule HalC2.Flows.Live do
           repo <- [Nodes.GitHub.repository(config)],
           repo != nil,
           into: %{} do
-        arm = arm_of(state.flow_id, node["id"], {repo["key"], flow["enabledAt"]}, config, now)
+        arm = arm_of(state.flow_id, node["id"], {repo["key"], flow["enabledId"]}, config, floor)
         Registry.register(HalC2.Flows.Triggers, :github, {state.flow_id, node["id"], config, arm})
         {node["id"], arm}
       end
@@ -596,18 +607,18 @@ defmodule HalC2.Flows.Live do
         not Map.has_key?(github, String.replace_prefix(meta, arm_prefix(state.flow_id), "")),
         do: Store.delete_meta(meta)
 
-    %{state | tasks: tasks, github: github}
+    %{state | tasks: tasks, github: github, armed: flow["enabledId"]}
   end
 
   # A GitHub node's arm, `{repositoryKey, since, id}`: its record's when the node still
-  # watches the same repository with the same settings since the flow was last turned
-  # on (`enabledAt`: the Live started again, or another node was edited). Otherwise a
+  # watches the same repository with the same settings under the same turning on
+  # (`enabledId`: the Live started again, or another node was edited). Otherwise a
   # new record with a new id, which every delivery read under the old one fails
   # (`fire/2`), so a node armed again within the second it was last armed, when its
   # `since` is the same, still tells the two apart. New settings on the same repository
-  # keep `since`; a new repository, or the flow turned on again, starts from now, even
-  # when this Live never saw it go off.
-  defp arm_of(flow_id, node_id, {key, enabled}, config, now) do
+  # keep `since`; a new repository, or the flow turned on again, starts from `floor`,
+  # even when this Live never saw it go off.
+  defp arm_of(flow_id, node_id, {key, enabled}, config, floor) do
     meta = arm_prefix(flow_id) <> node_id
     settings = :erlang.phash2(config)
 
@@ -615,7 +626,7 @@ defmodule HalC2.Flows.Live do
       with text when is_binary(text) <- Store.meta(Store.path(), meta),
            {:ok, %{"key" => ^key, "since" => since} = record} when is_binary(since) <-
              JSON.decode(text),
-           true <- record["enabled"] == enabled,
+           true <- record["enabledId"] == enabled,
            do: record,
            else: (_ -> nil)
 
@@ -624,7 +635,7 @@ defmodule HalC2.Flows.Live do
         {key, since, id}
 
       _ ->
-        since = (found && found["since"]) || now
+        since = (found && found["since"]) || floor
         id = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
 
         record = %{
@@ -632,7 +643,7 @@ defmodule HalC2.Flows.Live do
           "since" => since,
           "id" => id,
           "settings" => settings,
-          "enabled" => enabled
+          "enabledId" => enabled
         }
 
         Store.put_meta(meta, JSON.encode!(record))

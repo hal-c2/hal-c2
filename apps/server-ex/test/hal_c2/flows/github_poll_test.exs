@@ -58,6 +58,7 @@ defmodule HalC2.Flows.GitHubPollTest do
             :flow_github_clock,
             :flow_github_poll_ms,
             :flow_github_per_page,
+            :flow_live_sync_ms,
             :streams_hook
           ],
           do: Application.delete_env(:hal_c2, key)
@@ -887,7 +888,9 @@ defmodule HalC2.Flows.GitHubPollTest do
   # started it for what only its old settings heard; and a look a node was armed
   # again during moved the cursor past what its new settings hear.
   test "a node whose settings change mid-look hears under the new ones", %{github: github} do
-    flow_id = flow(%{"events" => ["commented"]})
+    # The old settings hear none of what the look reads, so only the arm tells
+    # the look it was armed again.
+    flow_id = flow(%{"events" => ["commented"], "label" => "nope"})
     node_id = trigger_of(flow_id)
     :ok = GitHubPoll.poll_now()
 
@@ -903,7 +906,7 @@ defmodule HalC2.Flows.GitHubPollTest do
           Flows.update_node(%{
             "flowId" => flow_id,
             "nodeId" => node_id,
-            "config" => %{"repository" => @repo, "events" => ["opened"]}
+            "config" => %{"repository" => @repo, "events" => ["opened"], "label" => nil}
           })
 
       _ ->
@@ -1234,5 +1237,220 @@ defmodule HalC2.Flows.GitHubPollTest do
     {:ok, _} = Flows.set_enabled(flow_id, false)
 
     assert HalC2.Store.meta(HalC2.Store.path(), meta) == later
+  end
+
+  # The flow turned off and on while its Live is busy: neither turn reaches it
+  # before both have asked, and `meanwhile` runs before it takes them.
+  defp off_and_on_while_busy(flow_id, meanwhile) do
+    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    :ok = :sys.suspend(live)
+    :erlang.trace(live, true, [:receive])
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, _}}, 5_000
+    on = Task.async(fn -> Flows.set_enabled(flow_id, true) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, _}}, 5_000
+    :erlang.trace(live, false, [:receive])
+    meanwhile.()
+    :ok = :sys.resume(live)
+    {:ok, _} = Task.await(off)
+    {:ok, _} = Task.await(on)
+  end
+
+  defp arm_record(flow_id) do
+    meta = HalC2.Flows.Live.arm_prefix(flow_id) <> trigger_of(flow_id)
+    {:ok, record} = JSON.decode(HalC2.Store.meta(HalC2.Store.path(), meta))
+    record
+  end
+
+  # Regression: a flow turned on and armed only after the clock had moved on
+  # heard from when it was armed, and missed what happened in between.
+  test "a flow armed late after being turned on hears from when it was turned on",
+       %{github: github, clock: clock} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    tick(clock, 120)
+    off_and_on_while_busy(flow_id, fn -> tick(clock, 100) end)
+
+    assert arm_record(flow_id)["since"] == Flows.get(flow_id)["enabledAt"]
+    github(github, %{issues: [item(1, [], 60), item(2, [], 150)]})
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(flow_id) == [key(2, "opened")]
+  end
+
+  # Regression: a label put on just after an opening the flow heard answered
+  # the opening's run even when the flow was turned off and on in between.
+  test "a label after the flow was turned off and on since its opening is its own run",
+       %{github: github, clock: clock} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    github(github, %{issues: [item(1, ["bug"], 60)]})
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "opened")]
+
+    tick(clock, 61)
+    {:ok, _} = Flows.set_enabled(flow_id, false)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 62)],
+      events: %{1 => [labelled(5001, "bug", 61)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert Enum.sort(heard(flow_id)) == [key(1, "labelled", 5001), key(1, "opened")]
+  end
+
+  # Regression: turned off and on within the second it was turned on while its
+  # Live was busy, the flow kept the arm it had, as when it was turned on had not
+  # changed, so a label just after an opening heard before answered its run.
+  test "a flow turned off and on twice in one second is armed anew each time",
+       %{github: github} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    github(github, %{issues: [item(1, ["bug"], 60)]})
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "opened")]
+
+    first = arm_record(flow_id)
+    off_and_on_while_busy(flow_id, fn -> :ok end)
+    second = arm_record(flow_id)
+    off_and_on_while_busy(flow_id, fn -> :ok end)
+    third = arm_record(flow_id)
+
+    assert length(Enum.uniq([first["id"], second["id"], third["id"]])) == 3
+    assert third["since"] == first["since"]
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 62)],
+      events: %{1 => [labelled(5001, "bug", 61)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert Enum.sort(heard(flow_id)) == [key(1, "labelled", 5001), key(1, "opened")]
+  end
+
+  # Regression: a turning on its Live did not answer in time was taken as done,
+  # and the flow showed on whether or not anything armed it.
+  test "a flow whose Live does not answer in time is left off" do
+    flow_id = flow(%{})
+    {:ok, _} = Flows.set_enabled(flow_id, false)
+    HalC2.Flows.Live.ensure(flow_id)
+    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    ref = Process.monitor(live)
+    :ok = :sys.suspend(live)
+    Application.put_env(:hal_c2, :flow_live_sync_ms, 0)
+
+    assert {:error, message} = Flows.set_enabled(flow_id, true)
+    assert message =~ "did not answer in time"
+    refute Flows.get(flow_id)["enabled"]
+
+    # Once free, it finds the flow off and goes, with its arms.
+    :ok = :sys.resume(live)
+    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+    assert HalC2.Store.metas(HalC2.Store.path(), "flow-github-arm:#{flow_id}:") |> Enum.empty?()
+  end
+
+  # Regression: a turning on whose Live went down before arming it left the
+  # flow on, armed for nothing.
+  test "a flow whose Live goes down before arming it is left off", %{github: github} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    ref = Process.monitor(live)
+
+    :ok = :sys.suspend(live)
+    :erlang.trace(live, true, [:receive])
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, _}}, 5_000
+    on = Task.async(fn -> Flows.set_enabled(flow_id, true) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, _}}, 5_000
+    Process.exit(live, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, _}
+
+    {:ok, _} = Task.await(off)
+    assert {:error, message} = Task.await(on)
+    assert message =~ "could not start"
+    refute Flows.get(flow_id)["enabled"]
+
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == []
+  end
+
+  # Regression: a turning off whose Live could not start dropped the flow's arm
+  # records outside any Live, and could take those of a turning on that armed
+  # meanwhile.
+  test "a flow turned on while its turning off fails to start a Live stays armed",
+       %{github: github} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    kill_live(flow_id)
+    stream = Flows.stream_id(flow_id)
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail_once, [self(), stream]})
+
+    # The turning off starts a Live, held as it takes over its flow.
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:starting, starting}
+    Application.delete_env(:hal_c2, :streams_hook)
+
+    lives = Process.whereis(HalC2.Flows.Lives)
+    :erlang.trace(lives, true, [:receive])
+    on = Task.async(fn -> Flows.set_enabled(flow_id, true) end)
+    assert_receive {:trace, ^lives, :receive, {:"$gen_call", _, {:start_child, _}}}, 5_000
+    :erlang.trace(lives, false, [:receive])
+
+    send(starting, :fail)
+    {:ok, _} = Task.await(off, 10_000)
+    {:ok, _} = Task.await(on, 10_000)
+    assert Flows.get(flow_id)["enabled"]
+
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "opened")]
+  end
+
+  # An off flow whose Live could not start keeps its arm records until one can,
+  # and the poller's next wake starts one, which drops them.
+  test "an off flow's arms go once a Live can start", %{github: github} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    kill_live(flow_id)
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(flow_id)]})
+    {:ok, _} = Flows.set_enabled(flow_id, false)
+    refute HalC2.Store.metas(HalC2.Store.path(), "flow-github-arm:#{flow_id}:") |> Enum.empty?()
+
+    Application.delete_env(:hal_c2, :streams_hook)
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(flow_id) == []
+    assert HalC2.Store.metas(HalC2.Store.path(), "flow-github-arm:#{flow_id}:") |> Enum.empty?()
+  end
+
+  # Regression: a look that paged through comments all changed in one second
+  # lost one when a comment above it went between asks, and with a later one
+  # read too, moved its cursor past where the next look could find it.
+  test "a comment deleted above a second's next page hides none in it", %{github: github} do
+    per_page(2)
+    flow_id = flow(%{"events" => ["commented"]})
+    :ok = GitHubPoll.poll_now()
+
+    comments = [comment(3001, 7), comment(3002, 7), comment(3003, 7), comment(3004, 7, 800)]
+    github(github, %{comments: comments, items: %{7 => item(7)}})
+
+    on_ask(github, fn
+      {:comments, 1, since} when since == @joined + 60 ->
+        github(github, %{comments: tl(comments), items: %{7 => item(7)}})
+
+      _ ->
+        :ok
+    end)
+
+    :ok = GitHubPoll.poll_now()
+    on_ask(github, nil)
+    :ok = GitHubPoll.poll_now()
+
+    assert key(7, "commented", 3003) in heard(flow_id)
   end
 end
