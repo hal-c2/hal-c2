@@ -7,8 +7,7 @@
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (plugin.json provider contribution)
 #   apps/server-ex/lib/hal_c2/settings.ex (validate/1 checks instance config against the manifest)
 #   plugins/grok/plugin.json, plugins/grok/mc/grok.ex
-#   apps/desktop-ljos/shell/src/provider/drivers.rs (static table is only a fallback)
-#   apps/mobile-qt/src/native/ProviderDrivers.cpp (static table is only a fallback)
+#   apps/desktop-ljos/shell/src/provider/drivers.rs (static table is only a fallback; the phone shares it)
 #
 # The MC scenarios run from apps/server-ex with
 #   mise exec -- mix features plugins/provider-manifest-settings.feature

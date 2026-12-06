@@ -1,7 +1,7 @@
 # Sources:
 #   vision.md and spec.md of the flows campaign (2026-12-01): "everything is nodes", the phone's outline
 #   packages/contracts/src/flow.ts (flow, flowNode, flowEdge, flowRun, FlowNodeTypeSpec)
-#   apps/mobile-qt/src/native/FlowsController.cpp (`Shell.state.flows`, the flows and flow:<id> streams)
+#   apps/desktop-ljos/shell/src/controllers/flows/mod.rs, which the phone shares (`Shell.state.flows`, the flows and flow:<id> streams)
 #   packages/qml/HalC2/Mobile/FlowsScreen.qml, HomeScreen.qml, MobileShell.qml
 #   packages/qml/HalC2/Bricks/FlowOutline.qml, js/flowOutline.js, NodeInspector.qml
 #   packages/qml/HalC2/Bricks/FlowsPage.qml, NodeEditor.qml (touchTargets, pinchZoom, longPressAddMenu, tapToConnect)

@@ -4,7 +4,7 @@
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (`pure` and `module` on a node type, pure/*.ex)
 #   apps/server-ex/lib/hal_c2/plugins.ex (the sandbox starts and stops with its plugin; `sandboxed`)
 #   packages/contracts/src/plugin.ts (PluginNodeTypeContribution.pure, the listing's sandboxed)
-#   apps/desktop-ljos/shell/src/controllers/mc_plugin.rs, apps/mobile-qt/src/native/McPluginController.cpp
+#   apps/desktop-ljos/shell/src/controllers/mc_plugin.rs, which the phone shares
 #     (the consent line)
 
 Feature: A plugin's pure nodes run in a sandbox

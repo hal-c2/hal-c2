@@ -3,10 +3,9 @@
 #   plugins/theme-editor/ui/ThemeEditorOverlay.qml (the editor in the window.overlays slot)
 #   packages/qml/HalC2/Bricks/ShellWindow.qml (the window.overlays slot)
 #   packages/qml/HalC2/Bricks/AppearanceSettings.qml (picking in core, editing behind the plugin)
-#   apps/desktop-ljos/shell/src/controllers/theme/mod.rs (themeEditor.toggle follows the plugin's window part)
+#   apps/desktop-ljos/shell/src/controllers/theme/mod.rs (themeEditor.toggle follows the plugin's window part; the phone shares it)
 #   apps/desktop-ljos/shell/src/controllers/mc_plugin.rs (slot_ready, filesError, a restart fetches again)
 #   packages/qml/HalC2/Bricks/PluginSettings.qml (a part that did not load, and Restart)
-#   apps/mobile-qt/src/native/ThemeController.cpp (the same on the phone)
 #   apps/server-ex/priv/bundled-plugins.txt (theme-editor ships with every MC)
 #   docs/user/theme-editor.md
 #
@@ -69,9 +68,8 @@ Feature: The Theme editor plugin
 
     # Running is not enough: the editor is the plugin's window part, so a part
     # the MC could not give leaves nothing to toggle. The plugin's settings
-    # say why and a restart asks for the part again. The phone does the same
-    # (apps/mobile-qt/tests/native/tst_ThemeEditorPartRegression.cpp); its
-    # feature runner does not run this file yet.
+    # say why and a restart asks for the part again. The phone shares the
+    # desktop shell's controllers; its feature runner does not run this file yet.
     @desktop @mobile @backlog-mobile
     Scenario: The editor is offered once its part has loaded, not while the plugin only runs
       Given the Theme editor plugin runs but the MC cannot give its window part
