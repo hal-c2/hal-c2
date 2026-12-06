@@ -34,7 +34,11 @@ ShellWindow {
     readonly property bool pluginTab: (root.route?.tab ?? "threads") !== "threads" && !root.settingsActive
     readonly property bool inspectorShown: rightPanel.available && rightPanel.open && !root.settingsActive && !root.pluginTab
     readonly property bool overlayActive: !root.settingsActive && ((root.sidebarOverlay && root.sidebarVisible) || (root.inspectorOverlay && root.inspectorShown))
-    readonly property int slideDuration: 220
+    // The sidebar slides unless the system or the "Reduce motion" setting
+    // asks for less motion; the inspector moves as the app's right panel
+    // does, over the "Panel animations" setting's time.
+    readonly property int slideDuration: Terminals.reduceMotion ? 0 : 220
+    readonly property int inspectorDuration: rightPanel.model?.transitionMs ?? 0
     // Where the window is, less what changes while it stays there.
     readonly property string place: [root.route?.kind, root.route?.threadKey, root.route?.draftId, root.route?.section].join("|")
     // The window's content reaches under its title bar (macOS: AppKit's
@@ -402,7 +406,10 @@ ShellWindow {
         Rectangle {
             id: inspector
 
-            readonly property real openWidth: root.inspectorOverlay ? Math.min(360, body.width - 48) : Math.min(rightPanel.openWidth, root.width * 0.38)
+            // Docked, the panel's own width up to 38% of the body: the panel
+            // is given the same cap, so its resize edge moves what shows.
+            readonly property real dockedMaximum: Math.floor(body.width * 0.38)
+            readonly property real openWidth: root.inspectorOverlay ? Math.min(360, body.width - 48) : rightPanel.openWidth
 
             anchors.bottom: parent.bottom
             anchors.top: parent.top
@@ -416,12 +423,16 @@ ShellWindow {
             Behavior on width {
                 enabled: !root.inspectorOverlay
 
-                Slide {}
+                Slide {
+                    duration: root.inspectorDuration
+                }
             }
             Behavior on x {
                 enabled: root.inspectorOverlay
 
-                Slide {}
+                Slide {
+                    duration: root.inspectorDuration
+                }
             }
 
             TitleBand {
@@ -440,7 +451,10 @@ ShellWindow {
                 anchors.top: parent.top
                 anchors.topMargin: root.chromeHeight - 36
                 color: "transparent"
+                maximumWidth: inspector.dockedMaximum
                 ownToggle: false
+                // As a sheet its width is the sheet's, not the panel's own.
+                resizable: !root.inspectorOverlay
                 width: inspector.openWidth - 1
             }
             Rectangle {

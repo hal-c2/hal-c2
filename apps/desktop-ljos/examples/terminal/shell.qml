@@ -127,9 +127,11 @@ ShellWindow {
                 // checkout: project, branch, and what the branch carries.
                 Segment {
                     Layout.leftMargin: 10
+                    Layout.maximumWidth: 220
                     visible: text.length > 0
                     color: root.blue
                     font.bold: true
+                    elide: Text.ElideRight
                     text: root.workspace?.projectTitle ?? ""
                 }
 

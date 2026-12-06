@@ -356,11 +356,11 @@ ShellWindow {
 
             // The brand pill: traffic lights, the wordmark and the build's
             // stage. It drags the window; the thread's title is the
-            // workspace strip's.
+            // workspace strip's. Never narrower than what it holds.
             ShellCard {
                 id: brandCard
 
-                Layout.preferredWidth: Math.max(208, 64 + root.sidebarSlot)
+                Layout.preferredWidth: Math.max(208, 64 + root.sidebarSlot, brandRow.implicitWidth + brandRow.anchors.leftMargin + brandRow.anchors.rightMargin)
                 Layout.fillHeight: true
 
                 DragHandler {
@@ -374,6 +374,8 @@ ShellWindow {
                 }
 
                 RowLayout {
+                    id: brandRow
+
                     anchors.fill: parent
                     anchors.leftMargin: 16
                     anchors.rightMargin: 14

@@ -59,7 +59,7 @@ DefaultShell {
                 Layout.alignment: Qt.AlignVCenter
                 // Gives way to the path in a narrow window.
                 visible: parent.width > 520
-                text: qsTr("Drop a folder anywhere to open it as a project")
+                text: qsTr("Drop a folder on the explorer to open it as a project")
                 color: root.muted
                 font.family: Theme.fontUi
                 font.pixelSize: 12
