@@ -61,14 +61,29 @@ const getLegacyProviderSettings = (
 ): LegacyProviderSettings | undefined =>
   (settings.providers as Record<string, LegacyProviderSettings | undefined>)[provider];
 
-// The built-in drivers that are on until turned off, as their settings
-// always defaulted (`CodexSettings`/`ClaudeSettings` carried
-// `enabled: true` before `providers` became a plain record; Cursor, Grok,
-// OpenCode, Pi, Muse and Antigravity default off, like a plugin manifest's
-// `defaultEnabled: false`). A driver-kind selection with no instance entry
-// reads its legacy `providers` entry, and without one — or without an
-// `enabled` flag in it — falls back to this.
-const DRIVERS_ENABLED_BY_DEFAULT: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
+// Whether each built-in driver is on until turned off, as its settings always
+// defaulted before `providers` became a plain record (Codex, Claude and the ACP
+// registry on; the rest opt-in, like a plugin manifest's `defaultEnabled: false`).
+// This only reads settings, without the MC's plugin list, so it falls back to
+// this table; a driver it does not list defaults on for an instance, as unknown
+// (fork) drivers always have, and off for a bare driver-kind selection with
+// nothing saved. The MC's provider entries carry the resolved `enabled`.
+const BUILT_IN_DRIVER_DEFAULT_ENABLED: Readonly<Record<string, boolean>> = {
+  codex: true,
+  claudeAgent: true,
+  acpRegistry: true,
+  cursor: false,
+  grok: false,
+  antigravity: false,
+  pi: false,
+  muse: false,
+  opencode: false,
+};
+
+const builtInDefaultEnabled = (driver: string): boolean | undefined =>
+  Object.hasOwn(BUILT_IN_DRIVER_DEFAULT_ENABLED, driver)
+    ? BUILT_IN_DRIVER_DEFAULT_ENABLED[driver]
+    : undefined;
 
 export function isModelSelectionProviderEnabled(
   settings: ServerSettings,
@@ -76,7 +91,10 @@ export function isModelSelectionProviderEnabled(
 ): boolean {
   const instanceConfig = settings.providerInstances[selection.instanceId];
   if (instanceConfig !== undefined) {
-    return resolveProviderInstanceEnabled(instanceConfig);
+    return resolveProviderInstanceEnabled(
+      instanceConfig,
+      builtInDefaultEnabled(instanceConfig.driver),
+    );
   }
   if (!isProviderDriverKind(selection.instanceId)) {
     return false;
@@ -84,7 +102,7 @@ export function isModelSelectionProviderEnabled(
   const legacyEnabled = getLegacyProviderSettings(settings, selection.instanceId)?.enabled;
   return typeof legacyEnabled === "boolean"
     ? legacyEnabled
-    : DRIVERS_ENABLED_BY_DEFAULT.has(selection.instanceId);
+    : (builtInDefaultEnabled(selection.instanceId) ?? false);
 }
 
 export function resolveSourceControlWriterModelSelection(

@@ -30,7 +30,10 @@ defmodule HalC2.Plugins.ProviderSettings do
   @doc """
   Whether `field` (atom or string keys, as a manifest holds it) is a field
   HAL-C2 can show and check: a key, a known type, options for a choice, a
-  default the type can take, and a pattern that compiles.
+  default the type can take, and a pattern that compiles. A `list` or
+  `object` field must be hidden: the Providers forms edit text, so they
+  could show one but never save it; a hidden one is kept and checked all
+  the same, and written through the settings API.
   """
   def valid?(field) when is_map(field) do
     field = normalize(field)
@@ -41,7 +44,8 @@ defmodule HalC2.Plugins.ProviderSettings do
       (field.default == nil or typed?(field, field.default)) and
       (field.pattern == nil or
          (is_binary(field.pattern) and match?({:ok, _}, Regex.compile(field.pattern)))) and
-      field.clear_when_empty in [nil, "omit", "persist"]
+      field.clear_when_empty in [nil, "omit", "persist"] and
+      (field.hidden == true or field.type not in ~w(list object))
   end
 
   def valid?(_field), do: false
@@ -83,7 +87,8 @@ defmodule HalC2.Plugins.ProviderSettings do
   against `fields`, as `{:error, key, message}`, or `:ok`. Only declared keys
   that are present are checked; a field no client may edit is checked all the
   same, and a value of the wrong kind, a choice that is not offered, or text
-  outside the field's pattern is refused.
+  outside the field's pattern (other than the `""` an emptied `persist`
+  field saves) is refused.
   """
   def validate(fields, config) when is_list(fields) and is_map(config) do
     Enum.find_value(fields, :ok, fn raw ->
@@ -107,6 +112,9 @@ defmodule HalC2.Plugins.ProviderSettings do
   end
 
   def validate(_fields, _config), do: :ok
+
+  # A `persist` field saves `""` when it is emptied, which its pattern need not take.
+  defp check_pattern(%{clear_when_empty: "persist"}, ""), do: nil
 
   defp check_pattern(%{pattern: pattern} = field, value)
        when is_binary(pattern) and is_binary(value) do

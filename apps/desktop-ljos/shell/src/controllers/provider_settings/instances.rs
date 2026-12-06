@@ -61,11 +61,12 @@ fn steps(driver: &str, manual: bool) -> &'static [&'static str] {
     }
 }
 
-/// A config value as text.
+/// A config value as text. A number keeps its JSON digits, so an integer
+/// past 2^53 edits (and saves back through `field_value`) unrounded.
 fn config_text(value: &Json) -> String {
     match value {
         Json::String(s) => s.clone(),
-        Json::Number(n) => n.as_f64().map(super::number_text).unwrap_or_default(),
+        Json::Number(n) => n.to_string(),
         Json::Bool(b) => b.to_string(),
         _ => String::new(),
     }
@@ -112,9 +113,9 @@ impl From<&Field> for FormField {
 
 /// The fields a provider entry's `instanceSettings` declare, in order: what
 /// the driver's plugin manifest says its instances need, which the MC also
-/// validates a save against. Hidden fields are saved, never shown. Types
-/// this form has no control for (a number, a list) edit as text, as they
-/// round-trip through `config_text`.
+/// validates a save against. Hidden fields are saved, never shown. A number
+/// edits as text and saves as a JSON number (`field_value`); a list or an
+/// object has no control here, and the MC only takes one declared hidden.
 pub(super) fn manifest_fields(entry: &Json) -> Vec<FormField> {
     let mut declared: Vec<(i64, usize, FormField)> = array_at(entry, "instanceSettings")
         .iter()

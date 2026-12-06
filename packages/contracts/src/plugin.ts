@@ -81,15 +81,30 @@ const SettingBase = {
    * cannot change it.
    */
   exec: Schema.optionalKey(Schema.Boolean),
-  /** Shown in the empty field; the form hints a provider's instance form carried. */
+} as const;
+
+/**
+ * The form hints a provider's instance settings carry on top of a plugin setting.
+ * Only the MC's provider instance check and the clients' Providers form read them,
+ * so ordinary plugin settings do not offer them.
+ */
+const InstanceSettingBase = {
+  ...SettingBase,
+  /** Shown in the empty field. */
   placeholder: Schema.optionalKey(Schema.String),
   /** An emptied field drops the key (`omit`, the default) or saves `""` (`persist`). */
   clearWhenEmpty: Schema.optionalKey(Schema.Literals(["omit", "persist"])),
-  /** Kept in settings and validated, but no form shows it. */
+  /**
+   * Kept in settings and validated, but no form shows it. A `list` or `object`
+   * field must be hidden: the Providers form has no editor for either.
+   */
   hidden: Schema.optionalKey(Schema.Boolean),
   /** Position in the form; fields without one keep their declared order after it. */
   order: Schema.optionalKey(Schema.Int),
-  /** A text value must match this regular expression (the MC checks it on save). */
+  /**
+   * A text value must match this regular expression (the MC checks it on save). An
+   * emptied `persist` field saves `""` whatever the pattern.
+   */
   pattern: Schema.optionalKey(NonEmpty),
 } as const;
 
@@ -99,56 +114,90 @@ const PluginSettingOption = Schema.Struct({
   disabled: Schema.optionalKey(Schema.Boolean),
 });
 
-/** One field of a plugin's settings; the MC checks saved values against its type. */
-export const PluginSettingField = Schema.Union([
+// A choice's default has to be one of its options that is not turned off.
+const choiceDefaultIsOffered = (field: {
+  readonly default?: string;
+  readonly options: ReadonlyArray<{ readonly value: string; readonly disabled?: boolean }>;
+}) =>
+  field.default === undefined ||
+  field.options.some((option) => option.value === field.default && !option.disabled) || {
+    path: ["default"],
+    issue: "must be one of the options that is not turned off",
+  };
+
+// A choice field over a set of common fields; its check needs the concrete
+// fields, so each kind of setting builds its own.
+const choiceField = <Base extends typeof SettingBase>(base: Base) =>
   Schema.Struct({
-    ...SettingBase,
-    type: Schema.Literal("text"),
-    default: Schema.optionalKey(Schema.String),
-  }),
-  Schema.Struct({
-    ...SettingBase,
-    type: Schema.Literal("longText"),
-    default: Schema.optionalKey(Schema.String),
-  }),
-  Schema.Struct({ ...SettingBase, type: Schema.Literal("secret") }),
-  Schema.Struct({
-    ...SettingBase,
-    type: Schema.Literal("boolean"),
-    default: Schema.optionalKey(Schema.Boolean),
-  }),
-  Schema.Struct({
-    ...SettingBase,
-    type: Schema.Literal("number"),
-    default: Schema.optionalKey(Schema.Finite),
-  }),
-  Schema.Struct({
-    ...SettingBase,
+    ...base,
     type: Schema.Literal("choice"),
     options: Schema.Array(PluginSettingOption),
     default: Schema.optionalKey(Schema.String),
-  }).check(
-    Schema.makeFilter(
-      (field) =>
-        field.default === undefined ||
-        field.options.some((option) => option.value === field.default && !option.disabled) || {
-          path: ["default"],
-          issue: "must be one of the options that is not turned off",
-        },
-    ),
-  ),
-  Schema.Struct({
-    ...SettingBase,
-    type: Schema.Literal("list"),
-    default: Schema.optionalKey(Schema.Array(Schema.String)),
-  }),
-  Schema.Struct({
-    ...SettingBase,
-    type: Schema.Literal("object"),
-    default: Schema.optionalKey(Schema.Unknown),
-  }),
-]);
+  });
+
+// The setting field kinds over a set of common fields: plugin settings, or a
+// provider's instance settings with their form hints.
+const settingField = <Base extends typeof SettingBase, Choice extends Schema.Top>(
+  base: Base,
+  choice: Choice,
+) =>
+  Schema.Union([
+    Schema.Struct({
+      ...base,
+      type: Schema.Literal("text"),
+      default: Schema.optionalKey(Schema.String),
+    }),
+    Schema.Struct({
+      ...base,
+      type: Schema.Literal("longText"),
+      default: Schema.optionalKey(Schema.String),
+    }),
+    Schema.Struct({ ...base, type: Schema.Literal("secret") }),
+    Schema.Struct({
+      ...base,
+      type: Schema.Literal("boolean"),
+      default: Schema.optionalKey(Schema.Boolean),
+    }),
+    Schema.Struct({
+      ...base,
+      type: Schema.Literal("number"),
+      default: Schema.optionalKey(Schema.Finite),
+    }),
+    choice,
+    Schema.Struct({
+      ...base,
+      type: Schema.Literal("list"),
+      default: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+    Schema.Struct({
+      ...base,
+      type: Schema.Literal("object"),
+      default: Schema.optionalKey(Schema.Unknown),
+    }),
+  ]);
+
+/** One field of a plugin's settings; the MC checks saved values against its type. */
+export const PluginSettingField = settingField(
+  SettingBase,
+  choiceField(SettingBase).check(Schema.makeFilter(choiceDefaultIsOffered)),
+);
 export type PluginSettingField = typeof PluginSettingField.Type;
+
+/** One setting of a provider's instances: a plugin setting with its form hints. */
+export const PluginProviderInstanceSetting = settingField(
+  InstanceSettingBase,
+  choiceField(InstanceSettingBase).check(Schema.makeFilter(choiceDefaultIsOffered)),
+).check(
+  Schema.makeFilter(
+    (field) =>
+      (field.type !== "list" && field.type !== "object") ||
+      field.hidden === true || {
+        path: ["hidden"],
+        issue: "must be true for a list or object: the Providers form cannot edit one",
+      },
+  ),
+);
+export type PluginProviderInstanceSetting = typeof PluginProviderInstanceSetting.Type;
 
 /** A page the user switches to with the shell's tabs. */
 export const PluginPage = Schema.Struct({
@@ -306,12 +355,13 @@ export type PluginContributions = typeof PluginContributions.Type;
  * from their Elixir manifests.
  */
 export const PluginProviderContribution = Schema.Struct({
-  driver: NonEmpty,
+  /** The driver kind instances name: letters, digits, `_` and `-`, starting with a letter. */
+  driver: NonEmpty.check(Schema.isMaxLength(64), Schema.isPattern(/^[a-zA-Z][a-zA-Z0-9_-]*$/)),
   name: Schema.optionalKey(NonEmpty),
   capabilities: Schema.optionalKey(Schema.Array(NonEmpty)),
   /** Whether a new instance starts on; a driver that is opt-in says `false`. */
   defaultEnabled: Schema.optionalKey(Schema.Boolean),
-  instanceSettings: Schema.optionalKey(Schema.Array(PluginSettingField)),
+  instanceSettings: Schema.optionalKey(Schema.Array(PluginProviderInstanceSetting)),
 });
 export type PluginProviderContribution = typeof PluginProviderContribution.Type;
 

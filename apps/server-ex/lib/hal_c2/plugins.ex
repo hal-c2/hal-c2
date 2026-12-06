@@ -2833,6 +2833,7 @@ defmodule HalC2.Plugins do
   defp expected(%{"type" => "boolean"}), do: "on or off"
   defp expected(%{"type" => "number"}), do: "a number"
   defp expected(%{"type" => "list"}), do: "a list of text"
+  defp expected(%{"type" => "object"}), do: "an object or a list"
   defp expected(%{"type" => "choice"}), do: "one of the choices offered"
   defp expected(_field), do: "text"
 

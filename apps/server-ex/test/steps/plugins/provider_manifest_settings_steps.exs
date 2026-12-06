@@ -98,6 +98,45 @@ defmodule HalC2.Steps.Plugins.ProviderManifestSettings do
     save_instance(context, id, %{"binaryPath" => "acme", "fromTheFuture" => %{"x" => [1, true]}})
   end
 
+  step "an {string} instance was saved before the manifest offered its sign-in methods, with one it does not offer",
+       %{args: [id]} = context do
+    instance = %{
+      "driver" => id,
+      "enabled" => true,
+      "config" => %{"authMethod" => "carrier-pigeon"}
+    }
+
+    {:ok, _version} =
+      HalC2.Settings.update(
+        &put_in(&1, [Access.key("providerInstances", %{}), "#{id}_work"], instance)
+      )
+
+    context
+  end
+
+  step "the user changes an unrelated setting", context do
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    {reply, context} =
+      World.call(context, "hal-c2.writeSettings", %{
+        "settings" => Map.put(settings, "enableAssistantStreaming", false),
+        "version" => version
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the held sign-in method is still in the saved settings", context do
+    {%{"settings" => settings}, context} = World.call!(context, "hal-c2.readSettings")
+
+    assert get_in(settings, ["providerInstances", "acme_work", "config", "authMethod"]) ==
+             "carrier-pigeon"
+
+    assert settings["enableAssistantStreaming"] == false
+    context
+  end
+
   step "the save is refused naming the setting", context do
     assert {:error, message, %{"_tag" => "ServerSettingsError"}} = context.reply
     assert message =~ "cannot take"

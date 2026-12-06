@@ -426,6 +426,30 @@ describe("serverSettings helpers", () => {
     expect(isModelSelectionProviderEnabled(turnedOn, writer("grok"))).toBe(true);
   });
 
+  it("keeps an opt-in driver's instance off until its flag turns it on", () => {
+    const writer = (instanceId: string) =>
+      createModelSelection(ProviderInstanceId.make(instanceId), "some-model");
+    const instance = (driver: string, extra: object = {}) => ({
+      driver: ProviderDriverKind.make(driver),
+      config: {},
+      ...extra,
+    });
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [ProviderInstanceId.make("grok_work")]: instance("grok"),
+        [ProviderInstanceId.make("grok_on")]: instance("grok", { enabled: true }),
+        [ProviderInstanceId.make("codex_work")]: instance("codex"),
+        [ProviderInstanceId.make("fork_work")]: instance("aForkDriver"),
+      },
+    };
+
+    expect(isModelSelectionProviderEnabled(settings, writer("grok_work"))).toBe(false);
+    expect(isModelSelectionProviderEnabled(settings, writer("grok_on"))).toBe(true);
+    expect(isModelSelectionProviderEnabled(settings, writer("codex_work"))).toBe(true);
+    expect(isModelSelectionProviderEnabled(settings, writer("fork_work"))).toBe(true);
+  });
+
   it("falls back from an unavailable source control writer provider", () => {
     const instanceId = ProviderInstanceId.make("missing_writer");
     const sourceControlWriterModelSelection = createModelSelection(instanceId, "missing-model");

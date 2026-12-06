@@ -27,7 +27,7 @@ import { ModelCapabilities } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
-import { PluginSettingField } from "./plugin.ts";
+import { PluginProviderInstanceSetting } from "./plugin.ts";
 import { ServerSettings } from "./settings.ts";
 
 const KeybindingsMalformedConfigIssue = Schema.Struct({
@@ -274,7 +274,7 @@ export const ServerProvider = Schema.Struct({
    * manifest. Clients build the Providers form from these when present and fall
    * back to their built-in knowledge for an MC that does not send them.
    */
-  instanceSettings: Schema.optionalKey(Schema.Array(PluginSettingField)),
+  instanceSettings: Schema.optionalKey(Schema.Array(PluginProviderInstanceSetting)),
   versionAdvisory: Schema.optionalKey(ServerProviderVersionAdvisory),
   compatibilityAdvisory: Schema.optionalKey(ServerProviderCompatibilityAdvisory),
   updateState: Schema.optionalKey(ServerProviderUpdateState),

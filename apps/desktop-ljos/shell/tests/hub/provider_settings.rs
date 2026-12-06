@@ -696,6 +696,27 @@ fn a_visible_number_manifest_field_saves_as_a_json_number() {
 }
 
 #[test]
+fn a_saved_number_shows_its_digits_unrounded() {
+    let mut grok = provider("grok", "grok");
+    grok["instanceSettings"] = json!([
+        {"key": "seed", "label": "Seed", "type": "number"},
+        {"key": "ratio", "label": "Ratio", "type": "number"},
+    ]);
+    let settings = json!({"providerInstances": {"grok": {
+        "driver": "grok",
+        "config": {"seed": 9_007_199_254_740_993_i64, "ratio": 0.25},
+    }}});
+    let (hub, _dir) = opened(settings, vec![grok], true);
+
+    let fields = card(&hub, "grok")["fields"].clone();
+    assert_eq!(
+        fields[0]["value"], "9007199254740993",
+        "past 2^53: {fields}"
+    );
+    assert_eq!(fields[1]["value"], "0.25", "{fields}");
+}
+
+#[test]
 fn renaming_and_an_accent_edit_the_instance() {
     let (hub, _dir) = codex_and_claude();
     hub.dispatch(

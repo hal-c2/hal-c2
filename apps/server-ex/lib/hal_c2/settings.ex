@@ -332,8 +332,8 @@ defmodule HalC2.Settings do
   the document as clients write it, except for a provider variable no process could
   be given: its name has to be one a shell accepts
   (`ProviderInstanceEnvironmentVariableName`), and a provider instance's
-  settings have to fit the fields its driver's plugin declares in its manifest
-  (`HalC2.Plugins.ProviderSettings`). A key no manifest declares is kept as
+  settings it changes have to fit the fields its driver's plugin declares in its
+  manifest (`HalC2.Plugins.ProviderSettings`). A key no manifest declares is kept as
   written, so settings from another version never fail to save.
   """
   def validate(settings) do
@@ -368,21 +368,22 @@ defmodule HalC2.Settings do
 
   # Each instance's `config`, and each driver's legacy `providers` entry,
   # against the fields that driver's plugin declares. An instance whose
-  # driver nobody serves declares nothing and is kept as written.
+  # driver nobody serves declares nothing and is kept as written. Only the
+  # values a write changes are checked: one the MC already holds (saved
+  # before its driver declared a pattern, say) is the user's to fix, not
+  # held against other changes, as with allowed hosts.
   defp validate_provider_settings(settings) do
-    instances =
-      for {id, %{"driver" => driver, "config" => %{} = config}} <-
-            Enum.sort(settings["providerInstances"] || %{}),
-          do: {id, driver, config}
+    held = Map.new(provider_configs(settings()))
 
-    drivers =
-      for {driver, %{} = config} <- Enum.sort(settings["providers"] || %{}),
-          do: {driver, driver, config}
+    Enum.find_value(provider_configs(settings), :ok, fn {{_kind, id, driver} = at, config} ->
+      unchanged = Map.get(held, at, %{})
 
-    Enum.find_value(instances ++ drivers, :ok, fn {id, driver, config} ->
+      changed =
+        Map.reject(config, fn {key, value} -> Map.fetch(unchanged, key) == {:ok, value} end)
+
       case HalC2.Plugins.ProviderSettings.validate(
              HalC2.Plugins.instance_settings(driver),
-             config
+             changed
            ) do
         :ok ->
           nil
@@ -399,6 +400,25 @@ defmodule HalC2.Settings do
       end
     end)
   end
+
+  # Each instance's `config` and each legacy `providers` entry, in order, by
+  # where it is and its driver: a held value counts as unchanged only under
+  # the same driver.
+  defp provider_configs(settings) do
+    instances =
+      for {id, %{"driver" => driver, "config" => %{} = config}} <-
+            Enum.sort(map(settings["providerInstances"])),
+          do: {{:instance, id, driver}, config}
+
+    drivers =
+      for {driver, %{} = config} <- Enum.sort(map(settings["providers"])),
+          do: {{:legacy, driver, driver}, config}
+
+    instances ++ drivers
+  end
+
+  defp map(%{} = value), do: value
+  defp map(_value), do: %{}
 
   # An agent sandbox's allowed host that names no host is refused when it is written;
   # one the MC already holds is left for the user to fix, not held against other changes.

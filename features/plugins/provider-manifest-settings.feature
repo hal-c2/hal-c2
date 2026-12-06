@@ -45,6 +45,14 @@ Feature: Provider instance settings come from the provider plugin's manifest
     And the saved settings are as they were
 
   @mc
+  Scenario: A held value the manifest refuses holds no other change back
+    Given the provider plugin "acme" declares a binary path with a placeholder, a secret API key, and a sign-in method choice
+    And an "acme" instance was saved before the manifest offered its sign-in methods, with one it does not offer
+    When the user changes an unrelated setting
+    Then the save succeeds
+    And the held sign-in method is still in the saved settings
+
+  @mc
   Scenario: Instance settings the manifest does not declare are kept
     Given the provider plugin "acme" declares a binary path with a placeholder, a secret API key, and a sign-in method choice
     When the user saves an "acme" instance with a setting from a newer plugin version
