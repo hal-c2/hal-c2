@@ -446,50 +446,23 @@ defmodule HalC2.Flows.Nodes.GitHub do
   end
 
   @doc """
-  The keys besides its own an event the node heard under `arm_id` fires under
-  (`HalC2.Flows.Live.fire/2`), with `taken?` saying which keys already have a run.
-
-  GitHub reports each label an item is opened with as put on, one to four
-  seconds after the opening, and nothing in that event tells it from a label put
-  on just after. So an opening this node hears leaves a mark of each label its
-  item carried when it was read, the first time it is taken only, and a label
-  put on within four seconds of the opening answers the opening's run only when
-  the opening carried it; any other is its own. Each label answers the opening
-  once: it leaves a claim, and the same label taken off and put on again starts
-  its own run. A node that did not hear the opening (it hears only labels, or
-  was armed after it) has no marks, so each label is its own; marks are its arm's,
-  so a node armed again, the flow turned off and on, hears a label as its own too.
+  For a label put on within `@opening_s` of its item opening, the key of that
+  opening (`key/3`), else nil. GitHub reports each label an item is opened with as
+  put on, one to four seconds after the opening, and nothing in that event tells it
+  from a label put on just after. So such a label is part of the opening for a node
+  whose opening started a run, and that run is its run (`HalC2.Flows.GitHubPoll`);
+  for any other node (one that hears only labels, was armed after the opening, or
+  did not hear it for its label) it is its own.
 
   The window is a trade-off. A label someone puts on within four seconds of the
-  opening, and still on the item when it is read, folds into the opening's run;
-  a label set at the opening that lands later than four seconds (none of 160
-  sampled did; one took four) starts a second run. The window is kept as narrow as
-  the openings GitHub reports allow, erring towards a run too many rather than
-  one quietly lost.
+  opening joins the opening's run; a label set at the opening that lands later than
+  four seconds (none of 160 sampled did; one took four) starts a second run.
   """
-  def also(node_id, repo, %{"kind" => "opened", "number" => number} = event, arm_id, taken?) do
-    base = base(node_id, repo, number)
-
-    if taken?.(base <> ":opened"),
-      do: [],
-      else: for(label <- event["item"]["labels"] || [], do: mark(base, arm_id, label))
+  def opening_key(node_id, repo, %{"kind" => "labelled"} = event) do
+    if at_opening?(event), do: key(node_id, repo, %{event | "kind" => "opened"})
   end
 
-  def also(node_id, repo, %{"kind" => "labelled", "number" => number} = event, arm_id, taken?) do
-    base = base(node_id, repo, number)
-    label = event["label"]
-    claim = base <> ":opening:" <> to_string(label)
-
-    if at_opening?(event) and taken?.(mark(base, arm_id, label)) and not taken?.(claim),
-      do: [base <> ":opened", claim],
-      else: []
-  end
-
-  def also(_node_id, _repo, _event, _arm_id, _taken?), do: []
-
-  defp mark(base, arm_id, label), do: Enum.join([base, "with", arm_id, label], ":")
-
-  defp base(node_id, repo, number), do: Enum.join(["github", node_id, repo["key"], number], ":")
+  def opening_key(_node_id, _repo, _event), do: nil
 
   @doc "The event in one line a person reads, as the run records and `text` gives."
   def text(%{"kind" => kind, "item" => item} = event) do

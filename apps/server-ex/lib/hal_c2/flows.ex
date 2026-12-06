@@ -65,7 +65,8 @@ defmodule HalC2.Flows do
   @doc """
   Turns a flow on or off. On, its `HalC2.Flows.Live` starts and arms its triggers; off,
   that cancels its run, drops what waited, disarms and stops. A flow whose Live cannot
-  start is left off, and says why.
+  start stays on and says why (`triggerError`), and the GitHub poller starts it again
+  each round (`HalC2.Flows.GitHubPoll`).
   """
   def set_enabled(id, enabled) when is_boolean(enabled) do
     with {:ok, flow} <- update_flow(id, &switch(&1, enabled)) do
@@ -76,14 +77,10 @@ defmodule HalC2.Flows do
       if enabled do
         HalC2.ScheduledTasks.refresh_flow(id)
 
-        case Live.sync(id) do
-          :ok ->
-            {:ok, flow}
-
-          {:error, _message} = error ->
-            set_enabled(id, false)
-            error
-        end
+        with {:error, message} <- Live.sync(id),
+             {:ok, shown} <- set_trigger_error(id, message),
+             do: {:ok, shown},
+             else: (_ -> {:ok, flow})
       else
         Live.sync(id)
         HalC2.ScheduledTasks.refresh_flow(id)
@@ -930,8 +927,8 @@ defmodule HalC2.Flows do
 
     # The running plugins' flows, and every flow's hold, before any is armed.
     Shipped.refresh()
-    # A flow that cannot start leaves the rest to start; the GitHub poller wakes it
-    # again and shows why on the flow.
+    # A flow that cannot start leaves the rest to start; the GitHub poller starts
+    # every flow that is on without a Live again, and shows why on the flow.
     for flow <- list(), flow["enabled"] do
       try do
         Live.ensure(flow["id"])

@@ -115,15 +115,16 @@ defmodule HalC2.Flows.Live do
   is, and otherwise stopped as `stop/1` does. It is decided in the Live, started if
   need be, so a flow turned off and on again at once ends as the last turn left it,
   however their calls cross: the arm records are only ever written and dropped there.
-  Answers `{:error, message}` when the flow is on and no Live armed it in time.
-
-  Nothing outside a Live drops an arm record here: an off flow whose Live could
-  not start keeps its records until a Live does (the GitHub poller wakes one
-  each round), as a drop here could cross a turning on and take its arms.
+  A Live busy past the wait arms once it is free. Answers `{:error, message}` when the
+  flow is on and its Live could not start or stopped before arming it; the GitHub
+  poller starts it again each round (`HalC2.Flows.GitHubPoll`).
   """
   def sync(flow_id) do
     live_call(flow_id, :sync, Application.get_env(:hal_c2, :flow_live_sync_ms, 5_000))
   catch
+    :exit, {:timeout, _} ->
+      :ok
+
     :exit, reason ->
       if Flows.get(flow_id)["enabled"] == true,
         do: {:error, not_armed(reason)},
@@ -132,11 +133,8 @@ defmodule HalC2.Flows.Live do
 
   defp not_armed({:not_started, message}), do: message
 
-  # Busy: it arms once it is free, but a Live that goes down first arms nothing.
-  defp not_armed({:timeout, _}),
-    do: "The flow could not start: it did not answer in time. Try turning it on again."
-
-  defp not_armed(reason), do: "The flow could not start: " <> Exception.format_exit(reason)
+  defp not_armed(_reason),
+    do: "The flow could not start: it stopped before its triggers were armed. HAL-C2 tries again."
 
   @doc "Arms the flow's triggers again after its nodes changed."
   def rearm(flow_id) do
@@ -155,10 +153,8 @@ defmodule HalC2.Flows.Live do
 
   A GitHub trigger also carries the `arm` it was heard under (`armed/1`): one its node
   no longer holds (the node now watches another repository, has other settings, or
-  was armed again) is refused with `{:error, :rearmed}`. It may carry `also` keys:
-  it answers the run its key or any of them started, and otherwise starts one, and
-  each becomes a receipt of the run it answers, so a later trigger under one of them
-  answers that run rather than starting another.
+  was armed again), or heard before this Live armed the flow's latest turning on, is
+  refused with `{:error, :rearmed}` unless its key already started a run.
   """
   def fire(flow_id, trigger), do: live_call(flow_id, {:fire, trigger, false}, 5_000)
 
@@ -210,9 +206,9 @@ defmodule HalC2.Flows.Live do
     end
   end
 
-  defp put_receipt(flow_id, key, run_id) do
+  defp put_receipt(meta, run_id) do
     at = GitHubEvents.unix(GitHubPoll.now())
-    Store.put_meta(receipt_prefix(flow_id) <> key, JSON.encode!(%{"run" => run_id, "at" => at}))
+    Store.put_meta(meta, JSON.encode!(%{"run" => run_id, "at" => at}))
   end
 
   def arm_prefix(flow_id), do: "flow-github-arm:#{flow_id}:"
@@ -280,17 +276,18 @@ defmodule HalC2.Flows.Live do
   end
 
   def handle_call({:fire, trigger, wait?}, from, state) do
-    keys = [trigger.key | Map.get(trigger, :also, [])]
+    receipt = receipt_prefix(state.flow_id) <> trigger.key
+    flow = Flows.get(state.flow_id)
+    armed = Map.get(trigger, :by_hand, false) or match?(%{"enabled" => true, "held" => nil}, flow)
 
-    armed =
-      Map.get(trigger, :by_hand, false) or
-        match?(%{"enabled" => true, "held" => nil}, Flows.get(state.flow_id))
+    # A GitHub delivery read under an arm its node no longer holds, or before this
+    # Live armed the flow's latest turning on, waits for the poller to read it anew.
+    stale? =
+      Map.has_key?(trigger, :arm) and
+        (state.github[trigger.node_id] != trigger.arm or state.armed != (flow || %{})["enabledId"])
 
-    stale? = Map.has_key?(trigger, :arm) and state.github[trigger.node_id] != trigger.arm
-
-    case Enum.find_value(keys, &receipt(state.flow_id, &1)) do
+    case receipt_run(Store.meta(Store.path(), receipt)) do
       run_id when is_binary(run_id) ->
-        receipts(state.flow_id, keys, run_id)
         {:reply, {:ok, run_id}, state} |> idle()
 
       nil when stale? ->
@@ -312,7 +309,7 @@ defmodule HalC2.Flows.Live do
               queue(state, trigger, waiters)
           end
 
-        receipts(state.flow_id, keys, run_id)
+        put_receipt(receipt, run_id)
         state = next(state)
         if wait?, do: {:noreply, state}, else: {:reply, {:ok, run_id}, state}
     end
@@ -347,11 +344,6 @@ defmodule HalC2.Flows.Live do
   end
 
   def handle_info(_message, state), do: {:noreply, state}
-
-  # Each of a trigger's keys that has no receipt yet becomes one of `run_id`.
-  defp receipts(flow_id, keys, run_id) do
-    for key <- keys, receipt(flow_id, key) == nil, do: put_receipt(flow_id, key, run_id)
-  end
 
   # A Live that crashes stops its run's task and ends its runs, rather than leave them to
   # look as if they were going. A stop it chose ended them already, and the runs of one

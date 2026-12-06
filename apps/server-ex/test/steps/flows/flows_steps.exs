@@ -872,19 +872,20 @@ defmodule HalC2.Steps.Flows.Flows do
   defp fake_answer(%{fail: fail} = state, _repo, _endpoint) when is_binary(fail),
     do: {{:error, fail}, state}
 
-  # Each feed lists the rows changed at or after `since`, oldest change first,
-  # all on one page; an item's issue events are oldest first.
+  # Each feed lists the rows changed after `since`, as GitHub does, oldest change
+  # first as the look must ask, all on one page; an item's issue events are oldest
+  # first.
   defp fake_answer(state, repo, endpoint) do
     [path | query] = String.split(endpoint, "?", parts: 2)
+    query = URI.decode_query(hd(query ++ [""]))
 
-    {:ok, since, _} =
-      DateTime.from_iso8601(
-        URI.decode_query(hd(query ++ [""]))["since"] || "1970-01-01T00:00:00Z"
-      )
+    {:ok, since, _} = DateTime.from_iso8601(query["since"] || "1970-01-01T00:00:00Z")
 
     changed = fn rows ->
+      {"updated", "asc"} = {query["sort"], query["direction"]}
+
       rows
-      |> Enum.filter(&(&1["updated_at"] >= DateTime.to_iso8601(since)))
+      |> Enum.filter(&(&1["updated_at"] > DateTime.to_iso8601(since)))
       |> Enum.sort_by(&{&1["updated_at"], &1["id"] || &1["number"]})
     end
 

@@ -15,8 +15,11 @@ defmodule HalC2.FlowGitHubPropTest do
   cursor, so everything since the earliest arm is delivered again, runs long
   pruned among it; a flow turned off and on within one second, or while its
   process is busy, armed only once the clock has moved past something that
-  happened after it was turned on; comments deleted while a look pages through
-  them; and the clock jumping past the poller's overlap.
+  happened after it was turned on; a flow turned on while its process cannot
+  start, which stays on and starts on a later look; an item opened with a label
+  GitHub reports a few seconds after the opening, which starts no run of its
+  own; comments deleted while a look pages through them; and the clock jumping
+  past the poller's overlap.
 
   The model keeps, for each flow, the spans it was on, apart from the arm
   records the code keeps. After every command:
@@ -43,7 +46,8 @@ defmodule HalC2.FlowGitHubPropTest do
   @flows ~w(a b)
   @start 1_767_225_600
   # Every command moves the clock this far first: no two happenings share a
-  # second, and no label comes within the four seconds an opening's labels do.
+  # second, and no label but one an item opened with (`open_labelled/1`) comes
+  # within the four seconds an opening's labels do.
   @tick 11
   @per_page 1
   # A look reads five pages of rows it had not read, a row a page: a settle
@@ -127,8 +131,8 @@ defmodule HalC2.FlowGitHubPropTest do
 
   defp at(seconds), do: DateTime.from_unix!(seconds) |> DateTime.to_iso8601()
 
-  # The two feeds as GitHub sorts and filters them (changed at or after `since`,
-  # oldest change first) and an item's issue events (oldest first), `per_page`
+  # The two feeds as GitHub sorts and filters them (changed after `since`, oldest
+  # change first, as the look must ask) and an item's issue events (oldest first), `per_page`
   # at a time, with an ETag per page; and an issue on its own.
   defp answer(repo, endpoint, etag) do
     answer = answer_now(repo, endpoint, etag)
@@ -139,7 +143,7 @@ defmodule HalC2.FlowGitHubPropTest do
          {:ok, [_ | _] = rows, _tag} <- answer,
          true <- length(rows) == @per_page,
          %{"since" => since} <- URI.decode_query(URI.parse(endpoint).query),
-         true <- GitHubEvents.unix(List.last(rows)["updated_at"]) == GitHubEvents.unix(since),
+         true <- GitHubEvents.unix(List.last(rows)["updated_at"]) == GitHubEvents.unix(since) + 1,
          do: Agent.update(__MODULE__.GitHub, &delete_held/1)
 
     answer
@@ -154,13 +158,13 @@ defmodule HalC2.FlowGitHubPropTest do
     rows =
       cond do
         String.ends_with?(path, "/issues/comments") ->
-          changed(state.comments, since, & &1["id"])
+          changed(query, state.comments, since, & &1["id"])
 
         match = Regex.run(~r{/issues/(\d+)/events$}, path) ->
           state.events[String.to_integer(Enum.at(match, 1))] || []
 
         String.ends_with?(path, "/issues") ->
-          changed(Map.values(state.items), since, & &1["number"])
+          changed(query, Map.values(state.items), since, & &1["number"])
 
         match = Regex.run(~r{/issues/(\d+)$}, path) ->
           {:item, state.items[String.to_integer(List.last(match))]}
@@ -179,9 +183,11 @@ defmodule HalC2.FlowGitHubPropTest do
     end
   end
 
-  defp changed(rows, since, id) do
+  defp changed(query, rows, since, id) do
+    {"updated", "asc"} = {query["sort"], query["direction"]}
+
     rows
-    |> Enum.filter(&(since == nil or GitHubEvents.unix(&1["updated_at"]) >= since))
+    |> Enum.filter(&(since == nil or GitHubEvents.unix(&1["updated_at"]) > since))
     |> Enum.sort_by(&{GitHubEvents.unix(&1["updated_at"]), id.(&1)})
   end
 
@@ -210,13 +216,20 @@ defmodule HalC2.FlowGitHubPropTest do
     frequency(
       [
         {4, {:call, __MODULE__, :open, []}},
+        {1, {:call, __MODULE__, :open_labelled, [choose(1, 4)]}},
         {3, {:call, __MODULE__, :look, []}},
         {1, {:call, __MODULE__, :settle, []}},
         {1, {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, :rewind, []}},
         {1, {:call, __MODULE__, :wait, []}}
       ] ++
-        if(off == [], do: [], else: [{2, {:call, __MODULE__, :turn_on, [oneof(off)]}}]) ++
+        if(off == [],
+          do: [],
+          else: [
+            {2, {:call, __MODULE__, :turn_on, [oneof(off)]}},
+            {1, {:call, __MODULE__, :turn_on_failing, [oneof(off)]}}
+          ]
+        ) ++
         if(on == [],
           do: [],
           else: [
@@ -249,7 +262,8 @@ defmodule HalC2.FlowGitHubPropTest do
     )
   end
 
-  def precondition(state, {:call, _, :turn_on, [flow]}), do: not on?(state, flow)
+  def precondition(state, {:call, _, fun, [flow]}) when fun in [:turn_on, :turn_on_failing],
+    do: not on?(state, flow)
 
   def precondition(state, {:call, _, fun, [flow]})
       when fun in [:turn_off, :bounce, :late_bounce],
@@ -289,12 +303,19 @@ defmodule HalC2.FlowGitHubPropTest do
     }
   end
 
-  defp happen(state, {:call, _, :turn_on, [flow]}),
+  defp happen(state, {:call, _, fun, [flow]}) when fun in [:turn_on, :turn_on_failing],
     do: update_in(state.spans[flow], &[{state.clock, nil} | &1])
 
   defp happen(state, {:call, _, :turn_off, [flow]}) do
     [{from, nil} | rest] = state.spans[flow]
     put_in(state.spans[flow], [{from, state.clock} | rest])
+  end
+
+  # Its label is part of the opening: a flow on hears the opening, and one off
+  # is off for the label too.
+  defp happen(state, {:call, _, :open_labelled, [_after_s]}) do
+    state = happen(state, {:call, nil, :open, []})
+    %{state | ids: state.ids + 1}
   end
 
   defp happen(state, {:call, _, :open, []}) do
@@ -410,6 +431,36 @@ defmodule HalC2.FlowGitHubPropTest do
     heard()
   end
 
+  # Turned on while its process cannot start: it stays on, and a later look's
+  # wake starts it.
+  def turn_on_failing(flow) do
+    tick()
+    id = flow_id(flow)
+
+    with [{live, _}] <- Registry.lookup(HalC2.Flows.Registry, id) do
+      ref = Process.monitor(live)
+      Process.exit(live, :kill)
+
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      end
+    end
+
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(id)]})
+    {:ok, %{"enabled" => true}} = Flows.set_enabled(id, true)
+    Application.delete_env(:hal_c2, :streams_hook)
+    heard()
+  end
+
+  @doc false
+  def fail(stream, :ensured, stream) do
+    if Process.get(:"$initial_call") == {HalC2.Flows.Live, :init, 1},
+      do: raise("the flow's stream is not there"),
+      else: :ok
+  end
+
+  def fail(_stream, _stage, _stream_id), do: :ok
+
   # Off and on again within the second.
   def bounce(flow) do
     tick()
@@ -462,7 +513,30 @@ defmodule HalC2.FlowGitHubPropTest do
     heard()
   end
 
-  defp add_item do
+  # An item opened with a label, which GitHub reports as put on `after_s` later.
+  def open_labelled(after_s) do
+    tick()
+    add_item(["bug"])
+
+    Agent.update(__MODULE__.GitHub, fn state ->
+      n = map_size(state.items)
+      id = state.ids + 1
+
+      event = %{
+        "id" => id,
+        "event" => "labeled",
+        "label" => %{"name" => "bug"},
+        "created_at" => at(state.clock + after_s)
+      }
+
+      %{state | ids: id, events: Map.put(state.events, n, [event])}
+      |> put_in([:items, n, "updated_at"], at(state.clock + after_s))
+    end)
+
+    heard()
+  end
+
+  defp add_item(labels \\ []) do
     Agent.update(__MODULE__.GitHub, fn state ->
       n = map_size(state.items) + 1
 
@@ -470,7 +544,7 @@ defmodule HalC2.FlowGitHubPropTest do
         "number" => n,
         "title" => "Thing #{n}",
         "state" => "open",
-        "labels" => [],
+        "labels" => Enum.map(labels, &%{"name" => &1}),
         "user" => %{"login" => "dana"},
         "created_at" => at(state.clock),
         "updated_at" => at(state.clock)

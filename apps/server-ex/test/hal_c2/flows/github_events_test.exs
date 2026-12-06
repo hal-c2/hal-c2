@@ -130,36 +130,25 @@ defmodule HalC2.Flows.GitHubEventsTest do
     refute GitHub.hears?(%{"label" => "bug"}, later)
   end
 
-  test "each label put on is keyed by its own id, and one its item opened with claims the opening" do
+  test "each label put on is keyed by its own id, and one within four seconds of the opening by the opening too" do
     [opened, label] =
       GitHubEvents.derive([item(1, labels: ["bug"])], [], [labelled(40, 1, "bug", 0)])
 
     base = "github:n:github.com/acme/widgets:1"
     assert GitHub.key("n", @watched, label) == base <> ":labelled:40"
-    nothing = fn _key -> false end
-    # The opening marks the labels it carried, the first time it is taken only.
-    assert GitHub.also("n", @watched, opened, "a1", nothing) == [base <> ":with:a1:bug"]
-    assert GitHub.also("n", @watched, opened, "a1", &(&1 == base <> ":opened")) == []
-    # Heard after it, as the opening carried it, the label answers its run.
-    claims = [GitHub.key("n", @watched, opened), base <> ":opening:bug"]
-    marked = &(&1 == base <> ":with:a1:bug")
-    assert GitHub.also("n", @watched, label, "a1", marked) == claims
-    # Marked under another arm (the flow turned off and on since), it is its own.
-    assert GitHub.also("n", @watched, label, "a2", marked) == []
-    # With no mark (the node did not hear the opening), it is its own.
-    assert GitHub.also("n", @watched, label, "a1", nothing) == []
-    # Put on again once claimed, it is its own.
-    claimed = &(&1 in [base <> ":with:a1:bug", base <> ":opening:bug"])
-    assert GitHub.also("n", @watched, label, "a1", claimed) == []
+    assert GitHub.opening_key("n", @watched, label) == GitHub.key("n", @watched, opened)
+    assert GitHub.opening_key("n", @watched, opened) == nil
 
-    # A label the opening did not carry is its own, however soon.
-    [docs] = GitHubEvents.derive([], [], [labelled(42, 1, "docs", 0)])
-    assert GitHub.also("n", @watched, docs, "a1", marked) == []
+    # Four seconds after the opening is at it; five is not.
+    {:ok, created, _} = DateTime.from_iso8601(label["item"]["createdAt"])
+    after_s = &%{label | "at" => created |> DateTime.add(&1) |> DateTime.to_iso8601()}
+    assert GitHub.opening_key("n", @watched, after_s.(4)) == GitHub.key("n", @watched, opened)
+    assert GitHub.opening_key("n", @watched, after_s.(5)) == nil
 
-    # A label put on later is its own happening.
+    # A label put on later is its own happening alone.
     [later] = GitHubEvents.derive([], [], [labelled(41, 1, "bug", 9)])
     assert GitHub.key("n", @watched, later) == base <> ":labelled:41"
-    assert GitHub.also("n", @watched, later, "a1", nothing) == []
+    assert GitHub.opening_key("n", @watched, later) == nil
   end
 
   test "how often a node looks is between a minute and a week" do
