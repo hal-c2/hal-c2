@@ -488,8 +488,13 @@ defmodule HalC2.Prop.ThreadMoveCluster do
 
   @doc "The files this machine offers its moves' destinations (`HalC2.ThreadMove.read/3`)."
   def offered do
-    table = HalC2.ThreadMove.Offered
-    if :ets.whereis(table) == :undefined, do: [], else: :ets.tab2list(table)
+    if Process.whereis(HalC2.ThreadMove.Offers) == nil do
+      []
+    else
+      HalC2.ThreadMove.Offers
+      |> Registry.select([{{:"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}])
+      |> Enum.filter(fn {_path, mover, _move} -> Process.alive?(mover) end)
+    end
   end
 
   @doc """

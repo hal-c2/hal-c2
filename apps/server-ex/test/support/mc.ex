@@ -56,6 +56,15 @@ defmodule HalC2.Test.Mc do
       )
     )
 
+    # A move's offers (`HalC2.ThreadMove.read/3`), which a scenario's moves need
+    # whether or not it runs `HalC2.ThreadMove`.
+    start_supervised!(
+      Supervisor.child_spec(
+        {Registry, keys: :duplicate, name: HalC2.ThreadMove.Offers},
+        id: HalC2.ThreadMove.Offers
+      )
+    )
+
     start_supervised!(HalC2.Shell)
     start_supervised!(HalC2.Subprocess.Orphans)
     web = start_supervised!(Supervisor.child_spec(HalC2.Web, id: HalC2.Web))
@@ -99,6 +108,7 @@ defmodule HalC2.Test.Mc do
           HalC2.Web,
           HalC2.Subprocess.Orphans,
           HalC2.Shell,
+          HalC2.ThreadMove.Offers,
           HalC2.Orchestration.Delegation.Waits,
           HalC2.Streams,
           HalC2.Auth,
