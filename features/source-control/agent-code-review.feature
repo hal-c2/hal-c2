@@ -24,6 +24,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1799 (an approval binds the base and merge-base as well as the head)
 #   https://github.com/hal-c2/hal-c2/issues/2103 (a late-bound login, a recycled login's warning, a refused checkout's approval)
 #   https://github.com/hal-c2/hal-c2/issues/1860 (a review's checkout larger than OpenShell queues of one command's input)
+#   https://github.com/hal-c2/hal-c2/issues/1634 (checkouts no review owns are swept; a merged or closed pull request's checkout goes)
 #   apps/server-ex/lib/hal_c2/open_shell/client.ex (write_file/5: a file put in a sandbox in pieces)
 #   apps/server-ex/lib/hal_c2/mcp.ex (a plugin's thread kept to that plugin's tools)
 #   The user's cluster of a Linux MC with Podman and a Mac with no container runtime: the Mac's reviews that need a sandbox go to the Linux MC
@@ -179,6 +180,13 @@ Feature: Agent code review
       And the task that task delegated is cancelled and its agent is gone
       And the replaced thread is not woken
       And the replaced thread's checkout is removed
+
+    @mc
+    Scenario: A merged pull request's review keeps no checkout
+      Given the review of #12 is waiting to be published
+      When #12 is merged on GitHub
+      And "code-review" looks at "acme/api" again
+      Then no checkout of #12 is left
 
     @mc
     Scenario: A report from a replaced thread is refused with a reason that names the replacement
