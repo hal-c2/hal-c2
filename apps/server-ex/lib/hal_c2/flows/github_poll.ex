@@ -651,8 +651,9 @@ defmodule HalC2.Flows.GitHubPoll do
   defp put(issues, fields), do: %{issues | next: Map.merge(issues.next, fields)}
 
   # The pending items' labels at or after each one's floor, until the pages run out:
-  # `{labels, what is left, the first failure}` (`labels/4`). An item GitHub has no
-  # more is dropped.
+  # `{labels, what is left, the first failure}` (`labels/4`). GitHub answers an item
+  # gone and a repository this sign-in no longer sees alike, so an item it has no more
+  # is dropped only once the repository answers.
   defp scan(_repo, _item, todo, left, {found, kept, missed}) when todo == [] or left <= 0,
     do: {found, kept ++ todo, missed}
 
@@ -668,15 +669,17 @@ defmodule HalC2.Flows.GitHubPoll do
         kept = if next, do: kept ++ [[number, next, floor]], else: kept
         scan(repo, item, rest, left - asked, {found ++ labels, kept, missed})
 
-      {:error, @not_found, asked} ->
-        scan(repo, item, rest, left - asked, {found, kept, missed})
-
       {:error, reason, asked} ->
-        missed =
-          missed ||
-            "Could not read ##{number} in #{repo["owner"]}/#{repo["name"]} on GitHub: #{reason}"
+        if reason == @not_found and
+             match?({:ok, %{}, _}, api(repo, "repos/#{repo["owner"]}/#{repo["name"]}", nil)) do
+          scan(repo, item, rest, left - asked - 1, {found, kept, missed})
+        else
+          missed =
+            missed ||
+              "Could not read ##{number} in #{repo["owner"]}/#{repo["name"]} on GitHub: #{reason}"
 
-        scan(repo, item, rest, left - asked, {found, kept ++ [entry], missed})
+          scan(repo, item, rest, left - asked, {found, kept ++ [entry], missed})
+        end
     end
   end
 

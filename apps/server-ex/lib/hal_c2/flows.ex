@@ -230,13 +230,16 @@ defmodule HalC2.Flows do
   again, so the edit that settles it lets the flow run (`HalC2.Flows.Shipped.settle/1`).
   """
   def transact(flow_id, fun) when is_binary(flow_id) do
+    # Taken before the commit, so a node it binds hears from no later (`Live.bind/3`).
+    at = HalC2.Flows.GitHubPoll.now()
+
     reply =
       Streams.transact(stream_id(flow_id), :flow, fn state ->
         if get(flow_id), do: fun.(state), else: {[], not_found(flow_id)}
       end)
 
     with {:ok, result} <- reply do
-      Live.bind(flow_id, result)
+      Live.bind(flow_id, result, at)
 
       case get(flow_id)["held"] do
         %{"code" => code} when code != "awaitingGrant" -> Shipped.settle(flow_id)
@@ -731,13 +734,13 @@ defmodule HalC2.Flows do
   sees it; unlike a hold the flow stays armed, ready for the poll that
   clears it. A flow that is gone is left alone, and one turned off (which
   cleared it) is not given one by a poll that read it as it went off; given
-  the `enabledId` of the turning on it is about, nor is one turned on again
-  since.
+  the `enabledId` of the turning on it is about, one turned on again since is
+  neither given one nor cleared.
   """
   def set_trigger_error(id, message, enabled_id \\ nil) do
     put = fn flow ->
-      if message != nil and
-           (flow["enabled"] != true or (enabled_id != nil and flow["enabledId"] != enabled_id)),
+      if (enabled_id != nil and flow["enabledId"] != enabled_id) or
+           (message != nil and flow["enabled"] != true),
          do: flow,
          else: Map.put(flow, "triggerError", message)
     end

@@ -15,7 +15,7 @@ defmodule HalC2.Flows.Live do
   starts the flow. A flow turned on hears from when it was (`enabledAt`), however
   late its Live arms it; a node added, pointed elsewhere or let go of a hold after
   its Live armed the flow hears from then, and one added or pointed elsewhere
-  before, from then too (`bind/2`). A Live stopping drops only the
+  before, from then too (`bind/3`). A Live stopping drops only the
   records of its own arms, so one a Live started after it wrote stays. A schedule's
   record stays
   when the flow goes off, turned off with it, so its next run and run history — what
@@ -127,9 +127,13 @@ defmodule HalC2.Flows.Live do
       :ok
 
     :exit, reason ->
-      if Flows.get(flow_id)["enabled"] == true,
-        do: {:error, not_armed(reason)},
-        else: disable_timers(flow_id)
+      if Flows.get(flow_id)["enabled"] == true do
+        {:error, not_armed(reason)}
+      else
+        # A flow turned on meanwhile has its timers armed again after these writes.
+        disable_timers(flow_id)
+        if Flows.get(flow_id)["enabled"] == true, do: rearm(flow_id), else: :ok
+      end
   end
 
   defp not_armed({:not_started, message}), do: message
@@ -222,24 +226,24 @@ defmodule HalC2.Flows.Live do
   def bound_prefix(flow_id), do: "flow-github-bound:#{flow_id}:"
 
   @doc """
-  Notes when a GitHub node just committed (`HalC2.Flows.transact/2`) began watching
-  its repository, when it watched another or none: arming it anew hears from no
-  earlier, however late its Live gets to it.
+  Notes that a GitHub node just committed (`HalC2.Flows.transact/2`) began watching
+  its repository at `at`, taken before the commit, when it watched another or none:
+  arming it anew hears from no earlier, however late its Live gets to it.
   """
-  def bind(flow_id, %{"type" => "trigger.github", "id" => node_id} = node) do
+  def bind(flow_id, %{"type" => "trigger.github", "id" => node_id} = node, at) do
     key = Nodes.GitHub.repository(node["config"] || %{})["key"]
 
     if key != nil and bound(flow_id, node_id, key) == nil,
       do:
         Store.put_meta(
           bound_prefix(flow_id) <> node_id,
-          JSON.encode!(%{"key" => key, "at" => GitHubPoll.now()})
+          JSON.encode!(%{"key" => key, "at" => at})
         )
 
     :ok
   end
 
-  def bind(_flow_id, _result), do: :ok
+  def bind(_flow_id, _result, _at), do: :ok
 
   defp bound(flow_id, node_id, key) do
     with text when is_binary(text) <- Store.meta(Store.path(), bound_prefix(flow_id) <> node_id),
@@ -661,8 +665,10 @@ defmodule HalC2.Flows.Live do
         {node["id"], arm}
       end
 
-    for {meta, _} <- Store.metas(Store.path(), arm_prefix(state.flow_id)),
-        not Map.has_key?(github, String.replace_prefix(meta, arm_prefix(state.flow_id), "")),
+    # A node that watches nothing now, or is gone, keeps no arm or binding.
+    for prefix <- [arm_prefix(state.flow_id), bound_prefix(state.flow_id)],
+        {meta, _} <- Store.metas(Store.path(), prefix),
+        not Map.has_key?(github, String.replace_prefix(meta, prefix, "")),
         do: Store.delete_meta(meta)
 
     # Kept for the next Live, so one started after a crash knows its turning on armed.

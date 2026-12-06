@@ -558,6 +558,49 @@ defmodule HalC2.ScheduledTasksFlowsTest do
              Enum.filter(ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == "t1"))
   end
 
+  # Regression: a sync whose Live could not start read its flow off, and turned off
+  # the timers of the flow a turning on had armed since.
+  test "a failed sync of a flow turned off leaves on the timers of one turned on since",
+       %{dir: dir} do
+    start_mc(dir)
+    on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Hourly",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+        "projectId" => "p1"
+      })
+
+    assert [%{"enabled" => true}] = await_flow_tasks("t1", 1)
+    {:ok, _} = Flows.set_enabled("t1", false)
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id("t1")]})
+
+    # The sync reads the flow off, and waits there while it is turned on.
+    index = Streams.ensure(Flows.index())
+    :ok = :sys.suspend(index)
+    sync = Task.async(fn -> receive(do: (:go -> Flows.Live.sync("t1"))) end)
+    :erlang.trace(sync.pid, true, [:send])
+    send(sync.pid, :go)
+    assert_receive {:trace, _, :send, {:"$gen_call", _, _}, ^index}, @wait
+    true = :erlang.suspend_process(sync.pid)
+    :erlang.trace(sync.pid, false, [:send])
+    :ok = :sys.resume(index)
+
+    Application.delete_env(:hal_c2, :streams_hook)
+    {:ok, %{"enabled" => true}} = Flows.set_enabled("t1", true)
+    assert [%{"enabled" => true}] = await_flow_tasks("t1", 1)
+
+    true = :erlang.resume_process(sync.pid)
+    Task.await(sync, @wait)
+
+    assert [%{"enabled" => true}] =
+             Enum.filter(ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == "t1"))
+  end
+
   # The task `id` as the watchers were next told it, once `settled`, without asking
   # for the list.
   defp await_told(id, settled) do

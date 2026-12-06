@@ -25,7 +25,9 @@ defmodule HalC2.FlowGitHubPropTest do
   time as the next look reads the held second again; comments GitHub shows in a
   second already read, at or behind the cursor; a node pointed at another
   repository and back, or at the same one spelled in another case (which keeps
-  what it hears); and the clock jumping past the poller's overlap.
+  what it hears); the repository going out of sight of the sign-in during a
+  look, once its feeds have answered (GitHub then answers its items as gone);
+  and the clock jumping past the poller's overlap.
 
   The model keeps, for each flow, the spans it listened (on and pointed at the
   repository), apart from the arm records the code keeps. After every command:
@@ -106,7 +108,8 @@ defmodule HalC2.FlowGitHubPropTest do
                  events: %{},
                  ids: 0,
                  paged: nil,
-                 deleting: nil
+                 deleting: nil,
+                 hidden: false
                }
              end,
              [name: __MODULE__.GitHub]
@@ -147,7 +150,11 @@ defmodule HalC2.FlowGitHubPropTest do
   # change first, as the look must ask) and an item's issue events (oldest first), `per_page`
   # at a time, with an ETag per page; and an issue on its own.
   defp answer(repo, endpoint, etag) do
-    answer = answer_now(repo, endpoint, etag)
+    answer =
+      if github(& &1.hidden) and not String.contains?(endpoint, "sort=updated"),
+        do:
+          {:error, "GitHub has no such repository, or this machine's gh sign-in cannot see it."},
+        else: answer_now(repo, endpoint, etag)
 
     # Each delete `look_deleting/3` holds goes once a look is to ask the next page
     # of one second's comments: after a full page all changed at the second asked.
@@ -244,6 +251,7 @@ defmodule HalC2.FlowGitHubPropTest do
         {4, {:call, __MODULE__, :open, []}},
         {1, {:call, __MODULE__, :open_labelled, [choose(1, 4)]}},
         {3, {:call, __MODULE__, :look, []}},
+        {1, {:call, __MODULE__, :look_hidden, []}},
         {1, {:call, __MODULE__, :settle, []}},
         {1, {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, :rewind, []}},
@@ -872,6 +880,16 @@ defmodule HalC2.FlowGitHubPropTest do
   def look do
     tick()
     :ok = GitHubPoll.poll_now()
+    heard()
+  end
+
+  # A look whose feeds answer, and then nothing else: the repository is out of
+  # sight of the sign-in for the rest of it.
+  def look_hidden do
+    tick()
+    Agent.update(__MODULE__.GitHub, &%{&1 | hidden: true})
+    :ok = GitHubPoll.poll_now()
+    Agent.update(__MODULE__.GitHub, &%{&1 | hidden: false})
     heard()
   end
 

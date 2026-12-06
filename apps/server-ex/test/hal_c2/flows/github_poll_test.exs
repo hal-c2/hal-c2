@@ -73,10 +73,17 @@ defmodule HalC2.Flows.GitHubPollTest do
 
   # The repository as GitHub answers it: its issues and pull requests, its
   # comments, each item's issue events by number, and items asked for one at a
-  # time that the issues do not hold, or an error for one; and the asks GitHub
-  # fails, `{what, page}` as `ask/1` reads them.
+  # time that the issues do not hold, or an error for one; the asks GitHub
+  # fails, `{what, page}` as `ask/1` reads them; and what it answers not found,
+  # the repository itself (`:repository`) among them.
   defp world(world),
-    do: Map.merge(%{issues: [], comments: [], events: %{}, items: %{}, failing: []}, world)
+    do:
+      Map.merge(
+        %{issues: [], comments: [], events: %{}, items: %{}, failing: [], gone: []},
+        world
+      )
+
+  @not_found "GitHub has no such repository, or this machine's gh sign-in cannot see it."
 
   # Each feed lists the rows changed after `since`, as GitHub documents it, oldest
   # change first, and every answer carries the ETag of what it lists: asked with
@@ -84,13 +91,18 @@ defmodule HalC2.Flows.GitHubPollTest do
   defp answer(world, endpoint, etag) do
     {what, page, _} = ask(endpoint)
 
-    if {what, page} in world.failing,
-      do: {:error, "GitHub failed"},
-      else: answer_now(world, endpoint, etag)
+    cond do
+      what in world.gone -> {:error, @not_found}
+      {what, page} in world.failing -> {:error, "GitHub failed"}
+      true -> answer_now(world, endpoint, etag)
+    end
   end
 
   defp answer_now(world, endpoint, etag) do
     case ask(endpoint) do
+      {:repository, _, _} ->
+        {:ok, %{"full_name" => @repo}}
+
       {:issues, page, since} ->
         world.issues |> changed_since(since, & &1["number"]) |> paged(page, etag)
 
@@ -156,6 +168,9 @@ defmodule HalC2.Flows.GitHubPollTest do
 
         match = Regex.run(~r{/issues/(\d+)$}, path) ->
           {:issue, String.to_integer(List.last(match))}
+
+        Regex.match?(~r{^repos/[^/]+/[^/]+$}, path) ->
+          :repository
       end
 
     {what, String.to_integer(query["page"] || "1"), since}
@@ -2073,5 +2088,127 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     assert shown["triggerError"] == nil
     assert Flows.get(flow_id)["triggerError"] == nil
+  end
+
+  # Regression: a look that cleared its flow's trigger error cleared it for a
+  # turning on after the one it looked under.
+  test "a trigger error of a later turning on is not cleared by an earlier one" do
+    flow_id = flow(%{})
+    earlier = Flows.get(flow_id)["enabledId"]
+    {:ok, _} = Flows.set_enabled(flow_id, false)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    now = Flows.get(flow_id)["enabledId"]
+    {:ok, _} = Flows.set_trigger_error(flow_id, "could not start", now)
+
+    Flows.set_trigger_error(flow_id, nil, earlier)
+    assert Flows.get(flow_id)["triggerError"] == "could not start"
+    Flows.set_trigger_error(flow_id, nil, now)
+    assert Flows.get(flow_id)["triggerError"] == nil
+  end
+
+  # Regression: GitHub answers an item gone and a repository this sign-in no longer
+  # sees alike, so an item waiting on its labels was dropped for good when the
+  # repository went out of sight.
+  test "an item waiting on its labels while the repository is out of sight is read once it is back",
+       %{github: github} do
+    flow_id = flow(%{"events" => ["labelled"]})
+    :ok = GitHubPoll.poll_now()
+
+    # Item 8 is the newest, so only what waits reads item 7 again.
+    issues = [item(7, [], -3600, 70), item(8, [], -3600, 870)]
+    events = %{7 => [labelled(5001, "bug", 70)]}
+    github(github, %{issues: issues, events: events})
+    hidden = [{:events, 7}, {:events, 8}, :repository]
+
+    on_ask(github, fn
+      {:comments, _, _} -> github(github, %{issues: issues, events: events, gone: hidden})
+      _ -> :ok
+    end)
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == []
+    assert Flows.get(flow_id)["triggerError"] =~ "#7"
+
+    on_ask(github, nil)
+    github(github, %{issues: issues, events: events})
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(flow_id) == [key(7, "labelled", 5001)]
+    assert Flows.get(flow_id)["triggerError"] == nil
+  end
+
+  test "an item GitHub has no more, in a repository it answers, is dropped", %{github: github} do
+    flow_id = flow(%{"events" => ["labelled"]})
+    :ok = GitHubPoll.poll_now()
+
+    github(github, %{
+      issues: [item(7, [], -3600, 70), item(8, [], -3600, 870)],
+      gone: [{:events, 7}]
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert Flows.get(flow_id)["triggerError"] == nil
+    forget(github)
+
+    :ok = GitHubPoll.poll_now()
+    assert asked(github, {:events, 7}) == []
+  end
+
+  # Regression: a node's binding took the time after its edit committed, so a Live
+  # that armed it late missed what happened while the edit committed.
+  test "a node pointed at a repository hears from before its edit committed",
+       %{github: github, clock: clock} do
+    {:ok, %{"id" => flow_id}} = Flows.create("Triage")
+    node_id = trigger(flow_id, %{"repository" => nil})
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(flow_id)]})
+    {:ok, %{"enabled" => true}} = Flows.set_enabled(flow_id, true)
+    tick(clock, 100)
+
+    # The edit's own clock reads a minute on once it has committed.
+    Application.put_env(:hal_c2, :flow_github_clock, fn ->
+      committed? =
+        Process.get(:edit) &&
+          Streams.get(Flows.stream_id(flow_id), "flowNode", node_id)["config"]["repository"] ==
+            @repo
+
+      DateTime.from_unix!(Agent.get(clock, & &1) + if(committed?, do: 60, else: 0))
+    end)
+
+    Process.put(:edit, true)
+
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => flow_id,
+        "nodeId" => node_id,
+        "config" => %{"repository" => @repo}
+      })
+
+    Process.delete(:edit)
+    tick(clock, 100)
+    github(github, %{issues: [item(1, [], 130)]})
+    Application.delete_env(:hal_c2, :streams_hook)
+    :ok = GitHubPoll.poll_now()
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(flow_id) == [key(1, "opened")]
+  end
+
+  # Regression: a node's binding outlived the node, and its pointing at nothing.
+  test "a node removed or pointed at nothing keeps no binding" do
+    flow_id = flow(%{})
+    cleared = trigger_of(flow_id)
+    removed = trigger(flow_id, %{})
+    bound = fn -> HalC2.Store.metas(HalC2.Store.path(), Flows.Live.bound_prefix(flow_id)) end
+    assert map_size(bound.()) == 2
+
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => flow_id,
+        "nodeId" => cleared,
+        "config" => %{"repository" => nil}
+      })
+
+    {:ok, _} = Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [removed]})
+    assert bound.() == %{}
   end
 end
