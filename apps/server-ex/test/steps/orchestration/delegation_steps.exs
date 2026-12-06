@@ -1798,7 +1798,12 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   # A Grok subagent whose turn ended with a shell and a subagent of its own still running.
+  # Grok is offered by its plugin alone (the built-in fallback never lists it), so the
+  # plugin host runs; a call answers only after the scan `init/1` continues into.
   defp grok_background(context, caller) do
+    Mc.ensure(HalC2.Plugins)
+    :sys.get_state(HalC2.Plugins)
+
     context =
       HalC2.Test.FakeAcp.install(context, "grok", %{"configOptions" => [@grok_models]},
         enabled: true
