@@ -26,42 +26,36 @@ defmodule HalC2.ThreadMoveTest do
 
   # A mover killed mid-transfer skips its `after`, which took its offers back: the
   # files it offered stayed readable through `read/3` with no move in flight.
-  test "a killed mover's files can no longer be read through a move", %{
-    tmp_dir: dir,
-    context: context
-  } do
-    Mc.ensure(HalC2.ThreadMove)
-    root = Path.join(dir, "shop")
-    File.mkdir_p!(root)
-    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
-    context = World.create_thread(context, "Plan", "shop")
-    id = World.thread_id(context, "Plan")
+  test "a killed mover's files can no longer be read through a move", %{tmp_dir: dir} do
     carried = Path.join(dir, "carried.txt")
     other = Path.join(dir, "other.txt")
     for path <- [carried, other], do: File.write!(path, "files")
 
     # As `transfer/6` offers what its archive carries, for this move and another.
-    :ets.insert(HalC2.ThreadMove.Offered, [{carried, "move-1"}, {other, "move-2"}])
-    mover = spawn(fn -> Process.sleep(:infinity) end)
-    :ok = GenServer.call(HalC2.ThreadMove, {:watch, mover, id, "move-1"})
+    test = self()
+
+    mover =
+      spawn(fn ->
+        {:ok, _} = Registry.register(HalC2.ThreadMove.Offers, carried, "move-1")
+        send(test, :offered)
+        Process.sleep(:infinity)
+      end)
+
+    {:ok, _} = Registry.register(HalC2.ThreadMove.Offers, other, "move-2")
+    assert_receive :offered
     assert {:ok, "files"} = HalC2.ThreadMove.read(carried, 0, 5)
 
-    # A kill is a signal, not a call, and Erlang orders signals only per sender: the test
-    # learns ThreadMove has the mover's `:DOWN` by tracing what ThreadMove receives. The
-    # state call is then queued behind that `:DOWN`, so it is handled first.
-    thread_move = Process.whereis(HalC2.ThreadMove)
-    :erlang.trace(thread_move, true, [:receive, {:tracer, self()}])
+    ref = Process.monitor(mover)
     Process.exit(mover, :kill)
-    assert_receive {:trace, ^thread_move, :receive, {:DOWN, _, :process, ^mover, :killed}}, 30_000
-    :erlang.trace(thread_move, false, [:receive])
-    :sys.get_state(HalC2.ThreadMove)
+    assert_receive {:DOWN, ^ref, :process, ^mover, :killed}
 
     assert_raise ArgumentError, fn -> HalC2.ThreadMove.read(carried, 0, 5) end
     assert {:ok, "files"} = HalC2.ThreadMove.read(other, 0, 5)
   end
 
   # A restart of `HalC2.ThreadMove` alone used to empty incoming-moves and the archive
-  # scratch, taking the files of moves still staging or sending.
+  # scratch, taking the files of moves still staging or sending. Its offers went with
+  # its table too, so a sending move's destination could no longer read them (#2149).
   test "a restart of ThreadMove keeps the files of moves in flight" do
     Mc.ensure(HalC2.ThreadMove)
     staged = Path.join([HalC2.Paths.data_dir(), "incoming-moves", "move-1", "attachment"])
@@ -72,11 +66,15 @@ defmodule HalC2.ThreadMoveTest do
       File.write!(path, "x")
     end
 
+    # As `transfer/6` offers what its archive carries; this process is the mover.
+    {:ok, _} = Registry.register(HalC2.ThreadMove.Offers, bundle, "move-2")
+
     stop_supervised!(HalC2.ThreadMove)
     Mc.ensure(HalC2.ThreadMove)
 
     assert File.exists?(staged)
     assert File.exists?(bundle)
+    assert {:ok, "x"} = HalC2.ThreadMove.read(bundle, 0, 1)
   end
 
   # The process moving a thread used to leave it `moving`, read-only, when it died

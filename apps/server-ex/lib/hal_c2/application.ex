@@ -81,6 +81,8 @@ defmodule HalC2.Application do
       {Registry, keys: :unique, name: HalC2.Terminal.Registry},
       {DynamicSupervisor, name: HalC2.Terminal.Supervisor, strategy: :one_for_one},
       HalC2.Terminal.Hub,
+      # The files the moves leaving this MC carry, which their destinations may read.
+      {Registry, keys: :duplicate, name: HalC2.ThreadMove.Offers},
       # Moves a restart or a lost machine cut off are settled.
       HalC2.ThreadMove,
       {Registry, keys: :unique, name: HalC2.Vcs.Registry},

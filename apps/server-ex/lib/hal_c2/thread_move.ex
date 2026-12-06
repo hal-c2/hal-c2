@@ -41,7 +41,7 @@ defmodule HalC2.ThreadMove do
 
   alias HalC2.{Orchestration, Patch, Shell, StreamState, Streams, ThreadArchive}
 
-  @offered __MODULE__.Offered
+  @offers __MODULE__.Offers
   @active ~w(preparing starting running waiting)
   @names %{"codex" => "Codex", "claudeAgent" => "Claude", "pi" => "Pi"}
   # Free space a move leaves on the destination, beyond the thread itself.
@@ -469,7 +469,7 @@ defmodule HalC2.ThreadMove do
       catch
         kind, reason -> {:broken, {kind, reason}}
       after
-        unoffer(moving["id"])
+        unoffer(archive, moving["id"])
         ThreadArchive.discard(archive)
       end
 
@@ -831,23 +831,26 @@ defmodule HalC2.ThreadMove do
 
   # What a destination may ask `read/3` for while `move` is in flight is exactly
   # what its archive carries from disk: a cluster member must not turn a move
-  # into a read of any file on this machine (#1039).
+  # into a read of any file on this machine (#1039). The mover registers them, so
+  # they end with it however it ends, and outlive a restart of this process.
   defp offer(archive, move) do
-    if :ets.whereis(@offered) != :undefined do
-      for %{"path" => path} <- ThreadArchive.files(archive),
-          do: :ets.insert(@offered, {path, move})
-    end
+    for %{"path" => path} <- ThreadArchive.files(archive),
+        do: {:ok, _} = Registry.register(@offers, path, move)
 
     :ok
   end
 
-  defp unoffer(move) do
-    if :ets.whereis(@offered) != :undefined, do: :ets.match_delete(@offered, {:_, move})
+  defp unoffer(archive, move) do
+    for %{"path" => path} <- ThreadArchive.files(archive),
+        do: Registry.unregister_match(@offers, path, move)
+
     :ok
   end
 
+  # A mover that died is offering nothing, though the registry may not have dropped
+  # its entries yet.
   defp offered?(path),
-    do: :ets.whereis(@offered) != :undefined and :ets.lookup(@offered, path) != []
+    do: Enum.any?(Registry.lookup(@offers, path), fn {mover, _} -> Process.alive?(mover) end)
 
   @doc """
   A chunk of a file a thread leaving this MC carries; its destination asks for it.
@@ -1015,10 +1018,6 @@ defmodule HalC2.ThreadMove do
       :persistent_term.put({__MODULE__, :booted, incoming()}, true)
     end
 
-    # The files a move in flight may be asked for (`read/3`), as `{path, move}`.
-    if :ets.whereis(@offered) == :undefined,
-      do: :ets.new(@offered, [:named_table, :public, :bag, read_concurrency: true])
-
     send(self(), {:settle, :all})
     {:ok, %{after_turn: %{}, again: MapSet.new(), movers: %{}, task: nil, asked: [], queue: nil}}
   end
@@ -1073,12 +1072,10 @@ defmodule HalC2.ThreadMove do
     {:noreply, settled(state, state.asked)}
   end
 
-  # The process moving a thread died. Its transfer's `after` did not run when it was
-  # killed, so the files it offered are taken back here.
+  # The process moving a thread died.
   def handle_info({:DOWN, ref, :process, _, _}, %{movers: movers} = state)
       when is_map_key(movers, ref) do
     {{id, move}, movers} = Map.pop(movers, ref)
-    unoffer(move)
     settle_cut_off(id, move, %{state | movers: movers})
   end
 
