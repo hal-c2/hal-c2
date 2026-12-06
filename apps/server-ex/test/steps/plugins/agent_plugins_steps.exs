@@ -1586,7 +1586,9 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
 
     {_, context} = World.call!(context, "server.prepareAcpRegistryAgent", %{"agentId" => agent})
     context = AcpRegistry.add_instance(context, agent, agent)
-    assert {:ok, ^agent, HalC2.Plugins.Bundled.Acp} = HalC2.Plugins.provider(agent)
+    # The ACP registry's own plugin serves it: the package, or its bundled stand-in.
+    assert {:ok, ^agent, module} = HalC2.Plugins.provider(agent)
+    assert module in [HalC2Plugins.AcpRegistry, HalC2.Plugins.Bundled.AcpRegistry]
 
     {thread_id, context} = Turns.send_first(context, agent, "list the files")
     [_] = Turns.await_runs(thread_id, ["completed"])

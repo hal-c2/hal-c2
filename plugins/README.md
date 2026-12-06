@@ -29,6 +29,7 @@ folder to install it, or start your own from one of them.
 | [pi](pi/)                             | The Pi provider: runs the Pi coding agent you install yourself over its RPC mode, off until enabled.                                                                 | provider adapter                                              |
 | [muse](muse/)                         | The Muse Code provider: runs your Muse Code install and login over its host protocol, off until enabled.                                                             | provider adapter                                              |
 | [opencode](opencode/)                 | The OpenCode provider: runs your OpenCode install over ACP, with a server it spawns or one you name, off until enabled.                                              | provider adapter                                              |
+| [acp-registry](acp-registry/)         | Agents from the official ACP Registry: add one by its registry id and HAL-C2 installs and runs it over ACP.                                                          | provider adapter                                              |
 
 ## Writing one
 

@@ -218,6 +218,13 @@ class ProviderDriversManifest : public QObject {
                                                    QStringLiteral("serverPassword:password")}));
   }
 
+  void theAcpRegistrysPackageKeepsItsDistributionChoiceHidden() {
+    const QList<ProviderDrivers::Field> fields =
+        ProviderDrivers::formFields(QStringLiteral("acpRegistry"), packageEntry(QStringLiteral("acp-registry")));
+    QCOMPARE(keysAndControls(fields), (QStringList{QStringLiteral("agentId:text"), QStringLiteral("commandPath:text"),
+                                                   QStringLiteral("authMethodId:text")}));
+  }
+
   void theStaticTableIsOnlyTheFallback() {
     const QList<ProviderDrivers::Field> fields = ProviderDrivers::formFields(QStringLiteral("grok"), QJsonObject{});
     QCOMPARE(fields.size(), 1);

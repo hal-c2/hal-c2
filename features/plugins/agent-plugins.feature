@@ -1,7 +1,7 @@
 # Sources:
 #   docs/orchestration-v2/provider-capability-system.md (capability groups, degradation policies, adapter contract)
 #   docs/internals/providers.md (route by instance, unknown drivers)
-#   docs/user/providers-acp.md
+#   docs/user/acp-registry.md
 #   apps/server-ex/lib/hal_c2/orchestration.ex (driver_for, runtime, steerable?)
 #   apps/server-ex/lib/hal_c2/orchestration/turn_watch.ex (a turn whose process crashes)
 #   apps/server-ex/lib/hal_c2/acp.ex (built-in ACP agents, acpRegistry driver)

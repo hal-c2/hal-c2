@@ -50,6 +50,7 @@ defmodule HalC2.Plugins.Bundled do
         __MODULE__.Pi,
         __MODULE__.Muse,
         __MODULE__.OpenCode,
+        __MODULE__.AcpRegistry,
         __MODULE__.Acp
       ])
 
@@ -65,7 +66,8 @@ defmodule HalC2.Plugins.Bundled do
       __MODULE__.Antigravity,
       __MODULE__.Pi,
       __MODULE__.Muse,
-      __MODULE__.OpenCode
+      __MODULE__.OpenCode,
+      __MODULE__.AcpRegistry
     ]
 
   @doc "The ids of the bundled plugin packages, from `priv/bundled-plugins.txt`."
@@ -398,6 +400,11 @@ defmodule HalC2.Plugins.Bundled.OpenCode do
   use HalC2.Plugins.Bundled.AcpAgent, id: "opencode", runtime: HalC2.Acp.ThreadRuntime
 end
 
+defmodule HalC2.Plugins.Bundled.AcpRegistry do
+  @moduledoc "The ACP registry's stand-in for its package `plugins/acp-registry` (`HalC2.Plugins.Bundled.AcpAgent`)."
+  use HalC2.Plugins.Bundled.AcpAgent, id: "acp-registry", runtime: HalC2.Acp.ThreadRuntime
+end
+
 defmodule HalC2.Plugins.Bundled.Acp do
   @moduledoc """
   The ACP agents with no package of their own yet (`HalC2.Acp`). One with a
@@ -420,57 +427,7 @@ defmodule HalC2.Plugins.Bundled.Acp do
         "acp",
         "ACP agents",
         "acp",
-        ~w(interrupt rollback approvals plan_updates model_switching interaction_mode native_sessions sign_in)a,
-        instance_settings_by_driver: %{
-          # Each of these moves into its driver's own package in wave 2 of the
-          # plugin moves; until then the fields live here, with their driver.
-          "acpRegistry" => [
-            %{
-              key: "agentId",
-              label: "Registry agent ID",
-              type: "text",
-              description:
-                "Agent identifier from the official ACP Registry, for example 'devin'.",
-              placeholder: "devin",
-              clear_when_empty: "persist",
-              order: 0
-            },
-            %{
-              key: "commandPath",
-              label: "Executable override",
-              type: "text",
-              description:
-                "Optional local executable to use instead of installing the registry distribution. Registry arguments and environment are still applied.",
-              placeholder: "Registry default",
-              clear_when_empty: "omit",
-              order: 1
-            },
-            %{
-              key: "authMethodId",
-              label: "Authentication method",
-              type: "text",
-              description:
-                "Optional ACP authentication method ID. By default, the first agent-managed method is selected.",
-              placeholder: "auto",
-              clear_when_empty: "omit",
-              order: 2
-            },
-            %{
-              key: "distribution",
-              label: "distribution",
-              type: "choice",
-              hidden: true,
-              options: [
-                %{"value" => "auto", "label" => "auto"},
-                %{"value" => "binary", "label" => "binary"},
-                %{"value" => "npx", "label" => "npx"},
-                %{"value" => "uvx", "label" => "uvx"}
-              ]
-            },
-            Bundled.hidden("enabled", "boolean"),
-            Bundled.hidden("customModels")
-          ]
-        }
+        ~w(interrupt rollback approvals plan_updates model_switching interaction_mode native_sessions sign_in)a
       )
 
   @impl true

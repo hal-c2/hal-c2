@@ -2,7 +2,7 @@
 #   apps/server-ex/lib/hal_c2/plugins/bundled.ex (HalC2.Plugins.Bundled.AcpAgent and the stand-ins)
 #   apps/server-ex/lib/hal_c2/plugins.ex (provider/1 routes an instance to its driver's plugin)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (runtime/1 runs a bundled plugin's agent on the core engine)
-#   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for cursor, antigravity, pi, muse and opencode
+#   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for each of the six packages
 #   apps/desktop-ljos/shell/tests/hub/provider_settings.rs, apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp
 #
 # The MC scenarios run from apps/server-ex with
@@ -143,3 +143,34 @@ Feature: The ACP providers ship as plugin packages
     Given the MC reports OpenCode's instance settings from the "opencode" package
     When the user opens Settings → Providers
     Then OpenCode's form shows the fields the package declares, in their order, on the desktop and the phone
+
+  @mc @plugin-acp-registry
+  Scenario: An ACP registry agent saved before the ACP registry became a plugin keeps working
+    Given a "acpRegistry" provider instance saved before its driver became a plugin
+    When the MC starts with the bundled plugin package "acp-registry"
+    Then the instance is offered with its settings as saved
+    And a new turn on the instance starts
+
+  @mc @plugin-acp-registry
+  Scenario: With the ACP registry plugin absent, registry agents are not offered and nothing else changes
+    Given a "acpRegistry" provider instance saved before its driver became a plugin
+    And an MC with no "acp-registry" plugin
+    Then the "acpRegistry" driver is not offered as a provider
+    And a new turn on the instance is refused naming the missing provider
+    And Claude and Codex are still offered
+
+  @mc @plugin-acp-registry
+  Scenario: Turning the ACP registry plugin off stops offering registry agents and nothing else
+    Given the bundled plugin package "acp-registry"
+    When the user disables the "acp-registry" plugin
+    Then the "acpRegistry" driver is not offered as a provider
+    And Claude keeps working
+
+  # Proved by apps/desktop-ljos/shell/tests/hub/provider_settings.rs and
+  # apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp, which build the
+  # form from plugins/acp-registry/plugin.json and check the same fields in the same order.
+  @desktop @mobile @plugin-acp-registry @backlog-desktop @backlog-mobile
+  Scenario: The ACP registry's Providers form keeps its distribution choice hidden
+    Given the MC reports the ACP registry's instance settings from the "acp-registry" package
+    When the user opens Settings → Providers
+    Then the ACP registry's form shows the fields the package declares, in their order, on the desktop and the phone

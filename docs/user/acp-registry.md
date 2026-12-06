@@ -5,6 +5,13 @@ HAL-C2 can run coding agents from the official
 own models, tools, and sign-in, while HAL-C2 provides projects, threads, checkpoints, and task
 delegation.
 
+Registry agents run through the `acp-registry` plugin, which ships with HAL-C2
+and is on by default. Turning that plugin off in Settings → Plugins takes every
+registry agent out of the provider and model lists. Threads that ran on one
+stay readable, and sending in one is refused naming the missing provider until
+you turn the plugin back on or switch the thread to another provider. The
+agents you added keep their settings, so they come back as they were.
+
 Google Antigravity is available through its official `antigravity-acp` Registry entry. Add it like
 any other Registry agent; it does not need an Antigravity-specific HAL-C2 provider.
 

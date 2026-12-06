@@ -716,6 +716,22 @@ fn opencodes_package_keeps_its_server_password_secret() {
 }
 
 #[test]
+fn the_acp_registrys_package_keeps_its_distribution_choice_hidden() {
+    let (form, _card) = package_form(
+        include_str!("../../../../../plugins/acp-registry/plugin.json"),
+        "acpRegistry",
+    );
+    assert_eq!(
+        form,
+        pairs(&[
+            ("agentId", "text"),
+            ("commandPath", "text"),
+            ("authMethodId", "text"),
+        ])
+    );
+}
+
+#[test]
 fn a_visible_boolean_manifest_field_saves_as_a_json_boolean() {
     let mut grok = provider("grok", "grok");
     grok["instanceSettings"] = json!([

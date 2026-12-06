@@ -18,3 +18,4 @@ antigravity
 pi
 muse
 opencode
+acp-registry
