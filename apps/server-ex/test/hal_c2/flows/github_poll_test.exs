@@ -73,13 +73,23 @@ defmodule HalC2.Flows.GitHubPollTest do
 
   # The repository as GitHub answers it: its issues and pull requests, its
   # comments, each item's issue events by number, and items asked for one at a
-  # time that the issues do not hold, or an error for one.
-  defp world(world), do: Map.merge(%{issues: [], comments: [], events: %{}, items: %{}}, world)
+  # time that the issues do not hold, or an error for one; and the asks GitHub
+  # fails, `{what, page}` as `ask/1` reads them.
+  defp world(world),
+    do: Map.merge(%{issues: [], comments: [], events: %{}, items: %{}, failing: []}, world)
 
   # Each feed lists the rows changed after `since`, as GitHub documents it, oldest
   # change first, and every answer carries the ETag of what it lists: asked with
   # it, a 304.
   defp answer(world, endpoint, etag) do
+    {what, page, _} = ask(endpoint)
+
+    if {what, page} in world.failing,
+      do: {:error, "GitHub failed"},
+      else: answer_now(world, endpoint, etag)
+  end
+
+  defp answer_now(world, endpoint, etag) do
     case ask(endpoint) do
       {:issues, page, since} ->
         world.issues |> changed_since(since, & &1["number"]) |> paged(page, etag)
@@ -1839,5 +1849,159 @@ defmodule HalC2.Flows.GitHubPollTest do
              Enum.sort(for n <- 1..22, do: key(n, "labelled", 5000 + n))
 
     assert [_] = asked(github, {:events, 1})
+  end
+
+  # Regression: an item read again in case whose events failed on a late page
+  # counted one ask, not every page asked before it, so the next item read on
+  # past the twenty pages a look may ask.
+  test "a late page failing for an item read again counts every page asked",
+       %{github: github} do
+    per_page(2)
+    flow_id = flow(%{"events" => ["labelled"]})
+    :ok = GitHubPoll.poll_now()
+
+    issues = [item(7, [], -3600, 70), item(8, [], -3600, 70)]
+    github(github, %{issues: issues})
+    :ok = GitHubPoll.poll_now()
+
+    # The next look reads both again in case, and 7 fails on its nineteenth page.
+    long = fn n -> for i <- 1..44, do: closed(n * 1000 + i, 70) end
+
+    github(github, %{
+      issues: issues,
+      events: %{7 => long.(7), 8 => long.(8)},
+      failing: [{{:events, 7}, 19}]
+    })
+
+    forget(github)
+    :ok = GitHubPoll.poll_now()
+
+    assert length(asked(github, {:events, 7})) == 19
+    assert length(asked(github, {:events, 8})) == 1
+    assert heard(flow_id) == []
+  end
+
+  # Regression: turned off and on within the second its item opened, a node took
+  # a label put on just after as part of the opening its earlier turning on
+  # heard, as both turnings on hear from that second.
+  test "a label after a turning off and on in the opening's second starts its own run",
+       %{github: github, clock: clock} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+
+    tick(clock, 60)
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "opened")]
+
+    {:ok, _} = Flows.set_enabled(flow_id, false)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 61)],
+      events: %{1 => [labelled(5001, "bug", 61)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert Enum.sort(heard(flow_id)) == [key(1, "labelled", 5001), key(1, "opened")]
+  end
+
+  # Holds the flow's Live as it is to append a run to the flow's stream (the
+  # streams_hook stage), until the test lets it go.
+  def hold_queue(test, :ensured, _stream) do
+    {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
+
+    if Enum.any?(stack, &match?({HalC2.Flows.Live, :queue, 3, _}, &1)) do
+      send(test, {:queue_held, self()})
+
+      receive do
+        :queue_go -> :ok
+      after
+        10_000 -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  def hold_queue(_test, _stage, _stream), do: :ok
+
+  # Regression: an edit committed after the Live compared the node's settings
+  # but before it queued the run, which then ran the edited node on the payload
+  # of the repository it had left.
+  test "an edit committed as a delivery's run is queued refuses the delivery" do
+    flow_id = flow(%{})
+    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    node_id = trigger_of(flow_id)
+    stream = Flows.stream_id(flow_id)
+
+    trigger = %{
+      node_id: node_id,
+      payload: %{"kind" => "opened"},
+      key: "github:#{node_id}:x",
+      arm: :sys.get_state(live).github[node_id],
+      summary: "Opened",
+      coalesce: false
+    }
+
+    :ok = Streams.watch(stream, self())
+    assert_receive {:hal_c2_stream, _, {:live, _}}
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold_queue, [self()]})
+    fire = Task.async(fn -> HalC2.Flows.Live.fire(flow_id, trigger) end)
+    assert_receive {:queue_held, ^live}, 5_000
+    Application.delete_env(:hal_c2, :streams_hook)
+
+    # The edit commits, then waits for the held Live to arm the node again.
+    edit =
+      Task.async(fn ->
+        Flows.update_node(%{
+          "flowId" => flow_id,
+          "nodeId" => node_id,
+          "config" => %{"repository" => "acme/gadgets"}
+        })
+      end)
+
+    assert_receive {:hal_c2_stream, _, {:changed, _}}, 5_000
+    send(live, :queue_go)
+
+    assert {:error, :rearmed} = Task.await(fire)
+    {:ok, _} = Task.await(edit)
+    assert HalC2.Flows.Live.receipt(flow_id, trigger.key) == nil
+    assert heard(flow_id) == []
+  end
+
+  # Regression: a look held only seconds at or past its cursor, so one paged
+  # through behind it, where comments GitHub showed late lost one to a deletion,
+  # let a later comment move the cursor past it.
+  test "a comment shifted in a paged second behind the cursor is heard", %{github: github} do
+    per_page(2)
+    flow_id = flow(%{"events" => ["commented"]})
+    :ok = GitHubPoll.poll_now()
+
+    items = %{7 => item(7)}
+    github(github, %{comments: [comment(1000, 7, 100)], items: items})
+    :ok = GitHubPoll.poll_now()
+
+    # Shown late at 90, behind the cursor at 100: one above goes as the look
+    # pages through 90, and one comes ten minutes on.
+    late = for id <- 2001..2003, do: comment(id, 7, 90)
+    rest = tl(late) ++ [comment(1000, 7, 100), comment(4001, 7, 800)]
+    github(github, %{comments: [hd(late) | rest], items: items})
+
+    on_ask(github, fn
+      {:comments, 1, since} when since == @joined + 89 ->
+        github(github, %{comments: rest, items: items})
+
+      _ ->
+        :ok
+    end)
+
+    :ok = GitHubPoll.poll_now()
+    on_ask(github, nil)
+    refute key(7, "commented", 2003) in heard(flow_id)
+    assert key(7, "commented", 4001) in heard(flow_id)
+    :ok = GitHubPoll.poll_now()
+
+    assert key(7, "commented", 2003) in heard(flow_id)
   end
 end

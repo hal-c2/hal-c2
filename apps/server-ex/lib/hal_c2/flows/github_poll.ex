@@ -26,10 +26,12 @@ defmodule HalC2.Flows.GitHubPoll do
   next ask in a look starts from the last row's change time rather than a page
   number, so rows changed or deleted meanwhile move none past it. A page all
   changed in one second is followed by its next page, where a row deleted above
-  shifts one past unread, so a look that pages through a second holds there
-  (`held`): the next look reads that second again, with where this one took
-  events from (`from`), and holds it again while each read finds rows there the
-  last missed (`settle/4`). A look reads at most `@max_pages` pages of rows it had
+  shifts one past unread, so a look that pages through a second and finds rows
+  there no look had read holds there, behind its cursor or not: the next look
+  reads that second again, with where this one took events from (`from`), and so
+  on until a read finds nothing new there (`settle/4`). Two reads in a row that
+  each lose the same row to a deletion lose it for good, as nothing GitHub lists
+  tells. A look reads at most `@max_pages` pages of rows it had
   not read, and asks at most `@event_pages` pages of issue events, an item's long
   history included (`labels/4`), and the next carries on from where it got to.
   The items changed in the newest second a look read have their events read
@@ -230,13 +232,16 @@ defmodule HalC2.Flows.GitHubPoll do
   # Whether every node with an arm record on `key` heard the look under the arm its
   # record names now, and every node watching `key` in a flow that is on and not
   # held has one: a node armed again since, not yet armed, or whose flow could not
-  # start hears it on a later look, so the cursor waits for it.
+  # start hears it on a later look, so the cursor waits for it. Only a flow whose
+  # Live has not armed its turning on yet has its graph read for such nodes: one
+  # added after hears from when its Live arms it, past what this look read.
   defp all_heard?(key, listeners) do
     heard =
       MapSet.new(listeners, fn {flow_id, node_id, _, {_, _, id}} -> {flow_id, node_id, id} end)
 
     arms = arms()
     armed = MapSet.new(arms, fn {flow_id, node_id, k, _} -> {flow_id, node_id, k} end)
+    turned = MapSet.new(Live.armed(:turning))
 
     Enum.all?(arms, fn {flow_id, node_id, k, id} ->
       k != key or {flow_id, node_id, id} in heard
@@ -245,6 +250,7 @@ defmodule HalC2.Flows.GitHubPoll do
         for(
           flow <- Flows.list(),
           flow["enabled"] == true and flow["held"] == nil,
+          {flow["id"], flow["enabledId"]} not in turned,
           node <- Map.values(Flows.graph(Streams.state(Flows.stream_id(flow["id"]))).nodes),
           node["type"] == "trigger.github",
           Nodes.GitHub.repository(node["config"] || %{})["key"] == key,
@@ -375,18 +381,18 @@ defmodule HalC2.Flows.GitHubPoll do
   end
 
   # A label put on as its item opened is part of the opening's run, for a node
-  # whose opening started one under the turning on it is armed under: one opened
-  # before the node hears from was another's (`Nodes.GitHub.opening_key/3`).
+  # whose opening started one under the arm it is armed under now: an opening
+  # heard before the node was turned on again or changed was another arm's, even
+  # within the same second (`Nodes.GitHub.opening_key/3`).
   defp fire_all(repo, event, hearing) do
-    Enum.reduce_while(hearing, :ok, fn {flow_id, node_id, config, {_, since, _} = arm}, :ok ->
+    Enum.reduce_while(hearing, :ok, fn {flow_id, node_id, config, {_, _, id} = arm}, :ok ->
       opening = Nodes.GitHub.opening_key(node_id, repo, event)
-      heard? = GitHubEvents.heard_since?(%{"at" => event["item"]["createdAt"]}, since)
 
       cond do
         not Nodes.GitHub.hears?(config, event) ->
           {:cont, :ok}
 
-        opening != nil and heard? and Live.receipt(flow_id, opening) != nil ->
+        opening != nil and Live.receipt_arm(flow_id, opening) == id ->
           {:cont, :ok}
 
         true ->
@@ -504,17 +510,17 @@ defmodule HalC2.Flows.GitHubPoll do
 
   # What a feed's rows, as read in order, come to (`read/4`). Read page by page, a
   # second's rows shift when one above goes between asks, and one passes unread.
-  # So a look that paged through a second by page number holds there (`held`):
-  # it moves its cursor no further than the next look starts at that second, and
-  # keeps `low` for it, so the next reads that second again, events and all. That
-  # one moves on unless it found rows there the last had not read, or paged
-  # through a later second; one that reads the second without paging moves on too.
+  # So a look that paged through a second by page number and found rows there no
+  # look had read holds there (`held`, the earliest such): it moves its cursor no
+  # further than the next look starts at that second, and never back, and keeps
+  # `low` for it, so the next reads that second again, events and all, and holds
+  # it again only if it finds more rows there.
   defp settle(feed, rows, whole?, tag) do
     %{name: name, cursor: cursor, low: low, seen: seen, stepped: stepped} = feed
     new = Enum.reject(rows, &MapSet.member?(seen, change(name, &1)))
-    held = hold(stepped, feed.feed["held"], cursor, new)
+    held = Enum.min(for(s <- stepped, Enum.any?(new, &(changed(&1) == s)), do: s), fn -> nil end)
     at = Enum.max([cursor | Enum.map(rows, &changed/1)])
-    at = if held, do: min(at, held - 1 + @overlap_s), else: at
+    at = if held, do: max(cursor, min(at, held - 1 + @overlap_s)), else: at
 
     # The next look asks from a second before its window.
     kept =
@@ -529,8 +535,7 @@ defmodule HalC2.Flows.GitHubPoll do
     next = %{
       "at" => at,
       "seen" => kept,
-      "from" => if(whole? and held == nil, do: nil, else: low),
-      "held" => held
+      "from" => if(whole? and held == nil, do: nil, else: low)
     }
 
     opened =
@@ -540,20 +545,6 @@ defmodule HalC2.Flows.GitHubPoll do
           do: row
 
     %{rows: rows, new: new, opened: opened, low: low, next: next, tag: tag, feed: feed}
-  end
-
-  # The second a look holds at: the earliest it paged through by page number past
-  # the one the last look held (with none, at or past its cursor), or that one
-  # again when this look found rows in it the last had not read. Never behind where
-  # the cursor is held now, so the cursor does not go back.
-  defp hold(stepped, held, cursor, new) do
-    stepped
-    |> Enum.filter(fn second ->
-      if held,
-        do: second > held or (second == held and Enum.any?(new, &(changed(&1) == second))),
-        else: second >= cursor
-    end)
-    |> Enum.min(fn -> nil end)
   end
 
   # The pages asked from `since` (unix, a second before what is wanted, as GitHub's
@@ -700,17 +691,18 @@ defmodule HalC2.Flows.GitHubPoll do
           do: {:stop, {found, missed?}, [{number, item, next, again?} | rest]},
           else: scan(repo, low, rest, left - asked, {found, missed?})
 
-      {:error, _} when again? ->
-        scan(repo, low, rest, left - 1, {found, true})
+      {:error, _, asked} when again? ->
+        scan(repo, low, rest, left - asked, {found, true})
 
-      {:error, reason} ->
+      {:error, reason, _} ->
         {:error,
          "Could not read ##{number} in #{repo["owner"]}/#{repo["name"]} on GitHub: #{reason}"}
     end
   end
 
   # An item's issue events from `page`, at most `left` pages: `{:ok, events, pages
-  # asked, the page to read on from, or nil at the end}`.
+  # asked, the page to read on from, or nil at the end}`, or `{:error, reason, pages
+  # asked}`, the one that failed among them.
   defp issue_events(repo, number, page, left) do
     ask =
       "repos/#{repo["owner"]}/#{repo["name"]}/issues/#{number}/events?per_page=#{per_page()}" <>
@@ -726,15 +718,17 @@ defmodule HalC2.Flows.GitHubPoll do
             {:ok, rows, 1, page + 1}
 
           true ->
-            with {:ok, more, asked, next} <- issue_events(repo, number, page + 1, left - 1),
-                 do: {:ok, rows ++ more, asked + 1, next}
+            case issue_events(repo, number, page + 1, left - 1) do
+              {:ok, more, asked, next} -> {:ok, rows ++ more, asked + 1, next}
+              {:error, reason, asked} -> {:error, reason, asked + 1}
+            end
         end
 
-      {:error, _} = error ->
-        error
+      {:error, reason} ->
+        {:error, reason, 1}
 
       _other ->
-        {:error, @unreadable}
+        {:error, @unreadable, 1}
     end
   end
 

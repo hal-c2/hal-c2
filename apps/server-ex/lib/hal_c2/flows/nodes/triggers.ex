@@ -450,9 +450,10 @@ defmodule HalC2.Flows.Nodes.GitHub do
   opening (`key/3`), else nil. GitHub reports each label an item is opened with as
   put on, one to four seconds after the opening, and nothing in that event tells it
   from a label put on just after. So such a label is part of the opening for a node
-  whose opening started a run, and that run is its run (`HalC2.Flows.GitHubPoll`);
-  for any other node (one that hears only labels, was armed after the opening, or
-  did not hear it for its label) it is its own.
+  whose opening started a run under the arm it holds now, and that run is its run
+  (`HalC2.Flows.GitHubPoll`); for any other node (one that hears only labels, was
+  armed after the opening or armed again since, or did not hear it for its label) it
+  is its own.
 
   The window is a trade-off. A label someone puts on within four seconds of the
   opening joins the opening's run; a label set at the opening that lands later than
