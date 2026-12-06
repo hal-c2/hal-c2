@@ -117,7 +117,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   @spec start_turn(String.t(), map) :: :ok
   def start_turn(thread_id, turn),
-    do: thread_id |> ensure() |> GenServer.call({:start_turn, turn}, 120_000)
+    do: thread_id |> ensure(turn.ids.instance) |> GenServer.call({:start_turn, turn}, 120_000)
 
   @spec interrupt(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
   def interrupt(thread_id, run_id) do
@@ -167,7 +167,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   def rollback(thread_id, %{native_thread_id: native, first_dropped: before} = plan)
       when is_binary(native) and is_binary(before) do
     if HalC2.Acp.driver(plan.instance) == "opencode",
-      do: thread_id |> ensure() |> GenServer.call({:rollback, plan}, 120_000),
+      do: thread_id |> ensure(plan.instance) |> GenServer.call({:rollback, plan}, 120_000),
       else: rollback(thread_id, Map.delete(plan, :first_dropped))
   end
 
@@ -193,9 +193,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  defp ensure(thread_id) do
-    # Under its provider plugin, so a crash there stays with this provider.
-    case DynamicSupervisor.start_child(HalC2.Plugins.sessions("acp"), {__MODULE__, thread_id}) do
+  # Under the plugin of the instance's driver, so a crash there stays with that
+  # provider and turning the plugin off ends its sessions.
+  defp ensure(thread_id, instance) do
+    sessions = HalC2.Plugins.sessions(HalC2.Acp.driver(instance))
+
+    case DynamicSupervisor.start_child(sessions, {__MODULE__, thread_id}) do
       {:ok, pid} -> pid
       {:error, {:already_started, pid}} -> pid
     end
@@ -203,7 +206,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   @doc "Goes on with the program an earlier MC left running (`HalC2.Subprocess.Durable`)."
   def adopt(thread_id, survivor),
-    do: GenServer.call(ensure(thread_id), {:adopt, survivor}, 30_000)
+    do:
+      GenServer.call(ensure(thread_id, survivor.snapshot.state.agent), {:adopt, survivor}, 30_000)
 
   # --- server ------------------------------------------------------------------
 
@@ -476,12 +480,16 @@ defmodule HalC2.Acp.ThreadRuntime do
       else: {:reply, {:error, "no running turn"}, state}
   end
 
-  def handle_call({:steer, run_id, message}, _from, %{agent: "opencode", prompt: p} = state)
+  def handle_call({:steer, run_id, message}, _from, %{prompt: p} = state)
       when p != nil and not state.interrupted and state.turn.ids.run == run_id do
-    {:ok, prompt} = acp_prompt(Map.put(message, :ids, state.turn.ids), state.capabilities, nil)
-    params = %{"sessionId" => state.session_id, "prompt" => prompt}
-    prompts = Connection.request(state.conn, "session/prompt", params, :steer, state.prompts)
-    {:reply, :ok, %{state | prompts: prompts}}
+    if opencode?(state) do
+      {:ok, prompt} = acp_prompt(Map.put(message, :ids, state.turn.ids), state.capabilities, nil)
+      params = %{"sessionId" => state.session_id, "prompt" => prompt}
+      prompts = Connection.request(state.conn, "session/prompt", params, :steer, state.prompts)
+      {:reply, :ok, %{state | prompts: prompts}}
+    else
+      {:reply, {:error, "this agent cannot be steered now"}, state}
+    end
   end
 
   def handle_call({:steer, _run_id, _message}, _from, state),
@@ -1992,8 +2000,11 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # OpenCode's variants belong to a model: the one it reports when the session first
   # lands on a model is that model's own, what a turn picking none goes back to.
-  defp landed(%{agent: "opencode", model: model} = state) when is_binary(model),
-    do: Map.update(state, :variants, %{}, &Map.put_new(&1, model, state.config["effort"]))
+  defp landed(%{model: model} = state) when is_binary(model) do
+    if opencode?(state),
+      do: Map.update(state, :variants, %{}, &Map.put_new(&1, model, state.config["effort"])),
+      else: state
+  end
 
   defp landed(state), do: state
 
@@ -2091,9 +2102,13 @@ defmodule HalC2.Acp.ThreadRuntime do
     }
   end
 
+  defp set_options(state, turn) do
+    if opencode?(state), do: opencode_options(state, turn), else: agent_options(state, turn)
+  end
+
   # OpenCode's agent and reasoning variant (`OpenCodeAdapterV2`): the thread's `agent`
   # option, else its plan agent in plan mode (back to build after), and `variant`.
-  defp set_options(%{agent: "opencode"} = state, turn) do
+  defp opencode_options(state, turn) do
     options = Map.get(turn, :options) || %{}
 
     value = fn id ->
@@ -2129,7 +2144,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # override: the next turn out of plan mode puts back what the options held before.
   # What the options held is also kept on the thread's provider thread, since the
   # agent keeps its mode with the session and this runtime may not live as long.
-  defp set_options(%{plan_modes: plan_modes} = state, %{interaction_mode: "plan"}) do
+  defp agent_options(%{plan_modes: plan_modes} = state, %{interaction_mode: "plan"}) do
     before = state.build_modes
 
     state =
@@ -2146,7 +2161,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     state
   end
 
-  defp set_options(state, _turn) do
+  defp agent_options(state, _turn) do
     build_modes =
       if state.build_modes == %{} and planning?(state),
         do: saved_build_modes(state),
@@ -2353,8 +2368,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # A model OpenCode no longer offers fails the turn, as OpenCode's own prompt does, so
   # the user can pick another; other agents keep their session's model.
-  defp select_model(%{agent: "opencode"} = state, model)
-       when is_binary(model) and model != "" and model != state.model do
+  defp opencode_model(state, model) do
     case Connection.call(state.conn, "session/set_config_option", %{
            "sessionId" => state.session_id,
            "configId" => "model",
@@ -2376,10 +2390,15 @@ defmodule HalC2.Acp.ThreadRuntime do
   # already has. A picked model is set again, so a restarted session resumes
   # on the thread's model.
   defp select_model(state, model) do
-    if grok?(state) do
-      {:ok, grok_model(state, model, Map.get(state.turn, :options) || %{})}
-    else
-      select_model_of(state, model)
+    cond do
+      opencode?(state) and is_binary(model) and model not in ["", state.model] ->
+        opencode_model(state, model)
+
+      grok?(state) ->
+        {:ok, grok_model(state, model, Map.get(state.turn, :options) || %{})}
+
+      true ->
+        select_model_of(state, model)
     end
   end
 
@@ -4947,6 +4966,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp grok?(state), do: HalC2.Acp.driver(state.agent) == "grok"
+
+  # An OpenCode instance of any id: its driver, never the id, says it is OpenCode.
+  defp opencode?(state), do: HalC2.Acp.driver(state.agent) == "opencode"
 
   # Grok reports at start-up that it takes no images, but it does.
   defp prompt_capabilities(state) do

@@ -1,7 +1,7 @@
 # Sources:
 #   docs/orchestration-v2/provider-capability-system.md (capability groups, degradation policies, adapter contract)
 #   docs/internals/providers.md (route by instance, unknown drivers)
-#   docs/user/providers-acp.md
+#   docs/user/acp-registry.md
 #   apps/server-ex/lib/hal_c2/orchestration.ex (driver_for, runtime, steerable?)
 #   apps/server-ex/lib/hal_c2/orchestration/turn_watch.ex (a turn whose process crashes)
 #   apps/server-ex/lib/hal_c2/acp.ex (built-in ACP agents, acpRegistry driver)
@@ -92,6 +92,26 @@ Feature: Agent providers are plugins
     When the user sends a message in that thread
     Then the message is refused with a message naming the missing provider
     And no other provider runs the turn in its place
+
+  @mc
+  Scenario: A message queued before its provider's plugin went away fails when it comes up
+    Given a thread that used the instance "acme_work"
+    And a message waiting in that thread's queue
+    And the plugin behind "acme_work" has been removed
+    When the thread's queue comes up
+    Then the queued message fails naming the missing provider
+    And no other provider started the turn
+
+  @mc
+  Scenario: A message queued before the last provider plugin went away fails when it comes up
+    Given an MC with no provider plugins installed
+    And a thread that used the instance "acme_work"
+    And a message waiting in that thread's queue
+    And the plugin behind "acme_work" has been removed
+    And no provider plugin runs
+    When the thread's queue comes up
+    Then the queued message fails naming the missing provider
+    And no other provider started the turn
 
   @mc
   Scenario: Removing a provider plugin leaves its threads readable

@@ -5,6 +5,12 @@ enable it in **Settings > Providers**. See [provider setup](./install.md#provide
 HAL-C2 requires OpenCode 1.14.19 or newer, including when you connect an existing
 OpenCode server.
 
+OpenCode runs as the `opencode` plugin, which ships with HAL-C2. Turning that
+plugin off in Settings → Plugins takes OpenCode out of the model picker, and an instance you set up stays in Settings → Providers marked unavailable, its custom models kept. Threads that ran on OpenCode stay readable, and sending in one is refused
+naming the missing provider until you turn the plugin back on or switch the
+thread to another provider. Its instances keep their settings and server
+password, so they come back as they were.
+
 ## Local or external server
 
 Leave **Server URL** empty to let HAL-C2 start OpenCode locally. Each local server

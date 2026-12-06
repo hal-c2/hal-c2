@@ -51,7 +51,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29841
 #   https://github.com/pingdotgg/t3code/pull/23684
 #   https://github.com/pingdotgg/t3code/pull/26623
-#   docs/user/providers-acp.md
+#   docs/user/acp-registry.md
 #   apps/server-ex/lib/hal_c2/acp.ex (acpRegistry driver, entries, probes, commandPath override)
 #   apps/server-ex/lib/hal_c2/acp/catalog.ex (search, prepare, uninstall, cache, checksums, runners)
 #   apps/server-ex/lib/hal_c2/acp/kimi.ex (Kimi Code in place of the registry's Kimi CLI)

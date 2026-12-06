@@ -13,7 +13,8 @@ defmodule HalC2Plugins.Grok do
 
   `HalC2.Plugins.Bundled.Grok` stands in with the same id, manifest and
   delegations where this package is not staged; where it is, this package
-  replaces it, as a file plugin replaces a bundled one.
+  replaces it, as a file plugin replaces a bundled one. Either way the MC
+  runs the turns on the core runtime itself (`HalC2.Orchestration.runtime/1`).
   """
   @behaviour HalC2.Plugins.ProviderAdapter
 

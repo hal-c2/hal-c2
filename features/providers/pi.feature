@@ -42,7 +42,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29768
 #   https://github.com/pingdotgg/t3code/pull/30025
 #   https://github.com/pingdotgg/t3code/pull/23901
-#   docs/user/providers-pi.md
+#   docs/user/pi.md
 #   docs/internals/providers.md (Pi RPC mode, forks through the CLI in the destination directory)
 #   apps/server-ex/lib/hal_c2/pi.ex, apps/server-ex/lib/hal_c2/pi/thread_runtime.ex (Pi RPC mode)
 #   apps/server/src/provider/Layers/PiProvider.ts, apps/server/src/provider/Drivers/PiDriver.ts

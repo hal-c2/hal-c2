@@ -102,8 +102,6 @@ defmodule HalC2.Plugins.ProviderAdapter do
       instance's `config` against them.
     * `default_enabled`: whether a new instance starts on (default: true);
       an opt-in driver such as Grok says false.
-    * `instance_settings_by_driver`: for an adapter serving several drivers
-      (the bundled ACP one), each driver's fields by driver name.
 
   `providers/1` (optional) answers the `ServerProvider` snapshots itself; without
   it they are built from the manifest.

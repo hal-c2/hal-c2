@@ -10,7 +10,7 @@
 #   https://github.com/pingdotgg/t3code/pull/17329
 #   https://github.com/pingdotgg/t3code/pull/18353
 #   https://github.com/pingdotgg/t3code/pull/18409
-#   docs/user/providers-muse.md
+#   docs/user/muse.md
 #   apps/server-ex/lib/hal_c2/muse.ex, apps/server-ex/lib/hal_c2/muse/thread_runtime.ex
 #   packages/contracts/src/settings.ts (MuseSettings)
 #   upstream pingdotgg/t3code packages/provider-muse/src/settings.ts, packages/provider-muse/src/client.ts

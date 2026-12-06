@@ -180,6 +180,48 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     end
   end
 
+  # OpenCode's steering keys on the instance's driver, not on the id "opencode":
+  # an instance saved under an id of its own still takes a steer mid-turn.
+  test "an OpenCode instance with an id of its own takes a steer mid-turn",
+       %{work: work, dir: dir} do
+    trace = Path.join(dir, "opencode_work.log")
+    commands = Application.get_env(:hal_c2, :acp_commands)
+
+    Application.put_env(
+      :hal_c2,
+      :acp_commands,
+      Map.put(commands, "opencode_work", [
+        "env",
+        "FAKE_ACP_TRACE=#{trace}",
+        "python3",
+        "-u",
+        @fake_acp
+      ])
+    )
+
+    on_exit(fn -> HalC2.Acp.forget("opencode_work") end)
+
+    update_settings(%{
+      "providerInstances" => %{
+        "opencode_work" => %{"driver" => "opencode", "enabled" => true}
+      }
+    })
+
+    assert HalC2.Acp.driver("opencode_work") == "opencode"
+    thread_id = create_thread(work, "opencode_work", "gpt-5.4")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    [%{"id" => run_id}] = await_statuses(thread_id, ["running"])
+    await_waiting_file(thread_id, trace <> ".waiting")
+
+    assert :ok =
+             HalC2.Acp.ThreadRuntime.steer(thread_id, run_id, %{
+               text: "use the new API",
+               attachments: []
+             })
+
+    await_message(thread_id, "steered: use the new API")
+  end
+
   test "an OpenCode config from the instance keeps its settings when its task tool is denied",
        %{work: work, dir: dir, config_log: config_log} do
     start_supervised!(HalC2.Mcp)
@@ -358,6 +400,22 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
         {:hal_c2_stream, ^thread_id, _} -> await_waiting_file(thread_id, path)
       after
         5_000 -> flunk("the fake never noted its waiting prompt in #{path}")
+      end
+    end
+  end
+
+  defp await_message(thread_id, text) do
+    found =
+      thread_id
+      |> current()
+      |> StreamState.list("message")
+      |> Enum.any?(&(&1["role"] == "assistant" and &1["text"] =~ text))
+
+    unless found do
+      receive do
+        {:hal_c2_stream, ^thread_id, _} -> await_message(thread_id, text)
+      after
+        10_000 -> flunk("no assistant message said #{inspect(text)}")
       end
     end
   end

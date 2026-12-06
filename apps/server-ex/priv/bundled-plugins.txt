@@ -13,3 +13,9 @@ theme-editor
 cliproxyapi
 devices
 grok
+cursor
+antigravity
+pi
+muse
+opencode
+acp-registry

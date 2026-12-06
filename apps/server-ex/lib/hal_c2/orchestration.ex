@@ -1767,6 +1767,17 @@ defmodule HalC2.Orchestration do
       reason = HalC2.Settings.provider_off(Map.get(turn, :project_id), turn.ids.instance) ->
         HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", off(reason))
 
+      # A turn queued while its provider's plugin was there, coming up after the
+      # plugin was turned off or removed (`:none` when it was the last one): no
+      # other runtime stands in for it.
+      provider_gone?(turn.ids.instance) ->
+        HalC2.Orchestration.TurnWriter.abandon(
+          thread_id,
+          turn.ids.run,
+          "failed",
+          off(unavailable(turn.ids.instance))
+        )
+
       # A bare `/compact` with nothing to compact, or a goal command the provider
       # cannot run (`new_run/5`), never reaches the provider.
       refusal = Map.get(turn, :command_refusal) ->
@@ -2907,11 +2918,21 @@ defmodule HalC2.Orchestration do
   @doc "The runtime (a `HalC2.Plugins.ProviderAdapter`) for a provider instance."
   def runtime(instance) do
     case is_binary(instance) && HalC2.Plugins.provider(instance) do
-      # The bundled ACP plugin serves Pi and Muse too, but each runs its own protocol.
-      {:ok, _driver, HalC2.Plugins.Bundled.Acp} -> builtin_runtime(instance)
-      {:ok, _driver, module} -> module
-      _ -> builtin_runtime(instance)
+      {:ok, _driver, module} ->
+        if core_agent?(instance), do: builtin_runtime(instance), else: module
+
+      _ ->
+        builtin_runtime(instance)
     end
+  end
+
+  # A bundled plugin offers an ACP agent (`HalC2.Plugins.Bundled.AcpAgent`), but
+  # the agent runs on the core's engine for it (ACP, or Pi's and Muse's own
+  # protocols), which the sandbox, session release and provider commands here
+  # know by name. A plugin of someone else's that claims the driver runs its own.
+  defp core_agent?(instance) do
+    driver = HalC2.Acp.driver(instance)
+    driver != nil and HalC2.Plugins.declared(driver) == nil
   end
 
   defp builtin_runtime("claudeAgent"), do: HalC2.Claude.ThreadRuntime
@@ -5439,9 +5460,23 @@ defmodule HalC2.Orchestration do
         "No provider instance bound to id '#{instance}'"
 
       true ->
-        "The provider \"#{instance}\" is not available on this MC; its plugin may have been removed. Pick another provider for this thread."
+        unavailable(instance)
     end
   end
+
+  # The instance's provider plugin is not running, or no provider plugin is; nil
+  # (the plugin host is not running) keeps the MC's built-in routing.
+  defp provider_gone?(instance) do
+    case HalC2.Plugins.provider(instance) do
+      {:missing, _driver} -> true
+      :none -> true
+      _ -> false
+    end
+  end
+
+  defp unavailable(instance),
+    do:
+      "The provider \"#{instance}\" is not available on this MC; its plugin may have been removed. Pick another provider for this thread."
 
   # A provider plugin that cannot switch models in a session keeps the thread's model
   # once its session exists; a new thread takes the other model (the transition is

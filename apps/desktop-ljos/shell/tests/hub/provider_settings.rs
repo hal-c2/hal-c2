@@ -633,6 +633,103 @@ fn a_hidden_only_declaration_shows_no_static_form() {
     assert_eq!(card(&hub, "cursor")["fields"], json!([]));
 }
 
+/// An instance of `driver` whose entry carries the fields its plugin package
+/// declares (`plugins/<id>/plugin.json`), as the MC lists them; the card's
+/// fields as (key, control) pairs, and the card. The phone (mobile-ljos)
+/// shares this crate, so both show the same fields in the same order.
+fn package_form(manifest: &str, driver: &str) -> (Vec<(String, String)>, Json) {
+    let manifest: Json = serde_json::from_str(manifest).unwrap();
+    assert_eq!(manifest["provider"]["driver"], driver);
+    let mut entry = provider(driver, driver);
+    entry["instanceSettings"] = manifest["provider"]["instanceSettings"].clone();
+    let (hub, _dir) = opened(json!({}), vec![entry], true);
+    let card = card(&hub, driver);
+    let pairs = card["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| (str_of(&f["key"]), str_of(&f["control"])))
+        .collect();
+    (pairs, card)
+}
+
+fn str_of(value: &Json) -> String {
+    value.as_str().unwrap_or_default().to_owned()
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(key, control)| ((*key).to_owned(), (*control).to_owned()))
+        .collect()
+}
+
+#[test]
+fn antigravitys_package_builds_a_sign_in_choice_and_a_secret_key() {
+    let (form, card) = package_form(
+        include_str!("../../../../../plugins/antigravity/plugin.json"),
+        "antigravity",
+    );
+    assert_eq!(
+        form,
+        pairs(&[
+            ("authMethod", "select"),
+            ("apiKey", "password"),
+            ("gcpProject", "text"),
+            ("gcpLocation", "text"),
+            ("binaryPath", "text"),
+        ])
+    );
+    let choices: Vec<&str> = card["fields"][0]["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o["value"].as_str())
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            "oauth-personal",
+            "oauth-business",
+            "gemini-api-key",
+            "agent-platform"
+        ]
+    );
+    assert_eq!(card["fields"][0]["value"], "oauth-personal");
+}
+
+#[test]
+fn opencodes_package_keeps_its_server_password_secret() {
+    let (form, _card) = package_form(
+        include_str!("../../../../../plugins/opencode/plugin.json"),
+        "opencode",
+    );
+    assert_eq!(
+        form,
+        pairs(&[
+            ("binaryPath", "text"),
+            ("serverUrl", "text"),
+            ("serverPassword", "password"),
+        ])
+    );
+}
+
+#[test]
+fn the_acp_registrys_package_keeps_its_distribution_choice_hidden() {
+    let (form, _card) = package_form(
+        include_str!("../../../../../plugins/acp-registry/plugin.json"),
+        "acpRegistry",
+    );
+    assert_eq!(
+        form,
+        pairs(&[
+            ("agentId", "text"),
+            ("commandPath", "text"),
+            ("authMethodId", "text"),
+        ])
+    );
+}
+
 #[test]
 fn a_visible_boolean_manifest_field_saves_as_a_json_boolean() {
     let mut grok = provider("grok", "grok");

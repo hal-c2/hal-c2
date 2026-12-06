@@ -25,7 +25,7 @@
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   https://github.com/pingdotgg/t3code/pull/9514 (the sign-in link on stderr)
 #   https://github.com/pingdotgg/t3code/pull/22019
-#   docs/user/providers-antigravity.md
+#   docs/user/antigravity.md
 #   docs/internals/providers.md (isolated profiles, installer leases, sign-in owned by the initiating session, reject revert before touching files)
 #   apps/server/src/provider/Layers/AntigravityProvider.ts, apps/server/src/provider/AntigravityAuth.ts
 #   apps/server/src/provider/antigravityAuthSupport.ts (the sign-in link on stderr from 1.1.1, stdout before), apps/server/src/provider/antigravityCallback.ts

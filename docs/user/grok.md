@@ -12,8 +12,7 @@ To use it:
    offered where the `grok` command is installed. If your `grok` is not on
    the PATH the MC sees, set its binary path there.
 
-Turning the `grok` plugin off in Settings → Plugins takes Grok out of every
-provider and model list. Threads that ran on Grok stay readable, and sending
+Turning the `grok` plugin off in Settings → Plugins takes Grok out of the model picker, and an instance you set up stays in Settings → Providers marked unavailable, its custom models kept. Threads that ran on Grok stay readable, and sending
 in one is refused naming the missing provider until you turn the plugin back
 on or switch the thread to another provider. Removing the plugin the same
 way keeps its instance settings, so it comes back as it was.

@@ -895,6 +895,11 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
     context
   end
 
+  step "no provider plugin runs", context do
+    assert HalC2.Plugins.provider(context.instance) == :none
+    context
+  end
+
   step "the user sends a message in that thread", context do
     {reply, context} = World.dispatch(context, Turns.message(context.thread, "m1", "carry on"))
     Map.put(context, :reply, reply)
@@ -911,6 +916,48 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
     assert Turns.runs(state) == []
     assert StreamState.list(state, "message") == []
     assert Registry.lookup(HalC2.Codex.Registry, context.thread) == []
+    context
+  end
+
+  # Queued while the queue was held (as after a restart), so it comes up when resumed.
+  step "a message waiting in that thread's queue", context do
+    context
+    |> World.add_message("Acme work", "user", "carry on", nil, %{"id" => "msg-queued"})
+    |> World.add_run("Acme work", "queued", nil, %{
+      "providerInstanceId" => context.instance,
+      "modelSelection" => %{"instanceId" => context.instance, "model" => "acme-1"},
+      "userMessageId" => "msg-queued",
+      "queuePosition" => 0,
+      "queueHeld" => true,
+      "startedAt" => nil
+    })
+  end
+
+  step "the thread's queue comes up", context do
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "queue.resume",
+               "threadId" => context.thread
+             })
+
+    context
+  end
+
+  step "the queued message fails naming the missing provider", context do
+    World.await_runs(context, "Acme work", ["failed"])
+
+    assert Enum.any?(
+             StreamState.list(World.state(context, "Acme work"), "turn-item"),
+             &(&1["type"] == "error" and
+                 &1["failure"]["message"] =~ ~s("#{context.instance}" is not available on this MC))
+           )
+
+    context
+  end
+
+  step "no other provider started the turn", context do
+    assert Registry.lookup(HalC2.Codex.Registry, context.thread) == []
+    assert Registry.lookup(HalC2.Claude.Registry, context.thread) == []
     context
   end
 
@@ -1586,7 +1633,9 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
 
     {_, context} = World.call!(context, "server.prepareAcpRegistryAgent", %{"agentId" => agent})
     context = AcpRegistry.add_instance(context, agent, agent)
-    assert {:ok, ^agent, HalC2.Plugins.Bundled.Acp} = HalC2.Plugins.provider(agent)
+    # The ACP registry's own plugin serves it: the package, or its bundled stand-in.
+    assert {:ok, ^agent, module} = HalC2.Plugins.provider(agent)
+    assert module in [HalC2Plugins.AcpRegistry, HalC2.Plugins.Bundled.AcpRegistry]
 
     {thread_id, context} = Turns.send_first(context, agent, "list the files")
     [_] = Turns.await_runs(thread_id, ["completed"])
@@ -1651,7 +1700,7 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
   end
 
   step "the ACP agent's plugin crashes", context do
-    sessions = HalC2.Plugins.sessions("acp")
+    sessions = HalC2.Plugins.sessions("opencode")
     assert sessions != HalC2.Plugins.sessions("claudeAgent")
     Process.exit(sessions, :kill)
     context
@@ -1722,7 +1771,9 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
   step "the provider plugin {string} supports every mode except auto",
        %{args: [agent]} = context do
     context = context |> Fixtures.ensure() |> FakeAcp.install(agent, %{}, enabled: true)
-    assert {:ok, ^agent, HalC2.Plugins.Bundled.Acp} = HalC2.Plugins.provider(agent)
+    # Pi's own plugin serves it: the package, or its bundled stand-in.
+    assert {:ok, ^agent, module} = HalC2.Plugins.provider(agent)
+    assert module in [HalC2Plugins.Pi, HalC2.Plugins.Bundled.Pi]
     context
   end
 

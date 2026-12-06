@@ -118,7 +118,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   end
 
   defp ensure(thread_id) do
-    case DynamicSupervisor.start_child(HalC2.Plugins.sessions("acp"), {__MODULE__, thread_id}) do
+    case DynamicSupervisor.start_child(HalC2.Plugins.sessions("muse"), {__MODULE__, thread_id}) do
       {:ok, pid} -> pid
       {:error, {:already_started, pid}} -> pid
     end

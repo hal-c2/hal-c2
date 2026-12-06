@@ -243,7 +243,7 @@ defmodule HalC2.Steps.Plugins.ProviderManifestSettings do
 
   step "an MC with no {string} plugin", %{args: [id]} = context do
     bundled =
-      Enum.reject(HalC2.Plugins.Bundled.modules(), &(inspect(&1) =~ String.capitalize(id)))
+      Enum.reject(HalC2.Plugins.Bundled.modules(), &(&1.manifest()[:id] == id))
 
     Application.put_env(:hal_c2, :bundled_plugins, bundled)
     Application.put_env(:hal_c2, :bundled_packages, HalC2.Plugins.Bundled.packages() -- [id])

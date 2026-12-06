@@ -3,6 +3,12 @@
 Cursor V2 runs through the official [`@cursor/sdk`](https://cursor.com/docs/api/sdk/typescript)
 TypeScript package. It does not use Cursor's ACP transport for V2 execution.
 
+Cursor runs as the `cursor` plugin, which ships with HAL-C2. Turning that
+plugin off in Settings → Plugins takes Cursor out of the model picker, and an instance you set up stays in Settings → Providers marked unavailable, its custom models kept. Threads that ran on Cursor stay readable, and sending in one is refused
+naming the missing provider until you turn the plugin back on or switch the
+thread to another provider. Its instances keep their settings and sign-in, so
+they come back as they were.
+
 ## Prerequisites
 
 - Node.js 22.13 or newer. The repository's supported Node version satisfies this requirement.

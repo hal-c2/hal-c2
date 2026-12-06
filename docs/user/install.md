@@ -181,9 +181,9 @@ base URL. Mark secret values as sensitive; after saving, HAL-C2 does not display
 their original values.
 
 For provider-specific setup and accounts, see [Codex](./providers-codex.md),
-[Claude](./providers-claude.md), [OpenCode](./providers-opencode.md),
-[Antigravity](./providers-antigravity.md), [Pi](./providers-pi.md), and
-[Muse Code](./providers-muse.md).
+[Claude](./providers-claude.md), [OpenCode](./opencode.md),
+[Antigravity](./antigravity.md), [Pi](./pi.md), and
+[Muse Code](./muse.md).
 
 ## Next steps
 

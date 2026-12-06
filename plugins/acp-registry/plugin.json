@@ -1,0 +1,95 @@
+{
+  "id": "acp-registry",
+  "name": "ACP Registry",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Adds coding agents from the official ACP Registry as providers, installs them on the machine that runs HAL-C2, and runs them over ACP. A registry agent is on once you add it in Settings → Providers, and turning this plugin off takes every registry agent out without touching any other provider.",
+  "author": {
+    "name": "HAL-C2",
+    "url": "https://github.com/hal-c2/hal-c2"
+  },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/acp-registry",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "defaultEnabled": true,
+  "provider": {
+    "driver": "acpRegistry",
+    "name": "ACP Registry",
+    "capabilities": [
+      "interrupt",
+      "rollback",
+      "approvals",
+      "plan_updates",
+      "model_switching",
+      "interaction_mode",
+      "native_sessions",
+      "sign_in"
+    ],
+    "defaultEnabled": true,
+    "instanceSettings": [
+      {
+        "key": "agentId",
+        "label": "Registry agent ID",
+        "type": "text",
+        "description": "Agent identifier from the official ACP Registry, for example 'devin'.",
+        "placeholder": "devin",
+        "clearWhenEmpty": "persist",
+        "order": 0
+      },
+      {
+        "key": "commandPath",
+        "label": "Executable override",
+        "type": "text",
+        "description": "Optional local executable to use instead of installing the registry distribution. Registry arguments and environment are still applied.",
+        "placeholder": "Registry default",
+        "clearWhenEmpty": "omit",
+        "order": 1
+      },
+      {
+        "key": "authMethodId",
+        "label": "Authentication method",
+        "type": "text",
+        "description": "Optional ACP authentication method ID. By default, the first agent-managed method is selected.",
+        "placeholder": "auto",
+        "clearWhenEmpty": "omit",
+        "order": 2
+      },
+      {
+        "key": "distribution",
+        "label": "distribution",
+        "type": "choice",
+        "hidden": true,
+        "options": [
+          {
+            "value": "auto",
+            "label": "auto"
+          },
+          {
+            "value": "binary",
+            "label": "binary"
+          },
+          {
+            "value": "npx",
+            "label": "npx"
+          },
+          {
+            "value": "uvx",
+            "label": "uvx"
+          }
+        ]
+      },
+      {
+        "key": "enabled",
+        "label": "enabled",
+        "type": "boolean",
+        "hidden": true
+      },
+      {
+        "key": "customModels",
+        "label": "customModels",
+        "type": "object",
+        "hidden": true
+      }
+    ]
+  }
+}
