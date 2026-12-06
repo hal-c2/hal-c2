@@ -23,6 +23,9 @@ defmodule HalC2.SpaceFilesPropTest do
   - an edit to a page whose file is read-only is refused, and neither changes;
   - an edit to a page whose file is gone stays on the page, and a file that comes back
     wins over it, and the page says so; an edit that reaches the file clears that;
+  - an edit that leaves a page's words as they were writes nothing, but the first a
+    person makes still changes the page (it says who wrote its words last), so the page
+    reads its file as any change to it does;
   - a page writing its file does not set the server following the folder, but another
     page that is the same file through a link takes what it wrote, once the server has
     seen a page go through a link (at an open or a follow) or the write went through one;
@@ -115,9 +118,10 @@ defmodule HalC2.SpaceFilesPropTest do
   # disk: path => text of the files in the folder; sym: path => path, its links;
   # locked: the files that are read-only. seen: whether a page's path went through a
   # link when the server last looked (opening it, or following the folder). links:
-  # path => %{id, word, base, missing, unwritten, conflict}, the page of that file, the
-  # word it shows, the text it last read or wrote, whether its file is gone, whether it
-  # was edited since, and whether it says the file won over an edit. unlinked: pages
+  # path => %{id, word, base, missing, unwritten, conflict, typed}, the page of that file,
+  # the word it shows, the text it last read or wrote, whether its file is gone, whether
+  # it was edited since, whether it says the file won over an edit, and whether an edit
+  # of a person's has landed on its block. unlinked: pages
   # made ordinary, %{id, word}: the pages of files an earlier MC put in the user's Space.
   def initial_state,
     do: %{disk: %{}, sym: %{}, locked: MapSet.new(), seen: false, links: %{}, unlinked: []}
@@ -240,7 +244,8 @@ defmodule HalC2.SpaceFilesPropTest do
 
       text = text(s, path) ->
         link = %{id: res, word: word_of(text), base: text, missing: false}
-        put_in(s, [:links, path], Map.merge(link, %{unwritten: false, conflict: false}))
+        link = Map.merge(link, %{unwritten: false, conflict: false, typed: false})
+        put_in(s, [:links, path], link)
 
       true ->
         s
@@ -256,16 +261,22 @@ defmodule HalC2.SpaceFilesPropTest do
     file = resolve(s, path)
 
     cond do
-      word == link.word ->
+      word == link.word and link.typed ->
         s
+
+      # The block takes the person as who wrote its words last (`HalC2.Space.Blocks`),
+      # and the page changing reads its file, though nothing was edited to write.
+      word == link.word ->
+        put_in(s, [:links, path], read(%{link | typed: true}, text))
 
       # The file changed since it was read, or came back: it wins over the edit.
       text != nil and (link.missing or text != link.base) ->
-        put_in(s, [:links, path], read(%{link | conflict: true}, text))
+        put_in(s, [:links, path], read(%{link | conflict: true, typed: true}, text))
 
       # The file is gone: the edit stays on the page.
       text == nil ->
-        put_in(s, [:links, path], %{link | word: word, missing: true, unwritten: true})
+        link = %{link | word: word, missing: true, unwritten: true, typed: true}
+        put_in(s, [:links, path], link)
 
       # Read-only: refused.
       MapSet.member?(s.locked, file) ->
@@ -280,7 +291,7 @@ defmodule HalC2.SpaceFilesPropTest do
         links =
           Map.new(s.links, fn
             {^path, link} ->
-              {path, %{link | word: word, base: doc(word), conflict: false}}
+              {path, %{link | word: word, base: doc(word), conflict: false, typed: true}}
 
             {other, link} ->
               {other,
