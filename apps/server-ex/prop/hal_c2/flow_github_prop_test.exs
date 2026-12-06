@@ -4,9 +4,10 @@ defmodule HalC2.FlowGitHubPropTest do
   `HalC2.Flows.Live`) against a model of who listens: two flows, each with a
   GitHub trigger on one repository, are turned on and off while issues open,
   gain labels and get comments, with looks, the flows' processes restarting and
-  settles (looks enough to read every page) in between, and comments deleted, so
-  the rows not yet read shift up past where a look stopped. The fake GitHub pages
-  a row at a time, so a look stops at its page cap and the next carries on.
+  settles (looks enough to read every page) in between, and comments deleted
+  between looks. The fake GitHub lists each feed oldest change
+  first from `since`, a row a page, so a look stops at its page cap and the next
+  carries on.
 
   Also: a comment GitHub lists only some time after it was made, below newer
   ones already read (held, then revealed by hand or once `@reveal_s` old, as
@@ -42,8 +43,10 @@ defmodule HalC2.FlowGitHubPropTest do
   # second, and no label comes within the four seconds an opening's labels do.
   @tick 11
   @per_page 1
-  # Five pages a look, so a settle of this many looks reads any run's rows.
-  @settle 30
+  # A look reads five pages of rows it had not read, a row a page: a settle
+  # looks enough times to read every row GitHub holds, and a few more for the
+  # flows the first wakes (`settle/0`).
+  @pages 5
   # A held comment shows by this age at the latest.
   @reveal_s 300
 
@@ -77,7 +80,7 @@ defmodule HalC2.FlowGitHubPropTest do
           {Agent, :start_link,
            [
              fn ->
-               %{clock: @start, items: %{}, comments: [], held: [], events: [], ids: 0}
+               %{clock: @start, items: %{}, comments: [], held: [], events: %{}, ids: 0}
              end,
              [name: __MODULE__.GitHub]
            ]}
@@ -111,8 +114,9 @@ defmodule HalC2.FlowGitHubPropTest do
 
   defp at(seconds), do: DateTime.from_unix!(seconds) |> DateTime.to_iso8601()
 
-  # The three listings as GitHub sorts and filters them, `per_page` at a time,
-  # with an ETag per page; and an issue on its own.
+  # The two feeds as GitHub sorts and filters them (changed at or after `since`,
+  # oldest change first) and an item's issue events (oldest first), `per_page`
+  # at a time, with an ETag per page; and an issue on its own.
   defp answer(_repo, endpoint, etag) do
     %{path: path, query: query} = URI.parse(endpoint)
     query = URI.decode_query(query || "")
@@ -122,16 +126,13 @@ defmodule HalC2.FlowGitHubPropTest do
     rows =
       cond do
         String.ends_with?(path, "/issues/comments") ->
-          state.comments |> Enum.filter(&fresh?(&1, since)) |> Enum.sort_by(& &1["id"], :desc)
+          changed(state.comments, since, & &1["id"])
 
-        String.ends_with?(path, "/issues/events") ->
-          Enum.sort_by(state.events, & &1["id"], :desc)
+        match = Regex.run(~r{/issues/(\d+)/events$}, path) ->
+          state.events[String.to_integer(Enum.at(match, 1))] || []
 
         String.ends_with?(path, "/issues") ->
-          state.items
-          |> Map.values()
-          |> Enum.filter(&fresh?(&1, since))
-          |> Enum.sort_by(& &1["number"], :desc)
+          changed(Map.values(state.items), since, & &1["number"])
 
         match = Regex.run(~r{/issues/(\d+)$}, path) ->
           {:item, state.items[String.to_integer(List.last(match))]}
@@ -150,8 +151,11 @@ defmodule HalC2.FlowGitHubPropTest do
     end
   end
 
-  defp fresh?(_row, nil), do: true
-  defp fresh?(row, since), do: GitHubEvents.unix(row["updated_at"]) >= since
+  defp changed(rows, since, id) do
+    rows
+    |> Enum.filter(&(since == nil or GitHubEvents.unix(&1["updated_at"]) >= since))
+    |> Enum.sort_by(&{GitHubEvents.unix(&1["updated_at"]), id.(&1)})
+  end
 
   # --- model ----------------------------------------------------------------------------
 
@@ -456,11 +460,11 @@ defmodule HalC2.FlowGitHubPropTest do
         "id" => id,
         "event" => "labeled",
         "label" => %{"name" => label},
-        "issue" => item,
         "created_at" => at(state.clock)
       }
 
-      %{state | ids: id, events: [event | state.events]} |> put_in([:items, n], item)
+      %{state | ids: id, events: Map.update(state.events, n, [event], &(&1 ++ [event]))}
+      |> put_in([:items, n], item)
     end)
 
     heard()
@@ -484,9 +488,14 @@ defmodule HalC2.FlowGitHubPropTest do
     heard()
   end
 
+  # Looks enough to read every row GitHub holds however far behind the cursor
+  # is (a lost cursor reads from the earliest arm): each look reads `@pages`
+  # rows of each feed it had not read. Then three more: one wakes a flow whose
+  # Live is down, and that one hears what it missed on the next.
   def settle do
     tick()
-    for _ <- 1..@settle, do: :ok = GitHubPoll.poll_now()
+    rows = github(&max(map_size(&1.items), length(&1.comments)))
+    for _ <- 1..(div(rows, @pages) + 3), do: :ok = GitHubPoll.poll_now()
     heard()
   end
 

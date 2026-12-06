@@ -722,8 +722,8 @@ defmodule HalC2.Steps.Flows.Flows do
     github_open(context, number, title, false)
   end
 
-  # GitHub lists the label put on among the repository's issue events, with the
-  # item as it is now.
+  # GitHub lists the label put on among the item's issue events, and the item
+  # shows changed then.
   step "issue {int} in {string} gains the label {string}",
        %{args: [number, _repo, label]} = context do
     fake_change(fn state ->
@@ -739,7 +739,6 @@ defmodule HalC2.Steps.Flows.Flows do
         "id" => 5000 + seq,
         "event" => "labeled",
         "label" => %{"name" => label},
-        "issue" => item,
         "created_at" => at
       }
 
@@ -747,7 +746,7 @@ defmodule HalC2.Steps.Flows.Flows do
         state
         | seq: seq,
           items: Map.put(state.items, number, item),
-          events: [event | state.events]
+          events: Map.update(state.events, number, [event], &(&1 ++ [event]))
       }
     end)
 
@@ -841,7 +840,7 @@ defmodule HalC2.Steps.Flows.Flows do
     if Process.whereis(HalC2FlowFakeGitHub) == nil do
       {:ok, _} =
         Agent.start_link(
-          fn -> %{seq: 0, items: %{}, comments: [], events: [], fail: nil, asked: %{}} end,
+          fn -> %{seq: 0, items: %{}, comments: [], events: %{}, fail: nil, asked: %{}} end,
           name: HalC2FlowFakeGitHub
         )
 
@@ -873,21 +872,33 @@ defmodule HalC2.Steps.Flows.Flows do
   defp fake_answer(%{fail: fail} = state, _repo, _endpoint) when is_binary(fail),
     do: {{:error, fail}, state}
 
+  # Each feed lists the rows changed at or after `since`, oldest change first,
+  # all on one page; an item's issue events are oldest first.
   defp fake_answer(state, repo, endpoint) do
-    path = endpoint |> String.split("?") |> hd()
-    newest = &Enum.sort_by(&1, fn row -> row["id"] || row["number"] end, :desc)
+    [path | query] = String.split(endpoint, "?", parts: 2)
+
+    {:ok, since, _} =
+      DateTime.from_iso8601(
+        URI.decode_query(hd(query ++ [""]))["since"] || "1970-01-01T00:00:00Z"
+      )
+
+    changed = fn rows ->
+      rows
+      |> Enum.filter(&(&1["updated_at"] >= DateTime.to_iso8601(since)))
+      |> Enum.sort_by(&{&1["updated_at"], &1["id"] || &1["number"]})
+    end
 
     cond do
       String.ends_with?(path, "/issues/comments") ->
-        {{:ok, newest.(state.comments)}, state}
+        {{:ok, changed.(state.comments)}, state}
 
-      String.ends_with?(path, "/issues/events") ->
-        {{:ok, newest.(state.events)}, state}
+      match = Regex.run(~r{/issues/(\d+)/events$}, path) ->
+        {{:ok, state.events[String.to_integer(List.last(match))] || []}, state}
 
       String.ends_with?(path, "/issues") ->
         name = repo["owner"] <> "/" <> repo["name"]
         state = %{state | asked: Map.update(state.asked, name, 1, &(&1 + 1))}
-        {{:ok, newest.(Map.values(state.items))}, state}
+        {{:ok, changed.(Map.values(state.items))}, state}
 
       match = Regex.run(~r{/issues/(\d+)$}, path) ->
         {{:ok, state.items[String.to_integer(List.last(match))]}, state}

@@ -9,7 +9,7 @@ defmodule HalC2.Flows.GitHubEventsTest do
 
   defp at(minute), do: DateTime.from_unix!(1_767_225_600 + minute * 60) |> DateTime.to_iso8601()
 
-  defp raw(number, opts \\ []) do
+  defp raw(number, opts) do
     base = %{
       "number" => number,
       "title" => "Thing #{number}",
@@ -42,16 +42,16 @@ defmodule HalC2.Flows.GitHubEventsTest do
     )
   end
 
+  # A label put on an item, from one of the item's issue events.
   defp labelled(id, number, label, minute, opts \\ []) do
     GitHubEvents.labelled(
       %{
         "id" => id,
         "event" => "labeled",
         "label" => %{"name" => label},
-        "issue" => raw(number, Keyword.put(opts, :labels, [label])),
         "created_at" => at(minute)
       },
-      @repo
+      item(number, Keyword.put(opts, :labels, [label]))
     )
   end
 
@@ -60,7 +60,7 @@ defmodule HalC2.Flows.GitHubEventsTest do
     assert item(2, pr: true)["kind"] == "pullRequest"
     assert comment(2, 9, 0)["number"] == 2
     assert labelled(1, 2, "bug", 0, pr: true)["item"]["kind"] == "pullRequest"
-    assert GitHubEvents.labelled(%{"event" => "closed", "issue" => raw(1)}, @repo) == nil
+    assert GitHubEvents.labelled(%{"event" => "closed"}, item(1)) == nil
   end
 
   test "each new row is one event, oldest first, and a comment carries the item it is on" do
@@ -137,16 +137,18 @@ defmodule HalC2.Flows.GitHubEventsTest do
     base = "github:n:github.com/acme/widgets:1"
     assert GitHub.key("n", @watched, label) == base <> ":labelled:40"
     nothing = fn _key -> false end
-    # The opening marks the labels it carried.
-    assert GitHub.also("n", @watched, opened, nothing) == [base <> ":with", base <> ":with:bug"]
-    # Heard before its opening, the label answers the opening's run.
+    # The opening marks the labels it carried, the first time it is taken only.
+    assert GitHub.also("n", @watched, opened, nothing) == [base <> ":with:bug"]
+    assert GitHub.also("n", @watched, opened, &(&1 == base <> ":opened")) == []
+    # Heard after it, as the opening carried it, the label answers its run.
     claims = [GitHub.key("n", @watched, opened), base <> ":opening:bug"]
-    assert GitHub.also("n", @watched, label, nothing) == claims
-    # Heard after it, as the opening carried it.
-    marked = &(&1 in [base <> ":with", base <> ":with:bug"])
+    marked = &(&1 == base <> ":with:bug")
     assert GitHub.also("n", @watched, label, marked) == claims
+    # With no mark (the node did not hear the opening), it is its own.
+    assert GitHub.also("n", @watched, label, nothing) == []
     # Put on again once claimed, it is its own.
-    assert GitHub.also("n", @watched, label, &(&1 == base <> ":opening:bug")) == []
+    claimed = &(&1 in [base <> ":with:bug", base <> ":opening:bug"])
+    assert GitHub.also("n", @watched, label, claimed) == []
 
     # A label the opening did not carry is its own, however soon.
     [docs] = GitHubEvents.derive([], [], [labelled(42, 1, "docs", 0)])

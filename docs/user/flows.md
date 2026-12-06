@@ -37,12 +37,16 @@ them.
 The **GitHub** trigger watches a repository (`owner/name`) and starts the flow when an issue or
 pull request there opens, gains a label, or gets a new comment; its settings can narrow that to
 some of those events, one label, and how often to look. An issue or pull request opened with
-labels starts one run, not one more for each label; a label added a few seconds later is new. It
-runs through this machine's `gh` sign-in, and every flow watching the same repository shares one
-look. Turning a flow on starts watching from now, not from what the repository already holds;
-turning it off and back on does the same. When GitHub cannot be reached, or the GitHub plugin is
-off, the flow says why, in the list and in the open flow, until a look succeeds again or the flow
-is turned off.
+labels starts one run, not one more for each label. GitHub cannot tell a label set when the item
+was opened from one added just after, so a label added within four seconds of the opening, and
+still on the item when the flow looks, joins the opening's run instead of starting its own. A
+label added later starts its own run, and so, rarely, can a label set at the opening that GitHub
+reports more than four seconds late. It runs through this machine's `gh` sign-in, and every flow
+watching the same repository shares one look. Turning a flow on starts watching from now, not
+from what the repository already holds; turning it off and back on does the same. A flow that
+cannot start stays off and says why. When GitHub cannot be reached, or the GitHub plugin is off,
+the flow says why, in the list and in the open flow, until a look succeeds again or the flow is
+turned off.
 
 ### Runs
 

@@ -104,6 +104,8 @@ export const Flow = Schema.Struct({
   name: TrimmedNonEmptyString,
   /** True while its triggers are live. */
   enabled: Schema.Boolean,
+  /** When it was last turned on from off; its GitHub triggers hear from then. */
+  enabledAt: Schema.optional(IsoDateTime),
   /** Runs at once; extra triggers while one runs coalesce into one more run. */
   concurrency: Schema.Literal(1),
   owner: FlowOwner,

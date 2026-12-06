@@ -451,11 +451,13 @@ defmodule HalC2.Flows.Nodes.GitHub do
 
   GitHub reports each label an item is opened with as put on, one to four
   seconds after the opening, and nothing in that event tells it from a label put
-  on just after. So an opening leaves a mark of each label its item carried, and
-  a label put on within four seconds of the opening answers the opening's run
-  only when the opening carried it; one it did not is its own. Each label
-  answers the opening once: it leaves a claim, and the same label taken off and
-  put on again has its claim taken and starts its own run.
+  on just after. So an opening this node hears leaves a mark of each label its
+  item carried when it was read, the first time it is taken only, and a label
+  put on within four seconds of the opening answers the opening's run only when
+  the opening carried it; any other is its own. Each label answers the opening
+  once: it leaves a claim, and the same label taken off and put on again starts
+  its own run. A node that did not hear the opening (it hears only labels, or
+  was armed after it) has no marks, so each label is its own.
 
   The window is a trade-off. A label someone puts on within four seconds of the
   opening, and still on the item when it is read, folds into the opening's run;
@@ -463,15 +465,13 @@ defmodule HalC2.Flows.Nodes.GitHub do
   sampled did; one took four) starts a second run. The window is kept as narrow as
   the openings GitHub reports allow, erring towards a run too many rather than
   one quietly lost.
-
-  A label heard before its opening has no mark to go by: GitHub listed the item
-  opened between a look's asks of its issues and its issue events. Within the
-  four seconds it counts as the opening's, and starts the run the opening then
-  answers; a later label stays its own, as the opening's mark says.
   """
-  def also(node_id, repo, %{"kind" => "opened", "number" => number} = event, _taken?) do
-    mark = base(node_id, repo, number) <> ":with"
-    [mark | for(label <- event["item"]["labels"] || [], do: mark <> ":" <> to_string(label))]
+  def also(node_id, repo, %{"kind" => "opened", "number" => number} = event, taken?) do
+    base = base(node_id, repo, number)
+
+    if taken?.(base <> ":opened"),
+      do: [],
+      else: for(label <- event["item"]["labels"] || [], do: base <> ":with:" <> to_string(label))
   end
 
   def also(node_id, repo, %{"kind" => "labelled", "number" => number} = event, taken?) do
@@ -479,11 +479,9 @@ defmodule HalC2.Flows.Nodes.GitHub do
     label = to_string(event["label"])
     claim = base <> ":opening:" <> label
 
-    cond do
-      not at_opening?(event) or taken?.(claim) -> []
-      taken?.(base <> ":with") and not taken?.(base <> ":with:" <> label) -> []
-      true -> [base <> ":opened", claim]
-    end
+    if at_opening?(event) and taken?.(base <> ":with:" <> label) and not taken?.(claim),
+      do: [base <> ":opened", claim],
+      else: []
   end
 
   def also(_node_id, _repo, _event, _taken?), do: []

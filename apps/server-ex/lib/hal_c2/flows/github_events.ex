@@ -3,12 +3,11 @@ defmodule HalC2.Flows.GitHubEvents do
   What is new in a GitHub repository, as pure data work (`HalC2.Flows.GitHubPoll`
   holds the process and the `gh` calls).
 
-  A repository's cursor holds GitHub's own increasing ids, not times: the
-  highest issue or pull request number seen (one sequence for both), comment
-  id and issue event id. So an event is new exactly when its id passes the
-  cursor, whatever the clocks say. Each trigger node hears only events at or
-  after the moment it was armed (`heard_since?/2`), so turning a flow on never
-  starts it for what already happened.
+  A look reads the rows GitHub changed since its cursor, oldest change first:
+  an item opened, a comment written and a label put on are events of those
+  rows, each at the time GitHub gives it. Each trigger node hears only events
+  at or after the moment it was armed (`heard_since?/2`), so turning a flow on
+  never starts it for what already happened.
   """
 
   # --- GitHub's answers ------------------------------------------------------------------
@@ -45,19 +44,19 @@ defmodule HalC2.Flows.GitHubEvents do
   end
 
   @doc """
-  A label put on an issue or pull request, from one of the repository's issue
-  events (`/issues/events`, which carries the item); nil for any other event.
+  A label put on `item` (from `item/2`), from one of its issue events
+  (`/issues/<number>/events`); nil for any other event.
   """
-  def labelled(%{"event" => "labeled", "issue" => %{} = issue} = raw, repository) do
+  def labelled(%{"event" => "labeled"} = raw, item) do
     %{
       "id" => raw["id"],
       "label" => get_in(raw, ["label", "name"]),
-      "item" => item(issue, repository),
+      "item" => item,
       "at" => raw["created_at"]
     }
   end
 
-  def labelled(_raw, _repository), do: nil
+  def labelled(_raw, _item), do: nil
 
   @doc "An item known only by its number, for a comment whose item GitHub did not send."
   def bare(repository, number) do
@@ -79,16 +78,16 @@ defmodule HalC2.Flows.GitHubEvents do
   # --- what is new -----------------------------------------------------------------------
 
   @doc """
-  The events in one look's new rows (`items`, `comments` and `labels` from
-  `item/2`, `comment/2` and `labelled/2`), oldest first, for `heard_since?/2` to
-  sort by time. `known`: items read before, which a comment may be on.
+  The events of one look, oldest first: the items it read opening (`opened`),
+  the comments and the labels (`item/2`, `comment/2` and `labelled/2`). `known`:
+  the items the look read, which a comment may be on.
   """
-  def derive(items, comments, labels, known \\ []) do
-    by_number = Map.new(known ++ items, &{&1["number"], &1})
-    repository = Enum.find_value(items ++ comments, & &1["repository"])
+  def derive(opened, comments, labels, known \\ []) do
+    by_number = Map.new(known ++ opened, &{&1["number"], &1})
+    repository = Enum.find_value(opened ++ comments, & &1["repository"])
 
     opened =
-      for item <- items do
+      for item <- opened do
         event("opened", item, nil, nil, item["createdAt"])
       end
 

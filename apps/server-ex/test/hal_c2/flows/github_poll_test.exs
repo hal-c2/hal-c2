@@ -1,7 +1,8 @@
 defmodule HalC2.Flows.GitHubPollTest do
-  # How a look reads GitHub: later pages, the page cap, ETags and the item a
-  # comment needs. The scenarios in features/flows/flows.feature cover what a
-  # flow hears; their fake never fills a page or answers a 304.
+  # How a look reads GitHub: later pages, the page cap, ETags, each item's issue
+  # events and the item a comment needs. The scenarios in
+  # features/flows/flows.feature cover what a flow hears; their fake never fills
+  # a page or answers a 304.
   use ExUnit.Case, async: false
 
   alias HalC2.{Flows, ScheduledTasks, StreamState, Streams}
@@ -13,6 +14,7 @@ defmodule HalC2.Flows.GitHubPollTest do
   # The flows listen from @joined; everything the fake answers happens after it.
   @joined 1_767_225_600
   @repo "acme/widgets"
+  @watch "github.com/acme/widgets"
 
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
@@ -26,7 +28,7 @@ defmodule HalC2.Flows.GitHubPollTest do
     end)
 
     {:ok, github} =
-      Agent.start_link(fn -> %{answers: %{}, asked: [], down: MapSet.new(), on_ask: nil} end)
+      Agent.start_link(fn -> %{world: world(%{}), asked: [], down: MapSet.new(), on_ask: nil} end)
 
     # Answers only acme/widgets; another repository lists nothing, and one
     # down answers an error. `on_ask` runs as an endpoint is asked, outside the
@@ -40,7 +42,7 @@ defmodule HalC2.Flows.GitHubPollTest do
             cond do
               repo["name"] in state.down -> {:error, "GitHub is down"}
               repo["owner"] <> "/" <> repo["name"] != @repo -> {:ok, []}
-              true -> answer(state.answers, endpoint, etag)
+              true -> answer(state.world, endpoint, etag)
             end
 
           {{answer, state.on_ask}, state}
@@ -51,7 +53,13 @@ defmodule HalC2.Flows.GitHubPollTest do
     end)
 
     on_exit(fn ->
-      for key <- [:flow_github_api, :flow_github_clock, :flow_github_poll_ms],
+      for key <- [
+            :flow_github_api,
+            :flow_github_clock,
+            :flow_github_poll_ms,
+            :flow_github_per_page,
+            :streams_hook
+          ],
           do: Application.delete_env(:hal_c2, key)
     end)
 
@@ -62,73 +70,100 @@ defmodule HalC2.Flows.GitHubPollTest do
     %{github: github, clock: clock}
   end
 
-  # An answer is looked up by what the endpoint reads (issues, comments, events,
-  # or issue/<n>) and its page, and is either rows, `{rows, etag}` (a 304 when
-  # asked with that etag), `{:error, reason}` or absent (an empty list). Rows
-  # under `{what, :all}` are paged as GitHub would, a hundred at a time, and
-  # `{:tagged, rows}` there gives each page the ETag of what it lists.
-  defp answer(answers, endpoint, etag) do
-    {what, page} = ask(endpoint)
+  # The repository as GitHub answers it: its issues and pull requests, its
+  # comments, each item's issue events by number, and items asked for one at a
+  # time that the issues do not hold, or an error for one.
+  defp world(world), do: Map.merge(%{issues: [], comments: [], events: %{}, items: %{}}, world)
 
-    case Map.get(answers, {what, :all}) do
-      nil ->
-        case Map.get(answers, {what, page}, []) do
-          {_rows, ^etag} when etag != nil -> :not_modified
+  # Each feed lists the rows changed at or after `since`, oldest change first,
+  # and every answer carries the ETag of what it lists: asked with it, a 304.
+  defp answer(world, endpoint, etag) do
+    case ask(endpoint) do
+      {:issues, page, since} ->
+        world.issues |> changed_since(since, & &1["number"]) |> paged(page, etag)
+
+      {:comments, page, since} ->
+        world.comments |> changed_since(since, & &1["id"]) |> paged(page, etag)
+
+      {{:events, number}, page, _} ->
+        world.events |> Map.get(number, []) |> paged(page, etag)
+
+      {{:issue, number}, _, _} ->
+        case Map.get(world.items, number) || Enum.find(world.issues, &(&1["number"] == number)) do
+          nil -> {:error, "Not Found"}
           {:error, _} = error -> error
-          {rows, tag} -> {:ok, rows, tag}
-          rows -> {:ok, rows}
+          row -> {:ok, row}
         end
-
-      {:tagged, all} ->
-        rows = all |> Enum.drop((page - 1) * 100) |> Enum.take(100)
-        tag = "\"#{:erlang.phash2(rows)}\""
-        if tag == etag, do: :not_modified, else: {:ok, rows, tag}
-
-      all ->
-        {:ok, all |> Enum.drop((page - 1) * 100) |> Enum.take(100)}
     end
   end
 
-  defp ask(endpoint) do
-    path = endpoint |> String.split("?") |> hd()
+  defp changed_since(rows, since, id) do
+    rows
+    |> Enum.filter(&(updated(&1) >= since))
+    |> Enum.sort_by(&{updated(&1), id.(&1)})
+  end
 
-    page =
-      case Regex.run(~r/[?&]page=(\d+)/, endpoint) do
-        [_, page] -> String.to_integer(page)
-        _ -> 1
-      end
+  defp paged(rows, page, etag) do
+    per_page = Application.get_env(:hal_c2, :flow_github_per_page, 100)
+    rows = rows |> Enum.drop((page - 1) * per_page) |> Enum.take(per_page)
+    tag = "\"#{:erlang.phash2(rows)}\""
+    if tag == etag, do: :not_modified, else: {:ok, rows, tag}
+  end
+
+  defp updated(row) do
+    {:ok, time, _} = DateTime.from_iso8601(row["updated_at"])
+    DateTime.to_unix(time)
+  end
+
+  # What an endpoint reads, its page, and the second it lists changes from.
+  defp ask(endpoint) do
+    [path | query] = String.split(endpoint, "?", parts: 2)
+    query = URI.decode_query(List.first(query) || "")
+
+    since =
+      with text when is_binary(text) <- query["since"],
+           {:ok, time, _} <- DateTime.from_iso8601(text),
+           do: DateTime.to_unix(time)
 
     what =
       cond do
         String.ends_with?(path, "/issues/comments") ->
           :comments
 
-        String.ends_with?(path, "/issues/events") ->
-          :events
-
         String.ends_with?(path, "/issues") ->
           :issues
+
+        match = Regex.run(~r{/issues/(\d+)/events$}, path) ->
+          {:events, String.to_integer(List.last(match))}
 
         match = Regex.run(~r{/issues/(\d+)$}, path) ->
           {:issue, String.to_integer(List.last(match))}
       end
 
-    {what, page}
+    {what, String.to_integer(query["page"] || "1"), since}
   end
 
-  defp github(github, answers), do: Agent.update(github, &%{&1 | answers: answers})
+  defp github(github, world), do: Agent.update(github, &%{&1 | world: world(world)})
   defp on_ask(github, fun), do: Agent.update(github, &%{&1 | on_ask: fun})
   defp down(github, names), do: Agent.update(github, &%{&1 | down: MapSet.new(names)})
   defp tick(clock, seconds), do: Agent.update(clock, &(&1 + seconds))
+  defp per_page(n), do: Application.put_env(:hal_c2, :flow_github_per_page, n)
 
+  # Each ask of `what` since the last `forget/1`: `{page, etag asked with}`.
   defp asked(github, what) do
     for {endpoint, etag} <- Agent.get(github, & &1.asked),
-        match?({^what, _}, ask(endpoint)),
-        do: {elem(ask(endpoint), 1), etag}
+        {^what, page, _} <- [ask(endpoint)],
+        do: {page, etag}
   end
 
-  defp pages(github, what), do: Enum.map(asked(github, what), &elem(&1, 0))
+  # The second each ask of `what` listed changes from, after @joined.
+  defp sinces(github, what) do
+    for {endpoint, _} <- Agent.get(github, & &1.asked),
+        {^what, _, since} <- [ask(endpoint)],
+        do: since - @joined
+  end
 
+  defp asks(github), do: length(Agent.get(github, & &1.asked))
   defp forget(github), do: Agent.update(github, &%{&1 | asked: []})
 
   # A flow turned on, whose GitHub trigger on @repo feeds a state writer.
@@ -176,12 +211,31 @@ defmodule HalC2.Flows.GitHubPollTest do
   # The receipt keys of the flow's runs, without the node each names.
   defp heard(flow_id) do
     for run <- StreamState.list(Streams.state(Flows.stream_id(flow_id)), "flowRun"),
-        do: String.replace(run["trigger"]["key"], ~r/^github:[^:]+:/, "github:")
+        do: unnode(run["trigger"]["key"])
+  end
+
+  # Every GitHub receipt key the flow holds, without the node each names.
+  defp receipts(flow_id) do
+    prefix = "flow-receipt:#{flow_id}:"
+
+    for {meta, _} <- HalC2.Store.metas(HalC2.Store.path(), prefix <> "github:"),
+        do: meta |> String.replace_prefix(prefix, "") |> unnode()
+  end
+
+  defp unnode(key), do: String.replace(key, ~r/^github:[^:]+:/, "github:")
+
+  defp kill_live(flow_id) do
+    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    ref = Process.monitor(live)
+    Process.exit(live, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, _}
   end
 
   defp at(seconds), do: DateTime.from_unix!(@joined + seconds) |> DateTime.to_iso8601()
 
-  defp item(number, labels \\ [], created \\ -3600) do
+  # An item opened `created` seconds after @joined, last changed at `updated`
+  # (its opening, or the latest comment or label on it).
+  defp item(number, labels \\ [], created \\ -3600, updated \\ nil) do
     %{
       "number" => number,
       "title" => "Item #{number}",
@@ -190,22 +244,15 @@ defmodule HalC2.Flows.GitHubPollTest do
       "labels" => Enum.map(labels, &%{"name" => &1}),
       "user" => %{"login" => "dana"},
       "created_at" => at(created),
-      "updated_at" => at(max(created, 60))
+      "updated_at" => at(updated || max(created, 60))
     }
   end
 
-  # An issue event a trigger never hears: it fills a page and moves nothing.
-  defp closed(id, at \\ 60), do: %{"id" => id, "event" => "closed", "created_at" => at(at)}
+  # An item's issue events: a label put on, and one a trigger never hears.
+  defp labelled(id, label, at),
+    do: %{"id" => id, "event" => "labeled", "label" => %{"name" => label}, "created_at" => at(at)}
 
-  defp labelled(id, number, label, at \\ 60, created \\ -3600) do
-    %{
-      "id" => id,
-      "event" => "labeled",
-      "label" => %{"name" => label},
-      "issue" => item(number, [label], created),
-      "created_at" => at(at)
-    }
-  end
+  defp closed(id, at), do: %{"id" => id, "event" => "closed", "created_at" => at(at)}
 
   defp comment(id, number, at \\ 60) do
     %{
@@ -219,219 +266,111 @@ defmodule HalC2.Flows.GitHubPollTest do
   end
 
   defp key(number, kind, id \\ []),
-    do: Enum.join(["github:github.com/#{@repo}", number, kind | List.wrap(id)], ":")
+    do: Enum.join(["github:#{@watch}", number, kind | List.wrap(id)], ":")
 
-  test "a look reads past a full page while every row on it is new", %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-
-    github(github, %{
-      {:events, 1} => [labelled(2100, 1, "bug") | Enum.map(2099..2001//-1, &closed/1)],
-      {:events, 2} => [labelled(2000, 2, "bug")]
-    })
-
-    :ok = GitHubPoll.poll_now()
-
-    assert pages(github, :events) == [1, 1, 2]
-
-    assert Enum.sort(heard(flow_id)) ==
-             Enum.sort([key(1, "labelled", 2100), key(2, "labelled", 2000)])
-  end
-
-  # Regression: only the labels heard moved the events cursor, so a repository
-  # busy with other issue events read every page of them on every look.
-  # A row read before ten minutes before the newest one read is one no row
-  # GitHub shows late can be below.
-  test "a look stops at a page holding an event it has read", %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-    github(github, %{{:events, 1} => [closed(1000, 700), closed(999)]})
+  test "a look reads on past a full page from its last row's change", %{github: github} do
+    per_page(3)
+    flow_id = flow(%{"events" => ["opened"]})
     :ok = GitHubPoll.poll_now()
     forget(github)
 
-    github(github, %{
-      {:events, 1} => Enum.map(1098..1000//-1, &closed(&1, 700)) ++ [closed(999)],
-      {:events, 2} => [labelled(998, 1, "bug")]
-    })
-
-    # Page 2 is asked once only to find it lists nothing newer than page 1.
+    github(github, %{issues: for(n <- 1..7, do: item(n, [], 60 + n))})
     :ok = GitHubPoll.poll_now()
-    assert pages(github, :events) == [1, 2]
-    assert heard(flow_id) == []
+
+    # From ten minutes before the arm, then from the third row's change, then
+    # the fifth's and the seventh's: each ask lists the row it starts from again.
+    assert sinces(github, :issues) == [-600, 63, 65, 67]
+    assert Enum.sort(heard(flow_id)) == Enum.sort(for n <- 1..7, do: key(n, "opened"))
   end
 
-  # Regression: the cursor passed every event of the five pages read, so the
-  # sixth page's were never read.
-  # Regression: a look carried on at the page after where the last one stopped,
-  # so a row deleted above shifted the next unread row onto a page already read.
-  test "a row deleted above where a look stopped hides none below it", %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
+  # Regression: a look carried on by page number, so a row deleted above where
+  # it had got to shifted the next unread row onto a page already read.
+  test "a row deleted between a look's asks hides none after it", %{github: github} do
+    per_page(3)
+    flow_id = flow(%{"events" => ["opened"]})
+    :ok = GitHubPoll.poll_now()
+
+    rows = for n <- 1..7, do: item(n, [], 60 + n)
+    github(github, %{issues: rows})
+
+    on_ask(github, fn
+      {:issues, 1, _} -> github(github, %{issues: tl(rows)})
+      _ -> :ok
+    end)
+
+    :ok = GitHubPoll.poll_now()
+    assert Enum.sort(heard(flow_id)) == Enum.sort(for n <- 1..7, do: key(n, "opened"))
+  end
+
+  # A page changed all in one second asks the page after it, from the same second.
+  test "a full page changed in one second asks the page after it", %{github: github} do
+    per_page(2)
+    flow_id = flow(%{"events" => ["opened"]})
     :ok = GitHubPoll.poll_now()
     forget(github)
 
-    # Six pages of new events; the bug is the first row of the sixth.
-    events =
-      for id <- 10_000..9_401//-1,
-          do: if(id == 9_500, do: labelled(id, 2, "bug"), else: closed(id))
-
-    github(github, %{{:events, :all} => events})
-    :ok = GitHubPoll.poll_now()
-    assert pages(github, :events) == [1, 2, 3, 4, 5]
-    assert heard(flow_id) == []
-    forget(github)
-
-    # Thirty events above it go, so the bug moves up onto the fifth page.
-    github(github, %{{:events, :all} => Enum.reject(events, &(&1["id"] in 9_700..9_671//-1))})
+    github(github, %{issues: for(n <- 1..5, do: item(n, [], 60))})
     :ok = GitHubPoll.poll_now()
 
-    assert heard(flow_id) == [key(2, "labelled", 9_500)]
+    assert sinces(github, :issues) == [-600, 60, 60, 60]
+    assert asked(github, :issues) |> Enum.map(&elem(&1, 0)) == [1, 1, 2, 3]
+    assert Enum.sort(heard(flow_id)) == Enum.sort(for n <- 1..5, do: key(n, "opened"))
   end
 
-  # Regression: a look carried on one page before where the last one stopped, so
-  # more than a page of rows deleted above shifted the unread ones past it, and
-  # the short page it found there ended the range.
-  test "more than a page deleted above where a look stopped hides none below it",
+  # Regression: a range carried on counted the pages it read again, so a window
+  # full of rows read before kept a busy feed from moving on.
+  test "a look reads at most five pages of rows it had not read, and the next reads on",
        %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-    forget(github)
-
-    # Six pages of new events; the bug is the first row of the sixth.
-    events =
-      for id <- 10_000..9_401//-1,
-          do: if(id == 9_500, do: labelled(id, 2, "bug"), else: closed(id))
-
-    github(github, %{{:events, :all} => events})
-    :ok = GitHubPoll.poll_now()
-    assert pages(github, :events) == [1, 2, 3, 4, 5]
-    forget(github)
-
-    # 150 events above it go, so the bug moves up onto the fourth page and the
-    # fifth holds only the last 50 unread ones.
-    github(github, %{{:events, :all} => Enum.reject(events, &(&1["id"] in 9_700..9_551//-1))})
+    per_page(2)
+    flow_id = flow(%{"events" => ["opened"]})
     :ok = GitHubPoll.poll_now()
 
-    assert pages(github, :events) == [5, 4, 5]
-    assert heard(flow_id) == [key(2, "labelled", 9_500)]
+    github(github, %{issues: for(n <- 1..14, do: item(n, [], 60 + n))})
+    :ok = GitHubPoll.poll_now()
+
+    # Each next page starts from the last row, so five pages hold six rows.
+    assert length(heard(flow_id)) == 6
+    # Not read whole, so the next look delivers again from where this one read.
+    assert GitHubPoll.checked()[@watch]["issues"] == @joined - 1_200
+
+    # The next reads again the five pages of rows it read, all in the window
+    # it asks from again, and five more past them.
+    :ok = GitHubPoll.poll_now()
+    assert length(heard(flow_id)) == 11
+    :ok = GitHubPoll.poll_now()
+
+    assert Enum.sort(heard(flow_id)) == Enum.sort(for n <- 1..14, do: key(n, "opened"))
+    assert GitHubPoll.checked()[@watch]["issues"] == @joined + 74 - 1_200
   end
 
-  test "a look reads at most five pages, and the next reads on from there",
-       %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-    forget(github)
-
-    # Six pages of new events, minutes apart: a bug on the fifth and on the
-    # sixth.
-    at = &((&1 - 9_000) * 100)
-
-    events =
-      for id <- 10_000..9_401//-1 do
-        case id do
-          9_600 -> labelled(id, 1, "bug", at.(id))
-          9_500 -> labelled(id, 2, "bug", at.(id))
-          _ -> closed(id, at.(id))
-        end
-      end
-
-    github(github, %{{:events, :all} => events})
-    :ok = GitHubPoll.poll_now()
-
-    assert pages(github, :events) == [1, 2, 3, 4, 5]
-    assert heard(flow_id) == [key(1, "labelled", 9_600)]
-    forget(github)
-
-    # Fifty more come in on top, so every page shifts down by half of one.
-    newer =
-      for id <- 10_050..10_001//-1,
-          do: if(id == 10_040, do: labelled(id, 3, "bug", at.(id)), else: closed(id, at.(id)))
-
-    github(github, %{{:events, :all} => newer ++ events})
-    :ok = GitHubPoll.poll_now()
-
-    assert pages(github, :events) == [5, 6, 7]
-    assert Enum.sort(heard(flow_id)) == [key(1, "labelled", 9_600), key(2, "labelled", 9_500)]
-    forget(github)
-
-    # The range read whole, the next look starts at the top again, and asks the
-    # page after the full one it ends on to find it lists nothing newer.
-    :ok = GitHubPoll.poll_now()
-    assert pages(github, :events) == [1, 2]
-    assert key(3, "labelled", 10_040) in heard(flow_id)
-    assert length(heard(flow_id)) == 3
-  end
-
-  # Regression: a first look read one page, so a label on its second was behind
+  # Regression: a first look read one page, so an item on its second was behind
   # the cursor it set.
-  test "a first look pages back to when its nodes were armed", %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
+  test "a first look reads from when its nodes were armed", %{github: github} do
+    per_page(2)
+    flow_id = flow(%{"events" => ["opened"]})
 
-    github(github, %{
-      {:events, 1} => Enum.map(2000..1901//-1, &closed/1),
-      {:events, 2} => [
-        labelled(1900, 1, "bug", 30),
-        # Put on before the flow was armed: read, not heard.
-        labelled(1899, 2, "bug", -30),
-        closed(1898, -700)
-      ]
-    })
-
+    # Opened before the flow was armed: read, not heard.
+    github(github, %{issues: [item(1, [], -30), item(2, [], -20), item(3, [], 30, 90)]})
     :ok = GitHubPoll.poll_now()
 
-    assert pages(github, :events) == [1, 2]
-    assert heard(flow_id) == [key(1, "labelled", 1900)]
+    assert heard(flow_id) == [key(3, "opened")]
   end
 
-  # The paging and cursor rest on GitHub listing issue events newest first; an
-  # order that is not would quietly stop labels, so the flow says so instead.
-  test "issue events listed oldest first show on the flow", %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-
-    github(github, %{{:events, 1} => [closed(5001), labelled(5002, 1, "bug")]})
-    :ok = GitHubPoll.poll_now()
-
-    assert Flows.get(flow_id)["triggerError"] =~ "oldest first"
-    assert heard(flow_id) == []
-
-    github(github, %{{:events, 1} => [labelled(5002, 1, "bug"), closed(5001)]})
-    :ok = GitHubPoll.poll_now()
-
-    assert Flows.get(flow_id)["triggerError"] == nil
-    assert heard(flow_id) == [key(1, "labelled", 5002)]
-  end
-
-  test "a 304 starts nothing and its ETag is asked with again", %{github: github} do
+  test "a quiet repository costs a 304 a feed", %{github: github} do
     flow_id = flow(%{})
-
-    github(github, %{
-      {:issues, 1} => {[], "\"issues-1\""},
-      {:comments, 1} => {[], "\"comments-1\""},
-      {:events, 1} => {[], "\"events-1\""}
-    })
-
     :ok = GitHubPoll.poll_now()
     assert [{1, nil}] = asked(github, :issues)
     forget(github)
 
-    # GitHub answers 304 to its ETags, whatever it would list without them.
-    github(github, %{
-      {:issues, 1} => {[item(1)], "\"issues-1\""},
-      {:comments, 1} => {[comment(3001, 1)], "\"comments-1\""},
-      {:events, 1} => {[labelled(4001, 1, "bug")], "\"events-1\""}
-    })
-
     :ok = GitHubPoll.poll_now()
     :ok = GitHubPoll.poll_now()
 
-    assert asked(github, :issues) == [{1, "\"issues-1\""}, {1, "\"issues-1\""}]
-    assert asked(github, :comments) == [{1, "\"comments-1\""}, {1, "\"comments-1\""}]
-    assert asked(github, :events) == [{1, "\"events-1\""}, {1, "\"events-1\""}]
-    assert heard(flow_id) == []
+    assert [{1, tag}, {1, tag}] = asked(github, :issues)
+    assert [{1, other}, {1, other}] = asked(github, :comments)
+    assert tag != nil and other != nil
+    assert asks(github) == 4
 
-    # A new answer, a new ETag: what it lists starts the flow.
-    opened = Map.put(item(1), "created_at", at(60))
-    github(github, %{{:issues, 1} => {[opened], "\"issues-2\""}})
+    github(github, %{issues: [item(1, [], 60)]})
     :ok = GitHubPoll.poll_now()
     assert heard(flow_id) == [key(1, "opened")]
   end
@@ -440,58 +379,33 @@ defmodule HalC2.Flows.GitHubPollTest do
   # a 304 for it hid a comment GitHub showed late on the second.
   test "a comment shown late on a second page is heard though the first is unchanged",
        %{github: github} do
+    per_page(3)
     flow_id = flow(%{"events" => ["commented"], "label" => "bug"})
     :ok = GitHubPoll.poll_now()
 
-    # 149 comments within ten minutes of each other, on an item no node hears.
-    comments = for id <- 3150..3001//-1, id != 3040, do: comment(id, 7)
-    issues = %{{{:issue, 7}, 1} => item(7), {{:issue, 8}, 1} => item(8, ["bug"])}
-    github(github, Map.put(issues, {:comments, :all}, {:tagged, comments}))
-    # The second look asks from the newest comment, as every one after it will.
+    # Four comments on an item no node hears.
+    items = %{7 => item(7), 8 => item(8, ["bug"])}
+    comments = for id <- [61, 62, 63, 66], do: comment(id, 7, id)
+    github(github, %{comments: comments, items: items})
+    # The second look asks from where the first got to, as every one after it will.
     :ok = GitHubPoll.poll_now()
     :ok = GitHubPoll.poll_now()
     assert heard(flow_id) == []
     forget(github)
 
-    # One more, on a bug, shows on the second page; the first lists as it did.
-    late = comments |> Enum.split(110) |> then(fn {a, b} -> a ++ [comment(3040, 8)] ++ b end)
-    github(github, Map.put(issues, {:comments, :all}, {:tagged, late}))
+    # One more, on a bug, shows late on the second page; the first lists as it did.
+    github(github, %{comments: comments ++ [comment(65, 8, 65)], items: items})
     :ok = GitHubPoll.poll_now()
 
-    assert pages(github, :comments) == [1, 2]
-    assert heard(flow_id) == [key(8, "commented", 3040)]
-  end
-
-  # Regression: a range carried on stepped back to the first page, past rows
-  # deleted above, and kept its ETag, though what it lists newer than the range
-  # was left for the next look; that look's 304 left it for good.
-  test "an event above a range carried on back to the first page is heard",
-       %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-    forget(github)
-
-    events = for id <- 10_000..9_401//-1, do: closed(id)
-    github(github, %{{:events, :all} => {:tagged, events}})
-    :ok = GitHubPoll.poll_now()
-    assert pages(github, :events) == [1, 2, 3, 4, 5]
-
-    # The five pages read go, and a bug is put on at the top.
-    github(github, %{
-      {:events, :all} => {:tagged, [labelled(10_001, 2, "bug") | Enum.drop(events, 500)]}
-    })
-
-    # The range steps back to the first page and reads on until it is whole.
-    for _ <- 1..3, do: :ok = GitHubPoll.poll_now()
-
-    assert heard(flow_id) == [key(2, "labelled", 10_001)]
+    assert [{1, nil} | _] = asked(github, :comments)
+    assert heard(flow_id) == [key(8, "commented", 65)]
   end
 
   test "a comment's item is asked for only when a node hears comments", %{github: github} do
     opened_only = flow(%{"events" => ["opened"]})
     :ok = GitHubPoll.poll_now()
 
-    github(github, %{{:comments, 1} => [comment(3001, 7)], {{:issue, 7}, 1} => item(7)})
+    github(github, %{comments: [comment(3001, 7)], items: %{7 => item(7)}})
     :ok = GitHubPoll.poll_now()
 
     assert asked(github, {:issue, 7}) == []
@@ -499,11 +413,54 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     comments = flow(%{"events" => ["commented"]})
     :ok = GitHubPoll.poll_now()
-    github(github, %{{:comments, 1} => [comment(3002, 7)], {{:issue, 7}, 1} => item(7)})
+    github(github, %{comments: [comment(3002, 7, 70)], items: %{7 => item(7)}})
     :ok = GitHubPoll.poll_now()
 
     assert [_] = asked(github, {:issue, 7})
-    assert [_] = heard(comments)
+    assert heard(comments) == [key(7, "commented", 3002)]
+  end
+
+  test "an item's issue events are asked for only when a node hears labels",
+       %{github: github, clock: clock} do
+    opened_only = flow(%{"events" => ["opened"]})
+    :ok = GitHubPoll.poll_now()
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 70)],
+      events: %{1 => [labelled(5001, "bug", 70)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+
+    assert asked(github, {:events, 1}) == []
+    assert heard(opened_only) == [key(1, "opened")]
+
+    tick(clock, 75)
+    labels = flow(%{"events" => ["labelled"]})
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 80)],
+      events: %{1 => [labelled(5001, "bug", 70), closed(5002, 75), labelled(5003, "bug", 80)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+
+    assert [_] = asked(github, {:events, 1})
+    assert heard(labels) == [key(1, "labelled", 5003)]
+    assert heard(opened_only) == [key(1, "opened")]
+  end
+
+  test "a long item's issue events are read to their end", %{github: github} do
+    per_page(3)
+    flow_id = flow(%{"events" => ["labelled"]})
+    :ok = GitHubPoll.poll_now()
+
+    events = Enum.map(1..6, &closed(&1, 60 + &1)) ++ [labelled(7, "bug", 70)]
+    github(github, %{issues: [item(1, ["bug"], -3600, 70)], events: %{1 => events}})
+    :ok = GitHubPoll.poll_now()
+
+    assert asked(github, {:events, 1}) == [{1, nil}, {2, nil}, {3, nil}]
+    assert heard(flow_id) == [key(1, "labelled", 7)]
   end
 
   # Regression: an item GitHub would not send was taken as a bare one, so a
@@ -512,16 +469,12 @@ defmodule HalC2.Flows.GitHubPollTest do
     flow_id = flow(%{"events" => ["commented"], "label" => "bug"})
     :ok = GitHubPoll.poll_now()
 
-    github(github, %{
-      {:comments, 1} => [comment(3001, 7)],
-      {{:issue, 7}, 1} => {:error, "GitHub is busy"}
-    })
-
+    github(github, %{comments: [comment(3001, 7)], items: %{7 => {:error, "GitHub is busy"}}})
     :ok = GitHubPoll.poll_now()
     assert heard(flow_id) == []
     assert Flows.get(flow_id)["triggerError"] =~ "#7"
 
-    github(github, %{{:comments, 1} => [comment(3001, 7)], {{:issue, 7}, 1} => item(7, ["bug"])})
+    github(github, %{comments: [comment(3001, 7)], items: %{7 => item(7, ["bug"])}})
     :ok = GitHubPoll.poll_now()
 
     assert heard(flow_id) == [key(7, "commented", 3001)]
@@ -535,11 +488,15 @@ defmodule HalC2.Flows.GitHubPollTest do
     flow_id = flow(%{})
     :ok = GitHubPoll.poll_now()
 
-    github(github, %{{:issues, 1} => [item(1, [], 60)]})
+    github(github, %{issues: [item(1, [], 60)]})
     :ok = GitHubPoll.poll_now()
     assert heard(flow_id) == [key(1, "opened")]
 
-    github(github, %{{:events, 1} => [labelled(5001, 1, "bug", 63, 60)]})
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 63)],
+      events: %{1 => [labelled(5001, "bug", 63)]}
+    })
+
     :ok = GitHubPoll.poll_now()
 
     assert Enum.sort(heard(flow_id)) == [key(1, "labelled", 5001), key(1, "opened")]
@@ -554,31 +511,176 @@ defmodule HalC2.Flows.GitHubPollTest do
     :ok = GitHubPoll.poll_now()
 
     github(github, %{
-      {:issues, 1} => [item(1, ["bug"], 60)],
-      {:events, 1} => [labelled(5001, 1, "bug", 65, 60)]
+      issues: [item(1, ["bug"], 60, 65)],
+      events: %{1 => [labelled(5001, "bug", 65)]}
     })
 
     :ok = GitHubPoll.poll_now()
     assert Enum.sort(heard(flow_id)) == [key(1, "labelled", 5001), key(1, "opened")]
   end
 
-  # A label its item opened with answers the opening's run, heard after it or
-  # before it.
+  # A label its item opened with answers the opening's run, read with it or
+  # after it.
   test "a label an item opened with starts no run of its own", %{github: github} do
     flow_id = flow(%{})
     :ok = GitHubPoll.poll_now()
 
-    github(github, %{{:issues, 1} => [item(1, ["bug"], 60)]})
+    github(github, %{issues: [item(1, ["bug"], 60)]})
     :ok = GitHubPoll.poll_now()
-    github(github, %{{:events, 1} => [labelled(5001, 1, "bug", 61, 60)]})
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 61)],
+      events: %{1 => [labelled(5001, "bug", 61)]}
+    })
+
     :ok = GitHubPoll.poll_now()
     assert heard(flow_id) == [key(1, "opened")]
 
-    github(github, %{{:events, 1} => [labelled(5002, 2, "bug", 61, 60)]})
+    github(github, %{
+      issues: [item(2, ["bug"], 60, 61)],
+      events: %{2 => [labelled(5002, "bug", 61)]}
+    })
+
     :ok = GitHubPoll.poll_now()
-    github(github, %{{:issues, 1} => [item(2, ["bug"], 60)]})
+    assert Enum.sort(heard(flow_id)) == [key(1, "opened"), key(2, "opened")]
+  end
+
+  # Regression: a label put on within seconds of the opening was taken as
+  # one the opening carried, even when this node had not heard the opening.
+  test "a label put on just after an opening the node did not hear starts it",
+       %{github: github} do
+    flow_id = flow(%{"label" => "bug"})
     :ok = GitHubPoll.poll_now()
-    assert Enum.sort(heard(flow_id)) == [key(1, "opened"), key(2, "labelled", 5002)]
+
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == []
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 63)],
+      events: %{1 => [labelled(5001, "bug", 63)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "labelled", 5001)]
+  end
+
+  # Regression: a label put on within seconds of an opening its node could not
+  # hear (one hearing only labels, or armed after the opening) claimed the
+  # opening's run as the label it opened with.
+  test "a label just after an opening the node did not hear claims no opening",
+       %{github: github, clock: clock} do
+    labels_only = flow(%{"events" => ["labelled"]})
+    :ok = GitHubPoll.poll_now()
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 61)],
+      events: %{1 => [labelled(5001, "bug", 61)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(labels_only) == [key(1, "labelled", 5001)]
+    assert receipts(labels_only) == [key(1, "labelled", 5001)]
+
+    # Armed between an opening and the label put on with it.
+    tick(clock, 120)
+    late = flow(%{})
+
+    github(github, %{
+      issues: [item(2, ["bug"], 118, 121)],
+      events: %{2 => [labelled(5002, "bug", 121)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(late) == [key(2, "labelled", 5002)]
+    assert receipts(late) == [key(2, "labelled", 5002)]
+  end
+
+  test "an item opened with a label starts a node waiting for it once", %{github: github} do
+    flow_id = flow(%{"label" => "bug"})
+    :ok = GitHubPoll.poll_now()
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 61)],
+      events: %{1 => [labelled(5001, "bug", 61)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "opened")]
+  end
+
+  # Regression: every label put on within seconds of the opening was keyed
+  # as the opening's, so one taken off and put on again started nothing.
+  test "a label put on again just after its item opened starts its own run",
+       %{github: github} do
+    flow_id = flow(%{"label" => "bug"})
+    :ok = GitHubPoll.poll_now()
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 63)],
+      events: %{1 => [labelled(5001, "bug", 61), labelled(5003, "bug", 63)]}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert Enum.sort(heard(flow_id)) == [key(1, "labelled", 5003), key(1, "opened")]
+  end
+
+  # Regression: an opening delivered again marked the labels its item carried
+  # by then, so one put on after the first delivery answered the opening's run.
+  test "an opening delivered again marks no label put on since", %{github: github} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+
+    # The comment's item will not come, so the look keeps its cursor.
+    github(github, %{
+      issues: [item(1, [], 60)],
+      comments: [comment(3001, 99)],
+      items: %{99 => {:error, "GitHub is busy"}}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "opened")]
+
+    github(github, %{
+      issues: [item(1, ["bug"], 60, 62)],
+      events: %{1 => [labelled(5001, "bug", 62)]},
+      comments: [comment(3001, 99)],
+      items: %{99 => item(99)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+
+    assert Enum.sort(heard(flow_id)) ==
+             [key(1, "labelled", 5001), key(1, "opened"), key(99, "commented", 3001)]
+  end
+
+  # An old item changed again is not opened again once the cursor is past its
+  # opening, though its receipt has gone.
+  test "an old item commented on is not opened again", %{github: github, clock: clock} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "opened")]
+
+    tick(clock, 2_000)
+    github(github, %{issues: [item(2, [], 2_000)]})
+    :ok = GitHubPoll.poll_now()
+    assert GitHubPoll.checked()[@watch]["issues"] > @joined + 60
+
+    for {meta, _} <- HalC2.Store.metas(HalC2.Store.path(), "flow-receipt:#{flow_id}:"),
+        do: HalC2.Store.delete_meta(meta)
+
+    later = 40 * 86_400
+    tick(clock, later)
+    github(github, %{issues: [item(1, [], 60, later)], comments: [comment(3001, 1, later)]})
+    :ok = GitHubPoll.poll_now()
+
+    assert Enum.sort(heard(flow_id)) ==
+             [key(1, "commented", 3001), key(1, "opened"), key(2, "opened")]
   end
 
   # Regression: a Live that did not answer lost the event, as the cursor moved
@@ -589,7 +691,7 @@ defmodule HalC2.Flows.GitHubPollTest do
     :ok = GitHubPoll.poll_now()
     [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
 
-    github(github, %{{:issues, 1} => [item(1, [], 60)]})
+    github(github, %{issues: [item(1, [], 60)]})
     :ok = :sys.suspend(live)
     :ok = GitHubPoll.poll_now()
 
@@ -630,7 +732,7 @@ defmodule HalC2.Flows.GitHubPollTest do
     :ok = GitHubPoll.poll_now()
     HalC2.Streams.Server.subscribe(Flows.stream_id(flow_id), self())
 
-    github(github, %{{:issues, 1} => [item(1, [], 60)]})
+    github(github, %{issues: [item(1, [], 60)]})
     :ok = GitHubPoll.poll_now()
 
     assert heard(flow_id) == [key(1, "opened"), key(1, "opened")]
@@ -657,35 +759,6 @@ defmodule HalC2.Flows.GitHubPollTest do
   end
 
   defp ended(runs), do: Enum.filter(runs, &(&1["status"] in ~w(completed failed cancelled)))
-
-  # Regression: a label put on within seconds of the opening was taken as
-  # one the opening carried, even when this node had not heard the opening.
-  test "a label put on just after an opening the node did not hear starts it",
-       %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-
-    github(github, %{{:issues, 1} => [item(1, [], 60)]})
-    :ok = GitHubPoll.poll_now()
-    assert heard(flow_id) == []
-
-    github(github, %{{:events, 1} => [labelled(5001, 1, "bug", 63, 60)]})
-    :ok = GitHubPoll.poll_now()
-    assert heard(flow_id) == [key(1, "labelled", 5001)]
-  end
-
-  test "an item opened with a label starts a node waiting for it once", %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-
-    github(github, %{
-      {:issues, 1} => [item(1, ["bug"], 60)],
-      {:events, 1} => [labelled(5001, 1, "bug", 61, 60)]
-    })
-
-    :ok = GitHubPoll.poll_now()
-    assert heard(flow_id) == [key(1, "opened")]
-  end
 
   # Regression: a look that read one repository cleared the warning another
   # repository of the same flow had just set.
@@ -736,15 +809,11 @@ defmodule HalC2.Flows.GitHubPollTest do
   test "a flow turned off and on again hears only from then", %{github: github, clock: clock} do
     flow_id = flow(%{})
     :ok = GitHubPoll.poll_now()
-
-    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
-    ref = Process.monitor(live)
-    Process.exit(live, :kill)
-    assert_receive {:DOWN, ^ref, :process, _, _}
+    kill_live(flow_id)
     {:ok, _} = Flows.set_enabled(flow_id, false)
 
     # One opened while it was off, one in the very second it is turned on.
-    github(github, %{{:issues, 1} => [item(2, [], 120), item(1, [], 60)]})
+    github(github, %{issues: [item(2, [], 120), item(1, [], 60)]})
     tick(clock, 120)
     {:ok, _} = Flows.set_enabled(flow_id, true)
     :ok = GitHubPoll.poll_now()
@@ -760,10 +829,10 @@ defmodule HalC2.Flows.GitHubPollTest do
     node_id = trigger_of(flow_id)
     :ok = GitHubPoll.poll_now()
 
-    github(github, %{{:comments, 1} => [comment(3001, 7)], {{:issue, 7}, 1} => item(7)})
+    github(github, %{comments: [comment(3001, 7)], items: %{7 => item(7)}})
 
     on_ask(github, fn
-      {{:issue, 7}, _} ->
+      {{:issue, 7}, _, _} ->
         {:ok, _} =
           Flows.update_node(%{
             "flowId" => flow_id,
@@ -791,10 +860,10 @@ defmodule HalC2.Flows.GitHubPollTest do
     node_id = trigger_of(flow_id)
     :ok = GitHubPoll.poll_now()
 
-    github(github, %{{:comments, 1} => [comment(3001, 7)], {{:issue, 7}, 1} => item(7)})
+    github(github, %{comments: [comment(3001, 7)], items: %{7 => item(7)}})
 
     on_ask(github, fn
-      {{:issue, 7}, _} ->
+      {{:issue, 7}, _, _} ->
         for config <- [
               %{"repository" => "acme/gadgets", "events" => ["commented"]},
               %{"repository" => @repo, "events" => ["opened"]}
@@ -815,16 +884,21 @@ defmodule HalC2.Flows.GitHubPollTest do
   end
 
   # Regression: a node's settings changed mid-look kept its arm, so the look
-  # started it for what only its old settings heard.
+  # started it for what only its old settings heard; and a look a node was armed
+  # again during moved the cursor past what its new settings hear.
   test "a node whose settings change mid-look hears under the new ones", %{github: github} do
     flow_id = flow(%{"events" => ["commented"]})
     node_id = trigger_of(flow_id)
     :ok = GitHubPoll.poll_now()
 
-    github(github, %{{:comments, 1} => [comment(3001, 7)], {{:issue, 7}, 1} => item(7)})
+    github(github, %{
+      issues: [item(8, [], 60)],
+      comments: [comment(3001, 7)],
+      items: %{7 => item(7)}
+    })
 
     on_ask(github, fn
-      {{:issue, 7}, _} ->
+      {{:issue, 7}, _, _} ->
         {:ok, _} =
           Flows.update_node(%{
             "flowId" => flow_id,
@@ -838,9 +912,10 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     :ok = GitHubPoll.poll_now()
     on_ask(github, nil)
+    assert heard(flow_id) == []
     :ok = GitHubPoll.poll_now()
 
-    assert heard(flow_id) == []
+    assert heard(flow_id) == [key(8, "opened")]
   end
 
   # Regression: a node armed while a look was reading joined after it, from
@@ -852,7 +927,7 @@ defmodule HalC2.Flows.GitHubPollTest do
     me = self()
 
     on_ask(github, fn
-      {:events, 1} ->
+      {:issues, 1, _} ->
         tick(clock, 30)
         send(me, {:armed, flow(%{"label" => "bug"})})
 
@@ -860,7 +935,11 @@ defmodule HalC2.Flows.GitHubPollTest do
         :ok
     end)
 
-    github(github, %{{:events, 1} => [labelled(5001, 1, "bug", 45)]})
+    github(github, %{
+      issues: [item(1, ["bug"], -3600, 45)],
+      events: %{1 => [labelled(5001, "bug", 45)]}
+    })
+
     :ok = GitHubPoll.poll_now()
     assert_received {:armed, late}
 
@@ -874,17 +953,63 @@ defmodule HalC2.Flows.GitHubPollTest do
   test "a flow whose Live is down hears what happened meanwhile", %{github: github} do
     flow_id = flow(%{})
     :ok = GitHubPoll.poll_now()
+    kill_live(flow_id)
 
-    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
-    ref = Process.monitor(live)
-    Process.exit(live, :kill)
-    assert_receive {:DOWN, ^ref, :process, _, _}
-
-    github(github, %{{:issues, 1} => [item(1, [], 60)]})
+    github(github, %{issues: [item(1, [], 60)]})
     :ok = GitHubPoll.poll_now()
 
     assert heard(flow_id) == [key(1, "opened")]
   end
+
+  # Regression: a flow that could not start let another on the same repository
+  # move the cursor past what happened, and never heard it once it started.
+  test "a flow that cannot start hears what happened once it starts", %{github: github} do
+    healthy = flow(%{})
+    failing = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    kill_live(failing)
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(failing)]})
+
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(healthy) == [key(1, "opened")]
+    assert heard(failing) == []
+    assert Flows.get(failing)["triggerError"] =~ "could not start"
+    assert Flows.get(healthy)["triggerError"] == nil
+
+    Application.delete_env(:hal_c2, :streams_hook)
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(failing) == [key(1, "opened")]
+    assert heard(healthy) == [key(1, "opened")]
+    assert Flows.get(failing)["triggerError"] == nil
+  end
+
+  # Regression: a flow turned on whose Live could not start answered as on, and
+  # watched nothing.
+  test "a flow whose Live cannot start is left off and says why" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Triage")
+    trigger(flow_id, %{})
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(flow_id)]})
+
+    assert {:error, message} = Flows.set_enabled(flow_id, true)
+    assert message =~ "could not start"
+    Application.delete_env(:hal_c2, :streams_hook)
+
+    refute Flows.get(flow_id)["enabled"]
+    assert HalC2.Store.metas(HalC2.Store.path(), "flow-github-arm:#{flow_id}:") |> Enum.empty?()
+  end
+
+  # A flow's Live fails as it starts; the rest of the MC reads the flow as ever.
+  @doc false
+  def fail(stream, :ensured, stream) do
+    if Process.get(:"$initial_call") == {HalC2.Flows.Live, :init, 1},
+      do: raise("the flow's stream is not there"),
+      else: :ok
+  end
+
+  def fail(_stream, _stage, _stream_id), do: :ok
 
   # Regression (found by prop/hal_c2/flow_github_prop_test.exs): a flow turned on
   # while its Live was going from when it was off (a run by hand, or the flows
@@ -895,7 +1020,7 @@ defmodule HalC2.Flows.GitHubPollTest do
     HalC2.Flows.Live.ensure(flow_id)
     {:ok, _} = Flows.set_enabled(flow_id, true)
 
-    github(github, %{{:issues, 1} => [item(1, [], 60)]})
+    github(github, %{issues: [item(1, [], 60)]})
     :ok = GitHubPoll.poll_now()
 
     assert heard(flow_id) == [key(1, "opened")]
@@ -903,10 +1028,14 @@ defmodule HalC2.Flows.GitHubPollTest do
 
   # Regression: a flow turned off and at once on again was left as the turning
   # off reached its Live, after the turning on had: on, and armed for nothing.
-  test "a flow turned off and on at once is left on and armed", %{github: github} do
+  # Regression: its Live, finding it on both times, kept the arm it had, and
+  # the flow heard what happened before it was turned on again.
+  test "a flow turned off and on at once is left on, armed from then",
+       %{github: github, clock: clock} do
     flow_id = flow(%{})
     :ok = GitHubPoll.poll_now()
     [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    tick(clock, 120)
 
     # The Live takes neither turn until both have asked it, off first.
     :ok = :sys.suspend(live)
@@ -920,28 +1049,27 @@ defmodule HalC2.Flows.GitHubPollTest do
     {:ok, _} = Task.await(off)
     {:ok, _} = Task.await(on)
 
-    github(github, %{{:issues, 1} => [item(1, [], 60)]})
+    github(github, %{issues: [item(1, [], 60), item(2, [], 120)]})
     :ok = GitHubPoll.poll_now()
 
     assert Flows.get(flow_id)["enabled"]
-    assert heard(flow_id) == [key(1, "opened")]
+    assert heard(flow_id) == [key(2, "opened")]
   end
 
   # Regression: the poller remembered what it had shown each flow, so a flow
   # turned off, which clears its warning, and on again never showed it again.
   test "a flow turned off and on again shows its trigger's warning again", %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
+    flow_id = flow(%{})
+    down(github, ["widgets"])
     :ok = GitHubPoll.poll_now()
-    github(github, %{{:events, 1} => [closed(5001), labelled(5002, 1, "bug")]})
-    :ok = GitHubPoll.poll_now()
-    assert Flows.get(flow_id)["triggerError"] =~ "oldest first"
+    assert Flows.get(flow_id)["triggerError"] =~ "GitHub is down"
 
     {:ok, _} = Flows.set_enabled(flow_id, false)
     assert Flows.get(flow_id)["triggerError"] == nil
     {:ok, _} = Flows.set_enabled(flow_id, true)
     :ok = GitHubPoll.poll_now()
 
-    assert Flows.get(flow_id)["triggerError"] =~ "oldest first"
+    assert Flows.get(flow_id)["triggerError"] =~ "GitHub is down"
   end
 
   # Regression: a GitHub receipt went with its run once twenty newer runs had
@@ -954,12 +1082,13 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     # Twenty-one openings, then a comment whose item GitHub will not send: the
     # look keeps its cursor, and the next delivers the openings again.
-    github(github, %{
-      {:issues, 1} => Enum.map(21..1//-1, &item(&1, [], 60)),
-      {:comments, 1} => [comment(3001, 99)],
-      {{:issue, 99}, 1} => {:error, "GitHub is busy"}
-    })
+    busy = %{
+      issues: Enum.map(1..21, &item(&1, [], 60)),
+      comments: [comment(3001, 99)],
+      items: %{99 => {:error, "GitHub is busy"}}
+    }
 
+    github(github, busy)
     :ok = GitHubPoll.poll_now()
     all_ended = &(length(&1) == 20 and length(ended(&1)) == 20)
     ids = &(&1 |> Enum.map(fn run -> run["id"] end) |> Enum.sort())
@@ -971,23 +1100,21 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     # Thirty days on, the look failing still, they stay as a run is pruned, and
     # the openings delivered again start nothing.
-    receipts = fn ->
-      Map.keys(HalC2.Store.metas(HalC2.Store.path(), "flow-receipt:#{flow_id}:github:"))
-    end
-
-    tick(clock, 31 * 86_400)
+    month = 31 * 86_400
+    tick(clock, month)
     {:ok, _} = Flows.run_now(%{"flowId" => flow_id})
     kept = ids.(await_runs(flow_id, all_ended))
-    assert Enum.any?(receipts.(), &String.ends_with?(&1, ":1:opened"))
+    assert key(1, "opened") in receipts(flow_id)
 
     :ok = GitHubPoll.poll_now()
     assert ids.(StreamState.list(Streams.state(Flows.stream_id(flow_id)), "flowRun")) == kept
 
-    # Once a look is taken whole, they go as the next run is pruned.
+    # Once the issues feed moves well past them, they go as the next run is
+    # pruned; the comment's stays, as the comments feed has not moved.
     github(github, %{
-      {:issues, 1} => Enum.map(21..1//-1, &item(&1, [], 60)),
-      {:comments, 1} => [comment(3001, 99)],
-      {{:issue, 99}, 1} => item(99)
+      busy
+      | issues: busy.issues ++ [item(22, [], month)],
+        items: %{99 => item(99)}
     })
 
     :ok = GitHubPoll.poll_now()
@@ -995,8 +1122,7 @@ defmodule HalC2.Flows.GitHubPollTest do
     {:ok, _} = Flows.run_now(%{"flowId" => flow_id})
     await_runs(flow_id, all_ended)
 
-    assert [comment] = receipts.()
-    assert comment =~ ":99:commented:3001"
+    assert Enum.sort(receipts(flow_id)) == [key(22, "opened"), key(99, "commented", 3001)]
   end
 
   # Regression: a repository whose first look failed after delivering had no
@@ -1008,13 +1134,13 @@ defmodule HalC2.Flows.GitHubPollTest do
     HalC2.Streams.Server.subscribe(Flows.stream_id(flow_id), self())
 
     github(github, %{
-      {:issues, 1} => Enum.map(21..1//-1, &item(&1, [], 60)),
-      {:comments, 1} => [comment(3001, 99)],
-      {{:issue, 99}, 1} => {:error, "GitHub is busy"}
+      issues: Enum.map(1..21, &item(&1, [], 60)),
+      comments: [comment(3001, 99)],
+      items: %{99 => {:error, "GitHub is busy"}}
     })
 
     :ok = GitHubPoll.poll_now()
-    assert HalC2.Store.meta(HalC2.Store.path(), "flow-github:github.com/#{@repo}") == nil
+    assert HalC2.Store.meta(HalC2.Store.path(), "flow-github:#{@watch}") == nil
     all_ended = &(length(&1) == 20 and length(ended(&1)) == 20)
     ids = &(&1 |> Enum.map(fn run -> run["id"] end) |> Enum.sort())
     await_runs(flow_id, all_ended)
@@ -1037,14 +1163,9 @@ defmodule HalC2.Flows.GitHubPollTest do
     [{meta, record}] =
       HalC2.Store.metas(HalC2.Store.path(), "flow-github-arm:#{flow_id}:") |> Enum.to_list()
 
-    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
-    ref = Process.monitor(live)
-    Process.exit(live, :kill)
-    assert_receive {:DOWN, ^ref, :process, _, _}
-
+    kill_live(flow_id)
     stream = Flows.stream_id(flow_id)
     Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail_once, [self(), stream]})
-    on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
 
     # The poller's wake starts a Live, held as it takes over its flow.
     poll = Task.async(fn -> GitHubPoll.poll_now() end)
@@ -1065,7 +1186,7 @@ defmodule HalC2.Flows.GitHubPollTest do
     assert [{_, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
     assert HalC2.Store.meta(HalC2.Store.path(), meta) == record
 
-    github(github, %{{:issues, 1} => [item(1, [], 60)]})
+    github(github, %{issues: [item(1, [], 60)]})
     :ok = GitHubPoll.poll_now()
     assert heard(flow_id) == [key(1, "opened")]
   end
@@ -1087,36 +1208,17 @@ defmodule HalC2.Flows.GitHubPollTest do
     flow_id = flow(%{"events" => ["commented"]})
     :ok = GitHubPoll.poll_now()
 
-    github(github, %{{:comments, 1} => [comment(101, 7)], {{:issue, 7}, 1} => item(7)})
+    github(github, %{comments: [comment(101, 7, 61)], items: %{7 => item(7)}})
     :ok = GitHubPoll.poll_now()
     assert heard(flow_id) == [key(7, "commented", 101)]
 
     github(github, %{
-      {:comments, 1} => [comment(101, 7), comment(100, 7)],
-      {{:issue, 7}, 1} => item(7)
+      comments: [comment(101, 7, 61), comment(100, 7, 60)],
+      items: %{7 => item(7)}
     })
 
     :ok = GitHubPoll.poll_now()
     assert Enum.sort(heard(flow_id)) == [key(7, "commented", 100), key(7, "commented", 101)]
-  end
-
-  # Regression: each page was checked newest first on its own, so a later page
-  # newer than the one before was taken as older events.
-  test "issue events listed oldest first across pages show on the flow", %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-    github(github, %{{:events, 1} => [closed(1000)]})
-    :ok = GitHubPoll.poll_now()
-
-    # A minute apart, so most of page 1 is past the window a look reads again and ends the range.
-    github(github, %{
-      {:events, 1} => Enum.map(1000..901//-1, &closed(&1, 60 - (1000 - &1) * 60)),
-      {:events, 2} => [labelled(1100, 1, "bug")]
-    })
-
-    :ok = GitHubPoll.poll_now()
-    assert Flows.get(flow_id)["triggerError"] =~ "oldest first"
-    assert heard(flow_id) == []
   end
 
   # Regression: a flow turned off dropped every arm record of the flow once its
@@ -1132,35 +1234,5 @@ defmodule HalC2.Flows.GitHubPollTest do
     {:ok, _} = Flows.set_enabled(flow_id, false)
 
     assert HalC2.Store.meta(HalC2.Store.path(), meta) == later
-  end
-
-  # Regression: only the opening's own key was a receipt, so an opening read
-  # after the label it was opened with started a second run.
-  test "an opening read after the label it opened with starts nothing more", %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-
-    github(github, %{{:events, 1} => [labelled(5001, 1, "bug", 61, 60)]})
-    :ok = GitHubPoll.poll_now()
-    github(github, %{{:issues, 1} => [item(1, ["bug"], 60)]})
-    :ok = GitHubPoll.poll_now()
-
-    assert heard(flow_id) == [key(1, "labelled", 5001)]
-  end
-
-  # Regression: every label put on within seconds of the opening was keyed
-  # as the opening's, so one taken off and put on again started nothing.
-  test "a label put on again just after its item opened starts its own run",
-       %{github: github} do
-    flow_id = flow(%{"label" => "bug"})
-    :ok = GitHubPoll.poll_now()
-
-    github(github, %{
-      {:issues, 1} => [item(1, ["bug"], 60)],
-      {:events, 1} => [labelled(5003, 1, "bug", 63, 60), labelled(5001, 1, "bug", 61, 60)]
-    })
-
-    :ok = GitHubPoll.poll_now()
-    assert Enum.sort(heard(flow_id)) == [key(1, "labelled", 5003), key(1, "opened")]
   end
 end
