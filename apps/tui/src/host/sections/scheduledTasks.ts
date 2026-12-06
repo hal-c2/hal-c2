@@ -537,7 +537,11 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       (result) => {
         if (result.task) upsertLocally(machine, result.task);
         if (editor?.draft.editingId === id) change({ enabled });
-        host.status(enabled ? "Scheduled task resumed." : "Scheduled task paused.", "success");
+        if (enabled && result.task?.triggerError) {
+          host.status(`Scheduled task resumed, but: ${result.task.triggerError}`, "error");
+        } else {
+          host.status(enabled ? "Scheduled task resumed." : "Scheduled task paused.", "success");
+        }
       },
       "Could not update scheduled task",
     );
@@ -932,6 +936,9 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         indent: 2,
         text: `${projectTitle(task.projectId)} · ${task.prompt}`,
       });
+      if (task.enabled && task.triggerError) {
+        items.push({ kind: "note", indent: 2, text: task.triggerError, tone: "error" });
+      }
       if (task.lastRunStatus === "failed" && task.lastRunError) {
         items.push({
           kind: "note",

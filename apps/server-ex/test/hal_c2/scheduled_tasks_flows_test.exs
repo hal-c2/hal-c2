@@ -465,6 +465,45 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     assert_received {:hal_c2_scheduled_tasks, _, [%{"title" => "Nightly renamed"}]}
   end
 
+  # Regression: a task resumed whose flow could not start answered as resumed,
+  # and nothing said why it did not run.
+  test "a task resumed whose flow cannot start says why until it starts", %{dir: dir} do
+    start_mc(dir)
+    on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Hourly",
+        "prompt" => "go",
+        "enabled" => false,
+        "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+        "projectId" => "p1"
+      })
+
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id("t1")]})
+
+    assert {:ok, %{"task" => %{"enabled" => true, "triggerError" => message}}} =
+             ScheduledTasks.set_enabled(%{"id" => "t1", "enabled" => true})
+
+    assert message =~ "could not start"
+
+    # The GitHub poller starts it again each round, and clears it once it does.
+    Application.delete_env(:hal_c2, :streams_hook)
+    :ok = HalC2.Flows.GitHubPoll.poll_now()
+    refute Map.has_key?(await_task("t1", &(not Map.has_key?(&1, "triggerError"))), "triggerError")
+  end
+
+  # A flow's Live fails as it starts; the rest of the MC reads the flow as ever.
+  @doc false
+  def fail(stream, :ensured, stream) do
+    if Process.get(:"$initial_call") == {HalC2.Flows.Live, :init, 1},
+      do: raise("the flow's stream is not there"),
+      else: :ok
+  end
+
+  def fail(_stream, _stage, _stream_id), do: :ok
+
   test "a paused task's watchers are never told it has a next run", %{dir: dir} do
     flows = start_mc(dir)
 

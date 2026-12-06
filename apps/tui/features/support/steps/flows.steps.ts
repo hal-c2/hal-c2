@@ -92,6 +92,20 @@ step(
 );
 
 step(
+  "the MC has a flow {string} whose trigger says {string}",
+  (ctx: FlowsWorld, name: string, triggerError: string) => {
+    flows(ctx).add(name, { triggerError });
+  },
+);
+
+step("the trigger of {string} reaches its source again", async (ctx: FlowsWorld, name: string) => {
+  const held = flows(ctx).named(name);
+  held.flow = { ...held.flow, triggerError: null };
+  flows(ctx).changed();
+  await settle(ctx);
+});
+
+step(
   "{string} runs {string}, then {string} labelled {string}, then {string}",
   (ctx: FlowsWorld, name: string, first: string, second: string, label: string, third: string) => {
     const flow = flows(ctx).named(name);

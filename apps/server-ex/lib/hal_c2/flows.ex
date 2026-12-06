@@ -43,6 +43,7 @@ defmodule HalC2.Flows do
         "concurrency" => 1,
         "owner" => %{"type" => "user"},
         "held" => nil,
+        "triggerError" => nil,
         "createdAt" => at,
         "updatedAt" => at
       }
@@ -63,25 +64,47 @@ defmodule HalC2.Flows do
 
   @doc """
   Turns a flow on or off. On, its `HalC2.Flows.Live` starts and arms its triggers; off,
-  that cancels its run, drops what waited, disarms and stops.
+  that cancels its run, drops what waited, disarms and stops. A flow whose Live cannot
+  start stays on and says why (`triggerError`), and the GitHub poller starts it again
+  each round (`HalC2.Flows.GitHubPoll`).
   """
   def set_enabled(id, enabled) when is_boolean(enabled) do
-    with {:ok, flow} <- update_flow(id, &Map.put(&1, "enabled", enabled)) do
+    with {:ok, flow} <- update_flow(id, &switch(&1, enabled)) do
       # The task list hears the switch before arming tells it the next run,
       # so a flow turned on never shows as off with its next run.
+      # In the Live either way, so a flow turned off and on at once is left as
+      # the last turn set it (`Live.sync/1`).
       if enabled do
         HalC2.ScheduledTasks.refresh_flow(id)
-        Live.ensure(id)
-      else
-        Live.stop(id)
-        HalC2.ScheduledTasks.refresh_flow(id)
-      end
 
-      {:ok, flow}
+        with {:error, message} <- Live.sync(id),
+             {:ok, shown} <- set_trigger_error(id, message, flow["enabledId"]),
+             do: {:ok, shown},
+             else: (_ -> {:ok, flow})
+      else
+        Live.sync(id)
+        HalC2.ScheduledTasks.refresh_flow(id)
+        {:ok, flow}
+      end
     end
   end
 
   def set_enabled(_id, _enabled), do: invalid("enabled is true or false.")
+
+  # A flow turned off watches nothing, so it has nothing to say about it. One turned
+  # on from off is stamped with when, which its GitHub triggers hear from however late
+  # its Live arms them, and an id new to this turning on, so two within one second are
+  # still two even if its Live never saw it go off (`HalC2.Flows.Live`).
+  defp switch(flow, false), do: Map.merge(flow, %{"enabled" => false, "triggerError" => nil})
+  defp switch(%{"enabled" => true} = flow, true), do: flow
+
+  defp switch(flow, true) do
+    Map.merge(flow, %{
+      "enabled" => true,
+      "enabledAt" => HalC2.Flows.GitHubPoll.now(),
+      "enabledId" => Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    })
+  end
 
   @doc """
   Deletes a flow with its nodes, edges, runs, files and receipts. A plugin's flow goes
@@ -691,6 +714,30 @@ defmodule HalC2.Flows do
 
   defp escape(text), do: text |> String.replace("\"", "#quot;") |> String.replace("\n", " ")
 
+  @doc """
+  Says why a flow's trigger cannot be watched just now (GitHub unreachable,
+  its plugin off), or clears that with nil (`HalC2.Flows.GitHubPoll`). It
+  rides the `flow` entity beside `held`, so every client following the flow
+  sees it; unlike a hold the flow stays armed, ready for the poll that
+  clears it. A flow that is gone is left alone, and one turned off (which
+  cleared it) is not given one by a poll that read it as it went off; given
+  the `enabledId` of the turning on it is about, nor is one turned on again
+  since.
+  """
+  def set_trigger_error(id, message, enabled_id \\ nil) do
+    put = fn flow ->
+      if message != nil and
+           (flow["enabled"] != true or (enabled_id != nil and flow["enabledId"] != enabled_id)),
+         do: flow,
+         else: Map.put(flow, "triggerError", message)
+    end
+
+    case update_flow(id, put) do
+      {:ok, flow} -> {:ok, flow}
+      _ -> :ok
+    end
+  end
+
   # --- triggers ----------------------------------------------------------------------
 
   @doc "Starts the flows whose Slack triggers hear `event` (`HalC2.Slack.Bot`)."
@@ -870,6 +917,7 @@ defmodule HalC2.Flows do
   start — and are aimed — as the flows they now are.
   """
   def boot do
+    require Logger
     migrate_scheduled_tasks()
 
     # The plugins' scan ran before flows started, so it pruned nothing. With no plugin
@@ -881,8 +929,15 @@ defmodule HalC2.Flows do
 
     # The running plugins' flows, and every flow's hold, before any is armed.
     Shipped.refresh()
-    on = for flow <- list(), flow["enabled"], do: flow["id"]
-    Enum.each(on, &Live.ensure/1)
+    # A flow that cannot start leaves the rest to start; the GitHub poller starts
+    # every flow that is on without a Live again, and shows why on the flow.
+    for flow <- list(), flow["enabled"] do
+      try do
+        Live.ensure(flow["id"])
+      catch
+        :exit, {:not_started, message} -> Logger.warning("#{flow["id"]}: #{message}")
+      end
+    end
 
     # An MC without its timer (a test's) has no records to drop.
     if Process.whereis(HalC2.ScheduledTasks) do

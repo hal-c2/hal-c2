@@ -449,6 +449,11 @@ defmodule HalC2.ScheduledTasks do
       "lastRunError" => timer && timer["lastRunError"],
       "runCount" => (timer && timer["runCount"]) || 0
     }
+    # Why a task that is on could not arm (its flow's Live did not start); the
+    # poller starts it again each round and clears this once it does.
+    |> then(
+      &if(flow["triggerError"], do: Map.put(&1, "triggerError", flow["triggerError"]), else: &1)
+    )
   end
 
   # ISO times in one format sort as they read.

@@ -28,6 +28,10 @@ defmodule HalC2.GitHub do
   Runs `gh args` in `cwd`: `{:ok, stdout}` when it exits 0. Options: `:input` (stdin),
   `:timeout` (ms, default 30 s), `:max_bytes` (stdout, refused past it) and `:host`,
   for a call whose host its arguments do not name (`--hostname`, `--repo host/o/r`).
+
+  `:etag` makes a `gh api` read conditional: given one (a string, or nil for none yet)
+  the answer is `{:ok, body, etag}` with the answer's own ETag, or `{:ok, :not_modified}`
+  when GitHub answers 304 to the ETag sent, which costs no quota.
   """
   def gh(cwd, args, opts \\ []) do
     case System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh")) do
@@ -85,7 +89,7 @@ defmodule HalC2.GitHub do
             until = Limits.limited(account, scope, now(), reset)
             {:error, {:rate_limited, paused(host, until)}}
 
-          {{:ok, _} = ok, head} ->
+          {ok, head} when elem(ok, 0) == :ok ->
             Limits.answered(account, bucket, now(), quota(head, bucket))
             ok
 
@@ -343,6 +347,9 @@ defmodule HalC2.GitHub do
     include? = include?(args)
     args = if include?, do: args ++ ["--include"], else: args
 
+    args =
+      if is_binary(opts[:etag]), do: args ++ ["-H", "If-None-Match: " <> opts[:etag]], else: args
+
     exile =
       [stderr: :consume, ignore_epipe: true, env: [{"GH_PROMPT_DISABLED", "1"}]] ++
         if(cwd && File.dir?(cwd), do: [cd: cwd], else: []) ++
@@ -386,7 +393,7 @@ defmodule HalC2.GitHub do
               {:error, failure(IO.iodata_to_binary(err), IO.iodata_to_binary(out), head)}
           end
 
-        {result, head}
+        {if(Keyword.has_key?(opts, :etag), do: conditional(result, head), else: result), head}
 
       nil ->
         {{:error, {:failed, "gh did not answer in time."}}, nil}
@@ -394,6 +401,11 @@ defmodule HalC2.GitHub do
   rescue
     error -> {{:error, {:failed, Exception.message(error)}}, nil}
   end
+
+  # A conditional read (`:etag`): gh exits 1 on a 304, which is no failure.
+  defp conditional(_result, %{status: 304}), do: {:ok, :not_modified}
+  defp conditional({:ok, body}, head), do: {:ok, body, head && head.headers["etag"]}
+  defp conditional(error, _head), do: error
 
   # `--paginate` would print a head per page, and `--silent` none.
   defp include?(["api" | rest]),

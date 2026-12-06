@@ -106,10 +106,16 @@ export const Flow = Schema.Struct({
   name: TrimmedNonEmptyString,
   /** True while its triggers are live. */
   enabled: Schema.Boolean,
+  /** When it was last turned on from off; its GitHub triggers hear from then. */
+  enabledAt: Schema.optional(IsoDateTime),
+  /** New each time it is turned on from off, so two turnings on in one second differ. */
+  enabledId: Schema.optional(Schema.String),
   /** Runs at once; extra triggers while one runs coalesce into one more run. */
   concurrency: Schema.Literal(1),
   owner: FlowOwner,
   held: Schema.NullOr(FlowHold),
+  /** Why a trigger cannot be watched just now (GitHub unreachable); the flow stays armed. */
+  triggerError: Schema.optional(Schema.NullOr(Schema.String)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });

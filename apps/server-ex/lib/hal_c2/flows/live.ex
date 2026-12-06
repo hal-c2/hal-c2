@@ -4,9 +4,19 @@ defmodule HalC2.Flows.Live do
   it holds the flow's triggers and runs it one run at a time.
 
   Its triggers are armed while the flow is on: a schedule trigger is a timer record
-  (`HalC2.ScheduledTasks.put_flow_task/1`), and Slack and tool triggers are entries in
-  the `HalC2.Flows.Triggers` registry that `HalC2.Flows.slack_event/1` and
-  `HalC2.Flows.tools/0` look up. They go with the process. A schedule's record stays
+  (`HalC2.ScheduledTasks.put_flow_task/1`), and Slack, tool and GitHub triggers are
+  entries in the `HalC2.Flows.Triggers` registry that `HalC2.Flows.slack_event/1`,
+  `HalC2.Flows.tools/0` and `HalC2.Flows.GitHubPoll` look up. They go with the process.
+  A GitHub trigger is also an arm record in the store's meta
+  (`flow-github-arm:<flowId>:<nodeId>`): the repository it watches, the moment it
+  hears from, the turning on it was armed under (the flow's `enabledId`, new each
+  time it is turned on from off) and an id naming that arming. The MC restarting
+  arms it again from the same moment, so what happened while it was down still
+  starts the flow. A flow turned on hears from when it was (`enabledAt`), however
+  late its Live arms it; a node added, pointed elsewhere or let go of a hold after
+  its Live armed the flow hears from then. A Live stopping drops only the
+  records of its own arms, so one a Live started after it wrote stays. A schedule's
+  record stays
   when the flow goes off, turned off with it, so its next run and run history — what
   the scheduled tasks settings show for a scheduled task's flow — survive a pause;
   it goes only when its node or its flow does (`HalC2.Flows.boot/0`, `HalC2.Flows.drop/1`).
@@ -14,10 +24,16 @@ defmodule HalC2.Flows.Live do
   Each trigger carries a key; the first run a key starts is kept as a receipt in the
   store's meta (`flow-receipt:<flowId>:<key>`), so a trigger delivered again (a Slack
   retry, a schedule fired twice) answers the same run instead of starting another, as
-  `HalC2.Orchestration.dispatch_once` does for messages. A trigger that arrives while a
-  run is going waits; triggers from the same source that `coalesce` join one queued run,
-  and each other source queues its own. Only a trigger fired by hand starts a flow that
-  is off or held: one armed as the flow was turned off is refused.
+  `HalC2.Orchestration.dispatch_once` does for messages. A receipt goes with its run
+  when the run is pruned, except a GitHub one: the poller delivers an event again
+  until its repository's cursor moves past it, however many runs that look started,
+  so those stay `@github_receipts_s` from when they were written, and after that
+  until no look of their repository can deliver them again
+  (`HalC2.Flows.GitHubPoll.checked/0`).
+  A trigger that arrives while a run is going waits; triggers from the same source
+  that `coalesce` join one queued run, and each other source queues its own. Only a
+  trigger fired by hand starts a flow that is off or held: one armed as the flow was
+  turned off is refused.
 
   A run's task is linked to its Live, so a Live that crashes takes its run with it, and
   ends what it was running and had queued as it goes. One killed outright cannot, so a
@@ -29,10 +45,12 @@ defmodule HalC2.Flows.Live do
   use GenServer, restart: :temporary
 
   alias HalC2.Flows
-  alias HalC2.Flows.{Nodes, Run}
+  alias HalC2.Flows.{GitHubEvents, GitHubPoll, Nodes, Run}
   alias HalC2.{Patch, ScheduledTasks, Store, StreamState, Streams}
 
   @runs_kept 20
+  # Far longer than a repository's looks can fail and deliver the same events again.
+  @github_receipts_s 30 * 86_400
   @ended ~w(completed failed cancelled)
   @stopped "The flow stopped during this run."
 
@@ -50,23 +68,73 @@ defmodule HalC2.Flows.Live do
     end
   end
 
-  @doc "The flow's Live, started if needed."
+  @doc "Whether the flow has a Live, one still starting among them."
+  def running?(flow_id), do: whereis(flow_id) != nil
+
+  @doc """
+  The flow's Live, started if needed. One that cannot start exits with
+  `{:not_started, message}`, the message a person reads.
+  """
   def ensure(flow_id) do
     case DynamicSupervisor.start_child(HalC2.Flows.Lives, {__MODULE__, flow_id}) do
       {:ok, pid} -> pid
       {:error, {:already_started, pid}} -> pid
+      {:error, reason} -> exit({:not_started, not_started(reason)})
     end
   end
 
-  @doc "Cancels the flow's run and what waited, disarms its triggers, and stops it."
+  defp not_started({error, _stack}) when is_exception(error),
+    do: "The flow could not start: " <> Exception.message(error)
+
+  defp not_started(reason), do: "The flow could not start: " <> inspect(reason)
+
+  @doc """
+  Cancels the flow's run and what waited, disarms its triggers, and stops it. The Live
+  drops its own arm records as it stops, before another can start and write its own.
+  """
   def stop(flow_id) do
     case whereis(flow_id) do
-      nil -> :ok
-      pid -> GenServer.call(pid, :shutdown)
+      nil ->
+        # A Live that crashed while its flow was on left its arms: they end here
+        # too, each only as it was read, not as a Live started since wrote it.
+        for {meta, text} <- Store.metas(Store.path(), arm_prefix(flow_id)),
+            Store.meta(Store.path(), meta) == text,
+            do: Store.delete_meta(meta)
+
+      pid ->
+        GenServer.call(pid, :shutdown)
     end
+
+    :ok
   catch
     :exit, _ -> :ok
   end
+
+  @doc """
+  Brings the flow's Live in line with whether the flow is on now: armed while it
+  is, and otherwise stopped as `stop/1` does. It is decided in the Live, started if
+  need be, so a flow turned off and on again at once ends as the last turn left it,
+  however their calls cross: the arm records are only ever written and dropped there.
+  A Live busy past the wait arms once it is free. Answers `{:error, message}` when the
+  flow is on and its Live could not start or stopped before arming it; the GitHub
+  poller starts it again each round (`HalC2.Flows.GitHubPoll`).
+  """
+  def sync(flow_id) do
+    live_call(flow_id, :sync, Application.get_env(:hal_c2, :flow_live_sync_ms, 5_000))
+  catch
+    :exit, {:timeout, _} ->
+      :ok
+
+    :exit, reason ->
+      if Flows.get(flow_id)["enabled"] == true,
+        do: {:error, not_armed(reason)},
+        else: :ok
+  end
+
+  defp not_armed({:not_started, message}), do: message
+
+  defp not_armed(_reason),
+    do: "The flow could not start: it stopped before its triggers were armed. HAL-C2 tries again."
 
   @doc "Arms the flow's triggers again after its nodes changed."
   def rearm(flow_id) do
@@ -82,6 +150,11 @@ defmodule HalC2.Flows.Live do
   Fires the flow from one of its sources: `%{node_id, payload, key, summary, coalesce}`,
   and `by_hand: true` for a run the user asked for, which a flow that is off still takes.
   Answers the run it started, or the one its key already started.
+
+  A GitHub trigger also carries the `arm` it was heard under (`armed/1`): one its node
+  no longer holds (the node now watches another repository, has other settings, or
+  was armed again), or heard before this Live armed the flow's latest turning on, is
+  refused with `{:error, :rearmed}` unless its key already started a run.
   """
   def fire(flow_id, trigger), do: live_call(flow_id, {:fire, trigger, false}, 5_000)
 
@@ -106,7 +179,10 @@ defmodule HalC2.Flows.Live do
   end
 
   @doc """
-  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`, `:alert`): `{flowId, nodeId, config}`.
+  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`, `:alert`, `:github`): `{flowId, nodeId, config}`,
+  and for `:github` `{flowId, nodeId, config, {repositoryKey, since, id}}`, the arm. `:turning` gives
+  `{flowId, enabledId}` for each flow on and not held whose Live has armed every trigger of that
+  turning on as its graph stood then.
   None before flows start (`HalC2.Flows.Supervisor`), as MCP and Slack ask regardless.
   """
   def armed(kind) do
@@ -116,6 +192,45 @@ defmodule HalC2.Flows.Live do
   end
 
   def receipt_prefix(flow_id), do: "flow-receipt:#{flow_id}:"
+
+  @doc "The run the trigger key `key` started in the flow, or nil."
+  def receipt(flow_id, key),
+    do: receipt_run(Store.meta(Store.path(), receipt_prefix(flow_id) <> key))
+
+  @doc "The id of the GitHub arm (`armed/1`) the trigger key `key` started its run under, or nil."
+  def receipt_arm(flow_id, key) do
+    with text when is_binary(text) <- Store.meta(Store.path(), receipt_prefix(flow_id) <> key),
+         {:ok, %{"arm" => arm}} <- JSON.decode(text),
+         do: arm,
+         else: (_ -> nil)
+  end
+
+  # A receipt is `{"run", "at"}`, the seconds it was written at, and a GitHub one's
+  # `"arm"`, the id of the arm it was heard under; one written before receipts had a
+  # time is its run's id alone.
+  defp receipt_run(nil), do: nil
+
+  defp receipt_run(text) do
+    case JSON.decode(text) do
+      {:ok, %{"run" => run}} -> run
+      _ -> text
+    end
+  end
+
+  defp put_receipt(meta, run_id, trigger) do
+    at = GitHubEvents.unix(GitHubPoll.now())
+    receipt = %{"run" => run_id, "at" => at}
+
+    receipt =
+      case trigger do
+        %{arm: {_key, _since, id}} -> Map.put(receipt, "arm", id)
+        _ -> receipt
+      end
+
+    Store.put_meta(meta, JSON.encode!(receipt))
+  end
+
+  def arm_prefix(flow_id), do: "flow-github-arm:#{flow_id}:"
   def task_id(flow_id, node_id), do: "flow:#{flow_id}:#{node_id}"
 
   # --- server ------------------------------------------------------------------------
@@ -124,7 +239,16 @@ defmodule HalC2.Flows.Live do
   def init(flow_id) do
     Process.flag(:trap_exit, true)
     take_over(flow_id)
-    state = %{flow_id: flow_id, running: nil, queue: [], tasks: MapSet.new()}
+
+    state = %{
+      flow_id: flow_id,
+      running: nil,
+      queue: [],
+      tasks: MapSet.new(),
+      github: %{},
+      armed: nil
+    }
+
     {:ok, arm(state)}
   end
 
@@ -157,22 +281,39 @@ defmodule HalC2.Flows.Live do
   @impl true
   def handle_call(:rearm, _from, state), do: {:reply, :ok, arm(state)}
 
+  def handle_call(:sync, from, state) do
+    if enabled?(state.flow_id),
+      do: {:reply, :ok, arm(state)},
+      else: handle_call(:shutdown, from, state)
+  end
+
   def handle_call(:shutdown, _from, state) do
     state = Enum.reduce(state.queue, state, &drop_queued(&2, &1))
+    drop_arms(state)
     state = state |> cancel_running() |> disarm()
     {:stop, :normal, :ok, state}
   end
 
   def handle_call({:fire, trigger, wait?}, from, state) do
     receipt = receipt_prefix(state.flow_id) <> trigger.key
+    flow = Flows.get(state.flow_id)
+    armed = Map.get(trigger, :by_hand, false) or match?(%{"enabled" => true, "held" => nil}, flow)
 
-    armed =
-      Map.get(trigger, :by_hand, false) or
-        match?(%{"enabled" => true, "held" => nil}, Flows.get(state.flow_id))
+    # A GitHub delivery read under an arm its node no longer holds, or before this
+    # Live armed the flow's latest turning on, waits for the poller to read it anew;
+    # so does one whose node has settings this Live has not armed again for yet
+    # (`queue/3`).
+    stale? =
+      Map.has_key?(trigger, :arm) and
+        (state.github[trigger.node_id] != trigger.arm or
+           state.armed != (flow || %{})["enabledId"])
 
-    case Store.meta(Store.path(), receipt) do
+    case receipt_run(Store.meta(Store.path(), receipt)) do
       run_id when is_binary(run_id) ->
         {:reply, {:ok, run_id}, state} |> idle()
+
+      nil when stale? ->
+        {:reply, {:error, :rearmed}, state} |> idle()
 
       nil when not armed ->
         {:reply, {:error, %{"message" => "The flow is turned off."}}, state} |> idle()
@@ -180,7 +321,7 @@ defmodule HalC2.Flows.Live do
       nil ->
         waiters = if wait?, do: [from], else: []
 
-        {run_id, state} =
+        queued =
           case trigger.coalesce &&
                  Enum.find(state.queue, &(&1.coalesce and &1.node_id == trigger.node_id)) do
             %{run_id: run_id} ->
@@ -190,9 +331,15 @@ defmodule HalC2.Flows.Live do
               queue(state, trigger, waiters)
           end
 
-        Store.put_meta(receipt, run_id)
-        state = next(state)
-        if wait?, do: {:noreply, state}, else: {:reply, {:ok, run_id}, state}
+        case queued do
+          :edited ->
+            {:reply, {:error, :rearmed}, state} |> idle()
+
+          {run_id, state} ->
+            put_receipt(receipt, run_id, trigger)
+            state = next(state)
+            if wait?, do: {:noreply, state}, else: {:reply, {:ok, run_id}, state}
+        end
     end
   end
 
@@ -280,31 +427,52 @@ defmodule HalC2.Flows.Live do
 
   # --- runs --------------------------------------------------------------------------
 
+  # A new run for `trigger`, or `:edited` for a GitHub delivery whose node now has
+  # other settings than this Live armed it with: an edit commits before its flow's
+  # Live arms again (`Flows.transact/2`), so that is decided in the flow's stream
+  # with the run's append, which no edit comes between.
   defp queue(state, trigger, waiters) do
     run_id = HalC2.Environment.uuid4()
     run = Run.queued(state.flow_id, run_id, trigger.node_id, trigger.key, trigger.summary)
 
-    gone =
-      Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
-        gone = pruned(stream, @runs_kept - 1)
+    armed =
+      if Map.has_key?(trigger, :arm),
+        do:
+          for(
+            {_, node_id, config, _} <- Registry.values(HalC2.Flows.Triggers, :github, self()),
+            node_id == trigger.node_id,
+            do: config
+          )
 
-        {[
-           {"flowRun", run_id, Patch.diff(nil, run)}
-           | Enum.map(gone, &{"flowRun", &1, Patch.delete()})
-         ], gone}
+    reply =
+      Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
+        node = Flows.graph(stream).nodes[trigger.node_id] || %{}
+
+        if armed != nil and armed != [node["config"] || %{}] do
+          {[], :edited}
+        else
+          gone = pruned(stream, @runs_kept - 1)
+
+          {[
+             {"flowRun", run_id, Patch.diff(nil, run)}
+             | Enum.map(gone, &{"flowRun", &1, Patch.delete()})
+           ], {:ok, gone}}
+        end
       end)
 
-    forget(state.flow_id, gone)
+    with {:ok, gone} <- reply do
+      forget(state.flow_id, gone)
 
-    entry = %{
-      run_id: run_id,
-      node_id: trigger.node_id,
-      payload: trigger.payload,
-      coalesce: trigger.coalesce,
-      waiters: waiters
-    }
+      entry = %{
+        run_id: run_id,
+        node_id: trigger.node_id,
+        payload: trigger.payload,
+        coalesce: trigger.coalesce,
+        waiters: waiters
+      }
 
-    {run_id, %{state | queue: state.queue ++ [entry]}}
+      {run_id, %{state | queue: state.queue ++ [entry]}}
+    end
   end
 
   # Drops the oldest runs that ended past the newest `@runs_kept`, once a run ended: runs
@@ -329,18 +497,61 @@ defmodule HalC2.Flows.Live do
     |> Enum.map(& &1["id"])
   end
 
-  # A pruned run's file and receipts go with it.
+  # A pruned run's file and receipts go with it, but for GitHub's, which go once they
+  # are `@github_receipts_s` old and no look of their repository can deliver them
+  # again (`GitHubPoll.checked/0`): a look failing on the same events for longer, or
+  # not yet reaching them, still does. The watches are read only for a flow that has
+  # GitHub receipts.
   defp forget(_flow_id, []), do: :ok
 
   defp forget(flow_id, gone) do
     ids = MapSet.new(gone)
     Enum.each(gone, &Flows.State.drop_run(flow_id, &1))
+    prefix = receipt_prefix(flow_id)
 
-    for {key, run_id} <- Store.metas(Store.path(), receipt_prefix(flow_id)),
-        MapSet.member?(ids, run_id),
-        do: Store.delete_meta(key)
+    {github, other} =
+      Store.metas(Store.path(), prefix)
+      |> Enum.split_with(fn {meta, _} -> String.starts_with?(meta, prefix <> "github:") end)
+
+    for {meta, text} <- other, MapSet.member?(ids, receipt_run(text)), do: Store.delete_meta(meta)
+
+    if github != [] do
+      window = {GitHubEvents.unix(GitHubPoll.now()) - @github_receipts_s, GitHubPoll.checked()}
+
+      for {meta, text} <- github,
+          expired?(String.replace_prefix(meta, prefix <> "github:", ""), text, window),
+          do: Store.delete_meta(meta)
+    end
 
     :ok
+  end
+
+  # A GitHub key is `github:<node>:<repository key>:<number>:<kind>...`. A repository no
+  # longer watched delivers nothing again; one armed whose feeds have no cursor yet (its
+  # first looks failing) may deliver all it heard again, so its receipts stay. A comment
+  # is the comments feed's, and the rest the issues feed's.
+  defp expired?(key, text, {oldest, checked}) do
+    rest = key |> String.split(":", parts: 2) |> List.last()
+
+    case JSON.decode(text) do
+      {:ok, %{"at" => at}} when is_integer(at) ->
+        at < oldest and
+          case Enum.find(checked, fn {repo, _} -> String.starts_with?(rest, repo <> ":") end) do
+            nil -> true
+            {_repo, nil} -> false
+            {repo, feeds} -> at < (feeds[feed(rest, repo)] || at)
+          end
+
+      _ ->
+        true
+    end
+  end
+
+  defp feed(rest, repo) do
+    case rest |> String.replace_prefix(repo <> ":", "") |> String.split(":") do
+      [_number, "commented" | _] -> "comments"
+      _ -> "issues"
+    end
   end
 
   defp update_queued(state, run_id, fun),
@@ -403,7 +614,7 @@ defmodule HalC2.Flows.Live do
         do: Map.values(Flows.graph(Streams.state(Flows.stream_id(state.flow_id))).nodes),
         else: []
 
-    for kind <- [:schedule, :slack, :mcp, :alert],
+    for kind <- [:schedule, :slack, :mcp, :alert, :github, :turning],
         do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     tasks =
@@ -412,7 +623,76 @@ defmodule HalC2.Flows.Live do
       end
 
     for id <- MapSet.difference(state.tasks, tasks), do: ScheduledTasks.delete(%{"id" => id})
-    %{state | tasks: tasks}
+
+    # The poller looks at a repository once for every flow on it; a node naming
+    # none it could ask about arms nothing until its settings name one.
+    #
+    # The first arming under a turning on hears from when the flow was turned on,
+    # however long its Live took to get there; a later one (a node added, pointed
+    # elsewhere, or a hold let go) hears from now.
+    now = GitHubPoll.now()
+    floor = if(state.armed != flow["enabledId"], do: flow["enabledAt"] || now, else: now)
+
+    github =
+      for %{"type" => "trigger.github"} = node <- nodes,
+          config <- [node["config"] || %{}],
+          repo <- [Nodes.GitHub.repository(config)],
+          repo != nil,
+          into: %{} do
+        arm = arm_of(state.flow_id, node["id"], {repo["key"], flow["enabledId"]}, config, floor)
+        Registry.register(HalC2.Flows.Triggers, :github, {state.flow_id, node["id"], config, arm})
+        {node["id"], arm}
+      end
+
+    for {meta, _} <- Store.metas(Store.path(), arm_prefix(state.flow_id)),
+        not Map.has_key?(github, String.replace_prefix(meta, arm_prefix(state.flow_id), "")),
+        do: Store.delete_meta(meta)
+
+    if match?(%{"enabled" => true, "held" => nil}, flow),
+      do: Registry.register(HalC2.Flows.Triggers, :turning, {state.flow_id, flow["enabledId"]})
+
+    %{state | tasks: tasks, github: github, armed: flow["enabledId"]}
+  end
+
+  # A GitHub node's arm, `{repositoryKey, since, id}`: its record's when the node still
+  # watches the same repository with the same settings under the same turning on
+  # (`enabledId`: the Live started again, or another node was edited). Otherwise a
+  # new record with a new id, which every delivery read under the old one fails
+  # (`fire/2`), so a node armed again within the second it was last armed, when its
+  # `since` is the same, still tells the two apart. New settings on the same repository
+  # keep `since`; a new repository, or the flow turned on again, starts from `floor`,
+  # even when this Live never saw it go off.
+  defp arm_of(flow_id, node_id, {key, enabled}, config, floor) do
+    meta = arm_prefix(flow_id) <> node_id
+    settings = :erlang.phash2(config)
+
+    found =
+      with text when is_binary(text) <- Store.meta(Store.path(), meta),
+           {:ok, %{"key" => ^key, "since" => since} = record} when is_binary(since) <-
+             JSON.decode(text),
+           true <- record["enabledId"] == enabled,
+           do: record,
+           else: (_ -> nil)
+
+    case found do
+      %{"since" => since, "id" => id, "settings" => ^settings} when is_binary(id) ->
+        {key, since, id}
+
+      _ ->
+        since = (found && found["since"]) || floor
+        id = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+
+        record = %{
+          "key" => key,
+          "since" => since,
+          "id" => id,
+          "settings" => settings,
+          "enabledId" => enabled
+        }
+
+        Store.put_meta(meta, JSON.encode!(record))
+        {key, since, id}
+    end
   end
 
   defp arm_node(flow_id, flow, %{"type" => "trigger.schedule"} = node, tasks) do
@@ -451,13 +731,22 @@ defmodule HalC2.Flows.Live do
 
   defp arm_node(_flow_id, _flow, _node, tasks), do: tasks
 
+  # This Live's arm records, each only while it still names this Live's arm.
+  defp drop_arms(state) do
+    for {node_id, {_key, _since, id}} <- state.github,
+        meta <- [arm_prefix(state.flow_id) <> node_id],
+        text when is_binary(text) <- [Store.meta(Store.path(), meta)],
+        match?({:ok, %{"id" => ^id}}, JSON.decode(text)),
+        do: Store.delete_meta(meta)
+  end
+
   defp disarm(state) do
-    for kind <- [:schedule, :slack, :mcp, :alert],
+    for kind <- [:schedule, :slack, :mcp, :alert, :github, :turning],
         do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     for id <- state.tasks,
         do: ScheduledTasks.set_enabled(%{"id" => id, "enabled" => false})
 
-    %{state | tasks: MapSet.new()}
+    %{state | tasks: MapSet.new(), github: %{}}
   end
 end

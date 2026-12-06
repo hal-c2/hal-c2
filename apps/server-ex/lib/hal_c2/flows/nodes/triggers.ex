@@ -256,6 +256,254 @@ defmodule HalC2.Flows.Nodes.Alert do
   def run(_inputs, _config, ctx), do: {:ok, %{"event" => ctx.trigger || %{}}}
 end
 
+defmodule HalC2.Flows.Nodes.GitHub do
+  @moduledoc """
+  Starts a run when an issue or pull request in the repository it names is
+  opened, gains a label, or gets a new comment (`HalC2.Flows.GitHubPoll`
+  does the watching, once per repository for every flow that watches it).
+
+  It is a core type, not the github plugin's: the MC's GitHub reads are core
+  (`HalC2.GitHub`, `HalC2.Issues`, `HalC2.PullRequests`) behind that plugin's
+  switch, and a plugin's node types only answer `run/3` — nothing arms a
+  plugin source, so one could never fire. With the plugin off the poll says
+  so on the flow instead of reading GitHub.
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  alias HalC2.Flows.GitHubEvents
+
+  @events ~w(opened labelled commented)
+  @part ~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/
+  @host ~r/^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9.-]+$/
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "trigger.github",
+      "label" => "GitHub",
+      "description" =>
+        "Starts the flow when an issue or pull request in a GitHub repository is opened, gains a label, or gets a new comment.",
+      "category" => "trigger",
+      "role" => "source",
+      "outputs" => [
+        output("event", "Event", "event"),
+        output("issue", "Issue", "issue"),
+        output("pullRequest", "Pull request", "pullRequest"),
+        output("comment", "Comment", "json"),
+        output("text", "Text", "text")
+      ],
+      "config" => [
+        setting("repository", "Repository", "text", %{
+          "description" =>
+            "The repository to watch, as owner/name. On another GitHub host, host/owner/name."
+        }),
+        setting("events", "Events", "list", %{
+          "description" =>
+            "Which of opened, labelled and commented start the flow. Empty is all three."
+        }),
+        setting("label", "Label", "text", %{
+          "description" => "Only issues and pull requests with this label. Empty is any."
+        }),
+        setting("everyMinutes", "Look every (minutes)", "number", %{"default" => 5})
+      ]
+    })
+  end
+
+  @doc """
+  The node's repository: `%{"host", "owner", "name", "key"}` where the key
+  joins them as one poll (`HalC2.Flows.GitHubPoll`), or nil when the setting
+  names none the poller could ask GitHub about.
+  """
+  def repository(config) do
+    case text(config, "repository") do
+      nil -> nil
+      named -> parse(String.split(String.trim(named), "/"))
+    end
+  end
+
+  defp parse([owner, name]), do: build("github.com", owner, name)
+  defp parse([host, owner, name]), do: build(host, owner, name)
+  defp parse(_parts), do: nil
+
+  defp build(host, owner, name) do
+    if Regex.match?(@host, host) and Regex.match?(@part, owner) and Regex.match?(@part, name) do
+      %{
+        "host" => String.downcase(host),
+        "owner" => owner,
+        "name" => name,
+        "key" => [host, owner, name] |> Enum.join("/") |> String.downcase()
+      }
+    end
+  end
+
+  # A week: a node asked to look less often than that still looks weekly.
+  @most_minutes 10_080
+
+  @doc "How often the node asks its repository to be looked at, from a minute to a week."
+  def every_ms(config) do
+    minutes =
+      case config["everyMinutes"] do
+        n when is_number(n) and n >= 1 -> min(n, @most_minutes)
+        _ -> 5
+      end
+
+    round(minutes * 60_000)
+  end
+
+  @doc "Whether the node hears `event` (a `HalC2.Flows.GitHubEvents` event)."
+  def hears?(config, %{"kind" => kind} = event) do
+    hears_kind?(config, kind) and labelled?(config, event)
+  end
+
+  def hears?(_config, _event), do: false
+
+  @doc """
+  Whether the node hears events of `kind` at all ("opened", "labelled" or
+  "commented"), before its label is looked at: the poller asks GitHub for a
+  comment's item only when some node would.
+  """
+  def hears_kind?(config, kind), do: kind in events(config)
+
+  defp events(config) do
+    case config["events"] do
+      list when is_list(list) ->
+        case Enum.filter(list, &(&1 in @events)) do
+          [] -> @events
+          found -> found
+        end
+
+      _ ->
+        @events
+    end
+  end
+
+  # Labels an item is opened with land 1 to 4 seconds after it on GitHub (160 such
+  # labels sampled across seven busy repositories, December 2026); the next ones
+  # their authors put on came 12 seconds after or later.
+  @opening_s 4
+
+  defp at_opening?(%{"at" => at, "item" => %{"createdAt" => created}}) do
+    case {GitHubEvents.unix(at), GitHubEvents.unix(created)} do
+      {at, created} when is_integer(at) and is_integer(created) -> at - created <= @opening_s
+      _ -> false
+    end
+  end
+
+  defp at_opening?(_event), do: false
+
+  defp labelled?(config, %{"kind" => "labelled", "label" => label}) do
+    case text(config, "label") do
+      nil -> true
+      wanted -> wanted == label
+    end
+  end
+
+  defp labelled?(config, %{"item" => item}) do
+    case text(config, "label") do
+      nil -> true
+      wanted -> wanted in (item["labels"] || [])
+    end
+  end
+
+  @impl true
+  def validate(config) do
+    # A node is added before its settings are written, so only a setting the
+    # user gave can be refused.
+    cond do
+      text(config, "repository") != nil and repository(config) == nil ->
+        {:error, "The repository must look like owner/name."}
+
+      is_list(config["events"]) and
+          Enum.any?(config["events"], &(&1 not in @events)) ->
+        {:error, "The events are opened, labelled and commented."}
+
+      is_number(config["everyMinutes"]) and config["everyMinutes"] < 1 ->
+        {:error, "GitHub can be looked at at most every minute."}
+
+      is_number(config["everyMinutes"]) and config["everyMinutes"] > @most_minutes ->
+        {:error, "GitHub is looked at at least once a week (10080 minutes)."}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc """
+  The event's receipt key under its flow (`HalC2.Flows.Live`): the node, the
+  repository, number and kind, then GitHub's id of the happening for a comment
+  or a label, so each comment and each time a label is put on is its own.
+  """
+  def key(node_id, repo, %{"kind" => kind, "number" => number} = event) do
+    id =
+      case kind do
+        "commented" -> event["comment"]["id"]
+        "labelled" -> event["id"]
+        _ -> nil
+      end
+
+    Enum.join(["github", node_id, repo["key"], number, kind | List.wrap(id)], ":")
+  end
+
+  @doc """
+  For a label put on within `@opening_s` of its item opening, the key of that
+  opening (`key/3`), else nil. GitHub reports each label an item is opened with as
+  put on, one to four seconds after the opening, and nothing in that event tells it
+  from a label put on just after. So such a label is part of the opening for a node
+  whose opening started a run under the arm it holds now, and that run is its run
+  (`HalC2.Flows.GitHubPoll`); for any other node (one that hears only labels, was
+  armed after the opening or armed again since, or did not hear it for its label) it
+  is its own.
+
+  The window is a trade-off. A label someone puts on within four seconds of the
+  opening joins the opening's run; a label set at the opening that lands later than
+  four seconds (none of 160 sampled did; one took four) starts a second run.
+  """
+  def opening_key(node_id, repo, %{"kind" => "labelled"} = event) do
+    if at_opening?(event), do: key(node_id, repo, %{event | "kind" => "opened"})
+  end
+
+  def opening_key(_node_id, _repo, _event), do: nil
+
+  @doc "The event in one line a person reads, as the run records and `text` gives."
+  def text(%{"kind" => kind, "item" => item} = event) do
+    what = if item["kind"] == "pullRequest", do: "pull request", else: "issue"
+    where = "#{item["repository"]}"
+
+    case kind do
+      "opened" ->
+        "#{String.capitalize(what)} ##{item["number"]} opened in #{where}: #{item["title"]}"
+
+      "labelled" ->
+        "#{String.capitalize(what)} ##{item["number"]} in #{where} gained the label #{event["label"]}: #{item["title"]}"
+
+      "commented" ->
+        body = event["comment"]["body"] |> String.trim() |> String.split("\n", parts: 2) |> hd()
+        "New comment on #{what} ##{item["number"]} in #{where}: #{body}"
+
+      _ ->
+        "#{String.capitalize(what)} ##{item["number"]} in #{where}: #{item["title"]}"
+    end
+  end
+
+  def text(_event), do: "GitHub"
+
+  @impl true
+  def run(_inputs, _config, ctx) do
+    event = ctx.trigger || %{}
+    item = event["item"] || %{}
+
+    {:ok,
+     %{
+       "event" => event,
+       "issue" => if(item["kind"] == "issue", do: item),
+       "pullRequest" => if(item["kind"] == "pullRequest", do: item),
+       "comment" => event["comment"],
+       "text" => text(event)
+     }}
+  end
+end
+
 defmodule HalC2.Flows.Nodes.ToolAnswer do
   @moduledoc "What a tool trigger's caller gets back: the value it takes."
   @behaviour HalC2.Flows.NodeType

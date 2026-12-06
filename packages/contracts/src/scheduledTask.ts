@@ -111,6 +111,8 @@ export const ScheduledTask = Schema.Struct({
   lastRunStatus: ScheduledTaskRunStatus,
   lastRunError: Schema.NullOr(Schema.String),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Why a task that is on could not arm; cleared once it does. */
+  triggerError: Schema.optional(Schema.String),
 });
 export type ScheduledTask = typeof ScheduledTask.Type;
 

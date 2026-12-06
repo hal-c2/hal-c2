@@ -34,6 +34,28 @@ open it in the editor, or make a new one.
 The panel on the right shows the selected node's settings. Changes there are sent as you make
 them.
 
+The **GitHub** trigger watches a repository (`owner/name`, or `host/owner/name` on GitHub
+Enterprise; capitalization does not matter) and starts the flow when an issue or pull request there
+opens, gains a label, or gets a new comment; its settings can narrow that to some of those events,
+one label, and how often to look. A label setting matches the labels an item has when the trigger
+looks at it, so an item labelled just after it opened can match its opening. When the trigger hears
+openings, an issue or pull request opened with labels starts one run, not one more for each label.
+GitHub cannot tell a label set when the item was opened from one added just after, so when the
+trigger started a run for the opening and has not been turned off and on or changed since, any label
+added within four seconds of the opening joins that run instead of starting its own, even one the
+run did not see. A trigger that did not start one (it listens only for labels, was turned on or
+changed after the opening, or its label setting did not match the opening) starts a run for the
+label. A label added later starts its own run, and so, rarely, can a label set at the opening that
+GitHub reports more than four seconds late. GitHub lists more than 100 rows changed in the same
+second a page at a time, and a row deleted meanwhile can push one past unread; the trigger reads
+such a second again until it finds nothing new there, but a deletion that pushes the same row past
+on two reads in a row hides it. It runs through this machine's `gh`
+sign-in, and every flow watching the same repository shares one look. Turning a flow on starts
+watching from now, not from what the repository already holds; turning it off and back on does the
+same. A flow that cannot start stays on, says why, and tries again at each look. When GitHub cannot
+be reached, or the GitHub plugin is off, the flow says why, in the list and in the open flow, until
+a look succeeds again or the flow is turned off.
+
 ### Runs
 
 **Run now** starts the flow by hand, and **Cancel run** stops a run in progress. While a flow is

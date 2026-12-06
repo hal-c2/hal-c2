@@ -685,6 +685,256 @@ defmodule HalC2.Steps.Flows.Flows do
     context
   end
 
+  # --- the GitHub trigger, against a fake GitHub -----------------------------------
+  #
+  # The fake answers `HalC2.Flows.GitHubPoll`'s REST reads from an Agent the
+  # scenario owns (`:flow_github_api`), in GitHub's shapes, on a clock that moves a
+  # minute per change and reads half a minute past the last (`:flow_github_clock`),
+  # so a flow turned on between two changes listens from between them. No scenario
+  # here asks the real GitHub.
+
+  step "the flow {string} with a GitHub trigger on {string} and a state writer",
+       %{args: [name, repo]} = context do
+    github_flow(context, name, %{"repository" => repo})
+  end
+
+  step "the flow {string} with a GitHub trigger on {string} for the label {string} and a state writer",
+       %{args: [name, repo, label]} = context do
+    github_flow(context, name, %{"repository" => repo, "label" => label})
+  end
+
+  step "GitHub repository {string} is empty", %{args: [repo]} = context do
+    context |> fake_github() |> Map.put(:github_repo, repo)
+  end
+
+  step "GitHub repository {string} has issue {int} {string}",
+       %{args: [repo, number, title]} = context do
+    context |> fake_github() |> github_open(number, title, false) |> Map.put(:github_repo, repo)
+  end
+
+  step "GitHub repository {string} has pull request {int} {string}",
+       %{args: [repo, number, title]} = context do
+    context |> fake_github() |> github_open(number, title, true) |> Map.put(:github_repo, repo)
+  end
+
+  step "issue {int} {string} opens in {string}",
+       %{args: [number, title, _repo]} = context do
+    github_open(context, number, title, false)
+  end
+
+  # GitHub lists the label put on among the item's issue events, and the item
+  # shows changed then.
+  step "issue {int} in {string} gains the label {string}",
+       %{args: [number, _repo, label]} = context do
+    fake_change(fn state ->
+      seq = state.seq + 1
+      at = github_at(seq)
+
+      item =
+        state.items[number]
+        |> Map.put("updated_at", at)
+        |> Map.update!("labels", &(&1 ++ [%{"name" => label}]))
+
+      event = %{
+        "id" => 5000 + seq,
+        "event" => "labeled",
+        "label" => %{"name" => label},
+        "created_at" => at
+      }
+
+      %{
+        state
+        | seq: seq,
+          items: Map.put(state.items, number, item),
+          events: Map.update(state.events, number, [event], &(&1 ++ [event]))
+      }
+    end)
+
+    context
+  end
+
+  step "someone comments {string} on number {int} in {string}",
+       %{args: [body, number, repo]} = context do
+    fake_change(fn state ->
+      seq = state.seq + 1
+      at = github_at(seq)
+
+      comment = %{
+        "id" => 1000 + seq,
+        "body" => body,
+        "html_url" => "https://github.com/#{repo}/issues/#{number}#issuecomment-#{1000 + seq}",
+        "issue_url" => "https://api.github.com/repos/#{repo}/issues/#{number}",
+        "user" => %{"login" => "dana"},
+        "created_at" => at,
+        "updated_at" => at
+      }
+
+      items = Map.update!(state.items, number, &Map.put(&1, "updated_at", at))
+      %{state | seq: seq, items: items, comments: [comment | state.comments]}
+    end)
+
+    context
+  end
+
+  step "GitHub cannot be reached", context do
+    fake_change(&%{&1 | fail: "GitHub could not be reached (fake)."})
+    context
+  end
+
+  step "GitHub can be reached again", context do
+    fake_change(&%{&1 | fail: nil})
+    context
+  end
+
+  step "GitHub is polled", context do
+    Mc.ensure(HalC2.Flows.Supervisor)
+    fake_install()
+    :ok = HalC2.Flows.GitHubPoll.poll_now()
+    context
+  end
+
+  step "GitHub was asked about {string} {int} times", %{args: [repo, times]} = context do
+    asked = Agent.get(HalC2FlowFakeGitHub, & &1.asked)
+    assert asked[repo] == times, "GitHub was asked #{inspect(asked)}"
+    context
+  end
+
+  step "the run's trigger names the opened issue", context do
+    # The node, then the repository, number and kind.
+    key = run(context)["trigger"]["key"]
+
+    assert key =~ ~r/^github:[^:]+:github\.com\/#{Regex.escape(context.github_repo)}:1:opened$/,
+           inspect(run(context))
+
+    context
+  end
+
+  step "the run's GitHub text is {string}", %{args: [text]} = context do
+    {{:ok, %{"value" => got}}, context} = value(context, "trigger", "text")
+    assert got == text
+    context
+  end
+
+  step "the flow {string} says why GitHub cannot be reached", %{args: [name]} = context do
+    assert Flows.get(flow_id(context, name))["triggerError"] =~ "could not be reached"
+    context
+  end
+
+  step "the flow {string} no longer says why GitHub cannot be reached",
+       %{args: [name]} = context do
+    assert Flows.get(flow_id(context, name))["triggerError"] == nil
+    context
+  end
+
+  defp github_flow(context, name, config) do
+    Mc.ensure(HalC2.Flows.Supervisor)
+
+    context
+    |> create(name)
+    |> add("trigger", "trigger.github", config)
+    |> add("state writer", "state.write")
+    |> connect!({"trigger", "text"}, {"state writer", "value"})
+  end
+
+  defp fake_github(context) do
+    if Process.whereis(HalC2FlowFakeGitHub) == nil do
+      {:ok, _} =
+        Agent.start_link(
+          fn -> %{seq: 0, items: %{}, comments: [], events: %{}, fail: nil, asked: %{}} end,
+          name: HalC2FlowFakeGitHub
+        )
+
+      ExUnit.Callbacks.on_exit(fn ->
+        for key <- [:flow_github_api, :flow_github_clock, :flow_github_poll_ms],
+            do: Application.delete_env(:hal_c2, key)
+      end)
+    end
+
+    fake_install()
+    context
+  end
+
+  # The poller's own wake is stilled, so only a scenario's polls ask GitHub.
+  defp fake_install do
+    Application.put_env(:hal_c2, :flow_github_poll_ms, 3_600_000)
+
+    Application.put_env(:hal_c2, :flow_github_clock, fn ->
+      seq = Agent.get(HalC2FlowFakeGitHub, & &1.seq)
+      DateTime.from_unix!(github_unix(seq) + 30)
+    end)
+
+    Application.put_env(:hal_c2, :flow_github_api, fn repo, endpoint, _etag ->
+      Agent.get_and_update(HalC2FlowFakeGitHub, &fake_answer(&1, repo, endpoint))
+    end)
+  end
+
+  # One look asks for the issues list once; that is what "asked about" counts.
+  defp fake_answer(%{fail: fail} = state, _repo, _endpoint) when is_binary(fail),
+    do: {{:error, fail}, state}
+
+  # Each feed lists the rows changed after `since`, as GitHub does, oldest change
+  # first as the look must ask, all on one page; an item's issue events are oldest
+  # first.
+  defp fake_answer(state, repo, endpoint) do
+    [path | query] = String.split(endpoint, "?", parts: 2)
+    query = URI.decode_query(hd(query ++ [""]))
+
+    {:ok, since, _} = DateTime.from_iso8601(query["since"] || "1970-01-01T00:00:00Z")
+
+    changed = fn rows ->
+      {"updated", "asc"} = {query["sort"], query["direction"]}
+
+      rows
+      |> Enum.filter(&(&1["updated_at"] > DateTime.to_iso8601(since)))
+      |> Enum.sort_by(&{&1["updated_at"], &1["id"] || &1["number"]})
+    end
+
+    cond do
+      String.ends_with?(path, "/issues/comments") ->
+        {{:ok, changed.(state.comments)}, state}
+
+      match = Regex.run(~r{/issues/(\d+)/events$}, path) ->
+        {{:ok, state.events[String.to_integer(List.last(match))] || []}, state}
+
+      String.ends_with?(path, "/issues") ->
+        name = repo["owner"] <> "/" <> repo["name"]
+        state = %{state | asked: Map.update(state.asked, name, 1, &(&1 + 1))}
+        {{:ok, changed.(Map.values(state.items))}, state}
+
+      match = Regex.run(~r{/issues/(\d+)$}, path) ->
+        {{:ok, state.items[String.to_integer(List.last(match))]}, state}
+    end
+  end
+
+  defp fake_change(fun), do: Agent.update(HalC2FlowFakeGitHub, fun)
+
+  defp github_open(context, number, title, pull_request?) do
+    fake_change(fn state ->
+      seq = state.seq + 1
+      at = github_at(seq)
+
+      item = %{
+        "number" => number,
+        "title" => title,
+        "body" => "Body of #{title}",
+        "html_url" => "https://github.com/acme/widgets/issues/#{number}",
+        "state" => "open",
+        "labels" => [],
+        "user" => %{"login" => "dana"},
+        "created_at" => at,
+        "updated_at" => at
+      }
+
+      item = if pull_request?, do: Map.put(item, "pull_request", %{}), else: item
+      %{state | seq: seq, items: Map.put(state.items, number, item)}
+    end)
+
+    context
+  end
+
+  defp github_unix(seq), do: 1_767_225_600 + seq * 60
+  defp github_at(seq), do: seq |> github_unix() |> DateTime.from_unix!() |> DateTime.to_iso8601()
+
   step "the flow {string} with a tool trigger {string}, a template {string} and a tool answer",
        %{args: [name, tool, template]} = context do
     config = %{"name" => tool, "description" => "Who owns a file.", "arguments" => ["path"]}
