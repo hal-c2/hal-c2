@@ -745,6 +745,10 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context |> Map.put(:reply, reply) |> refresh()
   end
 
+  step "\#{int} is merged on GitHub", %{args: [number]} = context do
+    open(context, number, %{"state" => "MERGED", "mergedAt" => "2026-09-02T00:00:00Z"})
+  end
+
   step "{string} looks at {string} again", %{args: [@id, _repo]} = context do
     refresh(context)
   end
@@ -2399,6 +2403,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   step "no checkout of \#{int} is left", %{args: [number]} = context do
+    # A review that ended has its checkout removed by a process of the plugin's own.
+    drain_plugin()
+
     checkouts =
       Path.join([
         HalC2.Plugins.Host.data_dir(@id),
