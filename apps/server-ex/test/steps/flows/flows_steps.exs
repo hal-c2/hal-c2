@@ -722,12 +722,26 @@ defmodule HalC2.Steps.Flows.Flows do
     github_open(context, number, title, false)
   end
 
+  step "issue {int} {string} opens in {string} with the label {string}",
+       %{args: [number, title, _repo, label]} = context do
+    context = github_open(context, number, title, false)
+    github_label(number, label, & &1)
+    context
+  end
+
   # GitHub lists the label put on among the item's issue events, and the item
   # shows changed then.
   step "issue {int} in {string} gains the label {string}",
        %{args: [number, _repo, label]} = context do
+    github_label(number, label, &(&1 + 1))
+    context
+  end
+
+  # Puts the label on the item at the change `next` of the last one: the same for
+  # one set as the item opens, the next for one added later.
+  defp github_label(number, label, next) do
     fake_change(fn state ->
-      seq = state.seq + 1
+      seq = next.(state.seq)
       at = github_at(seq)
 
       item =
@@ -749,8 +763,6 @@ defmodule HalC2.Steps.Flows.Flows do
           events: Map.update(state.events, number, [event], &(&1 ++ [event]))
       }
     end)
-
-    context
   end
 
   step "someone comments {string} on number {int} in {string}",
@@ -796,6 +808,21 @@ defmodule HalC2.Steps.Flows.Flows do
   step "GitHub was asked about {string} {int} times", %{args: [repo, times]} = context do
     asked = Agent.get(HalC2FlowFakeGitHub, & &1.asked)
     assert asked[repo] == times, "GitHub was asked #{inspect(asked)}"
+    context
+  end
+
+  step "{string} has run for the opening of issue {int} and for its label {string}",
+       %{args: [name, number, label]} = context do
+    keys =
+      ended_runs(context, name, 2)
+      |> Enum.map(&String.replace(&1["trigger"]["key"], ~r/^github:[^:]+:/, ""))
+      |> Enum.sort()
+
+    events = Agent.get(HalC2FlowFakeGitHub, & &1.events[number])
+    [%{"id" => id, "label" => %{"name" => ^label}}] = events
+    repo = "github.com/" <> context.github_repo
+
+    assert keys == ["#{repo}:#{number}:labelled:#{id}", "#{repo}:#{number}:opened"]
     context
   end
 

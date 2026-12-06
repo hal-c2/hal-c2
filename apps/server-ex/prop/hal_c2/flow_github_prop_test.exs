@@ -18,14 +18,17 @@ defmodule HalC2.FlowGitHubPropTest do
   happened after it was turned on; a flow turned on while its process cannot
   start, which stays on with no arm (holding every flow's cursor on the
   repository) until a settle lets it start; an item opened with a label GitHub
-  reports a few seconds after the opening, which starts no run of its own,
-  unless the flow was turned off and on since it heard the opening, even
-  within the opening's second;
+  reports a few seconds after the opening, which starts a run of its own, as
+  does a label put on just after a flow heard the opening and was turned off
+  and on within its second;
   comments deleted while a look pages through them, once or twice, the second
   time as the next look reads the held second again; comments GitHub shows in a
   second already read, at or behind the cursor; a node pointed at another
-  repository and back, or at the same one spelled in another case (which keeps
-  what it hears); and the clock jumping past the poller's overlap.
+  repository, or at none, and back, or at the same one spelled in another case
+  (which keeps what it hears), or collapsed and opened (which keeps it too); the
+  repository going out of sight of the sign-in during a
+  look, once its feeds have answered (GitHub then answers its items as gone);
+  and the clock jumping past the poller's overlap.
 
   The model keeps, for each flow, the spans it listened (on and pointed at the
   repository), apart from the arm records the code keeps. After every command:
@@ -34,7 +37,10 @@ defmodule HalC2.FlowGitHubPropTest do
       repeat);
     * a flow started only for what happened while it listened, from the moment
       it was turned on or pointed back (a flow turned off and on again, or
-      pointed away and back, does not hear the time between);
+      pointed away and back, does not hear the time between), and a run it
+      started anew only for what happened while it listened since the last
+      command (one turned off and on again does not hear, late, what its earlier
+      turning on missed);
 
   and after a settle, a flow that listens has started for everything that
   happened since it last began to and is still there.
@@ -52,10 +58,8 @@ defmodule HalC2.FlowGitHubPropTest do
 
   @flows ~w(a b)
   @start 1_767_225_600
-  # Every command moves the clock this far first: no two happenings share a
-  # second, and no label but one an item opened with (`open_labelled/1`) or one
-  # put on after a turning off and on (`bounce_label/1`) comes within the four
-  # seconds an opening's labels do.
+  # Every command moves the clock this far first, so no two happenings share a
+  # second but those one command makes.
   @tick 11
   @per_page 1
   # A look reads five pages of rows it had not read, a row a page: a settle
@@ -105,7 +109,8 @@ defmodule HalC2.FlowGitHubPropTest do
                  events: %{},
                  ids: 0,
                  paged: nil,
-                 deleting: nil
+                 deleting: nil,
+                 hidden: false
                }
              end,
              [name: __MODULE__.GitHub]
@@ -146,7 +151,11 @@ defmodule HalC2.FlowGitHubPropTest do
   # change first, as the look must ask) and an item's issue events (oldest first), `per_page`
   # at a time, with an ETag per page; and an issue on its own.
   defp answer(repo, endpoint, etag) do
-    answer = answer_now(repo, endpoint, etag)
+    answer =
+      if github(& &1.hidden) and not String.contains?(endpoint, "sort=updated"),
+        do:
+          {:error, "GitHub has no such repository, or this machine's gh sign-in cannot see it."},
+        else: answer_now(repo, endpoint, etag)
 
     # Each delete `look_deleting/3` holds goes once a look is to ask the next page
     # of one second's comments: after a full page all changed at the second asked.
@@ -217,7 +226,7 @@ defmodule HalC2.FlowGitHubPropTest do
   # `{key, second}` with keys as the runs' receipt keys end; `comments`: the
   # comments still there, newest first, `{id, item}`; `deleted`: the keys of those
   # that went; `held`: comments made but not yet shown, `{id, item, second}`;
-  # `alone`: `{key, second, flow}`, what only that flow hears.
+  # `heard`: each flow's runs' receipt keys as the last command answered them.
   def initial_state,
     do: %{
       clock: @start,
@@ -231,7 +240,7 @@ defmodule HalC2.FlowGitHubPropTest do
       comments: [],
       held: [],
       deleted: [],
-      alone: []
+      heard: Map.new(@flows, &{&1, []})
     }
 
   def command(state) do
@@ -243,13 +252,15 @@ defmodule HalC2.FlowGitHubPropTest do
         {4, {:call, __MODULE__, :open, []}},
         {1, {:call, __MODULE__, :open_labelled, [choose(1, 4)]}},
         {3, {:call, __MODULE__, :look, []}},
+        {1, {:call, __MODULE__, :look_hidden, []}},
         {1, {:call, __MODULE__, :settle, []}},
         {1, {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, :rewind, []}},
         {1, {:call, __MODULE__, :wait, []}},
         {1,
          {:call, __MODULE__, :point,
-          [oneof(@flows), oneof(~w(acme/widgets Acme/Widgets acme/gadgets))]}}
+          [oneof(@flows), oneof(["acme/widgets", "Acme/Widgets", "acme/gadgets", nil])]}},
+        {1, {:call, __MODULE__, :tidy, [oneof(@flows)]}}
       ] ++
         if(off == [],
           do: [],
@@ -339,10 +350,12 @@ defmodule HalC2.FlowGitHubPropTest do
     end
   end
 
-  def next_state(state, _result, call) do
+  def next_state(state, heard, call) do
     state = %{
       state
-      | clock: state.clock + @tick + if(match?({:call, _, :wait, []}, call), do: @wait_s, else: 0)
+      | clock:
+          state.clock + @tick + if(match?({:call, _, :wait, []}, call), do: @wait_s, else: 0),
+        heard: heard
     }
 
     happen(reveal(state, &(elem(&1, 2) <= state.clock - @reveal_s)), call)
@@ -367,20 +380,21 @@ defmodule HalC2.FlowGitHubPropTest do
   defp happen(state, {:call, _, :turn_off, [flow]}),
     do: relisten(state, flow, &%{&1 | on: &1.on -- [flow]})
 
-  # Pointed away it hears nothing; pointed back it hears from then; the same
-  # repository spelled in another case keeps what it hears.
+  # Pointed away, or at nothing, it hears nothing; pointed back it hears from
+  # then; the same repository spelled in another case keeps what it hears.
   defp happen(state, {:call, _, :point, [flow, repo]}) do
     relisten(state, flow, fn state ->
       away = state.away -- [flow]
-      %{state | away: if(repo == "acme/gadgets", do: [flow | away], else: away)}
+      %{state | away: if(repo in ["acme/gadgets", nil], do: [flow | away], else: away)}
     end)
   end
 
-  # Its label is part of the opening: a flow on hears the opening, and one off
-  # is off for the label too.
-  defp happen(state, {:call, _, :open_labelled, [_after_s]}) do
+  # Its label is put on `after_s` later, and heard apart from the opening.
+  defp happen(state, {:call, _, :open_labelled, [after_s]}) do
     state = happen(state, {:call, nil, :open, []})
-    %{state | ids: state.ids + 1}
+    id = state.ids + 1
+    label = {"#{state.items}:labelled:#{id}", state.clock + after_s}
+    %{state | ids: id, happened: [label | state.happened]}
   end
 
   defp happen(state, {:call, _, :open, []}) do
@@ -419,7 +433,7 @@ defmodule HalC2.FlowGitHubPropTest do
 
   # An item opened at the clock, which the flow hears before it is turned off and
   # on within that second, and labelled the next: the flow's new turning on hears
-  # the label (its old one the opening); any other flow takes it as the opening's.
+  # the label (its old one the opening), as any other flow on does.
   defp happen(state, {:call, _, :bounce_label, [flow]}) do
     n = state.items + 1
     id = state.ids + 1
@@ -428,15 +442,15 @@ defmodule HalC2.FlowGitHubPropTest do
       state
       | items: n,
         ids: id,
-        happened: [{"#{n}:opened", state.clock} | state.happened]
+        happened: [
+          {"#{n}:labelled:#{id}", state.clock + 1},
+          {"#{n}:opened", state.clock} | state.happened
+        ]
     }
 
     case state.spans[flow] do
       [{from, nil} | rest] ->
-        %{
-          put_in(state.spans[flow], [{state.clock, nil}, {from, state.clock + 1} | rest])
-          | alone: [{"#{n}:labelled:#{id}", state.clock + 1, flow} | state.alone]
-        }
+        put_in(state.spans[flow], [{state.clock, nil}, {from, state.clock + 1} | rest])
 
       _away ->
         state
@@ -480,14 +494,21 @@ defmodule HalC2.FlowGitHubPropTest do
     }
   end
 
-  # `heard`: each flow's runs' receipt keys, as each command answers them.
+  # `heard`: each flow's runs' receipt keys, as each command answers them. A run
+  # started by this command is of what happened in a span still open at the last.
   def postcondition(state, call, heard) do
+    before = state
     state = next_state(state, heard, call)
 
     Enum.all?(@flows, fn flow ->
       keys = heard[flow]
-      happened = state.happened ++ for({key, second, ^flow} <- state.alone, do: {key, second})
+      happened = state.happened
       may = for {key, second} <- happened, while_on?(state.spans[flow], second), do: key
+
+      open =
+        for {_, until} = span <- state.spans[flow], until == nil or until > before.clock, do: span
+
+      may_now = for {key, second} <- happened, while_on?(open, second), do: key
 
       settled =
         case {call, state.spans[flow]} do
@@ -501,7 +522,8 @@ defmodule HalC2.FlowGitHubPropTest do
             []
         end
 
-      keys == Enum.uniq(keys) and keys -- may == [] and settled -- keys == []
+      keys == Enum.uniq(keys) and keys -- may == [] and
+        (keys -- before.heard[flow]) -- may_now == [] and settled -- keys == []
     end)
   end
 
@@ -554,7 +576,7 @@ defmodule HalC2.FlowGitHubPropTest do
       end
     end
 
-    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(id)]})
+    HalC2.Prop.put_env(:streams_hook, {__MODULE__, :fail, [Flows.stream_id(id)]})
     {:ok, %{"enabled" => true}} = Flows.set_enabled(id, true)
     heard()
   end
@@ -572,6 +594,22 @@ defmodule HalC2.FlowGitHubPropTest do
         "flowId" => id,
         "nodeId" => node_id,
         "config" => %{"repository" => repo}
+      })
+
+    heard()
+  end
+
+  # Collapses the flow's GitHub trigger, or opens it: what it hears stays.
+  def tidy(flow) do
+    tick()
+    id = flow_id(flow)
+    [node] = Map.values(Flows.graph(HalC2.Streams.state(Flows.stream_id(id))).nodes)
+
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => id,
+        "nodeId" => node["id"],
+        "collapsed" => !node["collapsed"]
       })
 
     heard()
@@ -618,8 +656,9 @@ defmodule HalC2.FlowGitHubPropTest do
     heard()
   end
 
-  # An item opened, looked at until the flow hears it, the flow turned off and on
-  # within that second, and a label put on the next.
+  # An item opened, looked at until the flow hears it (when it watches this
+  # repository), the flow turned off and on within that second, and a label put
+  # on the next.
   def bounce_label(flow) do
     tick()
     mend()
@@ -627,10 +666,13 @@ defmodule HalC2.FlowGitHubPropTest do
     n = github(&map_size(&1.items))
     rows = github(&max(n, length(&1.comments)))
 
-    Enum.reduce_while(1..(div(rows, @pages) + 3), nil, fn _, _ ->
-      :ok = GitHubPoll.poll_now()
-      if "#{n}:opened" in heard()[flow], do: {:halt, nil}, else: {:cont, nil}
-    end)
+    opened =
+      Enum.reduce_while(1..(div(rows, @pages) + 3), false, fn _, _ ->
+        :ok = GitHubPoll.poll_now()
+        if "#{n}:opened" in heard()[flow], do: {:halt, true}, else: {:cont, false}
+      end)
+
+    if watches?(flow) and not opened, do: raise("flow #{flow} never heard item #{n} open")
 
     {:ok, _} = Flows.set_enabled(flow_id(flow), false)
     {:ok, _} = Flows.set_enabled(flow_id(flow), true)
@@ -658,6 +700,12 @@ defmodule HalC2.FlowGitHubPropTest do
     end)
 
     heard()
+  end
+
+  defp watches?(flow) do
+    id = flow_id(flow)
+    [node] = Map.values(Flows.graph(HalC2.Streams.state(Flows.stream_id(id))).nodes)
+    String.downcase(node["config"]["repository"] || "") == "acme/widgets"
   end
 
   defp called(live) do
@@ -850,6 +898,16 @@ defmodule HalC2.FlowGitHubPropTest do
   def look do
     tick()
     :ok = GitHubPoll.poll_now()
+    heard()
+  end
+
+  # A look whose feeds answer, and then nothing else: the repository is out of
+  # sight of the sign-in for the rest of it.
+  def look_hidden do
+    tick()
+    Agent.update(__MODULE__.GitHub, &%{&1 | hidden: true})
+    :ok = GitHubPoll.poll_now()
+    Agent.update(__MODULE__.GitHub, &%{&1 | hidden: false})
     heard()
   end
 

@@ -271,8 +271,6 @@ defmodule HalC2.Flows.Nodes.GitHub do
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
 
-  alias HalC2.Flows.GitHubEvents
-
   @events ~w(opened labelled commented)
   @part ~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/
   @host ~r/^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9.-]+$/
@@ -378,20 +376,6 @@ defmodule HalC2.Flows.Nodes.GitHub do
     end
   end
 
-  # Labels an item is opened with land 1 to 4 seconds after it on GitHub (160 such
-  # labels sampled across seven busy repositories, December 2026); the next ones
-  # their authors put on came 12 seconds after or later.
-  @opening_s 4
-
-  defp at_opening?(%{"at" => at, "item" => %{"createdAt" => created}}) do
-    case {GitHubEvents.unix(at), GitHubEvents.unix(created)} do
-      {at, created} when is_integer(at) and is_integer(created) -> at - created <= @opening_s
-      _ -> false
-    end
-  end
-
-  defp at_opening?(_event), do: false
-
   defp labelled?(config, %{"kind" => "labelled", "label" => label}) do
     case text(config, "label") do
       nil -> true
@@ -414,8 +398,8 @@ defmodule HalC2.Flows.Nodes.GitHub do
       text(config, "repository") != nil and repository(config) == nil ->
         {:error, "The repository must look like owner/name."}
 
-      is_list(config["events"]) and
-          Enum.any?(config["events"], &(&1 not in @events)) ->
+      config["events"] != nil and
+          not (is_list(config["events"]) and Enum.all?(config["events"], &(&1 in @events))) ->
         {:error, "The events are opened, labelled and commented."}
 
       is_number(config["everyMinutes"]) and config["everyMinutes"] < 1 ->
@@ -444,26 +428,6 @@ defmodule HalC2.Flows.Nodes.GitHub do
 
     Enum.join(["github", node_id, repo["key"], number, kind | List.wrap(id)], ":")
   end
-
-  @doc """
-  For a label put on within `@opening_s` of its item opening, the key of that
-  opening (`key/3`), else nil. GitHub reports each label an item is opened with as
-  put on, one to four seconds after the opening, and nothing in that event tells it
-  from a label put on just after. So such a label is part of the opening for a node
-  whose opening started a run under the arm it holds now, and that run is its run
-  (`HalC2.Flows.GitHubPoll`); for any other node (one that hears only labels, was
-  armed after the opening or armed again since, or did not hear it for its label) it
-  is its own.
-
-  The window is a trade-off. A label someone puts on within four seconds of the
-  opening joins the opening's run; a label set at the opening that lands later than
-  four seconds (none of 160 sampled did; one took four) starts a second run.
-  """
-  def opening_key(node_id, repo, %{"kind" => "labelled"} = event) do
-    if at_opening?(event), do: key(node_id, repo, %{event | "kind" => "opened"})
-  end
-
-  def opening_key(_node_id, _repo, _event), do: nil
 
   @doc "The event in one line a person reads, as the run records and `text` gives."
   def text(%{"kind" => kind, "item" => item} = event) do

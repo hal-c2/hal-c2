@@ -77,10 +77,13 @@ defmodule HalC2.Flows do
       if enabled do
         HalC2.ScheduledTasks.refresh_flow(id)
 
-        with {:error, message} <- Live.sync(id),
-             {:ok, shown} <- set_trigger_error(id, message, flow["enabledId"]),
-             do: {:ok, shown},
-             else: (_ -> {:ok, flow})
+        # Armed, it has no start to complain of; the poller shows what it reads.
+        message = with {:error, message} <- Live.sync(id), do: message, else: (_ -> nil)
+
+        case flow["triggerError"] != message && set_trigger_error(id, message, flow["enabledId"]) do
+          {:ok, shown} -> {:ok, shown}
+          _ -> {:ok, flow}
+        end
       else
         Live.sync(id)
         HalC2.ScheduledTasks.refresh_flow(id)
@@ -148,6 +151,8 @@ defmodule HalC2.Flows do
 
       for {key, _} <- HalC2.Store.metas(HalC2.Store.path(), Live.receipt_prefix(id)),
           do: HalC2.Store.delete_meta(key)
+
+      HalC2.Store.delete_meta(Live.armed_key(id))
 
       {:ok, id}
     end
@@ -224,10 +229,10 @@ defmodule HalC2.Flows do
   def transact(flow_id, fun) when is_binary(flow_id) do
     reply =
       Streams.transact(stream_id(flow_id), :flow, fn state ->
-        if get(flow_id), do: fun.(state), else: {[], not_found(flow_id)}
+        if get(flow_id), do: Live.bind(state, fun.(state)), else: {[], not_found(flow_id)}
       end)
 
-    with {:ok, _} <- reply do
+    with {:ok, _result} <- reply do
       case get(flow_id)["held"] do
         %{"code" => code} when code != "awaitingGrant" -> Shipped.settle(flow_id)
         _ -> settle_grants(flow_id)
@@ -721,20 +726,24 @@ defmodule HalC2.Flows do
   sees it; unlike a hold the flow stays armed, ready for the poll that
   clears it. A flow that is gone is left alone, and one turned off (which
   cleared it) is not given one by a poll that read it as it went off; given
-  the `enabledId` of the turning on it is about, nor is one turned on again
-  since.
+  the `enabledId` of the turning on it is about, one turned on again since is
+  neither given one nor cleared.
   """
   def set_trigger_error(id, message, enabled_id \\ nil) do
     put = fn flow ->
-      if message != nil and
-           (flow["enabled"] != true or (enabled_id != nil and flow["enabledId"] != enabled_id)),
+      if (enabled_id != nil and flow["enabledId"] != enabled_id) or
+           (message != nil and flow["enabled"] != true),
          do: flow,
          else: Map.put(flow, "triggerError", message)
     end
 
     case update_flow(id, put) do
-      {:ok, flow} -> {:ok, flow}
-      _ -> :ok
+      {:ok, flow} ->
+        HalC2.ScheduledTasks.refresh_flow(id)
+        {:ok, flow}
+
+      _ ->
+        :ok
     end
   end
 
