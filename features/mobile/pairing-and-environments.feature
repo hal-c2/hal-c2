@@ -28,15 +28,15 @@
 #   apps/mobile/src/lib/storage.test.ts, connection.ts (what the phone keeps of an environment, unreadable saved lists)
 #   apps/mobile/src/lib/authClientMetadata.ts (how the phone presents itself when it pairs)
 #   apps/mobile/app.config.ts (local network usage, camera)
-#   apps/mobile-qt/src/Pairing.cpp (pairing.pair, pairing.forget; pairing with another beside the first:
+#   apps/mobile-ljos/src/pairing.rs (pairing.pair, pairing.forget; pairing with another beside the first:
 #     pairing.add, pairing.cancel, SavedEnvironmentsController; a link from outside the app is shown and never
 #     spent: openLink; a session is saved before it is paired with)
 #   https://github.com/hal-c2/hal-c2/issues/1092 (several environments at once)
-#   apps/mobile-qt/src/Scanner.cpp (the camera while the scanner shows, camera access, a code that is not a pairing
+#   apps/mobile-ljos/src/scanner.rs (the camera while the scanner shows, camera access, a code that is not a pairing
 #     code, a camera that gives no picture: scanner.retry)
-#   apps/mobile-qt/src/ScanCamera.cpp (a camera that does not start or stops, a device with none)
-#   apps/mobile-qt/src/QrReader.cpp (reading a QR code off a camera frame)
-#   apps/mobile-qt/src/MobileApp.cpp (the handler of hal-c2: links)
+#   apps/mobile-ljos/src/scan_camera.rs (a camera that does not start or stops, a device with none)
+#   apps/mobile-ljos/src/qr_reader.rs (reading a QR code off a camera frame)
+#   apps/mobile-ljos/src/main.rs (the handler of hal-c2: links)
 #   apps/mobile-ljos/android/AndroidManifest.qt.xml (hal-c2://pair, the camera permission)
 #   packages/qml/HalC2/Mobile/PairingScreen.qml
 #   packages/qml/HalC2/Mobile/ScanScreen.qml
@@ -301,7 +301,7 @@ Feature: Pairing a phone with environments
     Then "My MacBook" is listed once
 
   # From here to the links: the first environment is the phone's own connection, and every other
-  # one is paired beside it on a connection of its own (apps/mobile-qt Pairing).
+  # one is paired beside it on a connection of its own (apps/mobile-ljos/src/pairing.rs).
   @mobile
   Scenario: A paired phone is told pairing with another environment adds it beside the first
     Given the phone is paired with "My MacBook"

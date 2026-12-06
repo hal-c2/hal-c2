@@ -80,7 +80,7 @@ Feature: Editing flows as nodes
       Then the flow "Planner" says "The planner plugin is turned off."
 
     # The list row and the open flow show `triggerError` in the warning colour
-    # (packages/qml/HalC2/Bricks/FlowsPage.qml, apps/mobile-qt/qml/HalC2/Mobile/FlowsScreen.qml);
+    # (packages/qml/HalC2/Bricks/FlowsPage.qml, packages/qml/HalC2/Mobile/FlowsScreen.qml);
     # no runner proves it yet: the desktop's and phone's fake MCs have no step that sets it.
     # flows.feature's "GitHub being unreachable shows on the flow" proves the MC's half.
     @desktop @mobile @backlog-desktop @backlog-mobile
