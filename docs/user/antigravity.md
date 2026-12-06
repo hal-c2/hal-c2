@@ -5,7 +5,7 @@ It has its own sign-in, separate from the Antigravity IDE or CLI. Google control
 which models and account access are available through this agent.
 
 Antigravity runs as the `antigravity` plugin, which ships with HAL-C2. Turning
-that plugin off in Settings → Plugins takes Antigravity out of every model list, and an instance you set up stays in Settings → Providers marked unavailable. Threads that ran on Antigravity stay readable, and sending in
+that plugin off in Settings → Plugins takes Antigravity out of the model picker, and an instance you set up stays in Settings → Providers marked unavailable, its custom models kept. Threads that ran on Antigravity stay readable, and sending in
 one is refused naming the missing provider until you turn the plugin back on
 or switch the thread to another provider. Its instances keep their settings
 and sign-in, so they come back as they were.
