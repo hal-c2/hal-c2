@@ -23,20 +23,61 @@ defmodule HalC2.Steps.Plugins.AcpProviderPackages do
 
   defp config("acpRegistry", _bin), do: %{"agentId" => "acme"}
   defp config("cursor", _bin), do: %{}
-  defp config("antigravity", bin), do: %{"authMethod" => "gemini-api-key", "binaryPath" => bin}
+
+  defp config("antigravity", bin),
+    do: %{"authMethod" => "gemini-api-key", "apiKey" => "gemini-key", "binaryPath" => bin}
+
   defp config(_driver, bin), do: %{"binaryPath" => bin}
 
   defp script("pi"), do: {Path.join(@support, "fake_pi_rpc.py"), FakeAcp.pi_turns()}
   defp script("muse"), do: {Path.join(@support, "fake_muse_msp.py"), []}
   defp script(_driver), do: {Path.join(@support, "fake_acp_scripted.py"), FakeAcp.turns()}
 
+  # What the fake agent says beyond its turns: Antigravity signs in with the
+  # method the instance was saved with (`fake_google_auth.py`).
+  defp agent("antigravity"),
+    do: %{
+      "authMethods" => [%{"id" => "gemini-api-key", "name" => "Gemini API key"}],
+      "googleAuth" => true
+    }
+
+  defp agent(_driver), do: %{}
+
+  # Antigravity runs its executable by its own name, with Google's harness
+  # beside it (`HalC2.Acp.Antigravity.resolve/1`).
+  defp binary("antigravity"), do: "agy_acp_server.par"
+  defp binary(driver), do: driver
+
+  defp harness("antigravity", dir) do
+    harness = Path.join(dir, "localharness_external")
+    File.write!(harness, "#!/bin/sh\nexit 0\n")
+    File.chmod!(harness, 0o755)
+  end
+
+  defp harness(_driver, _dir), do: :ok
+
+  # The command the instance starts: its own, through the driver's launch
+  # (Antigravity's sets up the instance's Google profile and credentials),
+  # or the fake in place of the CLI the others would look up.
+  defp override(%{"driver" => "antigravity"}, _id, _bin) do
+    World.put_app_env(:antigravity_platform, {"linux", "x64"})
+  end
+
+  defp override(_saved, id, bin) do
+    commands = Application.get_env(:hal_c2, :acp_commands, %{})
+    Application.put_env(:hal_c2, :acp_commands, Map.put(commands, id, [bin]))
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :acp_commands) end)
+  end
+
   # The fake agent for `driver`, as an executable wrapper; its path.
   defp fake(context, driver) do
     {script, turns} = script(driver)
     dir = Mc.tmp_dir(context.mc, "fake-#{instance(driver)}")
-    File.write!(Path.join(dir, "config.json"), JSON.encode!(%{"turns" => turns}))
-    bin = Path.join([dir, "bin", driver])
+    config = Map.put(agent(driver), "turns", turns)
+    File.write!(Path.join(dir, "config.json"), JSON.encode!(config))
+    bin = Path.join([dir, "bin", binary(driver)])
     File.mkdir_p!(Path.dirname(bin))
+    harness(driver, Path.dirname(bin))
 
     File.write!(bin, """
     #!/bin/sh
@@ -56,9 +97,7 @@ defmodule HalC2.Steps.Plugins.AcpProviderPackages do
     bin = fake(context, driver)
     saved = %{"driver" => driver, "enabled" => true, "config" => config(driver, bin)}
 
-    commands = Application.get_env(:hal_c2, :acp_commands, %{})
-    Application.put_env(:hal_c2, :acp_commands, Map.put(commands, id, [bin]))
-    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :acp_commands) end)
+    override(saved, id, bin)
     ExUnit.Callbacks.on_exit(fn -> HalC2.Acp.forget(id) end)
 
     FakeAcp.settings(fn settings ->

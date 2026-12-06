@@ -93,8 +93,8 @@ Some plugins do work on a machine rather than in one app, such as
 alerts to your phones, [SnapShots](snapshot.md) (the bundled Snap Shot
 plugin), [GitHub](github.md) and [Forgejo](forgejo.md) hosting, the
 [theme editor](theme-editor.md), [devices](devices.md), the simulators and
-emulators beside a thread, and the providers [Grok](grok.md) and
-[Cursor](cursor.md), each the provider itself as a plugin. They are
+emulators beside a thread, and the providers [Grok](grok.md),
+[Cursor](cursor.md) and [Antigravity](antigravity.md), each the provider itself as a plugin. They are
 folders with a `plugin.json`, and each MC runs its own: put the folder in
 `plugins` under the MC's data directory
 (`~/.local/share/hal-c2/elixir/plugins/` on Linux). **Settings → Plugins** lists

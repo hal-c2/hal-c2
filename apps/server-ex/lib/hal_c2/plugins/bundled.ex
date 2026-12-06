@@ -46,6 +46,7 @@ defmodule HalC2.Plugins.Bundled do
         __MODULE__.Claude,
         __MODULE__.Grok,
         __MODULE__.Cursor,
+        __MODULE__.Antigravity,
         __MODULE__.Acp
       ])
 
@@ -54,7 +55,7 @@ defmodule HalC2.Plugins.Bundled do
   whatever `modules/0` holds: each is served by its own plugin or, with that
   off or absent, by nothing, never by the shared ACP adapter.
   """
-  def agents, do: [__MODULE__.Grok, __MODULE__.Cursor]
+  def agents, do: [__MODULE__.Grok, __MODULE__.Cursor, __MODULE__.Antigravity]
 
   @doc "The ids of the bundled plugin packages, from `priv/bundled-plugins.txt`."
   def packages, do: Application.get_env(:hal_c2, :bundled_packages, @packages)
@@ -366,6 +367,11 @@ defmodule HalC2.Plugins.Bundled.Cursor do
   use HalC2.Plugins.Bundled.AcpAgent, id: "cursor", runtime: HalC2.Acp.ThreadRuntime
 end
 
+defmodule HalC2.Plugins.Bundled.Antigravity do
+  @moduledoc "Antigravity's stand-in for its package `plugins/antigravity` (`HalC2.Plugins.Bundled.AcpAgent`)."
+  use HalC2.Plugins.Bundled.AcpAgent, id: "antigravity", runtime: HalC2.Acp.ThreadRuntime
+end
+
 defmodule HalC2.Plugins.Bundled.Acp do
   @moduledoc """
   The ACP agents with no package of their own yet (`HalC2.Acp`). One with a
@@ -392,62 +398,6 @@ defmodule HalC2.Plugins.Bundled.Acp do
         instance_settings_by_driver: %{
           # Each of these moves into its driver's own package in wave 2 of the
           # plugin moves; until then the fields live here, with their driver.
-          "antigravity" => [
-            %{
-              key: "authMethod",
-              label: "Sign-in method",
-              type: "choice",
-              description:
-                "Google accounts use your subscription; API keys and Agent Platform bill usage.",
-              options: [
-                %{"value" => "oauth-personal", "label" => "Google account"},
-                %{"value" => "oauth-business", "label" => "Gemini Enterprise"},
-                %{"value" => "gemini-api-key", "label" => "Gemini API key"},
-                %{"value" => "agent-platform", "label" => "Agent Platform (Vertex AI)"}
-              ],
-              default: "oauth-personal",
-              clear_when_empty: "omit",
-              order: 0
-            },
-            %{
-              key: "apiKey",
-              label: "API key",
-              type: "secret",
-              description: "Gemini or Vertex AI express key. Stored in plain text.",
-              placeholder: "Optional",
-              clear_when_empty: "omit",
-              order: 1
-            },
-            %{
-              key: "gcpProject",
-              label: "GCP project",
-              type: "text",
-              description:
-                "Required for Gemini Enterprise. Agent Platform uses it when no API key is set.",
-              placeholder: "my-project-id",
-              clear_when_empty: "omit",
-              order: 2
-            },
-            %{
-              key: "gcpLocation",
-              label: "GCP location",
-              type: "text",
-              description: "Region for Gemini Enterprise or Agent Platform.",
-              placeholder: "us-central1",
-              clear_when_empty: "omit",
-              order: 3
-            },
-            %{
-              Bundled.binary_path(
-                "Custom ACP executable. Leave empty to select automatically.",
-                "Automatic",
-                4
-              )
-              | clear_when_empty: "persist"
-            },
-            Bundled.hidden("enabled", "boolean"),
-            Bundled.hidden("customModels")
-          ],
           "pi" => [
             Bundled.binary_path("Path to the Pi coding agent binary.", "pi", 0),
             %{

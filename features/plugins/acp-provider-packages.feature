@@ -2,7 +2,8 @@
 #   apps/server-ex/lib/hal_c2/plugins/bundled.ex (HalC2.Plugins.Bundled.AcpAgent and the stand-ins)
 #   apps/server-ex/lib/hal_c2/plugins.ex (provider/1 routes an instance to its driver's plugin)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (runtime/1 runs a bundled plugin's agent on the core engine)
-#   plugins/cursor/plugin.json, plugins/cursor/mc/cursor.ex
+#   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for cursor and antigravity
+#   apps/desktop-ljos/shell/tests/hub/provider_settings.rs, apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp
 #
 # The MC scenarios run from apps/server-ex with
 #   mise exec -- mix features plugins/acp-provider-packages.feature
@@ -36,3 +37,34 @@ Feature: The ACP providers ship as plugin packages
     When the user disables the "cursor" plugin
     Then the "cursor" driver is not offered as a provider
     And Claude keeps working
+
+  @mc @plugin-antigravity
+  Scenario: An Antigravity instance saved before Antigravity became a plugin keeps working
+    Given a "antigravity" provider instance saved before its driver became a plugin
+    When the MC starts with the bundled plugin package "antigravity"
+    Then the instance is offered with its settings as saved
+    And a new turn on the instance starts
+
+  @mc @plugin-antigravity
+  Scenario: With the Antigravity plugin absent, Antigravity is not offered and nothing else changes
+    Given a "antigravity" provider instance saved before its driver became a plugin
+    And an MC with no "antigravity" plugin
+    Then the "antigravity" driver is not offered as a provider
+    And a new turn on the instance is refused naming the missing provider
+    And Claude and Codex are still offered
+
+  @mc @plugin-antigravity
+  Scenario: Turning the Antigravity plugin off stops offering Antigravity and nothing else
+    Given the bundled plugin package "antigravity"
+    When the user disables the "antigravity" plugin
+    Then the "antigravity" driver is not offered as a provider
+    And Claude keeps working
+
+  # Proved by apps/desktop-ljos/shell/tests/hub/provider_settings.rs and
+  # apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp, which build the
+  # form from plugins/antigravity/plugin.json and check the same fields in the same order.
+  @desktop @mobile @plugin-antigravity @backlog-desktop @backlog-mobile
+  Scenario: Antigravity's Providers form shows its sign-in choice and its secret API key
+    Given the MC reports Antigravity's instance settings from the "antigravity" package
+    When the user opens Settings → Providers
+    Then Antigravity's form shows the fields the package declares, in their order, on the desktop and the phone

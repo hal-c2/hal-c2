@@ -25,6 +25,7 @@ folder to install it, or start your own from one of them.
 | [devices](devices/)                   | The iOS Simulators and Android Emulators on the machine, beside a thread; agents drive the same device where you allow it. Bundled with every MC.                    | agent tools, threads                                          |
 | [grok](grok/)                         | The Grok provider: runs the local Grok CLI as an ACP agent, off until enabled.                                                                                       | provider adapter                                              |
 | [cursor](cursor/)                     | The Cursor provider: runs Cursor through the Cursor SDK behind ACP, off until enabled.                                                                               | provider adapter                                              |
+| [antigravity](antigravity/)           | The Antigravity provider: Google's ACP agent from a runtime HAL-C2 installs, off until enabled.                                                                      | provider adapter                                              |
 
 ## Writing one
 

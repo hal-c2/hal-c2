@@ -3,7 +3,9 @@
 // choice controls and `clearWhenEmpty` are the manifest's, hidden fields are
 // not shown, and the static table is only the fallback.
 
+#include <QFile>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QTest>
 
@@ -67,6 +69,24 @@ QJsonObject hiddenOnlyEntry() {
                           {QStringLiteral("type"), QStringLiteral("secret")},
                           {QStringLiteral("hidden"), true}};
   return QJsonObject{{QStringLiteral("instanceSettings"), QJsonArray{field}}};
+}
+
+// A provider entry carrying the fields a bundled package declares
+// (`plugins/<id>/plugin.json`), as the MC lists them.
+QJsonObject packageEntry(const QString& id) {
+  QFile file(QStringLiteral(HAL_C2_PLUGINS_DIR "/") + id + QStringLiteral("/plugin.json"));
+  if (!file.open(QIODevice::ReadOnly)) qFatal("no plugin.json for %s", qPrintable(id));
+  const QJsonObject provider = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("provider")).toObject();
+  return QJsonObject{{QStringLiteral("driver"), provider.value(QStringLiteral("driver"))},
+                     {QStringLiteral("instanceSettings"), provider.value(QStringLiteral("instanceSettings"))}};
+}
+
+// A form's fields as "key:control", in order: the desktop's hub test
+// (provider_settings.rs, package_form) checks the same pairs.
+QStringList keysAndControls(const QList<ProviderDrivers::Field>& fields) {
+  QStringList pairs;
+  for (const ProviderDrivers::Field& field : fields) pairs << field.key + QLatin1Char(':') + field.control;
+  return pairs;
 }
 
 }  // namespace
@@ -176,6 +196,19 @@ class ProviderDriversManifest : public QObject {
     // A declaration whose fields are all hidden is still a declaration:
     // the static table's Grok binary field must not reappear in its place.
     QVERIFY(ProviderDrivers::formFields(QStringLiteral("grok"), hiddenOnlyEntry()).isEmpty());
+  }
+
+  void antigravitysPackageBuildsASignInChoiceAndASecretKey() {
+    const QJsonObject entry = packageEntry(QStringLiteral("antigravity"));
+    const QList<ProviderDrivers::Field> fields = ProviderDrivers::formFields(QStringLiteral("antigravity"), entry);
+    QCOMPARE(keysAndControls(fields),
+             (QStringList{QStringLiteral("authMethod:select"), QStringLiteral("apiKey:password"),
+                          QStringLiteral("gcpProject:text"), QStringLiteral("gcpLocation:text"),
+                          QStringLiteral("binaryPath:text")}));
+    QStringList choices;
+    for (const auto& option : fields.at(0).options) choices << option.first;
+    QCOMPARE(choices, (QStringList{QStringLiteral("oauth-personal"), QStringLiteral("oauth-business"),
+                                   QStringLiteral("gemini-api-key"), QStringLiteral("agent-platform")}));
   }
 
   void theStaticTableIsOnlyTheFallback() {

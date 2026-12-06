@@ -169,6 +169,8 @@ set_tests_properties(LocalFolderModel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=of
 # A driver's form fields from its plugin manifest, as the MC sends them.
 add_executable(tst_ProviderDriversManifest native/tst_ProviderDriversManifest.cpp ../src/native/ProviderDrivers.cpp)
 target_include_directories(tst_ProviderDriversManifest PRIVATE ../src/native)
+# The bundled provider packages whose manifests the test builds forms from.
+target_compile_definitions(tst_ProviderDriversManifest PRIVATE HAL_C2_PLUGINS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../plugins")
 target_link_libraries(tst_ProviderDriversManifest PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME ProviderDriversManifest COMMAND tst_ProviderDriversManifest)
 add_executable(tst_StoragePaths native/tst_StoragePaths.cpp ../src/StoragePaths.cpp)
