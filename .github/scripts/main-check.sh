@@ -14,7 +14,9 @@ run_url="$server/$repo/actions/runs/${RUN_ID:?}"
 short=${sha:0:10}
 
 open_issue=$(gh issue list --repo "$repo" --label main-check --state open --limit 1 --json number --jq '.[0].number // empty')
-verified=$(gh api "repos/$repo/git/ref/heads/verified" --jq .object.sha 2>/dev/null || true)
+# Empty when there is no `verified` yet. Not `gh api …/git/ref || true`: on a 404 gh prints
+# the error body to stdout, which then reads as a commit.
+verified=$(git ls-remote origin refs/heads/verified | cut -f1)
 
 if [ "$result" = success ]; then
   if [ -z "$verified" ]; then
