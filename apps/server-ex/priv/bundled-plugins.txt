@@ -12,3 +12,4 @@ forgejo
 theme-editor
 cliproxyapi
 devices
+grok

@@ -96,7 +96,14 @@ defmodule HalC2.Plugins.ProviderAdapter do
       anything left out is not offered (see `provider/3`, `session_capabilities/2`).
     * `runtime_modes`: the access modes it supports (default: all).
     * `models`: `[%{slug, name}]`.
-    * `instance_settings`: `[%{key, label, secret}]` an instance of it needs.
+    * `instance_settings`: the fields an instance of it needs, as plugin
+      setting fields with form hints (`HalC2.Plugins.ProviderSettings`);
+      clients build the Providers form from them and the MC checks a saved
+      instance's `config` against them.
+    * `default_enabled`: whether a new instance starts on (default: true);
+      an opt-in driver such as Grok says false.
+    * `instance_settings_by_driver`: for an adapter serving several drivers
+      (the bundled ACP one), each driver's fields by driver name.
 
   `providers/1` (optional) answers the `ServerProvider` snapshots itself; without
   it they are built from the manifest.

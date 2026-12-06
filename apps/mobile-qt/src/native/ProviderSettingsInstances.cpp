@@ -61,9 +61,9 @@ QString configText(const QJsonValue& value) {
 }
 
 // A driver's settings with `config`'s values.
-QVariantList fields(const ProviderDrivers::Driver& driver, const QJsonObject& config) {
+QVariantList fields(const QList<ProviderDrivers::Field>& form, const QJsonObject& config) {
   QVariantList result;
-  for (const ProviderDrivers::Field& field : driver.fields) {
+  for (const ProviderDrivers::Field& field : form) {
     QVariantList options;
     for (const auto& [value, label] : field.options) {
       options.append(QVariantMap{{QStringLiteral("value"), value}, {QStringLiteral("label"), label}});
@@ -81,13 +81,11 @@ QVariantList fields(const ProviderDrivers::Driver& driver, const QJsonObject& co
   return result;
 }
 
-const ProviderDrivers::Field* field(const QString& driver, const QString& key) {
-  const ProviderDrivers::Driver* found = ProviderDrivers::find(driver);
-  if (!found) return nullptr;
-  for (const ProviderDrivers::Field& candidate : found->fields) {
-    if (candidate.key == key) return &candidate;
+std::optional<ProviderDrivers::Field> field(const QString& driver, const QJsonObject& entry, const QString& key) {
+  for (const ProviderDrivers::Field& candidate : ProviderDrivers::formFields(driver, entry)) {
+    if (candidate.key == key) return candidate;
   }
-  return nullptr;
+  return std::nullopt;
 }
 
 // The variables a driver asks for by name, which the generic rows leave out.
@@ -219,11 +217,18 @@ bool ProviderSettingsController::handleInstance(const QString& action, const QVa
       m_wizard->identity[m_wizard->driver].insert(QStringLiteral("instanceId"), input.value(QStringLiteral("instanceId")).toString().trimmed());
     } else if (action == QLatin1String("providerSettings.wizardField")) {
       const QString key = input.value(QStringLiteral("key")).toString();
-      const ProviderDrivers::Field* found = field(m_wizard->driver, key);
+      // The built-in instance of a driver is named for it, so its entry
+      // carries the manifest fields the wizard shows.
+      const std::optional<ProviderDrivers::Field> found = field(m_wizard->driver, provider(m_wizard->driver), key);
       if (!found) return true;
+      const QString value = input.value(QStringLiteral("value")).toString();
       QJsonObject config = ProviderInstances::withConfig(
-          QJsonObject{{QStringLiteral("config"), m_wizard->config.value(m_wizard->driver)}}, key, input.value(QStringLiteral("value")).toString())
+          QJsonObject{{QStringLiteral("config"), m_wizard->config.value(m_wizard->driver)}}, key,
+          ProviderDrivers::fieldValue(*found, value))
           .value(QLatin1String("config")).toObject();
+      // As when editing an instance: a `persist` field cleared keeps its
+      // key, set empty, instead of losing it.
+      if (found->keepEmpty && !found->boolean && !found->number && value.trimmed().isEmpty()) config.insert(key, QString());
       m_wizard->config.insert(m_wizard->driver, config);
     } else if (action == QLatin1String("providerSettings.wizardStep") || action == QLatin1String("providerSettings.wizardSubmit")) {
       const QString driver = m_wizard->driver;
@@ -300,13 +305,15 @@ bool ProviderSettingsController::handleInstance(const QString& action, const QVa
     const QString color = ProviderInstances::accent(input.value(QStringLiteral("color")).toString());
     editInstance(instanceId, [color](QJsonObject instance) { return withText(instance, QStringLiteral("accentColor"), color); });
   } else if (action == QLatin1String("providerSettings.field")) {
-    const ProviderDrivers::Field* found = field(driver, input.value(QStringLiteral("key")).toString());
+    const std::optional<ProviderDrivers::Field> found =
+        field(driver, provider(instanceId), input.value(QStringLiteral("key")).toString());
     if (!found) return true;
     const QString key = found->key;
     const QString value = input.value(QStringLiteral("value")).toString();
-    const bool keepEmpty = found->keepEmpty;
-    editInstance(instanceId, [key, value, keepEmpty](QJsonObject instance) {
-      instance = ProviderInstances::withConfig(instance, key, value);
+    const QJsonValue typed = ProviderDrivers::fieldValue(*found, value);
+    const bool keepEmpty = found->keepEmpty && !found->boolean && !found->number;
+    editInstance(instanceId, [key, typed, value, keepEmpty](QJsonObject instance) {
+      instance = ProviderInstances::withConfig(instance, key, typed);
       if (keepEmpty && value.trimmed().isEmpty()) {
         QJsonObject config = instance.value(QLatin1String("config")).toObject();
         config.insert(key, QString());
@@ -500,7 +507,8 @@ void ProviderSettingsController::configuration(QVariantMap& result, const QStrin
                      !settings->value(QLatin1String("providers")).toObject().value(driver).toObject().isEmpty()));
   result.insert(QStringLiteral("label"), instance.value(QLatin1String("displayName")).toString());
   result.insert(QStringLiteral("accentColor"), ProviderInstances::accent(instance.value(QLatin1String("accentColor")).toString()));
-  result.insert(QStringLiteral("fields"), found ? fields(*found, instance.value(QLatin1String("config")).toObject()) : QVariantList{});
+  result.insert(QStringLiteral("fields"),
+                fields(ProviderDrivers::formFields(driver, provider(instanceId)), instance.value(QLatin1String("config")).toObject()));
   const QJsonArray environment = instance.value(QLatin1String("environment")).toArray();
   QVariantList secrets;
   const QSet<QString> own = dedicated(driver);
@@ -599,7 +607,7 @@ QVariant ProviderSettingsController::wizard() const {
       {QStringLiteral("accentColor"), identity.value(QLatin1String("accentColor")).toString()},
       {QStringLiteral("instanceId"), id},
       {QStringLiteral("instanceIdError"), m_wizard->attempted ? ProviderDrivers::validateId(id, taken) : QString()},
-      {QStringLiteral("fields"), fields(driver, m_wizard->config.value(driver.id))},
+      {QStringLiteral("fields"), fields(ProviderDrivers::formFields(driver.id, provider(driver.id)), m_wizard->config.value(driver.id))},
       {QStringLiteral("saving"), m_wizard->saving},
   };
 }

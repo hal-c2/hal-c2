@@ -1,0 +1,52 @@
+{
+  "id": "grok",
+  "name": "Grok",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Runs the local Grok CLI (`grok agent stdio`) as an ACP agent: sign in stays with `grok login`, or with an xAI API key in the instance's environment. Grok is off until you enable it in Settings → Providers, and turning this plugin off takes Grok out without touching any other provider.",
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/grok",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "defaultEnabled": true,
+  "provider": {
+    "driver": "grok",
+    "name": "Grok",
+    "capabilities": [
+      "interrupt",
+      "rollback",
+      "approvals",
+      "plan_updates",
+      "model_switching",
+      "interaction_mode",
+      "native_sessions",
+      "sign_in",
+      "text_generation"
+    ],
+    "defaultEnabled": false,
+    "instanceSettings": [
+      {
+        "key": "binaryPath",
+        "label": "Binary path",
+        "type": "text",
+        "exec": true,
+        "description": "Path to the Grok CLI binary.",
+        "placeholder": "grok",
+        "clearWhenEmpty": "omit",
+        "order": 0
+      },
+      {
+        "key": "enabled",
+        "label": "enabled",
+        "type": "boolean",
+        "hidden": true
+      },
+      {
+        "key": "customModels",
+        "label": "customModels",
+        "type": "object",
+        "hidden": true
+      }
+    ]
+  }
+}
