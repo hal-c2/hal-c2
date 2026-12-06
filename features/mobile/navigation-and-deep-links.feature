@@ -21,7 +21,7 @@
 #   apps/mobile/src/components/AndroidScreenHeader.tsx (Navigate up, header actions folded into More actions)
 #   apps/mobile/app.config.ts (hal-c2, hal-c2-dev and hal-c2-preview schemes)
 #   apps/mobile/plugins/withIosSceneLifecycle
-#   apps/mobile-qt/qml/HalC2/Mobile/MobileShell.qml (screens follow the route; Back goes back one step)
+#   packages/qml/HalC2/Mobile/MobileShell.qml (screens follow the route; Back goes back one step)
 # Desktop navigation and the command palette are specified in features/navigation/.
 # This file covers links into the phone app and moving between phone screens. The one link the
 # QML client answers so far, the link that pairs (hal-c2://pair), is in

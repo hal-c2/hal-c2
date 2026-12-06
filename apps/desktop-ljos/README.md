@@ -3,7 +3,7 @@
 The desktop client: the desktop shell (DefaultShell → ShellWindow → DefaultLayout) on
 [Ljós](https://github.com/hal-c2/ljos-ui), a Rust QML runtime. It reuses `packages/qml/HalC2/Bricks`
 as they are and puts a Rust `HalC2.Shell` under them. It is the port of the retired Qt desktop
-(`apps/desktop-qt`), whose C++ now lives with the phone in `apps/mobile-qt/src/native`.
+(`apps/desktop-qt`); the phone, `apps/mobile-ljos`, runs this shell with a phone root.
 
 - `shell/` is the app (`hal-c2-ljos`): the native `Shell`, `Theme` and `Runtime` singletons, the
   controllers behind `Shell.state` (desktop-qt's NativeController and NativeShell), and the seam to the MC.

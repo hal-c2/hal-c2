@@ -100,8 +100,9 @@ Feature: Provider instance settings come from the provider plugin's manifest
     When the user opens Settings → Providers on the desktop
     Then Grok's form shows the fields the manifest declares, in their order
 
-  # Proved by apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp
-  # (manifest fields replace the static driver table for an instance's form).
+  # The phone shares the desktop's Rust controller, which
+  # apps/desktop-ljos/shell/tests/hub/provider_settings.rs proves; it stays
+  # backlog until a mobile-ljos step runs it.
   @mobile @backlog-mobile
   Scenario: The phone builds the Providers form from the manifest fields
     Given the MC reports instance settings for Grok from its manifest

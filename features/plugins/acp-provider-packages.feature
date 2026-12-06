@@ -3,7 +3,7 @@
 #   apps/server-ex/lib/hal_c2/plugins.ex (provider/1 routes an instance to its driver's plugin)
 #   apps/server-ex/lib/hal_c2/orchestration.ex (runtime/1 runs a bundled plugin's agent on the core engine)
 #   plugins/<id>/plugin.json and plugins/<id>/mc/*.ex for each of the six packages
-#   apps/desktop-ljos/shell/tests/hub/provider_settings.rs, apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp
+#   apps/desktop-ljos/shell/tests/hub/provider_settings.rs (the phone, mobile-ljos, shares that crate)
 #
 # The MC scenarios run from apps/server-ex with
 #   mise exec -- mix features plugins/acp-provider-packages.feature
@@ -134,27 +134,27 @@ Feature: The ACP providers ship as plugin packages
         | provider     | driver      | plugin       |
         | ACP registry | acpRegistry | acp-registry |
 
-  # Proved by apps/desktop-ljos/shell/tests/hub/provider_settings.rs and
-  # apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp, which build the
-  # form from plugins/antigravity/plugin.json and check the same fields in the same order.
+  # Proved by apps/desktop-ljos/shell/tests/hub/provider_settings.rs, which builds
+  # the form from plugins/antigravity/plugin.json and checks its fields and their order;
+  # the phone (mobile-ljos) shares that crate.
   @desktop @mobile @plugin-antigravity @backlog-desktop @backlog-mobile
   Scenario: Antigravity's Providers form shows its sign-in choice and its secret API key
     Given the MC reports Antigravity's instance settings from the "antigravity" package
     When the user opens Settings → Providers
     Then Antigravity's form shows the fields the package declares, in their order, on the desktop and the phone
 
-  # Proved by apps/desktop-ljos/shell/tests/hub/provider_settings.rs and
-  # apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp, which build the
-  # form from plugins/opencode/plugin.json and check the same fields in the same order.
+  # Proved by apps/desktop-ljos/shell/tests/hub/provider_settings.rs, which builds
+  # the form from plugins/opencode/plugin.json and checks its fields and their order;
+  # the phone (mobile-ljos) shares that crate.
   @desktop @mobile @plugin-opencode @backlog-desktop @backlog-mobile
   Scenario: OpenCode's Providers form keeps its server password secret
     Given the MC reports OpenCode's instance settings from the "opencode" package
     When the user opens Settings → Providers
     Then OpenCode's form shows the fields the package declares, in their order, on the desktop and the phone
 
-  # Proved by apps/desktop-ljos/shell/tests/hub/provider_settings.rs and
-  # apps/mobile-qt/tests/native/tst_ProviderDriversManifest.cpp, which build the
-  # form from plugins/acp-registry/plugin.json and check the same fields in the same order.
+  # Proved by apps/desktop-ljos/shell/tests/hub/provider_settings.rs, which builds
+  # the form from plugins/acp-registry/plugin.json and checks its fields and their order;
+  # the phone (mobile-ljos) shares that crate.
   @desktop @mobile @plugin-acp-registry @backlog-desktop @backlog-mobile
   Scenario: The ACP registry's Providers form keeps its distribution choice hidden
     Given the MC reports the ACP registry's instance settings from the "acp-registry" package

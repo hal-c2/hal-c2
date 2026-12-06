@@ -24,8 +24,8 @@ Android masks the central 72dp of a 108dp adaptive canvas, so the Icon Composer 
 used directly: their rounded-square silhouette gets framed again and the avatar is cropped.
 `vp run icons:export:android` instead renders the launcher's foreground from the production
 project's `text.svg`: a transparent avatar sized to stay inside the safe zone, written to
-`apps/mobile-qt/android/res/mipmap-xxxhdpi/ic_launcher_foreground.png`. The background is the
-colour in `apps/mobile-qt/android/res/values/colors.xml`.
+`apps/mobile-ljos/android/res/mipmap-xxxhdpi/ic_launcher_foreground.png`. The background is the
+colour in `apps/mobile-ljos/android/res/values/colors.xml`.
 
 Rerun the export after changing the layer SVG. `ic_launcher_monochrome.png` beside it is not
 rendered: it remains a flat silhouette for Android's monochrome themed icon.

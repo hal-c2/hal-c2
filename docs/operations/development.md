@@ -11,8 +11,8 @@ mise run install   # vp i, then mix deps.get and mix compile in apps/server-ex
 mise run deps:check
 ```
 
-`deps:check` also reports cmake and Qt 6.9+, which the Qt desktop needs from the system package
-manager. Without mise: `vp i` at the root, `mix deps.get` in `apps/server-ex`.
+`deps:check` also reports rustup, which the Ljós desktop and phone need, and the phone's Android
+toolchain. Without mise: `vp i` at the root, `mix deps.get` in `apps/server-ex`.
 
 ## Running the target surfaces
 
@@ -27,8 +27,8 @@ mise run mc:reload --release   # build a release of this checkout and move the i
 mise run plugins:install [ID ...]   # this checkout's plugins/ into that MC, loaded at once (--release for the installed MC)
 mise run desktop           # build the Ljós desktop, pair it with the running MC, launch
 mise run desktop-ljos:check  # build it and compile-check its QML, without launching
-mise run mobile            # build the phone client for this machine and run it, state in .hal-c2/mobile
-mise run mobile:android    # the phone client's APK; with one device or emulator attached, install and start it
+mise run mobile            # build the phone app (mobile-ljos) for this machine and run it, state in .hal-c2/mobile-ljos
+mise run mobile:android    # the phone app's APK; with one device or emulator attached, install and start it
 mise run tui               # bundle apps/tui and open it on the running MC
 mise run tui:build         # the TUI bundle, stamped with apps/server-ex/VERSION (HAL_C2_MC_VERSION wins); tui depends on it
 mise run release:linux     # the MC and the Ljós desktop in release/ (release:mc for the MC alone)
@@ -73,7 +73,7 @@ Ljós desktop's inspector: `mise run desktop-ljos:inspect`, `:observe` and `:aud
 The MC, the desktop shell and the TUI keep their files in the XDG `hal-c2-dev` profile (`hal-c2-dev` in
 place of `hal-c2` under each base), so the dev MC's database is in
 `~/.local/share/hal-c2-dev/elixir`. The phone app keeps its in the worktree's
-gitignored `.hal-c2` (`.hal-c2/mobile`). `HAL_C2_MC_HOME` (or `mise run mc --home`)
+gitignored `.hal-c2` (`.hal-c2/mobile-ljos`). `HAL_C2_MC_HOME` (or `mise run mc --home`)
 gives an MC a root of its own. Never run a development MC against the installed app's
 `~/.local/share/hal-c2` and its sibling directories, or against `~/.t3` and `~/.hal-c2`, which
 only the one-time migration reads ([storage](../internals/storage.md)). See

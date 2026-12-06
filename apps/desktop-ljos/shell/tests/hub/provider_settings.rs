@@ -635,9 +635,8 @@ fn a_hidden_only_declaration_shows_no_static_form() {
 
 /// An instance of `driver` whose entry carries the fields its plugin package
 /// declares (`plugins/<id>/plugin.json`), as the MC lists them; the card's
-/// fields as (key, control) pairs, and the card. The phone's form is built
-/// from the same manifest (tst_ProviderDriversManifest.cpp checks the same
-/// pairs), so both show the same fields in the same order.
+/// fields as (key, control) pairs, and the card. The phone (mobile-ljos)
+/// shares this crate, so both show the same fields in the same order.
 fn package_form(manifest: &str, driver: &str) -> (Vec<(String, String)>, Json) {
     let manifest: Json = serde_json::from_str(manifest).unwrap();
     assert_eq!(manifest["provider"]["driver"], driver);

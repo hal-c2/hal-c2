@@ -134,7 +134,7 @@ fn bricks_paint_with_roles_every_theme_has() {
     let (hub, _dir) = hub();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut roles: Vec<(String, String)> = Vec::new();
-    for dir in ["packages/qml", "apps/mobile-qt/qml"] {
+    for dir in ["packages/qml"] {
         let mut folders = vec![repo.join(dir)];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(&folder).unwrap().flatten() {
