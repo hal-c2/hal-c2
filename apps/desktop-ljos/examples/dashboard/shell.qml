@@ -354,14 +354,56 @@ ShellWindow {
             Layout.preferredHeight: 44
             spacing: 12
 
+            // The brand pill: traffic lights, the wordmark and the build's
+            // stage. It drags the window; the thread's title is the
+            // workspace strip's. Never narrower than what it holds.
             ShellCard {
-                Layout.preferredWidth: Math.max(208, 64 + root.sidebarSlot)
+                id: brandCard
+
+                Layout.preferredWidth: Math.max(208, 64 + root.sidebarSlot, brandRow.implicitWidth + brandRow.anchors.leftMargin + brandRow.anchors.rightMargin)
                 Layout.fillHeight: true
 
-                TitleBar {
+                DragHandler {
+                    target: null
+                    onActiveChanged: if (active)
+                        root.startSystemMove()
+                }
+
+                TapHandler {
+                    onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
+                }
+
+                RowLayout {
+                    id: brandRow
+
                     anchors.fill: parent
-                    window: root
-                    color: "transparent"
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 14
+                    spacing: 12
+
+                    WindowControls {
+                        Layout.alignment: Qt.AlignVCenter
+                        visible: Theme.frameless
+                        window: root
+                        trafficLights: true
+                        order: ["close", "minimize", "maximize"]
+                    }
+
+                    HalC2Wordmark {
+                        Layout.alignment: Qt.AlignVCenter
+                        Layout.leftMargin: 2
+                        size: 11
+                        dev: Shell.state.stage?.artwork === "dev"
+                    }
+
+                    StagePill {
+                        Layout.alignment: Qt.AlignVCenter
+                        visible: !!Shell.state.stage?.pill || Shell.state.stage?.artwork === "nightly"
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
                 }
             }
 
@@ -526,6 +568,8 @@ ShellWindow {
                     visible: !root.settingsActive
                     showScope: false
                     showFooter: false
+                    // The brand pill above says which build this is.
+                    showStage: false
                     color: "transparent"
                 }
 

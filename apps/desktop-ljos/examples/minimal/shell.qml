@@ -3,10 +3,12 @@ import QtQuick.Layouts
 import HalC2.Shell
 import HalC2.Bricks
 
-// Copy to ~/.hal-c2/shell/shell.qml and edit; the app reloads on save.
-// Bricks come from HalC2.Bricks, data from the HalC2.Shell singletons
-// (Shell.state, Shell.dispatch, Theme.*, Runtime.*). ShellWindow brings the
-// window boilerplate, the error overlay and the window commands.
+// The smallest complete shell, and the one to start a rice from: the
+// built-in layout with its title bar moved to the bottom. Copy it into
+// ~/.config/hal-c2/shell/ and edit; the app reloads on save. Bricks come
+// from HalC2.Bricks, data from the HalC2.Shell singletons (Shell.state,
+// Shell.dispatch, Theme.*, Runtime.*). ShellWindow brings the window
+// boilerplate, the error overlay and the window commands.
 ShellWindow {
     id: root
 
@@ -115,6 +117,13 @@ ShellWindow {
                 ownToggle: false
                 visible: available && !root.pluginTab
             }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            visible: Theme.frameless
+            color: Theme.palette.color("border", "#ffffff14")
         }
 
         // Title bar at the bottom instead of the top.

@@ -3,13 +3,14 @@ import QtQuick.Layouts
 import HalC2.Shell
 import HalC2.Bricks
 
-// Terminal: a status line on top (wordmark, prompt mark, thread counts and
-// the model in the palette's colours), the sidebar on the darker chrome,
-// sharp corners and mono type everywhere. Built for a tiling desktop such
-// as Omarchy, where the bar has the clock and windows have no buttons; the
-// flags below add them back for a floating one. `vp run theme:qt` writes a
-// theme.json in the colours of whatever terminal you run it from; the one
-// next to this file is Tokyo Night through that generator.
+// Terminal: a status line on top (the wordmark, a prompt in the thread's
+// checkout, thread counts and the model, in the palette's colours), the
+// sidebar on the darker chrome, sharp corners and mono type everywhere.
+// Built for a tiling desktop such as Omarchy, where the bar has the clock
+// and windows have no buttons; the flags below add them back for a
+// floating one. `vp run theme:qt` writes a theme.json in the colours of
+// whatever terminal you run it from; the one next to this file is Tokyo
+// Night through that generator.
 ShellWindow {
     id: root
 
@@ -20,6 +21,8 @@ ShellWindow {
 
     readonly property var sidebarState: Shell.state.sidebar ?? null
     readonly property var composerState: Shell.state.composer ?? null
+    readonly property var workspace: Shell.state.workspace ?? null
+    readonly property var git: workspace?.git ?? null
     readonly property color canvas: Theme.palette.color("canvas", "#1a1b26")
     readonly property color chrome: Theme.palette.color("chrome", "#14151e")
     readonly property color ink: Theme.palette.color("text", "#c0caf5")
@@ -120,28 +123,82 @@ ShellWindow {
                     font.bold: true
                 }
 
+                // The prompt, as a shell's would read in the thread's
+                // checkout: project, branch, and what the branch carries.
                 Segment {
                     Layout.leftMargin: 10
+                    Layout.maximumWidth: 220
+                    visible: text.length > 0
+                    color: root.blue
+                    font.bold: true
+                    elide: Text.ElideRight
+                    text: root.workspace?.projectTitle ?? ""
+                }
+
+                Segment {
+                    Layout.leftMargin: 6
+                    visible: branchName.visible
+                    text: qsTr("on")
+                }
+
+                ShellIcon {
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.leftMargin: 6
+                    visible: branchName.visible
+                    name: "git-branch"
+                    size: 12
+                    color: root.magenta
+                }
+
+                Segment {
+                    id: branchName
+
+                    Layout.leftMargin: 4
+                    Layout.maximumWidth: 260
+                    visible: text.length > 0
+                    color: root.magenta
+                    elide: Text.ElideMiddle
+                    text: root.workspace?.branch ?? ""
+                }
+
+                // Uncommitted changes, then how far the branch is from its
+                // upstream, starship's way.
+                Segment {
+                    Layout.leftMargin: 6
+                    visible: root.git?.hasWorkingTreeChanges === true
+                    color: root.yellow
+                    text: "*"
+                }
+
+                Segment {
+                    Layout.leftMargin: 6
+                    visible: root.git !== null && root.git.hasUpstream && (root.git.aheadCount > 0 || root.git.behindCount > 0)
+                    color: root.cyan
+                    text: root.git ? [root.git.aheadCount > 0 ? "↑" + root.git.aheadCount : "", root.git.behindCount > 0 ? "↓" + root.git.behindCount : ""].filter(part => part.length > 0).join(" ") : ""
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                Segment {
+                    Layout.rightMargin: 12
                     color: root.cyan
                     text: root.sidebarState ? qsTr("%1 active").arg(root.sidebarState.active.length + root.sidebarState.pinned.length) : qsTr("connecting")
                 }
 
                 Segment {
-                    Layout.leftMargin: 10
+                    Layout.rightMargin: 14
                     visible: root.sidebarState !== null
                     text: root.sidebarState ? qsTr("%1 settled").arg(root.sidebarState.settledTotal) : ""
                 }
 
                 Segment {
-                    Layout.leftMargin: 14
+                    Layout.rightMargin: 14
                     visible: text.length > 0
                     color: root.magenta
                     font.bold: true
                     text: root.composerState && root.composerState.selectedModel ? root.composerState.selectedModel : ""
-                }
-
-                Item {
-                    Layout.fillWidth: true
                 }
 
                 // The sixteen slots as a chip: normal row over bright row.
