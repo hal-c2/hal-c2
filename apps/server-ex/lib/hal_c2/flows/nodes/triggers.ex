@@ -378,9 +378,14 @@ defmodule HalC2.Flows.Nodes.GitHub do
     end
   end
 
+  # Labels an item is opened with land 1 to 4 seconds after it on GitHub (160 such
+  # labels sampled across seven busy repositories, December 2026); the next ones
+  # their authors put on came 12 seconds after or later.
+  @opening_s 4
+
   defp at_opening?(%{"at" => at, "item" => %{"createdAt" => created}}) do
     case {GitHubEvents.unix(at), GitHubEvents.unix(created)} do
-      {at, created} when is_integer(at) and is_integer(created) -> at - created <= 10
+      {at, created} when is_integer(at) and is_integer(created) -> at - created <= @opening_s
       _ -> false
     end
   end
@@ -444,17 +449,24 @@ defmodule HalC2.Flows.Nodes.GitHub do
   The keys besides its own an event fires under (`HalC2.Flows.Live.fire/2`), with
   `taken?` saying which keys already have a run.
 
-  GitHub reports each label an item is opened with as put on, a second or two
-  after the opening, and nothing in that event tells it from a label put on just
-  after. So an opening leaves a mark of each label its item carried, and a label
-  put on within ten seconds of the opening answers the opening's run only when
-  the opening carried it; one it did not is its own. Each label answers the
-  opening once: it leaves a claim, and the same label taken off and put on again
-  has its claim taken and starts its own run.
+  GitHub reports each label an item is opened with as put on, one to four
+  seconds after the opening, and nothing in that event tells it from a label put
+  on just after. So an opening leaves a mark of each label its item carried, and
+  a label put on within four seconds of the opening answers the opening's run
+  only when the opening carried it; one it did not is its own. Each label
+  answers the opening once: it leaves a claim, and the same label taken off and
+  put on again has its claim taken and starts its own run.
+
+  The window is a trade-off. A label someone puts on within four seconds of the
+  opening, and still on the item when it is read, folds into the opening's run;
+  a label set at the opening that lands later than four seconds (none of 160
+  sampled did; one took four) starts a second run. The window is kept as narrow as
+  the openings GitHub reports allow, erring towards a run too many rather than
+  one quietly lost.
 
   A label heard before its opening has no mark to go by: GitHub listed the item
   opened between a look's asks of its issues and its issue events. Within the
-  ten seconds it counts as the opening's, and starts the run the opening then
+  four seconds it counts as the opening's, and starts the run the opening then
   answers; a later label stays its own, as the opening's mark says.
   """
   def also(node_id, repo, %{"kind" => "opened", "number" => number} = event, _taken?) do

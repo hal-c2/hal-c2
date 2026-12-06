@@ -17,7 +17,9 @@ defmodule HalC2.Flows.GitHubPoll do
   was armed, read from the registry after GitHub answered, so a node armed
   during a look is in it from its own moment. A node whose record names it but
   whose Live is not running (the flows starting, a Live that crashed) is woken
-  first, and until it is armed a look of its repository keeps the cursor.
+  first, and until it is armed a look of its repository keeps the cursor, unless
+  its flow could not start: that one hears from wherever the cursor is once it
+  does.
 
   The cursor holds, for each feed, the highest id read and the ids read within
   `@overlap_s` of the newest row read, as GitHub can show a row a little after a
@@ -149,7 +151,7 @@ defmodule HalC2.Flows.GitHubPoll do
 
   defp poll(state, due?) do
     state = forget_unarmed(state)
-    wake()
+    failed = wake()
     watching = watchers()
 
     state =
@@ -160,7 +162,7 @@ defmodule HalC2.Flows.GitHubPoll do
             | polled: Map.put(state.polled, key, System.monotonic_time(:millisecond))
           }
 
-          look(state, key, found)
+          look(state, key, found, failed)
         else
           state
         end
@@ -200,30 +202,43 @@ defmodule HalC2.Flows.GitHubPoll do
 
   # A node with an arm record but no Live arming it (the flows still starting, or
   # a Live that crashed) is woken: its Live arms it from the record's moment as it
-  # starts, or drops the record of a flow no longer on. A flow that cannot start
-  # hears nothing, so its records go, and it is armed anew once it starts.
+  # starts, or drops the record of a flow no longer on. Answers the flows that
+  # could not start. Their records stay, as only a Live writes or drops them (an
+  # enable racing this wake may have just started one that took them up), and
+  # every round tries again; until one starts, a look does not wait for them.
   defp wake do
     armed = MapSet.new(Live.armed(:github), fn {flow_id, node_id, _, _} -> {flow_id, node_id} end)
 
-    for {flow_id, node_id, _} <- arms(),
-        not MapSet.member?(armed, {flow_id, node_id}),
-        uniq: true do
+    unarmed =
+      for {flow_id, node_id, _} <- arms(),
+          not MapSet.member?(armed, {flow_id, node_id}),
+          uniq: true,
+          do: flow_id
+
+    Enum.reduce(unarmed, MapSet.new(), fn flow_id, failed ->
       try do
         Live.ensure(flow_id)
+        failed
       rescue
-        CaseClauseError -> Live.stop(flow_id)
+        CaseClauseError -> MapSet.put(failed, flow_id)
       catch
-        :exit, _ -> :ok
+        :exit, _ -> failed
       end
-    end
+    end)
   end
 
   # Whether every node with an arm record on `key` is among `listeners`: one that
   # is not yet (its Live starting) must hear this look's events once it is, so the
-  # cursor waits for it.
-  defp all_listening?(key, listeners) do
+  # cursor waits for it. A flow that could not start (`failed`) is not waited for
+  # unless a Live of it is starting now: it hears from wherever the cursor is once
+  # one starts, as a flow turned on does.
+  defp all_listening?(key, listeners, failed) do
     listening = MapSet.new(listeners, fn {flow_id, node_id, _, _} -> {flow_id, node_id} end)
-    Enum.all?(arms(), fn {flow_id, node_id, k} -> k != key or {flow_id, node_id} in listening end)
+
+    Enum.all?(arms(), fn {flow_id, node_id, k} ->
+      k != key or {flow_id, node_id} in listening or
+        (MapSet.member?(failed, flow_id) and not Live.running?(flow_id))
+    end)
   end
 
   # Each armed flow shows the first error among the repositories it watches,
@@ -244,7 +259,7 @@ defmodule HalC2.Flows.GitHubPoll do
     %{state | shown: Map.keys(wanted)}
   end
 
-  defp look(state, key, %{repo: repo, watching: watching}) do
+  defp look(state, key, %{repo: repo, watching: watching}, failed) do
     watch = state.watches[key] || %{}
 
     floor =
@@ -271,7 +286,7 @@ defmodule HalC2.Flows.GitHubPoll do
       listeners = (watchers()[key] || %{watching: []}).watching
       delivered = deliver(repo, listeners, events)
 
-      case if(delivered == :ok and not all_listening?(key, listeners),
+      case if(delivered == :ok and not all_listening?(key, listeners, failed),
              do: :rearmed,
              else: delivered
            ) do
@@ -313,17 +328,22 @@ defmodule HalC2.Flows.GitHubPoll do
   end
 
   @doc """
-  When each watched repository's watch was last taken whole after reading
-  events or moving on, in unix seconds by repository key (nil for none yet). A
-  GitHub receipt written before it is of an event no later look delivers again,
-  so it may go (`HalC2.Flows.Live`); one after it is still needed, however old,
-  while a look keeps failing on the same events.
+  When each watched or armed repository's watch was last taken whole after
+  reading events or moving on, in unix seconds by repository key: nil for an
+  armed one with none yet, whose first looks have all failed. A GitHub receipt
+  written before it is of an event no later look delivers again, so it may go
+  (`HalC2.Flows.Live`); one after it, or of a repository armed but never looked
+  at whole, is still needed, however old, while a look keeps failing on the same
+  events.
   """
   def checked do
-    for {meta, text} <- Store.metas(Store.path(), @prefix),
-        {:ok, %{} = watch} <- [JSON.decode(text)],
-        into: %{},
-        do: {String.replace_prefix(meta, @prefix, ""), watch["checked"]}
+    watched =
+      for {meta, text} <- Store.metas(Store.path(), @prefix),
+          {:ok, %{} = watch} <- [JSON.decode(text)],
+          into: %{},
+          do: {String.replace_prefix(meta, @prefix, ""), watch["checked"]}
+
+    Enum.reduce(arms(), watched, fn {_flow, _node, key}, acc -> Map.put_new(acc, key, nil) end)
   end
 
   # Each event to each node armed before it whose settings hear it, until one is

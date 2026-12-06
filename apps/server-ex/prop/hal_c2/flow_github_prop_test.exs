@@ -39,7 +39,7 @@ defmodule HalC2.FlowGitHubPropTest do
   @flows ~w(a b)
   @start 1_767_225_600
   # Every command moves the clock this far first: no two happenings share a
-  # second, and no label comes within the ten seconds an opening's labels do.
+  # second, and no label comes within the four seconds an opening's labels do.
   @tick 11
   @per_page 1
   # Five pages a look, so a settle of this many looks reads any run's rows.

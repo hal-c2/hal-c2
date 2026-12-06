@@ -25,10 +25,12 @@ defmodule HalC2.Flows.Live do
   `HalC2.Orchestration.dispatch_once` does for messages. A receipt goes with its run
   when the run is pruned, except a GitHub one: the poller delivers an event again
   until a look of its repository is whole, however many runs that look started, so
-  those stay `@github_receipts_s` from when they were written. A trigger that arrives while a
-  run is going waits; triggers from the same source that `coalesce` join one queued run,
-  and each other source queues its own. Only a trigger fired by hand starts a flow that
-  is off or held: one armed as the flow was turned off is refused.
+  those stay `@github_receipts_s` from when they were written, and after that until
+  a look of their repository is whole past them (`HalC2.Flows.GitHubPoll.checked/0`).
+  A trigger that arrives while a run is going waits; triggers from the same source
+  that `coalesce` join one queued run, and each other source queues its own. Only a
+  trigger fired by hand starts a flow that is off or held: one armed as the flow was
+  turned off is refused.
 
   A run's task is linked to its Live, so a Live that crashes takes its run with it, and
   ends what it was running and had queued as it goes. One killed outright cannot, so a
@@ -62,6 +64,9 @@ defmodule HalC2.Flows.Live do
       _ -> nil
     end
   end
+
+  @doc "Whether the flow has a Live, one still starting among them."
+  def running?(flow_id), do: whereis(flow_id) != nil
 
   @doc "The flow's Live, started if needed."
   def ensure(flow_id) do
@@ -426,24 +431,35 @@ defmodule HalC2.Flows.Live do
   # A pruned run's file and receipts go with it, but for GitHub's, which go once they
   # are `@github_receipts_s` old and their repository's watch has looked past them
   # (`GitHubPoll.checked/0`): a look failing on the same events for longer still
-  # delivers them again.
+  # delivers them again. The watches are read only for a flow that has GitHub receipts.
   defp forget(_flow_id, []), do: :ok
 
   defp forget(flow_id, gone) do
     ids = MapSet.new(gone)
     Enum.each(gone, &Flows.State.drop_run(flow_id, &1))
-    github = {GitHubEvents.unix(GitHubPoll.now()) - @github_receipts_s, GitHubPoll.checked()}
+    prefix = receipt_prefix(flow_id)
 
-    for {meta, text} <- Store.metas(Store.path(), receipt_prefix(flow_id)),
-        expired?(String.replace_prefix(meta, receipt_prefix(flow_id), ""), text, ids, github),
-        do: Store.delete_meta(meta)
+    {github, other} =
+      Store.metas(Store.path(), prefix)
+      |> Enum.split_with(fn {meta, _} -> String.starts_with?(meta, prefix <> "github:") end)
+
+    for {meta, text} <- other, MapSet.member?(ids, receipt_run(text)), do: Store.delete_meta(meta)
+
+    if github != [] do
+      window = {GitHubEvents.unix(GitHubPoll.now()) - @github_receipts_s, GitHubPoll.checked()}
+
+      for {meta, text} <- github,
+          expired?(String.replace_prefix(meta, prefix <> "github:", ""), text, window),
+          do: Store.delete_meta(meta)
+    end
 
     :ok
   end
 
-  # A GitHub key is `github:<node>:<repository key>:...`; a repository no longer
-  # watched delivers nothing again.
-  defp expired?("github:" <> key, text, _ids, {oldest, checked}) do
+  # A GitHub key is `github:<node>:<repository key>:...`. A repository no longer
+  # watched delivers nothing again; one armed but not yet looked at whole (its first
+  # looks failing) may deliver all it heard again, so its receipts stay.
+  defp expired?(key, text, {oldest, checked}) do
     rest = key |> String.split(":", parts: 2) |> List.last()
 
     case JSON.decode(text) do
@@ -458,8 +474,6 @@ defmodule HalC2.Flows.Live do
         true
     end
   end
-
-  defp expired?(_key, text, ids, _github), do: MapSet.member?(ids, receipt_run(text))
 
   defp update_queued(state, run_id, fun),
     do: %{state | queue: Enum.map(state.queue, &if(&1.run_id == run_id, do: fun.(&1), else: &1))}
