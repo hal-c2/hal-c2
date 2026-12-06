@@ -269,6 +269,18 @@ Feature: Flows the user builds from nodes
       Then "Bugs" has run once
       And the run's GitHub text is "Issue #1 in acme/widgets gained the label bug: Crash on start"
 
+    # GitHub reports a label set as an item opens as added, apart from the opening,
+    # so the flow runs for each; nothing merges them into one run.
+    Scenario: An issue opened with a label starts the flow for the opening and again for the label
+      Given GitHub repository "acme/widgets" is empty
+      And the flow "Triage" with a GitHub trigger on "acme/widgets" and a state writer
+      And "Triage" is turned on
+      And GitHub is polled
+      When issue 1 "Crash on start" opens in "acme/widgets" with the label "bug"
+      And GitHub is polled
+      And GitHub is polled
+      Then "Triage" has run for the opening of issue 1 and for its label "bug"
+
     Scenario: A comment on a pull request starts the flow with the comment
       Given GitHub repository "acme/widgets" has pull request 2 "Fix the crash"
       And the flow "Reviews" with a GitHub trigger on "acme/widgets" and a state writer

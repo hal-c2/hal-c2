@@ -504,6 +504,71 @@ defmodule HalC2.ScheduledTasksFlowsTest do
 
   def fail(_stream, _stage, _stream_id), do: :ok
 
+  # Regression: the watchers were told a resumed task before its flow failed to
+  # start, and never told why, nor when the poller started it.
+  test "a resumed task's watchers are told why its flow cannot start, and when it starts",
+       %{dir: dir} do
+    start_mc(dir)
+    on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Hourly",
+        "prompt" => "go",
+        "enabled" => false,
+        "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+        "projectId" => "p1"
+      })
+
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id("t1")]})
+    {:ok, _} = ScheduledTasks.set_enabled(%{"id" => "t1", "enabled" => true})
+    assert await_told("t1", &is_binary(&1["triggerError"]))["triggerError"] =~ "could not start"
+
+    Application.delete_env(:hal_c2, :streams_hook)
+    :ok = HalC2.Flows.GitHubPoll.poll_now()
+    await_told("t1", &(&1["triggerError"] == nil))
+  end
+
+  # Regression: a flow turned off whose Live could not start kept its timer on.
+  test "a task paused whose flow cannot start has its timer turned off", %{dir: dir} do
+    start_mc(dir)
+    on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Hourly",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+        "projectId" => "p1"
+      })
+
+    assert [%{"enabled" => true}] = await_flow_tasks("t1", 1)
+    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, "t1")
+    ref = Process.monitor(live)
+    Process.exit(live, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, _}
+
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id("t1")]})
+    {:ok, _} = Flows.set_enabled("t1", false)
+
+    assert [%{"enabled" => false}] =
+             Enum.filter(ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == "t1"))
+  end
+
+  # The task `id` as the watchers were next told it, once `settled`, without asking
+  # for the list.
+  defp await_told(id, settled) do
+    assert_receive {:hal_c2_scheduled_tasks, _, tasks}, @wait
+
+    case Enum.find(tasks, &(&1["id"] == id)) do
+      %{} = task -> if settled.(task), do: task, else: await_told(id, settled)
+      nil -> await_told(id, settled)
+    end
+  end
+
   test "a paused task's watchers are never told it has a next run", %{dir: dir} do
     flows = start_mc(dir)
 

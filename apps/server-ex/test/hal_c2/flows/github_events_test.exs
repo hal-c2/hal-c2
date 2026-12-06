@@ -130,25 +130,25 @@ defmodule HalC2.Flows.GitHubEventsTest do
     refute GitHub.hears?(%{"label" => "bug"}, later)
   end
 
-  test "each label put on is keyed by its own id, and one within four seconds of the opening by the opening too" do
+  test "each label put on is keyed by its own id, apart from its item's opening" do
     [opened, label] =
       GitHubEvents.derive([item(1, labels: ["bug"])], [], [labelled(40, 1, "bug", 0)])
 
     base = "github:n:github.com/acme/widgets:1"
+    assert GitHub.key("n", @watched, opened) == base <> ":opened"
     assert GitHub.key("n", @watched, label) == base <> ":labelled:40"
-    assert GitHub.opening_key("n", @watched, label) == GitHub.key("n", @watched, opened)
-    assert GitHub.opening_key("n", @watched, opened) == nil
 
-    # Four seconds after the opening is at it; five is not.
-    {:ok, created, _} = DateTime.from_iso8601(label["item"]["createdAt"])
-    after_s = &%{label | "at" => created |> DateTime.add(&1) |> DateTime.to_iso8601()}
-    assert GitHub.opening_key("n", @watched, after_s.(4)) == GitHub.key("n", @watched, opened)
-    assert GitHub.opening_key("n", @watched, after_s.(5)) == nil
-
-    # A label put on later is its own happening alone.
     [later] = GitHubEvents.derive([], [], [labelled(41, 1, "bug", 9)])
     assert GitHub.key("n", @watched, later) == base <> ":labelled:41"
-    assert GitHub.opening_key("n", @watched, later) == nil
+  end
+
+  # Regression: `"events": "commented"` was saved and heard as every event.
+  test "the events a node hears are a list of opened, labelled and commented" do
+    assert {:error, _} = GitHub.validate(%{"events" => "commented"})
+    assert {:error, _} = GitHub.validate(%{"events" => ["closed"]})
+    assert :ok = GitHub.validate(%{"events" => ["commented"]})
+    assert :ok = GitHub.validate(%{"events" => []})
+    assert :ok = GitHub.validate(%{})
   end
 
   test "how often a node looks is between a minute and a week" do
