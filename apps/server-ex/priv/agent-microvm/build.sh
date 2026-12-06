@@ -67,12 +67,20 @@ cargo build --locked --release --manifest-path "$work/virtiofsd-v$virtiofsd_vers
 cargo build --locked --release --manifest-path "$repo/native/agent-microvm/Cargo.toml" --target-dir "$work/launcher-target"
 
 root=$work/rootfs
-loader="$root/lib/ld-musl-x86_64.so.1"
-"$loader" --library-path "$root/lib:$root/usr/lib" "$root/sbin/apk" \
-  --root "$root" \
-  --repository https://dl-cdn.alpinelinux.org/alpine/v3.23/main \
-  --repository https://dl-cdn.alpinelinux.org/alpine/v3.23/community \
-  --no-cache --no-scripts add $(cat "$here/packages-x86_64.lock")
+guest_apk() {
+  "$root/lib/ld-musl-x86_64.so.1" --library-path "$root/lib:$root/usr/lib" "$root/sbin/apk" \
+    --root "$root" \
+    --repository https://dl-cdn.alpinelinux.org/alpine/v3.23/main \
+    --repository https://dl-cdn.alpinelinux.org/alpine/v3.23/community \
+    --no-cache "$@"
+}
+# The guest tracks Alpine's v3.23 stable branch, which takes only security and
+# bug fixes. Alpine deletes a package's previous build when it publishes a fix,
+# so exact versions can't be pinned: packages.txt names what the guest needs,
+# and the image records the versions it got in PACKAGES.
+guest_apk upgrade --no-scripts
+guest_apk add --no-scripts $(cat "$here/packages.txt")
+guest_apk list --installed > "$work/PACKAGES"
 
 rm -rf "$root/lib/apk" "$root/etc/apk" "$root/var/cache/apk" "$root/usr/share/man" "$root/usr/share/doc"
 mkdir -p "$root/usr/lib/hal-c2" "$root/tmp" "$root/proc" "$root/sys" "$root/dev"
@@ -90,11 +98,12 @@ cp "$work/downloads/vmlinux" "$output/vmlinux"
 cp "$work/virtiofsd-target/release/virtiofsd" "$output/virtiofsd"
 cp "$work/launcher-target/release/hal-c2-agent-microvm" "$output/hal-c2-agent-microvm"
 cp "$work/initramfs.cpio.gz" "$output/initramfs.cpio.gz"
+cp "$work/PACKAGES" "$output/PACKAGES"
 chmod 0755 "$output/cloud-hypervisor" "$output/virtiofsd" "$output/hal-c2-agent-microvm"
-chmod 0644 "$output/vmlinux" "$output/initramfs.cpio.gz"
+chmod 0644 "$output/vmlinux" "$output/initramfs.cpio.gz" "$output/PACKAGES"
 (
   cd "$output"
-  sha256sum cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz > SHA256SUMS
+  sha256sum cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz PACKAGES > SHA256SUMS
   wc -c cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz > SIZES
 )
 cat "$output/SIZES"

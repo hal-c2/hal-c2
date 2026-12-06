@@ -1,0 +1,14 @@
+bash
+ca-certificates
+coreutils
+curl
+findutils
+gawk
+gcompat
+git
+grep
+nodejs
+npm
+python3
+ripgrep
+sed
