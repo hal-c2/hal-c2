@@ -1,10 +1,11 @@
 defmodule HalC2.Plugins.Bundled do
   @moduledoc """
-  What ships with the MC: the provider adapters Codex, Claude, Grok and the ACP
-  agents (the built-in ones that have no package of their own yet, and those
-  added from the ACP registry) as modules, and the plugin packages under the
-  repository's `plugins/` that `priv/bundled-plugins.txt` lists — Grok's
-  package among them, replacing its module here under the same id. They are
+  What ships with the MC: the provider adapters Codex and Claude as modules,
+  and the plugin packages under the repository's `plugins/` that
+  `priv/bundled-plugins.txt` lists. Among the packages are the ACP providers
+  (Grok, Cursor, Antigravity, Pi, Muse Code, OpenCode and the ACP registry),
+  each with a stand-in module here under the same id
+  (`HalC2.Plugins.Bundled.AcpAgent`) that a staged package replaces. They are
   plugins like any other (`HalC2.Plugins`), except that the modules are on
   until the user turns them off, a package is on by default only when its
   manifest says so (`defaultEnabled`), neither can be removed, and a plugin
@@ -15,10 +16,7 @@ defmodule HalC2.Plugins.Bundled do
   Each provider declares the settings its instances need in its manifest's
   `provider.instance_settings` (`HalC2.Plugins.ProviderSettings`), which is
   what clients build the Providers form from and what the MC checks a saved
-  instance against. The ACP adapter serves several drivers until each has a
-  package of its own, so it declares theirs under
-  `provider.instance_settings_by_driver`; moving a driver to a package means
-  deleting its entry there and declaring the same fields in its package.
+  instance against.
 
   The module list is the `:bundled_plugins` application setting and the package
   list the `:bundled_packages` one, so an MC can start with none of either.
@@ -50,25 +48,8 @@ defmodule HalC2.Plugins.Bundled do
         __MODULE__.Pi,
         __MODULE__.Muse,
         __MODULE__.OpenCode,
-        __MODULE__.AcpRegistry,
-        __MODULE__.Acp
+        __MODULE__.AcpRegistry
       ])
-
-  @doc """
-  The ACP agents with a package of their own (`HalC2.Plugins.Bundled.AcpAgent`),
-  whatever `modules/0` holds: each is served by its own plugin or, with that
-  off or absent, by nothing, never by the shared ACP adapter.
-  """
-  def agents,
-    do: [
-      __MODULE__.Grok,
-      __MODULE__.Cursor,
-      __MODULE__.Antigravity,
-      __MODULE__.Pi,
-      __MODULE__.Muse,
-      __MODULE__.OpenCode,
-      __MODULE__.AcpRegistry
-    ]
 
   @doc "The ids of the bundled plugin packages, from `priv/bundled-plugins.txt`."
   def packages, do: Application.get_env(:hal_c2, :bundled_packages, @packages)
@@ -111,8 +92,7 @@ defmodule HalC2.Plugins.Bundled do
         name: name,
         capabilities: capabilities,
         default_enabled: Keyword.get(opts, :default_enabled, true),
-        instance_settings: Keyword.get(opts, :instance_settings, []),
-        instance_settings_by_driver: Keyword.get(opts, :instance_settings_by_driver, %{})
+        instance_settings: Keyword.get(opts, :instance_settings, [])
       }
     }
   end
@@ -403,47 +383,4 @@ end
 defmodule HalC2.Plugins.Bundled.AcpRegistry do
   @moduledoc "The ACP registry's stand-in for its package `plugins/acp-registry` (`HalC2.Plugins.Bundled.AcpAgent`)."
   use HalC2.Plugins.Bundled.AcpAgent, id: "acp-registry", runtime: HalC2.Acp.ThreadRuntime
-end
-
-defmodule HalC2.Plugins.Bundled.Acp do
-  @moduledoc """
-  The ACP agents with no package of their own yet (`HalC2.Acp`). One with a
-  package (`HalC2.Plugins.Bundled.AcpAgent`) is offered by it, not from here.
-
-  It does not implement `await_background/3` (`hal_c2_background_wait` answers
-  unsupported for every ACP agent), so their background commands and monitors
-  never hold a thread Working or block settlement; only their subagents do.
-  The work still counts in `runningBackgroundTasks` for idle release and
-  recovery.
-  """
-  @behaviour HalC2.Plugins.ProviderAdapter
-  alias HalC2.Acp.ThreadRuntime
-  alias HalC2.Plugins.Bundled
-
-  @impl true
-  def manifest,
-    do:
-      Bundled.manifest(
-        "acp",
-        "ACP agents",
-        "acp",
-        ~w(interrupt rollback approvals plan_updates model_switching interaction_mode native_sessions sign_in)a
-      )
-
-  @impl true
-  defdelegate start_turn(thread_id, turn), to: ThreadRuntime
-  @impl true
-  defdelegate interrupt(thread_id, run_id), to: ThreadRuntime
-  @impl true
-  defdelegate steer(thread_id, run_id, text), to: ThreadRuntime
-  @impl true
-  defdelegate respond(thread_id, request_id, response), to: ThreadRuntime
-  @impl true
-  defdelegate rollback(thread_id, plan), to: ThreadRuntime
-
-  @impl true
-  def providers(_settings) do
-    own = for module <- Bundled.agents(), do: module.manifest()[:provider][:driver]
-    Enum.reject(HalC2.Acp.entries(), &(&1["driver"] in own))
-  end
 end

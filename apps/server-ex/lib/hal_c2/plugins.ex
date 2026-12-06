@@ -778,8 +778,8 @@ defmodule HalC2.Plugins do
   The provider adapter behind a provider instance: `{:ok, driver, module}`,
   `{:missing, driver}` when no running plugin serves its driver, `:none` when no
   provider plugin runs at all, or nil when plugins are not running (the MC's
-  built-in routing applies). ACP agents share the bundled "acp" adapter, and their
-  driver is the instance's own id.
+  built-in routing applies). An ACP agent is served by the plugin of its ACP
+  driver (`HalC2.Acp.driver/1`), and its driver is the instance's own id.
   """
   def provider(instance) do
     case rows() do
@@ -795,15 +795,10 @@ defmodule HalC2.Plugins do
 
         key =
           cond do
-            # A driver with a plugin of its own (Grok) is served by that
-            # plugin, not by the shared ACP adapter: with its plugin off or
-            # absent the instance is missing its provider, never quietly
-            # rerouted to the ACP adapter.
-            acp and (List.keyfind(rows, acp_driver, 0) || claimed_driver?(acp_driver)) ->
-              acp_driver
-
+            # Each ACP driver has a plugin of its own: with it off or absent
+            # the instance is missing its provider.
             acp ->
-              "acp"
+              acp_driver
 
             driver = get_in(HalC2.Settings.settings(), ["providerInstances", instance, "driver"]) ->
               driver
@@ -835,26 +830,11 @@ defmodule HalC2.Plugins do
     end
   end
 
-  # Whether an ACP agent with a package of its own serves `driver`, whether
-  # or not its plugin is running here: the drivers the ACP runtime knows are
-  # the bundled ones, so a bundled manifest claiming one is the whole claim
-  # there is to check.
-  defp claimed_driver?(driver) when is_binary(driver) do
-    Enum.any?(HalC2.Plugins.Bundled.agents(), fn module ->
-      to_string(module.manifest()[:provider][:driver] || "") == driver
-    end)
-  rescue
-    _ -> false
-  end
-
-  defp claimed_driver?(_driver), do: false
-
   @doc """
   The instance settings the provider plugin serving `driver` declares in its
   manifest (`HalC2.Plugins.ProviderSettings`), as clients are shown them.
-  A driver the shared ACP adapter still serves takes its fields from that
-  adapter's per-driver declaration. With no plugin host running, the bundled
-  manifests answer, so a settings save is checked the same either way.
+  With no plugin host running, the bundled manifests answer, so a settings
+  save is checked the same either way.
   """
   def instance_settings(driver) when is_binary(driver) do
     HalC2.Plugins.ProviderSettings.wire(declared_fields(driver))
@@ -871,26 +851,13 @@ defmodule HalC2.Plugins do
         nil -> nil
       end
 
-    from_acp =
-      case List.keyfind(rows, "acp", 0) do
-        {_, %{provider: provider}} ->
-          (provider[:instance_settings_by_driver] || %{})[driver]
-
-        nil ->
-          nil
-      end
-
-    from_row || from_acp || bundled_fields(driver) || []
+    from_row || bundled_fields(driver) || []
   end
 
   defp bundled_fields(driver) do
     Enum.find_value(HalC2.Plugins.Bundled.modules(), fn module ->
       provider = module.manifest()[:provider] || %{}
-
-      cond do
-        to_string(provider[:driver] || "") == driver -> provider[:instance_settings]
-        true -> (provider[:instance_settings_by_driver] || %{})[driver]
-      end
+      if to_string(provider[:driver] || "") == driver, do: provider[:instance_settings]
     end)
   rescue
     _ -> nil

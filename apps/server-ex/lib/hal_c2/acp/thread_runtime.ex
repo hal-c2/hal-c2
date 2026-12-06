@@ -117,7 +117,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   @spec start_turn(String.t(), map) :: :ok
   def start_turn(thread_id, turn),
-    do: thread_id |> ensure() |> GenServer.call({:start_turn, turn}, 120_000)
+    do: thread_id |> ensure(turn.ids.instance) |> GenServer.call({:start_turn, turn}, 120_000)
 
   @spec interrupt(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
   def interrupt(thread_id, run_id) do
@@ -167,7 +167,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   def rollback(thread_id, %{native_thread_id: native, first_dropped: before} = plan)
       when is_binary(native) and is_binary(before) do
     if HalC2.Acp.driver(plan.instance) == "opencode",
-      do: thread_id |> ensure() |> GenServer.call({:rollback, plan}, 120_000),
+      do: thread_id |> ensure(plan.instance) |> GenServer.call({:rollback, plan}, 120_000),
       else: rollback(thread_id, Map.delete(plan, :first_dropped))
   end
 
@@ -193,9 +193,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  defp ensure(thread_id) do
-    # Under its provider plugin, so a crash there stays with this provider.
-    case DynamicSupervisor.start_child(HalC2.Plugins.sessions("acp"), {__MODULE__, thread_id}) do
+  # Under the plugin of the instance's driver, so a crash there stays with that
+  # provider and turning the plugin off ends its sessions.
+  defp ensure(thread_id, instance) do
+    sessions = HalC2.Plugins.sessions(HalC2.Acp.driver(instance))
+
+    case DynamicSupervisor.start_child(sessions, {__MODULE__, thread_id}) do
       {:ok, pid} -> pid
       {:error, {:already_started, pid}} -> pid
     end
@@ -203,7 +206,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   @doc "Goes on with the program an earlier MC left running (`HalC2.Subprocess.Durable`)."
   def adopt(thread_id, survivor),
-    do: GenServer.call(ensure(thread_id), {:adopt, survivor}, 30_000)
+    do:
+      GenServer.call(ensure(thread_id, survivor.snapshot.state.agent), {:adopt, survivor}, 30_000)
 
   # --- server ------------------------------------------------------------------
 

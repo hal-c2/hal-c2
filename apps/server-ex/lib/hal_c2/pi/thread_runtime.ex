@@ -179,7 +179,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   end
 
   defp ensure(thread_id) do
-    case DynamicSupervisor.start_child(HalC2.Plugins.sessions("acp"), {__MODULE__, thread_id}) do
+    case DynamicSupervisor.start_child(HalC2.Plugins.sessions("pi"), {__MODULE__, thread_id}) do
       {:ok, pid} -> pid
       {:error, {:already_started, pid}} -> pid
     end

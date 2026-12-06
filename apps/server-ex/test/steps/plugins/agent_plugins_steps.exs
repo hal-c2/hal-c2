@@ -1653,7 +1653,7 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
   end
 
   step "the ACP agent's plugin crashes", context do
-    sessions = HalC2.Plugins.sessions("acp")
+    sessions = HalC2.Plugins.sessions("opencode")
     assert sessions != HalC2.Plugins.sessions("claudeAgent")
     Process.exit(sessions, :kill)
     context
