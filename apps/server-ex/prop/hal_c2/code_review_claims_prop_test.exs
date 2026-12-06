@@ -58,7 +58,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     queued there and launches nothing here. With no laptop that takes it, it runs
     here and fails at its sandbox once it claimed its commit, and three such failures
     in a row pause the queue. A review the user stops while the laptop is taking it
-    (`hold_take`) is stopped here, and the laptop, told once it took it, has none.
+    (`hold_take`) is stopped here, and the laptop, told once it took it, has none;
+  - a run checks out only a head whose suppliers were read (`trust`), by a look or
+    by the user's start of a review not queued or running, when it started or while
+    it was held at the fetch: a push none read fails it at the fetch, before it
+    claims or launches anything, as a failure in a row, and the next look reads
+    that head.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -212,6 +217,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     ])
   end
 
+  # From the main check (hal-c2/hal-c2#2149): paused at the usage limit, #2 queued
+  # again is pushed to, and the user's start of #1 starts #2 first, at a head no look
+  # read. It fails at the fetch, claiming nothing, and #1 runs.
+  test "a run fails at a push no look read, and the next queued starts" do
+    replay([
+      {:report, [{"acme/api#1", 1}]},
+      {:limited, [{"acme/api#2", 1}]},
+      {:push, ["acme/api#2"]},
+      {:start, ["acme/api#1"]}
+    ])
+  end
+
   defp replay(steps) do
     Process.flag(:trap_exit, true)
 
@@ -229,7 +246,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # --- model ----------------------------------------------------------------------------
 
   # `prs`: key → its head (1 or 2). `reviews`: key → %{status, run (the run its thread
-  # is, nil before the first), seen (the head the last look saw), reviewed, claimed,
+  # is, nil before the first), seen (the head the last look saw), trust (the head
+  # whose suppliers were last read), reviewed, claimed,
   # elsewhere (`{status, claimed}` of the laptop's row where a look or a run left it
   # to the laptop),
   # publish_error, seq (order queued), held (`{reviewed, status}` of the commit it
@@ -477,7 +495,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       %{status: :running} ->
         {pump(m), :ok}
 
-      _ ->
+      # It reads who supplied the head there is now, as a look does.
+      %{} = r ->
+        m = put_review(m, key, %{r | trust: m.prs[key]})
         {m |> queue(key, true) |> pump(), :ok}
     end
   end
@@ -687,6 +707,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       status: :ready,
       run: nil,
       seen: head,
+      trust: head,
       reviewed: nil,
       claimed: false,
       elsewhere: nil,
@@ -736,7 +757,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
       other = laptop_status(m, key, head) || away(m, known, head)
 
-      seen = %{(known || fresh(head)) | seen: head, elsewhere: nil}
+      seen = %{(known || fresh(head)) | seen: head, trust: head, elsewhere: nil}
 
       cond do
         known && known.status in [:queued, :running] ->
@@ -837,10 +858,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   defp launch(m, key, r) do
     runs = (m.runs[key] || []) ++ [false]
 
-    m = %{
-      put_review(m, key, Map.delete(%{r | status: :running, run: length(runs)}, :asked_at))
-      | runs: Map.put(m.runs, key, runs)
-    }
+    # `trusted`: the head whose suppliers were read when it started.
+    r = %{r | status: :running, run: length(runs)} |> Map.delete(:asked_at)
+    m = %{put_review(m, key, Map.put(r, :trusted, r.trust)) | runs: Map.put(m.runs, key, runs)}
 
     if m.hold,
       do: %{m | held: m.held ++ [{key, length(runs)}]},
@@ -851,6 +871,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # connected laptop claimed that commit, or cannot say (restarting its plugin, or not
   # answering):
   # then it steps back, the next queued starts, and it reads the laptop's claims again.
+  # A head whose suppliers were not read, at the start or since, fails it before all
+  # that.
   defp resolve(m, key, k) do
     case m.reviews[key] do
       %{status: :running, run: ^k} = r ->
@@ -862,22 +884,25 @@ defmodule HalC2.CodeReviewClaimsPropTest do
             _ -> nil
           end) || if(unsure?(m), do: {"queued", false})
 
-        case other do
-          status when status != nil ->
+        cond do
+          head not in [r.trust, r.trusted] ->
+            m |> put_review(key, %{r | status: :failed}) |> failed_run() |> pump()
+
+          other != nil ->
             m
-            |> put_review(key, %{r | status: :ready, claimed: false, elsewhere: status})
+            |> put_review(key, %{r | status: :ready, claimed: false, elsewhere: other})
             |> pump()
             |> peer_claims()
 
           # Claimed, its sandbox cannot open here: it fails, launching nothing, and
           # the next queued starts.
-          nil when m.sandbox ->
+          m.sandbox ->
             m
             |> put_review(key, %{r | status: :failed, reviewed: head, claimed: true})
             |> failed_run()
             |> pump()
 
-          nil ->
+          true ->
             m = put_review(m, key, %{r | reviewed: head, claimed: true})
             %{m | runs: Map.update!(m.runs, key, &List.replace_at(&1, k - 1, true))}
         end
