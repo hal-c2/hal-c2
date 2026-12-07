@@ -177,9 +177,8 @@ pub struct Composer {
     /// The newest generation handed to the pool.
     generation: u64,
     stash_open: bool,
-    /// The routed thread a missing composer was last logged for
-    /// (`log_missing`): logged once until a composer is published again.
-    missing_logged: Option<String>,
+    /// Logs a missing composer once per thread (`log_missing`).
+    missing: MissingLog,
     /// Whether the target held files when last published.
     held_files: bool,
     catalogue: Vec<Instance>,
@@ -411,7 +410,7 @@ impl Controller for Composer {
             reading: HashMap::new(),
             generation: 0,
             stash_open: false,
-            missing_logged: None,
+            missing: MissingLog::default(),
             held_files: false,
             catalogue: Vec::new(),
             catalogues: 0,
@@ -603,14 +602,10 @@ impl Composer {
     /// Logs, once per thread, a window routed to a thread with no composer
     /// to show under it, and why.
     fn log_missing(&mut self, engine: &Engine, composer: &Json) {
-        if !composer.is_null() || !self.draft_id.is_empty() || self.thread.is_empty() {
-            self.missing_logged = None;
+        let missing = composer.is_null() && self.draft_id.is_empty() && !self.thread.is_empty();
+        if !self.missing.due(&self.thread, missing) {
             return;
         }
-        if self.missing_logged.as_deref() == Some(self.thread.as_str()) {
-            return;
-        }
-        self.missing_logged = Some(self.thread.clone());
         let why = store::with(engine, |s| s.why_no_thread(&self.thread));
         let why = if why.is_empty() {
             "the shell store is not up"
@@ -1478,4 +1473,56 @@ fn next_pick(draft: &mut Draft, thread: &crate::sidebar_model::Thread) -> bool {
         !(change.answered && !change.ahead(revision))
     });
     true
+}
+
+/// Whether a routed thread with no composer is due a log line: once per
+/// thread while it stays missing, again after a composer was published or
+/// the route left the thread.
+#[derive(Default)]
+struct MissingLog {
+    logged: Option<String>,
+}
+
+impl MissingLog {
+    /// Notes a publish for `thread`, `missing` when it showed no composer;
+    /// true when this one should be logged.
+    fn due(&mut self, thread: &str, missing: bool) -> bool {
+        if !missing {
+            self.logged = None;
+            return false;
+        }
+        if self.logged.as_deref() == Some(thread) {
+            return false;
+        }
+        self.logged = Some(thread.to_owned());
+        true
+    }
+}
+
+#[cfg(test)]
+mod missing_log_tests {
+    use super::MissingLog;
+
+    #[test]
+    fn a_missing_composer_logs_once_per_thread() {
+        let mut log = MissingLog::default();
+        assert!(log.due("env:a", true));
+        assert!(!log.due("env:a", true));
+        assert!(!log.due("env:a", true));
+        // Another thread missing its composer is its own line.
+        assert!(log.due("env:b", true));
+        assert!(!log.due("env:b", true));
+    }
+
+    #[test]
+    fn a_published_composer_or_a_route_away_rearms_the_log() {
+        let mut log = MissingLog::default();
+        assert!(log.due("env:a", true));
+        // A composer was published for it.
+        assert!(!log.due("env:a", false));
+        assert!(log.due("env:a", true));
+        // The route left the thread (a draft, or no thread at all).
+        assert!(!log.due("", false));
+        assert!(log.due("env:a", true));
+    }
 }
