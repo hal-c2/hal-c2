@@ -1907,7 +1907,9 @@ defmodule HalC2.Plugins do
   end
 
   # The version a package's `plugin.json` gives, read without the checks `Package.read/1`
-  # makes, which the scan makes of the package that loads.
+  # makes, which the scan makes of the package that loads. `dir` is a package directory
+  # the scan listed itself (the bundled root or `<home>/plugins`), never a client's path.
+  # sobelow_skip ["Traversal.FileModule"]
   defp version(dir) do
     with {:ok, text} <- File.read(Path.join(dir, "plugin.json")),
          {:ok, %{"version" => version}} when is_binary(version) <- JSON.decode(text),
