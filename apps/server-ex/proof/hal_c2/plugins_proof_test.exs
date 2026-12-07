@@ -69,6 +69,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.sessions/1" => @reads,
       "HalC2.Plugins.text_backend?/1" => @reads,
       "HalC2.Plugins.tools/1" => @reads,
+      "HalC2.Plugins.mcp_servers/3" => @reads,
       "HalC2.Plugins.tools_of/2" => @reads,
       "HalC2.Plugins.package_module/1" => "the one-plugin-module rule over the modules given",
       "HalC2.Plugins handle_call {:compile_target, _}" => @reads,

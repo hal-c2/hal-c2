@@ -19,3 +19,4 @@ pi
 muse
 opencode
 acp-registry
+ljos-studio

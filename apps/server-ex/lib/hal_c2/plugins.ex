@@ -335,6 +335,38 @@ defmodule HalC2.Plugins do
     |> call_extension_tool(name, arguments)
   end
 
+  @doc """
+  The MCP servers the running extensions granted `agentTools` contribute to an agent
+  session in `thread_id`, whose project is `project_id` and working directory `cwd`
+  (`HalC2.Plugins.Extension`'s `mcp_servers/1`): connector maps as the user writes
+  them (`HalC2.Mcp.Connectors`), each with the id `plugin:<pluginId>:<name>`. A
+  plugin that crashes or answers anything but a list of maps contributes none.
+  """
+  def mcp_servers(thread_id, project_id, cwd) do
+    for {id, module, settings} <- running("extension"),
+        function_exported?(module, :mcp_servers, 1),
+        "agentTools" in granted(id),
+        context = %{
+          id: id,
+          settings: settings,
+          thread_id: thread_id,
+          project_id: project_id,
+          cwd: cwd
+        },
+        server <- plugin_servers(module, context),
+        do: Map.put(server, "id", "plugin:#{id}:#{server["name"]}")
+  end
+
+  defp plugin_servers(module, context) do
+    case safely(fn -> {:servers, Enum.map(module.mcp_servers(context), &json/1)} end) do
+      {:servers, servers} ->
+        for %{"name" => name} = server <- servers, is_binary(name), do: server
+
+      _ ->
+        []
+    end
+  end
+
   defp call_extension_tool(extensions, name, arguments) do
     Enum.find_value(extensions, fn {id, module, context} ->
       if Enum.any?(extension_tools(module, context), &(&1["name"] == name)),

@@ -1,0 +1,58 @@
+{
+  "id": "ljos-studio",
+  "name": "Ljós Studio",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "description": "Ljós Studio for your agents and your projects. When Studio is installed on this machine, agents in every project get Studio's design tools (its MCP server, started in the thread's checkout), whatever their provider takes MCP servers. The Studio page shows a project's DESIGN.md tokens, its open comment pins and its recent exports, hands the open pins to an agent, exports a deck and opens the project in Studio's window on this machine.",
+  "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
+  "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/ljos-studio",
+  "license": "MIT",
+  "icon": "assets/icon.svg",
+  "permissions": [
+    {
+      "id": "agentTools",
+      "reason": "To give each agent session Studio's MCP server, started in the thread's checkout."
+    },
+    {
+      "id": "projects:read",
+      "reason": "To list the projects the Studio page can show, and find each one's folder."
+    },
+    {
+      "id": "threads:create",
+      "reason": "To start a thread whose agent works through a project's open comment pins, when you ask on the Studio page."
+    }
+  ],
+  "settings": [
+    {
+      "key": "studioProgram",
+      "exec": true,
+      "label": "Studio program",
+      "type": "text",
+      "default": "",
+      "description": "The studio program on this machine. Left empty, studio on the PATH. Install it with mise run install in a Ljós Studio checkout, or cargo install --path crates/studio --locked."
+    },
+    {
+      "key": "ljosProgram",
+      "exec": true,
+      "label": "Ljós program for previews",
+      "type": "text",
+      "default": "",
+      "description": "The ljos program Studio runs previews and decks with. Left empty, Studio's own choice: LJOS, else ljos on the PATH."
+    },
+    {
+      "key": "agentAccess",
+      "label": "What agents may do with Studio",
+      "type": "choice",
+      "options": [
+        { "value": "inspect,mutate,fs,run", "label": "Edit, write files and run previews" },
+        { "value": "inspect,mutate", "label": "Edit documents only" },
+        { "value": "inspect", "label": "Look only" }
+      ],
+      "default": "inspect,mutate,fs,run",
+      "description": "The capabilities Studio's server grants agents. Previews and deck exports need running; exports and DESIGN.md need writing files."
+    }
+  ],
+  "contributes": {
+    "pages": [{ "id": "studio", "title": "Studio", "qml": "ui/StudioPage.qml" }]
+  }
+}

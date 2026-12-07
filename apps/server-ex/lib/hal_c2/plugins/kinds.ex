@@ -460,6 +460,14 @@ defmodule HalC2.Plugins.Extension do
       offered to agents in HAL-C2's MCP server, as an MCP tool pack's are (errors
       included), when the plugin was granted `agentTools`. The context names the thread whose agent is
       asking, so a plugin can offer a tool to its own threads only.
+    * `mcp_servers(context)`: MCP servers of its own for an agent session, when the
+      plugin was granted `agentTools`; the context adds the thread's `project_id`
+      and `cwd` (its worktree, else its project's root, nil when it has neither). Each is a connector as
+      the user writes one (`HalC2.Mcp.Connectors`, no `id`): `%{"name", "command",
+      "args", "env" => [%{"name", "value"}]}` or `%{"transport" => "http", "url",
+      "headers"}`. They join the user's connectors as `plugin:<id>:<name>`, so a
+      project's `disabledMcpConnectors` turns one off, and a user connector of the
+      same name wins. Asked as each session starts, so it answers promptly.
     * `observe(event, context)`: with `turns:observe`, what agents do in every
       thread, as it happens (`HalC2.Plugins.observe/1`): `turn.started` (`"threadId",
       "runId", "projectId", "instanceId", "provider", "model", "newConversation"`),
@@ -522,6 +530,7 @@ defmodule HalC2.Plugins.Extension do
               {:ok, term} | {:error, String.t()}
   @callback handle_event(event :: map, context :: map) :: any
   @callback agent_tools(context :: map) :: [map]
+  @callback mcp_servers(context :: map) :: [map]
   @callback call_agent_tool(name :: String.t(), arguments :: map, context :: map) ::
               {:ok, term} | {:error, String.t() | map}
   @callback observe(event :: map, context :: map) :: any
@@ -531,6 +540,7 @@ defmodule HalC2.Plugins.Extension do
   @callback trace_export_status(context :: map) :: map | nil
   @optional_callbacks handle_event: 2,
                       agent_tools: 1,
+                      mcp_servers: 1,
                       call_agent_tool: 3,
                       observe: 2,
                       shape_run: 2,

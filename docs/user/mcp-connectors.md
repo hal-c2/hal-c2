@@ -23,3 +23,9 @@ Claude, Codex and the ACP agents (OpenCode, Cursor, Grok, Antigravity, Kimi
 and registry agents) receive both kinds of connector; an ACP agent receives
 an HTTP connector only if it accepts servers over HTTP. Muse receives HTTP
 connectors. Pi agents do not receive connectors yet.
+
+A plugin can add a server of its own the same way, such as
+[Ljós Studio](ljos-studio.md)'s: it joins every session while the plugin runs
+with access to agent tools, a project turns it off like a connector (it is
+listed as `plugin:<plugin>:<name>`), and a connector of yours with the same name
+takes its place.

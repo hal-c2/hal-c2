@@ -122,6 +122,27 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  This MC's projects, with a git remote or without: `%{"id", "title", "root"}`,
+  sorted by title, for a plugin that works on a project's files rather than its
+  repository (`projects/1` has only those with a remote). Needs `projects:read`.
+  """
+  def workspaces(id) do
+    with :ok <- permit(id, "projects:read") do
+      {:ok,
+       for {{_mc, key}, {"project", %{"workspaceRoot" => root} = project}} <-
+             HalC2.Shell.query(mc: :local, kind: "project", present: "workspaceRoot"),
+           is_binary(root) and project["deletedAt"] == nil do
+         %{
+           "id" => project["id"] || key,
+           "title" => project["title"] || Path.basename(root),
+           "root" => root
+         }
+       end
+       |> Enum.sort_by(&{String.downcase(&1["title"]), &1["id"]})}
+    end
+  end
+
+  @doc """
   The agents threads can run on, as clients list them (`HalC2.Environment.providers/0`,
   so `name` is the one the user gave the instance), for a plugin that starts threads
   to pick from:
