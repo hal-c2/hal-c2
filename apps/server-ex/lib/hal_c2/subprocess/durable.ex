@@ -53,8 +53,9 @@ defmodule HalC2.Subprocess.Durable do
   @mcp {__MODULE__, :mcp}
   # By program dir, what its files have not taken yet: `{dir, {:held, credential}}` for a
   # credential restored while the dir's revocations could not be read, handed to no one
-  # until a restore can read them, and `{dir, {:unsaved, token}}` for a revocation
-  # neither of its files took (`revoked/2`).
+  # until a restore can read them, `{dir, {:unsaved, token}}` for a revocation neither
+  # of its files took (`revoked/2`), and `{dir, {:revoked, token}}` for one its runtime
+  # has not saved since.
   @memory __MODULE__.Memory
   # Bumped when the snapshot's outer shape changes; an older one is not adopted.
   @format 1
@@ -349,9 +350,10 @@ defmodule HalC2.Subprocess.Durable do
     # The MC stops `HalC2.Mcp` before the runtimes that save here as it goes, and its
     # table goes with it: the credentials this program was given are kept from its
     # last save then, or the next MC would refuse its every HAL-C2 tool call (#840).
-    # One revoked since is kept from the next MC by `revoked/2`, and from this save
-    # while its revocation is still unsaved. Only this program's own save counts: one
-    # before a relaunch may hold a credential rotated away.
+    # One revoked since is kept from the next MC by `revoked/2`, and from this save by
+    # `record/1`, so a `revoked` the next MC cannot read holds it back from no one. Only
+    # this program's own save counts: one before a relaunch may hold a credential
+    # rotated away.
     revoked = record(dir)
 
     live =
@@ -410,11 +412,12 @@ defmodule HalC2.Subprocess.Durable do
 
   @doc """
   `HalC2.Mcp` revoked `tokens` of `thread_id`: none is restored with its programs
-  (`restored/4`). The save a program's credentials are restored from can come after
-  the revocation, from what the save before it held (`save/3`), so the revocation is
-  kept on disk beside it, where no shutdown order can lose it. A dir the tokens cannot
-  be written to loses its `mcp` instead, which a full disk still allows: its program
-  is then restored with no credential at all, as before #840, never a revoked one.
+  (`restored/4`). The save a program's credentials are restored from can predate the
+  revocation, so the revocation is kept on disk beside it, where no shutdown order can
+  lose it; the runtime's next save leaves the tokens out too (`save/3`). A dir the
+  tokens cannot be written to loses its `mcp` instead, which a full disk still allows:
+  its program is then restored with no credential at all, as before #840, never a
+  revoked one.
 
   The credentials a program's dir holds back (`restored/4`) are unknown to `HalC2.Mcp`,
   so any revocation of the thread revokes them too. A dir that takes neither write (a
@@ -434,6 +437,9 @@ defmodule HalC2.Subprocess.Durable do
         for dir <- dirs(), String.starts_with?(Path.basename(dir), prefix) do
           hold(dir, [])
           tokens = tokens ++ for({^dir, {token, _caller, _at}} <- held, do: token)
+          # Out of the runtime's next save as well, which may keep what the one before it
+          # held (`save/3`), whatever becomes of `revoked` since.
+          remember(dir, for(token <- tokens, do: {:revoked, token}))
 
           case tombstone(dir, tokens) do
             :ok ->
@@ -475,22 +481,26 @@ defmodule HalC2.Subprocess.Durable do
   end
 
   # Records the revocations of `dir` its files refused before (`revoked/2`), and answers
-  # their tokens, which no save keeps whether or not they took now.
+  # their tokens, which no save keeps whether or not they took now, with those revoked
+  # since its runtime last saved: this save leaves them out of what the runtime keeps.
   defp record(dir) do
     tokens = remembered(dir, :unsaved)
 
     if tokens != [] and not match?({:error, _}, tombstone(dir, tokens)),
       do: Enum.each(tokens, &:ets.delete_object(@memory, {dir, {:unsaved, &1}}))
 
-    MapSet.new(tokens)
+    revoked = remembered(dir, :revoked)
+    Enum.each(revoked, &:ets.delete_object(@memory, {dir, {:revoked, &1}}))
+    MapSet.new(tokens ++ revoked)
   end
 
   # What a restore may hand back of `credentials` now, and what it holds back for a later
-  # one: none once `mcp` is gone (`revoked/2`), never one revoked and still unsaved, and
-  # while the revocations cannot be read, none now but the rest later, when they can.
+  # one: none once `mcp` is gone (`revoked/2`), never one revoked and still unsaved or
+  # not yet left out by a save of its runtime, and while the revocations cannot be read,
+  # none now but the rest later, when they can.
   defp unrevoked(credentials, dir) do
-    unsaved = MapSet.new(remembered(dir, :unsaved))
-    credentials = Enum.reject(credentials, &MapSet.member?(unsaved, elem(&1, 0)))
+    gone = MapSet.new(remembered(dir, :unsaved) ++ remembered(dir, :revoked))
+    credentials = Enum.reject(credentials, &MapSet.member?(gone, elem(&1, 0)))
 
     with true <- File.exists?(Path.join(dir, "mcp")),
          {:ok, revoked} <- tombstones(dir) do
