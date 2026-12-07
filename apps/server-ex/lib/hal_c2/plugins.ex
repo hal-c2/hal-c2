@@ -1838,7 +1838,7 @@ defmodule HalC2.Plugins do
     bundled_packages =
       for dir <- HalC2.Plugins.Bundled.package_dirs(),
           not MapSet.member?(replaced, Path.basename(dir)),
-          plugin <- load_package(dir, previous[dir] || [], ids, true),
+          plugin <- load_package(dir, previous[dir] || [], ids, true, nil),
           do: %{plugin | passed_over: passed[plugin.id]}
 
     packages =
@@ -2049,7 +2049,7 @@ defmodule HalC2.Plugins do
   # that is off or waits for consent compiles when it starts (`start/2`).
   # `shipped` is the version of the bundled package a package in the plugins directory
   # would replace, which it then must be newer than; nil when it replaces none.
-  defp load_package(dir, previous, bundled, bundled_package \\ false, shipped \\ nil) do
+  defp load_package(dir, previous, bundled, bundled_package, shipped) do
     id = Path.basename(dir)
 
     case {Package.read(dir), previous} do
