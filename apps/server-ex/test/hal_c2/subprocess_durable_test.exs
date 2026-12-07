@@ -399,6 +399,39 @@ defmodule HalC2.SubprocessDurableTest do
     assert HalC2.Mcp.credentials("t1") == []
   end
 
+  # The stop's save leaves out what the runtime kept from before a revocation, so a
+  # `revoked` the next MC cannot read holds the revoked credential back from no one,
+  # and no later save carries it (hal-c2/hal-c2#2149).
+  test "a credential revoked before the stop is not in the stop's save" do
+    start_supervised!(Durable)
+    dir = program_dir("t1")
+    revoked = Path.join(dir, "revoked")
+    on_exit(fn -> File.chmod(revoked, 0o644) end)
+    start_supervised!(HalC2.Mcp)
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    :ok = HalC2.Mcp.revoke("t1")
+    File.chmod!(revoked, 0o000)
+
+    stop_supervised!(HalC2.Mcp)
+    HalC2.Orchestration.Recovery.leaving(true)
+    Durable.leaving(state, & &1)
+    HalC2.Orchestration.Recovery.leaving(false)
+    assert saved(dir).mcp == []
+
+    # The next MC remembers nothing, and has nothing to hold back or save again.
+    stop_supervised!(Durable)
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    Durable.restored(state, :conn, nil, saved(dir))
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    assert saved(dir).mcp == []
+  end
+
   # A revocation that cannot reach the disk (full, failing) leaves the token in the save
   # already there, and the next save can keep it too: the program then gets no
   # credential back rather than the revoked one.

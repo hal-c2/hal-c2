@@ -39,31 +39,61 @@ defmodule HalC2.McpPropTest do
     max_size: 50 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("mcp")
-        Process.put(:mcp_home, home)
-
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          Durable,
-          HalC2.Mcp
-        ])
-
-        {:ok, registry} =
-          Agent.start_link(fn -> %{auth: %{}, sessions: %{}, next: 1, programs: %{}} end)
-
-        Process.put(:mcp_registry, registry)
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        Enum.each(programs(), fn {_thread, pid} -> Agent.stop(pid) end)
-        heal_all()
-        Agent.stop(registry)
-        HalC2.Prop.stop_services()
+        {history, state, result} = run_case(cmds)
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
         |> aggregate(command_names(cmds))
       end
     end
+  end
+
+  # The counterexample of hal-c2/hal-c2#2149, run whole every time: the stop's save
+  # came from what the runtime kept before a revocation whose record then went
+  # unreadable, so the next MC held the revoked credential back and saved it again.
+  test "a revocation whose record goes unreadable leaves the stop's save" do
+    replay([
+      {:mint, [{"t-a", "claudeAgent"}]},
+      {:save, ["t-a"]},
+      {:revoke, ["t-a"]},
+      {:break_tombstone, ["t-a", :unreadable]},
+      {:reattach_restart, []},
+      {:save, ["t-a"]}
+    ])
+  end
+
+  defp replay(steps) do
+    Process.flag(:trap_exit, true)
+
+    cmds =
+      for {{name, args}, i} <- Enum.with_index(steps, 1),
+          do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
+
+    {history, state, result} = run_case(cmds)
+    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+  end
+
+  defp run_case(cmds) do
+    home = HalC2.Prop.scratch_home("mcp")
+    Process.put(:mcp_home, home)
+
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams,
+      Durable,
+      HalC2.Mcp
+    ])
+
+    {:ok, registry} =
+      Agent.start_link(fn -> %{auth: %{}, sessions: %{}, next: 1, programs: %{}} end)
+
+    Process.put(:mcp_registry, registry)
+    {history, state, result} = run_commands(__MODULE__, cmds)
+    Enum.each(programs(), fn {_thread, pid} -> Agent.stop(pid) end)
+    heal_all()
+    Agent.stop(registry)
+    HalC2.Prop.stop_services()
+    {history, state, result}
   end
 
   # --- wrappers the commands call ------------------------------------------------
