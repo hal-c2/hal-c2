@@ -2094,8 +2094,12 @@ defmodule HalC2.Test.Mc.World do
     # Put back as found: config/test.exs sets the text commands to missing CLIs, and
     # deleting them would let later scenarios reach the real `codex`/`claude`.
     previous = for key <- keys, do: {key, Application.fetch_env(:hal_c2, key)}
-    Application.put_env(:hal_c2, :codex_command, fake.("fake_codex.py"))
-    Application.put_env(:hal_c2, :claude_command, fake.("fake_claude.py"))
+    # The fakes `fake_providers/2` put in place stay: swapping one would replace a
+    # thread's app-server, since the command it started from is no longer the one run.
+    unless context[:fakes] do
+      Application.put_env(:hal_c2, :codex_command, fake.("fake_codex.py"))
+      Application.put_env(:hal_c2, :claude_command, fake.("fake_claude.py"))
+    end
 
     Application.put_env(:hal_c2, :acp_commands, %{
       "opencode" => fake.("fake_acp.py"),

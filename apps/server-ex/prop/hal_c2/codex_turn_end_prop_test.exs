@@ -37,7 +37,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   After a turn Codex reported ended, the next message's turn runs on the same
   app-server, which keeps the subagents the earlier turn left running: an app-server
   that dies while the store refuses the later run's end takes those too, and the
-  earlier run stays as it ended (review of #1398).
+  earlier run stays as it ended (review of #1398). Unless the codex command was
+  upgraded in between: then the next turn runs on a new app-server, started from the
+  Codex installed now, and the subagents the old one held end interrupted (#2160).
 
   Along the way Codex may finish MCP tool calls that name an app: one whose
   server answers the read of its document, which then lands on the tool item,
@@ -101,13 +103,17 @@ defmodule HalC2.CodexTurnEndPropTest do
     ignore = Path.join(home, "ignore-interrupt")
     Process.put(:ignore_interrupt, ignore)
 
-    HalC2.Prop.put_env(:codex_command, [
-      "env",
-      "FAKE_CODEX_IGNORE_INTERRUPT_FILE=" <> ignore,
-      "python3",
-      "-u",
-      @fake_codex
-    ])
+    # The codex command is a file of its own, so `upgrade/0` can replace it in place.
+    codex = Path.join(home, "codex")
+
+    File.write!(codex, """
+    #!/bin/sh
+    FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{ignore} exec python3 -u #{@fake_codex} "$@"
+    """)
+
+    File.chmod!(codex, 0o755)
+    Process.put(:codex, codex)
+    HalC2.Prop.put_env(:codex_command, [codex])
 
     HalC2.Prop.put_env(:unrecorded_retry_ms, 20)
     HalC2.Prop.put_env(:codex_interrupt_deadline_ms, 100)
@@ -199,7 +205,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   # follows: how each later message's run ended, in order. lost: the app-server died
   # while the store refused the run's end. earlier: how each earlier turn's run ended,
   # in order; subs holds their subagents too. apps: whether each MCP app tool item,
-  # in completion order, shows its app.
+  # in completion order, shows its app. upgraded: the codex command was replaced since
+  # the app-server started.
   def initial_state,
     do: %{
       phase: :running,
@@ -210,7 +217,8 @@ defmodule HalC2.CodexTurnEndPropTest do
       follows: [],
       lost: false,
       earlier: [],
-      apps: []
+      apps: [],
+      upgraded: false
     }
 
   def command(state) do
@@ -263,7 +271,8 @@ defmodule HalC2.CodexTurnEndPropTest do
           [
             {1, {:call, __MODULE__, :observe, []}},
             {2, {:call, __MODULE__, :end_stream, []}},
-            {3, {:call, __MODULE__, :next_turn, [length(state.earlier) + 1]}}
+            {3, {:call, __MODULE__, :next_turn, [length(state.earlier) + 1]}},
+            {2, {:call, __MODULE__, :upgrade, []}}
           ] ++ reports
         )
 
@@ -294,6 +303,7 @@ defmodule HalC2.CodexTurnEndPropTest do
   def precondition(state, {:call, _, :crash_leftover, [_ended]}), do: state.phase == :leftover
   def precondition(state, {:call, _, :recover, []}), do: state.phase == :unrecorded
   def precondition(state, {:call, _, :end_stream, []}), do: state.phase == :reported
+  def precondition(state, {:call, _, :upgrade, []}), do: state.phase == :reported
 
   def precondition(state, {:call, _, :next_turn, [n]}),
     do: state.phase == :reported and n == length(state.earlier) + 1
@@ -376,7 +386,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   def next_state(state, _result, {:call, _, :crash_leftover, [ended]}),
     do: %{state | phase: :ended, pt: ended || "interrupted"}
 
-  # The next turn runs; the subagents the earlier ones left running carry on.
+  # The next turn runs; the subagents the earlier ones left running carry on, unless
+  # the codex command was upgraded: the turn's new app-server does not hold them.
   def next_state(state, _result, {:call, _, :next_turn, [_n]}),
     do: %{
       state
@@ -384,8 +395,12 @@ defmodule HalC2.CodexTurnEndPropTest do
         run: "running",
         held: nil,
         pt: nil,
-        earlier: state.earlier ++ [state.run]
+        earlier: state.earlier ++ [state.run],
+        subs: if(state.upgraded, do: settle(state, "interrupted"), else: state.subs),
+        upgraded: false
     }
+
+  def next_state(state, _result, {:call, _, :upgrade, []}), do: %{state | upgraded: true}
 
   # The run fails. A turn Codex reported completed or failed leaves its subagents
   # carrying on, reports of them still to come; an app-server gone took them with it.
@@ -425,7 +440,8 @@ defmodule HalC2.CodexTurnEndPropTest do
       seen.follows == expected.follows and seen.strays == 0 and
       seen.open_children == 0 and
       (expected.pt == nil or seen.pt == expected.pt) and
-      (name != :recover or seen.on_time)
+      (name != :recover or seen.on_time) and
+      (name != :next_turn or seen.restarted == state.upgraded)
   end
 
   # --- commands ------------------------------------------------------------------
@@ -659,6 +675,7 @@ defmodule HalC2.CodexTurnEndPropTest do
   # The next message to the thread after Codex reported its turn ended: a turn of its
   # own on the same app-server, left open. Its message is not a follow-up (`m<n>`).
   def next_turn(n) do
+    {_, %{conn: conn}} = runtime()
     previous = Process.get(:run)
     Process.put(:earlier, Process.get(:earlier) ++ [previous])
     selection = %{"instanceId" => "codex", "model" => "gpt-5.4"}
@@ -676,6 +693,13 @@ defmodule HalC2.CodexTurnEndPropTest do
 
     await_turn(previous)
     settle_runtime()
+    {_, runtime} = runtime()
+    Map.put(observed(), :restarted, runtime.conn != conn)
+  end
+
+  # The codex command is upgraded in place, between turns, as a package manager does.
+  def upgrade do
+    File.write!(Process.get(:codex), "# upgraded\n", [:append])
     observed()
   end
 

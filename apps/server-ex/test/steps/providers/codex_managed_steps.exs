@@ -125,10 +125,14 @@ defmodule HalC2.Steps.Providers.CodexManaged do
     assert hd(Installation.command("codex")) == new
     assert File.dir?(Path.dirname(old))
 
-    # The running thread keeps its app-server; a new thread starts the pinned Codex.
+    # The thread's next turn runs on the pinned Codex, as a new thread's does: the
+    # older app-server would be refused the models the pinned one lists.
+    started = length(starts(context))
     {{:ok, _}, context} = World.send_message(context, "During the update", "again")
     World.await_runs(context, "During the update", ["completed", "completed"])
-    assert {^pid, %{conn: ^conn}} = World.codex_runtime(context, "During the update")
+    assert {^pid, %{conn: next}} = World.codex_runtime(context, "During the update")
+    assert next != conn
+    assert Enum.drop(starts(context), started) == [@pinned]
 
     started = length(starts(context))
     context = World.launch_on(context, "After the update", "codex", "hello")

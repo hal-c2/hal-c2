@@ -243,6 +243,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        # `connect/2`; `:unknown` after a hot update of a runtime that predates the field.
        # Apart from `instance`, which is the resolved one a turn's quota belongs to.
        conn_instance: nil,
+       # Which Codex the app-server was started from (`HalC2.Codex.Installation.fingerprint/1`).
+       conn_binary: nil,
        native_thread_id: nil,
        # Whether the native thread was started kept to HAL-C2's workers
        # (`HalC2.Mcp.workers_only?/1`): its features and every turn's instructions follow it.
@@ -986,6 +988,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put_new(:images, %{})
      |> Map.put(:instance, instance)
      |> Map.put_new(:conn_instance, :unknown)
+     |> Map.put_new(:conn_binary, :unknown)
      |> Map.put(:v, @state_version)}
   end
 
@@ -1462,7 +1465,13 @@ defmodule HalC2.Codex.ThreadRuntime do
       # A new app-server's turns are its own: an id an earlier connection used
       # is not an earlier run's turn here.
       {:ok,
-       state |> Map.put(:last_turn, nil) |> Map.merge(%{conn: conn, conn_instance: instance})}
+       state
+       |> Map.put(:last_turn, nil)
+       |> Map.merge(%{
+         conn: conn,
+         conn_instance: instance,
+         conn_binary: HalC2.Codex.Installation.fingerprint(cmd)
+       })}
     else
       {:error, reason} -> {:error, reason, state}
     end
@@ -1472,9 +1481,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   # another instance of Codex needs its own: the open one, and the commands it left
   # running, stop, and the turn opens the thread it has there. One whose instance is
   # not known (started before a hot update) may run as another account, so it is
-  # replaced too.
+  # replaced too. So is one started from a Codex that is no longer the one the
+  # instance runs (upgraded, or another earlier on the PATH): Codex's backend serves
+  # each client version its own models, so an old app-server refuses models the
+  # picker, read from the new Codex, offers.
   defp connect(state, %{ids: ids} = turn) do
-    if state.conn_instance == Entities.instance(ids) do
+    if state.conn_instance == Entities.instance(ids) and current_binary?(state) do
       {:ok, state}
     else
       # Pending requests are a turn's: every request handler needs a running
@@ -1484,10 +1496,40 @@ defmodule HalC2.Codex.ThreadRuntime do
       state =
         Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
 
-      state = end_background(%{state | requests: %{}}, "interrupted")
+      # Subagents an earlier turn left running end with the app-server that held
+      # their threads: nothing will report them again.
+      state =
+        %{state | requests: %{}}
+        |> end_background("interrupted")
+        |> finish_subagents("interrupted")
+
       Process.unlink(state.conn)
       stop_conn(state.conn)
       connect(%{state | conn: nil, native_thread_id: nil}, turn)
+    end
+  end
+
+  # A sandboxed review's app-server runs the sandbox's Codex, never this machine's.
+  # One adopted from an earlier MC (`:unknown`) is checked like any other.
+  defp current_binary?(%{sandboxed: true}), do: true
+
+  defp current_binary?(state) do
+    current =
+      HalC2.Codex.Installation.fingerprint(HalC2.Codex.Installation.command(state.conn_instance))
+
+    case Map.get(state, :conn_binary, :unknown) do
+      ^current ->
+        true
+
+      _ when current == nil ->
+        true
+
+      started ->
+        Logger.info(
+          "codex app-server restarts: started from #{inspect(started)}, now #{inspect(current)}"
+        )
+
+        false
     end
   end
 

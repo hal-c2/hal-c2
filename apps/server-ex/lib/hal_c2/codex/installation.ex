@@ -132,6 +132,25 @@ defmodule HalC2.Codex.Installation do
     end
   end
 
+  @doc """
+  Which file `cmd`'s executable is: its real path, size and modification time, or nil
+  when it names nothing on the PATH. A thread's app-server is replaced when this
+  changes, so a Codex upgraded in place or another one earlier on the PATH runs the
+  thread's next turn, not the copy the thread first started.
+  """
+  # sobelow_skip ["Traversal.FileModule"]
+  def fingerprint([exe | _]) do
+    with path when is_binary(path) <- System.find_executable(exe),
+         real = real_path(path),
+         {:ok, %File.Stat{size: size, mtime: mtime}} <- File.stat(real, time: :posix) do
+      {real, size, mtime}
+    else
+      _ -> nil
+    end
+  end
+
+  def fingerprint(_cmd), do: nil
+
   defp real_path(path) do
     case :file.read_link_all(path) do
       {:ok, target} -> real_path(Path.expand(to_string(target), Path.dirname(path)))
