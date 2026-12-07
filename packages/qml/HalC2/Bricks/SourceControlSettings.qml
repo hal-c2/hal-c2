@@ -464,7 +464,7 @@ SettingsPage {
 
         objectName: "instructions"
         Layout.fillWidth: true
-        Layout.preferredHeight: 96
+        Layout.preferredHeight: Math.max(96, implicitHeight)
         readonly property bool forAll: page.settings?.writingStyle?.mixed ?? false
         visible: forAll ? page.writingForAll : page.settings?.writingStyle?.mode === "custom"
         enabled: page.editable

@@ -3227,6 +3227,7 @@ Item {
         modal: true
         padding: Theme.space.lg
         width: 380
+        height: Math.min(implicitHeight, Overlay.overlay ? Overlay.overlay.height - 48 : implicitHeight)
         onOpened: {
             poster.health = page.latest?.health ?? "on-track";
             updateText.text = "";
@@ -3234,66 +3235,80 @@ Item {
         }
         Overlay.modal: ShellScrim {}
 
-        ColumnLayout {
+        // A long update grows its field, and the form scrolls inside the window.
+        Flickable {
             anchors.fill: parent
-            spacing: Theme.space.sm
-
-            Text {
-                text: qsTr("Post a status update")
-                color: page.foreground
-                font.pixelSize: Theme.type.prose.size
-                font.weight: Font.DemiBold
+            implicitHeight: form.implicitHeight
+            contentHeight: form.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {
+                Accessible.name: qsTr("Scroll the status update")
             }
 
-            Row {
-                spacing: 6
+            ColumnLayout {
+                id: form
 
-                Repeater {
-                    model: ["on-track", "at-risk", "off-track"]
+                width: parent.width
+                spacing: Theme.space.sm
 
-                    delegate: ShellButton {
-                        required property string modelData
+                Text {
+                    text: qsTr("Post a status update")
+                    color: page.foreground
+                    font.pixelSize: Theme.type.prose.size
+                    font.weight: Font.DemiBold
+                }
 
-                        objectName: "plannerUpdateHealth:" + modelData
-                        subtle: poster.health !== modelData
-                        text: page.healthLabel(modelData)
-                        onClicked: poster.health = modelData
+                Row {
+                    spacing: 6
+
+                    Repeater {
+                        model: ["on-track", "at-risk", "off-track"]
+
+                        delegate: ShellButton {
+                            required property string modelData
+
+                            objectName: "plannerUpdateHealth:" + modelData
+                            subtle: poster.health !== modelData
+                            text: page.healthLabel(modelData)
+                            onClicked: poster.health = modelData
+                        }
                     }
                 }
-            }
 
-            ShellTextArea {
-                id: updateText
+                ShellTextArea {
+                    id: updateText
 
-                objectName: "plannerUpdateText"
-                Layout.fillWidth: true
-                Layout.preferredHeight: 100
-                placeholderText: qsTr("How the plan is going")
-                Accessible.name: qsTr("Status update")
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-
-                Item {
+                    objectName: "plannerUpdateText"
                     Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(100, implicitHeight)
+                    placeholderText: qsTr("How the plan is going")
+                    Accessible.name: qsTr("Status update")
                 }
 
-                ShellButton {
-                    subtle: true
-                    text: qsTr("Cancel")
-                    onClicked: poster.close()
-                }
+                RowLayout {
+                    Layout.fillWidth: true
 
-                ShellButton {
-                    objectName: "plannerUpdatePost"
-                    primary: true
-                    enabled: updateText.text.trim().length > 0 && page.busy === 0
-                    text: qsTr("Post")
-                    onClicked: page.ask("postUpdate", { health: poster.health, text: updateText.text.trim() }, page.environment, (result, error) => {
-                        if (!error)
-                            poster.close();
-                    })
+                    Item {
+                        Layout.fillWidth: true
+                    }
+
+                    ShellButton {
+                        subtle: true
+                        text: qsTr("Cancel")
+                        onClicked: poster.close()
+                    }
+
+                    ShellButton {
+                        objectName: "plannerUpdatePost"
+                        primary: true
+                        enabled: updateText.text.trim().length > 0 && page.busy === 0
+                        text: qsTr("Post")
+                        onClicked: page.ask("postUpdate", { health: poster.health, text: updateText.text.trim() }, page.environment, (result, error) => {
+                            if (!error)
+                                poster.close();
+                        })
+                    }
                 }
             }
         }

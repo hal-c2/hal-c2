@@ -4,10 +4,15 @@ import HalC2.Shell
 
 // A text input of several lines, drawn as ShellTextField: the input surface
 // bordered by `input`, ringed while it holds the caret. It wraps by default.
+// It does not scroll: in a page that scrolls, give it
+// `Layout.preferredHeight: Math.max(<least>, implicitHeight)` so it grows with
+// its text; where the height must stay bounded, put it in a ScrollView. It
+// clips, so text never draws over what follows it.
 TextArea {
     id: control
 
     padding: Theme.space.sm
+    clip: true
     wrapMode: TextEdit.Wrap
     font.pixelSize: Theme.type.body.size
     color: Theme.palette.color("text", "#e4e4e7")

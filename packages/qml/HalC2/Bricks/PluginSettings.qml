@@ -94,7 +94,7 @@ SettingsPage {
 
     component LongText: ShellTextArea {
         Layout.fillWidth: true
-        Layout.preferredHeight: 96
+        Layout.preferredHeight: Math.max(96, implicitHeight)
     }
 
     Label {
