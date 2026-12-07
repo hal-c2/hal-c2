@@ -167,13 +167,18 @@ Feature: Bundled plugin packages
     When the user opens Settings → Plugins
     Then "clock" is shown as bundled, with no way to remove it
 
-  # The card draws both (PluginsSettings.qml); as above, the runners do not
-  # run this file yet.
+  # The card draws both notices (PluginsSettings.qml); as above, the runners do
+  # not run this file yet.
   @backlog @desktop @mobile @backlog-desktop @backlog-mobile
-  Scenario: A plugin card says which copy in the plugins directory runs, or why it does not
+  Scenario: A plugin card says why the copy in the plugins directory does not run
     Given the MC ships the bundled package "clock" at version "1.0.0"
     And the plugins directory contains the package "clock" at version "1.0.0"
     When the user opens Settings → Plugins
     Then "clock" is shown as bundled, saying its copy in the plugins directory was passed over and why
-    When the package "clock" at version "9.0.0" replaces that copy and the user looks for plugins
+
+  @backlog @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: A plugin card says the copy in the plugins directory replaces the bundled one
+    Given the MC ships the bundled package "clock" at version "1.0.0"
+    And the plugins directory contains the package "clock" at version "9.0.0"
+    When the user opens Settings → Plugins
     Then "clock" says it replaces the bundled version "1.0.0" until its folder is removed

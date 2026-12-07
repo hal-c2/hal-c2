@@ -1819,12 +1819,21 @@ defmodule HalC2.Plugins do
       |> Enum.map(&{&1, passed_over(&1, shipped)})
       |> Enum.split_with(fn {_, passed} -> passed == nil end)
 
-    passed = Map.new(passed, fn {dir, why} -> {Path.basename(dir), why} end)
-
     packages =
-      Enum.flat_map(home, fn {dir, _} -> load_package(dir, previous[dir] || [], ids) end)
+      Enum.flat_map(home, fn {dir, _} ->
+        load_package(dir, previous[dir] || [], ids, false, shipped[Path.basename(dir)])
+      end)
 
     replaced = MapSet.new(files ++ packages, & &1.id)
+
+    # A package whose staged copy was passed over (`load_copy/6`) says why as the others do.
+    passed =
+      for {dir, why} <- passed ++ home,
+          id = Path.basename(dir),
+          why = why || (id not in replaced && passed_over(dir, shipped)),
+          why,
+          into: %{},
+          do: {id, why}
 
     bundled_packages =
       for dir <- HalC2.Plugins.Bundled.package_dirs(),
@@ -2038,7 +2047,9 @@ defmodule HalC2.Plugins do
   # one plugin module; a package without sources is UI parts only. Compiling runs
   # the package's code, so a package compiles only once the user let it run: one
   # that is off or waits for consent compiles when it starts (`start/2`).
-  defp load_package(dir, previous, bundled, bundled_package \\ false) do
+  # `shipped` is the version of the bundled package a package in the plugins directory
+  # would replace, which it then must be newer than; nil when it replaces none.
+  defp load_package(dir, previous, bundled, bundled_package \\ false, shipped \\ nil) do
     id = Path.basename(dir)
 
     case {Package.read(dir), previous} do
@@ -2051,7 +2062,7 @@ defmodule HalC2.Plugins do
       {{:ok, _, _, _}, _} ->
         case stage(id, dir) do
           {:ok, copy} ->
-            load_copy(id, dir, copy, previous, bundled, bundled_package)
+            load_copy(id, dir, copy, previous, bundled, {bundled_package, shipped})
 
           # The package changed under the copy (an install replacing it), or the cache
           # could not take it: the version that ran stays, and a rescan loads it again.
@@ -2069,8 +2080,18 @@ defmodule HalC2.Plugins do
     end
   end
 
-  defp load_copy(id, dir, copy, previous, bundled, bundled_package) do
+  defp load_copy(id, dir, copy, previous, bundled, {bundled_package, shipped}) do
     case Package.read(copy) do
+      # The scan read the folder's version before copying it; checked again on the copy
+      # that would run, a folder changed meanwhile to a version no newer is passed over.
+      {:ok, manifest, _, _} when shipped != nil ->
+        if newer?(manifest.version, shipped) do
+          load_copy(id, dir, copy, previous, bundled, {bundled_package, nil})
+        else
+          File.rm_rf(Path.dirname(copy))
+          []
+        end
+
       {:ok, manifest, sources, hash} ->
         plugin = %{
           blank(id, dir, hash)
