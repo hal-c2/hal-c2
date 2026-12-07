@@ -71,10 +71,15 @@ defmodule HalC2.ProviderAuthTest do
     :ok = HalC2.Settings.watch(self())
     flush_provider_changes()
     HalC2.Acp.entry("opencode")
+    await_probed()["auth"]["status"]
+  end
+
+  # A change announced by a read the setup started can arrive before this probe's; the
+  # probe has finished once the agent offers its sign-in methods.
+  defp await_probed do
     assert_receive {:hal_c2_providers_changed, _}, 5_000
     entry = HalC2.Acp.entry("opencode")
-    assert entry["setup"]["canAuthenticate"]
-    entry["auth"]["status"]
+    if entry["setup"]["canAuthenticate"], do: entry, else: await_probed()
   end
 
   test "an agent method signs in after the user opens its URL", %{auth_file: auth_file} do
