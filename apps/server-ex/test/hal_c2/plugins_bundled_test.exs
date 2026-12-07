@@ -248,23 +248,68 @@ defmodule HalC2.PluginsBundledTest do
 
     replacement("9.0.0")
     Plugins.handle("rescan", %{})
-    assert %{"version" => "9.0.0", "source" => "package"} = entry("clock")
+
+    assert %{"version" => "9.0.0", "source" => "package", "replacesBundled" => "1.0.0"} =
+             entry("clock")
 
     File.rm_rf!(Path.join(plugins_dir(), "clock"))
     Plugins.handle("rescan", %{})
     assert %{"version" => "1.0.0", "source" => "bundled"} = entry("clock")
   end
 
-  test "removing an identical copy of a bundled package brings the bundled one back" do
+  test "an identical copy of a bundled package is passed over until it is removed" do
     start_supervised!(Plugins)
     File.mkdir_p!(plugins_dir())
     File.cp_r!(Path.join(@fixtures, "clock"), Path.join(plugins_dir(), "clock"))
     Plugins.handle("rescan", %{})
-    assert %{"source" => "package"} = entry("clock")
+
+    assert %{
+             "source" => "bundled",
+             "replacesBundled" => nil,
+             "passedOver" => %{
+               "version" => "1.0.0",
+               "reason" => "version 1.0.0 is not newer than the bundled 1.0.0"
+             }
+           } = entry("clock")
 
     File.rm_rf!(Path.join(plugins_dir(), "clock"))
     Plugins.handle("rescan", %{})
-    assert %{"source" => "bundled", "bundled" => true} = entry("clock")
+    assert %{"source" => "bundled", "bundled" => true, "passedOver" => nil} = entry("clock")
+  end
+
+  # The same code keeps its place when only where it comes from changes (#1980).
+  test "a copy that runs in place of a bundled package hands over to an identical bundled one" do
+    replacement("2.0.0")
+    start_supervised!(Plugins)
+    assert %{"source" => "package", "replacesBundled" => "1.0.0"} = entry("clock")
+
+    # The MC is updated to ship the same package.
+    root = Path.join(HalC2.Paths.data_dir(), "bundled")
+    File.mkdir_p!(root)
+    File.cp_r!(Path.join(plugins_dir(), "clock"), Path.join(root, "clock"))
+    Application.put_env(:hal_c2, :bundled_packages_dir, root)
+    Plugins.handle("rescan", %{})
+
+    assert %{"source" => "bundled", "version" => "2.0.0", "passedOver" => %{"version" => "2.0.0"}} =
+             entry("clock")
+  end
+
+  test "a copy whose version cannot be compared does not replace a bundled package" do
+    start_supervised!(Plugins)
+
+    for {version, reason} <- [
+          {"9", "version 9 is not newer than the bundled 1.0.0"},
+          {nil, "its plugin.json gives no version"}
+        ] do
+      replacement(version)
+      Plugins.handle("rescan", %{})
+
+      assert %{
+               "source" => "bundled",
+               "passedOver" => %{"version" => ^version, "reason" => ^reason}
+             } =
+               entry("clock")
+    end
   end
 
   test "a bundled package that is on by default runs, and a choice to turn it off is kept",

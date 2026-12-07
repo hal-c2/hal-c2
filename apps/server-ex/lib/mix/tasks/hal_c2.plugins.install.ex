@@ -11,6 +11,14 @@ defmodule Mix.Tasks.HalC2.Plugins.Install do
 
   A package is replaced whole, so files an older version had do not linger. Files
   git ignores stay behind.
+
+  A package that ships with the MC (`HalC2.Plugins.Bundled`) is not copied: the MC
+  runs it from where it ships, and a copy replaces that only with a newer version
+  in its `plugin.json`, which a bundled package never has (`HalC2.Plugins`). Into the
+  dev MC, which runs bundled packages from its checkout, the task removes such a
+  copy instead. With `--release` it refuses one named, and leaves bundled packages
+  out of every package: the installed MC runs the version it was built with until
+  it moves to a newer build (`mise run mc:reload --release`).
   """
 
   use Mix.Task
@@ -31,16 +39,32 @@ defmodule Mix.Tasks.HalC2.Plugins.Install do
       Path.expand(Application.get_env(:hal_c2, :plugins_install_checkout, @checkout))
 
     source = Path.join(checkout, "plugins")
-    ids = if ids == [], do: packages(source), else: ids
+    explicit? = ids != []
+    ids = if explicit?, do: ids, else: packages(source)
 
     for id <- ids,
         not File.regular?(Path.join([source, id, "plugin.json"])),
         do: Mix.raise("No plugin package at plugins/#{id}")
 
     plugins = Path.join(HalC2.Paths.data_dir(), "plugins")
-    File.mkdir_p!(plugins)
-    Enum.each(ids, &install(&1, plugins, checkout))
+    {bundled, copied} = Enum.split_with(ids, &(&1 in HalC2.Plugins.Bundled.packages()))
 
+    ids =
+      if opts[:release] do
+        refuse(bundled, explicit?, plugins)
+        copied
+      else
+        Enum.each(bundled, &remove(&1, plugins))
+        ids
+      end
+
+    File.mkdir_p!(plugins)
+    Enum.each(copied, &install(&1, plugins, checkout))
+
+    if ids != [], do: rescan(ids, copied, plugins)
+  end
+
+  defp rescan(ids, copied, plugins) do
     case HalC2.Cluster.Command.request(:post, "/api/plugins/rescan", %{}, 90_000) do
       {:ok, %{"plugins" => listed}} ->
         for %{"id" => id} = entry <- listed, id in ids do
@@ -50,9 +74,45 @@ defmodule Mix.Tasks.HalC2.Plugins.Install do
         end
 
       {:error, message} ->
-        Mix.shell().info("Installed #{Enum.join(ids, ", ")} in #{plugins}.")
+        if copied != [],
+          do: Mix.shell().info("Installed #{Enum.join(copied, ", ")} in #{plugins}.")
+
         Mix.shell().info(message)
-        Mix.shell().info("They load when the MC starts.")
+
+        # With nothing copied, the task only removed copies of bundled packages.
+        if copied != [],
+          do: Mix.shell().info("They load when the MC starts."),
+          else: Mix.shell().info("The MC runs them from its checkout when it starts.")
+    end
+  end
+
+  # The installed MC runs the bundled packages it was built with: a copy would be
+  # passed over, and a version stamped newer would outlive the MC's next release.
+  defp refuse(bundled, explicit?, plugins) do
+    if explicit? and bundled != [],
+      do:
+        Mix.raise("""
+        #{Enum.join(bundled, ", ")} ship with the MC, and the installed MC runs the version it \
+        was built with. A copy in #{plugins} replaces that only with a newer version in its \
+        plugin.json. Move the installed MC to this checkout (mise run mc:reload --release) to \
+        run this checkout's.\
+        """)
+
+    for id <- bundled,
+        do: Mix.shell().info("#{id} ships with the MC; mise run mc:reload --release updates it.")
+  end
+
+  # The dev MC runs bundled packages from its checkout, so a copy could only be the
+  # same or older, and would be passed over.
+  defp remove(id, plugins) do
+    copy = Path.join(plugins, id)
+
+    if File.dir?(copy) do
+      File.rm_rf!(copy)
+
+      Mix.shell().info(
+        "#{id} ships with the MC, which runs it from its checkout: removed #{copy}."
+      )
     end
   end
 

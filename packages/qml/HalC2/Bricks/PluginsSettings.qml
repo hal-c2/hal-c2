@@ -206,6 +206,29 @@ SettingsPage {
             font.pixelSize: Theme.type.meta.size
         }
 
+        // A package of the same id in the MC's plugins folder runs only when
+        // its version is newer than the bundled one; either way the folder is
+        // the way back.
+        Label {
+            objectName: "mcPluginReplacesBundled"
+            Layout.fillWidth: true
+            visible: !!card.plugin.replacesBundled
+            text: qsTr("Its copy in the MC's plugins folder runs in place of the bundled version %1. Remove that folder and look for plugins to go back.").arg(card.plugin.replacesBundled ?? "")
+            color: page.muted
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.type.meta.size
+        }
+
+        Label {
+            objectName: "mcPluginPassedOver"
+            Layout.fillWidth: true
+            visible: !!card.plugin.passedOver
+            text: qsTr("Its copy in the MC's plugins folder is not used: %1. You can remove that folder.").arg(card.plugin.passedOver?.reason ?? "")
+            color: page.muted
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.type.meta.size
+        }
+
         Label {
             objectName: "mcPluginCompileResult"
             Layout.fillWidth: true

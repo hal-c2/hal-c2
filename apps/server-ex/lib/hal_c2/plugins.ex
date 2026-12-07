@@ -36,8 +36,10 @@ defmodule HalC2.Plugins do
   Codex, Claude and the ACP agents are bundled modules, and the packages
   `HalC2.Plugins.Bundled.packages/0` lists are bundled packages
   (`HalC2.Plugins.Bundled`): the modules are on unless the user turns them
-  off, a package only when its manifest says so, and either is replaced by a
-  plugin file or package with the same id.
+  off, a package only when its manifest says so. A plugin file with the same id
+  replaces either, and so does a package with the same id, except that it
+  replaces a bundled package only with a newer version: an older or equal copy
+  is passed over, and listed on the bundled one as `passedOver`.
 
   A plugin's manifest may ask for `permissions` (`[%{id, label}]`); enabling it
   grants them, recorded under `plugins.<id>.granted` and shown in the listing. A
@@ -1745,6 +1747,8 @@ defmodule HalC2.Plugins do
          |> Map.put_new(:gave_up, nil)
          |> Map.put_new(:compile_check, nil)
          |> Map.put_new(:bundled_package, false)
+         |> Map.put_new(:passed_over, nil)
+         |> Map.put_new(:replaces_bundled, nil)
          |> Map.put_new(:migration_held, false)
          |> Map.put_new(:pure, nil)
          |> Map.put_new(:pure_specs, %{})}
@@ -1803,19 +1807,42 @@ defmodule HalC2.Plugins do
     bundled = Enum.map(HalC2.Plugins.Bundled.modules(), &bundled/1)
     ids = MapSet.new(bundled, & &1.id)
 
-    packages =
-      Enum.flat_map(Package.dirs(state.dir), &load_package(&1, previous[&1] || [], ids))
-
     # The bundled packages (`HalC2.Plugins.Bundled.package_dirs/0`) ship with the
-    # MC; a file or package of the user's with the same id replaces one, and
-    # removing the replacement brings the bundled one back.
+    # MC. A package of the user's with the same id replaces one only when its
+    # version is newer (`passed_over/2`); a plugin file with the same id replaces
+    # one whatever its version. Removing the replacement brings the bundled one back.
+    shipped = Map.new(HalC2.Plugins.Bundled.package_dirs(), &{Path.basename(&1), version(&1)})
+
+    {home, passed} =
+      state.dir
+      |> Package.dirs()
+      |> Enum.map(&{&1, passed_over(&1, shipped)})
+      |> Enum.split_with(fn {_, passed} -> passed == nil end)
+
+    packages =
+      Enum.flat_map(home, fn {dir, _} ->
+        load_package(dir, previous[dir] || [], ids, false, shipped[Path.basename(dir)])
+      end)
+
     replaced = MapSet.new(files ++ packages, & &1.id)
+
+    # A package whose staged copy was passed over (`load_copy/6`) says why as the others do.
+    passed =
+      for {dir, why} <- passed ++ home,
+          id = Path.basename(dir),
+          why = why || (id not in replaced && passed_over(dir, shipped)),
+          why,
+          into: %{},
+          do: {id, why}
 
     bundled_packages =
       for dir <- HalC2.Plugins.Bundled.package_dirs(),
           not MapSet.member?(replaced, Path.basename(dir)),
-          plugin <- load_package(dir, previous[dir] || [], ids, true),
-          do: plugin
+          plugin <- load_package(dir, previous[dir] || [], ids, true, nil),
+          do: %{plugin | passed_over: passed[plugin.id]}
+
+    packages =
+      Enum.map(packages, &%{&1 | replaces_bundled: Map.get(shipped, &1.id)})
 
     loaded = files ++ packages ++ bundled_packages
     loaded = Enum.map(loaded, &%{&1 | bundled: MapSet.member?(ids, &1.id)})
@@ -1840,7 +1867,9 @@ defmodule HalC2.Plugins do
                | reload_error: plugin.reload_error,
                  file: plugin.file,
                  package: plugin.package,
-                 bundled_package: plugin.bundled_package
+                 bundled_package: plugin.bundled_package,
+                 passed_over: plugin.passed_over,
+                 replaces_bundled: plugin.replaces_bundled
              }}
 
           _ ->
@@ -1852,6 +1881,49 @@ defmodule HalC2.Plugins do
     plugins = migrate(plugins)
     drop_copies(plugins)
     %{state | plugins: plugins}
+  end
+
+  # Why the package at `dir` in the plugins directory does not replace the bundled
+  # package with its id (`shipped`: id => the bundled one's version), or nil when it
+  # does or none ships. Only a newer version replaces one: every bundled package
+  # keeps the version it started with, so a copy installed from the checkout or an
+  # older MC would otherwise go on running in place of every fix after it (#2158).
+  defp passed_over(dir, shipped) do
+    id = Path.basename(dir)
+
+    with {:ok, bundled} <- Map.fetch(shipped, id),
+         ours = version(dir),
+         false <- newer?(ours, bundled) do
+      %{
+        "version" => ours,
+        "reason" =>
+          if(ours,
+            do: "version #{ours} is not newer than the bundled #{bundled}",
+            else: "its plugin.json gives no version"
+          )
+      }
+    else
+      _ -> nil
+    end
+  end
+
+  defp newer?(ours, bundled) do
+    with true <- is_binary(ours) and is_binary(bundled),
+         {:ok, ours} <- Version.parse(ours),
+         {:ok, bundled} <- Version.parse(bundled),
+         do: Version.compare(ours, bundled) == :gt,
+         else: (_ -> false)
+  end
+
+  # The version a package's `plugin.json` gives, read without the checks `Package.read/1`
+  # makes, which the scan makes of the package that loads. `dir` is a package directory
+  # the scan listed itself (the bundled root or `<home>/plugins`), never a client's path.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp version(dir) do
+    with {:ok, text} <- File.read(Path.join(dir, "plugin.json")),
+         {:ok, %{"version" => version}} when is_binary(version) <- JSON.decode(text),
+         do: version,
+         else: (_ -> nil)
   end
 
   # A bundled package's upgrade migration (`HalC2.Plugins.Migration`), once, on
@@ -1975,7 +2047,9 @@ defmodule HalC2.Plugins do
   # one plugin module; a package without sources is UI parts only. Compiling runs
   # the package's code, so a package compiles only once the user let it run: one
   # that is off or waits for consent compiles when it starts (`start/2`).
-  defp load_package(dir, previous, bundled, bundled_package \\ false) do
+  # `shipped` is the version of the bundled package a package in the plugins directory
+  # would replace, which it then must be newer than; nil when it replaces none.
+  defp load_package(dir, previous, bundled, bundled_package, shipped) do
     id = Path.basename(dir)
 
     case {Package.read(dir), previous} do
@@ -1988,7 +2062,7 @@ defmodule HalC2.Plugins do
       {{:ok, _, _, _}, _} ->
         case stage(id, dir) do
           {:ok, copy} ->
-            load_copy(id, dir, copy, previous, bundled, bundled_package)
+            load_copy(id, dir, copy, previous, bundled, {bundled_package, shipped})
 
           # The package changed under the copy (an install replacing it), or the cache
           # could not take it: the version that ran stays, and a rescan loads it again.
@@ -2006,8 +2080,20 @@ defmodule HalC2.Plugins do
     end
   end
 
-  defp load_copy(id, dir, copy, previous, bundled, bundled_package) do
+  # `copy` is the staged copy `stage/2` made under the MC's cache, never a client's path.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp load_copy(id, dir, copy, previous, bundled, {bundled_package, shipped}) do
     case Package.read(copy) do
+      # The scan read the folder's version before copying it; checked again on the copy
+      # that would run, a folder changed meanwhile to a version no newer is passed over.
+      {:ok, manifest, _, _} when shipped != nil ->
+        if newer?(manifest.version, shipped) do
+          load_copy(id, dir, copy, previous, bundled, {bundled_package, nil})
+        else
+          File.rm_rf(Path.dirname(copy))
+          []
+        end
+
       {:ok, manifest, sources, hash} ->
         plugin = %{
           blank(id, dir, hash)
@@ -2261,6 +2347,11 @@ defmodule HalC2.Plugins do
       # A package that ships with the MC (`HalC2.Plugins.Bundled.package_dirs/0`),
       # as opposed to one in the user's plugins directory.
       bundled_package: false,
+      # For a bundled package, the package of the user's with its id that does not
+      # replace it, `%{"version", "reason"}`; for a package of the user's, the version
+      # of the bundled package it replaces.
+      passed_over: nil,
+      replaces_bundled: nil,
       # Its bundled migration ran against the settings but could not be saved,
       # or the settings cannot be read yet, so the choice it would have
       # recorded is not there yet; held back from starting on a default that
@@ -2904,6 +2995,8 @@ defmodule HalC2.Plugins do
           true -> "bundled"
         end,
       "bundled" => plugin.bundled_package or plugin.bundled,
+      "passedOver" => plugin.passed_over,
+      "replacesBundled" => plugin.replaces_bundled,
       "description" => plugin.manifest[:description],
       "author" => package["author"],
       "homepage" => package["homepage"],

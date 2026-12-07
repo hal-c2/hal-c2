@@ -24,7 +24,7 @@ mise run mc:pair         # one-time pairing URL for that MC (--tailscale to publ
 mise run mc:pair --release     # the same for the installed MC, when both run
 mise run mc:reload       # compile this checkout and upgrade that MC in place; sockets and agents stay up
 mise run mc:reload --release   # build a release of this checkout and move the installed MC to it
-mise run plugins:install [ID ...]   # this checkout's plugins/ into that MC, loaded at once (--release for the installed MC)
+mise run plugins:install [ID ...]   # this checkout's plugins/ into that MC, loaded at once (--release for the installed MC); bundled ones are not copied, mc:reload updates them
 mise run desktop           # build the Ljós desktop, pair it with the running MC, launch
 mise run desktop-ljos:check  # build it and compile-check its QML, without launching
 mise run mobile            # build the phone app (mobile-ljos) for this machine and run it, state in .hal-c2/mobile-ljos
