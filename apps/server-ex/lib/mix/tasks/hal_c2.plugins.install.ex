@@ -78,7 +78,11 @@ defmodule Mix.Tasks.HalC2.Plugins.Install do
           do: Mix.shell().info("Installed #{Enum.join(copied, ", ")} in #{plugins}.")
 
         Mix.shell().info(message)
-        Mix.shell().info("They load when the MC starts.")
+
+        # With nothing copied, the task only removed copies of bundled packages.
+        if copied != [],
+          do: Mix.shell().info("They load when the MC starts."),
+          else: Mix.shell().info("The MC runs them from its checkout when it starts.")
     end
   end
 
