@@ -9,9 +9,11 @@ defmodule HalC2.Plugins.Bundled do
   plugins like any other (`HalC2.Plugins`), except that the modules are on
   until the user turns them off, a package is on by default only when its
   manifest says so (`defaultEnabled`), neither can be removed, and a plugin
-  file or package with the same id replaces one (how a bundled plugin is
-  updated without a new MC version; removing the replacement brings the
-  bundled one back).
+  file or package with the same id replaces one (removing the replacement
+  brings the bundled one back). A package replaces a bundled package only
+  with a newer version in its manifest; the bundled packages' versions do not
+  move with each change, so a copy of one from the checkout or an older MC
+  never runs in its place (`HalC2.Plugins`).
 
   Each provider declares the settings its instances need in its manifest's
   `provider.instance_settings` (`HalC2.Plugins.ProviderSettings`), which is

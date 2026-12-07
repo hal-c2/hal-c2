@@ -3,8 +3,8 @@ defmodule HalC2.Steps.Plugins.BundledPackages do
   Steps for `features/plugins/bundled-packages.feature`: a package the MC
   ships (`HalC2.Plugins.Bundled.package_dirs/0`, here a directory under the
   MC's home named by the `:bundled_packages_dir` setting), its default
-  state, its replacement by a package in the plugins directory, and the
-  migration that takes a core feature's settings over.
+  state, its replacement by a newer package in the plugins directory, the
+  install task's handling of it, and the migration that takes a core feature's settings over.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -120,6 +120,46 @@ defmodule HalC2.Steps.Plugins.BundledPackages do
        %{args: [id]} = context do
     File.rm_rf!(Path.join([context.mc.home, "plugins", id]))
     Fixtures.rescan(context)
+  end
+
+  step "the MC is updated to ship {string} at version {string} and rescans",
+       %{args: [id, version]} = context do
+    root = Application.fetch_env!(:hal_c2, :bundled_packages_dir)
+    write(Path.join(root, id), manifest(id, %{"version" => version}))
+    Fixtures.rescan(context)
+  end
+
+  step "a developer installs {string} from a checkout that has it", %{args: [id]} = context do
+    Map.put(context, :printed, install(context, id, []))
+  end
+
+  step "a developer installs {string} into the installed MC from a checkout that has it",
+       %{args: [id]} = context do
+    Map.put(context, :printed, install(context, id, ["--release"]))
+  end
+
+  step "{string} says it replaces the bundled version {string}",
+       %{args: [id, version]} = context do
+    assert %{"replacesBundled" => ^version, "passedOver" => nil} = Fixtures.entry(id)
+    context
+  end
+
+  step "{string} says its copy at version {string} in the plugins directory was passed over as not newer",
+       %{args: [id, version]} = context do
+    assert %{"passedOver" => %{"version" => ^version, "reason" => reason}} = Fixtures.entry(id)
+    assert reason =~ "not newer"
+    context
+  end
+
+  step "the install says the MC runs {string} from its checkout", %{args: [id]} = context do
+    assert Enum.any?(context.printed, &(&1 =~ "#{id} ships with the MC" and &1 =~ "checkout"))
+    context
+  end
+
+  step "the install refuses, saying {string} ships with the MC", %{args: [id]} = context do
+    assert {:error, message} = context.printed
+    assert message =~ "#{id} ship"
+    context
   end
 
   step "the user turns {string} on accepting what it asks for", %{args: [id]} = context do
@@ -241,6 +281,15 @@ defmodule HalC2.Steps.Plugins.BundledPackages do
 
     write(Path.join(root, id), manifest(id, overrides))
     context |> Fixtures.ensure() |> Map.put(:bundled_env, true) |> Map.put(:plugin, id)
+  end
+
+  # `mix hal_c2.plugins.install` from a checkout of its own that has the package.
+  defp install(context, id, args) do
+    root = Mc.tmp_dir(context.mc, "checkout")
+    write(Path.join([root, "plugins", id]), manifest(id, %{}))
+    Application.put_env(:hal_c2, :plugins_install_checkout, root)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :plugins_install_checkout) end)
+    Mc.run_task(Mix.Tasks.HalC2.Plugins.Install, [id | args])
   end
 
   defp migration(key, permissions) do

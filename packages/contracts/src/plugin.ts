@@ -549,6 +549,19 @@ export const PluginEntry = Schema.Struct({
    * turned off, not removed. Absent from an MC older than bundled packages.
    */
   bundled: Schema.optionalKey(Schema.Boolean),
+  /**
+   * On a bundled package: a package of the same id in the MC's plugins directory
+   * that does not run in its place, because its version is not newer. Absent from
+   * an MC older than the version check.
+   */
+  passedOver: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ version: Schema.NullOr(Schema.String), reason: Schema.String })),
+  ),
+  /**
+   * On a package of the user's: the version of the bundled package it runs in place
+   * of. Absent from an MC older than the version check.
+   */
+  replacesBundled: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type PluginEntry = typeof PluginEntry.Type;
 

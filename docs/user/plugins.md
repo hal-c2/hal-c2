@@ -105,7 +105,9 @@ beside the machine's name, or the MC's next in-place update.
 Some of these plugins ship with HAL-C2 itself. Their entry says **Bundled
 with HAL-C2**: they come with every MC, you can turn them on or off, and
 there is nothing to remove. A folder in the MC's `plugins` with the same name takes
-the bundled one's place until you remove it. A bundled plugin that took over
+the bundled one's place only if the `version` in its `plugin.json` is newer than the
+bundled one's; the entry then says so, and removing the folder brings the bundled
+one back. An older or equal folder is not used, and the bundled entry says why. A bundled plugin that took over
 something HAL-C2 itself used to do keeps working as it did: if you used the
 old thing, its plugin is on after the update with your settings moved into
 it, and only something new it asks for waits for you.
