@@ -19,6 +19,10 @@ defmodule HalC2.Mcp.Connectors do
   but their own server. The name `hal-c2` is reserved, and the first
   connector of a name wins, so a connector can never shadow HAL-C2's server
   or another connector.
+
+  A running plugin may contribute servers of its own beside them
+  (`HalC2.Plugins.Extension`'s `mcp_servers/1`), with ids
+  `plugin:<pluginId>:<name>` a project turns off as it does a connector.
   """
 
   @kinds ~w(env headers)
@@ -48,15 +52,16 @@ defmodule HalC2.Mcp.Connectors do
 
   @doc """
   The connectors for the agent of `thread_id`: its project's view of the
-  settings, and none for a thread kept to a plugin's tools, while the
-  settings service is not there to read, or when the thread itself cannot
-  be read (its project's turned-off connectors must not leak through).
+  settings, then what running plugins contribute (`HalC2.Plugins.mcp_servers/3`),
+  and none for a thread kept to a plugin's tools, while the settings service is
+  not there to read, or when the thread itself cannot be read (its project's
+  turned-off connectors must not leak through).
   """
   def for_thread(thread_id) do
     cond do
       Process.whereis(HalC2.Settings) == nil -> []
       HalC2.Mcp.kept_to(thread_id) != nil -> []
-      true -> for_project(project(thread_id))
+      true -> for_project(thread_id, project(thread_id))
     end
   rescue
     _ -> []
@@ -64,22 +69,46 @@ defmodule HalC2.Mcp.Connectors do
     :exit, _ -> []
   end
 
-  defp for_project({:ok, project_id}), do: enabled(HalC2.Settings.for_project(project_id))
-  defp for_project(:unreadable), do: []
+  # The user's connectors first, then the servers running plugins contribute for
+  # the thread (`HalC2.Plugins.mcp_servers/3`), so a user connector of a name wins
+  # and a project's `disabledMcpConnectors` turns either off.
+  defp for_project(thread_id, {:ok, project_id, cwd}) do
+    settings = HalC2.Settings.for_project(project_id)
+    plugins = HalC2.Plugins.mcp_servers(thread_id, project_id, cwd)
+    enabled(Map.put(settings, "mcpConnectors", connectors(settings) ++ plugins))
+  end
 
-  # The thread's project from its own stream. A thread whose stream cannot be
-  # read (streams down or restarting, the thread not there) gets no connectors
-  # rather than the environment's, which may hold ones its project turned off.
+  defp for_project(_thread_id, :unreadable), do: []
+
+  # The thread's project and working directory (its worktree, else its project's
+  # root) from its own stream. A thread whose stream cannot be read (streams down
+  # or restarting, the thread not there) gets no connectors rather than the
+  # environment's, which may hold ones its project turned off.
   defp project(thread_id) do
     case HalC2.Streams.get(thread_id, "thread", thread_id) do
-      %{} = thread -> {:ok, thread["projectId"]}
-      _ -> :unreadable
+      %{} = thread ->
+        project_id = thread["projectId"]
+        {:ok, project_id, thread["worktreePath"] || root(project_id)}
+
+      _ ->
+        :unreadable
     end
   rescue
     _ -> :unreadable
   catch
     :exit, _ -> :unreadable
   end
+
+  defp root(project_id) when is_binary(project_id) do
+    case HalC2.Shell.row(node(), project_id) do
+      {"project", row} -> row["workspaceRoot"]
+      _ -> nil
+    end
+  catch
+    :exit, _ -> nil
+  end
+
+  defp root(_project_id), do: nil
 
   defp connectors(settings) do
     case settings["mcpConnectors"] do

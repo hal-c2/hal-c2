@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#4f46e5"/>
+  <!-- A canvas with a comment pin on it. -->
+  <rect x="14" y="18" width="36" height="28" rx="3" fill="none" stroke="#fff" stroke-width="3"/>
+  <path d="M38 12a8 8 0 0 1 8 8c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 8-8z" fill="#fbbf24" stroke="#fff" stroke-width="2"/>
+  <circle cx="38" cy="20" r="3" fill="#fff"/>
+</svg>

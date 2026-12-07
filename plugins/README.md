@@ -30,6 +30,7 @@ folder to install it, or start your own from one of them.
 | [muse](muse/)                         | The Muse Code provider: runs your Muse Code install and login over its host protocol, off until enabled.                                                             | provider adapter                                              |
 | [opencode](opencode/)                 | The OpenCode provider: runs your OpenCode install over ACP, with a server it spawns or one you name, off until enabled.                                              | provider adapter                                              |
 | [acp-registry](acp-registry/)         | Agents from the official ACP Registry: add one by its registry id and HAL-C2 installs and runs it over ACP.                                                          | provider adapter                                              |
+| [ljos-studio](ljos-studio/)           | Ljós Studio's design tools for every provider's agents, and a page of a project's tokens, comment pins and decks. Bundled, off until enabled.                        | agent tools, projects, threads                                |
 
 ## Writing one
 

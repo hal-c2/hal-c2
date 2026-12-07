@@ -183,6 +183,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.usage_limit_sources_changed/1" => @host,
       "HalC2.Plugins.Host.stop_thread/2" => @agent,
       "HalC2.Plugins.Host.projects/1" => @look,
+      "HalC2.Plugins.Host.workspaces/1" => @look,
       "HalC2.Plugins.Host.providers/1" => @host,
       "HalC2.Plugins.Host.issues/3" => @host,
       "HalC2.Plugins.Host.open_pull_request/3" => @host,
