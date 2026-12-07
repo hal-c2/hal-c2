@@ -1418,6 +1418,15 @@ Feature: Codex
     Then both subagents' turns are stopped
     And both subagents are shown as interrupted
 
+  # A subagent left running after its turn lives in the app-server's threads; an app-server
+  # replaced for an upgraded Codex takes it along, so nothing would report it again (#2160).
+  @mc
+  Scenario: A Codex subagent left running ends when an upgraded Codex replaces its app-server
+    Given a Codex turn started a subagent and then finished
+    When the codex command is upgraded
+    And the user sends a follow-up on a thread that used Codex
+    Then the subagent is shown as interrupted
+
   # Upstream #21366: a failed root turn ends its run at once while its subagents carry on in their
   # own threads; an interrupted turn still waits, since Stop interrupts the subagents too.
   Scenario: A failed Codex turn does not hold the thread for its subagents

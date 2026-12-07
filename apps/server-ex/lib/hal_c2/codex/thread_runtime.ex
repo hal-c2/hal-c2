@@ -1496,7 +1496,13 @@ defmodule HalC2.Codex.ThreadRuntime do
       state =
         Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
 
-      state = end_background(%{state | requests: %{}}, "interrupted")
+      # Subagents an earlier turn left running end with the app-server that held
+      # their threads: nothing will report them again.
+      state =
+        %{state | requests: %{}}
+        |> end_background("interrupted")
+        |> finish_subagents("interrupted")
+
       Process.unlink(state.conn)
       stop_conn(state.conn)
       connect(%{state | conn: nil, native_thread_id: nil}, turn)

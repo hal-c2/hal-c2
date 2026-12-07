@@ -34,6 +34,8 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
   # The same path, another file: as a package manager replaces it in place.
   step "the codex command is upgraded", context do
     [codex | _] = Application.get_env(:hal_c2, :codex_command)
+    # Only the fake `fake_providers/2` wrote in the MC's home, never a file of the host's.
+    assert String.starts_with?(codex, context.mc.home)
     File.write!(codex, "\n# upgraded\n", [:append])
     context
   end
