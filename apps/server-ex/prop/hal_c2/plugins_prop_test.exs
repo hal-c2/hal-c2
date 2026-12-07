@@ -141,11 +141,13 @@ defmodule HalC2.PluginsPropTest do
   # what each client follows and has been sent. runs: how many runs have started, each
   # held entry's `run` its own. queue: the Slack events handed to each id and not yet
   # heard to the end, `{run, n}` in order; next: the number of the next event. broken:
-  # settings.json cannot be read; unrevoked: the ids whose dropped permissions a scan
-  # could not take back while it was (hal-c2/hal-c2#1225).
+  # settings.json cannot be read; gone: it was removed since, so the document lives only
+  # in Settings until the host's next save writes it; unrevoked: the ids whose dropped
+  # permissions a scan could not take back while it was (hal-c2/hal-c2#1225).
   def initial_state,
     do: %{
       broken: false,
+      gone: false,
       unrevoked: MapSet.new(),
       runs: 0,
       queue: %{},
@@ -364,9 +366,12 @@ defmodule HalC2.PluginsPropTest do
       is_map_key(state.disk, id) and state.held[id] != nil and
         state.held[id].desc == state.disk[id] and not MapSet.member?(state.unrevoked, id)
 
-  # Restarting Settings under a broken file would lose the document it holds,
-  # which is not what this command is about.
-  def precondition(state, {:call, _, :disable_without_settings, [_]}), do: not state.broken
+  # Restarting Settings under a broken or removed file would lose the document it
+  # holds (a missing file is a machine starting over), which is not what this command
+  # is about.
+  def precondition(state, {:call, _, :disable_without_settings, [_]}),
+    do: not state.broken and not state.gone
+
   def precondition(state, {:call, _, :break_settings, []}), do: not state.broken
   def precondition(state, {:call, _, :mend_settings, []}), do: state.broken
   def precondition(_state, _call), do: true
@@ -532,7 +537,7 @@ defmodule HalC2.PluginsPropTest do
 
   defp act(s, {:call, _, :write, [id, desc]}), do: {put_in(s.disk[id], desc), :ok}
   defp act(s, {:call, _, :break_settings, []}), do: {%{s | broken: true}, :ok}
-  defp act(s, {:call, _, :mend_settings, []}), do: {%{s | broken: false}, :ok}
+  defp act(s, {:call, _, :mend_settings, []}), do: {%{s | broken: false, gone: true}, :ok}
   defp act(s, {:call, _, :remove, [id]}), do: {%{s | disk: Map.delete(s.disk, id)}, :ok}
   defp act(s, {:call, _, :rescan, []}), do: {scan(s), :ok}
   defp act(s, {:call, _, :install, [id, desc]}), do: {scan(put_in(s.disk[id], desc)), :ok}
@@ -571,6 +576,7 @@ defmodule HalC2.PluginsPropTest do
         s =
           s
           |> put_conf(id, &%{&1 | enabled: true, granted: perms(e)})
+          |> Map.put(:gone, false)
           |> Map.update!(:unrevoked, &MapSet.delete(&1, id))
           |> update_in(
             [:accepted],
@@ -608,7 +614,10 @@ defmodule HalC2.PluginsPropTest do
 
       e ->
         s =
-          s |> put_conf(id, &%{&1 | enabled: false}) |> put_in([:held, id], %{e | failed: false})
+          s
+          |> put_conf(id, &%{&1 | enabled: false})
+          |> Map.put(:gone, false)
+          |> put_in([:held, id], %{e | failed: false})
 
         {reconcile(s), :ok}
     end
@@ -915,7 +924,8 @@ defmodule HalC2.PluginsPropTest do
             do: s |> put_in([:held, id], %{e | running: false, crashes: 0}) |> reconcile(),
             else: s
 
-        {s, :ok}
+        # The save writes settings.json back.
+        {%{s | gone: false}, :ok}
     end
   end
 
