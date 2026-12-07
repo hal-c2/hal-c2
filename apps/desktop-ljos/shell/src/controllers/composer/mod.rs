@@ -177,6 +177,9 @@ pub struct Composer {
     /// The newest generation handed to the pool.
     generation: u64,
     stash_open: bool,
+    /// The routed thread a missing composer was last logged for
+    /// (`log_missing`): logged once until a composer is published again.
+    missing_logged: Option<String>,
     /// Whether the target held files when last published.
     held_files: bool,
     catalogue: Vec<Instance>,
@@ -408,6 +411,7 @@ impl Controller for Composer {
             reading: HashMap::new(),
             generation: 0,
             stash_open: false,
+            missing_logged: None,
             held_files: false,
             catalogue: Vec::new(),
             catalogues: 0,
@@ -596,6 +600,30 @@ impl Composer {
             .unwrap_or_default()
     }
 
+    /// Logs, once per thread, a window routed to a thread with no composer
+    /// to show under it, and why.
+    fn log_missing(&mut self, engine: &Engine, composer: &Json) {
+        if !composer.is_null() || !self.draft_id.is_empty() || self.thread.is_empty() {
+            self.missing_logged = None;
+            return;
+        }
+        if self.missing_logged.as_deref() == Some(self.thread.as_str()) {
+            return;
+        }
+        self.missing_logged = Some(self.thread.clone());
+        let why = store::with(engine, |s| s.why_no_thread(&self.thread));
+        let why = if why.is_empty() {
+            "the shell store is not up"
+        } else {
+            why
+        };
+        engine.log(
+            ljos::prelude::LogLevel::Debug,
+            "Composer",
+            format!("no composer for thread {}: {why}", self.thread),
+        );
+    }
+
     fn publish(&mut self, engine: &Engine) {
         if !self.active {
             return;
@@ -610,6 +638,7 @@ impl Composer {
             return;
         }
         let composer = self.composer_state(engine, &turn);
+        self.log_missing(engine, &composer);
         let picker = self.picker_state(engine);
         let stash = self.stash_state(engine);
         self.bridge.publish(engine, "turn", turn);
