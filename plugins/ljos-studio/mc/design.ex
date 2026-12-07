@@ -119,7 +119,8 @@ defmodule HalC2Plugins.LjosStudio.Design do
   @doc """
   The exports below `root`'s `build/`, newest first: `%{"target", "path" (from the
   project), "entry", "at" (milliseconds since the epoch), "files", "deck" (the deck's
-  file, for `pdf`/`pptx`), "slides"}`.
+  file, for `pdf`/`pptx`), "slides"}`. Only the newest manifests are read, so a
+  project with many export folders costs a `stat` for each of the rest.
   """
   def exports(root) do
     build = Path.join(root, "build")
@@ -127,21 +128,31 @@ defmodule HalC2Plugins.LjosStudio.Design do
     case File.ls(build) do
       {:ok, names} ->
         names
-        |> Enum.flat_map(&export(root, Path.join(build, &1)))
-        |> Enum.sort_by(& &1["at"], :desc)
+        |> Enum.flat_map(&manifest(Path.join(build, &1)))
+        |> Enum.sort_by(&elem(&1, 2), :desc)
         |> Enum.take(@max_exports)
+        |> Enum.flat_map(&export(root, &1))
 
       {:error, _} ->
         []
     end
   end
 
-  defp export(root, dir) do
+  # The export folder's manifest and its modification time, when it has one small
+  # enough to read.
+  defp manifest(dir) do
     with manifest when is_binary(manifest) <-
            Enum.find(Enum.map(@manifests, &Path.join(dir, &1)), &File.regular?/1),
          {:ok, %File.Stat{size: size, mtime: mtime}} when size <= @max_manifest <-
-           File.stat(manifest, time: :posix),
-         {:ok, text} <- File.read(manifest),
+           File.stat(manifest, time: :posix) do
+      [{dir, manifest, mtime}]
+    else
+      _ -> []
+    end
+  end
+
+  defp export(root, {dir, manifest, mtime}) do
+    with {:ok, text} <- File.read(manifest),
          {:ok, %{} = json} <- JSON.decode(text) do
       files = List.wrap(json["files"])
       deck? = json["format"] == "ljos-deck"

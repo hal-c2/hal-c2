@@ -103,6 +103,20 @@ defmodule HalC2.LjosStudioTest do
 
   describe "exports" do
     @tag :tmp_dir
+    test "only the ten newest exports are listed", %{tmp_dir: dir} do
+      for n <- 1..12 do
+        folder = Path.join(dir, "build/site-#{n}")
+        File.mkdir_p!(folder)
+        manifest = Path.join(folder, "ljos-site.json")
+        File.write!(manifest, JSON.encode!(%{"target" => "site-#{n}", "files" => []}))
+        File.touch!(manifest, 1_900_000_000 + n)
+      end
+
+      assert Enum.map(Design.exports(dir), & &1["target"]) ==
+               Enum.map(12..3//-1, &"site-#{&1}")
+    end
+
+    @tag :tmp_dir
     test "each folder of build/ with a manifest is an export, newest first", %{tmp_dir: dir} do
       deck = Path.join(dir, "build/pdf")
       site = Path.join(dir, "build/site")
