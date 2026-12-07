@@ -2080,6 +2080,8 @@ defmodule HalC2.Plugins do
     end
   end
 
+  # `copy` is the staged copy `stage/2` made under the MC's cache, never a client's path.
+  # sobelow_skip ["Traversal.FileModule"]
   defp load_copy(id, dir, copy, previous, bundled, {bundled_package, shipped}) do
     case Package.read(copy) do
       # The scan read the folder's version before copying it; checked again on the copy

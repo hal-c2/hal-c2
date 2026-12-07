@@ -339,7 +339,6 @@ Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/devices.e
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/devices.ex | staging
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/migration.ex | staging
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/plugins.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/plugins.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/plugins.ex | copy
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/scratch.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/scratch.ex | Elixir.Path
