@@ -119,8 +119,9 @@ defmodule HalC2Plugins.LjosStudio.Design do
   @doc """
   The exports below `root`'s `build/`, newest first: `%{"target", "path" (from the
   project), "entry", "at" (milliseconds since the epoch), "files", "deck" (the deck's
-  file, for `pdf`/`pptx`), "slides"}`. Only the newest manifests are read, so a
-  project with many export folders costs a `stat` for each of the rest.
+  file, for `pdf`/`pptx`), "slides"}`. Manifests are read newest first until ten
+  are valid, so a project with many export folders costs a `stat` for each of the
+  rest, and a broken manifest gives its place to the next older one.
   """
   def exports(root) do
     build = Path.join(root, "build")
@@ -130,8 +131,8 @@ defmodule HalC2Plugins.LjosStudio.Design do
         names
         |> Enum.flat_map(&manifest(Path.join(build, &1)))
         |> Enum.sort_by(&elem(&1, 2), :desc)
+        |> Stream.flat_map(&export(root, &1))
         |> Enum.take(@max_exports)
-        |> Enum.flat_map(&export(root, &1))
 
       {:error, _} ->
         []

@@ -117,6 +117,25 @@ defmodule HalC2.LjosStudioTest do
     end
 
     @tag :tmp_dir
+    test "a broken manifest among the newest gives its place to an older export",
+         %{tmp_dir: dir} do
+      for n <- 1..11 do
+        folder = Path.join(dir, "build/site-#{n}")
+        File.mkdir_p!(folder)
+        manifest = Path.join(folder, "ljos-site.json")
+        File.write!(manifest, JSON.encode!(%{"target" => "site-#{n}", "files" => []}))
+        File.touch!(manifest, 1_900_000_000 + n)
+      end
+
+      File.mkdir_p!(Path.join(dir, "build/broken"))
+      File.write!(Path.join(dir, "build/broken/ljos-bundle.json"), "{not json")
+      File.touch!(Path.join(dir, "build/broken/ljos-bundle.json"), 2_000_000_000)
+
+      assert Enum.map(Design.exports(dir), & &1["target"]) ==
+               Enum.map(11..2//-1, &"site-#{&1}")
+    end
+
+    @tag :tmp_dir
     test "each folder of build/ with a manifest is an export, newest first", %{tmp_dir: dir} do
       deck = Path.join(dir, "build/pdf")
       site = Path.join(dir, "build/site")
