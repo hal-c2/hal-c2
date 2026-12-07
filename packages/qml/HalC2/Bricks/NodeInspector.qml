@@ -349,7 +349,7 @@ Rectangle {
                     ShellTextArea {
                         objectName: "control"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 96
+                        Layout.preferredHeight: Math.max(96, implicitHeight)
                         visible: ["longText", "list", "object"].indexOf(field.modelData.type) >= 0
                         enabled: !inspector.readOnly
                         placeholderText: field.modelData.type === "list" ? qsTr("One per line") : ""

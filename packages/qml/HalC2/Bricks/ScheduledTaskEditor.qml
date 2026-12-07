@@ -137,7 +137,7 @@ Dialog {
             ShellTextArea {
                 objectName: "prompt"
                 Layout.fillWidth: true
-                Layout.preferredHeight: 96
+                Layout.preferredHeight: Math.max(96, implicitHeight)
                 text: dialog.draft.prompt ?? ""
                 placeholderText: qsTr("What should the agent do each run?")
                 onTextChanged: if (text !== (dialog.draft.prompt ?? "")) dialog.set("prompt", text)

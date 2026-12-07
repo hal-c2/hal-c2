@@ -382,6 +382,7 @@ Item {
         scale: Shell.state.layout?.zoom ?? 1
         transformOrigin: Item.TopLeft
         width: Math.min(520, parent ? parent.width / scale - 48 : 520)
+        height: Math.min(implicitHeight, parent ? parent.height / scale - 48 : implicitHeight)
         modal: true
         focus: true
         padding: 16
@@ -412,101 +413,115 @@ Item {
 
         Overlay.modal: ShellScrim {}
 
-        contentItem: ColumnLayout {
-            spacing: Theme.space.sm
-
-            Label {
-                text: qsTr("Import theme")
-                color: dialog.foreground
-                font.pixelSize: Theme.type.title.size
-                font.weight: Font.DemiBold
+        // Pasted JSON grows its field, and the form scrolls inside the window.
+        contentItem: Flickable {
+            implicitHeight: form.implicitHeight
+            contentHeight: form.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {
+                Accessible.name: qsTr("Scroll the import form")
             }
 
-            ShellButton {
-                objectName: "chooseFiles"
-                iconName: "folder-open"
-                text: qsTr("Choose theme files")
-                onClicked: picker.open()
-            }
+            ColumnLayout {
+                id: form
 
-            ShellTextArea {
-                id: json
+                width: parent.width
+                spacing: Theme.space.sm
 
-                objectName: "json"
-                Layout.fillWidth: true
-                Layout.preferredHeight: 160
-                placeholderText: qsTr("Or paste a theme's JSON")
-                Accessible.name: qsTr("Theme JSON")
-                // Tab and Shift+Tab leave the field for the buttons rather than indenting the JSON.
-                Keys.onTabPressed: nextItemInFocusChain().forceActiveFocus(Qt.TabFocusReason)
-                Keys.onBacktabPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
-                font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
-                font.pixelSize: Theme.type.meta.size
-            }
+                Label {
+                    text: qsTr("Import theme")
+                    color: dialog.foreground
+                    font.pixelSize: Theme.type.title.size
+                    font.weight: Font.DemiBold
+                }
 
-            Label {
-                objectName: "importError"
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: Themes.importError
-                color: Theme.palette.color("errorForeground", "#f87171")
-                wrapMode: Text.Wrap
-                font.pixelSize: Theme.type.meta.size
-            }
+                ShellButton {
+                    objectName: "chooseFiles"
+                    iconName: "folder-open"
+                    text: qsTr("Choose theme files")
+                    onClicked: picker.open()
+                }
 
-            Label {
-                objectName: "importConflict"
-                Layout.fillWidth: true
-                visible: dialog.conflicted
-                text: qsTr("%1 is already installed.").arg(Themes.importConflicts.join(", "))
-                color: dialog.foreground
-                wrapMode: Text.Wrap
-                font.pixelSize: Theme.type.meta.size
-            }
+                ShellTextArea {
+                    id: json
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-
-                Item {
+                    objectName: "json"
                     Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(160, implicitHeight)
+                    placeholderText: qsTr("Or paste a theme's JSON")
+                    Accessible.name: qsTr("Theme JSON")
+                    // Tab and Shift+Tab leave the field for the buttons rather than indenting the JSON.
+                    Keys.onTabPressed: nextItemInFocusChain().forceActiveFocus(Qt.TabFocusReason)
+                    Keys.onBacktabPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
+                    font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
+                    font.pixelSize: Theme.type.meta.size
                 }
 
-                ShellButton {
-                    objectName: "cancel"
-                    subtle: true
-                    text: qsTr("Cancel")
-                    onClicked: dialog.close()
+                Label {
+                    objectName: "importError"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: Themes.importError
+                    color: Theme.palette.color("errorForeground", "#f87171")
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.type.meta.size
                 }
 
-                ShellButton {
-                    objectName: "keepBoth"
+                Label {
+                    objectName: "importConflict"
+                    Layout.fillWidth: true
                     visible: dialog.conflicted
-                    text: qsTr("Keep both")
-                    onClicked: {
-                        Themes.resolveImport("copy");
-                        dialog.finish(true);
-                    }
+                    text: qsTr("%1 is already installed.").arg(Themes.importConflicts.join(", "))
+                    color: dialog.foreground
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.type.meta.size
                 }
 
-                ShellButton {
-                    objectName: "updateExisting"
-                    visible: dialog.conflicted
-                    primary: true
-                    text: qsTr("Update existing")
-                    onClicked: {
-                        Themes.resolveImport("update");
-                        dialog.finish(true);
-                    }
-                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
 
-                ShellButton {
-                    objectName: "import"
-                    visible: !dialog.conflicted
-                    primary: true
-                    enabled: json.text.trim().length > 0
-                    text: qsTr("Import")
-                    onClicked: dialog.finish(Themes.importText(json.text))
+                    Item {
+                        Layout.fillWidth: true
+                    }
+
+                    ShellButton {
+                        objectName: "cancel"
+                        subtle: true
+                        text: qsTr("Cancel")
+                        onClicked: dialog.close()
+                    }
+
+                    ShellButton {
+                        objectName: "keepBoth"
+                        visible: dialog.conflicted
+                        text: qsTr("Keep both")
+                        onClicked: {
+                            Themes.resolveImport("copy");
+                            dialog.finish(true);
+                        }
+                    }
+
+                    ShellButton {
+                        objectName: "updateExisting"
+                        visible: dialog.conflicted
+                        primary: true
+                        text: qsTr("Update existing")
+                        onClicked: {
+                            Themes.resolveImport("update");
+                            dialog.finish(true);
+                        }
+                    }
+
+                    ShellButton {
+                        objectName: "import"
+                        visible: !dialog.conflicted
+                        primary: true
+                        enabled: json.text.trim().length > 0
+                        text: qsTr("Import")
+                        onClicked: dialog.finish(Themes.importText(json.text))
+                    }
                 }
             }
         }

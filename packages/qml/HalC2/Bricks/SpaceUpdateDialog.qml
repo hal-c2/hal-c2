@@ -75,90 +75,104 @@ Dialog {
         font.pixelSize: Theme.type.meta.size
     }
 
-    contentItem: ColumnLayout {
-        spacing: 8
-
-        Caption { text: qsTr("Instruction") }
-        ShellTextArea {
-            id: instruction
-
-            objectName: "spaceUpdateInstruction"
-            Layout.fillWidth: true
-            Layout.preferredHeight: 96
-            placeholderText: qsTr("Summarise yesterday's threads")
-            Accessible.name: qsTr("Instruction")
+    // A long instruction grows its field, and the form scrolls inside the dialog.
+    contentItem: Flickable {
+        implicitHeight: form.implicitHeight
+        contentHeight: form.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar {
+            Accessible.name: qsTr("Scroll the update form")
         }
 
-        Caption { text: qsTr("When") }
-        ShellComboBox {
-            id: mode
+        ColumnLayout {
+            id: form
 
-            objectName: "spaceUpdateMode"
-            Layout.fillWidth: true
-            outline: true
-            model: [qsTr("At a time of day"), qsTr("Every so often")]
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
+            width: parent.width
             spacing: 8
 
-            ShellTextField {
-                id: time
+            Caption { text: qsTr("Instruction") }
+            ShellTextArea {
+                id: instruction
 
-                objectName: "spaceUpdateTime"
-                visible: mode.currentIndex === 0
-                implicitWidth: 80
-                inputMask: "99:99"
-                Accessible.name: qsTr("Time of day")
-            }
-
-            Caption {
-                visible: mode.currentIndex === 0
-                text: dialog.weekdays.length > 0 ? qsTr("on the same days as now") : qsTr("every day")
-            }
-
-            ShellTextField {
-                id: every
-
-                objectName: "spaceUpdateEvery"
-                visible: mode.currentIndex === 1
-                implicitWidth: 80
-                Accessible.name: qsTr("How often")
-            }
-
-            ShellComboBox {
-                id: unit
-
-                objectName: "spaceUpdateUnit"
-                visible: mode.currentIndex === 1
-                outline: true
-                implicitWidth: 120
-                model: [qsTr("hours"), qsTr("minutes")]
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.topMargin: 8
-            spacing: 8
-
-            Item {
+                objectName: "spaceUpdateInstruction"
                 Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(96, implicitHeight)
+                placeholderText: qsTr("Summarise yesterday's threads")
+                Accessible.name: qsTr("Instruction")
             }
 
-            ShellButton {
-                objectName: "spaceUpdateCancel"
-                text: qsTr("Cancel")
-                onClicked: dialog.close()
+            Caption { text: qsTr("When") }
+            ShellComboBox {
+                id: mode
+
+                objectName: "spaceUpdateMode"
+                Layout.fillWidth: true
+                outline: true
+                model: [qsTr("At a time of day"), qsTr("Every so often")]
             }
 
-            ShellButton {
-                objectName: "spaceUpdateSave"
-                primary: true
-                enabled: dialog.ready
-                text: qsTr("Save")
-                onClicked: dialog.save()
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                ShellTextField {
+                    id: time
+
+                    objectName: "spaceUpdateTime"
+                    visible: mode.currentIndex === 0
+                    implicitWidth: 80
+                    inputMask: "99:99"
+                    Accessible.name: qsTr("Time of day")
+                }
+
+                Caption {
+                    visible: mode.currentIndex === 0
+                    text: dialog.weekdays.length > 0 ? qsTr("on the same days as now") : qsTr("every day")
+                }
+
+                ShellTextField {
+                    id: every
+
+                    objectName: "spaceUpdateEvery"
+                    visible: mode.currentIndex === 1
+                    implicitWidth: 80
+                    Accessible.name: qsTr("How often")
+                }
+
+                ShellComboBox {
+                    id: unit
+
+                    objectName: "spaceUpdateUnit"
+                    visible: mode.currentIndex === 1
+                    outline: true
+                    implicitWidth: 120
+                    model: [qsTr("hours"), qsTr("minutes")]
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                spacing: 8
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                ShellButton {
+                    objectName: "spaceUpdateCancel"
+                    text: qsTr("Cancel")
+                    onClicked: dialog.close()
+                }
+
+                ShellButton {
+                    objectName: "spaceUpdateSave"
+                    primary: true
+                    enabled: dialog.ready
+                    text: qsTr("Save")
+                    onClicked: dialog.save()
+                }
             }
         }
     }
