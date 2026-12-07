@@ -24,6 +24,20 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     Map.put(context, :killed_conn, conn)
   end
 
+  step "a thread's Codex app-server is running", context do
+    context = context |> World.fake_providers() |> World.launch_on(@thread, "codex", "hello")
+    World.await_runs(context, @thread, ["completed"])
+    {_, runtime} = World.codex_runtime(context, @thread)
+    Map.put(context, :killed_conn, runtime.conn)
+  end
+
+  # The same path, another file: as a package manager replaces it in place.
+  step "the codex command is upgraded", context do
+    [codex | _] = Application.get_env(:hal_c2, :codex_command)
+    File.write!(codex, "\n# upgraded\n", [:append])
+    context
+  end
+
   step ~r/^the user (?<action>sends a follow-up on a thread that used Codex|starts a new Codex thread|delegates a task to Codex)$/,
        %{args: [action]} = context do
     case action do

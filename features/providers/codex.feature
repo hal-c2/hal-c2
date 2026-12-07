@@ -398,6 +398,16 @@ Feature: Codex
       | starts a new Codex thread                     |
       | delegates a task to Codex                     |
 
+  # A Codex upgraded, or another one put earlier on the PATH, while a thread's app-server
+  # ran: the old app-server's Codex version is refused models the picker, read from the
+  # Codex installed now, offers ("not supported when using Codex with a ChatGPT account").
+  Scenario: A thread's next turn runs on the Codex installed now, not the one it started on
+    Given a thread's Codex app-server is running
+    When the codex command is upgraded
+    And the user sends a follow-up on a thread that used Codex
+    Then a new Codex app-server is started
+    And the turn runs
+
   # Upstream #26188: a turn running when the app-server is killed fails at once instead of hanging.
   Scenario: A turn running when Codex's app-server is killed fails at once
     Given a Codex turn is running
