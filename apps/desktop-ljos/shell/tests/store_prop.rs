@@ -18,6 +18,7 @@ const MCS: &[&str] = &["mc-a", "mc-b"];
 const IDS: &[&str] = &["a", "b", "c"];
 const KINDS: &[&str] = &["thread", "project"];
 const AT: &str = "2026-09-23T09:00:00Z";
+const LISTED: &str = "it is listed";
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -444,7 +445,71 @@ proptest! {
             };
             store.apply(&frame(json!({"t": "shell.rows", "mc": MCS[mc], "rows": [row]})));
             prop_assert_eq!(&store.threads()[..], &store.threads_rebuilt()[..]);
+            // The composer's log names a reason exactly when there is no
+            // live thread to show.
+            for mc in 0..MCS.len() {
+                for id in 0..IDS.len() {
+                    let key = format!("env-{mc}:{}", row_id(0, id));
+                    prop_assert_eq!(
+                        store.thread(&key).is_some(),
+                        store.why_no_thread(&key) == LISTED,
+                        "{}: {}", key, store.why_no_thread(&key)
+                    );
+                }
+            }
         }
         drop(held);
+    }
+}
+
+/// Each reason the composer's log gives for a routed thread it cannot show.
+#[test]
+fn why_no_thread_names_each_reason() {
+    let mut store = ShellStore::new(None);
+    store.apply(&frame(json!({
+        "t": "shell",
+        "mcs": (0..MCS.len()).map(|mc| json!({
+            "mc": MCS[mc], "environment": environment(mc), "online": true, "reset": true,
+        })).collect::<Vec<_>>(),
+        "rows": [],
+    })));
+    let put = |store: &mut ShellStore, mc: usize, id: usize, extra: Value| {
+        let mut fields = fields(0, id, Some(1));
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        store.apply(&frame(json!({
+            "t": "shell.rows", "mc": MCS[mc], "rows": [[row_id(0, id), "thread", fields]],
+        })));
+    };
+    // ta lives on env-0; tb moved away; tc is moving to env-1, which has it.
+    put(&mut store, 0, 0, json!({}));
+    put(
+        &mut store,
+        0,
+        1,
+        json!({"movedTo": {"environmentId": "env-1"}}),
+    );
+    put(
+        &mut store,
+        0,
+        2,
+        json!({"moving": {"environmentId": "env-1"}}),
+    );
+    put(&mut store, 1, 2, json!({}));
+
+    let cases = [
+        ("no-colon", "the key names no environment"),
+        ("env-9:ta", "no MC serves its environment"),
+        ("env-0:tz", "its MC lists no such thread"),
+        ("env-0:tb", "it moved away"),
+        ("env-0:tc", "it is moving to another MC"),
+        ("env-0:ta", LISTED),
+        ("env-1:tc", LISTED),
+    ];
+    for (key, why) in cases {
+        assert_eq!(store.why_no_thread(key), why, "{key}");
+        assert_eq!(store.thread(key).is_some(), why == LISTED, "{key}");
     }
 }

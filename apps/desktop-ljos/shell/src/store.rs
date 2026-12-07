@@ -951,6 +951,22 @@ impl ShellStore {
             .map(|row| sidebar::thread_from_row(environment_id, row))
     }
 
+    /// Why [`ShellStore::thread`] has no thread at `key`, for the logs.
+    pub fn why_no_thread(&self, key: &str) -> &'static str {
+        let Some((environment_id, id)) = split_key(key) else {
+            return "the key names no environment";
+        };
+        let Some((_, mc)) = self.serving(environment_id) else {
+            return "no MC serves its environment";
+        };
+        match mc.threads.get(id) {
+            None => "its MC lists no such thread",
+            Some(row) if row.get("movedTo").is_some_and(Value::is_object) => "it moved away",
+            Some(row) if !self.lives(row) => "it is moving to another MC",
+            Some(_) => "it is listed",
+        }
+    }
+
     /// The raw row, none when the cluster has none by that key. It may be
     /// the forwarding record of a move.
     pub fn thread_row(&self, key: &str) -> Option<&Row> {
