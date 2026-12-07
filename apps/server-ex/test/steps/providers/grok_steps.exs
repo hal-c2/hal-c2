@@ -117,8 +117,11 @@ defmodule HalC2.Steps.Providers.Grok do
     assert [%{"result" => %{"outcome" => %{"outcome" => "selected", "optionId" => "once"}}}] =
              FakeAcp.answers(context)
 
-    # Approval required is Grok's own default permission mode.
-    assert [%{"argv" => [_ | args]}] = FakeAcp.starts(context)
+    # Approval required is Grok's own default permission mode. The turn's agent runs
+    # in the project; the MC's probes of the listed instance run elsewhere.
+    assert [%{"argv" => [_ | args]}] =
+             Enum.filter(FakeAcp.starts(context), &(&1["cwd"] == World.project(context).root))
+
     assert args == ["--permission-mode", "default", "agent", "stdio"]
     context
   end
