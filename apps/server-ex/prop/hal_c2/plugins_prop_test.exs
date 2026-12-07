@@ -924,7 +924,8 @@ defmodule HalC2.PluginsPropTest do
             do: s |> put_in([:held, id], %{e | running: false, crashes: 0}) |> reconcile(),
             else: s
 
-        {s, :ok}
+        # The save writes settings.json back.
+        {%{s | gone: false}, :ok}
     end
   end
 
