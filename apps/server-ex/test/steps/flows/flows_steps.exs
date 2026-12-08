@@ -788,6 +788,62 @@ defmodule HalC2.Steps.Flows.Flows do
     context
   end
 
+  # Made in the same second, so with few rows a page GitHub lists them by page number.
+  step "{int} comments are made on number {int} in {string} in one second",
+       %{args: [count, number, repo]} = context do
+    fake_change(fn state ->
+      seq = state.seq + 1
+      at = github_at(seq)
+
+      comments =
+        for i <- 1..count do
+          id = (1000 + seq) * 100 + i
+
+          %{
+            "id" => id,
+            "body" => "Comment #{i}",
+            "html_url" => "https://github.com/#{repo}/issues/#{number}#issuecomment-#{id}",
+            "issue_url" => "https://api.github.com/repos/#{repo}/issues/#{number}",
+            "user" => %{"login" => "dana"},
+            "created_at" => at,
+            "updated_at" => at
+          }
+        end
+
+      items = Map.update!(state.items, number, &Map.put(&1, "updated_at", at))
+      %{state | seq: seq, items: items, comments: comments ++ state.comments}
+    end)
+
+    context
+  end
+
+  step "GitHub lists {int} rows a page", %{args: [per_page]} = context do
+    context = fake_github(context)
+    Application.put_env(:hal_c2, :flow_github_per_page, per_page)
+    context
+  end
+
+  # The oldest comment goes just before GitHub answers the first ask for a second
+  # page of comments.
+  step "GitHub is polled while the oldest comment is deleted as the second page is asked",
+       context do
+    fake_change(&%{&1 | delete_on_page: 2})
+    Mc.ensure(HalC2.Flows.Supervisor)
+    fake_install()
+    :ok = HalC2.Flows.GitHubPoll.poll_now()
+    assert Agent.get(HalC2FlowFakeGitHub, & &1.delete_on_page) == nil, "no second page was asked"
+    context
+  end
+
+  step "{string} has run for each of the {int} comments", %{args: [name, count]} = context do
+    runs = ended_runs(context, name, count)
+    keys = for run <- runs, do: run["trigger"]["key"]
+
+    assert length(runs) == count, inspect(keys)
+    assert Enum.all?(keys, &(&1 =~ ":commented:")) and Enum.uniq(keys) == keys, inspect(keys)
+    context
+  end
+
   step "GitHub cannot be reached", context do
     fake_change(&%{&1 | fail: "GitHub could not be reached (fake)."})
     context
@@ -867,12 +923,27 @@ defmodule HalC2.Steps.Flows.Flows do
     if Process.whereis(HalC2FlowFakeGitHub) == nil do
       {:ok, _} =
         Agent.start_link(
-          fn -> %{seq: 0, items: %{}, comments: [], events: %{}, fail: nil, asked: %{}} end,
+          fn ->
+            %{
+              seq: 0,
+              items: %{},
+              comments: [],
+              events: %{},
+              fail: nil,
+              asked: %{},
+              delete_on_page: nil
+            }
+          end,
           name: HalC2FlowFakeGitHub
         )
 
       ExUnit.Callbacks.on_exit(fn ->
-        for key <- [:flow_github_api, :flow_github_clock, :flow_github_poll_ms],
+        for key <- [
+              :flow_github_api,
+              :flow_github_clock,
+              :flow_github_poll_ms,
+              :flow_github_per_page
+            ],
             do: Application.delete_env(:hal_c2, key)
       end)
     end
@@ -900,12 +971,35 @@ defmodule HalC2.Steps.Flows.Flows do
     do: {{:error, fail}, state}
 
   # Each feed lists the rows changed after `since`, as GitHub does, oldest change
-  # first as the look must ask, all on one page; an item's issue events are oldest
+  # first as the look must ask, `per_page` a page; an item's issue events are oldest
   # first.
   defp fake_answer(state, repo, endpoint) do
     [path | query] = String.split(endpoint, "?", parts: 2)
     query = URI.decode_query(hd(query ++ [""]))
+    page = String.to_integer(query["page"] || "1")
 
+    state =
+      if state.delete_on_page == page and String.ends_with?(path, "/issues/comments"),
+        do: %{
+          state
+          | delete_on_page: nil,
+            comments: state.comments |> Enum.sort_by(&{&1["updated_at"], &1["id"]}) |> tl()
+        },
+        else: state
+
+    {answer, state} = fake_rows(state, repo, path, query)
+
+    case {answer, query["per_page"]} do
+      {{:ok, rows}, per_page} when is_list(rows) and is_binary(per_page) ->
+        per_page = String.to_integer(per_page)
+        {{:ok, rows |> Enum.drop((page - 1) * per_page) |> Enum.take(per_page)}, state}
+
+      _unpaged ->
+        {answer, state}
+    end
+  end
+
+  defp fake_rows(state, repo, path, query) do
     {:ok, since, _} = DateTime.from_iso8601(query["since"] || "1970-01-01T00:00:00Z")
 
     changed = fn rows ->
