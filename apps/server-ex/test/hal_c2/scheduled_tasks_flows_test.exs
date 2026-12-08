@@ -99,8 +99,13 @@ defmodule HalC2.ScheduledTasksFlowsTest do
     end
   end
 
-  # A migrated task's timer record, once its flow's arming has finished its move.
+  # A migrated task's timer record, once its flow's arming has finished its
+  # move and the flows' boot that made it has finished too: the boot goes on
+  # to finish interrupted moves, start the flows that are on and prune timer
+  # records, so a test that changes the task before it ends races it.
   defp await_unmarked do
+    :ok = await_boot()
+
     case Enum.find(ScheduledTasks.flow_tasks(), &Map.has_key?(&1, "flowEnablePending")) do
       nil ->
         :ok
@@ -109,6 +114,19 @@ defmodule HalC2.ScheduledTasksFlowsTest do
         assert_receive {:hal_c2_scheduled_tasks, _, _}, @wait
         await_unmarked()
     end
+  end
+
+  # `HalC2.Flows.Boot` runs `Flows.boot/0` in its `handle_continue/2` and
+  # answers a system message only after it, so its state comes back once the
+  # boot has returned.
+  defp await_boot do
+    {_, pid, _, _} =
+      Flows.Supervisor
+      |> Supervisor.which_children()
+      |> List.keyfind({Flows.Boot, :start}, 0)
+
+    _ = :sys.get_state(pid, @wait)
+    :ok
   end
 
   defp saved_task(overrides) do
