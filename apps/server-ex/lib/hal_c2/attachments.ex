@@ -1192,42 +1192,41 @@ defmodule HalC2.Attachments do
     if segment in ["", "pending"], do: "_pending", else: segment
   end
 
+  # The ids the thread's messages and turn items name, its cold rows included. They are
+  # gathered inside the read: a pinned state's cold rows cannot be walked after it ends.
   defp thread_entity_attachment_ids(thread_id) do
-    state =
-      cond do
-        Process.whereis(HalC2.Streams.Registry) != nil ->
-          try do
-            HalC2.Streams.read(thread_id, & &1)
-          catch
-            :exit, _ -> nil
-          end
+    cond do
+      Process.whereis(HalC2.Streams.Registry) != nil ->
+        try do
+          HalC2.Streams.read(thread_id, &named_ids/1)
+        catch
+          :exit, _ -> MapSet.new()
+        end
 
-        File.regular?(HalC2.Store.path()) ->
-          HalC2.StreamState.load(HalC2.Store.path(), thread_id)
+      File.regular?(HalC2.Store.path()) ->
+        HalC2.Store.path()
+        |> HalC2.StreamState.load(thread_id)
+        |> HalC2.StreamState.read(&named_ids/1)
 
-        true ->
-          nil
-      end
-
-    case state do
-      %HalC2.StreamState{} = state ->
-        messages =
-          for message <- HalC2.StreamState.all(state, "message"),
-              %{"id" => id} <- List.wrap(message["attachments"]),
-              is_binary(id),
-              do: id
-
-        items =
-          for item <- HalC2.StreamState.all(state, "turn-item"),
-              %{"id" => id} <- HalC2.ThreadArchive.item_attachment_refs(item),
-              is_binary(id),
-              do: id
-
-        MapSet.new(messages ++ items)
-
-      _ ->
+      true ->
         MapSet.new()
     end
+  end
+
+  defp named_ids(state) do
+    messages =
+      for message <- HalC2.StreamState.all(state, "message"),
+          %{"id" => id} <- List.wrap(message["attachments"]),
+          is_binary(id),
+          do: id
+
+    items =
+      for item <- HalC2.StreamState.all(state, "turn-item"),
+          %{"id" => id} <- HalC2.ThreadArchive.item_attachment_refs(item),
+          is_binary(id),
+          do: id
+
+    MapSet.new(messages ++ items)
   end
 
   @doc false

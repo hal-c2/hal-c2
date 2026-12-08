@@ -502,17 +502,36 @@ defmodule HalC2.ThreadArchiveTest do
     # ("th-legacy-other-secret.png") unless its own events reference it.
     archive =
       legacy(root)
-      |> Map.put("attachments", [
-        %{
-          "id" => "th-legacy-other-secret",
-          "name" => "th-legacy-other-secret.png",
-          "dataBase64" => Base.encode64("secret")
-        }
-      ])
+      |> Map.put("attachments", [file("th-legacy-other-secret.png", "secret")])
 
     assert {:error, reason} = ThreadArchive.import_archive(archive, project: "shop")
     assert reason =~ "not safe to import"
+    assert reason =~ "is not one of"
     assert Attachments.path(%{"id" => "th-legacy-other-secret"}) == nil
+  end
+
+  test "a version 1 archive brings the files its own events name", %{root: root} do
+    archive = legacy(root)
+
+    named =
+      event("th-legacy", "message.updated", %{
+        "id" => "m3",
+        "threadId" => "th-legacy",
+        "role" => "user",
+        "text" => "Here is the screenshot.",
+        "attachments" => [
+          %{"type" => "image", "id" => "th-legacy-shot", "name" => "shot.png", "sizeBytes" => 4}
+        ],
+        "createdAt" => "2026-09-01T00:00:00.000Z"
+      })
+
+    archive =
+      archive
+      |> Map.update!("events", &(&1 ++ [named]))
+      |> Map.put("attachments", [file("th-legacy-shot.png", "shot")])
+
+    assert {:ok, %{thread: "th-legacy"}} = ThreadArchive.import_archive(archive, project: "shop")
+    assert File.read!(Attachments.path(%{"id" => "th-legacy-shot"})) == "shot"
   end
 
   test "a failed import puts back a worktree branch this checkout already had",

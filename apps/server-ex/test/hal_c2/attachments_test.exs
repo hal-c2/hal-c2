@@ -749,5 +749,71 @@ defmodule HalC2.AttachmentsTest do
       :ok = Attachments.delete_thread("A.b")
       assert Attachments.path(%{"id" => legacy_Ab}) == nil
     end
+
+    # The names are read in the stream's pinned read: walking a cold row after it ended
+    # raised and failed the thread's cleanup.
+    test "legacy files that only cold rows name are deleted with their thread", %{
+      tmp_dir: tmp_dir
+    } do
+      previous = Application.get_env(:hal_c2, :stream_hot_items)
+      Application.put_env(:hal_c2, :stream_hot_items, 2)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:hal_c2, :stream_hot_items, previous),
+          else: Application.delete_env(:hal_c2, :stream_hot_items)
+      end)
+
+      start_supervised!({HalC2.Store, path: Path.join(tmp_dir, "cold.sqlite")})
+      start_supervised!(HalC2.Streams)
+      File.mkdir_p!(Attachments.dir())
+
+      File.write!(Path.join(Attachments.dir(), "old-r1-file.txt"), "first run")
+      File.write!(Path.join(Attachments.dir(), "old-r1-answer.txt"), "first answer")
+
+      for i <- 1..8 do
+        run = "r#{i}"
+
+        named =
+          if i == 1,
+            do: %{
+              "message" => [%{"id" => "old-r1-file"}],
+              "answer" => %{"q" => [%{"id" => "old-r1-answer"}]}
+            },
+            else: %{"message" => [], "answer" => %{}}
+
+        {:ok, _} =
+          HalC2.Streams.commit("old", :thread, [
+            {"run", run, %{"s" => %{"id" => run, "ordinal" => i, "status" => "running"}}},
+            {"message", "#{run}-m",
+             %{"s" => %{"runId" => run, "text" => "q#{i}", "attachments" => named["message"]}}}
+            | for(
+                j <- 1..3,
+                do:
+                  {"turn-item", "#{run}-i#{j}",
+                   %{
+                     "s" => %{
+                       "runId" => run,
+                       "threadId" => "old",
+                       "questionAnswer" => %{"attachmentsByQuestionId" => named["answer"]}
+                     }
+                   }}
+              )
+          ])
+
+        {:ok, _} =
+          HalC2.Streams.commit("old", :thread, [
+            {"run", run, %{"s" => %{"status" => "completed"}}}
+          ])
+      end
+
+      state = HalC2.Streams.state("old")
+      assert state.floor != nil
+      assert HalC2.StreamState.get(state, "message")["r1-m"] == nil
+
+      :ok = Attachments.delete_thread("old")
+      assert Attachments.path(%{"id" => "old-r1-file"}) == nil
+      assert Attachments.path(%{"id" => "old-r1-answer"}) == nil
+    end
   end
 end
