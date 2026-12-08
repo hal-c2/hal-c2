@@ -42,11 +42,7 @@ the item has when the trigger looks at it, so an item labelled just after it ope
 opening; for a label added, it matches the label that was added, even one gone again by the time the
 trigger looks. A trigger that hears both openings and labels starts one run for an issue or pull
 request opening and one more for each label it was opened with, as GitHub reports those labels as
-added: there is no merging of a labelled opening into one run. GitHub lists more than 100 rows
-changed in the same second a page at a time, and a row deleted meanwhile can push an unread one onto
-a page already read; the trigger reads such a second again until it finds nothing new there, which
-lowers the chance of missing that row but does not rule it out, as a single deletion at the wrong
-moment can hide it. It runs through this machine's `gh` sign-in, and every flow watching the same
+added: there is no merging of a labelled opening into one run. It runs through this machine's `gh` sign-in, and every flow watching the same
 repository shares one look, as often as the shortest interval any of them asks for, so a trigger
 with a longer interval can hear sooner than it asks. Turning a flow on starts watching from the start
 of the second it is turned on, not from what the repository already holds; turning it off and back

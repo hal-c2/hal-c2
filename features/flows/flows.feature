@@ -291,6 +291,18 @@ Feature: Flows the user builds from nodes
       Then "Reviews" has run once
       And the run's GitHub text is "New comment on pull request #2 in acme/widgets: Looks good to me"
 
+    # GitHub lists more rows changed in one second than fit a page a page at a time,
+    # by page number, so a row deleted above moves the rest up a place between asks.
+    Scenario: A comment deleted while GitHub is polled hides no other comment
+      Given GitHub repository "acme/widgets" has pull request 2 "Fix the crash"
+      And GitHub lists 2 rows a page
+      And the flow "Reviews" with a GitHub trigger on "acme/widgets" and a state writer
+      And "Reviews" is turned on
+      And GitHub is polled
+      When 5 comments are made on number 2 in "acme/widgets" in one second
+      And GitHub is polled while the oldest comment is deleted as the second page is asked
+      Then "Reviews" has run for each of the 5 comments
+
     Scenario: Two flows watching one repository share its polls
       Given GitHub repository "acme/widgets" is empty
       And the flow "Triage" with a GitHub trigger on "acme/widgets" and a state writer
