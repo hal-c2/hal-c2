@@ -975,6 +975,24 @@ pub fn register(steps: &mut Steps) {
             world.sync()
         },
     );
+    steps.step(
+        &format!("the environment has a flow {Q} whose trigger says {Q}"),
+        |world, c, _| {
+            let id = given_flow(world, &c[0])?;
+            let patch = json!({"s": {"triggerError": c[1]}});
+            crate::steps::space_fake::put(&mut world.mc, fake::INDEX, "flow", &id, patch);
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the trigger of {Q} reaches its source again"),
+        |world, c, _| {
+            let id = flow_named(world, &c[0])?;
+            let patch = json!({"s": {"triggerError": null}});
+            crate::steps::space_fake::put(&mut world.mc, fake::INDEX, "flow", &id, patch);
+            world.sync()
+        },
+    );
     steps.step("the user opens the Flows page", |world, _, _| {
         open_page(world).map(drop)
     });
@@ -1053,20 +1071,20 @@ pub fn register(steps: &mut Steps) {
                     .is_some_and(|s| brick.text_of(w, s, "text") == if on { "On" } else { "Off" })
         })
     });
-    steps.step(&format!("the flow {Q} says {Q}"), |world, c, _| {
-        let brick = page(world)?;
-        let (name, said) = (c[0].clone(), c[1].clone());
-        expect_shown(world, &format!("{name} to say {said}"), move |w| {
-            let Ok(row) = brick.item(w, &format!("flowRow:{name}")) else {
-                return false;
-            };
-            brick
-                .find_under(w, row, "flowStatus")
-                .ok()
-                .flatten()
-                .is_some_and(|s| brick.text_of(w, s, "text") == said)
-        })
-    });
+    steps.step(
+        &format!("the flow {Q} (says|no longer says) {Q}"),
+        |world, c, _| {
+            let brick = page(world)?;
+            let (name, says, said) = (c[0].clone(), c[1] == "says", c[2].clone());
+            expect_shown(world, &format!("{name} to {} {said}", c[1]), move |w| {
+                let Ok(row) = brick.item(w, &format!("flowRow:{name}")) else {
+                    return false;
+                };
+                let status = brick.find_under(w, row, "flowStatus").ok().flatten();
+                status.is_some_and(|s| (brick.text_of(w, s, "text") == said) == says)
+            })
+        },
+    );
 
     // --- The graph ---
     steps.step(

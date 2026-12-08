@@ -29,6 +29,8 @@ interface FakeTasks {
   next: number;
   /** Saves held back until released (a slow MC); null answers at once. */
   held: Array<() => void> | null;
+  /** Why a task's flow cannot start, by task id: its `triggerError` while it is on. */
+  readonly cannotStart: Map<string, string>;
 }
 
 interface TasksWorld extends SettingsWorld {
@@ -39,7 +41,7 @@ const words = (text: string) => text.replace(/\s+/g, " ");
 
 function fakeTasks(ctx: TasksWorld): FakeTasks {
   if (ctx.fakeTasks) return ctx.fakeTasks;
-  const fake: FakeTasks = { byMachine: new Map(), next: 0, held: null };
+  const fake: FakeTasks = { byMachine: new Map(), next: 0, held: null, cannotStart: new Map() };
   ctx.fakeTasks = fake;
   const server = mc(ctx);
   const tasksOf = (environmentId: string | undefined) => {
@@ -95,7 +97,9 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     const tasks = tasksOf(environmentId);
     const at = tasks.findIndex((task) => task.id === payload.id);
     if (at < 0) throw new Error("Schedule task not found.");
-    tasks[at] = { ...tasks[at]!, enabled: payload.enabled };
+    const { triggerError: _triggerError, ...task } = tasks[at]!;
+    const why = payload.enabled ? fake.cannotStart.get(String(payload.id)) : undefined;
+    tasks[at] = { ...task, enabled: payload.enabled, ...(why ? { triggerError: why } : {}) };
     if (environmentId === undefined) broadcast();
     return { task: tasks[at] };
   });
@@ -315,6 +319,51 @@ step("a paused task and a task that failed its last run", (ctx: TasksWorld) => {
 });
 
 step("the user opens scheduled tasks", openTasks);
+
+step(
+  "a paused task {string} whose flow cannot start because {string}",
+  (ctx: TasksWorld, title: string, why: string) => {
+    seed(ctx, task("task-sentry", title, "api", { enabled: false, nextRunAt: null }));
+    fakeTasks(ctx).cannotStart.set("task-sentry", why);
+  },
+);
+
+step("the user resumes the task {string}", async (ctx: TasksWorld, title: string) => {
+  await openTasks(ctx);
+  await chooseRow(ctx, title);
+  await chooseRow(ctx, "Resume task");
+  await settle(ctx);
+  expect(stored(ctx).find((saved) => saved.title === title)?.enabled).toBe(true);
+  // Back to the list.
+  await pressKey(ctx, "Esc");
+  await settle(ctx);
+});
+
+step("the flow of {string} starts", async (ctx: TasksWorld, title: string) => {
+  const fake = fakeTasks(ctx);
+  const tasks = stored(ctx);
+  const at = tasks.findIndex((saved) => saved.title === title);
+  const { triggerError: _triggerError, ...started } = tasks[at]!;
+  fake.cannotStart.delete(started.id);
+  tasks[at] = started as ScheduledTask;
+  mc(ctx).emitScheduledTasks([...tasks]);
+  await settle(ctx);
+});
+
+step(
+  /^the task "([^"]*)" (says|no longer says) "([^"]*)"$/,
+  async (ctx: TasksWorld, title: string, says: string, why: string) => {
+    const lines = words(taskLines(ctx, title).join(" "));
+    const screen = await paneWords(ctx);
+    if (says === "says") {
+      expect(lines).toContain(why);
+      expect(screen).toContain(why);
+    } else {
+      expect(lines).not.toContain(why);
+      expect(screen).not.toContain(why);
+    }
+  },
+);
 
 /** The list's lines for one task: its row and the notes under it. */
 function taskLines(ctx: TasksWorld, title: string): string[] {
