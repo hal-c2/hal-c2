@@ -267,6 +267,46 @@ defmodule HalC2.Flows.LiveTest do
     assert length(runs(flow_id)) == 20
   end
 
+  # Regression (#2140): a receipt went with its run, so a key delivered again once
+  # twenty newer runs had ended (a Slack retry, say) started a second run.
+  test "a key delivered again after its run was pruned starts nothing, for a week" do
+    clock = :counters.new(1, [])
+
+    Application.put_env(:hal_c2, :flow_github_clock, fn ->
+      DateTime.from_unix!(1_800_000_000 + :counters.get(clock, 1))
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :flow_github_clock) end)
+
+    {:ok, %{"id" => flow_id}} = Flows.create("Retried")
+    manual = node(flow_id, "trigger.manual", 0)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    others = fn from ->
+      for n <- from..(from + 20),
+          do: {:ok, _, _} = Live.call(flow_id, trigger(manual, "other:#{n}"))
+
+      # The Live has pruned once it answers again.
+      :sys.get_state(live(flow_id))
+    end
+
+    {:ok, %{"id" => first}, _} = Live.call(flow_id, trigger(manual, "slack:C1:1"))
+    others.(1)
+    :counters.add(clock, 1, 6 * 86_400)
+    others.(100)
+
+    assert run(flow_id, first) == nil
+    assert {:ok, ^first} = Live.fire(flow_id, trigger(manual, "slack:C1:1"))
+    assert length(runs(flow_id)) == 20
+
+    # Past the week, it goes as the next run is pruned, and the key starts anew.
+    :counters.add(clock, 1, 2 * 86_400)
+    {:ok, _, _} = Live.call(flow_id, trigger(manual, "other:200"))
+    :sys.get_state(live(flow_id))
+    assert {:ok, again} = Live.fire(flow_id, trigger(manual, "slack:C1:1"))
+    refute again == first
+  end
+
   # Regression (review): rename, delete and setEnabled answered `{}`, not the
   # contract's `FlowIdResult`.
   test "rename, setEnabled and delete answer the flow's id" do

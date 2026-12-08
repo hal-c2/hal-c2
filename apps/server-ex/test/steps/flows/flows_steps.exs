@@ -669,6 +669,20 @@ defmodule HalC2.Steps.Flows.Flows do
 
   step("Slack delivers a mention", context, do: deliver(context, [mention()]))
 
+  step("Slack delivers the same mention again", context, do: deliver(context, [mention()]))
+
+  step "the user runs {string} now {int} times", %{args: [name, times]} = context do
+    Enum.reduce(1..times, context, fn _, context -> context |> run_now(name) |> await_run() end)
+  end
+
+  step "{string} keeps 20 runs, none of them for the mention", %{args: [name]} = context do
+    %{"channel" => channel, "ts" => ts} = mention()
+    runs = ended_runs(context, name, 20)
+    assert length(runs) == 20
+    refute Enum.any?(runs, &(&1["trigger"]["key"] == "slack:#{channel}:#{ts}")), inspect(runs)
+    context
+  end
+
   step "{string} has run once", %{args: [name]} = context do
     [run] = ended_runs(context, name, 1)
     Map.put(context, :run, run["id"])

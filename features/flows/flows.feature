@@ -231,6 +231,15 @@ Feature: Flows the user builds from nodes
       Then "Ask" has run once
       And the run's trigger names the mention
 
+    Scenario: A Slack mention delivered again after its run was pruned starts no second run
+      Given Slack is connected
+      And the flow "Ask" with a Slack mention trigger and a state writer
+      And "Ask" is turned on
+      When Slack delivers a mention
+      And the user runs "Ask" now 20 times
+      And Slack delivers the same mention again
+      Then "Ask" keeps 20 runs, none of them for the mention
+
     Scenario: A flow that is turned off does not hear Slack
       Given Slack is connected
       And the flow "Ask" with a Slack mention trigger and a state writer
