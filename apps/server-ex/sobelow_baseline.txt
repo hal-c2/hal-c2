@@ -360,7 +360,6 @@ Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/vcs.ex | 
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/acp/antigravity.ex | account_path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/acp/antigravity/session_files.ex | base and suffix
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/attachments.ex | &1
-Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/attachments.ex | &1
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/attachments.ex | file
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/checkpoint.ex | index
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/checkpoint.ex | index

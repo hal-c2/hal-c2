@@ -95,7 +95,7 @@ defmodule HalC2.AttachmentsTest do
     }
 
     assert {:ok, [%{"id" => claimed}]} = Attachments.claim("Thread 42", [attachment])
-    assert "thread-42-" <> _ = claimed
+    assert String.starts_with?(claimed, Attachments.thread_segment("Thread 42") <> "-")
     # Already claimed attachments pass through.
     assert {:ok, [%{"id" => ^claimed}]} =
              Attachments.claim("Thread 42", [%{attachment | "id" => claimed}])
@@ -476,7 +476,7 @@ defmodule HalC2.AttachmentsTest do
     assert {:ok,
             %{
               "attachments" => [
-                %{"id" => "t1-" <> _ = id, "sizeBytes" => 11, "mimeType" => "image/png"}
+                %{"id" => id, "sizeBytes" => 11, "mimeType" => "image/png"}
               ]
             }} =
              Attachments.persist(%{
@@ -609,7 +609,7 @@ defmodule HalC2.AttachmentsTest do
       {:ok, [copy]} = Attachments.copy_into("t2", [file])
 
       assert Map.delete(copy, "id") == Map.delete(file, "id")
-      assert String.starts_with?(copy["id"], "t2-")
+      assert String.starts_with?(copy["id"], Attachments.thread_segment("t2") <> "-")
       :ok = Attachments.delete_thread("t1")
       assert Attachments.path(file) == nil
       assert File.read!(Attachments.path(copy)) == String.duplicate("x", 120_001)
@@ -639,7 +639,115 @@ defmodule HalC2.AttachmentsTest do
       stuck = %{"type" => "file", "id" => "t1-stuck", "name" => "b.txt"}
 
       assert {:error, _} = Attachments.copy_into("t2", [file, stuck])
-      assert Enum.filter(File.ls!(Attachments.dir()), &String.starts_with?(&1, "t2-")) == []
+
+      assert Enum.filter(
+               File.ls!(Attachments.dir()),
+               &String.starts_with?(&1, Attachments.thread_segment("t2") <> "-")
+             ) == []
+    end
+  end
+
+  describe "thread_segment/1 and delete_thread/1 collision safety (#1366)" do
+    test "thread_segment/1 is injective and prefix-free across colliding ids" do
+      long_prefix = String.duplicate("a", 85)
+      ids = ["a", "a-b", "A.b", "a_b", "pending", "", long_prefix <> "-1", long_prefix <> "-2"]
+      segments = Enum.map(ids, &Attachments.thread_segment/1)
+
+      assert length(Enum.uniq(segments)) == length(ids)
+
+      for seg <- segments do
+        refute String.contains?(seg, "-")
+        refute String.starts_with?(seg, "pending")
+        assert Attachments.valid_id?(seg <> "-00000000-0000-0000-0000-000000000000")
+      end
+    end
+
+    test "deleting a thread never removes files of a thread whose old prefix collided" do
+      {id_a, token_a} = upload()
+      :ok = Attachments.store(token_a, @png)
+      {id_ab, token_ab} = upload()
+      :ok = Attachments.store(token_ab, @png)
+      {id_Ab, token_Ab} = upload()
+      :ok = Attachments.store(token_Ab, @png)
+
+      img = fn id ->
+        %{"type" => "image", "id" => id, "name" => "shot.png", "sizeBytes" => byte_size(@png)}
+      end
+
+      {:ok, [file_a]} = Attachments.claim("a", [img.(id_a)])
+      {:ok, [file_ab]} = Attachments.claim("a-b", [img.(id_ab)])
+      {:ok, [file_Ab]} = Attachments.claim("A.b", [img.(id_Ab)])
+
+      :ok = Attachments.delete_thread("a")
+      assert Attachments.path(file_a) == nil
+      assert File.read!(Attachments.path(file_ab)) == @png
+      assert File.read!(Attachments.path(file_Ab)) == @png
+
+      :ok = Attachments.delete_thread("a-b")
+      assert Attachments.path(file_ab) == nil
+      assert File.read!(Attachments.path(file_Ab)) == @png
+    end
+
+    test "legacy files on disk are deleted only for the thread whose entities name them", %{
+      tmp_dir: tmp_dir
+    } do
+      start_supervised!({HalC2.Store, path: Path.join(tmp_dir, "legacy.sqlite")})
+      start_supervised!(HalC2.Streams)
+      File.mkdir_p!(Attachments.dir())
+
+      # Pre-fix files on disk using old lossy sanitized prefixes:
+      # "a" -> "a-", "a-b" -> "a-b-", "A.b" -> "a-b-"
+      legacy_a = "a-legacy-1"
+      legacy_ab = "a-b-legacy-2"
+      legacy_Ab = "a-b-legacy-3"
+      legacy_ans = "a-legacy-ans"
+
+      for {id, body} <- [
+            {legacy_a, "from a"},
+            {legacy_ab, "from a-b"},
+            {legacy_Ab, "from A.b"},
+            {legacy_ans, "answer from a"}
+          ] do
+        File.write!(Path.join(Attachments.dir(), id <> ".txt"), body)
+      end
+
+      {:ok, _} =
+        HalC2.Streams.commit("a", :thread, [
+          {"message", "m1", %{"s" => %{"id" => "m1", "attachments" => [%{"id" => legacy_a}]}}},
+          {"turn-item", "q1",
+           %{
+             "s" => %{
+               "id" => "q1",
+               "type" => "user_input_request",
+               "questionAnswer" => %{
+                 "attachmentsByQuestionId" => %{"q" => [%{"id" => legacy_ans}]}
+               }
+             }
+           }}
+        ])
+
+      {:ok, _} =
+        HalC2.Streams.commit("a-b", :thread, [
+          {"message", "m1", %{"s" => %{"id" => "m1", "attachments" => [%{"id" => legacy_ab}]}}}
+        ])
+
+      {:ok, _} =
+        HalC2.Streams.commit("A.b", :thread, [
+          {"message", "m1", %{"s" => %{"id" => "m1", "attachments" => [%{"id" => legacy_Ab}]}}}
+        ])
+
+      :ok = Attachments.delete_thread("a")
+      assert Attachments.path(%{"id" => legacy_a}) == nil
+      assert Attachments.path(%{"id" => legacy_ans}) == nil
+      assert File.read!(Attachments.path(%{"id" => legacy_ab})) == "from a-b"
+      assert File.read!(Attachments.path(%{"id" => legacy_Ab})) == "from A.b"
+
+      :ok = Attachments.delete_thread("a-b")
+      assert Attachments.path(%{"id" => legacy_ab}) == nil
+      assert File.read!(Attachments.path(%{"id" => legacy_Ab})) == "from A.b"
+
+      :ok = Attachments.delete_thread("A.b")
+      assert Attachments.path(%{"id" => legacy_Ab}) == nil
     end
   end
 end

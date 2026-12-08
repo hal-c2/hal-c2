@@ -459,6 +459,62 @@ defmodule HalC2.ThreadArchiveTest do
              Plug.Conn.get_resp_header(served, "content-security-policy")
   end
 
+  test "an archive carries files attached to question answers (#1364)", %{context: context} do
+    context = World.create_thread(context, "QuestionAnswer")
+    id = World.thread_id(context, "QuestionAnswer")
+    File.mkdir_p!(Attachments.dir())
+    segment = Attachments.thread_segment(id)
+    answer_file = segment <> "-answer-1"
+    File.write!(Path.join(Attachments.dir(), answer_file <> ".txt"), "answer payload")
+
+    :ok =
+      HalC2.Streams.transact(id, :thread, fn state ->
+        {[
+           Orchestration.upsert(state, "turn-item", "q-item", fn _ ->
+             %{
+               "id" => "q-item",
+               "type" => "user_input_request",
+               "questionAnswer" => %{
+                 "answers" => %{"q1" => "see attached"},
+                 "attachmentsByQuestionId" => %{
+                   "q1" => [%{"type" => "file", "id" => answer_file, "name" => "ans.txt"}]
+                 }
+               }
+             }
+           end)
+         ], :ok}
+      end)
+
+    file = Path.join(context.mc.home, "question-answer.hal-c2-thread")
+    assert {:ok, %{attachments: 1}} = ThreadArchive.export_file(id, file, session: false)
+
+    File.rm!(Path.join(Attachments.dir(), answer_file <> ".txt"))
+    assert Attachments.path(%{"id" => answer_file}) == nil
+
+    assert {:ok, _} = ThreadArchive.import_file(file, replace: true)
+    assert File.read!(Attachments.path(%{"id" => answer_file})) == "answer payload"
+  end
+
+  test "a version 1 archive refuses an attachment not named in its own events (#1366)", %{
+    root: root
+  } do
+    # Thread "th-legacy" must not accept a file whose name merely shares the old prefix
+    # ("th-legacy-other-secret.png") unless its own events reference it.
+    archive =
+      legacy(root)
+      |> Map.put("attachments", [
+        %{
+          "id" => "th-legacy-other-secret",
+          "name" => "th-legacy-other-secret.png",
+          "dataBase64" => Base.encode64("secret")
+        }
+      ])
+
+    assert {:error, reason} = ThreadArchive.import_archive(archive, project: "shop")
+    assert reason =~ "not safe to import"
+    assert Attachments.path(%{"id" => "th-legacy-other-secret"}) == nil
+  end
+
   test "a failed import puts back a worktree branch this checkout already had",
        %{context: context, root: root} do
     # Here the branch is a commit behind the carried one: the fetch moves it on.
