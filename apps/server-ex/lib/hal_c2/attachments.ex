@@ -111,14 +111,38 @@ defmodule HalC2.Attachments do
   def delete(_input), do: {:ok, nil}
 
   @doc "Removes every file a thread claimed or stored, when the thread is deleted."
-  def delete_thread(thread_id) do
-    dir()
-    |> Path.join(thread_segment(thread_id) <> "-*")
-    |> Path.wildcard()
-    |> Enum.each(&File.rm/1)
+  # Deletes only files directly inside `dir()` belonging to `thread_id`: files under its
+  # injective `thread_segment/1`, and any pre-existing legacy-named files that its own
+  # stream entities name (never another thread's colliding prefix).
+  # sobelow_skip ["Traversal.FileModule"]
+  def delete_thread(thread_id) when is_binary(thread_id) do
+    case File.ls(dir()) do
+      {:ok, names} ->
+        prefix = thread_segment(thread_id) <> "-"
+        legacy_prefix = legacy_thread_segment(thread_id) <> "-"
 
-    :ok
+        {owned, rest} = Enum.split_with(names, &String.starts_with?(&1, prefix))
+        Enum.each(owned, &File.rm(Path.join(dir(), &1)))
+
+        legacy_candidates =
+          Enum.filter(rest, &String.starts_with?(String.downcase(&1), legacy_prefix))
+
+        if legacy_candidates != [] do
+          named = thread_entity_attachment_ids(thread_id)
+
+          for name <- legacy_candidates,
+              MapSet.member?(named, Path.rootname(name)),
+              do: File.rm(Path.join(dir(), name))
+        end
+
+        :ok
+
+      {:error, _} ->
+        :ok
+    end
   end
+
+  def delete_thread(_thread_id), do: :ok
 
   @doc """
   Moves a message's pending uploads into its thread: each is copied under a
@@ -1137,8 +1161,26 @@ defmodule HalC2.Attachments do
 
   defp safe_id?(id), do: is_binary(id) and Regex.match?(~r/^[a-z0-9_-]{1,200}$/i, id)
 
-  @doc "The part of a thread's attachment ids that names the thread."
-  def thread_segment(thread_id) do
+  @doc """
+  The part of a thread's attachment ids that names the thread.
+
+  Fixed-length and hyphen-free (`t_<32-hex>`) so two different thread ids never share a
+  segment, one thread's prefix is never a prefix of another's, and ids never collide with
+  `pending-` uploads.
+  """
+  def thread_segment(thread_id) when is_binary(thread_id) do
+    "t_" <>
+      (:crypto.hash(:sha256, thread_id)
+       |> binary_part(0, 16)
+       |> Base.encode16(case: :lower))
+  end
+
+  def thread_segment(_thread_id), do: thread_segment("thread")
+
+  # The lossy sanitized segment older installs used before `thread_segment/1` became
+  # injective; used only by `delete_thread/1` to narrow down legacy files on disk before
+  # checking the thread's own entities.
+  defp legacy_thread_segment(thread_id) do
     segment =
       thread_id
       |> String.downcase()
@@ -1148,6 +1190,43 @@ defmodule HalC2.Attachments do
       |> String.slice(0, 80)
 
     if segment in ["", "pending"], do: "_pending", else: segment
+  end
+
+  # The ids the thread's messages and turn items name, its cold rows included. They are
+  # gathered inside the read: a pinned state's cold rows cannot be walked after it ends.
+  defp thread_entity_attachment_ids(thread_id) do
+    cond do
+      Process.whereis(HalC2.Streams.Registry) != nil ->
+        try do
+          HalC2.Streams.read(thread_id, &named_ids/1)
+        catch
+          :exit, _ -> MapSet.new()
+        end
+
+      File.regular?(HalC2.Store.path()) ->
+        HalC2.Store.path()
+        |> HalC2.StreamState.load(thread_id)
+        |> HalC2.StreamState.read(&named_ids/1)
+
+      true ->
+        MapSet.new()
+    end
+  end
+
+  defp named_ids(state) do
+    messages =
+      for message <- HalC2.StreamState.all(state, "message"),
+          %{"id" => id} <- List.wrap(message["attachments"]),
+          is_binary(id),
+          do: id
+
+    items =
+      for item <- HalC2.StreamState.all(state, "turn-item"),
+          %{"id" => id} <- HalC2.ThreadArchive.item_attachment_refs(item),
+          is_binary(id),
+          do: id
+
+    MapSet.new(messages ++ items)
   end
 
   @doc false
