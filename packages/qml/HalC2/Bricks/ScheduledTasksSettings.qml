@@ -83,6 +83,17 @@ SettingsPage {
                 font.pixelSize: Theme.type.meta.size
             }
 
+            // A task that is on whose flow could not start says why until it starts.
+            Label {
+                objectName: "triggerError"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: task.modelData.enabled ? (task.modelData.triggerError ?? "") : ""
+                color: Theme.palette.color("errorForeground", "#ef4444")
+                font.pixelSize: Theme.type.meta.size
+                wrapMode: Text.Wrap
+            }
+
             Label {
                 objectName: "lastError"
                 Layout.fillWidth: true
