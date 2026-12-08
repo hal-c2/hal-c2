@@ -269,5 +269,27 @@ defmodule HalC2.LjosStudioTest do
 
       assert is_binary(message)
     end
+
+    # A Studio that stopped reading ends the port with :epipe on the next write,
+    # which used to end the caller with it (a flake of the test above).
+    @tag :tmp_dir
+    test "a Studio that stops reading is an error, and the caller lives on", %{tmp_dir: dir} do
+      program = Path.join(dir, "studio")
+
+      File.write!(program, """
+      #!/bin/sh
+      exec 0<&-
+      echo '{"jsonrpc":"2.0","id":"ping-1","method":"ping"}'
+      sleep 1
+      """)
+
+      File.chmod!(program, 0o755)
+
+      assert {:error, "Studio stopped" <> _} =
+               Client.run(program, ["--mcp", dir], [{"project_open", %{}}], 30_000)
+
+      assert Process.info(self(), :trap_exit) == {:trap_exit, false}
+      refute_received {:EXIT, _, _}
+    end
   end
 end
