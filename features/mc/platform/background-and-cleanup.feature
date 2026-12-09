@@ -113,7 +113,7 @@ Feature: Background work and storage cleanup on the MC
       | its thermal state is critical |
       | it is suspended               |
 
-  @backlog @mc
+  @mc
   Scenario: A client that is visible but not focused or recently used does not keep work running
     Given the background activity profile is "balanced"
     And a client shows a checkout but its window is not focused
@@ -122,7 +122,7 @@ Feature: Background work and storage cleanup on the MC
     When the user interacts with the client again
     Then the MC resumes refreshing that checkout
 
-  @backlog @mc
+  @mc
   Scenario Outline: A client on a constrained device does not keep work running
     Given a client in front shows a checkout
     And the client reports <state>
@@ -133,13 +133,13 @@ Feature: Background work and storage cleanup on the MC
       | low power mode, with pausing on    |
       | being unplugged, with pausing on   |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A host power reading that has gone stale pauses nothing
     Given a client in front shows a checkout
     And the host's last power report is too old to trust
     Then the MC keeps refreshing that checkout
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A host power report older than one already accepted is ignored
     Given the host reported it is locked
     When an older report that says it is unlocked arrives afterwards
