@@ -208,7 +208,7 @@ Feature: MC diagnostics
       | belong to a different number of cores than before  | left blank                            |
 
   # Legacy: apps/server/src/resourceTelemetry/HostResources.ts (MemAvailable, vm_stat, clamp to total)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Available memory is what the host says can be used without swapping
     When a client asks for the host's resources
     Then available memory is the figure the operating system reports as available, not merely free
@@ -403,7 +403,7 @@ Feature: MC diagnostics
     Then the MC starts without provider event logging
     And a warning says why
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A provider event that cannot be logged does not fail the agent's session
     Given provider event logging is on
     And an ACP agent is running a turn
