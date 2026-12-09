@@ -131,7 +131,7 @@ Feature: Attachments and assets served by the MC
     Then the image stays with the thread
     And sending the same message again does not store the image a second time
 
-  @backlog @mc
+  @mc
   Scenario: An answer sent again after it was accepted stores its files once
     Given the user answered a question attaching "error.png" and the answer was accepted
     When the client sends the same answer again
@@ -145,7 +145,7 @@ Feature: Attachments and assets served by the MC
     Then the answer is refused naming the 80 MiB the images add up to
     And none of the images is claimed into the thread
 
-  @backlog @mc
+  @mc
   Scenario: Editing a queued message claims the uploads it adds
     Given the thread has a queued message and the client uploaded an image
     When the client edits the queued message to attach that upload
@@ -198,7 +198,7 @@ Feature: Attachments and assets served by the MC
 
   # Legacy: apps/server/src/assets/AttachmentUpload.ts (validateAttachmentUploadToken: a third
   #   segment, a changed payload, a body that is not a token)
-  @backlog @mc
+  @mc
   Scenario Outline: An upload URL that was altered is refused
     Given an upload URL for a 2 MB file
     When the client sends the bytes to the URL with <change>
@@ -462,20 +462,20 @@ Feature: Attachments and assets served by the MC
   #   apps/server/src/assets/AssetAccess.test.ts (issues an exact capability for a saved favicon
   #   outside the workspace; ignores a client favicon path hint; keeps automatic favicon resolution
   #   separate from a saved override)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: The icon the user saved decides which favicon is served
     Given the project has the automatic icon "favicon.svg"
     And <saved>
-    When a client asks for the project's favicon URL<hint>
+    When a client asks for the project's favicon URL <hint>
     Then the MC serves <served>
     And the URL answers only for that file, whatever name is asked for
 
     Examples:
-      | saved                                                  | hint                          | served                                |
-      | the user saved "brand/custom.svg" as the icon           |                               | "brand/custom.svg"                    |
-      | the user saved "/pictures/custom.png", outside the project |                            | "/pictures/custom.png"                |
-      | the user saved "brand/saved.svg" as the icon            | , suggesting "brand/hint.svg" | "brand/saved.svg"                     |
-      | the user saved nothing                                  |                               | "favicon.svg"                         |
+      | saved                                                      | hint                        | served                 |
+      | the user saved "brand/custom.svg" as the icon              | with no hint                | "brand/custom.svg"     |
+      | the user saved "/pictures/custom.png", outside the project | with no hint                | "/pictures/custom.png" |
+      | the user saved "brand/saved.svg" as the icon               | suggesting "brand/hint.svg" | "brand/saved.svg"      |
+      | the user saved nothing                                     | with no hint                | "favicon.svg"          |
 
   # Legacy: apps/server/src/assets/AssetAccess.test.ts (rejects a resolved project favicon with a
   #   non-image extension)
@@ -514,7 +514,7 @@ Feature: Attachments and assets served by the MC
 
   # Legacy: apps/server/src/assets/NativeAppIconResolver.ts (iconName checks, relativeSource,
   #   ICON_SIZE, cacheKey)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A macOS application icon is turned into a small picture the client can use
     Given the application bundle <bundle>
     When a client asks for its icon
@@ -650,7 +650,7 @@ Feature: Attachments and assets served by the MC
 
   # Legacy: apps/server/src/assets/AssetAccess.test.ts (binds media URLs to the canonical target
   #   and rejects symlink substitution)
-  @backlog @mc
+  @mc
   Scenario: A URL signed through a link stays with the file the link pointed at
     Given "alias.png" is a link to "actual.svg" and a signed URL was issued for "alias.png"
     When "alias.png" is made to point at "other.svg"
@@ -662,18 +662,18 @@ Feature: Attachments and assets served by the MC
   #   the file opened during resolution; rejects a symlink swapped in after canonical validation
   #   but before open; closes a descriptor rejected when its path changes during open; rejects an
   #   ancestor symlink race)
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A file swapped for a link while it is being served never reveals the target
     Given a signed URL for the video "recording.mp4", beside a private "secret.txt"
-    When <swap> and the client reads the URL<range>
+    When <swap> and the client reads the URL <range>
     Then the MC serves <served>
 
     Examples:
-      | swap                                                     | range                  | served                       |
-      | "recording.mp4" is replaced by a link to "secret.txt" after the MC opened it | | the video's own bytes        |
+      | swap                                                                         | range                | served                 |
+      | "recording.mp4" is replaced by a link to "secret.txt" after the MC opened it | in full              | the video's own bytes  |
       | "recording.mp4" is replaced by a link to "secret.txt" after the MC opened it | asking for bytes 2-5 | bytes 2-5 of the video |
-      | "recording.mp4" is replaced by a link to "secret.txt" before the MC opens it  | | nothing                      |
-      | the folder holding "recording.mp4" is swapped for a link to another folder    | | nothing                      |
+      | "recording.mp4" is replaced by a link to "secret.txt" before the MC opens it | in full              | nothing                |
+      | the folder holding "recording.mp4" is swapped for a link to another folder   | in full              | nothing                |
 
   # Legacy: apps/server/src/assets/AssetAccess.ts (media-file-exact and workspace-file-exact:
   #   the file name in the URL must be the signed file's name)
@@ -719,7 +719,7 @@ Feature: Attachments and assets served by the MC
 
   # Upstream #24275: a draft's relative audio and video paths were refused, since only images
   # and pages were accepted from a draft's folder.
-  @backlog @mc @shared
+  @mc @shared
   Scenario Outline: A draft's <kind> in the project is served
     Given a draft in the project "/work/app" refers to "<file>"
     When the client asks for an asset URL for it with no thread
@@ -731,7 +731,7 @@ Feature: Attachments and assets served by the MC
       | video | media/demo.mp4   |
 
   # Upstream #24275
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A draft file swapped for a link outside the project is not served
     Given a draft in the project "/work/app" refers to "media/demo.mp4"
     And "media/demo.mp4" is replaced by a link to a file outside the project as its URL is made
@@ -763,7 +763,7 @@ Feature: Attachments and assets served by the MC
       | the last zero bytes of the file          |
       | bytes starting beyond any real file size |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A player can ask for the last bytes of a file
     Given a signed URL for a video on the host
     When a player asks for only the last bytes of the file
@@ -797,7 +797,7 @@ Feature: Attachments and assets served by the MC
       | XHTML                 |
       | a malformed type      |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Office documents keep their own type
     Given a signed download URL for an uploaded Word, Excel or PowerPoint file
     When the client reads it
