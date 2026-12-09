@@ -196,6 +196,107 @@ defmodule HalC2.Flows.Shipped do
 
   def reset(_input), do: {:error, "flowId is required."}
 
+  @doc """
+  The visible nodes of the flow `flow_id`, by id, as the user left them: each with its
+  `origin`, `overrides` and, where it has one, `base`.
+  """
+  def nodes(flow_id) do
+    case Flows.get(flow_id) do
+      nil ->
+        Flows.not_found(flow_id)
+
+      _flow ->
+        nodes = StreamState.get(Streams.state(Flows.stream_id(flow_id)), "flowNode")
+        {:ok, for({id, %{"hidden" => false} = node} <- nodes, into: %{}, do: {id, node})}
+    end
+  end
+
+  @doc """
+  Edits a plugin's flow `flow_id` the way the user does on its canvas, in one write,
+  for a page of the plugin's own that shows the same nodes (the planner's actions in
+  its settings). `edits` are taken in order:
+
+    * `{:reset, ids}` puts nodes back as the plugin ships them (`Overrides.reset_nodes/3`)
+    * `{:update, id, %{"label" => ..., "config" => partial}}` changes a visible node;
+      only the keys whose value differs are the user's changes (`Overrides.update_node/3`)
+    * `{:add, %{"id", "type", "label", "config"}}` adds a node of the user's under the
+      lowest one, or does nothing when a node has the id
+    * `{:remove, ids}` removes nodes (`Overrides.remove_nodes/2`)
+
+  `edits` may instead be a function of the visible nodes as the write finds them (as
+  `nodes/1` gives them) answering the edits, or `{:error, reason}` to write nothing: an
+  edit that depends on what the user changed, decided in the same write, so a canvas
+  edit landing just before it is seen.
+  """
+  def edit(flow_id, edits) when is_list(edits), do: edit(flow_id, fn _nodes -> edits end)
+
+  def edit(flow_id, fun) when is_function(fun, 1) do
+    with {:ok, shipped} <- shipped(flow_id) do
+      Flows.transact(flow_id, fn state ->
+        graph = full_graph(state)
+        visible = for {id, %{"hidden" => false} = node} <- graph.nodes, into: %{}, do: {id, node}
+
+        with edits when is_list(edits) <- fun.(visible),
+             {:ok, next} <- edited(graph, shipped.base, edits) do
+          {changes(graph, next, flow_id), {:ok, %{}}}
+        else
+          error -> {[], error}
+        end
+      end)
+    end
+  end
+
+  defp edited(graph, base, edits) do
+    Enum.reduce_while(edits, {:ok, graph}, fn edit, {:ok, graph} ->
+      case edited_by(graph, base, edit) do
+        {:ok, graph} -> {:cont, {:ok, graph}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp edited_by(graph, base, {:reset, ids}), do: {:ok, Overrides.reset_nodes(graph, base, ids)}
+  defp edited_by(graph, _base, {:remove, ids}), do: {:ok, Overrides.remove_nodes(graph, ids)}
+
+  defp edited_by(graph, _base, {:update, id, changes}) do
+    case graph.nodes[id] do
+      %{"hidden" => false} = node ->
+        config =
+          for {key, value} <- Map.get(changes, "config", %{}),
+              Map.get(node["config"], key) != value,
+              into: %{},
+              do: {key, value}
+
+        changes =
+          changes
+          |> Map.take(["label"])
+          |> Map.reject(fn {key, value} -> node[key] == value end)
+          |> then(&if(config == %{}, do: &1, else: Map.put(&1, "config", config)))
+
+        next = Overrides.update_node(graph, id, changes)
+
+        with :ok <- NodeTypes.validate(node["type"], next.nodes[id]["config"]),
+             do: {:ok, next}
+
+      _ ->
+        {:error, %{"_tag" => "FlowNotFound", "message" => "There is no node #{id} in the flow."}}
+    end
+  end
+
+  defp edited_by(graph, _base, {:add, %{"id" => _, "type" => type} = node}) do
+    lowest =
+      for({_, %{"hidden" => false, "position" => %{"y" => y}}} <- graph.nodes, do: y)
+      |> Enum.max(fn -> -160 end)
+
+    node =
+      node
+      |> Map.take(~w(id type label config))
+      |> Map.put("position", %{"x" => 0, "y" => lowest + 160})
+
+    with :ok <- NodeTypes.validate(type, node["config"] || %{}),
+         do: {:ok, Overrides.add_node(graph, node)}
+  end
+
   # The plugin's flow `flow_id` as its plugin ships it now.
   defp shipped(flow_id) do
     case Flows.get(flow_id) do

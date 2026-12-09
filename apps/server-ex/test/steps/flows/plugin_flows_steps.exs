@@ -695,7 +695,197 @@ defmodule HalC2.Steps.Flows.PluginFlows do
     context
   end
 
+  # --- the planner's actions -----------------------------------------------------------
+  #
+  # The real package in `plugins/planner`, copied into the MC's plugins directory. Its
+  # settings page reads and writes its actions with the plugin's `settings` and
+  # `saveActions` calls; the flow `plugin:planner:actions` is where they live.
+
+  @planner Path.expand("../../../../../plugins/planner", __DIR__)
+
+  step("the planner is enabled", context, do: planner(context))
+
+  step "it has a node for each of the planner's actions", context do
+    nodes =
+      for {id, %{"hidden" => false} = node} <- graph(context).nodes, into: %{}, do: {id, node}
+
+    assert Map.keys(nodes) |> Enum.sort() == Map.keys(planner_defaults()) |> Enum.sort()
+    assert Enum.all?(Map.values(nodes), &(&1["type"] == "planner.action"))
+    context
+  end
+
+  step "the user sets the prompt of the planner's action {string} to {string}",
+       %{args: [action, prompt]} = context do
+    save_actions(context, %{"actions" => %{action => %{"prompt" => prompt}}})
+  end
+
+  step "the user changed the prompt of the planner's action {string}",
+       %{args: [action]} = context do
+    context
+    |> planner()
+    |> save_actions(%{"actions" => %{action => %{"prompt" => "Check it twice."}}})
+  end
+
+  step "the user resets the planner's action {string}", %{args: [action]} = context do
+    save_actions(context, %{"reset" => [action]})
+  end
+
+  # The page follows the planner's `plan` topic, whose actions are its action menus.
+  step "the Planner page is open", context do
+    sub = System.unique_integer([:positive])
+
+    shape = %{
+      "type" => "plugin",
+      "environment" => context.mc.environment,
+      "id" => "planner",
+      "topic" => "plan"
+    }
+
+    client = context |> World.client("page") |> Mc.sub(sub, shape)
+    context |> World.put_client("page", client) |> Map.put(:plan_sub, sub)
+  end
+
+  step "the Planner page offers the action {string}", %{args: [label]} = context do
+    offers? = fn frame ->
+      frame["t"] == "plugin" and frame["id"] == context.plan_sub and
+        Enum.any?(frame["value"]["actions"] || [], &(&1["label"] == label))
+    end
+
+    {_frame, client} = Mc.await(World.client(context, "page"), offers?, 10_000)
+    World.put_client(context, "page", client)
+  end
+
+  # The settings page shows what the node holds.
+  step "the node {string} in the flow {string} prompts {string}",
+       %{args: [node, name, prompt]} = context do
+    assert node_of(context, node, name)["config"]["prompt"] == prompt
+    assert planner_actions(context)[node]["prompt"] == prompt
+    context
+  end
+
+  step "the node {string} has the planner's prompt and records no changes",
+       %{args: [node]} = context do
+    prompt = planner_defaults()[node]["config"]["prompt"]
+    assert %{"config" => %{"prompt" => ^prompt}, "overrides" => []} = node_of(context, node)
+    assert %{"prompt" => ^prompt, "overrides" => []} = planner_actions(context)[node]
+    context
+  end
+
+  # An older planner kept its actions in its `actions` setting; the MC is down, with the
+  # planner enabled and the setting as that planner left it.
+  step "the planner's settings hold a changed prompt for the action {string}",
+       %{args: [action]} = context do
+    install_planner(context)
+    Mc.ensure(HalC2.Settings)
+    prompt = "Kept from before."
+
+    actions =
+      Map.new(planner_defaults(), fn {id, node} ->
+        config = if id == action, do: %{node["config"] | "prompt" => prompt}, else: node["config"]
+        {id, Map.put(config, "label", node["label"])}
+      end)
+
+    granted =
+      Path.join(@planner, "plugin.json")
+      |> File.read!()
+      |> JSON.decode!()
+      |> Map.fetch!("permissions")
+      |> Enum.map(& &1["id"])
+
+    config = %{"enabled" => true, "granted" => granted, "settings" => %{"actions" => actions}}
+    {settings, version} = HalC2.Settings.get()
+    plugins = Map.put(settings["plugins"] || %{}, "planner", config)
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
+
+    Map.put(context, :kept_prompt, prompt)
+  end
+
+  # In the order the application starts them: the plugins, then flows.
+  step "the MC starts with the planner enabled", context do
+    context = Fixtures.ensure(context)
+    assert %{"status" => "running"} = Fixtures.entry("planner")
+    context = ready(context)
+
+    # The boot step answers a call only once it has started the flows.
+    flows = Process.whereis(HalC2.Flows.Supervisor)
+    {_, start, _, _} = List.keyfind(Supervisor.which_children(flows), {Flows.Boot, :start}, 0)
+    :sys.get_state(start)
+
+    Map.put(context, :flow, Shipped.id("planner", "actions"))
+  end
+
+  # The planner moves the setting once its flow is there, which may be after the flows
+  # start, so this waits on the flow's stream.
+  step "the node {string} in the flow {string} has that prompt as the user's change",
+       %{args: [node, name]} = context do
+    stream = Flows.stream_id(fid(context, name))
+    :ok = Streams.watch(stream, self())
+    await_node(context, node, name, &(&1["config"]["prompt"] == context.kept_prompt))
+    Streams.Server.unsubscribe(stream, self())
+
+    assert node_of(context, node, name)["overrides"] == ["config.prompt"]
+    assert planner_actions(context)[node]["prompt"] == context.kept_prompt
+    context
+  end
+
   # --- helpers -------------------------------------------------------------------------
+
+  defp install_planner(context) do
+    dir = Path.join([context.mc.home, "plugins", "planner"])
+    File.rm_rf!(dir)
+    File.mkdir_p!(Path.dirname(dir))
+    File.cp_r!(@planner, dir)
+  end
+
+  defp planner(context) do
+    install_planner(context)
+    context = context |> ready() |> Fixtures.ensure() |> Fixtures.rescan()
+    accepted = Enum.map(Fixtures.entry("planner")["permissions"], & &1["id"])
+    context = enable(context, "planner", accepted)
+    name = Shipped.id("planner", "actions")
+    assert Flows.get(name)
+    context |> put_in([:flows, name], name) |> Map.put(:flow, name)
+  end
+
+  # The actions as the plugin's `actions` flow ships them, by node id.
+  defp planner_defaults do
+    Path.join(@planner, "flows/actions.json")
+    |> File.read!()
+    |> JSON.decode!()
+    |> Map.fetch!("nodes")
+    |> Map.new(&{&1["id"], &1})
+  end
+
+  # The actions as the planner's settings page reads them.
+  defp planner_actions(context) do
+    {reply, _} =
+      World.call(context, "plugins.call", %{
+        "id" => "planner",
+        "method" => "settings",
+        "input" => %{}
+      })
+
+    assert {:ok, %{"actions" => actions}} = reply
+    actions
+  end
+
+  defp save_actions(context, input) do
+    {_, context} =
+      World.call!(context, "plugins.call", %{
+        "id" => "planner",
+        "method" => "saveActions",
+        "input" => input
+      })
+
+    context
+  end
+
+  defp await_node(context, node, name, done?) do
+    unless done?.(node_of(context, node, name) || %{"config" => %{}}) do
+      assert_receive {:hal_c2_stream, _, _}, 15_000
+      await_node(context, node, name, done?)
+    end
+  end
 
   # Flows run on the scenario's MC, with the test node types on its catalog, before any
   # plugin starts, so enabling one makes its flows (`HalC2.Flows.Shipped.refresh/0`).

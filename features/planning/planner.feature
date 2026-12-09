@@ -340,6 +340,18 @@ Feature: Planner
       Then the save is refused saying the prompt of "Reschedule" cannot be empty
 
     @mc
+    Scenario: An action the canvas left without a prompt is shown but cannot run
+      Given the canvas clears the prompt of "Validate progress"
+      Then the Planner page offers "Validate progress" as unable to run until it has a prompt
+      And running "Validate progress" on "API" is refused saying it has no prompt
+
+    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    Scenario: An action the canvas left without a prompt cannot be picked on the Planner page
+      Given the canvas left "Reschedule" without a prompt
+      When the user opens the actions of the plan
+      Then "Reschedule" is shown but cannot be picked, saying it has no prompt
+
+    @mc
     Scenario: An action on a task with no project runs in the default project
       Given the default project of "planner" is "api"
       And the plan has "Write launch post" in no project
@@ -579,6 +591,24 @@ Feature: Planner
       Then the prompt of "Reschedule" is saved as changed and "Give feedback" as the plugin's
 
     @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    Scenario: Saving an action's label keeps the prompt the canvas changed since the settings were read
+      Given the user opens the settings of "planner"
+      When the canvas changes the prompt of "Reschedule", then the user changes its label in the settings and saves
+      Then "Reschedule" is labelled "Move it" with the canvas's prompt
+
+    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    Scenario: Changing an action's label again while its save is read back keeps the prompt the canvas changed
+      Given the user opens the settings of "planner"
+      When the canvas changes the prompt of "Reschedule", then the user changes its label and saves, then changes it again before the settings are read back
+      Then saving again labels it "Move it later" and keeps the canvas's prompt
+
+    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    Scenario: A reset made while the settings save is kept for the next save
+      Given the user opens the settings of "planner"
+      When the user resets "Reschedule", changes its prompt and saves, then resets it again before the save is answered
+      Then saving again resets "Reschedule"
+
+    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
     Scenario: What the user changes while the settings save is kept
       Given the user opens the settings of "planner"
       When the user changes the prompt of "Reschedule" and saves, then changes it again before the settings are read back
@@ -648,6 +678,14 @@ Feature: Planner
       When the user starts work on "API" and its thread start is killed
       Then the run is failed saying its thread could not start
       And "API" is not started and no thread is linked to it
+
+    @mc
+    Scenario: Work waiting its turn fails if the canvas clears its action's prompt first
+      Given "planner" runs one action at a time
+      And the user started work on "API"
+      And the user starts work on "Docs", which waits its turn
+      When the canvas clears the prompt of "Start work" and the work on "API" ends
+      Then the work on "Docs" is failed saying "Start work" has no prompt
 
     @mc
     Scenario: Work waiting its turn fails if its task is removed first

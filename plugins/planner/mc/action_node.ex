@@ -1,10 +1,11 @@
 defmodule HalC2Plugins.Planner.ActionNode do
   @moduledoc """
   The `planner.action` node: one of the planner's actions, as its `actions` flow
-  ships them (`flows/actions.json`). Its label and config are what the action's
-  label, scope, kind, apply and prompt were in the `actions` setting; the planner
-  starts it from its page and runs its thread, proposal and apply as before. As a
-  source it hands on the event it was started with and its prompt.
+  ships them (`flows/actions.json`). The flow is where the actions live: its label and
+  config are the action's label, scope, kind, apply and prompt, which the planner's
+  settings page edits too, and the planner starts it from its page and runs its
+  thread, proposal and apply. As a source it hands on the event it was started with
+  and its prompt.
   """
 
   @scopes [
@@ -16,6 +17,12 @@ defmodule HalC2Plugins.Planner.ActionNode do
     %{"value" => "propose", "label" => "Propose"},
     %{"value" => "apply", "label" => "Apply"}
   ]
+
+  @prompt "{{today}}, {{plan}}, {{items}}, {{project}} and {{item.title}}, " <>
+            "{{item.notes}}, {{item.status}}, {{item.start}}, {{item.due}}, " <>
+            "{{item.progress}}, {{item.owner}}, {{item.labels}}, {{item.issue}}, " <>
+            "{{item.pullRequests}}, {{item.subtasks}} and {{item.after}} are filled in. " <>
+            "How to report is added after it."
 
   def spec do
     %{
@@ -32,10 +39,33 @@ defmodule HalC2Plugins.Planner.ActionNode do
         %{"id" => "prompt", "label" => "Prompt", "type" => "text"}
       ],
       "config" => [
-        %{"key" => "scope", "label" => "Acts on", "type" => "choice", "options" => @scopes},
-        %{"key" => "kind", "label" => "Kind", "type" => "choice", "options" => @kinds},
-        %{"key" => "apply", "label" => "Changes", "type" => "choice", "options" => @applies},
-        %{"key" => "prompt", "label" => "Prompt", "type" => "longText"}
+        %{
+          "key" => "scope",
+          "label" => "Acts on",
+          "type" => "choice",
+          "options" => @scopes,
+          "default" => "item"
+        },
+        %{
+          "key" => "kind",
+          "label" => "Kind",
+          "type" => "choice",
+          "options" => @kinds,
+          "default" => "action"
+        },
+        %{
+          "key" => "apply",
+          "label" => "Changes",
+          "type" => "choice",
+          "options" => @applies,
+          "default" => "propose"
+        },
+        %{
+          "key" => "prompt",
+          "label" => "Prompt",
+          "type" => "longText",
+          "description" => @prompt
+        }
       ],
       "permissions" => ["threads:create", "agentTools"]
     }

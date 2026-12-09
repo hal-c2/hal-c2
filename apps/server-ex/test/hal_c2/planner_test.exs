@@ -599,23 +599,21 @@ defmodule HalC2.PlannerTest do
   describe "the actions flow" do
     @package Path.expand("../../../../plugins/planner", __DIR__)
 
-    test "the built-in actions are the flow the planner ships, and the setting defaults to them" do
+    test "the built-in actions are the flow the planner ships, and no setting holds them" do
       assert {:ok, manifest, _, _} = HalC2.Plugins.Package.read(@package)
       assert [%{"path" => path}] = manifest.package["contributes"]["flows"]
       assert {:ok, flow} = HalC2.Plugins.Package.read_flow(@package, path)
 
-      shipped =
-        Map.new(flow.nodes, fn {id, node} ->
-          assert node["type"] == "planner.action"
-          {id, Map.merge(node["config"], %{"label" => node["label"], "builtin" => true})}
-        end)
+      # The flow is the one place the actions live; the settings page edits it.
+      refute Enum.find(manifest.package["settings"], &(&1["key"] == "actions"))
 
-      default =
-        Enum.find(manifest.package["settings"], &(&1["key"] == "actions"))["default"]
+      for {_id, node} <- flow.nodes do
+        assert node["type"] == "planner.action"
+        assert is_binary(node["label"]) and node["label"] != ""
+        assert %{"scope" => _, "kind" => _, "apply" => _, "prompt" => "" <> _} = node["config"]
+      end
 
-      assert shipped == default
-
-      assert Map.keys(shipped) |> Enum.sort() ==
+      assert Map.keys(flow.nodes) |> Enum.sort() ==
                Enum.sort(~w(validate reschedule feedback breakdown status work))
     end
   end

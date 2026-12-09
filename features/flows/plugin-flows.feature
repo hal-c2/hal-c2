@@ -13,6 +13,7 @@
 #   apps/server-ex/lib/hal_c2/flows/overrides.ex (overrides, hidden, rebase, reset, conflicts)
 #   apps/server-ex/prop/hal_c2/flow_overrides_prop_test.exs (the rebase laws)
 #   plugins/planner/plugin.json, plugins/planner/mc/planner.ex (actions, @default_actions)
+#   apps/server-ex/lib/hal_c2/plugins/host.ex (watch_flow/2: a plugin hears its flow change)
 #   features/planning/planner.feature (the planner's actions, which its shipped flow keeps)
 
 Feature: Plugins made of flows, and the user's changes to them
@@ -282,8 +283,7 @@ Feature: Plugins made of flows, and the user's changes to them
       When the flow runs for pull request 7
       Then pull request 7 has the comment
 
-  # Backlog: needs the planner's settings and its flow kept as one (hal-c2/hal-c2#1932).
-  @mc @backlog @plugin-planner
+  @mc @plugin-planner
   Rule: The planner's actions are a flow it ships
 
     Scenario: The planner ships its actions as one flow
@@ -306,6 +306,15 @@ Feature: Plugins made of flows, and the user's changes to them
       Given the planner's settings hold a changed prompt for the action "validate"
       When the MC starts with the planner enabled
       Then the node "validate" in the flow "plugin:planner:actions" has that prompt as the user's change
+
+    # The MC steps prove the page's topic hears the change; no client runner
+    # renders the Planner page against the MC's flow yet.
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    Scenario: A label changed on the actions flow's canvas shows on the Planner page
+      Given the planner is enabled
+      And the Planner page is open
+      When the user renames the node "validate" in the flow "plugin:planner:actions" to "Double-check"
+      Then the Planner page offers the action "Double-check"
 
   @desktop @mobile @backlog-mobile
   Rule: The editor shows what the user changed on a plugin's flow

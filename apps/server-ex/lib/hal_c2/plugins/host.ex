@@ -50,6 +50,59 @@ defmodule HalC2.Plugins.Host do
     end
   end
 
+  @doc """
+  The visible nodes of the flow plugin `id` ships as `flow_id`
+  (`HalC2.Flows.Shipped.nodes/1`), as the user left them, by node id; an error while
+  the MC has not made the flow yet.
+  """
+  def flow_nodes(id, flow_id), do: HalC2.Flows.Shipped.nodes(HalC2.Flows.Shipped.id(id, flow_id))
+
+  @doc """
+  Changes the flow plugin `id` ships as `flow_id` as the user would on its canvas, for a
+  page of the plugin's own showing the same nodes (`HalC2.Flows.Shipped.edit/2`). Each
+  change is the user's override of the plugin's flow; a node it adds is of one of the
+  plugin's own node types. `edits` may be a function of the flow's nodes, as
+  `flow_nodes/2` gives them, answering the edits in the same write.
+  """
+  def edit_flow(id, flow_id, edits) when is_list(edits),
+    do: edit_flow(id, flow_id, fn _nodes -> edits end)
+
+  def edit_flow(id, flow_id, fun) when is_function(fun, 1) do
+    HalC2.Flows.Shipped.edit(HalC2.Flows.Shipped.id(id, flow_id), fn nodes ->
+      case fun.(nodes) do
+        edits when is_list(edits) ->
+          if Enum.all?(edits, &own_type?(id, &1)),
+            do: edits,
+            else: {:error, "A plugin adds only nodes of its own types to its flows."}
+
+        error ->
+          error
+      end
+    end)
+  end
+
+  @doc """
+  Sends the caller `{:hal_c2_stream, "flow:plugin:<id>:<flowId>", {:changed, seq}}`
+  after every write to the flow plugin `id` ships as `flow_id`, the one that first
+  makes it included, whether the plugin, the canvas or the plugin's own page wrote it
+  (`HalC2.Streams.watch/2`, which sends `{:live, seq}` first). Watch first, then read
+  `flow_nodes/2`: a change in between comes again. Returns `{:ok, ref}`, a monitor of
+  the flow's stream: the watch ends with the stream, and its `:DOWN` is the cue to
+  watch again.
+  """
+  def watch_flow(id, flow_id) do
+    stream = HalC2.Flows.stream_id(HalC2.Flows.Shipped.id(id, flow_id))
+
+    HalC2.Streams.with_server(stream, fn server ->
+      # A stream that stopped in between is watched again on the monitor's `:DOWN`.
+      :ok = HalC2.Streams.watch(stream, self())
+      {:ok, Process.monitor(server)}
+    end)
+  end
+
+  defp own_type?(id, {:add, %{"type" => type}}), do: String.starts_with?(type, id <> ".")
+  defp own_type?(_id, _edit), do: true
+
   @doc "A directory that is the plugin's own, kept across restarts and updates."
   def data_dir(id) do
     dir = Path.join([HalC2.Paths.data_dir(), "plugin-data", id])

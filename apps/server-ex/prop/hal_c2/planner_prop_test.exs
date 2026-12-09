@@ -4080,7 +4080,9 @@ defmodule HalC2.PlannerPropTest do
       {Registry, keys: :unique, name: HalC2.Vcs.Registry},
       {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one},
       HalC2.PullRequests.Refreshes,
-      HalC2.Plugins
+      HalC2.Plugins,
+      # The planner's actions are its `actions` flow.
+      HalC2.Flows.Supervisor
     ])
 
     :sys.get_state(HalC2.Plugins)
@@ -4129,10 +4131,17 @@ defmodule HalC2.PlannerPropTest do
           "sync" => "twoWay",
           "repositories" => [@repository],
           "board" => @board,
-          "targetField" => "Target date",
-          "actions" => @actions
+          "targetField" => "Target date"
         }
       })
+
+    # The case's actions, saved as the settings page saves them: to the planner's flow.
+    {:ok, _} =
+      HalC2.Plugins.handle(
+        "call",
+        %{"id" => @id, "method" => "saveActions", "input" => %{"actions" => @actions}},
+        :all
+      )
 
     for topic <- ~w(plan runs) do
       {:ok, last} = HalC2.Plugins.subscribe_topic(self(), @id, topic)

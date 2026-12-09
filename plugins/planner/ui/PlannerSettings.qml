@@ -9,7 +9,9 @@ import HalC2.Bricks
 // and repositories, the plugin's own actions and the Slack channels come from the
 // plugin's `settings` call; the GitHub boards and their date fields come later from
 // `boards` and `boardFields`, which wait on gh. Everything is saved together, and
-// what the plugin refuses stays unsaved with its reason.
+// what the plugin refuses stays unsaved with its reason. The actions are the nodes
+// of the plugin's `actions` flow: they save through `saveActions`, a changed field
+// is the user's change to its node, and a reset resets the node.
 ColumnLayout {
     id: settings
 
@@ -23,6 +25,8 @@ ColumnLayout {
     property var offered: []
     // The plugin's own actions, by id, to reset a prompt to.
     property var defaultActions: ({})
+    // The plugin's actions reset since the settings were read, to reset on save.
+    property var resets: []
     property var slackChannels: []
     property bool slackConnected: false
     // The open GitHub boards of the projects' owners, why some could not be listed,
@@ -76,11 +80,15 @@ ColumnLayout {
             }
             const edits = {};
             for (const key in sent ? settings.values : {}) {
-                if (JSON.stringify(settings.values[key]) !== JSON.stringify(sent[key]))
+                if (key !== "actions" && JSON.stringify(settings.values[key]) !== JSON.stringify(sent[key]))
                     edits[key] = settings.values[key];
             }
+            // A reset made since the save stays only beside a change of its action
+            // still to save, so none waits unseen for an unrelated save.
+            const resets = !sent ? [] : settings.resets.filter(id => JSON.stringify(settings.values.actions?.[id]) !== JSON.stringify(sent.actions?.[id]));
+            const actions = sent ? settings.rebaseActions(sent.actions ?? {}, settings.values.actions ?? {}, result.actions ?? {}, resets) : null;
             settings.problem = "";
-            settings.saved = result.settings ?? {};
+            settings.saved = Object.assign({}, result.settings ?? {}, { actions: result.actions ?? {} });
             settings.providers = result.providers ?? [];
             settings.projects = result.projects ?? [];
             settings.offered = result.repositories ?? [];
@@ -91,7 +99,40 @@ ColumnLayout {
             settings.reset();
             for (const key in edits)
                 settings.set(key, edits[key]);
+            if (actions !== null && JSON.stringify(actions) !== JSON.stringify(settings.saved.actions))
+                settings.set("actions", actions);
+            settings.resets = resets;
         });
+    }
+
+    // The actions `read` back with what the user changed since `sent` on top, field by
+    // field, so what the canvas changed meanwhile stays unless the user changed that
+    // field too. An action added or reset since is kept whole, and one removed since
+    // stays removed.
+    function rebaseActions(sent, now, read, resets) {
+        const next = Object.assign({}, read);
+        for (const id in sent) {
+            if (now[id] === undefined)
+                delete next[id];
+        }
+        for (const id in now) {
+            if (sent[id] === undefined || resets.includes(id)) {
+                next[id] = now[id];
+                continue;
+            }
+            const fields = Object.keys(Object.assign({}, sent[id], now[id])).filter(key => JSON.stringify(now[id][key]) !== JSON.stringify(sent[id][key]));
+            if (fields.length === 0)
+                continue;
+            const action = Object.assign({}, read[id] ?? sent[id]);
+            for (const key of fields) {
+                if (now[id][key] === undefined)
+                    delete action[key];
+                else
+                    action[key] = now[id][key];
+            }
+            next[id] = action;
+        }
+        return next;
     }
 
     function listBoards() {
@@ -122,6 +163,7 @@ ColumnLayout {
 
     function reset() {
         settings.values = Object.assign({}, settings.saved);
+        settings.resets = [];
         settings.dirty = false;
         settings.refusal = "";
     }
@@ -156,9 +198,23 @@ ColumnLayout {
         settings.set("actions", next);
     }
 
-    // Returns a built-in action's prompt to the plugin's, in the unsaved form.
+    // Returns a built-in action to the plugin's, in the unsaved form; saving resets
+    // its node, so what the user changed on the canvas goes too.
     function resetPrompt(id) {
-        settings.setAction(id, "prompt", settings.defaultActions[id]?.prompt ?? "");
+        const plugin = settings.defaultActions[id];
+        if (plugin === undefined)
+            return;
+        settings.setAction(id, "", Object.assign({}, plugin, { builtin: true, overrides: [] }));
+        if (!settings.resets.includes(id))
+            settings.resets = settings.resets.concat([id]);
+    }
+
+    // Whether action `id` is still the plugin's: no field differs from it and its
+    // node records no change.
+    function asShipped(id) {
+        const action = settings.actions[id] ?? {};
+        const plugin = settings.defaultActions[id] ?? {};
+        return ["label", "scope", "kind", "apply", "prompt"].every(key => action[key] === plugin[key]) && (action.overrides ?? []).length === 0;
     }
 
     function addAction() {
@@ -189,20 +245,72 @@ ColumnLayout {
         return changed;
     }
 
+    // The fields of `action` to send: all of a new or reset one, and of another only
+    // those changed from `before`, as the settings were read, so what the canvas
+    // changed since stays. Null when none changed.
+    function actionChanges(action, before, reset) {
+        if (before === undefined || reset)
+            return action;
+        const changed = {};
+        for (const key of ["label", "scope", "kind", "apply", "prompt"]) {
+            if (JSON.stringify(action[key]) !== JSON.stringify(before[key]))
+                changed[key] = action[key];
+        }
+        return Object.keys(changed).length === 0 ? null : changed;
+    }
+
     // The form stays editable while it saves; the read-back keeps what was typed since.
+    // The actions save first, then the other settings; what took stays saved when the
+    // rest is refused.
     function save(values) {
         const sent = Object.assign({}, settings.values);
+        const rest = Object.assign({}, values);
+        delete rest.actions;
+        // The resets this save sends; one made while it saves waits for the next.
+        const resets = settings.resets;
+        settings.resets = [];
+        const actions = {};
+        const before = settings.saved.actions ?? {};
+        for (const id in values.actions ?? {}) {
+            const changed = settings.actionChanges(values.actions[id], before[id], resets.includes(id));
+            if (changed !== null)
+                actions[id] = changed;
+        }
+        for (const id in values.actions === undefined ? {} : before) {
+            if (values.actions[id] === undefined)
+                actions[id] = null;
+        }
         settings.saving = true;
         settings.refusal = "";
-        settings.plugin.saveSettings(values, (result, error) => {
-            if (error) {
-                settings.saving = false;
-                settings.refusal = error;
-            } else {
-                // What took is the baseline until the read-back lands, and if it fails.
-                settings.saved = Object.assign({}, settings.saved, values);
+        const refused = error => {
+            settings.saving = false;
+            settings.refusal = error;
+        };
+        // Refused, the resets it sent are still to make.
+        const actionsRefused = error => {
+            settings.resets = resets.concat(settings.resets.filter(id => !resets.includes(id)));
+            refused(error);
+        };
+        // What took is the baseline until the read-back lands, and if it fails.
+        const saveRest = () => {
+            if (Object.keys(rest).length === 0) {
                 settings.load(sent);
+                return;
             }
+            settings.plugin.saveSettings(rest, (result, error) => {
+                if (error)
+                    return refused(error);
+                settings.saved = Object.assign({}, settings.saved, rest);
+                settings.load(sent);
+            });
+        };
+        if (Object.keys(actions).length === 0 && resets.length === 0)
+            return saveRest();
+        settings.plugin.call("saveActions", { actions: actions, reset: resets }, (result, error) => {
+            if (error)
+                return actionsRefused(error);
+            settings.saved = Object.assign({}, settings.saved, { actions: sent.actions });
+            saveRest();
         });
     }
 
@@ -543,7 +651,7 @@ ColumnLayout {
                             color: settings.muted
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.type.meta.size
-                            text: card.builtin && card.action.prompt !== settings.defaultActions[card.modelData]?.prompt ? qsTr("Changed from the plugin's prompt.") : ""
+                            text: !card.builtin ? "" : card.action.prompt !== settings.defaultActions[card.modelData]?.prompt ? qsTr("Changed from the plugin's prompt.") : settings.asShipped(card.modelData) ? "" : qsTr("Changed from the plugin's action.")
                         }
 
                         Item {
@@ -554,9 +662,9 @@ ColumnLayout {
                             objectName: "plannerActionReset:" + card.modelData
                             visible: card.builtin
                             iconName: "undo-2"
-                            enabled: card.action.prompt !== settings.defaultActions[card.modelData]?.prompt
-                            text: qsTr("Reset to the plugin's prompt")
-                            Accessible.name: qsTr("Reset %1 to the plugin's prompt").arg(card.action.label || card.modelData)
+                            enabled: !settings.asShipped(card.modelData)
+                            text: qsTr("Reset to the plugin's action")
+                            Accessible.name: qsTr("Reset %1 to the plugin's action").arg(card.action.label || card.modelData)
                             onClicked: settings.resetPrompt(card.modelData)
                         }
                     }

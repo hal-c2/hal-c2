@@ -29,13 +29,16 @@ defmodule HalC2.Steps.Planning.Planner do
   @package Path.expand("../../../../../plugins/planner", __DIR__)
   @gate " answer from gate"
   @today "2026-10-15"
+  # The plugin's actions, as its `actions` flow ships them.
   @defaults @package
-            |> Path.join("plugin.json")
+            |> Path.join("flows/actions.json")
             |> File.read!()
             |> JSON.decode!()
-            |> Map.fetch!("settings")
-            |> Enum.find(&(&1["key"] == "actions"))
-            |> Map.fetch!("default")
+            |> Map.fetch!("nodes")
+            |> Map.new(fn node ->
+              {node["id"],
+               Map.merge(node["config"], %{"label" => node["label"], "builtin" => true})}
+            end)
   @samples %{
     "Schema" => {"2026-10-19", "2026-10-23"},
     "API" => {"2026-10-21", "2026-10-30"},
@@ -59,6 +62,8 @@ defmodule HalC2.Steps.Planning.Planner do
 
     World.worktree_services()
     Mc.ensure(HalC2.Mcp)
+    # The actions are the plugin's `actions` flow, made as the plugin is enabled.
+    Mc.ensure(HalC2.Flows.Supervisor)
     accepted = Enum.map(Fixtures.entry(@id)["permissions"], & &1["id"])
 
     {_, context} =
@@ -76,12 +81,8 @@ defmodule HalC2.Steps.Planning.Planner do
       older_prs: 0,
       watched: %{}
     })
-    |> save(%{
-      "provider" => "codex",
-      "model" => "fake/one",
-      "pollMinutes" => 60,
-      "actions" => actions
-    })
+    |> save(%{"provider" => "codex", "model" => "fake/one", "pollMinutes" => 60})
+    |> save_actions(actions)
     |> watch("plan", "plan")
     |> watch("runs", "runs")
   end
@@ -511,7 +512,7 @@ defmodule HalC2.Steps.Planning.Planner do
 
   step "the actions {string}, {string}, {string}, {string}, {string} and {string} are there, each with its prompt",
        %{args: labels} = context do
-    actions = Map.values(context.settings["settings"]["actions"])
+    actions = Map.values(context.settings["actions"])
     assert Enum.sort(Enum.map(actions, & &1["label"])) == Enum.sort(labels)
     assert Enum.all?(actions, &(String.trim(&1["prompt"]) != ""))
 
@@ -595,9 +596,10 @@ defmodule HalC2.Steps.Planning.Planner do
   end
 
   step "the user resets the prompt of {string}", %{args: [label]} = context do
-    {reply, context} = plugin(context, "settings", %{})
-    assert {:ok, %{"defaultActions" => defaults}} = reply
-    set_prompt(context, label, defaults[action_id(context, label)]["prompt"])
+    id = action_id(context, label)
+    {reply, context} = plugin(context, "saveActions", %{"reset" => [id]})
+    assert {:ok, _} = reply
+    put_in(context.actions[id], @defaults[id])
   end
 
   step "the next run of {string} uses the plugin's prompt", %{args: [label]} = context do
@@ -613,12 +615,7 @@ defmodule HalC2.Steps.Planning.Planner do
     id = action_id(context, label)
     actions = put_in(context.actions, [id, "prompt"], "")
 
-    {reply, context} =
-      World.call(context, "plugins.saveSettings", %{
-        "id" => @id,
-        "settings" => %{"actions" => actions}
-      })
-
+    {reply, context} = plugin(context, "saveActions", %{"actions" => fields(actions)})
     Map.put(context, :reply, reply)
   end
 
@@ -627,8 +624,7 @@ defmodule HalC2.Steps.Planning.Planner do
     assert {:error, _, _} = context.reply
     assert inspect(context.reply) =~ "the prompt of #{label} cannot be empty"
 
-    assert String.trim(plan_settings(context)["actions"][action_id(context, label)]["prompt"]) !=
-             ""
+    assert String.trim(shown_actions(context)[action_id(context, label)]["prompt"]) != ""
 
     context
   end
@@ -1205,6 +1201,47 @@ defmodule HalC2.Steps.Planning.Planner do
     {run, context} = await_run(%{context | run: context.queued}, &(&1["status"] == "failed"))
     assert run["error"] =~ "task was removed"
     assert run["threadId"] == nil
+    context
+  end
+
+  step "the canvas clears the prompt of {string}", %{args: [label]} = context do
+    clear_prompt(context, label)
+  end
+
+  step "the canvas clears the prompt of {string} and the work on {string} ends",
+       %{args: [label, _]} = context do
+    context |> clear_prompt(label) |> end_turns()
+  end
+
+  step "the Planner page offers {string} as unable to run until it has a prompt",
+       %{args: [label]} = context do
+    id = action_id(context, label)
+    shown = Enum.find(plan!(context)["actions"], &(&1["id"] == id))
+    assert shown["problem"] =~ "#{label} has no prompt"
+    context
+  end
+
+  step "running {string} on {string} is refused saying it has no prompt",
+       %{args: [label, title]} = context do
+    context = ensure(context, title)
+
+    {reply, context} =
+      plugin(context, "run", %{
+        "action" => action_id(context, label),
+        "itemIds" => [item!(context, title)["id"]]
+      })
+
+    assert {:error, _, _} = reply
+    assert inspect(reply) =~ "#{label} has no prompt"
+    context
+  end
+
+  step "the work on {string} is failed saying {string} has no prompt",
+       %{args: [_, label]} = context do
+    {run, context} = await_run(%{context | run: context.queued}, &(&1["status"] == "failed"))
+    assert run["error"] =~ "#{label} has no prompt"
+    # Failed before its thread was asked for: no agent started, told nothing.
+    assert thread(run["threadId"]) == nil
     context
   end
 
@@ -4075,8 +4112,24 @@ defmodule HalC2.Steps.Planning.Planner do
     context
   end
 
-  defp save_actions(context, actions),
-    do: context |> save(%{"actions" => actions}) |> Map.put(:actions, actions)
+  # Saves the actions as the settings page does, each its fields; one of the user's left
+  # out is removed.
+  defp save_actions(context, actions) do
+    gone =
+      for id <- Map.keys(shown_actions(context)),
+          not is_map_key(actions, id),
+          into: %{},
+          do: {id, nil}
+
+    {reply, context} =
+      plugin(context, "saveActions", %{"actions" => Map.merge(gone, fields(actions))})
+
+    assert {:ok, _} = reply
+    Map.put(context, :actions, actions)
+  end
+
+  defp fields(actions),
+    do: Map.new(actions, fn {id, a} -> {id, Map.take(a, ~w(label scope kind apply prompt))} end)
 
   defp set_prompt(context, label, prompt),
     do:
@@ -4085,12 +4138,33 @@ defmodule HalC2.Steps.Planning.Planner do
         put_in(context.actions, [action_id(context, label), "prompt"], prompt)
       )
 
+  # Clears the prompt of action `label` on the actions flow's canvas, which checks
+  # nothing of it, and waits until the planner has read it.
+  defp clear_prompt(context, label) do
+    id = action_id(context, label)
+
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => HalC2.Flows.Shipped.id(@id, "actions"),
+        "nodeId" => id,
+        "config" => %{"prompt" => ""}
+      })
+
+    {_, context} =
+      await_topic(context, "plan", fn plan ->
+        Enum.find(plan["actions"], &(&1["id"] == id and is_binary(&1["problem"])))
+      end)
+
+    put_in(context.actions[id]["prompt"], "")
+  end
+
   defp gated(action, prompt), do: Map.put(action, "prompt", prompt <> @gate)
 
-  defp plan_settings(context) do
+  # The actions as the settings page reads them.
+  defp shown_actions(context) do
     {reply, _} = plugin(context, "settings", %{})
-    assert {:ok, %{"settings" => settings}} = reply
-    settings
+    assert {:ok, %{"actions" => actions}} = reply
+    actions
   end
 
   defp slash(context, text) do

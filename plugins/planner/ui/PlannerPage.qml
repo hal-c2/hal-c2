@@ -856,7 +856,9 @@ Item {
 
                                     objectName: "plannerAction:" + modelData.id
                                     text: modelData.label
-                                    detail: modelData.apply === "apply" ? qsTr("applies its changes") : ""
+                                    // One the MC cannot run, such as one left without a prompt, says why.
+                                    enabled: !modelData.problem
+                                    detail: modelData.problem ?? (modelData.apply === "apply" ? qsTr("applies its changes") : "")
                                     onTriggered: page.runAction(modelData.id, [])
                                 }
 
@@ -1881,7 +1883,8 @@ Item {
 
                                 objectName: "plannerItemAction:" + modelData.id
                                 text: modelData.label
-                                enabled: page.busy === 0
+                                enabled: page.busy === 0 && !modelData.problem
+                                toolTip: modelData.problem ?? ""
                                 onClicked: page.runAction(modelData.id, [itemColumn.item.id])
                             }
                         }
