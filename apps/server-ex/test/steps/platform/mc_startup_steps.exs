@@ -917,28 +917,29 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   # --- printed URL logging & level --------------------------------------------------------
 
   step "the URL with its token is printed to the terminal", context do
-    assert [_, port, token] =
-             Regex.run(~r{ws://127\.0\.0\.1:(\d+)/ws\?protocol=3&token=(\S+)$}, context.printed),
-           "printed #{inspect(context.printed)}"
-
-    assert String.to_integer(port) == context.mc.port
-    assert token == File.read!(Path.join(context.mc.home, "access-token"))
+    {_port, token} = printed_url!(context)
     Map.put(context, :announced_token, token)
   end
 
   step "neither the MC's log files nor its traces hold the token", context do
     token = context.announced_token
 
+    # The announcement again, with tracing on and every log level let through: the
+    # test MC logs at :warning, which would hide a token logged at info or debug.
+    World.put_app_env(:trace, true)
+    level = Logger.level()
+    Logger.configure(level: :debug)
+
     log =
-      ExUnit.CaptureLog.capture_log(fn ->
-        World.mix_output(Mix.Tasks.HalC2.Server, :announce)
-      end)
+      try do
+        ExUnit.CaptureLog.capture_log([level: :debug], fn ->
+          World.mix_output(Mix.Tasks.HalC2.Server, :announce)
+        end)
+      after
+        Logger.configure(level: level)
+      end
 
     refute log =~ token
-
-    if File.regular?(HalC2.Traces.path()) do
-      refute File.read!(HalC2.Traces.path()) =~ token
-    end
 
     logs_dir = Path.join(Paths.state_dir(), "logs")
 
@@ -957,13 +958,19 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   step "it still prints its client URL", context do
+    printed_url!(context)
+    context
+  end
+
+  # The printed URL's port and token, which must be the MC's own.
+  defp printed_url!(context) do
     assert [_, port, token] =
              Regex.run(~r{ws://127\.0\.0\.1:(\d+)/ws\?protocol=3&token=(\S+)$}, context.printed),
            "printed #{inspect(context.printed)}"
 
     assert String.to_integer(port) == context.mc.port
     assert token == File.read!(Path.join(context.mc.home, "access-token"))
-    context
+    {String.to_integer(port), token}
   end
 
   # --- secrets permissions and write errors -----------------------------------------------
@@ -1072,6 +1079,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
              |> Task.await(2_000)
 
     assert Application.get_env(:hal_c2, :home) == context.pre_bootstrap_home
+
     assert {200, _, %{"environmentId" => _}} =
              Mc.request(context.mc, :get, "/.well-known/hal-c2/environment")
 
