@@ -10,10 +10,42 @@ defmodule HalC2.Flows.ProposalTest do
   # Every wait is for a patch on the flow's stream; this only bounds a failing test.
   @wait 10_000
 
+  # Tells the test what value it was given.
+  defmodule Probe do
+    @moduledoc false
+    @behaviour HalC2.Flows.NodeType
+    import HalC2.Flows.NodeType
+
+    @impl true
+    def spec do
+      spec(%{
+        "type" => "test.probe",
+        "label" => "Probe",
+        "description" => "Says what it got.",
+        "category" => "effect",
+        "role" => "sink",
+        "inputs" => [input("value", "Value", "any")],
+        "outputs" => [],
+        "config" => []
+      })
+    end
+
+    @impl true
+    def run(inputs, _config, _ctx) do
+      send(Application.get_env(:hal_c2, :flow_test_probe), {:probed, inputs["value"]})
+      {:ok, %{}}
+    end
+  end
+
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
-    Application.put_env(:hal_c2, :flow_node_types, HalC2.Test.FlowNodes.modules())
-    on_exit(fn -> Application.delete_env(:hal_c2, :flow_node_types) end)
+    Application.put_env(:hal_c2, :flow_node_types, HalC2.Test.FlowNodes.modules() ++ [Probe])
+    Application.put_env(:hal_c2, :flow_test_probe, self())
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :flow_node_types)
+      Application.delete_env(:hal_c2, :flow_test_probe)
+    end)
 
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(Streams)
@@ -180,6 +212,97 @@ defmodule HalC2.Flows.ProposalTest do
     run = ended(flow.flow, run_id)
     assert run["status"] == "completed"
     assert run["nodes"][flow.approved]["status"] == "completed"
+  end
+
+  # Regression guard: a resumed run walked the flow as it was then, so a proposal set
+  # to apply while it waited approved without reading the rejection recorded meanwhile.
+  test "a decision recorded while the MC was down stands, whatever the proposal was set to since" do
+    flow = branching()
+    run_id = waiting(flow)
+
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => flow.flow,
+               "nodeId" => flow.proposal,
+               "config" => %{"apply" => true}
+             })
+
+    :ok = stop_supervised(Flows.Supervisor)
+    assert {:ok, _} = Run.decide(flow.flow, run_id, flow.proposal, "rejected")
+    start_supervised!(Flows.Supervisor)
+
+    run = ended(flow.flow, run_id)
+    assert run["nodes"][flow.proposal]["decision"] == "rejected"
+    assert run["nodes"][flow.rejected]["status"] == "completed"
+    assert run["nodes"][flow.approved]["status"] == "skipped"
+  end
+
+  # Regression guard: a resumed run read its values back from what `flow.run.value`
+  # keeps, each cut to 256 KiB, so a large value went on as a cut string.
+  test "a resumed run goes on with its values whole, however large" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Large")
+    trigger = node(flow_id, "trigger.manual")
+    proposal = node(flow_id, "proposal")
+    probe = node(flow_id, "test.probe")
+    wire(flow_id, trigger, "event", proposal, "value")
+    wire(flow_id, proposal, "approved", probe, "value")
+
+    event = %{"body" => String.duplicate("ab\"c", 100_000), "count" => 3}
+    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => event})
+    await(flow_id, run_id, &Run.proposal_waits?/1)
+
+    :ok = stop_supervised(Flows.Supervisor)
+    assert {:ok, _} = Run.decide(flow_id, run_id, proposal, "approved")
+    start_supervised!(Flows.Supervisor)
+
+    assert ended(flow_id, run_id)["status"] == "completed"
+    assert_received {:probed, ^event}
+  end
+
+  # Regression guard: with no Live (an off flow's, gone while its run waited), a cancel
+  # answered ok and changed nothing, so the next boot or decision took the run up again.
+  test "a run waiting on a proposal, cancelled while its flow has no Live, stays cancelled" do
+    flow = branching()
+    run_id = waiting(flow)
+
+    [{live, _}] = Registry.lookup(Flows.Registry, flow.flow)
+    ref = Process.monitor(live)
+    Process.exit(live, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, _}, @wait
+
+    assert {:ok, %{}} = Flows.cancel_run(%{"flowId" => flow.flow, "runId" => run_id})
+    assert ended(flow.flow, run_id)["status"] == "cancelled"
+
+    assert {:error, _} = decide(flow, run_id, "approved")
+    :ok = stop_supervised(Flows.Supervisor)
+    start_supervised!(Flows.Supervisor)
+    booted()
+
+    run = StreamState.get(Streams.state(Flows.stream_id(flow.flow)), "flowRun")[run_id]
+    assert run["status"] == "cancelled"
+    assert run["nodes"][flow.approved]["status"] == "skipped"
+    assert Registry.lookup(Flows.Registry, flow.flow) == []
+  end
+
+  # Regression guard: a decision is kept before the flow's Live starts, so a Live that
+  # cannot start must not turn the kept decision into an error.
+  test "a decision is answered ok though the flow's Live cannot start" do
+    flow = branching()
+    run_id = waiting(flow)
+
+    [{live, _}] = Registry.lookup(Flows.Registry, flow.flow)
+    ref = Process.monitor(live)
+    Process.exit(live, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, _}, @wait
+
+    # Lives cannot start while their supervisor is gone.
+    :ok = Supervisor.terminate_child(Flows.Supervisor, Flows.Lives)
+
+    assert {:ok, %{}} = decide(flow, run_id, "approved")
+
+    assert StreamState.get(Streams.state(Flows.stream_id(flow.flow)), "flowRun")[run_id][
+             "nodes"
+           ][flow.proposal]["decision"] == "approved"
   end
 
   # Once the flows' boot step has started the flows it starts: it does so in a continue,

@@ -168,7 +168,10 @@ defmodule HalC2.Flows.Nodes.Lock do
   Lets one run at a time through per key: the run that took the key holds it until it
   ends, however it ends, and another run reaching a lock on that key, in this flow or
   any other on this MC, waits until then, shown waiting. The key is the `key`
-  template filled from the value (`{{number}}`), and the value goes on as it came.
+  template filled from the value (`issue-{{number}}`), and the value goes on as it
+  came. The key has no default: one shared by every run on the MC is never what was
+  meant, so a blank key is refused as it is saved, and a lock just added, with none
+  yet, fails as it runs.
 
   The holder is the process the node runs in: the run's (`HalC2.Flows.Run`), or an
   item's under a for each, which then holds the key for that item. Keys live in a
@@ -200,16 +203,35 @@ defmodule HalC2.Flows.Nodes.Lock do
   end
 
   @impl true
-  def run(inputs, config, ctx) do
-    case String.trim(Template.render(text(config, "key", "{{value}}"), inputs["value"])) do
-      "" ->
-        {:error, "The lock's key came out empty."}
-
-      key ->
-        hold(key, ctx.waiting)
-        {:ok, %{"value" => inputs["value"], "key" => key}}
+  def validate(config) do
+    case config["key"] do
+      nil -> :ok
+      key when is_binary(key) -> if blank?(key), do: {:error, no_key()}, else: :ok
+      _ -> {:error, "The lock's key is text, such as issue-{{number}}."}
     end
   end
+
+  @impl true
+  def run(inputs, config, ctx) do
+    with key when is_binary(key) <- config["key"],
+         false <- blank?(key) do
+      case String.trim(Template.render(key, inputs["value"])) do
+        "" ->
+          {:error, "The lock's key came out empty."}
+
+        key ->
+          hold(key, ctx.waiting)
+          {:ok, %{"value" => inputs["value"], "key" => key}}
+      end
+    else
+      _ -> {:error, no_key()}
+    end
+  end
+
+  defp blank?(key), do: String.trim(key) == ""
+
+  defp no_key,
+    do: "The lock needs a key that says what runs share it by, such as issue-{{number}}."
 
   @doc """
   Takes `key` for the calling process, waiting while another holds it; `waiting` is

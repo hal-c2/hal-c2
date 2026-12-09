@@ -29,7 +29,11 @@ defmodule HalC2.Flows.Run do
   A run waiting on a proposal (`HalC2.Flows.Nodes.Proposal`) is the one run a restart
   does not end: its receipt names the node and what it proposes, and the flow's next
   `Live` takes it up again with `resume/2`, which walks on from where it stood, holding
-  again the keys its locks took (`HalC2.Flows.Nodes.Lock`).
+  again the keys its locks took (`HalC2.Flows.Nodes.Lock`). As it starts to wait, the
+  run keeps the graph it started with and its outputs whole
+  (`HalC2.Flows.State.put_checkpoint/3`), so the resumed walk is the one it would have
+  been: an edit to the flow meanwhile, a proposal set to apply among them, changes
+  nothing, and no value comes back cut as `flow.run.value` shows it.
   """
 
   alias HalC2.Flows
@@ -115,6 +119,7 @@ defmodule HalC2.Flows.Run do
         }
       end)
 
+    State.drop_checkpoint(flow_id, run_id)
     {ended, walked.answer}
   end
 
@@ -126,12 +131,12 @@ defmodule HalC2.Flows.Run do
   """
   def resume(flow_id, run_id) do
     Registry.register(HalC2.Flows.Registry, {:run, flow_id}, run_id)
-    graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
 
     case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
       %{"trigger" => %{"nodeId" => fired}} = run ->
-        walked = settled(flow_id, run, graph, walk(flow_id, Graph.order(graph)))
-        hold_again(graph, walked)
+        {graph, walk, outputs} = restore(flow_id, run_id)
+        walked = settled(run, graph, outputs, walk)
+        hold_again(flow_id, run_id, graph, walked)
         walk_on(flow_id, run_id, graph, {fired, nil}, walked)
 
       _ ->
@@ -139,10 +144,29 @@ defmodule HalC2.Flows.Run do
     end
   end
 
-  # What the run's nodes did before it stopped, as a walk: outputs from the run's file.
-  defp settled(flow_id, run, graph, walk) do
-    kept = State.outputs(flow_id, run["id"])
+  # The graph the run started with, its walk and its nodes' outputs, from its
+  # checkpoint. A run that waited before runs kept one walks the flow as it is now,
+  # with the outputs its file kept.
+  defp restore(flow_id, run_id) do
+    case State.checkpoint(flow_id, run_id) do
+      %{"graph" => %{"nodes" => nodes, "edges" => edges}, "outputs" => outputs} = kept ->
+        graph = Graph.new(nodes, edges)
+        {graph, %{walk(flow_id, Graph.order(graph)) | owner: kept["owner"]}, outputs}
 
+      _ ->
+        graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
+
+        outputs =
+          Map.new(State.outputs(flow_id, run_id), fn {id, ports} ->
+            {id, Map.new(ports, fn {port, typed} -> {port, typed["value"]} end)}
+          end)
+
+        {graph, walk(flow_id, Graph.order(graph)), outputs}
+    end
+  end
+
+  # What the run's nodes did before it stopped, as a walk.
+  defp settled(run, graph, kept, walk) do
     for {id, %{"status" => status} = entry} <- run["nodes"] || %{},
         Map.has_key?(graph.nodes, id),
         status in ~w(completed skipped failed),
@@ -152,8 +176,7 @@ defmodule HalC2.Flows.Run do
 
         case status do
           "completed" ->
-            outputs = Map.new(kept[id] || %{}, fn {port, typed} -> {port, typed["value"]} end)
-            %{acc | outputs: Map.put(acc.outputs, id, outputs)}
+            %{acc | outputs: Map.put(acc.outputs, id, kept[id] || %{})}
 
           "failed" ->
             %{acc | failure: acc.failure || "#{label(graph.nodes[id])}: #{entry["error"]}"}
@@ -165,13 +188,21 @@ defmodule HalC2.Flows.Run do
   end
 
   # The keys the run's locks took before it stopped, taken again: a restart let them go.
-  defp hold_again(graph, walked) do
+  # A lock that finds its key held meanwhile shows waiting, as it did the first time,
+  # and completed again once it holds it.
+  defp hold_again(flow_id, run_id, graph, walked) do
     for {id, "completed"} <- walked.status,
         graph.nodes[id]["type"] == "lock",
         key = walked.outputs[id]["key"],
-        is_binary(key),
-        do: Nodes.Lock.hold(key)
+        is_binary(key) do
+      Nodes.Lock.hold(key, waiting(flow_id, run_id, id))
+      set_node(flow_id, run_id, id, %{"status" => "completed"})
+    end
   end
+
+  # Shows the node, and its run, waiting on something outside the MC.
+  defp waiting(flow_id, run_id, id),
+    do: fn -> set_node(flow_id, run_id, id, %{"status" => "waiting"}, "waiting") end
 
   @doc """
   Whether `run` waits on a proposal a person has to decide: the run waits, and its
@@ -245,7 +276,7 @@ defmodule HalC2.Flows.Run do
             {e["to"]["port"], get_in(acc.outputs, [e["from"]["nodeId"], e["from"]["port"]])}
           end)
 
-        run_node(flow_id, run_id, node, spec, inputs, payload, acc)
+        run_node(flow_id, run_id, graph, node, spec, inputs, payload, acc)
     end
   end
 
@@ -259,7 +290,7 @@ defmodule HalC2.Flows.Run do
          not NodeTypes.branches?(graph.nodes[from]["type"]))
   end
 
-  defp run_node(flow_id, run_id, node, spec, inputs, payload, acc) do
+  defp run_node(flow_id, run_id, graph, node, spec, inputs, payload, acc) do
     id = node["id"]
     start_node(flow_id, run_id, id)
 
@@ -269,8 +300,8 @@ defmodule HalC2.Flows.Run do
       node_id: id,
       owner: acc.owner,
       trigger: if(spec["role"] == "source", do: payload),
-      waiting: fn -> set_node(flow_id, run_id, id, %{"status" => "waiting"}, "waiting") end,
-      propose: fn text -> propose(flow_id, run_id, id, text) end,
+      waiting: waiting(flow_id, run_id, id),
+      propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
       thread: fn thread_id -> set_node(flow_id, run_id, id, %{"threadId" => thread_id}) end,
       allowed?: fn permission, name, value ->
         Flows.allowed?(flow_id, id, permission, name, value)
@@ -315,15 +346,26 @@ defmodule HalC2.Flows.Run do
   # (`decide/4`), which a decision made before a restart already is. The wait runs in
   # its own process, so the flow's stream messages never reach the run's mailbox; it
   # ends with the decision, or with the run, which cancelling kills.
-  defp propose(flow_id, run_id, id, text) do
-    set_node(flow_id, run_id, id, %{"status" => "waiting", "proposal" => text}, "waiting")
+  defp propose(flow_id, run_id, id, text, checkpoint) do
+    with :ok <- State.put_checkpoint(flow_id, run_id, checkpoint) do
+      set_node(flow_id, run_id, id, %{"status" => "waiting", "proposal" => text}, "waiting")
 
-    Task.async(fn ->
-      Streams.watch(Flows.stream_id(flow_id), self())
-      decided(flow_id, run_id, id)
-    end)
-    |> Task.await(:infinity)
+      Task.async(fn ->
+        Streams.watch(Flows.stream_id(flow_id), self())
+        decided(flow_id, run_id, id)
+      end)
+      |> Task.await(:infinity)
+    end
   end
+
+  # What a resumed run walks on with (`restore/2`): the graph this run walks, whose
+  # owner it runs as, and every output so far, whole.
+  defp checkpoint(graph, acc),
+    do: %{
+      "graph" => %{"nodes" => graph.nodes, "edges" => graph.edges},
+      "owner" => acc.owner,
+      "outputs" => acc.outputs
+    }
 
   defp decided(flow_id, run_id, id) do
     stream = Flows.stream_id(flow_id)
@@ -445,13 +487,18 @@ defmodule HalC2.Flows.Run do
   # --- ends from outside the run -------------------------------------------------------
 
   @doc "Ends a run that was cancelled: what was going is cancelled, what had not started skipped."
-  def cancel(flow_id, run_id),
-    do: update(flow_id, run_id, &stopped(&1, "cancelled", "cancelled", nil))
+  def cancel(flow_id, run_id) do
+    run = update(flow_id, run_id, &stopped(&1, "cancelled", "cancelled", nil))
+    State.drop_checkpoint(flow_id, run_id)
+    run
+  end
 
   @doc "Ends a run whose task stopped before it ended it."
   def crashed(flow_id, run_id, reason) do
     message = "The run stopped: #{inspect(reason, limit: 5)}"
-    update(flow_id, run_id, &stopped(&1, "failed", "failed", message))
+    run = update(flow_id, run_id, &stopped(&1, "failed", "failed", message))
+    State.drop_checkpoint(flow_id, run_id)
+    run
   end
 
   @doc "A run the MC, or what ran it, stopped during, ended failed with `reason`."
