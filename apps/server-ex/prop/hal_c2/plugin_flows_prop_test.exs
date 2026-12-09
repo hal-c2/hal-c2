@@ -336,7 +336,9 @@ defmodule HalC2.PlannerActionsFlowPropTest do
   from the canvas, from the planner's settings page, reset from either or with the whole
   flow, while the flow's stream stops (its watch ends with it) and the planner's
   process restarts. After every step the actions the planner holds are the flow's
-  nodes, and the Planner page's plan offers them under the model's labels.
+  nodes, and the Planner page's plan offers them under the model's labels. The canvas
+  may also clear an action's prompt: the page then offers it as one that cannot run,
+  and the settings page cannot save a label of it until a reset gives it a prompt.
 
   An older planner's actions, kept in its settings, move into the flow once its nodes
   are there: not on a read of the flow made but not yet written, and without undoing
@@ -526,9 +528,10 @@ defmodule HalC2.PlannerActionsFlowPropTest do
 
   # --- model ------------------------------------------------------------------------
 
-  # labels: the label the user gave each action. restarts: the planner's restarts, kept
-  # under the host's limit on crashes.
-  def initial_state, do: %{labels: %{}, restarts: 0}
+  # labels: the label the user gave each action. cleared: the actions the canvas left
+  # without a prompt. restarts: the planner's restarts, kept under the host's limit on
+  # crashes.
+  def initial_state, do: %{labels: %{}, cleared: MapSet.new(), restarts: 0}
 
   def command(_state) do
     action = elements(@actions)
@@ -539,6 +542,7 @@ defmodule HalC2.PlannerActionsFlowPropTest do
       {3, {:call, __MODULE__, :page_label, [action, label]}},
       {2, {:call, __MODULE__, :node_reset, [action]}},
       {2, {:call, __MODULE__, :page_reset, [action]}},
+      {2, {:call, __MODULE__, :canvas_clear_prompt, [action]}},
       {1, {:call, __MODULE__, :flow_reset, []}},
       {2, {:call, __MODULE__, :stream_stop, []}},
       {1, {:call, __MODULE__, :planner_restart, []}}
@@ -548,14 +552,22 @@ defmodule HalC2.PlannerActionsFlowPropTest do
   def precondition(s, {:call, _, :planner_restart, []}), do: s.restarts < 2
   def precondition(_s, _call), do: true
 
-  def next_state(s, _result, {:call, _, op, [action, label]})
-      when op in [:canvas_label, :page_label],
-      do: %{s | labels: Map.put(s.labels, action, label)}
+  # The settings page saves no label of an action without a prompt.
+  def next_state(s, _result, {:call, _, :page_label, [action, label]}) do
+    if action in s.cleared, do: s, else: %{s | labels: Map.put(s.labels, action, label)}
+  end
+
+  def next_state(s, _result, {:call, _, :canvas_label, [action, label]}),
+    do: %{s | labels: Map.put(s.labels, action, label)}
 
   def next_state(s, _result, {:call, _, op, [action]}) when op in [:node_reset, :page_reset],
-    do: %{s | labels: Map.delete(s.labels, action)}
+    do: %{s | labels: Map.delete(s.labels, action), cleared: MapSet.delete(s.cleared, action)}
 
-  def next_state(s, _result, {:call, _, :flow_reset, []}), do: %{s | labels: %{}}
+  def next_state(s, _result, {:call, _, :canvas_clear_prompt, [action]}),
+    do: %{s | cleared: MapSet.put(s.cleared, action)}
+
+  def next_state(s, _result, {:call, _, :flow_reset, []}),
+    do: %{s | labels: %{}, cleared: MapSet.new()}
 
   def next_state(s, _result, {:call, _, :planner_restart, []}),
     do: %{s | restarts: s.restarts + 1}
@@ -565,19 +577,24 @@ defmodule HalC2.PlannerActionsFlowPropTest do
   # The planner has handled every change sent it before this call: a commit's change
   # reaches its watchers before the commit answers.
   def postcondition(s, call, result) do
+    refused? =
+      case call do
+        {:call, _, :page_label, [action, _]} -> action in s.cleared
+        _ -> false
+      end
+
     s = next_state(s, result, call)
     held = :sys.get_state(@server)
     {:ok, nodes} = Host.flow_nodes(@id, "actions")
     labels = Map.merge(@shipped, s.labels)
-
-    offered =
-      for action <- held.published["plan"]["actions"],
-          into: %{},
-          do: {action["id"], action["label"]}
+    published = held.published["plan"]["actions"]
+    offered = for action <- published, into: %{}, do: {action["id"], action["label"]}
+    unready = for action <- published, action["problem"], into: MapSet.new(), do: action["id"]
 
     held.actions == actions(nodes) and
       Map.new(held.actions, fn {id, action} -> {id, action["label"]} end) == labels and
-      offered == labels
+      offered == labels and unready == s.cleared and
+      match?({:error, _}, result) == refused?
   end
 
   # The actions the flow's nodes are, as the planner's settings page reads them.
@@ -601,7 +618,27 @@ defmodule HalC2.PlannerActionsFlowPropTest do
     :ok
   end
 
-  def page_label(action, label), do: save(%{"actions" => %{action => %{"label" => label}}})
+  # Answers the save's refusal rather than raising on it.
+  def page_label(action, label) do
+    input = %{"actions" => %{action => %{"label" => label}}}
+
+    case Plugins.handle("call", %{"id" => @id, "method" => "saveActions", "input" => input}, []) do
+      {:ok, _} -> :ok
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  # The canvas, which checks nothing of a node, leaves `action` without a prompt.
+  def canvas_clear_prompt(action) do
+    {:ok, _} =
+      Rpc.handle("node.update", %{
+        "flowId" => @flow,
+        "nodeId" => action,
+        "config" => %{"prompt" => ""}
+      })
+
+    :ok
+  end
 
   def node_reset(action) do
     {:ok, _} = Rpc.handle("node.reset", %{"flowId" => @flow, "nodeIds" => [action]})

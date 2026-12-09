@@ -265,10 +265,16 @@ fn publish(mc: &mut FakeMc) -> Outcome {
     let settings = state(mc).settings.clone();
     let mut actions = Vec::new();
     for (key, action) in settings["actions"].as_object().into_iter().flatten() {
-        actions.push(
-            json!({"id": key, "label": action["label"], "scope": action["scope"],
-                            "kind": action["kind"], "apply": action["apply"]}),
-        );
+        let mut shown = json!({"id": key, "label": action["label"], "scope": action["scope"],
+                               "kind": action["kind"], "apply": action["apply"]});
+        // As the MC says why one left without a prompt cannot run.
+        if text(&action["prompt"]).trim().is_empty() {
+            shown["problem"] = json!(format!(
+                "{} has no prompt; give it one in the planner's settings or on its Actions flow.",
+                text(&action["label"])
+            ));
+        }
+        actions.push(shown);
     }
     let runs = state(mc).runs.clone();
     let mut threads = Map::new();
@@ -2672,6 +2678,62 @@ fn register_settings(steps: &mut Steps) {
     );
 
     steps.step(
+        &format!("the canvas changes the prompt of {Q}, then the user changes its label and saves, then changes it again before the settings are read back"),
+        |world, c, _| {
+            let brick = shell(world)?;
+            let settings = wait_loaded(world)?;
+            let id = action_id(&mut world.mc, &c[0])?;
+            // Changed on the actions flow's canvas after the settings were read.
+            let fake = state(&mut world.mc);
+            fake.settings["actions"][&id]["prompt"] = json!("The canvas's prompt.");
+            fake.settings["actions"][&id]["overrides"] = json!(["config.prompt"]);
+            let label = format!("plannerActionLabel:{id}");
+            set_text_and(world, &label, "Move it", "textEdited")?;
+            world.mc.hold("planner.settings");
+            let reads = asked(&world.mc, "settings").len();
+            save_settings(world)?;
+            world.wait_for_with(
+                |w| asked(&w.mc, "settings").len() > reads,
+                |_| "the save to be answered".to_owned(),
+            )?;
+            set_text_and(world, &label, "Move it later", "textEdited")?;
+            world.mc.answer_held();
+            world.wait_for_with(
+                |w| {
+                    !brick.flag(w, settings, "saving")
+                        && prompt_of(&property_json(w, brick, settings, "saved")["actions"], &id)
+                            == "The canvas's prompt."
+                },
+                |_| "the settings to be read back".to_owned(),
+            )
+        },
+    );
+    steps.step(
+        &format!("saving again labels it {Q} and keeps the canvas's prompt"),
+        |world, c, _| {
+            save_settings(world)?;
+            world.wait_for_with(
+                |w| asked(&w.mc, "saveActions").len() > 1,
+                |_| "the actions to be saved again".to_owned(),
+            )?;
+            let id = action_id(&mut world.mc, &c[0])?;
+            let sent = asked(&world.mc, "saveActions")[1].clone();
+            expect!(
+                sent["actions"][&id] == json!({"label": c[0]}),
+                "the settings sent {}",
+                show(&sent)
+            );
+            let kept = state(&mut world.mc).settings["actions"][&id].clone();
+            expect!(
+                text(&kept["prompt"]) == "The canvas's prompt.",
+                "the MC keeps {}",
+                show(&kept)
+            );
+            Ok(())
+        },
+    );
+
+    steps.step(
         &format!("the user resets {Q}, changes its prompt and saves, then resets it again before the save is answered"),
         |world, c, _| {
             let brick = shell(world)?;
@@ -3104,6 +3166,44 @@ pub fn register(steps: &mut Steps) {
     register_threads(steps);
     register_settings(steps);
     register_slack(steps);
+    register_unready(steps);
+}
+
+fn register_unready(steps: &mut Steps) {
+    steps.step(
+        &format!("the canvas left {Q} without a prompt"),
+        |world, c, _| {
+            let id = action_id(&mut world.mc, &c[0])?;
+            state(&mut world.mc).settings["actions"][&id]["prompt"] = json!("");
+            publish(&mut world.mc)
+        },
+    );
+    steps.step("the user opens the actions of the plan", |world, _, _| {
+        show_planner(world, "")?;
+        let actions = shown_named(world, "plannerActions")?;
+        click(world, actions)
+    });
+    steps.step(
+        &format!("{Q} is shown but cannot be picked, saying it has no prompt"),
+        |world, c, _| {
+            let brick = shell(world)?;
+            let id = action_id(&mut world.mc, &c[0])?;
+            let action = shown_named(world, &format!("plannerAction:{id}"))?;
+            wait_menu_open(world, action)?;
+            expect!(
+                !brick.flag(world, action, "enabled"),
+                "{} can be picked",
+                c[0]
+            );
+            let detail = brick.text_of(world, action, "detail");
+            expect!(
+                detail.contains(&format!("{} has no prompt", c[0])),
+                "{} says {detail:?}",
+                c[0]
+            );
+            Ok(())
+        },
+    );
 }
 
 /// The user runs the planner's action `label`, when the MC runs the planner:

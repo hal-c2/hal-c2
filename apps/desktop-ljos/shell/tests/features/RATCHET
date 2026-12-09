@@ -1533,8 +1533,10 @@ planning/planner.feature: A task's thread keeps the task mark once its run is di
 planning/planner.feature: A task's thread stops following the plan once it no longer shows the task [the user opens the thread of a run of "Reschedule"]
 planning/planner.feature: A task's thread stops following the plan once it no longer shows the task [the work on "API" is discarded]
 planning/planner.feature: A user links a pull request of a GitHub Enterprise host by its web address
+planning/planner.feature: An action the canvas left without a prompt cannot be picked on the Planner page
 planning/planner.feature: An action's thread is marked in the thread list
 planning/planner.feature: An action's thread shows its run above the conversation
+planning/planner.feature: Changing an action's label again while its save is read back keeps the prompt the canvas changed
 planning/planner.feature: Dragging a bar reschedules the task
 planning/planner.feature: Dragging the end of a bar changes when the task ends
 planning/planner.feature: Saving an action's label keeps the prompt the canvas changed since the settings were read

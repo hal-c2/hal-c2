@@ -80,12 +80,13 @@ ColumnLayout {
             }
             const edits = {};
             for (const key in sent ? settings.values : {}) {
-                if (JSON.stringify(settings.values[key]) !== JSON.stringify(sent[key]))
+                if (key !== "actions" && JSON.stringify(settings.values[key]) !== JSON.stringify(sent[key]))
                     edits[key] = settings.values[key];
             }
             // A reset made since the save stays only beside a change of its action
             // still to save, so none waits unseen for an unrelated save.
             const resets = !sent ? [] : settings.resets.filter(id => JSON.stringify(settings.values.actions?.[id]) !== JSON.stringify(sent.actions?.[id]));
+            const actions = sent ? settings.rebaseActions(sent.actions ?? {}, settings.values.actions ?? {}, result.actions ?? {}, resets) : null;
             settings.problem = "";
             settings.saved = Object.assign({}, result.settings ?? {}, { actions: result.actions ?? {} });
             settings.providers = result.providers ?? [];
@@ -98,8 +99,40 @@ ColumnLayout {
             settings.reset();
             for (const key in edits)
                 settings.set(key, edits[key]);
+            if (actions !== null && JSON.stringify(actions) !== JSON.stringify(settings.saved.actions))
+                settings.set("actions", actions);
             settings.resets = resets;
         });
+    }
+
+    // The actions `read` back with what the user changed since `sent` on top, field by
+    // field, so what the canvas changed meanwhile stays unless the user changed that
+    // field too. An action added or reset since is kept whole, and one removed since
+    // stays removed.
+    function rebaseActions(sent, now, read, resets) {
+        const next = Object.assign({}, read);
+        for (const id in sent) {
+            if (now[id] === undefined)
+                delete next[id];
+        }
+        for (const id in now) {
+            if (sent[id] === undefined || resets.includes(id)) {
+                next[id] = now[id];
+                continue;
+            }
+            const fields = Object.keys(Object.assign({}, sent[id], now[id])).filter(key => JSON.stringify(now[id][key]) !== JSON.stringify(sent[id][key]));
+            if (fields.length === 0)
+                continue;
+            const action = Object.assign({}, read[id] ?? sent[id]);
+            for (const key of fields) {
+                if (now[id][key] === undefined)
+                    delete action[key];
+                else
+                    action[key] = now[id][key];
+            }
+            next[id] = action;
+        }
+        return next;
     }
 
     function listBoards() {
@@ -630,8 +663,8 @@ ColumnLayout {
                             visible: card.builtin
                             iconName: "undo-2"
                             enabled: !settings.asShipped(card.modelData)
-                            text: qsTr("Reset to the plugin's prompt")
-                            Accessible.name: qsTr("Reset %1 to the plugin's prompt").arg(card.action.label || card.modelData)
+                            text: qsTr("Reset to the plugin's action")
+                            Accessible.name: qsTr("Reset %1 to the plugin's action").arg(card.action.label || card.modelData)
                             onClicked: settings.resetPrompt(card.modelData)
                         }
                     }

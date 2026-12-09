@@ -1497,6 +1497,9 @@ defmodule HalC2Plugins.Planner do
       action == nil ->
         {:reply, {:error, "There is no action #{action_id}."}, state}
 
+      problem = unready(action) ->
+        {:reply, {:error, problem}, state}
+
       missing ->
         {:reply, {:error, "There is no task #{elem(missing, 0)}."}, state}
 
@@ -1621,12 +1624,22 @@ defmodule HalC2Plugins.Planner do
     end
   end
 
-  # Starts the run's thread and tells the server whether it could.
+  # Why `action` cannot run as it is, or nil. The canvas may leave an action without
+  # a prompt; it stays, but a run of it would start an agent told nothing.
+  defp unready(action) do
+    if not is_binary(action["prompt"]) or String.trim(action["prompt"]) == "",
+      do:
+        "#{action["label"]} has no prompt; give it one in the planner's settings or on its Actions flow."
+  end
+
+  # Starts the run's thread, with the action as it is when the run starts, and tells
+  # the server whether it could.
   defp start(run, action, values, settings) do
     result =
       with %{} <-
              action ||
                {:error, "The action #{run["label"]} is no longer in the planner's settings."},
+           nil <- if(problem = unready(action), do: {:error, problem}),
            {:ok, model} <- model(settings) do
         project =
           case Host.projects(@id) do
@@ -2282,8 +2295,12 @@ defmodule HalC2Plugins.Planner do
       "updates" => Enum.take(state.updates, 50),
       "planFeedback" => state.plan_feedback,
       "today" => today(),
+      # One that cannot run says why, and the page offers it disabled.
       "actions" =>
-        Enum.map(action_list(actions(state)), &Map.take(&1, ~w(id label scope kind apply))),
+        Enum.map(action_list(actions(state)), fn action ->
+          shown = Map.take(action, ~w(id label scope kind apply))
+          if problem = unready(action), do: Map.put(shown, "problem", problem), else: shown
+        end),
       "projects" => Enum.map(state.projects, &Map.take(&1, ~w(id title repository))),
       "sync" => %{
         "repositories" => settings["repositories"] || [],

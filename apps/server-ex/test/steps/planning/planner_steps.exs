@@ -1204,6 +1204,47 @@ defmodule HalC2.Steps.Planning.Planner do
     context
   end
 
+  step "the canvas clears the prompt of {string}", %{args: [label]} = context do
+    clear_prompt(context, label)
+  end
+
+  step "the canvas clears the prompt of {string} and the work on {string} ends",
+       %{args: [label, _]} = context do
+    context |> clear_prompt(label) |> end_turns()
+  end
+
+  step "the Planner page offers {string} as unable to run until it has a prompt",
+       %{args: [label]} = context do
+    id = action_id(context, label)
+    shown = Enum.find(plan!(context)["actions"], &(&1["id"] == id))
+    assert shown["problem"] =~ "#{label} has no prompt"
+    context
+  end
+
+  step "running {string} on {string} is refused saying it has no prompt",
+       %{args: [label, title]} = context do
+    context = ensure(context, title)
+
+    {reply, context} =
+      plugin(context, "run", %{
+        "action" => action_id(context, label),
+        "itemIds" => [item!(context, title)["id"]]
+      })
+
+    assert {:error, _, _} = reply
+    assert inspect(reply) =~ "#{label} has no prompt"
+    context
+  end
+
+  step "the work on {string} is failed saying {string} has no prompt",
+       %{args: [_, label]} = context do
+    {run, context} = await_run(%{context | run: context.queued}, &(&1["status"] == "failed"))
+    assert run["error"] =~ "#{label} has no prompt"
+    # Failed before its thread was asked for: no agent started, told nothing.
+    assert thread(run["threadId"]) == nil
+    context
+  end
+
   step "the user started work on {string}", %{args: [title]} = context do
     start_run(context, "Start work", title)
   end
@@ -4096,6 +4137,26 @@ defmodule HalC2.Steps.Planning.Planner do
         context,
         put_in(context.actions, [action_id(context, label), "prompt"], prompt)
       )
+
+  # Clears the prompt of action `label` on the actions flow's canvas, which checks
+  # nothing of it, and waits until the planner has read it.
+  defp clear_prompt(context, label) do
+    id = action_id(context, label)
+
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => HalC2.Flows.Shipped.id(@id, "actions"),
+        "nodeId" => id,
+        "config" => %{"prompt" => ""}
+      })
+
+    {_, context} =
+      await_topic(context, "plan", fn plan ->
+        Enum.find(plan["actions"], &(&1["id"] == id and is_binary(&1["problem"])))
+      end)
+
+    put_in(context.actions[id]["prompt"], "")
+  end
 
   defp gated(action, prompt), do: Map.put(action, "prompt", prompt <> @gate)
 
