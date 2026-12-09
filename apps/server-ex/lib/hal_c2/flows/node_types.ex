@@ -25,6 +25,7 @@ defmodule HalC2.Flows.NodeTypes do
     Nodes.StateRead,
     Nodes.StateWrite,
     Nodes.Setting,
+    Nodes.Proposal,
     Nodes.AwsBilling
   ]
 
@@ -40,6 +41,12 @@ defmodule HalC2.Flows.NodeTypes do
 
   @doc "The module of `type`, or nil; a plugin's node type has none here."
   def module(type), do: Enum.find(modules(), &(&1.spec()["type"] == type))
+
+  @doc "Whether `type` takes some of its outputs' branches only (`c:HalC2.Flows.NodeType.branches?/0`)."
+  def branches?(type) do
+    module = module(type)
+    module != nil and function_exported?(module, :branches?, 0) and module.branches?()
+  end
 
   @doc "The spec of `type`, or nil."
   def spec(type) do

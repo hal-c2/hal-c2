@@ -1,7 +1,8 @@
 # Sources:
 #   packages/contracts/src/plugin.ts (PluginContributions: flows, nodeTypes)
 #   packages/contracts/src/flow.ts (FlowOwner, FlowHold, flowNode origin/overrides/hidden)
-#   packages/contracts/src/rpc.ts (flow.node.reset, flow.reset, flow.duplicate)
+#   packages/contracts/src/rpc.ts (flow.node.reset, flow.reset, flow.duplicate, flow.run.decide)
+#   apps/server-ex/lib/hal_c2/flows/nodes/proposal.ex (proposal and decision; a wait that outlives a restart)
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (contributes.flows, contributes.nodeTypes)
 #   apps/server-ex/lib/hal_c2/plugins.ex (node_types/0: the running plugins' node types)
 #   apps/server-ex/lib/hal_c2/plugins/kinds.ex (HalC2.Plugins.Extension node_types/0)
@@ -215,10 +216,13 @@ Feature: Plugins made of flows, and the user's changes to them
       When the flow "plugin:shipper:actions" runs
       Then the setting node fails with "secret"
 
-  # Backlog: needs node types the MC does not have yet (hal-c2/hal-c2#1931).
-  @mc @backlog
+  # The scenarios still @backlog need node types the MC does not have yet (hal-c2/hal-c2#1931).
+  # A GitHub watch is the `trigger.github` node: "A GitHub issue that opens starts the
+  # flow once, however often GitHub is polled" in flows.feature says what this Rule did.
+  @mc
   Rule: Agent pipelines share their nodes
 
+    @backlog
     Scenario: An agent's report that does not fit the node's schema goes back to the agent
       Given a flow whose agent node asks for a report with a "verdict" field
       When the agent reports without a "verdict"
@@ -246,27 +250,26 @@ Feature: Plugins made of flows, and the user's changes to them
       When the agent proposes "Close issue 12"
       Then the decision output carries "approved" without waiting for a person
 
+    @backlog
     Scenario: For each runs its node once per item, at most N at a time
       Given a flow with a for-each node limited to 2 at a time over five issues
       When the flow runs
       Then each issue is handled once
       And no more than 2 are handled at once
 
+    @backlog
     Scenario: A lock lets one run per key through at a time
       Given a flow with a lock on the issue number
       When two runs for issue 12 arrive together
       Then the second waits until the first is done
 
+    @backlog
     Scenario: A filter passes on only what matches
       Given a flow with a filter keeping issues labelled "bug"
       When the flow runs over issues labelled "bug" and "docs"
       Then only the issue labelled "bug" goes on
 
-    Scenario: A GitHub watch starts a run for each new issue it finds, once
-      Given a flow watching the repository's issues
-      When a new issue appears and is seen on two polls
-      Then the flow runs once for it
-
+    @backlog
     Scenario: A GitHub write comments on the issue it is given
       Given a flow ending in a GitHub write that comments
       When the flow runs for issue 12

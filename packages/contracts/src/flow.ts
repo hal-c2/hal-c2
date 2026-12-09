@@ -210,6 +210,10 @@ export const FlowGrant = Schema.Struct({
 });
 export type FlowGrant = typeof FlowGrant.Type;
 
+/** A person's answer to a proposal node. */
+export const FlowDecision = Schema.Literals(["approved", "rejected"]);
+export type FlowDecision = typeof FlowDecision.Type;
+
 /** What one node did in a run. Its status changes ride progress patches. */
 export const FlowRunNode = Schema.Struct({
   status: FlowRunNodeStatus,
@@ -221,6 +225,12 @@ export const FlowRunNode = Schema.Struct({
   /** The thread it started, if it started one. */
   threadId: Schema.optional(ThreadId),
   counts: Schema.optional(Schema.Record(Schema.String, Schema.Finite)),
+  /**
+   * What a proposal node proposes, cut to `FLOW_LIMITS.previewBytes`. While the node waits
+   * on it, a person decides it with `flow.run.decide`, and the run outlives an MC restart.
+   */
+  proposal: Schema.optional(Schema.String),
+  decision: Schema.optional(FlowDecision),
 });
 export type FlowRunNode = typeof FlowRunNode.Type;
 
@@ -394,6 +404,15 @@ export type FlowRunNowResult = typeof FlowRunNowResult.Type;
 
 export const FlowRunCancelInput = Schema.Struct({ flowId: FlowId, runId: FlowRunId });
 export type FlowRunCancelInput = typeof FlowRunCancelInput.Type;
+
+/** Decides the proposal the run's node `nodeId` waits on, once. */
+export const FlowRunDecideInput = Schema.Struct({
+  flowId: FlowId,
+  runId: FlowRunId,
+  nodeId: FlowNodeId,
+  decision: FlowDecision,
+});
+export type FlowRunDecideInput = typeof FlowRunDecideInput.Type;
 
 /** One node output of a kept run, whole (at most `FLOW_LIMITS.valueBytes`). */
 export const FlowRunValueInput = Schema.Struct({

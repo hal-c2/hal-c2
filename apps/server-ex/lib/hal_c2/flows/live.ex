@@ -42,7 +42,8 @@ defmodule HalC2.Flows.Live do
   ends what it was running and had queued as it goes. One killed outright cannot, so a
   Live starting takes over its flow's runs: it waits for a task the last one left to be
   gone, then ends what that one left queued, running or waiting, before it accepts a
-  trigger.
+  trigger. A run waiting on a proposal (`HalC2.Flows.Nodes.Proposal`) is the exception
+  to each: whatever stops, it waits on, and the flow's next Live takes it up again.
   """
 
   use GenServer, restart: :temporary
@@ -182,12 +183,33 @@ defmodule HalC2.Flows.Live do
       live_call(flow_id, message, timeout, tries - 1)
   end
 
-  @doc "Cancels a run that is queued or going; one that ended stays as it ended."
+  @doc """
+  Cancels a run that is queued or going; one that ended stays as it ended. A flow
+  with no Live has no run going, but may have one waiting on a proposal, which its
+  next Live would take up again: that one ends here, so nothing does.
+  """
   def cancel(flow_id, run_id) do
     case whereis(flow_id) do
-      nil -> {:ok, %{}}
+      nil -> cancel_left(flow_id, run_id)
       pid -> GenServer.call(pid, {:cancel, run_id})
     end
+  catch
+    # A Live that stopped as it was asked runs nothing any more.
+    :exit, {reason, {GenServer, :call, _}} when reason in [:noproc, :normal] ->
+      cancel_left(flow_id, run_id)
+  end
+
+  defp cancel_left(flow_id, run_id) do
+    case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
+      %{"status" => status} when status not in @ended ->
+        stop_turns(Run.cancel(flow_id, run_id))
+        prune(flow_id)
+
+      _ ->
+        :ok
+    end
+
+    {:ok, %{}}
   end
 
   @doc """
@@ -270,22 +292,35 @@ defmodule HalC2.Flows.Live do
   @impl true
   def init(flow_id) do
     Process.flag(:trap_exit, true)
-    take_over(flow_id)
+    waiting = take_over(flow_id)
 
     state = %{
       flow_id: flow_id,
       running: nil,
-      queue: [],
+      queue: Enum.map(waiting, &resumed/1),
       tasks: MapSet.new(),
       github: %{},
       armed: Store.meta(Store.path(), armed_key(flow_id))
     }
 
-    {:ok, arm(state)}
+    {:ok, state |> arm() |> next()}
   end
 
+  # A run that waits on a proposal, taken up again: it walks on from where it stood.
+  defp resumed(run),
+    do: %{
+      run_id: run["id"],
+      node_id: nil,
+      payload: nil,
+      coalesce: false,
+      waiters: [],
+      resume: true
+    }
+
   # A Live that stopped without ending its runs (it crashed, or the processes around it
-  # restarted) left them to this one: its task is stopped, and what it left going ends.
+  # restarted) left them to this one: its task is stopped, and what it left going ends,
+  # but for a run waiting on a proposal (`Run.proposal_waits?/1`), which this one takes
+  # up again. Answers those runs, oldest first.
   defp take_over(flow_id) do
     for {pid, _} <- Registry.lookup(HalC2.Flows.Registry, {:run, flow_id}) do
       ref = Process.monitor(pid)
@@ -299,15 +334,22 @@ defmodule HalC2.Flows.Live do
       end
     end
 
-    left =
+    {waiting, left} =
       Streams.transact(Flows.stream_id(flow_id), :flow, fn stream ->
-        left =
-          for run <- StreamState.list(stream, "flowRun"), run["status"] not in @ended, do: run
+        {waiting, left} =
+          stream
+          |> StreamState.list("flowRun")
+          |> Enum.filter(&(&1["status"] not in @ended))
+          |> Enum.split_with(&Run.proposal_waits?/1)
 
-        {Enum.map(left, &{"flowRun", &1["id"], Patch.diff(&1, Run.cut_off(&1, @stopped))}), left}
+        changes =
+          Enum.map(left, &{"flowRun", &1["id"], Patch.diff(&1, Run.cut_off(&1, @stopped))})
+
+        {changes, {Enum.sort_by(waiting, &{&1["startedAt"], &1["id"]}), left}}
       end)
 
     Enum.each(left, &stop_turns/1)
+    waiting
   end
 
   @impl true
@@ -406,7 +448,8 @@ defmodule HalC2.Flows.Live do
   def handle_info(_message, state), do: {:noreply, state}
 
   # A Live that crashes stops its run's task and ends its runs, rather than leave them to
-  # look as if they were going. A stop it chose ended them already, and the runs of one
+  # look as if they were going, but for a run waiting on a proposal, which the flow's
+  # next Live takes up again (`Flows.decide_run/1` starts one). A stop it chose ended them already, and the runs of one
   # its supervisor stops end as flows start again (`HalC2.Flows.Boot`).
   @impl true
   def terminate(reason, _state) when reason in [:normal, :shutdown], do: :ok
@@ -429,10 +472,12 @@ defmodule HalC2.Flows.Live do
       Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
         # A run whose receipt ended already (its task crashed, or the flows restarted
         # around it) has nothing to change: a patch of no change would stop the stream.
+        # A run waiting on a proposal waits on: the flow's next Live takes it up again.
         left =
           for run <- StreamState.list(stream, "flowRun"),
               run["id"] in ids,
               run["status"] not in @ended,
+              not Run.proposal_waits?(run),
               do: run
 
         {Enum.map(left, &{"flowRun", &1["id"], Patch.diff(&1, Run.cut_off(&1, @stopped))}), left}
@@ -604,12 +649,15 @@ defmodule HalC2.Flows.Live do
     # Linked: the run goes if its Live does. A node that fails ends only its node (the
     # run catches it), and a task that crashes is a `:DOWN` here, as the Live traps exits.
     task =
-      Task.Supervisor.async(HalC2.Flows.Tasks, Run, :execute, [
-        state.flow_id,
-        entry.run_id,
-        entry.node_id,
-        entry.payload
-      ])
+      if entry[:resume],
+        do: Task.Supervisor.async(HalC2.Flows.Tasks, Run, :resume, [state.flow_id, entry.run_id]),
+        else:
+          Task.Supervisor.async(HalC2.Flows.Tasks, Run, :execute, [
+            state.flow_id,
+            entry.run_id,
+            entry.node_id,
+            entry.payload
+          ])
 
     running = %{run_id: entry.run_id, ref: task.ref, pid: task.pid, waiters: entry.waiters}
     %{state | running: running, queue: rest}
