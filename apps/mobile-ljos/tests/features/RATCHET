@@ -129,12 +129,14 @@ flows/editor.feature: Opening a flow shows its nodes and wires
 flows/editor.feature: The Flows page lists the flows by name
 flows/editor.feature: The full value a node produced is fetched only when asked
 flows/editor.feature: The user adds a node from the add menu
+flows/editor.feature: The user approves a proposal a run waits on
 flows/editor.feature: The user cancels a running flow
 flows/editor.feature: The user changes a node's setting in the inspector
 flows/editor.feature: The user creates a flow and it opens
 flows/editor.feature: The user deletes a flow
 flows/editor.feature: The user opens the Flows page from the command palette
 flows/editor.feature: The user opens the Flows page with its keybinding
+flows/editor.feature: The user rejects a proposal a run waits on
 flows/editor.feature: The user removes a wire
 flows/editor.feature: The user renames a flow
 flows/editor.feature: The user runs a flow now
@@ -151,6 +153,8 @@ flows/mobile.feature: Each node says what feeds it and what it feeds
 flows/mobile.feature: The outline lists the nodes in the order a run reaches them
 flows/mobile.feature: The phone's home screen leads to the flows
 flows/mobile.feature: The tablet's node editor takes touch
+flows/mobile.feature: The user approves a proposal a run waits on
+flows/mobile.feature: The user rejects a proposal a run waits on
 flows/mobile.feature: The user removes a node from its menu
 flows/mobile.feature: The user runs a flow from one node
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was

@@ -3,7 +3,7 @@
 #   packages/contracts/src/flow.ts (flow, flowNode, flowEdge, flowRun, FlowNodeTypeSpec)
 #   packages/contracts/src/rpc.ts (flow.nodeTypes, flow.create, flow.rename, flow.delete, flow.setEnabled,
 #     flow.node.add, flow.node.update, flow.node.move, flow.node.remove, flow.edge.connect,
-#     flow.edge.disconnect, flow.runNow, flow.run.cancel, flow.run.value)
+#     flow.edge.disconnect, flow.runNow, flow.run.cancel, flow.run.decide, flow.run.value)
 #   packages/contracts/src/keybindings.ts (flows.open)
 #   command palette: "Open flows" (flows.open)
 #   packages/qml/HalC2/Bricks/FlowsPage.qml, NodeEditor.qml, NodeAddMenu.qml, NodeInspector.qml, js/nodeGraph.js
@@ -314,6 +314,24 @@ Feature: Editing flows as nodes
       And the user has the flow "Triage" open
       When the user cancels the run
       Then the MC is asked to cancel that run
+
+    @desktop @mobile
+    Scenario: The user approves a proposal a run waits on
+      Given the flow "Triage" has a run waiting on the proposal "Close issue 12"
+      And the user has the flow "Triage" open
+      Then the proposal "Close issue 12" is shown
+      When the user approves the proposal
+      Then the MC is asked to approve that proposal
+      And no proposal is shown
+
+    @desktop @mobile
+    Scenario: The user rejects a proposal a run waits on
+      Given the flow "Triage" has a run waiting on the proposal "Close issue 12"
+      And the user has the flow "Triage" open
+      Then the proposal "Close issue 12" is shown
+      When the user rejects the proposal
+      Then the MC is asked to reject that proposal
+      And no proposal is shown
 
     @desktop @mobile
     Scenario: The full value a node produced is fetched only when asked

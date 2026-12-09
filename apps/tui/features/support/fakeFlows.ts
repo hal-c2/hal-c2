@@ -371,6 +371,28 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     changed();
     return {};
   });
+  // As the MC: a proposal is decided once, while its run waits on it.
+  server.on("flow.run.decide", ({ flowId, runId, nodeId, decision }) => {
+    const flow = held(flowId);
+    const run = flow.runs.find((each) => each.id === runId);
+    const entry = run?.status === "waiting" ? run.nodes[nodeId] : undefined;
+    if (!run || entry?.status !== "waiting" || entry.proposal === undefined) {
+      throw refuse({
+        _tag: "FlowRunNotWaiting",
+        message: "That run is not waiting on a proposal there.",
+      });
+    }
+    if (entry.decision) {
+      throw refuse({ _tag: "FlowDecided", message: "That proposal was decided already." });
+    }
+    flow.runs = flow.runs.map((each) =>
+      each.id === runId
+        ? { ...each, nodes: { ...each.nodes, [nodeId]: { ...entry, decision } } }
+        : each,
+    );
+    changed();
+    return {};
+  });
   // The picture's source names the nodes, so a drawing shows which graph it was asked for.
   server.on("flow.mermaid", ({ flowId }) => {
     const flow = held(flowId);

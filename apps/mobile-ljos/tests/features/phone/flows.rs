@@ -588,6 +588,36 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
+    // --- A run waiting on a proposal ---
+    steps.surface_step(&format!("the proposal {Q} is shown"), |world, c, _| {
+        if !ours(world) {
+            return desktop::proposal_shown(world, &c[0]);
+        }
+        let said = c[0].clone();
+        world.wait_until(
+            |w| {
+                w.find("flowProposal")
+                    .is_some_and(|p| w.text_of(p, "text").contains(&said))
+            },
+            |w| format!("the proposal {said}; the screen says: {}", says(w)),
+        )
+    });
+    steps.surface_step("the user (approves|rejects) the proposal", |world, c, _| {
+        if !ours(world) {
+            return desktop::decide(world, &c[0]);
+        }
+        world.touch(desktop::proposal_button(&c[0]))
+    });
+    steps.surface_step("no proposal is shown", |world, _, _| {
+        if !ours(world) {
+            return desktop::no_proposal(world);
+        }
+        world.wait_until(
+            |w| w.find("flowProposal").is_none(),
+            |w| format!("no proposal; the screen says: {}", says(w)),
+        )
+    });
+
     // --- A tablet ---
     steps.step("the node editor is shown", |world, _, _| {
         world.wait_until(

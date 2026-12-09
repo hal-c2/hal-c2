@@ -80,6 +80,25 @@ export const activeRuns = (graph: FlowGraph): ReadonlyArray<FlowRun> =>
     (run) => run.status === "queued" || run.status === "running" || run.status === "waiting",
   );
 
+/** A proposal a waiting run asks a person to approve or reject, still undecided. */
+export interface OpenProposal {
+  readonly run: FlowRun;
+  readonly nodeId: string;
+  readonly text: string;
+}
+
+/** The proposals the flow's runs wait on that nobody has decided (`flow.run.decide`). */
+export const openProposals = (graph: FlowGraph): ReadonlyArray<OpenProposal> =>
+  graph.runs.flatMap((run) =>
+    run.status !== "waiting"
+      ? []
+      : Object.entries(run.nodes).flatMap(([nodeId, entry]) =>
+          entry.status === "waiting" && entry.proposal !== undefined && !entry.decision
+            ? [{ run, nodeId, text: entry.proposal }]
+            : [],
+        ),
+  );
+
 /** An output may feed an input of its own type, and `any` takes and gives everything. */
 export const portsCompatible = (from: FlowPortType, to: FlowPortType): boolean =>
   from === to || from === "any" || to === "any";
