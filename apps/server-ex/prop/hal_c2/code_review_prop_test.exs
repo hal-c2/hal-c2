@@ -361,6 +361,12 @@ defmodule HalC2.CodeReviewPropTest do
     replay([{:start_stop, ["acme/api#1"]}])
   end
 
+  # From the main check on cdbb619e95: the run took its git down before it ended, and
+  # the view was read while that git still showed as held, so the run counted as parked.
+  test "a run held at its fetch that exits fails its review" do
+    replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :exit]}])
+  end
+
   # From hal-c2/hal-c2#1423: the run of a pull request nobody trusted stops after its
   # commit was checked out; the user takes the approval back and gives it again, and
   # nothing has reviewed the commit yet. Its run stopped at a usage limit then; on this
@@ -2004,9 +2010,14 @@ defmodule HalC2.CodeReviewPropTest do
       :deadline ->
         if thread, do: send(server, {:start_deadline, thread})
 
+      # The run stops its git before it ends (`HalC2.Git.stop_children/1`), and until
+      # then its held fetch would count it as parked: wait for it to end.
       :exit ->
-        for {pid, %{review: %{"threadId" => ^thread}}} <- runs,
-            do: Process.exit(pid, {:shutdown, :end_start})
+        for {pid, %{review: %{"threadId" => ^thread}}} <- runs do
+          ref = Process.monitor(pid)
+          Process.exit(pid, {:shutdown, :end_start})
+          receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+        end
     end
 
     observed = observe(nil)
