@@ -582,6 +582,8 @@ defmodule HalC2.Subprocess.Orphans do
     {:noreply, put_in(state.programs[ref], {:durable, dir})}
   end
 
+  # Removes only record files `record/6` wrote under `dir/0`, named from an OS pid.
+  # sobelow_skip ["Traversal.FileModule"]
   @impl true
   def handle_info({:DOWN, ref, :process, _proc, _reason}, state) do
     {entry, programs} = Map.pop(state.programs, ref)
@@ -657,6 +659,8 @@ defmodule HalC2.Subprocess.Orphans do
     end
   end
 
+  # Reads only record files listed under `dir/0`, the MC's own state directory.
+  # sobelow_skip ["Traversal.FileModule"]
   defp read_live_scope(path) do
     case File.read(path) do
       {:ok, text} ->
