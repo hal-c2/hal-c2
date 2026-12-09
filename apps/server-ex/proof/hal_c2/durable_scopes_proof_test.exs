@@ -23,8 +23,10 @@ defmodule HalC2.DurableScopesProofTest do
     covers: %{
       # Scopes
       "HalC2.Subprocess.Scopes.probe!/0" => ~w(mcBoot),
-      "HalC2.Subprocess.Scopes.list/1" => ~w(reapNonSurvivor reapDone),
-      "HalC2.Subprocess.Scopes.stop/2" => ~w(reapNonSurvivor dropUncheckpointed stopSession),
+      "HalC2.Subprocess.Scopes.list/1" => ~w(reapNonSurvivor reapDone listFail retryReap),
+      "HalC2.Subprocess.Scopes.stop/2" =>
+        ~w(reapNonSurvivor reapFail dropUncheckpointed dropFails rejectFails stopSession
+           retryStop retryReap),
       "HalC2.Subprocess.Scopes.watcher_killer/0" =>
         ~w(watcherGiveUpSnap watcherGiveUpNoSnap watcherNeverSnap watcherNeverNoSnap),
 
@@ -32,7 +34,10 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans.start_link/1" => ~w(mcBoot reapDone orphansRestartDone),
       "HalC2.Subprocess.Orphans.track/4" => ~w(adoptSurvivor),
       "HalC2.Subprocess.Orphans.watch_durable/2" => ~w(adoptSurvivor),
-      "HalC2.Subprocess.Orphans handle_call :retry_setup" => ~w(mcBoot reapDone),
+      "HalC2.Subprocess.Orphans.available?/0" => ~w(retryOpen),
+      "HalC2.Subprocess.Orphans.scopes_unreaped/1" => ~w(reapFail dropFails rejectFails),
+      "HalC2.Subprocess.Orphans handle_call :retry_setup" =>
+        ~w(mcBoot reapDone retryStop retryReap retryOpen),
       "HalC2.Subprocess.Orphans handle_cast {:watch, _, _}" => ~w(adoptSurvivor),
       "HalC2.Subprocess.Orphans handle_cast {:watch, _, _, _}" => ~w(adoptSurvivor),
       "HalC2.Subprocess.Orphans handle_cast {:watch_durable, _, _}" => ~w(adoptSurvivor),
@@ -42,7 +47,9 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.all_scopes/0" => ~w(reapNonSurvivor reapDone),
       "HalC2.Subprocess.Durable.survivors/0" =>
         ~w(dropUncheckpointed adoptSurvivor rejectSurvivor recoveryDone),
-      "HalC2.Subprocess.Durable.kill_dir/1" => ~w(dropUncheckpointed rejectSurvivor),
+      "HalC2.Subprocess.Durable.kill_dir/1" =>
+        ~w(dropUncheckpointed dropFails rejectSurvivor rejectFails retryStop),
+      "HalC2.Subprocess.Durable.retry_unstopped/0" => ~w(retryStop retryOpen),
       "HalC2.Subprocess.Durable.stop/2" => ~w(stopSession),
       "HalC2.Subprocess.Durable.stop_scope/2" => ~w(stopSession)
     },
@@ -57,9 +64,10 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Scopes.argv/6" => "systemd-run argv wrapping at spawn",
       "HalC2.Subprocess.Scopes.expand_environment_flag?/1" =>
         "systemd-run version check at spawn",
+      "HalC2.Subprocess.Scopes.isolated/2" =>
+        "runs systemctl and systemd-run off the caller's links and mailbox",
 
       # Orphans fallback & helper functions
-      "HalC2.Subprocess.Orphans.available?/0" => @fallback,
       "HalC2.Subprocess.Orphans.dir/0" => @fallback,
       "HalC2.Subprocess.Orphans.gone?/1" => @fallback,
       "HalC2.Subprocess.Orphans.kill_args/2" => @fallback,
@@ -135,5 +143,18 @@ defmodule HalC2.DurableScopesProofTest do
        %{proof: proof} do
     refute_reachable(proof, "initialNeverReturns", "badOtherMc", [])
     assert_reachable(proof, "initialNeverReturns", "goodAbandonedStopped", [])
+    # Watcher steps never undo, so every order of them ends (in deadlock) with both
+    # scopes stopped, not only the one order the witness finds.
+    refute_deadlock(proof, "initialNeverReturns", "goodAbandonedStopped", [])
+  end
+
+  test "starts never run while a scope a stop failed on still runs", %{proof: proof} do
+    refute_reachable(proof, "initial", "badOpenUnstopped", [])
+  end
+
+  test "a failed stop or listing refuses starts, and a retry that ends it runs them again",
+       %{proof: proof} do
+    assert_reachable(proof, "initial", "goodRefused", [])
+    assert_reachable(proof, "initial", "goodRetried", [])
   end
 end

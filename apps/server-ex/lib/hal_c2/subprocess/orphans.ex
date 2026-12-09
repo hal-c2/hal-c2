@@ -156,6 +156,26 @@ defmodule HalC2.Subprocess.Orphans do
       Application.get_env(:hal_c2, :start_mc, false) and
         HalC2.Paths.platform() != :windows
 
+  @doc """
+  Marks a scope left running after a stop that could not end it (`Durable` calls this),
+  so program starts are refused until a reap stops it, as after a failed boot reap. A
+  no-op where this service keeps no tracking.
+  """
+  @spec scopes_unreaped(term) :: :ok
+  def scopes_unreaped(reason) do
+    case :persistent_term.get(__MODULE__, nil) do
+      nil ->
+        :ok
+
+      _tracking_or_unavailable ->
+        Logger.warning(
+          "not starting programs: an agent scope was left running: #{inspect(reason)}"
+        )
+
+        :persistent_term.put(__MODULE__, {:unavailable, :scopes_unreaped})
+    end
+  end
+
   @doc "A new mark for a program, and the environment entry that carries it."
   def new_mark do
     mark = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
@@ -480,6 +500,9 @@ defmodule HalC2.Subprocess.Orphans do
   defp read_owner(owner), do: owner
 
   defp set_up(owner, restart?) do
+    # A reap still owed (scopes that could not be listed or stopped) is owed until one
+    # succeeds: a probe that now finds no user manager does not settle it.
+    owed? = :persistent_term.get(__MODULE__, nil) == {:unavailable, :scopes_unreaped}
     unless restart?, do: Scopes.probe!()
     owner = read_owner(owner)
     dir = dir()
@@ -492,7 +515,7 @@ defmodule HalC2.Subprocess.Orphans do
     # the moduledoc) instead of running untracked for the whole boot.
     case mkdir(dir) do
       :ok ->
-        scopes = if restart?, do: :ok, else: reap_scopes(dir)
+        scopes = if restart?, do: :ok, else: reap_scopes(dir, owed?)
         reap(dir, restart?)
 
         # Without its own start time no later boot could tell this MC from one that reused
@@ -621,8 +644,11 @@ defmodule HalC2.Subprocess.Orphans do
     end
   end
 
-  defp reap_scopes(dir) do
-    with true <- Scopes.available?(),
+  # Durable programs whose scope an earlier stop could not end come first: their dirs
+  # were kept for this (`Durable.retry_unstopped/0`), and they are no longer spared.
+  defp reap_scopes(dir, owed?) do
+    with {:available, true} <- {:available, Scopes.available?()},
+         [] <- HalC2.Subprocess.Durable.retry_unstopped(),
          {:ok, live} <- live_record_scopes(dir),
          {:ok, scopes} <- Scopes.list() do
       keep = MapSet.union(live, HalC2.Subprocess.Durable.all_scopes())
@@ -634,7 +660,10 @@ defmodule HalC2.Subprocess.Orphans do
 
       if failed == [], do: :ok, else: {:error, {:not_stopped, failed}}
     else
-      false -> :ok
+      # No user manager: nothing runs in a scope, unless a reap was owed, whose scopes
+      # may still be running where this boot cannot see them.
+      {:available, false} -> if owed?, do: {:error, :no_user_manager}, else: :ok
+      [_ | _] = failed -> {:error, {:not_stopped, failed}}
       {:error, reason} -> {:error, reason}
     end
   end

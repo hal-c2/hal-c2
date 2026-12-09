@@ -183,6 +183,12 @@ defmodule HalC2.Subprocess do
     Keyword.put(opts, :env, caller ++ blanked)
   end
 
+  # `cmd` with the port's control fds 3 and 4 closed before it execs (same pid). Exile
+  # reports the exit only once every holder of those fds is gone, and a detached helper
+  # inherits them; without them the exit arrives when the program ends, and the scope
+  # stop in `exit_status/2` ends the helper.
+  defp without_port_fds(cmd), do: ["sh", "-c", ~S(exec "$@" 3>&- 4>&-), "sh" | cmd]
+
   defp start_owned(cmd, opts) do
     cmd = if is_function(cmd, 1), do: cmd.(nil) |> spawn_command(), else: spawn_command(cmd)
     opts = with_scrubbed_env(opts)
@@ -194,7 +200,7 @@ defmodule HalC2.Subprocess do
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
 
     scope = if scope? and Scopes.available?(), do: Scopes.new_unit()
-    cmd = if scope, do: Scopes.wrap_argv(cmd, scope), else: cmd
+    cmd = if scope, do: Scopes.wrap_argv(without_port_fds(cmd), scope), else: cmd
 
     with :ok <- trackable(),
          {:ok, proc} <- Proc.start_link(cmd, Keyword.put_new(opts, :stderr, stderr)),
@@ -409,10 +415,18 @@ defmodule HalC2.Subprocess do
   the owner. That can arrive before its output ends, and `stop/2` cannot get it once
   the owner has taken it from its mailbox, so an owner that receives every message
   keeps it from here.
+
+  A program run in a scope has ended, so the scope ends too (without waiting): a helper
+  it left holding its stdout would otherwise keep the scope, and the reader, going.
   """
   @spec exit_status(t, term) :: {:ok, non_neg_integer} | :error
-  def exit_status(%__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}}, {ref, {:ok, status}}),
-    do: {:ok, status}
+  def exit_status(
+        %__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}, scope: scope},
+        {ref, {:ok, status}}
+      ) do
+    if scope, do: Scopes.stop(scope, :no_block)
+    {:ok, status}
+  end
 
   def exit_status(%__MODULE__{proc: %Sandboxed{exit_ref: ref}}, {ref, {:ok, status}}),
     do: {:ok, status}
@@ -486,7 +500,8 @@ defmodule HalC2.Subprocess do
       end
   end
 
-  # Exile mails the exit status when the program exits, whatever holds its pipes.
+  # A scoped program runs without the port's fds 3 and 4 (`without_port_fds/1`), so
+  # Exile mails its exit status when it exits, whatever a helper left holding.
   defp close_and_wait(proc, timeout) do
     Proc.close_stdin(proc)
 

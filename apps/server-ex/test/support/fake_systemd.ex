@@ -92,6 +92,14 @@ defmodule HalC2.Test.FakeSystemd do
     end
   end
 
+  @doc "Makes every scope stop return `result` (`{:error, reason}`), or work again (`:ok`)."
+  def set_stop(result) do
+    case :persistent_term.get(@config_key, nil) do
+      nil -> :ok
+      config -> :persistent_term.put(@config_key, Map.put(config, :stop, result))
+    end
+  end
+
   def probe do
     case :persistent_term.get(@config_key, nil) do
       %{probe: result} -> result
@@ -125,6 +133,9 @@ defmodule HalC2.Test.FakeSystemd do
     case :persistent_term.get(@config_key, nil) do
       nil ->
         :ok
+
+      %{stop: {:error, _} = failure} ->
+        failure
 
       %{dir: dir} ->
         record_event(dir, %{"event" => "stop", "unit" => unit, "mode" => Atom.to_string(mode)})
@@ -283,7 +294,7 @@ defmodule HalC2.Test.FakeSystemd do
     #!/bin/sh
     unit="$1"
     [ -n "$unit" ] || exit 0
-    state_dir=#{inspect(dir)}
+    state_dir=${0%/*}
     rm -f "$state_dir"/slices/*/"$unit" 2>/dev/null
     me=$$
     for envf in /proc/[0-9]*/environ; do

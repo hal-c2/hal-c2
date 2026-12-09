@@ -236,7 +236,8 @@ defmodule HalC2.Subprocess.Scopes do
   defp cgroup_v2?, do: File.regular?("/sys/fs/cgroup/cgroup.controllers")
 
   # Asked once per systemd-run path and kept until `reset/0`. The path is
-  # `System.find_executable/1`'s, never a client's.
+  # `System.find_executable/1`'s, never a client's. Asked in a process of its own, as
+  # `run/2` does: the caller is a provider session's start.
   # sobelow_skip ["CI.System"]
   defp expand_flag?(systemd_run) do
     case :persistent_term.get(@expand_key, nil) do
@@ -245,33 +246,46 @@ defmodule HalC2.Subprocess.Scopes do
 
       _ ->
         flag? =
-          case System.cmd(systemd_run, ["--version"], stderr_to_stdout: true) do
-            {out, 0} -> expand_environment_flag?(out)
+          case isolated(
+                 fn -> System.cmd(systemd_run, ["--version"], stderr_to_stdout: true) end,
+                 @probe_timeout
+               ) do
+            {:ok, {out, 0}} -> expand_environment_flag?(out)
             _ -> true
           end
 
         :persistent_term.put(@expand_key, {systemd_run, flag?})
         flag?
     end
-  rescue
-    ErlangError -> true
   end
 
-  # In a process of its own, so a caller trapping exits never gets the port's exit, and
-  # bounded, so a stuck user manager cannot hold the boot.
   defp run(args, timeout) do
-    task =
-      Task.async(fn ->
-        case System.cmd("systemctl", args, stderr_to_stdout: true) do
-          {out, 0} -> {:ok, out}
-          {out, status} -> {:error, {status, out}}
-        end
-      end)
+    case isolated(fn -> System.cmd("systemctl", args, stderr_to_stdout: true) end, timeout) do
+      {:ok, {out, 0}} -> {:ok, out}
+      {:ok, {out, status}} -> {:error, {status, out}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
-    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} -> result
-      {:exit, reason} -> {:error, reason}
-      nil -> {:error, :timeout}
+  # `fun` in a monitored process that is not linked: `System.cmd` links its port to the
+  # process that runs it, and a caller trapping exits (a provider session, which stops on
+  # any `:EXIT`) must hear of neither the port nor the runner. Bounded, so a stuck user
+  # manager cannot hold the boot or a session's start.
+  @doc false
+  def isolated(fun, timeout) do
+    {runner, ref} = spawn_monitor(fn -> exit({:done, fun.()}) end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^runner, {:done, result}} -> {:ok, result}
+      {:DOWN, ^ref, :process, ^runner, reason} -> {:error, reason}
+    after
+      timeout ->
+        Process.exit(runner, :kill)
+
+        receive do
+          {:DOWN, ^ref, :process, ^runner, {:done, result}} -> {:ok, result}
+          {:DOWN, ^ref, :process, ^runner, _killed} -> {:error, :timeout}
+        end
     end
   end
 end

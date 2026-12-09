@@ -17,8 +17,11 @@ defmodule HalC2.SubprocessScopesPropTest do
       before resuming) those of durable programs without a snapshot; checkpointed
       survivors and their helpers keep running, and a second MC home's scopes are never
       touched.
-    * Adopting a durable survivor keeps its scope and detached helper alive; rejecting it
-      ends both.
+    * Adopting a durable survivor (from the entries `Durable.survivors/0` returned, as
+      Recovery does) keeps its scope and detached helper alive; rejecting it ends both.
+    * A rejection whose scope stop fails keeps the scope's helper alive and refuses
+      program starts until a reap ends it: the next start, an `Orphans` restart, or a
+      boot.
   """
 
   use ExUnit.Case, async: false
@@ -32,6 +35,11 @@ defmodule HalC2.SubprocessScopesPropTest do
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
+
+  # The fixture needs `setsid` and Linux `/proc`; checked before `FakeSystemd.install!/1`
+  # makes every host report Linux.
+  unless match?({:unix, :linux}, :os.type()),
+    do: @moduletag(skip: "needs Linux setsid and /proc")
 
   # A small interactive agent that spawns a detached `setsid` helper, prints its PID on
   # line 1, then replies "pong" to "ping" or exits 0 on "exit" (leaving its detached
@@ -75,20 +83,28 @@ defmodule HalC2.SubprocessScopesPropTest do
 
   property "scopes contain owned, durable, exiting, and surviving agents across boots",
     numtests: HalC2.Prop.numtests(20),
-    max_size: 16 do
+    max_size: 24 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("scopes")
-        other_home = Path.join(home, "other-mc")
-        File.mkdir_p!(other_home)
-        Application.put_env(:hal_c2, :durable_programs, true)
-        FakeSystemd.install!(probe: :ok)
-        Process.put(:other_home, other_home)
-        start_other_mc_agent!(other_home)
+        {history, state, result} =
+          try do
+            home = HalC2.Prop.scratch_home("scopes")
+            other_home = Path.join(home, "other-mc")
+            File.mkdir_p!(other_home)
+            Application.put_env(:hal_c2, :durable_programs, true)
+            FakeSystemd.install!(probe: :ok)
+            Process.put(:other_home, other_home)
+            start_other_mc_agent!(other_home)
 
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        cleanup()
-        FakeSystemd.uninstall!()
+            run_commands(__MODULE__, cmds)
+          after
+            try do
+              cleanup()
+            after
+              FakeSystemd.uninstall!()
+              HalC2.Prop.stop_services()
+            end
+          end
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -106,7 +122,8 @@ defmodule HalC2.SubprocessScopesPropTest do
       owned: %{},
       durable: %{},
       survivors: %{},
-      orphans: %{}
+      orphans: %{},
+      stuck: %{}
     }
   end
 
@@ -144,8 +161,9 @@ defmodule HalC2.SubprocessScopesPropTest do
         ) ++
         if(survivor_ids != [],
           do: [
-            {3, {:call, __MODULE__, :adopt_survivor, [oneof(survivor_ids)]}},
-            {3, {:call, __MODULE__, :reject_survivor, [oneof(survivor_ids)]}}
+            {5, {:call, __MODULE__, :adopt_survivor, [oneof(survivor_ids)]}},
+            {5, {:call, __MODULE__, :reject_survivor, [oneof(survivor_ids)]}},
+            {4, {:call, __MODULE__, :reject_fails, [oneof(survivor_ids)]}}
           ],
           else: []
         )
@@ -167,18 +185,27 @@ defmodule HalC2.SubprocessScopesPropTest do
   def precondition(state, {:call, _, :reject_survivor, [id]}),
     do: Map.has_key?(state.survivors, id)
 
+  def precondition(state, {:call, _, :reject_fails, [id]}),
+    do: Map.has_key?(state.survivors, id)
+
   def precondition(_state, _call), do: true
 
   def next_state(state, _res, {:call, _, :boot, []}) do
-    %{state | up: true, orphans: %{}}
+    %{state | up: true, orphans: %{}, stuck: %{}}
   end
 
+  # A start first retries the reap a failed scope stop left owed.
   def next_state(state, _res, {:call, _, :start_owned, [id]}) do
-    %{state | next: id + 1, owned: Map.put(state.owned, id, :running)}
+    %{state | next: id + 1, owned: Map.put(state.owned, id, :running), stuck: %{}}
   end
 
   def next_state(state, _res, {:call, _, :start_durable, [id, snapshot?]}) do
-    %{state | next: id + 1, durable: Map.put(state.durable, id, %{snapshot: snapshot?})}
+    %{
+      state
+      | next: id + 1,
+        durable: Map.put(state.durable, id, %{snapshot: snapshot?}),
+        stuck: %{}
+    }
   end
 
   def next_state(state, _res, {:call, _, :stop_owned, [id]}) do
@@ -209,7 +236,11 @@ defmodule HalC2.SubprocessScopesPropTest do
     %{state | survivors: Map.delete(state.survivors, id)}
   end
 
-  def next_state(state, _res, {:call, _, :restart_service, []}), do: state
+  def next_state(state, _res, {:call, _, :reject_fails, [id]}) do
+    %{state | survivors: Map.delete(state.survivors, id), stuck: Map.put(state.stuck, id, true)}
+  end
+
+  def next_state(state, _res, {:call, _, :restart_service, []}), do: %{state | stuck: %{}}
 
   def next_state(state, _res, {:call, _, :die, []}) do
     {checkpointed, uncheckpointed} =
@@ -238,10 +269,14 @@ defmodule HalC2.SubprocessScopesPropTest do
 
   # --- postconditions ----------------------------------------------------------------
 
-  def postcondition(state, {:call, _, :boot, []}, result) do
-    expected_scopes = expected_scopes(%{state | up: true, orphans: %{}})
+  def postcondition(state, {:call, _, :boot, []} = call, result) do
+    expected_scopes = expected_scopes(next_state(state, result, call))
+    threads = state.survivors |> Map.keys() |> Enum.map(&"t-#{&1}") |> Enum.sort()
 
     result.orphans_dead == Enum.sort(Map.keys(state.orphans)) and
+      result.stuck_dead == true and
+      Enum.sort(Map.keys(result.survivor_dirs)) == threads and
+      result.survivor_dirs == result.recorded_dirs and
       result.survivors_alive == Enum.sort(Map.keys(state.survivors)) and
       result.other_mc_alive == true and
       result.active_scopes == expected_scopes
@@ -250,7 +285,7 @@ defmodule HalC2.SubprocessScopesPropTest do
   def postcondition(state, {:call, _, :start_owned, [id]} = call, result) do
     next = next_state(state, result, call)
 
-    result.scoped == true and result.helper_alive == true and
+    result.scoped == true and result.helper_alive == true and result.stuck_dead == true and
       result.active_scopes == expected_scopes(next) and
       Process.get({:scope, id}) != nil
   end
@@ -258,7 +293,7 @@ defmodule HalC2.SubprocessScopesPropTest do
   def postcondition(state, {:call, _, :start_durable, [_id, _snap]} = call, result) do
     next = next_state(state, result, call)
 
-    result.scoped == true and result.helper_alive == true and
+    result.scoped == true and result.helper_alive == true and result.stuck_dead == true and
       result.active_scopes == expected_scopes(next)
   end
 
@@ -294,9 +329,18 @@ defmodule HalC2.SubprocessScopesPropTest do
     result.helper_dead == true and result.active_scopes == expected_scopes(next)
   end
 
-  def postcondition(state, {:call, _, :restart_service, []}, result) do
+  def postcondition(state, {:call, _, :reject_fails, [_id]} = call, result) do
+    next = next_state(state, result, call)
+
+    match?({:error, {:scope_not_stopped, _, :bus_gone}}, result.killed) and
+      result.helper_alive == true and result.start == {:error, {:untracked, :scopes_unreaped}} and
+      result.active_scopes == expected_scopes(next)
+  end
+
+  def postcondition(state, {:call, _, :restart_service, []} = call, result) do
     result.all_live_alive == true and result.other_mc_alive == true and
-      result.active_scopes == expected_scopes(state)
+      result.stuck_dead == true and
+      result.active_scopes == expected_scopes(next_state(state, result, call))
   end
 
   def postcondition(_state, {:call, _, :die, []}, result), do: result == :ok
@@ -306,7 +350,13 @@ defmodule HalC2.SubprocessScopesPropTest do
   def boot do
     new_mc()
     start_service()
-    _ = Durable.survivors()
+    stuck_dead = clear_stuck()
+    # What Recovery gets to resume: adoption below goes by these entries only.
+    entries = Durable.survivors()
+    Process.put(:survivor_entries, entries)
+
+    recorded_dirs =
+      Map.new(Process.get(:survivor_ids, []), fn id -> {"t-#{id}", Process.get({:dir, id})} end)
 
     orphan_ids = Process.delete(:orphan_ids) || []
 
@@ -334,6 +384,9 @@ defmodule HalC2.SubprocessScopesPropTest do
 
     %{
       orphans_dead: orphans_dead,
+      stuck_dead: stuck_dead,
+      survivor_dirs: Map.new(entries, fn {thread, entry} -> {thread, entry.dir} end),
+      recorded_dirs: recorded_dirs,
       survivors_alive: survivors_alive,
       other_mc_alive: other_mc_alive?(),
       active_scopes: active_scopes()
@@ -344,6 +397,7 @@ defmodule HalC2.SubprocessScopesPropTest do
     {:ok, sub} = Subprocess.start(program())
     helper = read_helper_pid!(sub)
     scope = Subprocess.scope(sub)
+    stuck_dead = clear_stuck()
 
     Process.put({:sub, id}, sub)
     Process.put({:helper, id}, helper)
@@ -353,6 +407,7 @@ defmodule HalC2.SubprocessScopesPropTest do
     %{
       scoped: is_binary(scope),
       helper_alive: not Orphans.gone?(helper),
+      stuck_dead: stuck_dead,
       active_scopes: active_scopes()
     }
   end
@@ -362,6 +417,7 @@ defmodule HalC2.SubprocessScopesPropTest do
     helper = read_helper_pid!(sub)
     scope = Subprocess.scope(sub)
     dir = sub.durable.dir
+    stuck_dead = clear_stuck()
 
     if snapshot? do
       File.write!(
@@ -380,6 +436,7 @@ defmodule HalC2.SubprocessScopesPropTest do
     %{
       scoped: is_binary(scope),
       helper_alive: not Orphans.gone?(helper),
+      stuck_dead: stuck_dead,
       active_scopes: active_scopes()
     }
   end
@@ -456,6 +513,9 @@ defmodule HalC2.SubprocessScopesPropTest do
       5_000 -> raise "durable agent did not reach EOF"
     end
 
+    # As a session does once its program ended: until then the dir stays, so a boot
+    # could still replay the output and status (`Durable.survivors/0` returns it).
+    _ = Subprocess.stop(sub)
     _ = :sys.get_state(Orphans)
 
     %{
@@ -465,7 +525,7 @@ defmodule HalC2.SubprocessScopesPropTest do
   end
 
   def adopt_survivor(id) do
-    dir = Process.get({:dir, id})
+    %{dir: dir} = take_survivor_entry(id)
     expected_scope = Process.get({:scope, id})
     helper = Process.get({:helper, id})
     {:ok, sub} = Subprocess.adopt(dir, 0)
@@ -484,7 +544,8 @@ defmodule HalC2.SubprocessScopesPropTest do
   end
 
   def reject_survivor(id) do
-    dir = Process.delete({:dir, id})
+    %{dir: dir} = take_survivor_entry(id)
+    Process.delete({:dir, id})
     helper = Process.delete({:helper, id})
     Process.delete({:scope, id})
     Process.delete({:snapshot, id})
@@ -498,9 +559,37 @@ defmodule HalC2.SubprocessScopesPropTest do
     }
   end
 
+  # A rejection whose scope stop fails: the helper lives on, and starts are refused
+  # while the stop keeps failing. The stop works again afterwards, so whatever reaps
+  # next (a start, an `Orphans` restart, a boot) ends it; `clear_stuck/0` checks that.
+  def reject_fails(id) do
+    %{dir: dir} = take_survivor_entry(id)
+    helper = Process.delete({:helper, id})
+    Process.delete({:snapshot, id})
+    Process.put(:survivor_ids, List.delete(Process.get(:survivor_ids, []), id))
+    Process.put({:stuck_helper, id}, helper)
+
+    FakeSystemd.set_stop({:error, :bus_gone})
+
+    try do
+      killed = Durable.kill_dir(dir)
+      start = Subprocess.start(program())
+
+      %{
+        killed: killed,
+        start: start,
+        helper_alive: not Orphans.gone?(helper),
+        active_scopes: active_scopes()
+      }
+    after
+      FakeSystemd.set_stop(:ok)
+    end
+  end
+
   def restart_service do
     kill_service()
     start_service()
+    stuck_dead = clear_stuck()
 
     all_live_alive =
       for {{:helper, _id}, helper} <- Process.get(), reduce: true do
@@ -510,6 +599,7 @@ defmodule HalC2.SubprocessScopesPropTest do
     %{
       all_live_alive: all_live_alive,
       other_mc_alive: other_mc_alive?(),
+      stuck_dead: stuck_dead,
       active_scopes: active_scopes()
     }
   end
@@ -558,6 +648,24 @@ defmodule HalC2.SubprocessScopesPropTest do
   end
 
   # --- helpers -----------------------------------------------------------------------
+
+  defp take_survivor_entry(id) do
+    {entry, entries} = Map.pop!(Process.get(:survivor_entries, %{}), "t-#{id}")
+    Process.put(:survivor_entries, entries)
+    entry
+  end
+
+  # Whether the helpers of every scope a failed stop left behind are gone now that a
+  # reap has run; forgets them either way.
+  defp clear_stuck do
+    for {{:stuck_helper, id}, helper} <- Process.get(), reduce: true do
+      acc ->
+        Process.delete({:stuck_helper, id})
+        Process.delete({:scope, id})
+        Process.delete({:dir, id})
+        await_gone(helper, 100) and acc
+    end
+  end
 
   defp read_helper_pid!(sub) do
     reader = sub.reader
@@ -636,7 +744,8 @@ defmodule HalC2.SubprocessScopesPropTest do
       Map.keys(state.owned) ++
         Map.keys(state.durable) ++
         Map.keys(state.survivors) ++
-        Map.keys(state.orphans)
+        Map.keys(state.orphans) ++
+        Map.keys(state.stuck)
 
     ids
     |> Enum.map(&Process.get({:scope, &1}))
@@ -667,6 +776,7 @@ defmodule HalC2.SubprocessScopesPropTest do
   end
 
   defp cleanup do
+    FakeSystemd.set_stop(:ok)
     Recovery.leaving(false)
     kill_service()
 
@@ -707,7 +817,16 @@ defmodule HalC2.SubprocessScopesPropTest do
     for {key, _} <- Process.get(),
         match?({:sub, _}, key) or match?({:helper, _}, key) or match?({:scope, _}, key) or
           match?({:dir, _}, key) or match?({:snapshot, _}, key) or match?({:kind, _}, key) or
-          key in [:mc, :owner, :other_mc, :other_home, :survivor_ids, :orphan_ids],
+          match?({:stuck_helper, _}, key) or
+          key in [
+            :mc,
+            :owner,
+            :other_mc,
+            :other_home,
+            :survivor_ids,
+            :orphan_ids,
+            :survivor_entries
+          ],
         do: Process.delete(key)
   end
 end

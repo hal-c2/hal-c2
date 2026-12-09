@@ -66,6 +66,24 @@ defmodule HalC2.SubprocessScopesTest do
     end
   end
 
+  defp await_no_scopes(home, 0), do: Scopes.list(home) == {:ok, []}
+
+  defp await_no_scopes(home, tries) do
+    if Scopes.list(home) == {:ok, []} do
+      true
+    else
+      Process.sleep(20)
+      await_no_scopes(home, tries - 1)
+    end
+  end
+
+  # A helper that has left the agent's session, as `setsid` makes one: it writes its pid
+  # to "$1" from inside the new session, and the agent goes on only once it has.
+  @detached_helper ~S"""
+  setsid sh -c 'echo $$ > "$1.tmp"; mv "$1.tmp" "$1"; exec sleep 60' _ "$1" >/dev/null 2>&1 &
+  while [ ! -s "$1" ]; do sleep 0.05; done
+  """
+
   defp await_file(path, tries \\ 150)
   defp await_file(path, 0), do: File.read(path)
 
@@ -306,12 +324,7 @@ defmodule HalC2.SubprocessScopesTest do
 
       helper_pid_file = Path.join(home, "self-exit-helper.pid")
 
-      script = """
-      setsid sleep 60 >/dev/null 2>&1 &
-      echo $! > "$1"
-      echo ready
-      exit 0
-      """
+      script = @detached_helper <> "echo ready\nexit 0\n"
 
       {:ok, sub} = Subprocess.start(["sh", "-c", script, "_", helper_pid_file])
       assert is_binary(Subprocess.scope(sub))
@@ -323,6 +336,38 @@ defmodule HalC2.SubprocessScopesTest do
       Subprocess.ack(sub)
       assert_receive {:subprocess_eof, _}, 3_000
       assert await_gone(helper_pid)
+      assert {:ok, []} = Scopes.list()
+    end
+
+    test "an owned agent exiting while its detached helper holds stdout ends the helper", %{
+      home: home
+    } do
+      FakeSystemd.install!(probe: :ok)
+      start_orphans!()
+
+      helper_pid_file = Path.join(home, "stdout-exit-helper.pid")
+
+      # The helper keeps the agent's stdout: its output never ends while the helper runs.
+      script = ~S"""
+      setsid sh -c 'echo $$ > "$1.tmp"; mv "$1.tmp" "$1"; exec sleep 60' _ "$1" &
+      while [ ! -s "$1" ]; do sleep 0.05; done
+      echo ready
+      exit 0
+      """
+
+      {:ok, sub} = Subprocess.start(["sh", "-c", script, "_", helper_pid_file])
+      {:ok, helper_pid_str} = await_file(helper_pid_file)
+      helper_pid = helper_pid_str |> String.trim() |> String.to_integer()
+      assert_receive {:subprocess_lines, _, ["ready"]}, 3_000
+      Subprocess.ack(sub)
+
+      exit_ref = sub.proc.exit_ref
+      assert_receive {^exit_ref, {:ok, 0}} = exited, 3_000
+      refute Orphans.gone?(helper_pid)
+
+      assert {:ok, 0} = Subprocess.exit_status(sub, exited)
+      assert await_gone(helper_pid)
+      assert_receive {:subprocess_eof, _}, 3_000
       assert {:ok, []} = Scopes.list()
     end
 
@@ -380,12 +425,7 @@ defmodule HalC2.SubprocessScopesTest do
 
       helper_pid_file = Path.join(home, "durable-exit-helper.pid")
 
-      script = """
-      setsid sleep 60 >/dev/null 2>&1 &
-      echo $! > "$1"
-      echo ready
-      exit 0
-      """
+      script = @detached_helper <> "echo ready\nexit 0\n"
 
       {:ok, sub} = Subprocess.start(["sh", "-c", script, "_", helper_pid_file], durable: "t1")
       {:ok, helper_pid_str} = await_file(helper_pid_file)
@@ -426,7 +466,9 @@ defmodule HalC2.SubprocessScopesTest do
       # Simulate MC leaving so the helper detaches without stopping the agent.
       Recovery.leaving(true)
       :detached = Subprocess.stop(sub)
-      _ = :sys.get_state(Orphans)
+      # Orphans goes while the MC is still leaving, so its own word of the detach can
+      # never reach it after `leaving` is cleared and remove the dir.
+      stop_orphans()
       Recovery.leaving(false)
 
       Process.sleep(500)
@@ -436,6 +478,73 @@ defmodule HalC2.SubprocessScopesTest do
       assert await_gone(agent_pid, 600)
       assert await_gone(helper_pid, 600)
       assert {:ok, []} = Scopes.list()
+    end
+  end
+
+  describe "a durable agent that ends on its watcher's TERM" do
+    test "still has its scope ended by the watcher", %{home: home} do
+      FakeSystemd.install!(probe: :ok)
+      start_orphans!()
+
+      Application.put_env(:hal_c2, :durable_look_seconds, 1)
+      on_exit(fn -> Application.delete_env(:hal_c2, :durable_look_seconds) end)
+
+      helper_pid_file = Path.join(home, "term-helper.pid")
+      # Unlike the test above, the agent itself ends on TERM, and the shim goes on.
+      script = @detached_helper <> "echo ready\nwhile :; do sleep 1; done\n"
+
+      {:ok, sub} = Subprocess.start(["sh", "-c", script, "_", helper_pid_file], durable: "t1")
+      assert_receive {:subprocess_lines, _, ["ready"]}, 3_000
+      {:ok, helper_pid_str} = await_file(helper_pid_file)
+      helper_pid = helper_pid_str |> String.trim() |> String.to_integer()
+      %{"pid" => agent_pid} = JSON.decode!(File.read!(Path.join(sub.durable.dir, "meta")))
+
+      Recovery.leaving(true)
+      :detached = Subprocess.stop(sub)
+      stop_orphans()
+      Recovery.leaving(false)
+
+      long_ago = :calendar.system_time_to_universal_time(System.os_time(:second) - 3600, :second)
+      File.touch!(Path.join(sub.durable.dir, "alive"), long_ago)
+
+      assert await_gone(agent_pid, 600)
+      assert await_gone(helper_pid, 600)
+      assert {:ok, []} = Scopes.list()
+    end
+  end
+
+  describe "a durable scope that cannot be stopped" do
+    test "keeps its dir and refuses starts until a reap ends it", %{home: home} do
+      FakeSystemd.install!(probe: :ok)
+      start_orphans!()
+
+      helper_pid_file = Path.join(home, "unstopped-helper.pid")
+      script = @detached_helper <> "echo ready\nread _\n"
+
+      {:ok, sub} = Subprocess.start(["sh", "-c", script, "_", helper_pid_file], durable: "t1")
+      assert_receive {:subprocess_lines, _, ["ready"]}, 3_000
+      {:ok, helper_pid_str} = await_file(helper_pid_file)
+      helper_pid = helper_pid_str |> String.trim() |> String.to_integer()
+      scope = Subprocess.scope(sub)
+      dir = sub.durable.dir
+
+      FakeSystemd.set_stop({:error, :bus_gone})
+      assert {:error, {:scope_not_stopped, ^scope, :bus_gone}} = Durable.kill_dir(dir)
+
+      # The dir still names the scope, and Recovery is not offered it.
+      assert Durable.scope(dir) == scope
+      assert Durable.survivors_peek() |> Map.has_key?("t1")
+      assert Durable.survivors() == %{}
+      refute Orphans.gone?(helper_pid)
+
+      assert {:error, {:untracked, :scopes_unreaped}} =
+               Subprocess.start(["sh", "-c", "echo ready; read _"])
+
+      FakeSystemd.set_stop(:ok)
+      assert {:ok, sub2} = Subprocess.start(["sh", "-c", "echo ready; read _"])
+      assert await_gone(helper_pid)
+      refute File.exists?(dir)
+      assert {:ok, _} = Subprocess.stop(sub2, 100)
     end
   end
 
@@ -584,6 +693,38 @@ defmodule HalC2.SubprocessScopesTest do
     end
   end
 
+  describe "a reap still owed" do
+    test "is not settled by a retry that finds no user manager", %{home: home} do
+      %{dir: dir} = FakeSystemd.install!(probe: :ok)
+      unlistable = Path.join([dir, "slices", Scopes.slice(home)])
+      File.write!(unlistable, "")
+      start_orphans!()
+
+      # The user manager is gone too: nothing says the unlisted scopes have ended.
+      FakeSystemd.set_probe({:error, "no bus"})
+
+      assert {:error, {:untracked, :scopes_unreaped}} =
+               Subprocess.start(["sh", "-c", "echo ready; read _"])
+
+      assert {:error, {:untracked, :scopes_unreaped}} =
+               Subprocess.start(["sh", "-c", "echo ready; read _"])
+
+      FakeSystemd.set_probe(:ok)
+      File.rm!(unlistable)
+      assert {:ok, sub} = Subprocess.start(["sh", "-c", "echo ready; read _"])
+      assert {:ok, _} = Subprocess.stop(sub, 100)
+    end
+  end
+
+  describe "systemctl and systemd-run" do
+    test "run where a caller trapping exits hears nothing of them" do
+      Process.flag(:trap_exit, true)
+      assert {:ok, {_, 0}} = Scopes.isolated(fn -> System.cmd("true", []) end, 5_000)
+      assert {:error, :timeout} = Scopes.isolated(fn -> Process.sleep(:infinity) end, 50)
+      refute_receive {:EXIT, _, _}, 100
+    end
+  end
+
   # --- opt-in real Linux systemd user manager integration test ------------------------
 
   describe "real Linux systemd user scopes" do
@@ -679,7 +820,9 @@ defmodule HalC2.SubprocessScopesTest do
 
       Recovery.leaving(true)
       :detached = Subprocess.stop(dsub)
-      _ = :sys.get_state(Orphans)
+      # Orphans goes while the MC is still leaving, so its own word of the detach can
+      # never reach it after `leaving` is cleared and remove the dir.
+      stop_orphans()
       Recovery.leaving(false)
 
       Process.sleep(500)
@@ -688,7 +831,8 @@ defmodule HalC2.SubprocessScopesTest do
 
       assert await_gone(dagent_pid, 600)
       assert await_gone(dhelper_pid, 600)
-      assert {:ok, []} = Scopes.list(home)
+      # The user manager unloads the emptied scope on its own time.
+      assert await_no_scopes(home, 250)
     end
   end
 end
