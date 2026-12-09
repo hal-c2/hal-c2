@@ -2335,15 +2335,57 @@ defmodule HalC2.CodeReviewTest do
     assert status in ~w(queued running)
   end
 
-  # #2094: an unsigned commit linked by email to a repository member is never trusted.
-  test "an unsigned commit linked by email to a member is not trusted", context do
+  # #2094: a commit's email names no one. One no signature vouches for is supplied by
+  # whoever can push to the head repository: on a branch of the repository itself,
+  # only its writers, so it adds no one.
+  test "an unsigned commit on a branch of the repository is reviewed on its own", context do
     member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
     rules!(context, head: 1, committers: [{:unsigned, member}])
     save_settings(%{"activation" => "automatic"})
     refresh()
 
+    assert %{"status" => status} = review()
+    assert status in ~w(queued running)
+  end
+
+  test "unsigned commits on a stranger's fork carrying a member's email are not trusted",
+       context do
+    member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    stranger = %{"__typename" => "User", "login" => "stranger", "id" => "id-stranger"}
+    rules!(context, head: 1, committers: [{:unsigned, member}], cross: true, head_owner: stranger)
+    save_settings(%{"activation" => "automatic"})
+    refresh()
+
     assert %{"status" => "ready", "untrusted" => why} = review()
-    assert why =~ "no verified signature"
+    assert why =~ "stranger"
+  end
+
+  test "unsigned commits on the fork of someone with write access are reviewed", context do
+    member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    custodian = %{"__typename" => "User", "login" => "custodian", "id" => "id-custodian"}
+
+    rules!(context,
+      head: 1,
+      committers: [{:unsigned, member}],
+      cross: true,
+      head_owner: custodian,
+      permissions: [{"custodian", %{"role_name" => "write", "permission" => "write"}}]
+    )
+
+    save_settings(%{"activation" => "automatic"})
+    refresh()
+
+    assert %{"status" => status} = review()
+    assert status in ~w(queued running)
+  end
+
+  test "unsigned commits on a fork that is gone are not trusted", context do
+    member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    rules!(context, head: 1, committers: [{:unsigned, member}], cross: true, head_owner: nil)
+    save_settings(%{"activation" => "automatic"})
+    refresh()
+
+    assert %{"status" => "ready", "untrusted" => _} = review()
   end
 
   # A look that began before a login went off the trusted ones and back on read
@@ -5354,15 +5396,16 @@ defmodule HalC2.CodeReviewTest do
                   "pullRequest" => %{
                     "author" => author,
                     "authorAssociation" => opts[:association] || "MEMBER",
-                    "isCrossRepository" => false,
+                    "isCrossRepository" => opts[:cross] == true,
                     "headRefOid" => context.shas[opts[:head]],
                     "baseRefName" => opts[:base] || "main",
                     "baseRef" => %{"target" => %{"oid" => base_sha}},
-                    "headRepositoryOwner" => %{
-                      "__typename" => "Organization",
-                      "login" => "acme",
-                      "id" => "id-acme"
-                    },
+                    "headRepositoryOwner" =>
+                      Keyword.get(opts, :head_owner, %{
+                        "__typename" => "Organization",
+                        "login" => "acme",
+                        "id" => "id-acme"
+                      }),
                     "commits" => %{
                       "pageInfo" => %{"hasNextPage" => opts[:commits_paged] == true},
                       "nodes" => committers

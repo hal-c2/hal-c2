@@ -4497,7 +4497,8 @@ defmodule HalC2Plugins.CodeReview do
             do: {node, label}
 
       # Per server, each trusted login's account (`bind/2`) and what to warn of it.
-      # One bound before a login bound only an account of its kind binds nothing.
+      # A saved binding an explicit `name[bot]` login holds to a non-bot binds nothing
+      # (`of_kind?/2`); a bare login keeps a user or a bot.
       bindings =
         saved["trustedBindings"]
         |> per_server(&is_map/1)
@@ -4966,12 +4967,19 @@ defmodule HalC2Plugins.CodeReview do
     owner = trust["headOwner"]
     viewer = viewer(trust)
 
-    head_owner = %{
-      "login" => owner,
-      "id" => trust["headOwnerId"],
-      "type" => trust["headOwnerType"],
-      "isUser" => true
-    }
+    # The fork's owner, with the standing the host read where it supplied commits
+    # (unsigned ones on its fork are its own).
+    head_owner =
+      Enum.find(
+        trust["committers"] || [],
+        &(is_binary(&1["id"]) and &1["id"] == trust["headOwnerId"])
+      ) ||
+        %{
+          "login" => owner,
+          "id" => trust["headOwnerId"],
+          "type" => trust["headOwnerType"],
+          "isUser" => true
+        }
 
     committer = Enum.find(trust["committers"] || [], &(not trusted?(settings, &1, viewer)))
     pusher = trust["pusher"]
@@ -4992,9 +5000,6 @@ defmodule HalC2Plugins.CodeReview do
 
       trust["committersComplete"] != true ->
         "Who supplied its commits has not been read in full yet."
-
-      committer != nil and committer["unverified"] == true ->
-        "Its commits have no verified signature, so who supplied them cannot be verified."
 
       committer != nil ->
         with_reason(

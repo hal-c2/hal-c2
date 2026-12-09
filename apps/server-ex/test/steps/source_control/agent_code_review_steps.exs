@@ -88,7 +88,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     # The account a login binds to when it is trusted, by the id the trust reads
     # give it. First, as `api user` matches their calls too.
     accounts =
-      for login <- ~w(stranger octocat hubot monalisa) do
+      for login <- ~w(stranger octocat hubot monalisa custodian) do
         %{
           "args" => ["users/#{login}"],
           "stdout" => %{"login" => login, "node_id" => "id-#{login}", "type" => "User"}
@@ -490,10 +490,31 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> refresh()
   end
 
-  step "\#{int}, whose commits have no verified signature even though their email links to its author, is opened on {string}",
-       %{args: [number, _repo]} = context do
+  # Unsigned, so supplied by whoever can push to the head repository: on a branch of
+  # the repository itself its writers, on a fork its owner. The email links the
+  # commits to the author, which names no one.
+  step "\#{int}, whose unsigned commits on a branch of {string} carry its author's email, is opened on {string}",
+       %{args: [number, _head, _repo]} = context do
     context
     |> open(number, %{"unsignedCommits" => true})
+    |> refresh()
+  end
+
+  step "\#{int}, whose unsigned commits on the fork of {string} carry its author's email, is opened on {string}",
+       %{args: [number, owner, _repo]} = context do
+    context
+    |> open(number, %{
+      "unsignedCommits" => true,
+      "isCrossRepository" => true,
+      "headOwner" => owner
+    })
+    |> refresh()
+  end
+
+  step "\#{int}, whose commits on a branch of {string} were signed by {string}, is opened on {string}",
+       %{args: [number, _head, signer, _repo]} = context do
+    context
+    |> open(number, %{"committers" => [signer]})
     |> refresh()
   end
 
@@ -3841,8 +3862,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # author, a user unless `authorType` says, and a member unless `pr` says otherwise (`authorAssociation`), added each of
   # its labels (or `labeledBy` did, or `labelEvents` say who added which) and asked for
   # each of its reviews; its commits come from `headOwner`'s fork when it
-  # `isCrossRepository`, and were supplied by its author unless `committers` (logins)
-  # say who; `pusher` last force-pushed it when named; `comments` are its comments.
+  # `isCrossRepository`, and were signed by its author unless `committers` (logins)
+  # say who, or `unsignedCommits` leaves them unsigned with its author's email; `pusher` last force-pushed it when named; `comments` are its comments.
   # A `timelineCut` timeline has older events than it gives. The compare of its base
   # with its head answers with the merge-base the source repository computes, so it
   # and the checkout agree; `mergeBase` overrules it, `baseRefName` its base.
@@ -3949,7 +3970,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
                 "headRefOid" => pr["headRefOid"],
                 "baseRefName" => base,
                 "baseRef" => %{"target" => %{"oid" => base_sha}},
-                "headRepositoryOwner" => account(pr, "Organization", pr["headOwner"] || "acme"),
+                "headRepositoryOwner" =>
+                  if(owner = pr["headOwner"],
+                    do: account(pr, "User", owner),
+                    else: account(pr, "Organization", "acme")
+                  ),
                 "commits" => %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => committers},
                 "comments" => %{"nodes" => comments},
                 "timelineItems" => %{

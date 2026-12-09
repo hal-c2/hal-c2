@@ -69,7 +69,18 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
     pr =
       ExUnit.Callbacks.start_supervised!(
         {Agent,
-         fn -> %{repository: repository, head: head, base: base, author: "maint", posted: []} end},
+         fn ->
+           %{
+             repository: repository,
+             head: head,
+             base: base,
+             author: "maint",
+             posted: [],
+             unsigned: false,
+             signer: nil,
+             fork: nil
+           }
+         end},
         id: :forgejo_review_pr
       )
 
@@ -106,6 +117,34 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
   step "Forgejo pull request \#{int} is opened by {string}, who is no collaborator of {string}",
        %{args: [7, author, _repository]} = context do
     Agent.update(context.forgejo_pr, &%{&1 | author: author})
+    context
+  end
+
+  # Its commits carry the author's email, which links them to the author, but no
+  # signature: on a branch of the repository itself, or on the fork of `owner`.
+  step "the commits of Forgejo pull request \#{int} are unsigned, on a branch of {string}",
+       %{args: [7, _repository]} = context do
+    Agent.update(context.forgejo_pr, &%{&1 | unsigned: true})
+    context
+  end
+
+  step "the commits of Forgejo pull request \#{int} are unsigned, on the fork of {string}",
+       %{args: [7, owner]} = context do
+    Agent.update(context.forgejo_pr, &%{&1 | unsigned: true, fork: owner})
+    context
+  end
+
+  step "the commits of Forgejo pull request \#{int} on a branch of {string} were signed by {string}",
+       %{args: [7, _repository, signer]} = context do
+    Agent.update(context.forgejo_pr, &%{&1 | signer: signer})
+    context
+  end
+
+  step "Forgejo pull request \#{int} is listed as not reviewed, saying {string}",
+       %{args: [7, why]} = context do
+    {review, context} = await_review(context, 7, &(&1["status"] == "ready" and is_binary(&1["untrusted"])))
+    assert review["threadId"] == nil, inspect(review)
+    assert review["untrusted"] =~ why
     context
   end
 
@@ -299,20 +338,25 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
           {200, []}
         end
       end,
-      # The head's one commit, committed by the pull request's author.
+      # The head's one commit, committed and signed by the pull request's author unless
+      # it is `unsigned` (its email still linking it to the author) or `signer` signed it.
       "#{base}/pulls/7/commits" => fn _conn ->
-        author = Agent.get(pr, & &1.author)
-        user = %{"login" => author}
+        state = Agent.get(pr, & &1)
+        committer = state.signer || state.author
+        user = %{"login" => committer}
+
+        verification =
+          if state.unsigned,
+            do: %{"verified" => false},
+            else: %{"verified" => true, "signer" => %{"username" => committer}}
 
         {200,
          [
            %{
-             "sha" => Agent.get(pr, & &1.head),
+             "sha" => state.head,
              "author" => user,
              "committer" => user,
-             "commit" => %{
-               "verification" => %{"verified" => true, "signer" => %{"username" => author}}
-             }
+             "commit" => %{"verification" => verification}
            }
          ]}
       end,
@@ -336,7 +380,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
       "head" => %{
         "ref" => "fix-cart",
         "sha" => pr.head,
-        "repo" => %{"id" => 1, "owner" => %{"login" => "acme"}}
+        "repo" =>
+          if(pr.fork,
+            do: %{"id" => 2, "owner" => %{"login" => pr.fork}},
+            else: %{"id" => 1, "owner" => %{"login" => "acme"}}
+          )
       },
       "base" => %{
         "ref" => "main",

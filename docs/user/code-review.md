@@ -79,10 +79,13 @@ server binds it on its own, and switching the host binds every login afresh. The
 settings page also warns while a trusted login is held by another account than
 the one it is bound to, until the login is that account's again or nobody's, and
 while a trusted login names no account, until an account takes it and the login
-binds to that one. Who supplied the head counts too: commits must carry a
-host-verified signature (never a commit-email link alone), and a pull request
-with an unsigned commit, or one supplied by someone the repository does not
-trust, is treated like one from a stranger, whoever opened it. On GitHub so is one last force-pushed by someone
+binds to that one. Who supplied the head counts too, and a commit's email never
+says who that is, as anyone can set it. A commit the host verified the signature
+of counts as its signer's. Any other commit counts as whoever can push to the
+branch: on a branch of the repository itself only people with write access can,
+so it adds no one; on a fork, its owner. A pull request with a commit supplied by
+someone the repository does not trust, or by a fork that is gone, is treated like
+one from a stranger, whoever opened it. On GitHub so is one last force-pushed by someone
 untrusted, or by an account that is gone; Forgejo does not say who force-pushed.
 A pull request from anyone else, or one whose commits come from
 someone else's fork, waits on the **Reviews** page, which says why. **Approve

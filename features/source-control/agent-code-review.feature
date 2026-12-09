@@ -343,11 +343,30 @@ Feature: Agent code review
       And #12 is listed as not reviewed, saying "supplied by stranger"
 
     @mc
-    Scenario: A pull request with unsigned commits is not reviewed on its own
+    Scenario: Unsigned commits on a branch of the repository by a trusted author are reviewed on their own
       Given "code-review" watches "acme/api" automatically
-      When #12, whose commits have no verified signature even though their email links to its author, is opened on "acme/api"
+      When #12, whose unsigned commits on a branch of "acme/api" carry its author's email, is opened on "acme/api"
+      Then a review of #12 starts
+
+    @mc
+    Scenario: Unsigned commits on a stranger's fork are the stranger's, whoever's email they carry
+      Given "code-review" watches "acme/api" automatically
+      When #12, whose unsigned commits on the fork of "stranger" carry its author's email, is opened on "acme/api"
       Then no review starts
-      And #12 is listed as not reviewed, saying "no verified signature"
+      And #12 is listed as not reviewed, saying "stranger"
+
+    @mc
+    Scenario: Unsigned commits on a trusted person's fork are reviewed on their own
+      Given "code-review" watches "acme/api" automatically and trusts "custodian"
+      When #12, whose unsigned commits on the fork of "custodian" carry its author's email, is opened on "acme/api"
+      Then a review of #12 starts
+
+    @mc
+    Scenario: A commit an untrusted person signed on a branch of the repository is not reviewed on its own
+      Given "code-review" watches "acme/api" automatically
+      When #12, whose commits on a branch of "acme/api" were signed by "stranger", is opened on "acme/api"
+      Then no review starts
+      And #12 is listed as not reviewed, saying "supplied by stranger"
 
     @mc
     Scenario: A pull request whose commits come from someone else's fork is not reviewed on its own

@@ -513,9 +513,11 @@ defmodule HalC2.PullRequests.Forgejo do
   actor's `association` is `OWNER` for the repository's owner, `COLLABORATOR` for one
   of its collaborators and `NONE` otherwise; Forgejo has no bots or mannequins, so
   every actor is a user, its `id` the account's immutable numeric id as a string and
-  its `type` `"User"`. `committers` are the distinct accounts Forgejo links to the
-  head's commits as their committer (all of them: `committersComplete` is true, and
-  a read that cannot finish is an error); Forgejo's timeline names no force-pusher,
+  its `type` `"User"`. `committers` are the distinct accounts that supplied the
+  head's commits (all of them: `committersComplete` is true, and a read that cannot
+  finish is an error): a commit's signer where Forgejo verified its signature, else
+  whoever can push to the head repository, no one added on a branch of the
+  repository itself and the owner of a fork; Forgejo's timeline names no force-pusher,
   so `pusher` is nil. `mergeBase` is the merge-base Forgejo keeps for the pull
   request, which it updates as the head or the base moves. `labeled` is whoever last added `label` and `requested`
   whoever last asked the signed-in account for a review, from the pull request's
@@ -574,9 +576,26 @@ defmodule HalC2.PullRequests.Forgejo do
       head_repo = get_in(pull, ["head", "repo"])
       base_repo = get_in(pull, ["base", "repo"])
 
+      # Whoever can push to the head repository, for a commit no signature vouches
+      # for: no one added on a branch of the repository itself, which only its
+      # writers can push to; the owner of a fork; someone unknown when the fork or
+      # its owner is gone.
+      pushers =
+        cond do
+          is_map(head_repo) and is_map(base_repo) and head_repo["id"] == base_repo["id"] ->
+            :writers
+
+          actor = is_map(head_repo) && as_actor.(head_repo["owner"]) ->
+            actor
+
+          true ->
+            %{"login" => nil}
+        end
+
       committers =
         commits
-        |> Enum.map(&verified_committer(&1, as_actor))
+        |> Enum.map(&supplier(&1, as_actor, pushers))
+        |> Enum.reject(&(&1 == :writers))
         |> Enum.uniq_by(&committer_key/1)
 
       {:ok,
@@ -609,11 +628,14 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
-  # Who supplied one Forgejo commit: only when Forgejo verified its signature
-  # (`commit.verification.verified`), never from an email-linked committer alone.
-  # When `verification.signer.username` names the signing account, it must match
-  # the committer (or author) user object so the immutable id belongs to the signer.
-  defp verified_committer(commit, as_actor) when is_map(commit) do
+  # Who supplied one Forgejo commit. Where Forgejo verified its signature
+  # (`commit.verification.verified`), its signer: when `verification.signer.username`
+  # names the signing account, it must match the committer (or author) user object, so
+  # the immutable id is the signer's, and a signer neither is stays unknown; without a
+  # username, the committer (or author), whose email Forgejo's verification bound to
+  # the signing key's owner. Any other commit is `pushers`', never the account its
+  # email alone links it to.
+  defp supplier(commit, as_actor, pushers) when is_map(commit) do
     case get_in(commit, ["commit", "verification"]) do
       %{"verified" => true} = verification ->
         signer = trimmed(get_in(verification, ["signer", "username"]))
@@ -625,7 +647,7 @@ defmodule HalC2.PullRequests.Forgejo do
             cond do
               committer && down(committer["login"] || "") == down(signer) -> committer
               author && down(author["login"] || "") == down(signer) -> author
-              true -> %{"login" => nil, "unverified" => true}
+              true -> %{"login" => nil}
             end
 
           committer != nil ->
@@ -639,14 +661,13 @@ defmodule HalC2.PullRequests.Forgejo do
         end
 
       _ ->
-        %{"login" => nil, "unverified" => true}
+        pushers
     end
   end
 
-  defp verified_committer(_commit, _as_actor), do: %{"login" => nil, "unverified" => true}
+  defp supplier(_commit, _as_actor, pushers), do: pushers
 
   defp committer_key(%{"id" => id}) when is_binary(id), do: {:id, id}
-  defp committer_key(%{"login" => nil, "unverified" => true}), do: :unverified
   defp committer_key(%{"login" => login}), do: {:login, login}
 
   # The newest matching timeline event's actor with its `createdAt`; the others at

@@ -196,7 +196,7 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
 
   # Synthetic: who supplied the head, from the verified signatures on its commits
   # and its last force-push, each with its immutable id and standing. A GitHub-signed
-  # commit linked to no account names no one; an unsigned commit is unverified.
+  # commit linked to no account names no one.
   test "who supplied the head: its committers and its last force-pusher", context do
     user = fn login, id -> %{"__typename" => "User", "login" => login, "id" => id} end
 
@@ -470,41 +470,98 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
 
   # Synthetic (#2094): a stranger can set any member's email (or noreply@github.com
   # for web-flow) on an unsigned commit so GitHub links committer/author to a member.
-  # Without a verified signature, the supplier must be unverified, never the member.
-  test "unsigned or invalidly signed email-linked commits are unverified, never the member",
-       context do
+  # No signature vouching for it, a commit is supplied by whoever can push to the
+  # head repository, never the email-linked member.
+  defp unsigned_commits(answer, head) do
     member = %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
     web_flow = %{"__typename" => "User", "login" => "web-flow", "id" => "U_3"}
 
+    answer
+    |> update_in(["data", "repository", "pullRequest"], &Map.merge(&1, head))
+    |> put_in(["data", "repository", "pullRequest", "commits"], %{
+      "pageInfo" => %{"hasNextPage" => false},
+      "nodes" => [
+        %{
+          "commit" => %{
+            "committer" => %{"user" => member},
+            "author" => %{"user" => member},
+            "signature" => nil
+          }
+        },
+        %{
+          "commit" => %{
+            "committer" => %{"user" => web_flow},
+            "author" => %{"user" => member},
+            "signature" => %{"isValid" => false, "wasSignedByGitHub" => false, "signer" => member}
+          }
+        }
+      ]
+    })
+  end
+
+  test "unsigned commits on a branch of the repository add no supplier", context do
+    edit = &unsigned_commits(&1, %{"isCrossRepository" => false})
+    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
+    assert trust["committers"] == []
+    assert trust["committersComplete"] == true
+  end
+
+  test "unsigned commits on a fork are its owner's, never the email-linked member", context do
+    stranger = %{"__typename" => "User", "login" => "stranger", "id" => "U_2"}
+
+    edit =
+      &unsigned_commits(&1, %{"isCrossRepository" => true, "headRepositoryOwner" => stranger})
+
+    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"stranger" => "read"}, edit)
+
+    assert [%{"login" => "stranger", "id" => "U_2", "type" => "User", "role" => "read"}] =
+             trust["committers"]
+  end
+
+  test "unsigned commits on the author's own fork are the author's", context do
+    owner = %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
+    edit = &unsigned_commits(&1, %{"isCrossRepository" => true, "headRepositoryOwner" => owner})
+    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
+
+    assert [%{"login" => "olafura", "id" => "U_1", "association" => "MEMBER"}] =
+             trust["committers"]
+
+    assert permission_reads(context) == []
+  end
+
+  test "unsigned commits on a fork that is gone are no one's", context do
+    edit = &unsigned_commits(&1, %{"isCrossRepository" => true, "headRepositoryOwner" => nil})
+    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
+    assert trust["committers"] == [%{"login" => nil}]
+  end
+
+  # Synthetic: a signature GitHub verified overrules who can push: a stranger's
+  # signed commit on a branch of the repository is the stranger's.
+  test "a signed commit on a branch of the repository is its signer's", context do
+    stranger = %{"__typename" => "User", "login" => "stranger", "id" => "U_2"}
+
     edit = fn answer ->
-      put_in(answer, ["data", "repository", "pullRequest", "commits"], %{
-        "pageInfo" => %{"hasNextPage" => false},
-        "nodes" => [
-          %{
-            "commit" => %{
-              "committer" => %{"user" => member},
-              "author" => %{"user" => member},
-              "signature" => nil
-            }
-          },
-          %{
-            "commit" => %{
-              "committer" => %{"user" => web_flow},
-              "author" => %{"user" => member},
-              "signature" => %{
-                "isValid" => false,
-                "wasSignedByGitHub" => false,
-                "signer" => member
+      answer
+      |> unsigned_commits(%{"isCrossRepository" => false})
+      |> update_in(["data", "repository", "pullRequest", "commits", "nodes"], fn nodes ->
+        nodes ++
+          [
+            %{
+              "commit" => %{
+                "committer" => %{"user" => stranger},
+                "signature" => %{
+                  "isValid" => true,
+                  "wasSignedByGitHub" => false,
+                  "signer" => stranger
+                }
               }
             }
-          }
-        ]
-      })
+          ]
+      end)
     end
 
-    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
-    assert trust["committers"] == [%{"login" => nil, "unverified" => true}]
-    assert trust["committersComplete"] == true
+    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"stranger" => "read"}, edit)
+    assert [%{"login" => "stranger", "id" => "U_2", "role" => "read"}] = trust["committers"]
   end
 
   # Synthetic (#2094): a commit signed by a stranger whose commit email links to a
