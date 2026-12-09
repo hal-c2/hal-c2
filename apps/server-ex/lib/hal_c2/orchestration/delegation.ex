@@ -601,7 +601,9 @@ defmodule HalC2.Orchestration.Delegation do
          # A caller deleted since takes nothing; the child keeps its links.
          %{} = parent <- StreamState.get(stream(parent_id), "thread")[parent_id],
          nil <- parent["deletedAt"] do
-      for link <- links, do: hand_over(link, child_id, parent_id)
+      Enum.reduce_while(links, :ok, fn link, :ok ->
+        if hand_over(link, child_id, parent_id) == :active, do: {:halt, :ok}, else: {:cont, :ok}
+      end)
     end
 
     :ok
@@ -658,34 +660,50 @@ defmodule HalC2.Orchestration.Delegation do
   defp hand_over(link, child_id, parent_id) do
     key = Map.take(link, ~w(host repository number))
 
-    linked =
-      Orchestration.dispatch(
-        link
-        |> Map.take(~w(host repository number url source heard snapshot stack notify))
-        |> Map.merge(%{
-          "type" => "thread.pull-request.link",
-          "commandId" => "command:pr-handover:#{HalC2.Environment.uuid4()}",
-          "threadId" => parent_id,
-          "automatic" => true
-        })
-      )
-
-    with {:ok, _} <- linked,
-         {:ok, _} = done <-
-           Orchestration.dispatch(
-             Map.merge(key, %{
-               "type" => "thread.pull-request.unlink",
-               "commandId" => "command:pr-handover:#{HalC2.Environment.uuid4()}",
-               "threadId" => child_id,
-               "tombstone" => true
-             })
-           ) do
-      done
-    else
-      error ->
-        Logger.warning(
-          "handing #{Links.key(link)} from #{child_id} to #{parent_id} failed: #{inspect(error)}"
+    if quiet?(stream(child_id)) do
+      linked =
+        Orchestration.dispatch(
+          link
+          |> Map.take(~w(host repository number url source heard snapshot stack notify))
+          |> Map.merge(%{
+            "type" => "thread.pull-request.link",
+            "commandId" => "command:pr-handover:#{HalC2.Environment.uuid4()}",
+            "threadId" => parent_id,
+            "automatic" => true
+          })
         )
+
+      with {:ok, _} <- linked do
+        hook(:hand_over_unlink, child_id)
+
+        case Orchestration.dispatch(
+               Map.merge(key, %{
+                 "type" => "thread.pull-request.unlink",
+                 "commandId" => "command:pr-handover:#{HalC2.Environment.uuid4()}",
+                 "threadId" => child_id,
+                 "tombstone" => true,
+                 "onlyWhenQuiet" => true
+               })
+             ) do
+          {:ok, _} = done ->
+            done
+
+          {:error, :not_quiet} ->
+            :active
+
+          error ->
+            Logger.warning(
+              "handing #{Links.key(link)} from #{child_id} to #{parent_id} failed: #{inspect(error)}"
+            )
+        end
+      else
+        error ->
+          Logger.warning(
+            "handing #{Links.key(link)} from #{child_id} to #{parent_id} failed: #{inspect(error)}"
+          )
+      end
+    else
+      :active
     end
   end
 
