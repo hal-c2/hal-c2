@@ -51,9 +51,15 @@ GitHub cannot be reached, or the GitHub plugin is off, the flow says why, in the
 open flow, until a look succeeds again or the flow is turned off.
 
 **For each** runs one node type over every item of a list, up to its **At most at once** (1 to 16) at a time, and passes on the results in the list's order; the first item that fails fails
-the node. **Lock** holds a key, such as `issue-{{number}}`, from where the run reaches it until
+the node, and cancelling the run stops every agent its items have going. It cannot run a lock: put
+the lock before it. **Lock** holds a key, such as `issue-{{number}}`, from where the run reaches it until
 the run ends, so a second run reaching a lock with the same key, in this flow or another on the
-same machine, waits there until the first is done. **Filter** keeps the items (or the value)
+same machine, waits there until the first is done. Two runs that take keys in opposite orders
+could wait on each other forever; instead, the run whose wait would close that loop fails at its
+lock, naming the keys, and the other goes on. Take keys in the same order everywhere to avoid it.
+After a restart, the run takes its locks' keys again as it goes on; if one of them can no longer be
+taken, that lock fails and nothing after it runs.
+**Filter** keeps the items (or the value)
 whose field equals what you give it; when it keeps nothing, the nodes after it are skipped.
 
 An **Agent** node with **Report fields** asks the agent to end its answer with a report, one JSON

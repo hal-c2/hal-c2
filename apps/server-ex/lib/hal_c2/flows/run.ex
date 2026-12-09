@@ -95,6 +95,9 @@ defmodule HalC2.Flows.Run do
       status: %{},
       answer: nil,
       failure: nil,
+      # Completed before a restart, but below a lock the resumed run could not take
+      # again (`hold_again/4`): shown as they were, they feed nothing on.
+      cut: MapSet.new(),
       owner: (Flows.get(flow_id) || %{})["owner"] || %{"type" => "user"},
       rank: order |> Enum.with_index() |> Map.new()
     }
@@ -135,8 +138,7 @@ defmodule HalC2.Flows.Run do
     case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
       %{"trigger" => %{"nodeId" => fired}} = run ->
         {graph, walk, outputs} = restore(flow_id, run_id)
-        walked = settled(run, graph, outputs, walk)
-        hold_again(flow_id, run_id, graph, walked)
+        walked = hold_again(flow_id, run_id, graph, settled(run, graph, outputs, walk))
         walk_on(flow_id, run_id, graph, {fired, nil}, walked)
 
       _ ->
@@ -165,38 +167,89 @@ defmodule HalC2.Flows.Run do
     end
   end
 
-  # What the run's nodes did before it stopped, as a walk.
+  # What the run's nodes did before it stopped, as a walk. The outputs of a lock that
+  # completed and then failed or was skipped as a resumed run took its keys again stay
+  # with it: they are what tells the next resume it was lost (`hold_again/4`).
   defp settled(run, graph, kept, walk) do
-    for {id, %{"status" => status} = entry} <- run["nodes"] || %{},
+    for {id, %{"status" => shown} = entry} <- run["nodes"] || %{},
         Map.has_key?(graph.nodes, id),
+        status = restored(shown, graph.nodes[id], kept[id]),
         status in ~w(completed skipped failed),
         reduce: walk do
       acc ->
         acc = %{acc | status: Map.put(acc.status, id, status)}
 
-        case status do
-          "completed" ->
-            %{acc | outputs: Map.put(acc.outputs, id, kept[id] || %{})}
+        acc =
+          if status == "completed" or kept[id],
+            do: %{acc | outputs: Map.put(acc.outputs, id, kept[id] || %{})},
+            else: acc
 
+        case status do
           "failed" ->
             %{acc | failure: acc.failure || "#{label(graph.nodes[id])}: #{entry["error"]}"}
 
-          "skipped" ->
+          _ ->
             acc
         end
     end
   end
 
-  # The keys the run's locks took before it stopped, taken again: a restart let them go.
-  # A lock that finds its key held meanwhile shows waiting, as it did the first time,
-  # and completed again once it holds it.
+  # A lock shown waiting whose output the run kept had completed: it waited to take its
+  # key again (`hold_again/4`) when the MC stopped, and takes it again as before.
+  defp restored("waiting", %{"type" => "lock"}, %{"key" => key}) when is_binary(key),
+    do: "completed"
+
+  defp restored(status, _node, _kept), do: status
+
+  # The keys the run's locks took before it stopped, taken again, in the order the run
+  # took them: a restart let them go. A lock that finds its key held meanwhile shows
+  # waiting, as it did the first time, and completed again once it holds it; one whose
+  # wait would never end (`Nodes.Lock.hold/3`) fails. What it let through before then
+  # stands, but feeds nothing on (`cut_below/3`), so nothing below it runs without
+  # the key: a lock below it is not taken again, and shows skipped. The cut is not
+  # kept: a later resume makes it again from the locks it finds failed or skipped
+  # though they took a key, which only a resume makes.
   defp hold_again(flow_id, run_id, graph, walked) do
-    for {id, "completed"} <- walked.status,
-        graph.nodes[id]["type"] == "lock",
-        key = walked.outputs[id]["key"],
-        is_binary(key) do
-      Nodes.Lock.hold(key, waiting(flow_id, run_id, id))
-      set_node(flow_id, run_id, id, %{"status" => "completed"})
+    Enum.reduce(Graph.order(graph), walked, fn id, acc ->
+      case {acc.status[id], graph.nodes[id], acc.outputs[id]} do
+        {"completed", %{"type" => "lock"} = node, %{"key" => key}} when is_binary(key) ->
+          if MapSet.member?(acc.cut, id),
+            do: skip(flow_id, run_id, id, acc),
+            else: take_again(flow_id, run_id, graph, node, key, acc)
+
+        {status, %{"type" => "lock"}, %{"key" => key}}
+        when status in ~w(failed skipped) and is_binary(key) ->
+          cut_below(graph, id, acc)
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp take_again(flow_id, run_id, graph, node, key, acc) do
+    case Nodes.Lock.hold(key, waiting(flow_id, run_id, node["id"])) do
+      :ok ->
+        set_node(flow_id, run_id, node["id"], %{"status" => "completed"})
+        acc
+
+      {:error, message} ->
+        cut_below(graph, node["id"], fail(flow_id, run_id, node, message, acc))
+    end
+  end
+
+  # Cuts off the completed nodes below `id`, through the completed nodes there, along
+  # the edges that carried a value (`supplied?/3`): a node fed only past a branch
+  # `id` did not take used nothing from it.
+  defp cut_below(graph, id, acc) do
+    for {_, %{"from" => %{"nodeId" => ^id} = from, "to" => %{"nodeId" => next}}} <- graph.edges,
+        acc.status[next] == "completed",
+        supplied?(acc, graph, from),
+        reduce: acc do
+      acc ->
+        if MapSet.member?(acc.cut, next),
+          do: acc,
+          else: cut_below(graph, next, %{acc | cut: MapSet.put(acc.cut, next)})
     end
   end
 
@@ -282,12 +335,18 @@ defmodule HalC2.Flows.Run do
 
   defp fed?(edges, port), do: Enum.any?(edges, &(&1["to"]["port"] == port))
 
-  # An output feeds its edges once its node completed; a branching node's, once it
-  # completed with a value on that output.
-  defp fed_by?(acc, graph, %{"nodeId" => from, "port" => port}) do
-    acc.status[from] == "completed" and
-      (Map.has_key?(acc.outputs[from] || %{}, port) or
-         not NodeTypes.branches?(graph.nodes[from]["type"]))
+  # An output feeds its edges once its node completed, and was not cut off below a
+  # lock a resumed run lost (`hold_again/4`), if it carried a value (`supplied?/3`).
+  defp fed_by?(acc, graph, %{"nodeId" => from} = output) do
+    acc.status[from] == "completed" and not MapSet.member?(acc.cut, from) and
+      supplied?(acc, graph, output)
+  end
+
+  # Whether a node's output carried a value: a branching node's only on the branches it
+  # took, every other node's on all of them.
+  defp supplied?(acc, graph, %{"nodeId" => from, "port" => port}) do
+    Map.has_key?(acc.outputs[from] || %{}, port) or
+      not NodeTypes.branches?(graph.nodes[from]["type"])
   end
 
   defp run_node(flow_id, run_id, graph, node, spec, inputs, payload, acc) do
@@ -302,7 +361,8 @@ defmodule HalC2.Flows.Run do
       trigger: if(spec["role"] == "source", do: payload),
       waiting: waiting(flow_id, run_id, id),
       propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
-      thread: fn thread_id -> set_node(flow_id, run_id, id, %{"threadId" => thread_id}) end,
+      thread: fn thread_id -> put_thread(flow_id, run_id, id, thread_id) end,
+      item_thread: fn n, thread_id -> item_thread(flow_id, run_id, id, n, thread_id) end,
       allowed?: fn permission, name, value ->
         Flows.allowed?(flow_id, id, permission, name, value)
       end,
@@ -457,6 +517,40 @@ defmodule HalC2.Flows.Run do
           fields = %{"status" => "running", "startedAt" => Entities.now()}
           Map.update!(run, "nodes", &Map.update(&1, id, fields, fn e -> Map.merge(e, fields) end))
       end
+    end)
+  end
+
+  # Keeps the thread the node's agent starts on it, or lets it go (`thread_id` nil)
+  # when it did not start.
+  defp put_thread(flow_id, run_id, id, nil),
+    do:
+      update(
+        flow_id,
+        run_id,
+        &update_in(&1, ["nodes", id], fn e -> Map.delete(e || %{}, "threadId") end)
+      )
+
+  defp put_thread(flow_id, run_id, id, thread_id),
+    do: set_node(flow_id, run_id, id, %{"threadId" => thread_id})
+
+  # Keeps the thread item `n` of a for each started on its node, under `itemThreads`,
+  # or lets it go (`thread_id` nil) as the item ends: a cancel stops the turns still
+  # going there, and none an item finished.
+  defp item_thread(flow_id, run_id, id, n, thread_id) do
+    update(flow_id, run_id, fn run ->
+      update_in(run, ["nodes", id], fn entry ->
+        entry = entry || %{}
+        threads = entry["itemThreads"] || %{}
+
+        threads =
+          if thread_id,
+            do: Map.put(threads, Integer.to_string(n), thread_id),
+            else: Map.delete(threads, Integer.to_string(n))
+
+        if threads == %{},
+          do: Map.delete(entry, "itemThreads"),
+          else: Map.put(entry, "itemThreads", threads)
+      end)
     end)
   end
 

@@ -7,11 +7,15 @@ defmodule HalC2.Flows.Nodes.ForEach do
   in the list's order, that fails fails the node, naming the item; the items not
   started by then do not start.
 
-  Each item runs in a process of its own with the node's ctx, so a lock inside holds
-  for its item, and what the run's ctx records goes on this node. Its type cannot be
-  a trigger, which only starts runs, nor a proposal: a run waits on one proposal of a
-  node at a time. Nor can it be a type that needs a grant (`c:HalC2.Flows.NodeType.needs/1`),
-  which is granted to a node of its own.
+  Each item runs in a process of its own with the node's ctx, so what the run's ctx
+  records goes on this node; an item that raises fails as its item, as a node would.
+  The thread each item's agent starts goes on the node until the item ends
+  (`ctx.item_thread`), so cancelling the run stops every turn still going. Its type
+  cannot be a trigger, which only starts runs, nor a proposal: a run waits on one
+  proposal of a node at a time. Nor a lock: its key would be held only while the item
+  ran it, and a key the run holds already would have the item wait on its own run.
+  Nor can it be a type that needs a grant (`c:HalC2.Flows.NodeType.needs/1`), which is
+  granted to a node of its own.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -78,7 +82,7 @@ defmodule HalC2.Flows.Nodes.ForEach do
     items
     |> Enum.with_index(1)
     |> Task.async_stream(
-      fn {item, n} -> {n, NodeTypes.run(type, %{port => item}, config, item_ctx(ctx, n))} end,
+      fn {item, n} -> {n, item(type, %{port => item}, config, ctx, n)} end,
       max_concurrency: limit,
       ordered: true,
       timeout: :infinity
@@ -102,9 +106,30 @@ defmodule HalC2.Flows.Nodes.ForEach do
     end
   end
 
+  # Runs item `n`, answering what it answered, or the error it raised or exited with:
+  # one item's crash fails its item, not the run.
+  defp item(type, inputs, config, ctx, n) do
+    NodeTypes.run(type, inputs, config, item_ctx(ctx, n))
+  rescue
+    error -> {:error, Exception.message(error)}
+  catch
+    :exit, reason -> {:error, "It stopped: #{inspect(reason, limit: 5)}"}
+    :throw, value -> {:error, "It threw #{inspect(value, limit: 5)}."}
+  after
+    if put = ctx[:item_thread], do: put.(n, nil)
+  end
+
   # An item's ctx names it under the node, so what keys on the node id (an agent's
-  # thread command) is its own per item.
-  defp item_ctx(ctx, n), do: %{ctx | node_id: "#{ctx.node_id}:#{n}", trigger: nil}
+  # thread command) is its own per item. The thread an item starts is kept by item
+  # (`ctx.item_thread`), so one item's thread does not take the place of another's.
+  defp item_ctx(ctx, n) do
+    item = %{ctx | node_id: "#{ctx.node_id}:#{n}", trigger: nil}
+
+    case ctx[:item_thread] do
+      nil -> item
+      put -> Map.put(item, :thread, fn thread_id -> put.(n, thread_id) end)
+    end
+  end
 
   defp inner(config) do
     case text(config, "type") do
@@ -117,6 +142,7 @@ defmodule HalC2.Flows.Nodes.ForEach do
           %{"role" => "source"} -> {:error, "A trigger only starts runs; choose a step."}
           %{"type" => "proposal"} -> {:error, "A run waits on one proposal of a node at a time."}
           %{"type" => "forEach"} -> {:error, "For each cannot run another for each."}
+          %{"type" => "lock"} -> {:error, "A lock holds for the run; put it before the for each."}
           spec -> if needs_grant?(type), do: {:error, granted(spec)}, else: {:ok, spec}
         end
     end
@@ -178,6 +204,15 @@ defmodule HalC2.Flows.Nodes.Lock do
   registry (`HalC2.Flows.Locks`), so a holder that dies, killed or crashed, lets its
   keys go. A key outlives nothing: a run waiting on a proposal after a restart takes
   its keys again as it goes on (`hold/2`).
+
+  Runs that take keys in different orders can wait on each other: one holds `a` and
+  wants `b` while the other holds `b` and wants `a`. A run about to wait records the
+  key it waits for in the registry (`{:waits, pid}`) and then follows who holds that
+  key, what that holder waits for, and so on; reaching itself, it fails its lock
+  instead of waiting forever, naming the keys. Recording and looking are one step that
+  no other run's comes between (a lock on this MC, `:global.trans/3`), so no loop
+  forms that its last run did not see: of runs closing one at once, exactly one, the
+  last to look, fails, and the others wait on.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -220,8 +255,8 @@ defmodule HalC2.Flows.Nodes.Lock do
           {:error, "The lock's key came out empty."}
 
         key ->
-          hold(key, ctx.waiting)
-          {:ok, %{"value" => inputs["value"], "key" => key}}
+          with :ok <- hold(key, ctx.waiting),
+               do: {:ok, %{"value" => inputs["value"], "key" => key}}
       end
     else
       _ -> {:error, no_key()}
@@ -241,21 +276,48 @@ defmodule HalC2.Flows.Nodes.Lock do
   @doc """
   Takes `key` for the calling process, waiting while another holds it; `waiting` is
   called once, as it starts to wait. A process holding it already holds it still.
+  Answers `{:error, message}`, holding nothing more, when waiting would never end: the
+  key's holder waits, through others perhaps, on a key the caller holds.
   `wake` is how often, in ms, a wait moves to new code (see `await/3`).
   """
   def hold(key, waiting \\ fn -> :ok end, wake \\ @wake) do
     case Registry.register(HalC2.Flows.Locks, key, nil) do
       {:ok, _} ->
+        Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
         :ok
 
       {:error, {:already_registered, holder}} when holder == self() ->
         :ok
 
       {:error, {:already_registered, holder}} ->
-        ref = Process.monitor(holder)
-        waiting.()
-        __MODULE__.await(key, ref, wake)
+        case wait_unless_looped(key) do
+          nil ->
+            ref = Process.monitor(holder)
+            waiting.()
+            __MODULE__.await(key, ref, wake)
+
+          keys ->
+            {:error, looped(keys)}
+        end
     end
+  end
+
+  # Records that the caller waits for `key`, unless that closes a loop, whose keys it
+  # answers. One run at a time on this MC, so two runs closing a loop at once do not
+  # both see it: every wait recorded before has been looked past, and no loop stands.
+  defp wait_unless_looped(key) do
+    :global.trans(
+      {{__MODULE__, :waits}, self()},
+      fn ->
+        wait_for(key)
+
+        with keys when is_list(keys) <- loop(key) do
+          Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
+          keys
+        end
+      end,
+      [node()]
+    )
   end
 
   @doc false
@@ -268,6 +330,43 @@ defmodule HalC2.Flows.Nodes.Lock do
     after
       wake -> __MODULE__.await(key, ref, wake)
     end
+  end
+
+  # Records that the caller waits for `key`.
+  defp wait_for(key) do
+    case Registry.register(HalC2.Flows.Locks, {:waits, self()}, key) do
+      {:ok, _} -> :ok
+      {:error, _} -> Registry.update_value(HalC2.Flows.Locks, {:waits, self()}, fn _ -> key end)
+    end
+  end
+
+  # The keys from `key` round to one the caller holds, each held by a process that
+  # waits for the next, or nil when the chain ends at a process not waiting.
+  defp loop(key, keys \\ []) do
+    with holder when is_pid(holder) <- holder(key),
+         false <- key in keys do
+      if holder == self() and keys != [] do
+        Enum.reverse([key | keys])
+      else
+        case Registry.lookup(HalC2.Flows.Locks, {:waits, holder}) do
+          [{^holder, next}] -> loop(next, [key | keys])
+          [] -> nil
+        end
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  defp looped([wanted | rest]) do
+    mine = List.last(rest)
+    between = Enum.drop(rest, -1)
+
+    chain =
+      Enum.map_join(between, "", fn key -> "for #{key}, whose holder waits " end)
+
+    "Waiting for #{wanted} would never end: the run holding it waits #{chain}for #{mine}, " <>
+      "which this run holds."
   end
 
   @doc "Who holds `key` now, or nil."
@@ -335,10 +434,14 @@ defmodule HalC2.Flows.Nodes.Filter do
   @doc "Whether `item`'s field at `path` is `wanted` or holds it (`wanted` nil: is there at all)."
   def matches?(item, path, wanted), do: at(item, path) |> found?(wanted)
 
+  # A path through a list goes into each of its items: `{:each, values}`, which is
+  # found when one of them is.
   defp at(value, []), do: value
   defp at(%{} = map, [key | rest]), do: at(map[key], rest)
-  defp at(list, path) when is_list(list), do: Enum.map(list, &at(&1, path))
+  defp at(list, path) when is_list(list), do: {:each, Enum.map(list, &at(&1, path))}
   defp at(_value, _path), do: nil
+
+  defp found?({:each, values}, wanted), do: Enum.any?(values, &found?(&1, wanted))
 
   defp found?(list, wanted) when is_list(list),
     do: if(wanted, do: Enum.any?(list, &found?(&1, wanted)), else: list != [])

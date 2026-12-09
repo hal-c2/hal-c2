@@ -57,7 +57,9 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   @moduledoc """
   Starts a thread in a project with the prompt as its first message, waits up to an
   hour for that turn to end, and gives the agent's last words and the thread. A run
-  that gives up on the turn, at the hour or cancelled, stops it (`stop_turn/1`).
+  that gives up on the turn, at the hour or cancelled, stops it (`stop_turn/1`). The
+  thread is on the node (`ctx.thread`) from just before it starts, so stopping a turn
+  that has not started yet stops nothing.
 
   With report fields set, the prompt asks the agent to end with its report, one JSON
   object with those fields, and the node hands it on as `report`. An answer whose
@@ -130,10 +132,25 @@ defmodule HalC2.Flows.Nodes.AgentRun do
     message_id = HalC2.Environment.uuid4()
 
     # The wait runs in its own process, so the thread's stream messages never reach
-    # the run's mailbox, and the watch ends with it.
+    # the run's mailbox, and the watch ends with it. The thread goes on the node before
+    # it starts, so a cancel landing as it starts finds it, and stops its turn; it
+    # comes off again when it did not start.
+    #
+    # A cancel stops the run's process, and with it this one; a turn this one had
+    # already sent for but the thread had not yet started would then go on, as the
+    # cancel's own stop (`HalC2.Flows.Live`) found none to stop. So this process traps
+    # the exit: it finishes what it sent, and stops its turn itself (`await/4`). One
+    # process sends both, so the stop reaches the thread after the start.
+    parent = self()
+
     task =
       Task.async(fn ->
+        Process.flag(:trap_exit, true)
         HalC2.Streams.watch(thread_id, self())
+        ctx.thread.(thread_id)
+
+        # A run cancelled before its thread is made makes none.
+        going_on(parent)
 
         launched =
           HalC2.Orchestration.launch_thread(%{
@@ -151,14 +168,18 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
         case launched do
           {:ok, _} ->
-            ctx.thread.(thread_id)
             ctx.waiting.()
-            thread_id |> __MODULE__.await(message_id, @recheck) |> fits(thread_id, fields, ctx, 1)
+
+            thread_id
+            |> __MODULE__.await(message_id, @recheck, parent)
+            |> fits(thread_id, fields, ctx, 1, parent)
 
           {:error, message} when is_binary(message) ->
+            ctx.thread.(nil)
             {:error, message}
 
           other ->
+            ctx.thread.(nil)
             {:error, "The thread did not start: #{inspect(other)}"}
         end
       end)
@@ -185,9 +206,9 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
   # The answer's report fits, or goes back to the agent in its thread saying what it
   # lacks, and the node waits on that turn in turn, `@tries` times at most.
-  defp fits({:ok, text}, _thread_id, [], _ctx, _try), do: {:ok, text, nil}
+  defp fits({:ok, text}, _thread_id, [], _ctx, _try, _parent), do: {:ok, text, nil}
 
-  defp fits({:ok, text}, thread_id, fields, ctx, try) do
+  defp fits({:ok, text}, thread_id, fields, ctx, try, parent) do
     report = report(text)
 
     case lacks(report, fields) do
@@ -198,6 +219,8 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         {:error, "The agent's report still lacks #{quoted(lacking)}."}
 
       lacking ->
+        # A turn that ended as its run was cancelled gets no report request after it.
+        going_on(parent)
         message_id = "flow-report:#{ctx.run_id}:#{ctx.node_id}:#{try}"
 
         sent =
@@ -216,8 +239,8 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         case sent do
           {:ok, _} ->
             thread_id
-            |> __MODULE__.await(message_id, @recheck)
-            |> fits(thread_id, fields, ctx, try + 1)
+            |> __MODULE__.await(message_id, @recheck, parent)
+            |> fits(thread_id, fields, ctx, try + 1, parent)
 
           {:error, %{"message" => message}} ->
             {:error, message}
@@ -231,9 +254,19 @@ defmodule HalC2.Flows.Nodes.AgentRun do
     end
   end
 
-  defp fits(error, _thread_id, _fields, _ctx, _try), do: error
+  defp fits(error, _thread_id, _fields, _ctx, _try, _parent), do: error
 
   defp quoted(fields), do: Enum.map_join(fields, ", ", &~s("#{&1}"))
+
+  # Exits with `parent`, the run's process, if it was stopped already: the cancel's exit
+  # waits in the mailbox until something reads it, and nothing else does between turns.
+  defp going_on(parent) do
+    receive do
+      {:EXIT, ^parent, reason} -> exit(reason)
+    after
+      0 -> :ok
+    end
+  end
 
   @doc """
   The report in an agent's answer: the last JSON object in it, whether the answer is
@@ -294,9 +327,11 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   # caller watches, says. Each wait is bounded, so the loop looks again at least every
   # `recheck` ms, and calls in again by name to do so: a turn can run for an hour, and
   # the waiting process moves to the module's newest code. (The run's process, waiting
-  # on this one in `start/3`, does not.) The wait as a whole ends from outside: `start/3` gives up at `@cap`, and
-  # cancelling the run kills the run's process and this one, linked to it.
-  def await(thread_id, message_id, recheck) do
+  # on this one in `start/3`, does not.) The wait as a whole ends from outside: `start/3`
+  # gives up at `@cap`, and a cancel stops `parent`, the run's process, whose exit this
+  # one traps: it takes its turn out of the queue or stops it, and exits with it. A nil
+  # `parent` waits on the turn alone.
+  def await(thread_id, message_id, recheck, parent) do
     state = HalC2.Streams.state(thread_id)
 
     case Enum.find(StreamState.list(state, "run"), &(&1["userMessageId"] == message_id)) do
@@ -308,10 +343,33 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
       _ ->
         receive do
-          {:hal_c2_stream, ^thread_id, _} -> __MODULE__.await(thread_id, message_id, recheck)
+          {:EXIT, ^parent, reason} ->
+            cancel_queued(thread_id, message_id)
+            stop_turn(thread_id)
+            exit(reason)
+
+          {:hal_c2_stream, ^thread_id, _} ->
+            __MODULE__.await(thread_id, message_id, recheck, parent)
         after
-          recheck -> __MODULE__.await(thread_id, message_id, recheck)
+          recheck -> __MODULE__.await(thread_id, message_id, recheck, parent)
         end
+    end
+  end
+
+  # Takes the turn `message_id` asks for out of the thread's queue, where it waits behind
+  # another turn: the stop that follows (`stop_turn/1`) ends that one, and leaves the
+  # queue to go on. A turn that started meanwhile is that stop's to end.
+  defp cancel_queued(thread_id, message_id) do
+    with %{"id" => run_id} <-
+           Enum.find(
+             StreamState.list(HalC2.Streams.state(thread_id), "run"),
+             &(&1["userMessageId"] == message_id and &1["status"] == "queued")
+           ) do
+      HalC2.Orchestration.dispatch(%{
+        "type" => "queued-run.cancel",
+        "threadId" => thread_id,
+        "runId" => run_id
+      })
     end
   end
 

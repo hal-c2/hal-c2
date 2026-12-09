@@ -580,6 +580,57 @@ defmodule HalC2.Steps.Flows.Flows do
     context
   end
 
+  # Each prompt goes to an agent of its own, both at once.
+  step "the flow {string} running an agent in {string} for each of the prompts it is given",
+       %{args: [name, project]} = context do
+    config = %{
+      "type" => "agent.run",
+      "config" => %{"projectId" => World.project(context, project).id},
+      "port" => "prompt",
+      "limit" => 2
+    }
+
+    context
+    |> create(name)
+    |> add("source", "test.requests")
+    |> add("each", "forEach", config)
+    |> connect!({"source", "requests"}, {"each", "items"})
+  end
+
+  step "the user starts {string} with the prompts {string} and {string}",
+       %{args: [name, first, second]} = context do
+    run_now(context, name, %{"requests" => [first, second]})
+  end
+
+  step "both of its agents are waiting on their turns", context do
+    each = node_id(context, "each")
+    context = await_run(context, &(map_size(&1["nodes"][each]["itemThreads"] || %{}) == 2))
+    threads = Map.values(run_node(context, "each")["itemThreads"])
+    assert length(Enum.uniq(threads)) == 2
+
+    for thread <- threads do
+      World.await_stream(thread, fn state ->
+        StreamState.list(state, "run")
+        |> Enum.any?(&(&1["status"] not in ~w(completed failed cancelled interrupted)))
+      end)
+    end
+
+    Map.put(context, :item_threads, threads)
+  end
+
+  step "no thread its agents started has a turn going", context do
+    for thread <- context.item_threads do
+      World.await_stream(thread, fn state ->
+        runs = StreamState.list(state, "run")
+
+        runs != [] and
+          Enum.all?(runs, &(&1["status"] in ~w(completed failed cancelled interrupted)))
+      end)
+    end
+
+    context
+  end
+
   step "the user cancels that run", context do
     payload = %{"flowId" => context.flow, "runId" => context.run}
     {_, context} = World.call!(context, "flow.run.cancel", payload)

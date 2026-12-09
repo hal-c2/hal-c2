@@ -34,17 +34,27 @@ defmodule HalC2.FlowsPropTest do
   apply without asking, waits on until a person decides; then it goes on exactly once,
   down the branch they chose, with the value it was given whole, and a second decision
   is refused. A run cancelled while it waits, with its Live there or gone, stays
-  cancelled: no restart or decision takes it up again.
+  cancelled: no restart or decision takes it up again. Beside the proposal, two
+  locks in a line let a template through to a probe that waits below it; a resume that
+  cannot take the second lock's key again fails it, and from then on, over any more
+  restarts, what it let through stays completed but feeds nothing: the probe below it
+  never runs, and the run ends failed. The cut goes only along the branches taken: a
+  filter below the second lock keeps nothing, and a template fed by the trigger and
+  past that filter feeds a probe that runs either way.
 
   The sixth is a for each (`HalC2.Flows.Nodes.ForEach`) whose items are let go in any
   order: no more than its limit are ever going at once, and as many as it allows are;
   no item starts twice; and it answers every item's result in the list's order, or
   fails naming the first item in that order that failed.
 
-  The seventh is a lock (`HalC2.Flows.Nodes.Lock`) on two keys, over runs that arrive,
-  end and are killed: no two runs ever hold one key, a run waits only while another
-  holds its key, and a holder that goes, however it goes, lets one run waiting on its
-  key through.
+  The seventh is a lock (`HalC2.Flows.Nodes.Lock`) on three keys, over runs that
+  arrive, take more keys, end and are killed: no two runs ever hold one key, a run waits
+  only while another holds its key, and a holder that goes, however it goes, lets one
+  run waiting on its key through. A run whose wait would close a loop of runs each
+  waiting on the next's key is refused instead, holding what it held, and only then:
+  no loop of waits ever forms. Two runs taking keys at the same moment come to what
+  one of them taking its key after the other would: of two closing a loop at once,
+  exactly one is refused, and the other waits.
   """
 
   use ExUnit.Case, async: false
@@ -625,7 +635,8 @@ defmodule HalC2.FlowsPropTest do
                    {2, :crash},
                    {2, :kill},
                    {2, :edit},
-                   {1, :cancel}
+                   {1, :cancel},
+                   {1, :lose}
                  ])
                )
              ) do
@@ -639,10 +650,13 @@ defmodule HalC2.FlowsPropTest do
         try do
           {flow, run_id} = proposal_run()
 
-          {decision, broke} =
-            Enum.reduce(steps, {nil, []}, fn step, {decision, broke} ->
+          # `lost`: a resume could not take the second lock's key again before the
+          # person decided.
+          {decision, lost, broke} =
+            Enum.reduce(steps, {nil, false, []}, fn step, {decision, lost, broke} ->
+              lost = lost or (step == :lose and decision == nil)
               {decision, more} = proposal_step(step, decision, flow, run_id)
-              {decision, broke ++ Enum.map(more, &{step, &1})}
+              {decision, lost, broke ++ Enum.map(more, &{step, &1})}
             end)
 
           # Nobody decided along the way: the person decides last. A cancelled run is
@@ -666,9 +680,17 @@ defmodule HalC2.FlowsPropTest do
           run = receipt(flow.id, run_id)
 
           {status, decided, expected} =
-            if decision == :cancelled,
-              do: {"cancelled", nil, []},
-              else: {"completed", decision, [{decision, @event}]}
+            cond do
+              decision == :cancelled ->
+                {"cancelled", nil, []}
+
+              lost ->
+                {"failed", decision, [{decision, @event}, {"beside", "Beside 12"}]}
+
+              true ->
+                {"completed", decision,
+                 [{decision, @event}, {"below", "Fix 12"}, {"beside", "Beside 12"}]}
+            end
 
           broke =
             broke ++
@@ -677,6 +699,10 @@ defmodule HalC2.FlowsPropTest do
               if(run["nodes"][flow.proposal]["decision"] == decided,
                 do: [],
                 else: [{:decision, run["nodes"][flow.proposal]["decision"]}]
+              ) ++
+              if(run["nodes"][flow.template]["status"] == "completed",
+                do: [],
+                else: [{:template, run["nodes"][flow.template]["status"]}]
               )
 
           (broke == [])
@@ -690,46 +716,63 @@ defmodule HalC2.FlowsPropTest do
   end
 
   # A flow that is on: a manual trigger feeds a proposal whose "approved" and "rejected"
-  # outputs each feed a probe; and its run, waiting on the proposal.
+  # outputs each feed a probe, and, beside it, two locks in a line, on "prop-first-12"
+  # and "prop-second-12", then a template and a probe "below". Below the second lock a
+  # filter keeps nothing; a template fed by the trigger and past that filter feeds a
+  # probe "beside". The run, waiting on the proposal, has gone through the locks, the
+  # filter and the templates, and the probes below wait their turn after the proposal:
+  # the run's order goes by place.
   defp proposal_run do
     {:ok, %{"id" => flow_id}} = Flows.create("Proposal")
 
-    add = fn type, config ->
+    add = fn type, config, y ->
       {:ok, node} =
         Flows.add_node(%{
           "flowId" => flow_id,
           "type" => type,
-          "position" => %{"x" => 0, "y" => 0},
+          "position" => %{"x" => 0, "y" => y},
           "config" => config
         })
 
       node["id"]
     end
 
-    trigger = add.("trigger.manual", %{})
-    proposal = add.("proposal", %{"text" => "Close issue 12"})
-
-    for {branch, port} <- [{"approved", "approved"}, {"rejected", "rejected"}],
-        probe = add.("prop.probe", %{"branch" => branch}),
-        from <- [%{"nodeId" => proposal, "port" => port}] do
+    wire = fn from, from_port, to, to_port ->
       {:ok, _} =
         Flows.connect(%{
           "flowId" => flow_id,
-          "from" => from,
-          "to" => %{"nodeId" => probe, "port" => "value"}
+          "from" => %{"nodeId" => from, "port" => from_port},
+          "to" => %{"nodeId" => to, "port" => to_port}
         })
     end
 
-    {:ok, _} =
-      Flows.connect(%{
-        "flowId" => flow_id,
-        "from" => %{"nodeId" => trigger, "port" => "event"},
-        "to" => %{"nodeId" => proposal, "port" => "value"}
-      })
+    trigger = add.("trigger.manual", %{}, 0)
+    first = add.("lock", %{"key" => "prop-first-{{n}}"}, 1)
+    second = add.("lock", %{"key" => "prop-second-{{n}}"}, 2)
+    template = add.("text.template", %{"template" => "Fix {{n}}"}, 3)
+    proposal = add.("proposal", %{"text" => "Close issue 12"}, 4)
+    below = add.("prop.probe", %{"branch" => "below"}, 6)
+    filter = add.("filter", %{"field" => "nothing"}, 3)
+    beside = add.("text.template", %{"template" => "Beside {{n}}"}, 3)
+    beside_probe = add.("prop.probe", %{"branch" => "beside"}, 7)
+
+    for {branch, port} <- [{"approved", "approved"}, {"rejected", "rejected"}],
+        probe = add.("prop.probe", %{"branch" => branch}, 5),
+        do: wire.(proposal, port, probe, "value")
+
+    wire.(trigger, "event", proposal, "value")
+    wire.(trigger, "event", first, "value")
+    wire.(first, "value", second, "value")
+    wire.(second, "value", template, "variables")
+    wire.(template, "text", below, "value")
+    wire.(second, "value", filter, "value")
+    wire.(filter, "kept", beside, "variables")
+    wire.(trigger, "event", beside, "variables")
+    wire.(beside, "text", beside_probe, "value")
 
     {:ok, _} = Flows.set_enabled(flow_id, true)
     {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => @event})
-    flow = %{id: flow_id, proposal: proposal}
+    flow = %{id: flow_id, proposal: proposal, second: second, template: template}
     {flow, await_receipt(flow_id, run_id, &Flows.Run.proposal_waits?/1) && run_id}
   end
 
@@ -790,6 +833,51 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
+  # The run's Live goes, and with it the run's keys. Another run takes the second key
+  # and waits for the first, which its holder gives up without ending: free, but still
+  # waited on. The resumed run takes the first key, and taking the second would never
+  # end, so it fails that lock and waits on its proposal again. The other runs go, and
+  # every key is free once more.
+  defp proposal_step(:lose, nil, flow, run_id) do
+    broke =
+      case live(flow.id) do
+        nil ->
+          []
+
+        live ->
+          ref = Process.monitor(live)
+          Process.exit(live, :kill)
+          await_down(ref)
+      end
+
+    giver = holding("prop-first-12")
+    other = holding("prop-second-12")
+    send(other, {:take, "prop-first-12"})
+    waited? = receive_within({:waiting, other})
+    send(giver, :give_up)
+    gave_up? = receive_within({:gave_up, giver})
+    Live.ensure(flow.id)
+
+    failed? =
+      await_receipt(
+        flow.id,
+        run_id,
+        &(&1["nodes"][flow.second]["status"] == "failed" and Flows.Run.proposal_waits?(&1))
+      )
+
+    for pid <- [giver, other], do: Process.exit(pid, :kill)
+
+    {nil,
+     broke ++
+       for(
+         {ok?, what} <- [{waited?, :not_waiting}, {gave_up?, :not_given_up}, {failed?, :kept}],
+         not ok?,
+         do: what
+       )}
+  end
+
+  defp proposal_step(:lose, decision, _flow, _run_id), do: {decision, []}
+
   defp proposal_step(:restart, decision, flow, run_id) do
     :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
     still_waits(decision, flow, run_id)
@@ -819,6 +907,43 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
+  # A process standing in for another run: it holds `key`, takes the key it is sent
+  # (`{:take, key}`), telling the case `{:waiting, pid}` as it starts to wait, and
+  # gives `key` up without ending (`:give_up`), which a run never does: its waiters
+  # wait on.
+  defp holding(key) do
+    case_pid = self()
+
+    pid =
+      spawn(fn ->
+        :ok = Flows.Nodes.Lock.hold(key)
+        send(case_pid, {:holding, self()})
+
+        Stream.repeatedly(fn ->
+          receive do
+            {:take, more} ->
+              Flows.Nodes.Lock.hold(more, fn -> send(case_pid, {:waiting, self()}) end)
+
+            :give_up ->
+              :ok = Registry.unregister(HalC2.Flows.Locks, key)
+              send(case_pid, {:gave_up, self()})
+          end
+        end)
+        |> Stream.run()
+      end)
+
+    receive_within({:holding, pid})
+    pid
+  end
+
+  defp receive_within(message) do
+    receive do
+      ^message -> true
+    after
+      @wait -> false
+    end
+  end
+
   # Undecided, the run still waits on its proposal; decided, it ended and stays so.
   defp still_waits(decision, flow, run_id) do
     run = receipt(flow.id, run_id)
@@ -827,7 +952,8 @@ defmodule HalC2.FlowsPropTest do
       case decision do
         nil -> Flows.Run.proposal_waits?(run)
         :cancelled -> run["status"] == "cancelled"
-        _ -> run["status"] == "completed"
+        # Failed when a resume lost a lock's key; the final check tells which.
+        _ -> run["status"] in ~w(completed failed)
       end
 
     {decision, if(ok?, do: [], else: [{:receipt, Map.take(run, ~w(status error))}])}
@@ -921,43 +1047,50 @@ defmodule HalC2.FlowsPropTest do
              {resize(8, list(boolean())), integer(1, 4), resize(16, list(integer(0, 7)))} do
       HalC2.Prop.put_env(:flow_node_types, [Gate])
 
-      try do
-        items = for {fail, n} <- Enum.with_index(fails, 1), do: %{"n" => n, "fail" => fail}
-        counts = :atomics.new(2, [])
-
-        config = %{
-          "type" => "prop.gate",
-          "limit" => limit,
-          "config" => %{"counts" => counts, "case" => self()}
-        }
-
-        ctx = %{flow_id: "f", run_id: "r", node_id: "each", trigger: nil, waiting: fn -> :ok end}
-        task = Task.async(fn -> Flows.Nodes.ForEach.run(%{"items" => items}, config, ctx) end)
-        {result, started} = each_case(task, length(items), limit, picks, [], [], 0)
-
-        first_fail = Enum.find(items, & &1["fail"])
-        most = :atomics.get(counts, 2)
-
-        broke =
-          if(most <= limit, do: [], else: [{:most, most}]) ++
-            if(length(Enum.uniq(started)) == length(started), do: [], else: [{:twice, started}]) ++
-            case {first_fail, result} do
-              {nil, {:ok, %{"results" => ^items}}} ->
-                if most == min(limit, length(items)), do: [], else: [{:not_used, most}]
-
-              {%{"n" => n}, {:error, message}} ->
-                if message == "Item #{n}: no", do: [], else: [{:error, message}]
-
-              _ ->
-                [{:result, result}]
-            end
-
-        (broke == [])
-        |> when_fail(IO.inspect(%{fails: fails, limit: limit, broke: broke}))
-        |> collect(if(first_fail, do: :failing, else: :all_ok))
-      after
-        HalC2.Prop.stop_services()
+      # An item that brings the case down takes the shell with it but for this.
+      trap_exit do
+        each_property(fails, limit, picks)
       end
+    end
+  end
+
+  defp each_property(fails, limit, picks) do
+    try do
+      items = for {fail, n} <- Enum.with_index(fails, 1), do: %{"n" => n, "fail" => fail}
+      counts = :atomics.new(2, [])
+
+      config = %{
+        "type" => "prop.gate",
+        "limit" => limit,
+        "config" => %{"counts" => counts, "case" => self()}
+      }
+
+      ctx = %{flow_id: "f", run_id: "r", node_id: "each", trigger: nil, waiting: fn -> :ok end}
+      task = Task.async(fn -> Flows.Nodes.ForEach.run(%{"items" => items}, config, ctx) end)
+      {result, started} = each_case(task, length(items), limit, picks, [], [], 0)
+
+      first_fail = Enum.find(items, & &1["fail"])
+      most = :atomics.get(counts, 2)
+
+      broke =
+        if(most <= limit, do: [], else: [{:most, most}]) ++
+          if(length(Enum.uniq(started)) == length(started), do: [], else: [{:twice, started}]) ++
+          case {first_fail, result} do
+            {nil, {:ok, %{"results" => ^items}}} ->
+              if most == min(limit, length(items)), do: [], else: [{:not_used, most}]
+
+            {%{"n" => n}, {:error, message}} ->
+              if message == "Item #{n}: no", do: [], else: [{:error, message}]
+
+            _ ->
+              [{:result, result}]
+          end
+
+      (broke == [])
+      |> when_fail(IO.inspect(%{fails: fails, limit: limit, broke: broke}))
+      |> collect(if(first_fail, do: :failing, else: :all_ok))
+    after
+      HalC2.Prop.stop_services()
     end
   end
 
@@ -986,14 +1119,17 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
-  property "a lock never lets two runs of one key through at once",
+  property "a lock lets one run of a key through at a time, and no runs wait in a loop",
     numtests: HalC2.Prop.numtests(100) do
     forall steps <-
              resize(
                30,
                list(
                  frequency([
-                   {3, {:arrive, oneof(~w(a b))}},
+                   {3, {:arrive, oneof(~w(a b c))}},
+                   {3, {:take, integer(0, 5), oneof(~w(a b c))}},
+                   {2,
+                    {:together, integer(0, 5), integer(0, 5), oneof(~w(a b c)), oneof(~w(a b c))}},
                    {2, {:finish, integer(0, 5)}},
                    {1, {:kill, integer(0, 5)}}
                  ])
@@ -1003,12 +1139,12 @@ defmodule HalC2.FlowsPropTest do
         HalC2.Prop.start_services([{Registry, keys: :unique, name: HalC2.Flows.Locks}])
 
         try do
-          model = %{runs: [], holders: %{}, waiting: %{}}
+          model = %{runs: [], holders: %{}, waits: %{}}
 
           {model, broke} =
             Enum.reduce(steps, {model, []}, fn step, {model, broke} ->
               {model, more} = lock_step(step, model)
-              {model, broke ++ Enum.map(more, &{step, &1})}
+              {model, broke ++ Enum.map(more ++ looped(model), &{step, &1})}
             end)
 
           broke =
@@ -1029,45 +1165,165 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
-  # A run reaching a lock on `key`: it holds it, or waits while another does. A run that
-  # ends, or is killed, lets its key go, and one run waiting on it (any) takes it.
+  # A run reaching a lock on `key` takes it: it holds it, waits while another does, or is
+  # refused when that wait would close a loop. Only a run not waiting goes on to take
+  # another key or end; any run can be killed. A run that goes lets its keys go, and
+  # one run waiting on each (any) takes it.
   defp lock_step({:arrive, key}, model) do
     case_pid = self()
+    pid = spawn(fn -> lock_run(case_pid) end)
+    lock_take(pid, key, %{model | runs: model.runs ++ [pid]})
+  end
 
-    pid =
-      spawn(fn ->
-        Flows.Nodes.Lock.hold(key, fn -> send(case_pid, {:waits, self()}) end)
-        send(case_pid, {:holds, self(), key})
+  defp lock_step({:take, i, key}, model) do
+    case unblocked(model) do
+      [] -> {model, []}
+      runs -> lock_take(Enum.at(runs, rem(i, length(runs))), key, model)
+    end
+  end
 
-        receive do
-          :finish -> :ok
-        end
-      end)
+  defp lock_step({:together, i, j, key, other_key}, model) do
+    case unblocked(model) do
+      [_, _ | _] = runs ->
+        pid = Enum.at(runs, rem(i, length(runs)))
+        rest = List.delete(runs, pid)
+        lock_together([{pid, key}, {Enum.at(rest, rem(j, length(rest))), other_key}], model)
 
-    model = %{model | runs: model.runs ++ [pid]}
-
-    receive do
-      {:holds, ^pid, ^key} ->
-        broke = if model.holders[key], do: [{:two_hold, key}], else: []
-        {put_in(model, [:holders, key], pid), broke ++ stray(model)}
-
-      {:waits, ^pid} ->
-        broke = if model.holders[key], do: [], else: [{:waits_on_free, key}]
-        waiting = Map.update(model.waiting, key, [pid], &(&1 ++ [pid]))
-        {%{model | waiting: waiting}, broke ++ stray(model)}
-    after
-      10_000 -> {model, [:stalled]}
+      _ ->
+        {model, []}
     end
   end
 
   defp lock_step({how, i}, model) do
-    # Only a run holding its key gets as far as ending; any run can be killed.
-    pick = if how == :finish, do: Map.values(model.holders), else: model.runs
+    pick = if how == :finish, do: unblocked(model), else: model.runs
 
     case pick do
       [] -> {model, []}
       runs -> lock_end(how, Enum.at(runs, rem(i, length(runs))), model)
     end
+  end
+
+  defp unblocked(model), do: Enum.reject(model.runs, &Map.has_key?(model.waits, &1))
+
+  # A run: it takes each key it is sent, saying what came of it, until it ends.
+  defp lock_run(case_pid) do
+    receive do
+      {:take, key} ->
+        case Flows.Nodes.Lock.hold(key, fn -> send(case_pid, {:waits, self(), key}) end) do
+          :ok -> send(case_pid, {:holds, self(), key})
+          {:error, message} -> send(case_pid, {:refused, self(), key, message})
+        end
+
+        lock_run(case_pid)
+
+      :finish ->
+        :ok
+    end
+  end
+
+  defp lock_take(pid, key, model) do
+    send(pid, {:take, key})
+    expected = expect(pid, key, model)
+
+    receive do
+      {:holds, ^pid, ^key} ->
+        {put_in(model, [:holders, key], pid), was(:holds, expected, key) ++ stray()}
+
+      {:waits, ^pid, ^key} ->
+        {put_in(model, [:waits, pid], key), was(:waits, expected, key) ++ stray()}
+
+      {:refused, ^pid, ^key, message} ->
+        named = if message =~ "Waiting for #{key} ", do: [], else: [{:message, message}]
+        {model, was(:refused, expected, key) ++ named ++ stray()}
+    after
+      10_000 -> {model, [:stalled]}
+    end
+  end
+
+  # Two runs take their keys at once. What came of it is what one order of the two
+  # takes, one after the other, comes to; the model goes on as that order left it.
+  defp lock_together(takes, model) do
+    for {pid, key} <- takes, do: send(pid, {:take, key})
+    got = Enum.map(takes, fn {pid, key} -> answer(pid, key) end)
+    seen = Enum.map(got, &shown/1)
+
+    orders =
+      for order <- [takes, Enum.reverse(takes)],
+          {done, ^seen} <- [take_in_order(order, takes, model)],
+          do: done
+
+    named =
+      for {:refused, message, key} <- got,
+          not (message =~ "Waiting for #{key} "),
+          do: {:message, message}
+
+    case orders do
+      [done | _] -> {done, named ++ stray()}
+      [] -> {model, [{:together, takes, got}] ++ named ++ stray()}
+    end
+  end
+
+  # The model after `order`, and what each take in `takes` came to in it.
+  defp take_in_order(order, takes, model) do
+    {model, came} =
+      Enum.reduce(order, {model, %{}}, fn {pid, key}, {model, came} ->
+        case expect(pid, key, model) do
+          :holds -> {put_in(model, [:holders, key], pid), Map.put(came, pid, :holds)}
+          :waits -> {put_in(model, [:waits, pid], key), Map.put(came, pid, :waits)}
+          :refused -> {model, Map.put(came, pid, {:refused, key})}
+        end
+      end)
+
+    {model, Enum.map(takes, fn {pid, _key} -> came[pid] end)}
+  end
+
+  # An answer as the model has it: a refusal of its key, whatever it said.
+  defp shown({:refused, _message, key}), do: {:refused, key}
+  defp shown(came), do: came
+
+  # What came of `pid` taking `key`: it holds it, waits, or was refused (with what).
+  defp answer(pid, key) do
+    receive do
+      {:holds, ^pid, ^key} -> :holds
+      {:waits, ^pid, ^key} -> :waits
+      {:refused, ^pid, ^key, message} -> {:refused, message, key}
+    after
+      10_000 -> :stalled
+    end
+  end
+
+  defp was(got, got, _key), do: []
+  defp was(got, expected, key), do: [{got, key, expected}]
+
+  # What taking `key` comes to for `pid`: free or its own, it holds it; held by a run
+  # whose waits lead back to `pid`, it is refused; otherwise it waits.
+  defp expect(pid, key, model) do
+    case model.holders[key] do
+      nil -> :holds
+      ^pid -> :holds
+      holder -> if leads_to?(holder, pid, model, []), do: :refused, else: :waits
+    end
+  end
+
+  # Whether the waits from `from`, each on a key the next run holds, reach `pid`.
+  defp leads_to?(pid, pid, _model, _seen), do: true
+
+  defp leads_to?(from, pid, model, seen) do
+    with key when is_binary(key) <- model.waits[from],
+         false <- key in seen,
+         holder when is_pid(holder) <- model.holders[key] do
+      leads_to?(holder, pid, model, [key | seen])
+    else
+      _ -> false
+    end
+  end
+
+  # The runs whose waits lead back to themselves: a loop that never ends.
+  defp looped(model) do
+    for {pid, key} <- model.waits,
+        holder = model.holders[key],
+        is_pid(holder) and leads_to?(holder, pid, model, [key]),
+        do: {:loop, key}
   end
 
   defp lock_end(how, pid, %{runs: runs} = model) do
@@ -1080,41 +1336,41 @@ defmodule HalC2.FlowsPropTest do
       10_000 -> :stalled
     end
 
-    model = %{
-      model
-      | runs: List.delete(runs, pid),
-        waiting: Map.new(model.waiting, fn {k, ps} -> {k, List.delete(ps, pid)} end)
-    }
+    {gone, holders} = Map.split_with(model.holders, fn {_, holder} -> holder == pid end)
+    model = %{model | runs: List.delete(runs, pid), holders: holders}
+    model = %{model | waits: Map.delete(model.waits, pid)}
 
-    case Enum.find(model.holders, fn {_, holder} -> holder == pid end) do
-      nil ->
-        {model, stray(model)}
+    Enum.reduce(Map.keys(gone), {model, []}, fn key, {model, broke} ->
+      case for({waiter, ^key} <- model.waits, do: waiter) do
+        [] ->
+          {model, broke}
 
-      {key, _} ->
-        model = %{model | holders: Map.delete(model.holders, key)}
+        waiters ->
+          receive do
+            {:holds, next, ^key} ->
+              more = if next in waiters, do: [], else: [{:not_waiting, key}]
 
-        case model.waiting[key] || [] do
-          [] ->
-            {model, stray(model)}
+              model = %{
+                model
+                | waits: Map.delete(model.waits, next),
+                  holders: Map.put(model.holders, key, next)
+              }
 
-          waiters ->
-            receive do
-              {:holds, next, ^key} ->
-                broke = if next in waiters, do: [], else: [{:not_waiting, key}]
-                waiting = Map.put(model.waiting, key, List.delete(waiters, next))
-                model = %{model | waiting: waiting, holders: Map.put(model.holders, key, next)}
-                {model, broke ++ stray(model)}
-            after
-              10_000 -> {model, [{:none_took, key}]}
-            end
-        end
-    end
+              {model, broke ++ more}
+          after
+            10_000 -> {model, broke ++ [{:none_took, key}]}
+          end
+      end
+    end)
+    |> then(fn {model, broke} -> {model, broke ++ stray()} end)
   end
 
-  # A run that says it holds a key when the model has nobody take it: two through at once.
-  defp stray(_model) do
+  # A run that says it holds a key, or was refused one, when the model has nothing come
+  # of it: two through at once, or a refusal out of nowhere.
+  defp stray do
     receive do
       {:holds, _pid, key} -> [{:two_hold, key}]
+      {:refused, _pid, key, _} -> [{:stray_refusal, key}]
     after
       0 -> []
     end

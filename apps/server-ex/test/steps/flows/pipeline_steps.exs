@@ -113,10 +113,12 @@ defmodule HalC2.Steps.Flows.Pipeline do
 
   # --- for each, lock and filter ---------------------------------------------------------
 
-  # Each item is a `test.hold` that tells the scenario it started and waits to be let go.
+  # Each item is a `test.hold` that tells the scenario it started and waits to be let go,
+  # counting how many are going at once (`:flow_test_active`).
   step "a flow with a for-each node limited to {int} at a time over five issues",
        %{args: [limit]} = context do
     World.put_app_env(:flow_test_hold, self())
+    World.put_app_env(:flow_test_active, :atomics.new(2, []))
 
     context
     |> create("Each issue")
@@ -132,18 +134,20 @@ defmodule HalC2.Steps.Flows.Pipeline do
   end
 
   # Lets the items go one at a time, oldest first, once as many have started as the
-  # limit allows, counting how many were going at once.
+  # limit allows.
   step "each issue is handled once", context do
-    most = let_go_each(context.run, length(context.issues), context.limit, [], 0, 0)
+    let_go_each(context.run, length(context.issues), context.limit, [], 0)
     context = await_run(context)
     assert run(context)["status"] == "completed"
     assert %{"value" => results} = value(context, "each", "results")
     assert results == context.issues
-    Map.put(context, :most, most)
+    context
   end
 
+  # The most items going at once, as the items counted them.
   step "no more than {int} are handled at once", %{args: [limit]} = context do
-    assert context.most <= limit
+    most = :atomics.get(Application.fetch_env!(:hal_c2, :flow_test_active), 2)
+    assert most in 1..limit
     context
   end
 
@@ -200,6 +204,76 @@ defmodule HalC2.Steps.Flows.Pipeline do
     context
   end
 
+  # "Forward" takes `first`, holds, then takes `second`; "Backward" the other way round.
+  step "two flows taking the keys {string} and {string} in opposite orders",
+       %{args: [first, second]} = context do
+    World.put_app_env(:flow_test_hold, self())
+
+    for {name, keys} <- [{"Forward", [first, second]}, {"Backward", [second, first]}],
+        reduce: context do
+      context ->
+        [taken, wanted] = keys
+
+        context
+        |> create(name)
+        |> add("trigger", "trigger.manual")
+        |> add("taken", "lock", %{"key" => taken})
+        |> add("hold", "test.hold")
+        |> add("wanted", "lock", %{"key" => wanted})
+        |> connect!({"trigger", "event"}, {"taken", "value"})
+        |> connect!({"taken", "value"}, {"hold", "value"})
+        |> connect!({"hold", "value"}, {"wanted", "value"})
+        |> then(&put_in(&1, [Access.key(:locks, %{}), name], &1.nodes))
+    end
+  end
+
+  # Forward goes on first, and waits for its second key, which Backward holds; then
+  # Backward goes on, wanting the key Forward holds.
+  step "a run of each holds its first key", context do
+    [forward, backward] =
+      for name <- ["Forward", "Backward"] do
+        flow = context.flows[name]
+        payload = %{"flowId" => flow, "inputs" => %{}}
+        {%{"runId" => run}, _} = World.call!(context, "flow.runNow", payload)
+        assert_receive {:flow_held, ^run, held}, 10_000
+        %{run: run, flow: flow, held: held, wanted: context.locks[name]["wanted"]}
+      end
+
+    send(forward.held, :let_go)
+    await_run(Map.merge(context, forward), &(&1["nodes"][forward.wanted]["status"] == "waiting"))
+    send(backward.held, :let_go)
+    Map.merge(context, %{forward: forward, backward: backward})
+  end
+
+  step "the run that would wait on the other fails with {string}",
+       %{args: [error]} = context do
+    backward = await_run(Map.merge(context, context.backward))
+    assert run(backward)["status"] == "failed"
+    assert run(backward)["nodes"][context.backward.wanted]["error"] == error
+    context
+  end
+
+  step "the other run goes on and completes", context do
+    forward = await_run(Map.merge(context, context.forward))
+    assert run(forward)["status"] == "completed"
+    context
+  end
+
+  step "a flow with a for-each node", context do
+    context |> create("Each") |> add("each", "forEach")
+  end
+
+  step "the user sets the for each to run a lock for each item", context do
+    payload = %{
+      "flowId" => context.flow,
+      "nodeId" => node_id(context, "each"),
+      "config" => %{"type" => "lock"}
+    }
+
+    {reply, context} = World.call(context, "flow.node.update", payload)
+    Map.put(context, :reply, reply)
+  end
+
   step "a flow with a filter keeping issues labelled {string}", %{args: [label]} = context do
     context
     |> create("Bugs")
@@ -252,18 +326,17 @@ defmodule HalC2.Steps.Flows.Pipeline do
   end
 
   # Lets `total` held items go, oldest first, each once `limit` of them (or all that
-  # are left) have started; answers the most that were held at once.
-  defp let_go_each(_run, total, _limit, [], gone, most) when gone == total, do: most
+  # are left) have started.
+  defp let_go_each(_run, total, _limit, [], gone) when gone == total, do: :ok
 
-  defp let_go_each(run, total, limit, held, gone, most) do
+  defp let_go_each(run, total, limit, held, gone) do
     if length(held) < min(limit, total - gone) do
       assert_receive {:flow_held, ^run, pid}, 10_000
-      held = held ++ [pid]
-      let_go_each(run, total, limit, held, gone, max(most, length(held)))
+      let_go_each(run, total, limit, held ++ [pid], gone)
     else
       [oldest | rest] = held
       send(oldest, :let_go)
-      let_go_each(run, total, limit, rest, gone + 1, most)
+      let_go_each(run, total, limit, rest, gone + 1)
     end
   end
 
