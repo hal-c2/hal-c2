@@ -791,6 +791,64 @@ defmodule HalC2.SubprocessScopesTest do
     end
   end
 
+  describe "a refusal" do
+    test "keeps a durable program from ever launching", %{home: home} do
+      %{dir: dir} = FakeSystemd.install!(probe: :ok)
+      File.write!(Path.join([dir, "slices", Scopes.slice(home)]), "")
+      start_orphans!()
+      FakeSystemd.set_probe({:error, "no bus"})
+      test = self()
+
+      # Launch hands a one-argument command its dir just before the program starts.
+      cmd = fn durable_dir ->
+        send(test, {:launching, durable_dir})
+        ["sh", "-c", "echo ready; read _"]
+      end
+
+      assert {:error, {:untracked, :scopes_unreaped}} = Subprocess.start(cmd, durable: "t1")
+      refute_received {:launching, _}
+      assert Durable.survivors() == %{}
+    end
+
+    test "made while a retry sets up outlasts what the retry finds", %{home: home} do
+      %{dir: dir} = FakeSystemd.install!(probe: :ok)
+      unlistable = Path.join([dir, "slices", Scopes.slice(home)])
+      File.write!(unlistable, "")
+      orphans = start_orphans!()
+
+      # The retry's probe waits, once, with the reap and its publish still ahead of it.
+      test = self()
+
+      FakeSystemd.set_probe(fn ->
+        FakeSystemd.set_probe(:ok)
+        send(test, :probing)
+        receive do: (:go -> :ok)
+      end)
+
+      # The gate itself: a start's own later retry would rightly settle the refusal
+      # again, as no scope is really left running here.
+      retrying = Task.async(&Orphans.available?/0)
+      assert_receive :probing, 5_000
+      File.rm!(unlistable)
+
+      # Seen on its way in, or done already where nothing waits for the setup.
+      :erlang.trace(orphans, true, [:receive])
+      refusing = Task.async(fn -> Orphans.scopes_unreaped(:left_running) end)
+
+      receive do
+        {:trace, ^orphans, :receive, {:"$gen_call", _, {:refuse, _, _}}} -> :ok
+        {ref, :ok} when ref == refusing.ref -> Process.demonitor(ref, [:flush])
+      end
+
+      :erlang.trace(orphans, false, [:receive])
+      send(orphans, :go)
+
+      assert Task.await(retrying, 5_000) == :ok
+      if Process.alive?(refusing.pid), do: assert(Task.await(refusing, 5_000) == :ok)
+      assert :persistent_term.get(Orphans) == {:unavailable, :scopes_unreaped}
+    end
+  end
+
   describe "systemctl and systemd-run" do
     test "run where a caller trapping exits hears nothing of them" do
       Process.flag(:trap_exit, true)

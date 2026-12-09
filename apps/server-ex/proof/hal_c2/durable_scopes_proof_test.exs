@@ -37,6 +37,8 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans.available?/0" => ~w(retryOpen),
       "HalC2.Subprocess.Orphans.scopes_unreaped/1" => ~w(reapFail dropFails rejectFails),
       "HalC2.Subprocess.Orphans.scope_unmarked/1" => ~w(dropFailsUnmarked rejectFailsUnmarked),
+      "HalC2.Subprocess.Orphans handle_call {:refuse, _, _}" =>
+        ~w(reapFail dropFails rejectFails dropFailsUnmarked rejectFailsUnmarked),
       "HalC2.Subprocess.Orphans handle_call :retry_setup" =>
         ~w(mcBoot reapDone retryStop retryReap retryOpen),
       "HalC2.Subprocess.Orphans handle_cast {:watch, _, _}" => ~w(adoptSurvivor),

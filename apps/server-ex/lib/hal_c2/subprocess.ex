@@ -116,7 +116,9 @@ defmodule HalC2.Subprocess do
         do: fn dir -> cmd.(dir) |> spawn_command() end,
         else: spawn_command(cmd)
 
-    with {:ok, program} <- Durable.launch(thread_id, cmd, opts) do
+    # Refused before launch: a durable program runs detached from the start.
+    with :ok <- trackable(),
+         {:ok, program} <- Durable.launch(thread_id, cmd, opts) do
       case attach(program.dir, 0, opts[:stderr_prefix]) do
         {:ok, sub} ->
           {:ok, %{sub | scope: program.scope}}

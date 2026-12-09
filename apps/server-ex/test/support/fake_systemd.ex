@@ -100,8 +100,10 @@ defmodule HalC2.Test.FakeSystemd do
     end
   end
 
+  # A function probe runs on each probe: a test can hold a setup open in it.
   def probe do
     case :persistent_term.get(@config_key, nil) do
+      %{probe: probe} when is_function(probe, 0) -> probe.()
       %{probe: result} -> result
       nil -> {:error, "fake systemd not installed"}
     end
