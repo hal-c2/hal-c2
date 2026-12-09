@@ -108,3 +108,102 @@ defmodule HalC2.Flows.Nodes.TopicPublish do
   defp publisher(%{owner: %{"type" => "plugin", "pluginId" => id}}) when is_binary(id), do: id
   defp publisher(ctx), do: "flow:" <> ctx.flow_id
 end
+
+defmodule HalC2.Flows.Nodes.GitHubComment do
+  @moduledoc """
+  Comments on the GitHub issue or pull request it is given, through this MC's `gh`
+  sign-in (`HalC2.GitHub.gh/3`). The repository is the item's (`trigger.github`
+  hands on `owner/name`), or the node's setting when the item names none; the
+  comment is the `text` input when that is fed, else the node's own, a template
+  over the item.
+
+  Its item port is typed `any`, since the graph has no union of `issue` and
+  `pullRequest`; anything without a number fails as the node runs. The comment goes
+  to the issues endpoint, which takes an issue or a pull request alike.
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  alias HalC2.Flows.Nodes.Template
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "github.comment",
+      "label" => "Comment on GitHub",
+      "description" => "Comments on the issue or pull request it is given.",
+      "category" => "effect",
+      "role" => "step",
+      "inputs" => [
+        input("issue", "Issue or pull request", "any"),
+        input("text", "Comment", "text", true)
+      ],
+      "outputs" => [output("url", "Comment", "text")],
+      "config" => [
+        setting("repository", "Repository", "text", %{
+          "description" =>
+            "As owner/name, or host/owner/name, for an item that names no repository of its own."
+        }),
+        setting("comment", "Comment", "longText", %{
+          "description" =>
+            "Used when nothing feeds the comment, with the item's fields as {{number}}."
+        })
+      ]
+    })
+  end
+
+  @impl true
+  def run(inputs, config, _ctx) do
+    issue = if is_map(inputs["issue"]), do: inputs["issue"], else: %{}
+
+    body =
+      case inputs["text"] do
+        text when is_binary(text) and text != "" -> text
+        _ -> Template.render(text(config, "comment", ""), issue)
+      end
+
+    cond do
+      not is_integer(issue["number"]) ->
+        {:error, "The item to comment on has no number."}
+
+      String.trim(body) == "" ->
+        {:error, "Write the comment, or feed it in."}
+
+      repo = text(issue, "repository") || text(config, "repository") ->
+        comment(String.trim(repo), issue["number"], body)
+
+      true ->
+        {:error, "Choose the repository the item is in."}
+    end
+  end
+
+  defp comment(repo, number, body) do
+    case String.split(repo, "/", trim: true) do
+      [owner, name] -> post("github.com", owner, name, number, body)
+      [host, owner, name] -> post(host, owner, name, number, body)
+      _ -> {:error, "Write the repository as owner/name or host/owner/name."}
+    end
+  end
+
+  defp post(host, owner, name, number, body) do
+    path = "repos/#{owner}/#{name}/issues/#{number}/comments"
+
+    args = [
+      "api",
+      path,
+      "--hostname",
+      host,
+      "--method",
+      "POST",
+      "--input",
+      "-",
+      "--jq",
+      ".html_url"
+    ]
+
+    case HalC2.GitHub.gh(System.tmp_dir!(), args, input: JSON.encode!(%{"body" => body})) do
+      {:ok, out} -> {:ok, %{"url" => String.trim(out)}}
+      {:error, {_reason, detail}} -> {:error, "GitHub did not take the comment: #{detail}"}
+    end
+  end
+end

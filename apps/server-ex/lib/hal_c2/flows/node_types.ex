@@ -19,6 +19,7 @@ defmodule HalC2.Flows.NodeTypes do
     Nodes.AgentRun,
     Nodes.AgentSend,
     Nodes.SlackPost,
+    Nodes.GitHubComment,
     Nodes.PageWrite,
     Nodes.ImageGenerate,
     Nodes.TopicPublish,
@@ -26,6 +27,9 @@ defmodule HalC2.Flows.NodeTypes do
     Nodes.StateWrite,
     Nodes.Setting,
     Nodes.Proposal,
+    Nodes.ForEach,
+    Nodes.Lock,
+    Nodes.Filter,
     Nodes.AwsBilling
   ]
 

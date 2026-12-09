@@ -405,6 +405,12 @@ for line in sys.stdin:
         send({"id": mid, "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
         ctx = {"threadId": thread_id, "turnId": turn_id}
         send({"method": "turn/started", "params": {**ctx, "turn": {"id": turn_id, "status": "inProgress"}}})
+        # 'Your report lacks "a", "b". ...', a flow's agent node sending a report back,
+        # answers the report again with each field it lacks filled in.
+        if text.startswith("Your report lacks "):
+            lacking = re.findall(r'"([^"]+)"', text.split(". ", 1)[0])
+            say(ctx, "say " + json.dumps({field: f"the {field}" for field in lacking}))
+            continue
         if fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
         if "stream paragraphs" in text or "stream a reply" in text:

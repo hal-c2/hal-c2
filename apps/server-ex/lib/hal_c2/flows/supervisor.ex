@@ -1,7 +1,8 @@
 defmodule HalC2.Flows.Supervisor do
   @moduledoc """
   The flows' processes: each flow's `HalC2.Flows.Live`, the tasks their runs run in,
-  and the registries that find them and their triggers.
+  and the registries that find them, their triggers and the keys their locks hold
+  (`HalC2.Flows.Nodes.Lock`).
 
   Starting, it first ends the runs a stop cut off (`HalC2.Flows.fail_cut_off/1`), so no
   run shows as going that nothing runs; then `HalC2.Flows.boot/0` starts the flows that
@@ -20,6 +21,7 @@ defmodule HalC2.Flows.Supervisor do
     children = [
       {Registry, keys: :unique, name: HalC2.Flows.Registry},
       {Registry, keys: :duplicate, name: HalC2.Flows.Triggers},
+      {Registry, keys: :unique, name: HalC2.Flows.Locks},
       {Task.Supervisor, name: HalC2.Flows.Tasks},
       HalC2.Flows.GitHubPoll,
       {HalC2.Flows.Boot, :settle},

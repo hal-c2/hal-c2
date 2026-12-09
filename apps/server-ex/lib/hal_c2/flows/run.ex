@@ -28,15 +28,16 @@ defmodule HalC2.Flows.Run do
 
   A run waiting on a proposal (`HalC2.Flows.Nodes.Proposal`) is the one run a restart
   does not end: its receipt names the node and what it proposes, and the flow's next
-  `Live` takes it up again with `resume/2`, which walks on from where it stood. As it
-  starts to wait, the run keeps the graph it started with and its outputs whole
+  `Live` takes it up again with `resume/2`, which walks on from where it stood, holding
+  again the keys its locks took (`HalC2.Flows.Nodes.Lock`). As it starts to wait, the
+  run keeps the graph it started with and its outputs whole
   (`HalC2.Flows.State.put_checkpoint/3`), so the resumed walk is the one it would have
   been: an edit to the flow meanwhile, a proposal set to apply among them, changes
   nothing, and no value comes back cut as `flow.run.value` shows it.
   """
 
   alias HalC2.Flows
-  alias HalC2.Flows.{Graph, NodeType, NodeTypes, State}
+  alias HalC2.Flows.{Graph, NodeType, NodeTypes, Nodes, State}
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState, Streams}
 
@@ -135,6 +136,7 @@ defmodule HalC2.Flows.Run do
       %{"trigger" => %{"nodeId" => fired}} = run ->
         {graph, walk, outputs} = restore(flow_id, run_id)
         walked = settled(run, graph, outputs, walk)
+        hold_again(flow_id, run_id, graph, walked)
         walk_on(flow_id, run_id, graph, {fired, nil}, walked)
 
       _ ->
@@ -184,6 +186,23 @@ defmodule HalC2.Flows.Run do
         end
     end
   end
+
+  # The keys the run's locks took before it stopped, taken again: a restart let them go.
+  # A lock that finds its key held meanwhile shows waiting, as it did the first time,
+  # and completed again once it holds it.
+  defp hold_again(flow_id, run_id, graph, walked) do
+    for {id, "completed"} <- walked.status,
+        graph.nodes[id]["type"] == "lock",
+        key = walked.outputs[id]["key"],
+        is_binary(key) do
+      Nodes.Lock.hold(key, waiting(flow_id, run_id, id))
+      set_node(flow_id, run_id, id, %{"status" => "completed"})
+    end
+  end
+
+  # Shows the node, and its run, waiting on something outside the MC.
+  defp waiting(flow_id, run_id, id),
+    do: fn -> set_node(flow_id, run_id, id, %{"status" => "waiting"}, "waiting") end
 
   @doc """
   Whether `run` waits on a proposal a person has to decide: the run waits, and its
@@ -281,7 +300,7 @@ defmodule HalC2.Flows.Run do
       node_id: id,
       owner: acc.owner,
       trigger: if(spec["role"] == "source", do: payload),
-      waiting: fn -> set_node(flow_id, run_id, id, %{"status" => "waiting"}, "waiting") end,
+      waiting: waiting(flow_id, run_id, id),
       propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
       thread: fn thread_id -> set_node(flow_id, run_id, id, %{"threadId" => thread_id}) end,
       allowed?: fn permission, name, value ->
@@ -333,7 +352,7 @@ defmodule HalC2.Flows.Run do
 
       Task.async(fn ->
         Streams.watch(Flows.stream_id(flow_id), self())
-        decided(flow_id, run_id, id)
+        __MODULE__.decided(flow_id, run_id, id, @recheck)
       end)
       |> Task.await(:infinity)
     end
@@ -348,7 +367,13 @@ defmodule HalC2.Flows.Run do
       "outputs" => acc.outputs
     }
 
-  defp decided(flow_id, run_id, id) do
+  @doc false
+  # The decision on the proposal node `id`, read again on each patch of the flow's
+  # stream, which the caller watches, and every `recheck` ms. A proposal can wait for
+  # days, so each look calls in again by name and the waiting process moves to the
+  # module's newest code. (The run's own process, waiting on this one from deeper in
+  # the module, does not.)
+  def decided(flow_id, run_id, id, recheck) do
     stream = Flows.stream_id(flow_id)
 
     case Streams.get(stream, "flowRun", run_id) do
@@ -357,9 +382,9 @@ defmodule HalC2.Flows.Run do
 
       %{"status" => status} when status not in @ended ->
         receive do
-          {:hal_c2_stream, ^stream, _} -> decided(flow_id, run_id, id)
+          {:hal_c2_stream, ^stream, _} -> __MODULE__.decided(flow_id, run_id, id, recheck)
         after
-          @recheck -> decided(flow_id, run_id, id)
+          recheck -> __MODULE__.decided(flow_id, run_id, id, recheck)
         end
 
       _ ->

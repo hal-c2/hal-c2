@@ -1,0 +1,348 @@
+defmodule HalC2.Flows.Nodes.ForEach do
+  @moduledoc """
+  Runs one node type once per item of a list, at most `limit` at a time, and hands on
+  what each gave, in the list's order. The item goes into the type's `port` (its first
+  input when that is not set), with the node's `config` as the type's settings, and
+  each result is the type's `output` (its first output when not set). The first item,
+  in the list's order, that fails fails the node, naming the item; the items not
+  started by then do not start.
+
+  Each item runs in a process of its own with the node's ctx, so a lock inside holds
+  for its item, and what the run's ctx records goes on this node. Its type cannot be
+  a trigger, which only starts runs, nor a proposal: a run waits on one proposal of a
+  node at a time. Nor can it be a type that needs a grant (`c:HalC2.Flows.NodeType.needs/1`),
+  which is granted to a node of its own.
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  alias HalC2.Flows.NodeTypes
+
+  @most 16
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "forEach",
+      "label" => "For each",
+      "description" => "Runs a node once for each item of a list, a few at a time.",
+      "category" => "control",
+      "role" => "step",
+      "inputs" => [input("items", "Items", "list")],
+      "outputs" => [output("results", "Results", "list")],
+      "config" => [
+        setting("type", "Node type", "text", %{
+          "description" => "The node type to run for each item, such as agent.run."
+        }),
+        setting("config", "Its settings", "object"),
+        setting("port", "Item goes into", "text", %{
+          "description" => "Its input the item goes into. Empty is its first."
+        }),
+        setting("output", "Result is", "text", %{
+          "description" => "Its output each result is. Empty is its first."
+        }),
+        setting("limit", "At most at once", "number", %{"default" => 1})
+      ]
+    })
+  end
+
+  # A node just added has no type yet, and a plugin's type may be off as it is saved:
+  # those fail as the node runs. What can never run here is refused as it is saved.
+  @impl true
+  def validate(config) do
+    type = text(config, "type")
+
+    cond do
+      not is_integer(limit(config)) -> limit(config)
+      type == nil or NodeTypes.spec(type) == nil -> :ok
+      true -> with {:ok, _spec} <- inner(config), do: :ok
+    end
+  end
+
+  @impl true
+  def run(inputs, config, ctx) do
+    with {:ok, spec} <- inner(config),
+         limit when is_integer(limit) <- limit(config),
+         {:ok, port} <- port(spec, "inputs", config["port"]),
+         {:ok, output} <- port(spec, "outputs", config["output"]) do
+      each(items(inputs["items"]), config["type"], inner_config(config), port, output, limit, ctx)
+    end
+  end
+
+  @doc "A value as the items it holds: a list as it is, nothing as none, anything else as one."
+  def items(nil), do: []
+  def items(list) when is_list(list), do: list
+  def items(value), do: [value]
+
+  defp each(items, type, config, port, output, limit, ctx) do
+    items
+    |> Enum.with_index(1)
+    |> Task.async_stream(
+      fn {item, n} -> {n, NodeTypes.run(type, %{port => item}, config, item_ctx(ctx, n))} end,
+      max_concurrency: limit,
+      ordered: true,
+      timeout: :infinity
+    )
+    |> Enum.reduce_while({:ok, []}, fn
+      {:ok, {_n, {:ok, outputs}}}, {:ok, acc} when is_map(outputs) ->
+        {:cont, {:ok, [outputs[output] | acc]}}
+
+      {:ok, {n, {:error, message}}}, _acc when is_binary(message) ->
+        {:halt, {:error, "Item #{n}: #{message}"}}
+
+      {:ok, {n, other}}, _acc ->
+        {:halt, {:error, "Item #{n}: the node answered #{inspect(other, limit: 5)}."}}
+
+      {:exit, reason}, _acc ->
+        {:halt, {:error, "An item stopped: #{inspect(reason, limit: 5)}"}}
+    end)
+    |> case do
+      {:ok, results} -> {:ok, %{"results" => Enum.reverse(results)}}
+      error -> error
+    end
+  end
+
+  # An item's ctx names it under the node, so what keys on the node id (an agent's
+  # thread command) is its own per item.
+  defp item_ctx(ctx, n), do: %{ctx | node_id: "#{ctx.node_id}:#{n}", trigger: nil}
+
+  defp inner(config) do
+    case text(config, "type") do
+      nil ->
+        {:error, "Choose the node type to run for each item."}
+
+      type ->
+        case NodeTypes.spec(type) do
+          nil -> {:error, "There is no node type #{type} on this MC."}
+          %{"role" => "source"} -> {:error, "A trigger only starts runs; choose a step."}
+          %{"type" => "proposal"} -> {:error, "A run waits on one proposal of a node at a time."}
+          %{"type" => "forEach"} -> {:error, "For each cannot run another for each."}
+          spec -> if needs_grant?(type), do: {:error, granted(spec)}, else: {:ok, spec}
+        end
+    end
+  end
+
+  defp needs_grant?(type) do
+    module = NodeTypes.module(type)
+    module != nil and function_exported?(module, :needs, 1)
+  end
+
+  defp granted(spec),
+    do: "#{spec["label"]} needs a grant of its own; give it a node, not a for each."
+
+  defp inner_config(config), do: if(is_map(config["config"]), do: config["config"], else: %{})
+
+  defp limit(config) do
+    case config["limit"] do
+      nil -> 1
+      n when is_integer(n) and n in 1..@most -> n
+      n when is_float(n) and n == trunc(n) and n >= 1 and n <= @most -> trunc(n)
+      _ -> {:error, "At most at once is a whole number from 1 to #{@most}."}
+    end
+  end
+
+  defp port(spec, side, wanted) do
+    ports = spec[side] || []
+
+    case {text(%{"p" => wanted}, "p"), ports} do
+      {nil, [first | _]} ->
+        {:ok, first["id"]}
+
+      {nil, []} when side == "outputs" ->
+        {:ok, nil}
+
+      {nil, []} ->
+        {:error, "#{spec["label"]} takes no input to put an item into."}
+
+      {id, _} ->
+        if Enum.any?(ports, &(&1["id"] == id)), do: {:ok, id}, else: missing(spec, side, id)
+    end
+  end
+
+  defp missing(spec, "inputs", id), do: {:error, "#{spec["label"]} has no input #{id}."}
+  defp missing(spec, "outputs", id), do: {:error, "#{spec["label"]} has no output #{id}."}
+end
+
+defmodule HalC2.Flows.Nodes.Lock do
+  @moduledoc """
+  Lets one run at a time through per key: the run that took the key holds it until it
+  ends, however it ends, and another run reaching a lock on that key, in this flow or
+  any other on this MC, waits until then, shown waiting. The key is the `key`
+  template filled from the value (`issue-{{number}}`), and the value goes on as it
+  came. The key has no default: one shared by every run on the MC is never what was
+  meant, so a blank key is refused as it is saved, and a lock just added, with none
+  yet, fails as it runs.
+
+  The holder is the process the node runs in: the run's (`HalC2.Flows.Run`), or an
+  item's under a for each, which then holds the key for that item. Keys live in a
+  registry (`HalC2.Flows.Locks`), so a holder that dies, killed or crashed, lets its
+  keys go. A key outlives nothing: a run waiting on a proposal after a restart takes
+  its keys again as it goes on (`hold/2`).
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  alias HalC2.Flows.Nodes.Template
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "lock",
+      "label" => "Lock",
+      "description" => "Lets one run at a time through for each key, such as each issue.",
+      "category" => "control",
+      "role" => "step",
+      "inputs" => [input("value", "Value", "any")],
+      "outputs" => [output("value", "Value", "any"), output("key", "Key", "text")],
+      "config" => [
+        setting("key", "Key", "text", %{
+          "description" => "What runs share the lock by, such as issue-{{number}}."
+        })
+      ]
+    })
+  end
+
+  @impl true
+  def validate(config) do
+    case config["key"] do
+      nil -> :ok
+      key when is_binary(key) -> if blank?(key), do: {:error, no_key()}, else: :ok
+      _ -> {:error, "The lock's key is text, such as issue-{{number}}."}
+    end
+  end
+
+  @impl true
+  def run(inputs, config, ctx) do
+    with key when is_binary(key) <- config["key"],
+         false <- blank?(key) do
+      case String.trim(Template.render(key, inputs["value"])) do
+        "" ->
+          {:error, "The lock's key came out empty."}
+
+        key ->
+          hold(key, ctx.waiting)
+          {:ok, %{"value" => inputs["value"], "key" => key}}
+      end
+    else
+      _ -> {:error, no_key()}
+    end
+  end
+
+  defp blank?(key), do: String.trim(key) == ""
+
+  defp no_key,
+    do: "The lock needs a key that says what runs share it by, such as issue-{{number}}."
+
+  # How long a waiting run sits in `await/3` before it calls in again by name. A run can
+  # wait as long as another holds the key, so it wakes now and then to move to this
+  # module's newest code, or it would hold back the next release upgrade.
+  @wake 5_000
+
+  @doc """
+  Takes `key` for the calling process, waiting while another holds it; `waiting` is
+  called once, as it starts to wait. A process holding it already holds it still.
+  `wake` is how often, in ms, a wait moves to new code (see `await/3`).
+  """
+  def hold(key, waiting \\ fn -> :ok end, wake \\ @wake) do
+    case Registry.register(HalC2.Flows.Locks, key, nil) do
+      {:ok, _} ->
+        :ok
+
+      {:error, {:already_registered, holder}} when holder == self() ->
+        :ok
+
+      {:error, {:already_registered, holder}} ->
+        ref = Process.monitor(holder)
+        waiting.()
+        __MODULE__.await(key, ref, wake)
+    end
+  end
+
+  @doc false
+  # Waits for the holder `ref` monitors to go, then takes `key`. Each `wake` ms with no
+  # word it calls itself again by name, keeping the one monitor, so the waiting process
+  # runs the module's newest code and an upgrade can purge the old.
+  def await(key, ref, wake) do
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> hold(key, fn -> :ok end, wake)
+    after
+      wake -> __MODULE__.await(key, ref, wake)
+    end
+  end
+
+  @doc "Who holds `key` now, or nil."
+  def holder(key) do
+    case Registry.lookup(HalC2.Flows.Locks, key) do
+      [{pid, _}] -> pid
+      [] -> nil
+    end
+  end
+end
+
+defmodule HalC2.Flows.Nodes.Filter do
+  @moduledoc """
+  Passes on what matches: of a list, the items that do, and anything else as it is
+  when it matches. An item matches when its `field` (a path such as `labels` or
+  `user.login`; empty is the item itself) is `equals`, as text, or is a list holding
+  it. With `equals` empty, an item matches when its field is there and not false or
+  empty. A filter that keeps nothing hands nothing on, so what it feeds is skipped.
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "filter",
+      "label" => "Filter",
+      "description" => "Passes on only what matches, such as the issues with a label.",
+      "category" => "transform",
+      "role" => "step",
+      "inputs" => [input("value", "Value", "any")],
+      "outputs" => [output("kept", "Kept", "any")],
+      "config" => [
+        setting("field", "Field", "text", %{
+          "description" =>
+            "What to look at, such as labels or user.login. Empty is the whole item."
+        }),
+        setting("equals", "Equals", "text", %{
+          "description" => "Keep what equals this, or holds it. Empty keeps what has the field."
+        })
+      ]
+    })
+  end
+
+  @impl true
+  def branches?, do: true
+
+  @impl true
+  def run(inputs, config, _ctx) do
+    path = String.split(text(config, "field", ""), ".", trim: true)
+    wanted = text(config, "equals")
+
+    case inputs["value"] do
+      list when is_list(list) ->
+        case Enum.filter(list, &matches?(&1, path, wanted)) do
+          [] -> {:ok, %{}}
+          kept -> {:ok, %{"kept" => kept}}
+        end
+
+      value ->
+        if matches?(value, path, wanted), do: {:ok, %{"kept" => value}}, else: {:ok, %{}}
+    end
+  end
+
+  @doc "Whether `item`'s field at `path` is `wanted` or holds it (`wanted` nil: is there at all)."
+  def matches?(item, path, wanted), do: at(item, path) |> found?(wanted)
+
+  defp at(value, []), do: value
+  defp at(%{} = map, [key | rest]), do: at(map[key], rest)
+  defp at(list, path) when is_list(list), do: Enum.map(list, &at(&1, path))
+  defp at(_value, _path), do: nil
+
+  defp found?(list, wanted) when is_list(list),
+    do: if(wanted, do: Enum.any?(list, &found?(&1, wanted)), else: list != [])
+
+  defp found?(value, nil), do: value not in [nil, false, ""]
+  defp found?(value, wanted), do: value != nil and to_text(value) == wanted
+end

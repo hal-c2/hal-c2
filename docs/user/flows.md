@@ -50,6 +50,19 @@ on does the same. A flow that cannot start stays on, says why, and tries again a
 GitHub cannot be reached, or the GitHub plugin is off, the flow says why, in the list and in the
 open flow, until a look succeeds again or the flow is turned off.
 
+**For each** runs one node type over every item of a list, up to its **At most at once** (1 to 16) at a time, and passes on the results in the list's order; the first item that fails fails
+the node. **Lock** holds a key, such as `issue-{{number}}`, from where the run reaches it until
+the run ends, so a second run reaching a lock with the same key, in this flow or another on the
+same machine, waits there until the first is done. **Filter** keeps the items (or the value)
+whose field equals what you give it; when it keeps nothing, the nodes after it are skipped.
+
+An **Agent** node with **Report fields** asks the agent to end its answer with a report, one JSON
+object with those fields, and passes it on as **Report**. When the report lacks a field, the
+node tells the agent what is missing in the same thread and waits for a report that has it,
+three times at most before it fails. **Comment on GitHub** comments on the issue or pull request
+it is given, through this machine's `gh` sign-in, with the text fed into it or its own
+**Comment**, where `{{title}}`, `{{number}}` and the item's other fields are filled in.
+
 ### Runs
 
 **Run now** starts the flow by hand, and **Cancel run** stops a run in progress. While a flow is
