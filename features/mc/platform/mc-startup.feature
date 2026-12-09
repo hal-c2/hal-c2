@@ -59,14 +59,14 @@ Feature: Starting the MC
     And a client can connect with that URL
 
   # Upstream #20446: the startup URL carries a token, so it is printed, never logged or traced.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: The URL the MC prints with its token never reaches its logs
     When a developer starts the MC from a checkout
     Then the URL with its token is printed to the terminal
     And neither the MC's log files nor its traces hold the token
 
   # Upstream #20446: the URL now prints at every log level, as it was dropped at warn and error.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The MC prints its client URL whatever the log level
     Given the MC's log level is "error"
     When a developer starts the MC from a checkout
@@ -182,7 +182,7 @@ Feature: Starting the MC
     Then it writes an access token file readable only by its owner
     And local tools connect with that token
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: The MC's secrets are kept readable by its owner only
     When the MC creates a secret it keeps on disk
     Then the secrets directory and the secret's file are not readable by other users
@@ -195,7 +195,7 @@ Feature: Starting the MC
     When the MC needs that secret again, or two parts of it need it at once
     Then every one of them gets the same stored secret
 
-  @backlog @mc
+  @mc
   Scenario: A secret that cannot be written stops what needed it
     Given the MC cannot write its secrets directory
     When it needs to create a secret
@@ -229,7 +229,7 @@ Feature: Starting the MC
     Then the new MC starts as one started by hand
     And it is not refused for the service's launch details
 
-  @backlog @mc
+  @mc
   Scenario: A runtime record left by a process that is gone is ignored
     Given a runtime record whose process no longer exists
     When a local tool looks for a running MC
@@ -587,13 +587,13 @@ Feature: Starting the MC
     When it writes a bootstrap line asking for the standard-input lifeline, then standard input closes
     Then the MC stops because the desktop app is gone
 
-  @backlog @mc
+  @mc
   Scenario: A start with no bootstrap input starts the MC normally
     Given nothing writes a bootstrap line to the MC's standard input
     When the MC starts
     Then it starts from its own configuration without waiting on the desktop app
 
-  @backlog @mc
+  @mc
   Scenario: A bootstrap line that cannot be understood stops the start
     Given the desktop app launches the MC in bootstrap mode
     When it writes a line that is not a valid bootstrap
