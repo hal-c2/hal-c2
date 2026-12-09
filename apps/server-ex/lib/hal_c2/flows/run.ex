@@ -352,7 +352,7 @@ defmodule HalC2.Flows.Run do
 
       Task.async(fn ->
         Streams.watch(Flows.stream_id(flow_id), self())
-        decided(flow_id, run_id, id)
+        __MODULE__.decided(flow_id, run_id, id, @recheck)
       end)
       |> Task.await(:infinity)
     end
@@ -367,7 +367,13 @@ defmodule HalC2.Flows.Run do
       "outputs" => acc.outputs
     }
 
-  defp decided(flow_id, run_id, id) do
+  @doc false
+  # The decision on the proposal node `id`, read again on each patch of the flow's
+  # stream, which the caller watches, and every `recheck` ms. A proposal can wait for
+  # days, so each look calls in again by name and the waiting process moves to the
+  # module's newest code. (The run's own process, waiting on this one from deeper in
+  # the module, does not.)
+  def decided(flow_id, run_id, id, recheck) do
     stream = Flows.stream_id(flow_id)
 
     case Streams.get(stream, "flowRun", run_id) do
@@ -376,9 +382,9 @@ defmodule HalC2.Flows.Run do
 
       %{"status" => status} when status not in @ended ->
         receive do
-          {:hal_c2_stream, ^stream, _} -> decided(flow_id, run_id, id)
+          {:hal_c2_stream, ^stream, _} -> __MODULE__.decided(flow_id, run_id, id, recheck)
         after
-          @recheck -> decided(flow_id, run_id, id)
+          recheck -> __MODULE__.decided(flow_id, run_id, id, recheck)
         end
 
       _ ->
