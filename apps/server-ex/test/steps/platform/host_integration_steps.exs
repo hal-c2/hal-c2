@@ -1229,4 +1229,29 @@ defmodule HalC2.Steps.Platform.HostIntegration do
   defp stopped_within?(os_pid, tries) do
     stopped?(os_pid) || (Process.sleep(20) == :ok and stopped_within?(os_pid, tries - 1))
   end
+
+  step "the host's PATH has more than seventy folders and Cursor is installed in the last one",
+       context do
+    base = Mc.tmp_dir(context.mc, "long-path")
+
+    folders =
+      for i <- 1..75 do
+        dir = Path.join(base, "dir-#{i}")
+        File.mkdir_p!(dir)
+        dir
+      end
+
+    last = List.last(folders)
+    cursor = Path.join(last, "cursor")
+    File.write!(cursor, "#!/bin/sh\nexit 0\n")
+    File.chmod!(cursor, 0o755)
+
+    World.put_os_env("PATH", Enum.join(folders, ":"))
+    context
+  end
+
+  step "the available editors include Cursor", context do
+    assert "cursor" in context.server_config["availableEditors"]
+    context
+  end
 end
