@@ -1,23 +1,29 @@
 defmodule HalC2.Subprocess.Scopes do
   @moduledoc """
-  Linux systemd user scopes for agent subprocesses (hal-c2/hal-c2#1480).
+  A systemd user scope per agent program on Linux (hal-c2/hal-c2#1480).
 
-  On Linux under a reachable systemd user manager, each agent program starts inside a
-  transient scope of its own (`systemd-run --user --scope --expand-environment=no`) under
-  a slice named from a hash of this MC's home (`halc2_agents_<hash>.slice`, no dashes
-  because a dash means slice nesting in systemd). `systemd-run --scope` moves its own
-  process into the scope and execs the program in place, so the program keeps its PID
-  and `/proc/<pid>/stat` start time.
+  Where a systemd user manager is reachable, `HalC2.Subprocess` starts each agent program
+  through `systemd-run --user --scope`, which moves itself into a new transient scope and
+  execs the program in place, so the program keeps its pid and start time (what
+  `HalC2.Subprocess.Orphans` records). Everything the program starts stays in the scope's
+  cgroup, including what puts itself in a session of its own, so stopping the scope ends
+  all of it. The scope ends with the session, with the program's own exit, and at boot
+  (`Orphans`), except for the durable sessions Recovery takes back.
 
-  Everything the agent starts — including helpers that call `setsid`, browsers, or dev
-  servers — inherits the scope's cgroup and ends when the scope is stopped, whether when
-  the session ends, when the agent exits, when a durable shim's watcher gives up on a
-  dead MC, or at boot reap.
+  Scopes sit in a slice per MC home, `halc2_agents_<hash>.slice`, and are named
+  `halc2-agent-<hash>-<random>.scope`, so a development MC and the installed one never
+  list or stop each other's. A dash in a slice name means nesting, so the slice carries
+  none.
 
-  Probed once per boot and cached in `:persistent_term`. On non-Linux platforms or when
-  no systemd user manager is reachable (containers, lingering off, missing binaries),
-  the MC falls back to `HalC2.Subprocess.Orphans`'s process-group and mark path and
-  exposes the reason through `status/0` (`server.getProcessDiagnostics`).
+  The user manager is probed once per boot (`probe!/0`, from `Orphans`) and the answer is
+  kept for `status/0`, which process diagnostics show. Without one (a container, a host
+  without lingering, macOS) programs start as before, with the records and marks of
+  `Orphans` only.
+
+  Every call to `systemd-run` and `systemctl` goes through the runner in
+  `config :hal_c2, :scope_runner`: `:real`, `:disabled` (tests: never a scope), or a module
+  with `probe/0`, `wrap_argv/3`, `list_scopes/1`, `stop_scope/2` and `watcher_killer/0`
+  that stands in for the user manager (`HalC2.Test.FakeSystemd`).
   """
 
   @status_key {__MODULE__, :status}
@@ -26,19 +32,16 @@ defmodule HalC2.Subprocess.Scopes do
 
   @type status :: {:active, String.t()} | {:inactive, String.t()}
 
-  @doc """
-  Probes whether systemd user scopes can be used for this MC's current home, caches the
-  result for this boot, and returns `{:active, slice}` or `{:inactive, reason}`.
-  """
-  @spec probe!() :: status()
+  @doc "Probes the user manager for this MC's home, keeps the answer, and returns it."
+  @spec probe!() :: status
   def probe! do
-    state_dir = current_state_dir()
-    result = do_probe(state_dir)
-    :persistent_term.put(@status_key, {state_dir, result})
+    home = home()
+    result = probe(home)
+    :persistent_term.put(@status_key, {home, result})
     result
   end
 
-  @doc "Clears the cached boot probe (used on clean shutdown and in tests)."
+  @doc "Forgets the probe, for a clean shutdown of `Orphans` and for tests."
   @spec reset() :: :ok
   def reset do
     :persistent_term.erase(@status_key)
@@ -46,53 +49,51 @@ defmodule HalC2.Subprocess.Scopes do
   end
 
   @doc """
-  Whether agent scopes are active for this boot: `{:active, slice}` or
-  `{:inactive, reason}`. Uses the cached boot probe when it matches this MC's home,
-  probing once lazily if not yet probed.
+  `{:active, slice}` when agents run in scopes, else `{:inactive, why}`. The boot's probe,
+  or a probe now when there was none for this home.
   """
-  @spec status() :: status()
+  @spec status() :: status
   def status do
-    state_dir = current_state_dir()
+    home = home()
 
     case :persistent_term.get(@status_key, nil) do
-      {^state_dir, result} -> result
+      {^home, result} -> result
       _ -> probe!()
     end
   end
 
-  @doc "Whether agent scopes are active for this boot."
-  @spec available?() :: boolean()
+  @spec available?() :: boolean
   def available?, do: match?({:active, _}, status())
 
-  @doc "The systemd slice name for this MC's home (or `state_dir`). Contains no dashes."
+  @doc "The slice of the MC home `home`. It carries no dash."
   @spec slice(String.t()) :: String.t()
-  def slice(state_dir \\ current_state_dir()), do: "halc2_agents_#{home_hash(state_dir)}.slice"
+  def slice(home \\ home()), do: "halc2_agents_#{hash(home)}.slice"
 
-  @doc "A fresh transient scope unit name for an agent started by this MC."
+  @doc "A new scope name for an agent of the MC home `home`."
   @spec new_unit(String.t()) :: String.t()
-  def new_unit(state_dir \\ current_state_dir()) do
+  def new_unit(home \\ home()) do
     token = :crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower)
-    "halc2-agent-#{home_hash(state_dir)}-#{token}.scope"
+    "halc2-agent-#{hash(home)}-#{token}.scope"
   end
 
-  @doc """
-  Wraps `cmd` (an argv list `[executable | args]`) to run inside `unit` under `slice`.
-  """
-  @spec wrap_argv([String.t()], String.t(), String.t()) :: [String.t()]
-  def wrap_argv(cmd, unit, slice) when is_list(cmd) and is_binary(unit) and is_binary(slice) do
+  @doc "`cmd` run in the scope `unit` of this home's slice."
+  @spec wrap_argv([String.t()], String.t()) :: [String.t()]
+  def wrap_argv(cmd, unit) do
     case runner() do
       :real ->
         systemd_run = System.find_executable("systemd-run") || "systemd-run"
-        real_wrap_argv(systemd_run, cmd, unit, slice, cgroup_v2?())
+        argv(systemd_run, cmd, unit, slice())
 
-      mod when is_atom(mod) ->
-        mod.wrap_argv(cmd, unit, slice)
+      mod ->
+        mod.wrap_argv(cmd, unit, slice())
     end
   end
 
   @doc false
-  # Pure builder for `systemd-run --user --scope` argv, pinned in unit tests.
-  def real_wrap_argv(systemd_run, cmd, unit, slice, cgroup_v2?) do
+  # The `systemd-run` argv, pinned in a test. `--expand-environment=no`, or systemd-run
+  # expands `$` in the agent's arguments. `Delegate=yes` lets a tool in the scope make
+  # cgroups of its own (rootless kind, upstream #23913); it needs cgroup v2.
+  def argv(systemd_run, cmd, unit, slice, cgroup_v2? \\ cgroup_v2?()) do
     delegate = if cgroup_v2?, do: ["--property=Delegate=yes"], else: []
 
     [
@@ -105,219 +106,141 @@ defmodule HalC2.Subprocess.Scopes do
       "--unit=#{unit}",
       "--slice=#{slice}",
       "--property=TimeoutStopSec=1s"
-    ] ++ delegate ++ ["--"] ++ cmd
+    ] ++ delegate ++ ["--" | cmd]
   end
 
-  @doc "Lists scope units currently in `slice` (this MC's home slice by default)."
-  @spec list_scopes(String.t()) :: {:ok, [String.t()]} | {:error, term()}
-  def list_scopes(slice \\ slice()) do
+  @doc "The scopes of the MC home `home` the user manager has loaded."
+  @spec list(String.t()) :: {:ok, [String.t()]} | {:error, term}
+  def list(home \\ home()) do
     case runner() do
-      :real -> real_list_scopes(slice)
+      :real -> list_units("halc2-agent-#{hash(home)}-*.scope")
       :disabled -> {:ok, []}
-      mod when is_atom(mod) -> mod.list_scopes(slice)
+      mod -> mod.list_scopes(slice(home))
     end
   end
 
   @doc """
-  Stops `unit` and every process in its cgroup.
+  Stops the scope `unit` and everything in it.
 
-  - `:graceful` (default): asks systemd to stop the scope (`SIGTERM`, then `SIGKILL`
-    after `TimeoutStopSec`).
-  - `:kill`: sends `SIGKILL` to the whole scope immediately, then stops the unit so it
-    unloads cleanly. Used at boot reap so nothing races a resuming thread.
+  - `:graceful` waits for the stop: SIGTERM, then SIGKILL after a second.
+  - `:kill` sends SIGKILL to the whole scope first, for the boot, so nothing it resumes
+    races what is left.
+  - `:no_block` queues the graceful stop and returns, for a caller that must not wait.
   """
-  @spec stop(String.t(), :graceful | :kill) :: :ok | {:error, term()}
-  def stop(unit, mode \\ :graceful) when is_binary(unit) and mode in [:graceful, :kill] do
+  @spec stop(String.t(), :graceful | :kill | :no_block) :: :ok | {:error, term}
+  def stop(unit, mode \\ :graceful) when mode in [:graceful, :kill, :no_block] do
     case runner() do
-      :real -> real_stop_scope(unit, mode)
+      :real -> stop_unit(unit, mode)
       :disabled -> :ok
-      mod when is_atom(mod) -> mod.stop_scope(unit, mode)
+      mod -> mod.stop_scope(unit, mode)
     end
   end
 
   @doc false
-  # Path to an executable a durable shim's watcher invokes when a fake runner is active
-  # in tests; empty string in production, where the shim writes `cgroup.kill` directly.
+  # What a durable program's watcher runs to end its scope when `cgroup.kill` is not
+  # there to write: a test's stand-in, or nothing (the shim then asks systemctl).
   @spec watcher_killer() :: String.t()
   def watcher_killer do
     case runner() do
-      mod when is_atom(mod) and mod not in [:real, :disabled] ->
-        if function_exported?(mod, :watcher_killer, 0), do: mod.watcher_killer(), else: ""
-
-      _ ->
-        ""
+      mod when mod in [:real, :disabled] -> ""
+      mod -> mod.watcher_killer()
     end
   end
 
-  # --- probing ------------------------------------------------------------------------
+  defp probe(home) do
+    case {Application.get_env(:hal_c2, :os_type, :os.type()), runner()} do
+      {{:unix, :linux}, :disabled} ->
+        {:inactive, "systemd user scopes are turned off for this MC"}
 
-  defp do_probe(state_dir) do
-    case os_type() do
-      {:unix, :linux} ->
-        probe_linux(state_dir)
+      {{:unix, :linux}, :real} ->
+        probe_user_manager(home)
 
-      {:unix, :darwin} ->
-        {:inactive, "systemd user scopes are only available on Linux (macOS uses process groups)"}
-
-      {:win32, _} ->
-        {:inactive, "systemd user scopes are only available on Linux"}
-
-      other ->
-        {:inactive, "systemd user scopes are only available on Linux (#{inspect(other)})"}
-    end
-  end
-
-  defp probe_linux(state_dir) do
-    case runner() do
-      :disabled ->
-        {:inactive, "systemd user scopes are disabled in this environment"}
-
-      :real ->
-        real_probe(state_dir)
-
-      mod when is_atom(mod) ->
+      {{:unix, :linux}, mod} ->
         case mod.probe() do
-          :ok -> {:active, slice(state_dir)}
+          :ok -> {:active, slice(home)}
           {:error, reason} -> {:inactive, reason}
         end
+
+      _other ->
+        {:inactive, "systemd user scopes are only on Linux"}
     end
   end
 
-  defp real_probe(state_dir) do
+  defp probe_user_manager(home) do
     cond do
-      is_nil(System.find_executable("systemd-run")) ->
+      !System.find_executable("systemd-run") ->
         {:inactive, "systemd-run is not installed"}
 
-      is_nil(System.find_executable("systemctl")) ->
+      !System.find_executable("systemctl") ->
         {:inactive, "systemctl is not installed"}
 
       true ->
-        case run_cmd("systemctl", ["--user", "show-environment"], @probe_timeout) do
-          {:ok, _out} ->
-            {:active, slice(state_dir)}
-
-          {:error, :timeout} ->
-            {:inactive, "systemd user manager did not respond"}
-
-          {:error, detail} ->
-            {:inactive, format_probe_error(detail)}
+        case run(["--user", "show-environment"], @probe_timeout) do
+          {:ok, _} -> {:active, slice(home)}
+          {:error, :timeout} -> {:inactive, "the systemd user manager did not answer"}
+          {:error, {_status, out}} -> {:inactive, unreachable(out)}
+          {:error, reason} -> {:inactive, unreachable(inspect(reason))}
         end
     end
   end
 
-  defp format_probe_error({:status, _code, out}), do: format_probe_error(out)
-
-  defp format_probe_error(msg) when is_binary(msg) do
-    case first_line(msg) do
-      "" -> "systemd user manager is not reachable"
-      line -> "systemd user manager is not reachable: #{line}"
+  defp unreachable(out) do
+    case out |> String.split("\n", parts: 2) |> hd() |> String.trim() do
+      "" -> "no systemd user manager is reachable"
+      line -> "no systemd user manager is reachable: #{line}"
     end
   end
 
-  defp format_probe_error(other),
-    do: "systemd user manager is not reachable: #{inspect(other)}"
+  defp list_units(pattern) do
+    args = ~w(--user list-units --type=scope --all --plain --no-legend --no-pager) ++ [pattern]
 
-  # --- real systemctl operations ------------------------------------------------------
-
-  defp real_list_scopes(slice) do
-    args = [
-      "--user",
-      "list-dependencies",
-      "--reverse",
-      "--plain",
-      "--no-legend",
-      "--no-pager",
-      slice
-    ]
-
-    case run_cmd("systemctl", args, @cmd_timeout) do
-      {:ok, out} -> {:ok, parse_slice_scopes(out)}
-      {:error, reason} -> {:error, reason}
+    with {:ok, out} <- run(args, @cmd_timeout) do
+      {:ok,
+       for(line <- String.split(out, "\n", trim: true), [unit | _] = String.split(line), do: unit)}
     end
   end
 
-  @doc false
-  # Parses `systemctl --user list-dependencies --reverse --plain --no-legend --no-pager <slice>`.
-  def parse_slice_scopes(output) when is_binary(output) do
-    output
-    |> String.split("\n", trim: true)
-    |> Enum.flat_map(fn line ->
-      case Regex.run(~r/([A-Za-z0-9:_@.-]+\.scope)\s*$/, line) do
-        [_, unit] -> [unit]
-        _ -> []
-      end
-    end)
-    |> Enum.uniq()
+  defp stop_unit(unit, :kill) do
+    _ = run(["--user", "kill", "--signal=SIGKILL", unit], @cmd_timeout)
+    stop_unit(unit, :graceful)
   end
 
-  defp real_stop_scope(unit, :graceful) do
-    case run_cmd("systemctl", ["--user", "stop", unit], @cmd_timeout) do
+  defp stop_unit(unit, mode) do
+    args = if mode == :no_block, do: ["--no-block"], else: []
+
+    case run(["--user", "stop" | args] ++ [unit], @cmd_timeout) do
       {:ok, _} -> :ok
-      {:error, {:status, 5, _}} -> :ok
-      {:error, {:status, _code, out}} -> if(not_loaded?(out), do: :ok, else: {:error, out})
+      # Already gone: the scope ends by itself once its last process has.
+      {:error, {5, _}} -> :ok
       {:error, reason} -> {:error, reason}
     end
   end
-
-  defp real_stop_scope(unit, :kill) do
-    _ = run_cmd("systemctl", ["--user", "kill", "--signal=SIGKILL", unit], @cmd_timeout)
-    real_stop_scope(unit, :graceful)
-  end
-
-  defp not_loaded?(out) when is_binary(out) do
-    down = String.downcase(out)
-    String.contains?(down, "not loaded") or String.contains?(down, "not found")
-  end
-
-  defp not_loaded?(_), do: false
-
-  # --- helpers ------------------------------------------------------------------------
 
   defp runner, do: Application.get_env(:hal_c2, :scope_runner, :real)
 
-  defp os_type, do: Application.get_env(:hal_c2, :os_type, :os.type())
+  defp home, do: Path.expand(HalC2.Paths.state_dir())
 
-  defp current_state_dir, do: Path.expand(HalC2.Paths.state_dir())
-
-  defp home_hash(state_dir) do
-    :crypto.hash(:sha256, Path.expand(state_dir))
-    |> Base.encode16(case: :lower)
-    |> binary_part(0, 12)
+  defp hash(home) do
+    :crypto.hash(:sha256, Path.expand(home)) |> Base.encode16(case: :lower) |> binary_part(0, 12)
   end
 
   defp cgroup_v2?, do: File.regular?("/sys/fs/cgroup/cgroup.controllers")
 
-  defp first_line(text), do: text |> String.split(~r/\r?\n/, parts: 2) |> hd() |> String.trim()
-
-  # Runs an external command in a process of its own with a bounded timeout so a caller
-  # trapping exits never receives the port's `{:EXIT, port, :normal}` and a wedged
-  # user manager cannot hang boot.
-  defp run_cmd(executable, args, timeout) do
-    {pid, ref} =
-      spawn_monitor(fn ->
-        exit({:cmd, exec_cmd(executable, args)})
+  # In a process of its own, so a caller trapping exits never gets the port's exit, and
+  # bounded, so a stuck user manager cannot hold the boot.
+  defp run(args, timeout) do
+    task =
+      Task.async(fn ->
+        case System.cmd("systemctl", args, stderr_to_stdout: true) do
+          {out, 0} -> {:ok, out}
+          {out, status} -> {:error, {status, out}}
+        end
       end)
 
-    receive do
-      {:DOWN, ^ref, :process, ^pid, {:cmd, outcome}} ->
-        outcome
-
-      {:DOWN, ^ref, :process, ^pid, reason} ->
-        {:error, reason}
-    after
-      timeout ->
-        Process.exit(pid, :kill)
-        Process.demonitor(ref, [:flush])
-        {:error, :timeout}
+    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      {:exit, reason} -> {:error, reason}
+      nil -> {:error, :timeout}
     end
-  end
-
-  defp exec_cmd(executable, args) do
-    case System.cmd(executable, args, stderr_to_stdout: true) do
-      {out, 0} -> {:ok, out}
-      {out, status} -> {:error, {:status, status, out}}
-    end
-  rescue
-    e -> {:error, Exception.message(e)}
   end
 end

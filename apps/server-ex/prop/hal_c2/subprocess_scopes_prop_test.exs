@@ -12,10 +12,11 @@ defmodule HalC2.SubprocessScopesPropTest do
       detached `setsid` helper and removes its scope.
     * Restarting `Orphans` inside a live MC spares every live owned and durable scope,
       including durable programs that have not yet saved a snapshot.
-    * When the MC dies and a fresh MC boots, the boot reap stops every orphaned scope
-      (owned programs and uncheckpointed durable programs) and their detached helpers,
-      spares every checkpointed durable survivor and its detached helper, and never
-      touches a second MC home's slice.
+    * When the MC dies and a fresh MC boots, the boot reap stops every owned program's
+      scope and its detached helpers, and `Durable.survivors/0` (as Recovery calls it
+      before resuming) those of durable programs without a snapshot; checkpointed
+      survivors and their helpers keep running, and a second MC home's scopes are never
+      touched.
     * Adopting a durable survivor keeps its scope and detached helper alive; rejecting it
       ends both.
   """
@@ -305,6 +306,7 @@ defmodule HalC2.SubprocessScopesPropTest do
   def boot do
     new_mc()
     start_service()
+    _ = Durable.survivors()
 
     orphan_ids = Process.delete(:orphan_ids) || []
 
@@ -611,13 +613,13 @@ defmodule HalC2.SubprocessScopesPropTest do
 
     {:ok, proc} = Exile.Process.start_link(argv, stderr: :disable)
     helper = await_pid_file!(pid_file, 200)
-    Process.put(:other_mc, %{proc: proc, unit: unit, slice: slice, helper: helper})
+    Process.put(:other_mc, %{proc: proc, unit: unit, home: other_home, helper: helper})
   end
 
   defp other_mc_alive? do
     case Process.get(:other_mc) do
-      %{unit: unit, slice: slice, helper: helper} ->
-        not Orphans.gone?(helper) and Scopes.list_scopes(slice) == {:ok, [unit]}
+      %{unit: unit, home: home, helper: helper} ->
+        not Orphans.gone?(helper) and Scopes.list(home) == {:ok, [unit]}
 
       nil ->
         false
@@ -625,7 +627,7 @@ defmodule HalC2.SubprocessScopesPropTest do
   end
 
   defp active_scopes do
-    {:ok, scopes} = Scopes.list_scopes()
+    {:ok, scopes} = Scopes.list()
     Enum.sort(scopes)
   end
 

@@ -68,14 +68,15 @@ Feature: Containing what an agent runs
     Then they say <containment>
 
     Examples:
-      | where                                   | containment                                              |
-      | on Linux under a systemd user manager   | each agent runs in its own scope with the agents' limits |
-      | on Linux without a systemd user manager | agents run without a scope or limits, and why            |
+      | where                                   | containment                                   |
+      | on Linux without a systemd user manager | agents run without a scope or limits, and why |
 
+    # The agents' limits are hal-c2/hal-c2#1481; macOS is hal-c2/hal-c2#1483.
     @backlog
     Examples:
-      | where    | containment                                                     |
-      | on macOS | agents are stopped by process group and run at a lower priority |
+      | where                                 | containment                                                     |
+      | on Linux under a systemd user manager | each agent runs in its own scope with the agents' limits        |
+      | on macOS                              | agents are stopped by process group and run at a lower priority |
 
   # A terminal that hands the MC a raised priority hands it to every agent too.
   @backlog @mc

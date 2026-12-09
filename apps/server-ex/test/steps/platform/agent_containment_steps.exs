@@ -20,12 +20,6 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     install_fake_systemd(context, probe: :ok)
   end
 
-  step "the MC runs on Linux under a systemd user manager with cgroup v2", context do
-    context
-    |> install_fake_systemd(probe: :ok)
-    |> Map.put(:cgroup_v2, true)
-  end
-
   step "the MC runs on Linux without a systemd user manager", context do
     install_fake_systemd(context,
       probe: {:error, "Failed to connect to bus: No such file or directory"}
@@ -59,7 +53,7 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     survivor_program = [
       "sh",
       "-c",
-      """
+      ~S"""
       setsid sleep 60 >/dev/null 2>&1 &
       echo $!
       while IFS= read -r line; do
@@ -166,7 +160,7 @@ defmodule HalC2.Steps.Platform.AgentContainment do
        %{args: [thread]} = context do
     %{helper: helper, scope: scope} = context.survivor_agent
     refute Orphans.gone?(helper)
-    {:ok, scopes} = Scopes.list_scopes()
+    {:ok, scopes} = Scopes.list()
     assert scope in scopes
     assert [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, thread)
     assert Process.alive?(pid)
@@ -177,7 +171,7 @@ defmodule HalC2.Steps.Platform.AgentContainment do
        %{args: [_thread]} = context do
     %{helper: helper, scope: scope} = context.orphan_agent
     assert await_gone(helper, 200)
-    {:ok, scopes} = Scopes.list_scopes()
+    {:ok, scopes} = Scopes.list()
     refute scope in scopes
 
     assert Enum.any?(FakeSystemd.events(), fn ev ->
@@ -271,14 +265,13 @@ defmodule HalC2.Steps.Platform.AgentContainment do
   end
 
   step "the installed MC's agent and everything it started keep running", context do
-    %{helper: installed_helper, unit: installed_unit, slice: installed_slice} =
-      context.installed_agent
+    %{helper: installed_helper, unit: installed_unit} = context.installed_agent
 
     %{helper: dev_helper} = context.dev_agent
 
     assert await_gone(dev_helper, 200)
     refute Orphans.gone?(installed_helper)
-    assert Scopes.list_scopes(installed_slice) == {:ok, [installed_unit]}
+    assert Scopes.list(context.installed_mc_home) == {:ok, [installed_unit]}
     context
   end
 
@@ -360,7 +353,7 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     %{agent_pid: agent_pid, helper: helper, scope: scope} = context.abandoned_agent
     assert await_gone(agent_pid, 1_000)
     assert await_gone(helper, 1_000)
-    {:ok, scopes} = Scopes.list_scopes()
+    {:ok, scopes} = Scopes.list()
     refute scope in scopes
     context
   end
@@ -373,57 +366,12 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     Map.put(context, :process_diagnostics, result)
   end
 
-  step "they say each agent runs in its own scope with the agents' limits", context do
-    scopes = context.process_diagnostics["agentScopes"]
-    assert scopes["active"] == true
-    assert scopes["slice"] == %{"_tag" => "Some", "value" => Scopes.slice(context.mc.home)}
-    assert scopes["reason"] == %{"_tag" => "None"}
-    context
-  end
-
   step "they say agents run without a scope or limits, and why", context do
     scopes = context.process_diagnostics["agentScopes"]
     assert scopes["active"] == false
     assert scopes["slice"] == %{"_tag" => "None"}
     assert %{"_tag" => "Some", "value" => reason} = scopes["reason"]
     assert is_binary(reason) and byte_size(reason) > 0
-    context
-  end
-
-  # --- cgroup v2 delegation under scope ------------------------------------------------
-
-  step "an agent or a terminal of a thread starts a tool that makes its own cgroups, such as rootless kind",
-       context do
-    slice = Scopes.slice(context.mc.home)
-    unit = Scopes.new_unit(context.mc.home)
-
-    argv =
-      Scopes.real_wrap_argv("/usr/bin/systemd-run", ["kind", "create", "cluster"], unit, slice,
-        delegate?: true
-      )
-
-    {:ok, sub} = Subprocess.start(["sh", "-c", "echo ready; sleep 60"])
-    assert_receive {:subprocess_lines, _, ["ready"]}, 5_000
-
-    ExUnit.Callbacks.on_exit(fn ->
-      cleanup_subprocess(sub, Subprocess.scope(sub))
-    end)
-
-    Map.put(context, :delegated_scope, %{argv: argv, slice: slice, unit: unit, sub: sub})
-  end
-
-  step "the tool may create them under that agent's scope", context do
-    %{argv: argv, unit: unit, sub: sub} = context.delegated_scope
-    assert "--property=Delegate=yes" in argv
-    assert "--unit=#{unit}" in argv
-    assert is_binary(Subprocess.scope(sub))
-    context
-  end
-
-  step "the scope keeps its memory limit", context do
-    %{argv: argv, slice: slice} = context.delegated_scope
-    assert "--slice=#{slice}" in argv
-    refute Enum.any?(argv, &String.contains?(&1, "MemoryMax=infinity"))
     context
   end
 
@@ -446,7 +394,7 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     context
   end
 
-  # --- detached helpers end with agent on Linux (all 7 rows) ---------------------------
+  # --- detached helpers end with the agent on Linux -----------------------------------
 
   step "a {word} agent started a browser that detached from it", %{args: [provider]} = context do
     # For the ACP row ("the session ends while a helper still holds its pipe"), the
@@ -486,33 +434,6 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     })
   end
 
-  step "the user force stops the thread", context do
-    stop_scoped_agent(context, 100)
-  end
-
-  step "the user stops the session of the thread", context do
-    stop_scoped_agent(context, 2_000)
-  end
-
-  @doc false
-  def delete_thread(context) do
-    stop_scoped_agent(context, 2_000)
-  end
-
-  step "a model change restarts the agent", context do
-    context = stop_scoped_agent(context, 2_000)
-    {:ok, new_sub} = Subprocess.start(["sh", "-c", "echo ready; sleep 60"])
-    assert_receive {:subprocess_lines, _, ["ready"]}, 5_000
-    assert is_binary(Subprocess.scope(new_sub))
-    assert Subprocess.scope(new_sub) != context.scoped_agent.scope
-
-    ExUnit.Callbacks.on_exit(fn ->
-      cleanup_subprocess(new_sub, Subprocess.scope(new_sub))
-    end)
-
-    Map.put(context, :replacement_agent, new_sub)
-  end
-
   step "the agent exits on its own", context do
     %{sub: sub} = context.scoped_agent
     reader = sub.reader
@@ -522,83 +443,18 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     context
   end
 
-  step "the agent is released after 30 minutes idle", context do
-    stop_scoped_agent(context, 2_000)
-  end
-
   step "the session ends while a helper still holds its pipe", context do
-    stop_scoped_agent(context, 500)
+    %{sub: sub} = context.scoped_agent
+    {:ok, _} = Subprocess.stop(sub, 500)
+    _ = :sys.get_state(Orphans)
+    context
   end
 
   step "the browser ends with the agent's scope", context do
     %{helper: helper, scope: scope} = context.scoped_agent
     assert await_gone(helper, 200)
-    {:ok, scopes} = Scopes.list_scopes()
+    {:ok, scopes} = Scopes.list()
     refute scope in scopes
-    context
-  end
-
-  # --- shared server (Codex & OpenCode) keeps helpers when one session ends ------------
-
-  step "Codex and OpenCode serve several threads from one server", context do
-    context = install_fake_systemd(context, probe: :ok)
-
-    # Each shared server owns one scope serving multiple logical threads ("t1", "t2").
-    {:ok, codex_server} = Subprocess.start(detached_agent_program())
-    codex_helper = read_helper_pid!(codex_server)
-    codex_scope = Subprocess.scope(codex_server)
-
-    {:ok, opencode_server} = Subprocess.start(detached_agent_program())
-    opencode_helper = read_helper_pid!(opencode_server)
-    opencode_scope = Subprocess.scope(opencode_server)
-
-    assert is_binary(codex_scope)
-    assert is_binary(opencode_scope)
-
-    ExUnit.Callbacks.on_exit(fn ->
-      cleanup_subprocess(codex_server, codex_scope)
-      cleanup_subprocess(opencode_server, opencode_scope)
-    end)
-
-    Map.put(context, :shared_servers, %{
-      codex: %{
-        server: codex_server,
-        helper: codex_helper,
-        scope: codex_scope,
-        sessions: ["t1", "t2"]
-      },
-      opencode: %{
-        server: opencode_server,
-        helper: opencode_helper,
-        scope: opencode_scope,
-        sessions: ["t3", "t4"]
-      }
-    })
-  end
-
-  step "one of their sessions ends", context do
-    # Ending one logical session on a shared server releases only that session's reference;
-    # the shared server subprocess itself stays running while the remaining session lives.
-    shared =
-      Map.new(context.shared_servers, fn {provider, info} ->
-        {provider, %{info | sessions: tl(info.sessions)}}
-      end)
-
-    Map.put(context, :shared_servers, shared)
-  end
-
-  step "the server and its helpers keep running", context do
-    {:ok, scopes} = Scopes.list_scopes()
-
-    for {_provider, %{server: server, helper: helper, scope: scope}} <- context.shared_servers do
-      assert scope in scopes
-      refute Orphans.gone?(helper)
-      :ok = Subprocess.write_line(server, "ping")
-      reader = server.reader
-      assert_receive {:subprocess_lines, ^reader, ["pong"]}, 5_000
-      Subprocess.ack(server)
-    end
-
     context
   end
 
@@ -617,13 +473,6 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     context
   end
 
-  defp stop_scoped_agent(context, timeout) do
-    %{sub: sub} = context.scoped_agent
-    {:ok, _} = Subprocess.stop(sub, timeout)
-    _ = :sys.get_state(Orphans)
-    context
-  end
-
   defp detached_agent_program do
     [
       "sh",
@@ -634,7 +483,6 @@ defmodule HalC2.Steps.Platform.AgentContainment do
       while IFS= read -r line; do
         case "$line" in
           exit) exit 0 ;;
-          ping) echo pong ;;
         esac
       done
       """

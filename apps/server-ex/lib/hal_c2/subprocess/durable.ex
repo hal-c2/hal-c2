@@ -276,7 +276,7 @@ defmodule HalC2.Subprocess.Durable do
     ]
 
     [executable | args] =
-      if scope, do: Scopes.wrap_argv(shim_argv, scope, Scopes.slice()), else: shim_argv
+      if scope, do: Scopes.wrap_argv(shim_argv, scope), else: shim_argv
 
     look = Application.get_env(:hal_c2, :durable_look_seconds, 30)
 
@@ -626,31 +626,9 @@ defmodule HalC2.Subprocess.Durable do
   end
 
   @doc """
-  Scope unit names of the durable candidates `survivors/0` would spare at boot (newest dir
-  per thread with a usable snapshot). Read-only: kills and removes nothing. Used by
-  `HalC2.Subprocess.Orphans` at boot reap so durable survivors keep running until
-  `HalC2.Orchestration.Recovery` decides whether to adopt or kill them.
-  """
-  def survivor_scopes do
-    Enum.each(@runtimes, &Code.ensure_loaded/1)
-
-    candidates = for dir <- dirs(), entry = read_readonly(dir), do: entry
-
-    candidates
-    |> Enum.group_by(& &1.thread)
-    |> Enum.reduce(MapSet.new(), fn {_thread, entries}, acc ->
-      newest = Enum.max_by(entries, & &1.created)
-
-      if newest.snapshot != nil and is_binary(newest.scope),
-        do: MapSet.put(acc, newest.scope),
-        else: acc
-    end)
-  end
-
-  @doc """
-  Scope unit names of every durable dir currently under `root/0`. Used when
-  `HalC2.Subprocess.Orphans` restarts inside a live MC so in-flight durable programs that
-  have not written their first snapshot yet are not reaped.
+  The scopes of every durable program under `root/0`. The boot's reap in
+  `HalC2.Subprocess.Orphans` spares them all: `survivors/0` decides which of them end,
+  before Recovery resumes anything.
   """
   def all_scopes do
     for dir <- dirs(),
@@ -667,10 +645,10 @@ defmodule HalC2.Subprocess.Durable do
     end
   end
 
-  @doc "Stops the systemd scope recorded for `dir`, if any, without removing `dir`."
-  def stop_scope(dir) do
+  @doc "Stops the scope recorded for `dir`, if any, without removing `dir`."
+  def stop_scope(dir, mode \\ :graceful) do
     case meta(dir) do
-      %{"scope" => scope} when is_binary(scope) -> Scopes.stop(scope)
+      %{"scope" => scope} when is_binary(scope) -> Scopes.stop(scope, mode)
       _ -> :ok
     end
   end
@@ -685,22 +663,6 @@ defmodule HalC2.Subprocess.Durable do
     case File.ls(root) do
       {:ok, names} -> Enum.map(names, &Path.join(root, &1))
       {:error, _} -> []
-    end
-  end
-
-  defp read_readonly(dir) do
-    case meta(dir) do
-      %{"thread" => thread, "created" => created} = meta ->
-        %{
-          dir: dir,
-          thread: thread,
-          created: created,
-          scope: meta["scope"],
-          snapshot: snapshot(dir)
-        }
-
-      _ ->
-        nil
     end
   end
 

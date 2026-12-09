@@ -104,11 +104,11 @@ defmodule HalC2.SubprocessScopesTest do
       assert String.starts_with?(unit_a, "halc2-agent-#{hash}-")
     end
 
-    test "real_wrap_argv builds systemd-run flags with --expand-environment=no and verbatim args" do
+    test "argv builds systemd-run flags with --expand-environment=no and verbatim args" do
       cmd = ["agent", "--prompt", "$HOME $(id) %u", "-x"]
 
       argv =
-        Scopes.real_wrap_argv(
+        Scopes.argv(
           "/usr/bin/systemd-run",
           cmd,
           "halc2-agent-aaaaaaaaaaaa-bbbbbbbbbbbbbbbb.scope",
@@ -135,7 +135,7 @@ defmodule HalC2.SubprocessScopesTest do
              ]
 
       without_delegate =
-        Scopes.real_wrap_argv(
+        Scopes.argv(
           "/usr/bin/systemd-run",
           cmd,
           "halc2-agent-aaaaaaaaaaaa-bbbbbbbbbbbbbbbb.scope",
@@ -144,20 +144,6 @@ defmodule HalC2.SubprocessScopesTest do
         )
 
       refute "--property=Delegate=yes" in without_delegate
-    end
-
-    test "parse_slice_scopes extracts only .scope units from systemctl list-dependencies output" do
-      output = """
-      halc2_agents_123456789abc.slice
-        halc2-agent-123456789abc-1111111111111111.scope
-      ● halc2-agent-123456789abc-2222222222222222.scope
-        unrelated.service
-      """
-
-      assert Scopes.parse_slice_scopes(output) == [
-               "halc2-agent-123456789abc-1111111111111111.scope",
-               "halc2-agent-123456789abc-2222222222222222.scope"
-             ]
     end
   end
 
@@ -260,7 +246,7 @@ defmodule HalC2.SubprocessScopesTest do
 
       {:ok, _} = Subprocess.stop(sub)
       assert await_gone(helper_pid)
-      assert {:ok, []} = Scopes.list_scopes()
+      assert {:ok, []} = Scopes.list()
     end
 
     test "stopping an owned agent ends a detached helper that still holds stdout open", %{
@@ -286,7 +272,7 @@ defmodule HalC2.SubprocessScopesTest do
 
       {:ok, _} = Subprocess.stop(sub, 100)
       assert await_gone(helper_pid)
-      assert {:ok, []} = Scopes.list_scopes()
+      assert {:ok, []} = Scopes.list()
     end
 
     test "an owned agent exiting on its own ends its detached setsid helper", %{home: home} do
@@ -312,7 +298,7 @@ defmodule HalC2.SubprocessScopesTest do
       Subprocess.ack(sub)
       assert_receive {:subprocess_eof, _}, 3_000
       assert await_gone(helper_pid)
-      assert {:ok, []} = Scopes.list_scopes()
+      assert {:ok, []} = Scopes.list()
     end
 
     test "non-agent programs opting out with scope: false stay outside scopes" do
@@ -360,7 +346,7 @@ defmodule HalC2.SubprocessScopesTest do
 
       {:ok, _} = Subprocess.stop(sub)
       assert await_gone(helper_pid)
-      assert {:ok, []} = Scopes.list_scopes()
+      assert {:ok, []} = Scopes.list()
     end
 
     test "a durable agent exiting on its own ends its detached setsid helper", %{home: home} do
@@ -384,7 +370,7 @@ defmodule HalC2.SubprocessScopesTest do
       Subprocess.ack(sub)
       assert_receive {:subprocess_eof, _}, 3_000
       assert await_gone(helper_pid)
-      assert {:ok, []} = Scopes.list_scopes()
+      assert {:ok, []} = Scopes.list()
     end
 
     test "a durable agent whose MC never comes back ends with its detached setsid helper", %{
@@ -424,7 +410,7 @@ defmodule HalC2.SubprocessScopesTest do
 
       assert await_gone(agent_pid, 600)
       assert await_gone(helper_pid, 600)
-      assert {:ok, []} = Scopes.list_scopes()
+      assert {:ok, []} = Scopes.list()
     end
   end
 
@@ -543,15 +529,33 @@ defmodule HalC2.SubprocessScopesTest do
       assert await_gone(orphan_helper)
       # Durable survivor & its detached helper are STILL alive!
       refute Orphans.gone?(survivor_helper)
-      assert {:ok, [^survivor_scope]} = Scopes.list_scopes(Scopes.slice(home))
+      assert {:ok, [^survivor_scope]} = Scopes.list(home)
       # Second MC's agent & detached helper are completely untouched!
       refute Orphans.gone?(other_helper)
-      assert {:ok, [^other_unit]} = Scopes.list_scopes(other_slice)
+      assert {:ok, [^other_unit]} = Scopes.list(other_home)
 
       # Clean up the spared survivor via Durable.kill_dir (as Recovery does on rejection)
       Durable.kill_dir(durable_sub.durable.dir)
       assert await_gone(survivor_helper)
-      assert {:ok, []} = Scopes.list_scopes(Scopes.slice(home))
+      assert {:ok, []} = Scopes.list(home)
+    end
+  end
+
+  describe "a boot that cannot reap its scopes" do
+    test "refuses every start until a retry reaps them", %{home: home} do
+      %{dir: dir} = FakeSystemd.install!(probe: :ok)
+      # The slice cannot be listed: what an earlier MC left there cannot be found.
+      unlistable = Path.join([dir, "slices", Scopes.slice(home)])
+      File.write!(unlistable, "")
+      start_orphans!()
+
+      assert {:error, {:untracked, :scopes_unreaped}} =
+               Subprocess.start(["sh", "-c", "echo ready; sleep 60"])
+
+      File.rm!(unlistable)
+      assert {:ok, sub} = Subprocess.start(["sh", "-c", "echo ready; sleep 60"])
+      assert is_binary(Subprocess.scope(sub))
+      assert {:ok, _} = Subprocess.stop(sub, 100)
     end
   end
 
@@ -568,7 +572,7 @@ defmodule HalC2.SubprocessScopesTest do
       slice = Scopes.slice(home)
 
       on_exit(fn ->
-        case Scopes.list_scopes(slice) do
+        case Scopes.list(home) do
           {:ok, units} -> for u <- units, do: Scopes.stop(u, :kill)
           _ -> :ok
         end
@@ -613,7 +617,7 @@ defmodule HalC2.SubprocessScopesTest do
 
       assert File.read!(args_file) == "$HOME|$(id)\n"
       assert File.read!(cgroup_file) =~ "/#{slice}/#{unit}"
-      assert {:ok, units} = Scopes.list_scopes(slice)
+      assert {:ok, units} = Scopes.list(home)
       assert unit in units
 
       {:ok, helper_pid_str} = await_file(helper_pid_file)
@@ -622,7 +626,7 @@ defmodule HalC2.SubprocessScopesTest do
 
       {:ok, _} = Subprocess.stop(sub)
       assert await_gone(helper_pid, 250)
-      assert {:ok, []} = Scopes.list_scopes(slice)
+      assert {:ok, []} = Scopes.list(home)
 
       # 2. Durable agent: verify watcher cgroup.kill ends both agent and detached setsid helper.
       Application.put_env(:hal_c2, :durable_look_seconds, 1)
@@ -659,7 +663,7 @@ defmodule HalC2.SubprocessScopesTest do
 
       assert await_gone(dagent_pid, 600)
       assert await_gone(dhelper_pid, 600)
-      assert {:ok, []} = Scopes.list_scopes(slice)
+      assert {:ok, []} = Scopes.list(home)
     end
   end
 end

@@ -23,8 +23,8 @@ defmodule HalC2.DurableScopesProofTest do
     covers: %{
       # Scopes
       "HalC2.Subprocess.Scopes.probe!/0" => ~w(mcBoot),
-      "HalC2.Subprocess.Scopes.list_scopes/1" => ~w(reapNonSurvivor reapDone),
-      "HalC2.Subprocess.Scopes.stop/2" => ~w(reapNonSurvivor stopSession),
+      "HalC2.Subprocess.Scopes.list/1" => ~w(reapNonSurvivor reapDone),
+      "HalC2.Subprocess.Scopes.stop/2" => ~w(reapNonSurvivor dropUncheckpointed stopSession),
       "HalC2.Subprocess.Scopes.watcher_killer/0" =>
         ~w(watcherGiveUpSnap watcherGiveUpNoSnap watcherNeverSnap watcherNeverNoSnap),
 
@@ -39,12 +39,12 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans handle_info {:DOWN, _, :process, _, _}" => ~w(stopSession),
 
       # Durable
-      "HalC2.Subprocess.Durable.survivor_scopes/0" => ~w(reapNonSurvivor reapDone),
-      "HalC2.Subprocess.Durable.all_scopes/0" => ~w(orphansRestartDone),
-      "HalC2.Subprocess.Durable.survivors/0" => ~w(adoptSurvivor rejectSurvivor recoveryDone),
-      "HalC2.Subprocess.Durable.kill_dir/1" => ~w(rejectSurvivor),
+      "HalC2.Subprocess.Durable.all_scopes/0" => ~w(reapNonSurvivor reapDone),
+      "HalC2.Subprocess.Durable.survivors/0" =>
+        ~w(dropUncheckpointed adoptSurvivor rejectSurvivor recoveryDone),
+      "HalC2.Subprocess.Durable.kill_dir/1" => ~w(dropUncheckpointed rejectSurvivor),
       "HalC2.Subprocess.Durable.stop/2" => ~w(stopSession),
-      "HalC2.Subprocess.Durable.stop_scope/1" => ~w(rejectSurvivor stopSession)
+      "HalC2.Subprocess.Durable.stop_scope/2" => ~w(stopSession)
     },
     abstracts: %{
       # Scopes helpers
@@ -53,9 +53,8 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Scopes.reset/0" => "cache reset on Orphans terminate",
       "HalC2.Subprocess.Scopes.slice/1" => @naming,
       "HalC2.Subprocess.Scopes.new_unit/1" => @naming,
-      "HalC2.Subprocess.Scopes.wrap_argv/3" => "systemd-run argv wrapping at spawn",
-      "HalC2.Subprocess.Scopes.real_wrap_argv/5" => "systemd-run argv wrapping at spawn",
-      "HalC2.Subprocess.Scopes.parse_slice_scopes/1" => @naming,
+      "HalC2.Subprocess.Scopes.wrap_argv/2" => "systemd-run argv wrapping at spawn",
+      "HalC2.Subprocess.Scopes.argv/5" => "systemd-run argv wrapping at spawn",
 
       # Orphans fallback & helper functions
       "HalC2.Subprocess.Orphans.available?/0" => @fallback,

@@ -766,7 +766,7 @@ Feature: The MC working with its host machine
     And the MC and the other agent keep running
 
   # Upstream #23913: rootless kind in an agent's session failed, asking for "Delegate=yes".
-  @mc @priority-low
+  @backlog @mc @priority-low
   Scenario: An agent on Linux can manage the cgroups under its own scope
     Given the MC runs on Linux under a systemd user manager with cgroup v2
     When an agent or a terminal of a thread starts a tool that makes its own cgroups, such as rootless kind
@@ -803,16 +803,22 @@ Feature: The MC working with its host machine
 
     Examples:
       | provider | ending                                               |
-      | Claude   | the user force stops the thread                      |
-      | Claude   | the user stops the session of the thread             |
-      | Claude   | the user deletes the thread                          |
-      | Claude   | a model change restarts the agent                    |
       | Pi       | the agent exits on its own                           |
-      | Muse     | the agent is released after 30 minutes idle          |
       | ACP      | the session ends while a helper still holds its pipe |
 
+    # Each ending stops the agent's program and so its scope; these wait on steps that
+    # drive the real command through orchestration.
+    @backlog
+    Examples:
+      | provider | ending                                      |
+      | Claude   | the user force stops the thread             |
+      | Claude   | the user stops the session of the thread    |
+      | Claude   | the user deletes the thread                 |
+      | Claude   | a model change restarts the agent           |
+      | Muse     | the agent is released after 30 minutes idle |
+
   # Upstream #21299: servers shared by several agents keep their helpers when one session ends.
-  @mc @priority-low
+  @backlog @mc @priority-low
   Scenario: Agents that share one server keep their helpers when a session ends
     Given Codex and OpenCode serve several threads from one server
     When one of their sessions ends

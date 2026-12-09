@@ -194,7 +194,7 @@ defmodule HalC2.Subprocess do
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
 
     scope = if scope? and Scopes.available?(), do: Scopes.new_unit()
-    cmd = if scope, do: Scopes.wrap_argv(cmd, scope, Scopes.slice()), else: cmd
+    cmd = if scope, do: Scopes.wrap_argv(cmd, scope), else: cmd
 
     with :ok <- trackable(),
          {:ok, proc} <- Proc.start_link(cmd, Keyword.put_new(opts, :stderr, stderr)),
@@ -400,28 +400,9 @@ defmodule HalC2.Subprocess do
     pid
   end
 
-  @doc "The systemd scope unit name of `sub`, or `nil` when unscoped."
+  @doc "The systemd scope `sub` runs in, or `nil`."
   @spec scope(t) :: String.t() | nil
-  def scope(%__MODULE__{durable: %{dir: dir}} = sub) do
-    case Map.get(sub, :scope) do
-      unit when is_binary(unit) ->
-        unit
-
-      _ ->
-        case File.read(Path.join(dir, "meta")) do
-          {:ok, text} ->
-            case JSON.decode(text) do
-              {:ok, %{"scope" => unit}} when is_binary(unit) -> unit
-              _ -> nil
-            end
-
-          _ ->
-            nil
-        end
-    end
-  end
-
-  def scope(%__MODULE__{} = sub), do: Map.get(sub, :scope)
+  def scope(%__MODULE__{scope: scope}), do: scope
 
   @doc """
   The exit status in `message`, when it is an owned program's exit as Exile sends it to
@@ -477,65 +458,50 @@ defmodule HalC2.Subprocess do
   def stop(%__MODULE__{proc: %Sandboxed{} = proc, reader: reader}, timeout),
     do: Sandboxed.stop(proc, reader, timeout)
 
-  def stop(%__MODULE__{proc: proc} = sub, timeout) do
-    case Map.get(sub, :scope) do
-      nil ->
-        try do
-          Proc.close_stdin(proc)
-          Proc.await_exit(proc, timeout)
-        catch
-          # With no pipe left open, Exile's process ends as soon as the program does, so it
-          # may be gone before it is asked. It mailed the program's exit status first.
-          :exit, reason ->
-            receive do
-              {ref, status} when ref == proc.exit_ref -> status
-            after
-              0 -> exit(reason)
-            end
-        end
-
-      scope ->
-        stop_scoped(proc, scope, timeout)
-    end
-  end
-
-  defp stop_scoped(proc, scope, timeout) do
-    try do
-      Proc.close_stdin(proc)
-    catch
-      :exit, _ -> :ok
-    end
-
-    grace = if is_integer(timeout), do: min(timeout, 500), else: 500
-
-    # Give a polite agent a brief window to exit on closed stdin, then stop the whole
-    # scope (SIGTERM -> TimeoutStopSec=1s -> SIGKILL) before Exile's own kill_timeout
-    # can crash the linked process when a detached helper holds a pipe open.
+  def stop(%__MODULE__{proc: proc, scope: scope} = sub, timeout) when is_binary(scope) do
+    # The same polite window on closed stdin, then the whole scope ends: what the agent
+    # left behind (which may hold its pipes open), and the agent if it is still there.
     status =
       receive do
-        {ref, result} when ref == proc.exit_ref -> result
+        {ref, status} when ref == proc.exit_ref -> status
       after
-        grace -> nil
+        0 -> close_and_wait(proc, timeout)
       end
 
     Scopes.stop(scope)
+    if status == :none, do: stop(%{sub | scope: nil}, 2_000), else: status
+  end
 
-    case status do
-      nil ->
-        try do
-          Proc.await_exit(proc, timeout)
-        catch
-          :exit, reason ->
-            receive do
-              {ref, result} when ref == proc.exit_ref -> result
-            after
-              0 -> {:error, reason}
-            end
-        end
+  def stop(%__MODULE__{proc: proc}, timeout) do
+    Proc.close_stdin(proc)
+    Proc.await_exit(proc, timeout)
+  catch
+    # With no pipe left open, Exile's process ends as soon as the program does, so it
+    # may be gone before it is asked. It mailed the program's exit status first.
+    :exit, reason ->
+      receive do
+        {ref, status} when ref == proc.exit_ref -> status
+      after
+        0 -> exit(reason)
+      end
+  end
 
-      result ->
-        result
+  # Exile mails the exit status when the program exits, whatever holds its pipes.
+  defp close_and_wait(proc, timeout) do
+    Proc.close_stdin(proc)
+
+    receive do
+      {ref, status} when ref == proc.exit_ref -> status
+    after
+      timeout -> :none
     end
+  catch
+    :exit, _ ->
+      receive do
+        {ref, status} when ref == proc.exit_ref -> status
+      after
+        0 -> :none
+      end
   end
 
   # Stdin closed first, so what was written still reaches the program: the helper ends
@@ -663,14 +629,15 @@ defmodule HalC2.Subprocess do
 
   defp read(%{proc: proc} = reader), do: {:call, {Proc, :read, [proc, @read_size]}, reader}
 
+  # The program has ended: so does what it left in its scope.
   defp eof(%{kind: :durable, ended: true, dir: dir} = reader) when is_binary(dir) do
-    unless HalC2.Orchestration.Recovery.stopping?(), do: Durable.stop_scope(dir)
+    Durable.stop_scope(dir, :no_block)
     send(reader.owner, {:subprocess_eof, self()})
     {:done, :ok}
   end
 
   defp eof(%{kind: :stdout, scope: scope} = reader) when is_binary(scope) do
-    Scopes.stop(scope)
+    Scopes.stop(scope, :no_block)
     send(reader.owner, {:subprocess_eof, self()})
     {:done, :ok}
   end

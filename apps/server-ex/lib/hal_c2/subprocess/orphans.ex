@@ -16,11 +16,12 @@ defmodule HalC2.Subprocess.Orphans do
   inside one.
 
   On Linux under a systemd user manager (`HalC2.Subprocess.Scopes`), each agent also
-  runs in a transient scope under this home's slice. At boot, this service probes once
-  and stops every scope in its home's slice except live MCs' scopes and the durable
-  survivors `HalC2.Orchestration.Recovery` may take back, before any thread resumes.
-  The record and mark path below remains as the fallback when no user manager is
-  reachable and on non-Linux hosts.
+  runs in a scope of its own, which a record names. The boot probes the user manager
+  once, then stops every scope of this home but those of a live MC's records and of
+  durable programs, before any thread resumes: `Durable.survivors/0` ends the durable
+  ones Recovery will not take back. Scopes that cannot be listed or stopped mark
+  tracking unavailable, as an unmakeable records dir does, so starts fail closed.
+  Without a user manager the records and marks below are all there is.
 
   SIGKILL rather than a polite signal: once `kill` returns the program runs no more
   code, so nothing the boot resumes races it.
@@ -480,7 +481,6 @@ defmodule HalC2.Subprocess.Orphans do
 
   defp set_up(owner, restart?) do
     unless restart?, do: Scopes.probe!()
-
     owner = read_owner(owner)
     dir = dir()
 
@@ -492,7 +492,7 @@ defmodule HalC2.Subprocess.Orphans do
     # the moduledoc) instead of running untracked for the whole boot.
     case mkdir(dir) do
       :ok ->
-        reap_scopes(dir, restart?)
+        scopes = if restart?, do: :ok, else: reap_scopes(dir)
         reap(dir, restart?)
 
         # Without its own start time no later boot could tell this MC from one that reused
@@ -510,6 +510,11 @@ defmodule HalC2.Subprocess.Orphans do
           true ->
             Logger.warning("not tracking programs: this MC's start time cannot be read")
             :persistent_term.put(__MODULE__, {:unavailable, :no_start_time})
+        end
+
+        with {:error, reason} <- scopes do
+          Logger.warning("not starting programs: agent scopes left running: #{inspect(reason)}")
+          :persistent_term.put(__MODULE__, {:unavailable, :scopes_unreaped})
         end
 
       :error ->
@@ -590,7 +595,7 @@ defmodule HalC2.Subprocess.Orphans do
           do: HalC2.Subprocess.Durable.kill_dir(dir)
 
       {path, scope} ->
-        if scope, do: Scopes.stop(scope)
+        if scope, do: Scopes.stop(scope, :no_block)
         File.rm(path)
 
       path when is_binary(path) ->
@@ -614,32 +619,21 @@ defmodule HalC2.Subprocess.Orphans do
     end
   end
 
-  # Stops every scope in this MC's home slice except those of durable survivors that
-  # Recovery may take back and those belonging to a still-running MC record (e.g. on an
-  # in-VM restart of this service). If the records dir or a record cannot be read, we
-  # leave scopes for the next boot rather than risk stopping a live MC's scope.
-  defp reap_scopes(dir, restart?) do
+  defp reap_scopes(dir) do
     with true <- Scopes.available?(),
          {:ok, live} <- live_record_scopes(dir),
-         {:ok, scopes} <- Scopes.list_scopes() do
-      durable =
-        if restart?,
-          do: HalC2.Subprocess.Durable.all_scopes(),
-          else: HalC2.Subprocess.Durable.survivor_scopes()
-
-      keep = MapSet.union(live, durable)
+         {:ok, scopes} <- Scopes.list() do
+      keep = MapSet.union(live, HalC2.Subprocess.Durable.all_scopes())
       orphans = Enum.reject(scopes, &MapSet.member?(keep, &1))
-
-      for unit <- orphans, do: Scopes.stop(unit, :kill)
+      failed = for unit <- orphans, Scopes.stop(unit, :kill) != :ok, do: unit
 
       if orphans != [],
         do: Logger.warning("stopped #{length(orphans)} agent scopes an earlier MC left running")
-    else
-      false ->
-        :ok
 
-      {:error, reason} ->
-        Logger.warning("could not reap agent scopes, left for the next boot: #{inspect(reason)}")
+      if failed == [], do: :ok, else: {:error, {:not_stopped, failed}}
+    else
+      false -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -880,9 +874,6 @@ defmodule HalC2.Subprocess.Orphans do
         :kept
 
       true ->
-        if is_binary(record["scope"]) and Scopes.available?(),
-          do: Scopes.stop(record["scope"], :kill)
-
         # Read again right before the signal, with the group the program leads now.
         # The signal itself holds to this start time where it can (see the moduledoc).
         # Unreadable is not gone: the record stays for the next boot, as an

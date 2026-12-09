@@ -9,7 +9,8 @@ defmodule HalC2.Test.FakeSystemd do
     registers `<unit>` under `<dir>/slices/<slice>/<unit>`.
   - `list_scopes/1` reads active units under `<dir>/slices/<slice>/`.
   - `stop_scope/2` removes the unit registration and signals only processes whose
-    `/proc/<pid>/environ` carries the exact `HAL_C2_FAKE_SCOPE=<unit>` entry.
+    `/proc/<pid>/environ` carries the exact `HAL_C2_FAKE_SCOPE=<unit>` entry. A
+    `:no_block` stop is done before it returns too, so tests need not wait for it.
   - `watcher_killer/0` provides a helper script invoked by `Durable`'s `@shim`
     watcher when it gives up on a dead MC.
   """
@@ -198,6 +199,8 @@ defmodule HalC2.Test.FakeSystemd do
   defp record_event(dir, map) do
     File.write(Path.join(dir, "events.ndjson"), [JSON.encode!(map), ?\n], [:append])
   end
+
+  defp kill_tagged_processes(unit, :no_block), do: kill_tagged_processes(unit, :graceful)
 
   defp kill_tagged_processes(unit, :graceful) do
     pids = tagged_pids(unit)
