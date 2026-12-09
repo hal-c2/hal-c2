@@ -92,6 +92,48 @@ defmodule HalC2.Flows.ControlTest do
       refute Process.alive?(waiter) and Lock.holder("k") == waiter
     end
 
+    # Regression guard: the wait sat in a bare `receive`, so a run waiting on a long-held
+    # key stayed on old code and blocked the MC's release upgrades (`{:old_processes, M}`).
+    test "a waiting run calls in by name as it wakes, and still takes the key at once" do
+      parent = self()
+
+      holder = spawn(fn -> Lock.hold("k") && send(parent, :held) && Process.sleep(:infinity) end)
+      assert_receive :held, @wait
+
+      # A global trace pattern sees only calls made by module name, which are what move
+      # a process to new code.
+      :erlang.trace_pattern({Lock, :await, 3}, true, [:global])
+      on_exit(fn -> :erlang.trace_pattern({Lock, :await, 3}, false, [:global]) end)
+
+      waiter =
+        spawn(fn ->
+          receive do: (:go -> :ok)
+          Lock.hold("k", fn -> send(parent, :waiting) end, 10)
+          send(parent, :got_it)
+          receive do: (:done -> :ok)
+        end)
+
+      :erlang.trace(waiter, true, [:call])
+      send(waiter, :go)
+
+      assert_receive :waiting, @wait
+      monitors = fn -> Process.info(waiter, :monitors) end
+
+      # Once as it starts to wait, then again on each wake, keeping the one monitor.
+      for _ <- 1..3, do: assert_receive({:trace, ^waiter, :call, {Lock, :await, _}}, @wait)
+      assert {:monitors, [{:process, ^holder}]} = monitors.()
+      assert Lock.holder("k") == holder
+
+      Process.exit(holder, :kill)
+      assert_receive :got_it, @wait
+      assert Lock.holder("k") == waiter
+      assert {:monitors, []} = monitors.()
+      refute_received :waiting
+
+      :erlang.trace(waiter, false, [:call])
+      send(waiter, :done)
+    end
+
     # Regression guard: a run waiting on a proposal after its lock lost the key with the
     # restart, so another run on the key went through while it went on.
     test "a run waiting on a proposal takes its keys again as it goes on after a restart" do
