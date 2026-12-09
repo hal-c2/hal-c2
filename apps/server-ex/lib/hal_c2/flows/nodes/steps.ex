@@ -150,11 +150,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         ctx.thread.(thread_id)
 
         # A run cancelled before its thread is made makes none.
-        receive do
-          {:EXIT, ^parent, reason} -> exit(reason)
-        after
-          0 -> :ok
-        end
+        going_on(parent)
 
         launched =
           HalC2.Orchestration.launch_thread(%{
@@ -223,6 +219,8 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         {:error, "The agent's report still lacks #{quoted(lacking)}."}
 
       lacking ->
+        # A turn that ended as its run was cancelled gets no report request after it.
+        going_on(parent)
         message_id = "flow-report:#{ctx.run_id}:#{ctx.node_id}:#{try}"
 
         sent =
@@ -259,6 +257,16 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   defp fits(error, _thread_id, _fields, _ctx, _try, _parent), do: error
 
   defp quoted(fields), do: Enum.map_join(fields, ", ", &~s("#{&1}"))
+
+  # Exits with `parent`, the run's process, if it was stopped already: the cancel's exit
+  # waits in the mailbox until something reads it, and nothing else does between turns.
+  defp going_on(parent) do
+    receive do
+      {:EXIT, ^parent, reason} -> exit(reason)
+    after
+      0 -> :ok
+    end
+  end
 
   @doc """
   The report in an agent's answer: the last JSON object in it, whether the answer is
@@ -321,7 +329,8 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   # the waiting process moves to the module's newest code. (The run's process, waiting
   # on this one in `start/3`, does not.) The wait as a whole ends from outside: `start/3`
   # gives up at `@cap`, and a cancel stops `parent`, the run's process, whose exit this
-  # one traps: it stops the turn and exits with it. A nil `parent` waits on the turn alone.
+  # one traps: it takes its turn out of the queue or stops it, and exits with it. A nil
+  # `parent` waits on the turn alone.
   def await(thread_id, message_id, recheck, parent) do
     state = HalC2.Streams.state(thread_id)
 
@@ -335,6 +344,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
       _ ->
         receive do
           {:EXIT, ^parent, reason} ->
+            cancel_queued(thread_id, message_id)
             stop_turn(thread_id)
             exit(reason)
 
@@ -343,6 +353,23 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         after
           recheck -> __MODULE__.await(thread_id, message_id, recheck, parent)
         end
+    end
+  end
+
+  # Takes the turn `message_id` asks for out of the thread's queue, where it waits behind
+  # another turn: the stop that follows (`stop_turn/1`) ends that one, and leaves the
+  # queue to go on. A turn that started meanwhile is that stop's to end.
+  defp cancel_queued(thread_id, message_id) do
+    with %{"id" => run_id} <-
+           Enum.find(
+             StreamState.list(HalC2.Streams.state(thread_id), "run"),
+             &(&1["userMessageId"] == message_id and &1["status"] == "queued")
+           ) do
+      HalC2.Orchestration.dispatch(%{
+        "type" => "queued-run.cancel",
+        "threadId" => thread_id,
+        "runId" => run_id
+      })
     end
   end
 

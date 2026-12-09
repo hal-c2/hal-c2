@@ -132,23 +132,8 @@ defmodule HalC2.Flows.AgentRunTest do
   # killed only once the message had gone, left the agent's turn going.
   test "a run cut off between its thread and its first message stops the turn it started",
        %{tmp_dir: dir} do
-    # A turn whose text says "wait" stays going until it is stopped. A thread without a
-    # project works in the MC's directory: a repository of its own here.
-    work = Path.join(dir, "work")
-    File.mkdir_p!(work)
-    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-    previous_cwd = File.cwd!()
-    File.cd!(work)
-    on_exit(fn -> File.cd!(previous_cwd) end)
-    Application.put_env(:hal_c2, :codex_command, ["python3", "-u", @fake_codex])
-    on_exit(fn -> Application.delete_env(:hal_c2, :codex_command) end)
-    start_supervised!(HalC2.Shell)
-    start_supervised!({Registry, keys: :unique, name: HalC2.Codex.Registry})
-    start_supervised!({DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one})
-
+    agent(dir)
     test = self()
-    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold, [test]})
-    on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
 
     ctx = %{
       run_id: "r",
@@ -184,6 +169,156 @@ defmodule HalC2.Flows.AgentRunTest do
     assert_receive {:DOWN, ^agent_down, :process, ^agent, :killed}, @wait
 
     ended(thread_id)
+  end
+
+  # Regression guard: a cancel that landed as the agent's turn ended waited unread in
+  # the node's mailbox, and the node sent the agent its report request after it.
+  test "a run cancelled as its agent's turn ends sends no report request after it",
+       %{tmp_dir: dir} do
+    gates = agent(dir)
+    {run, agent, thread_id} = held_at_wait(self())
+    :ok = Streams.watch(thread_id, self())
+
+    # The turn ends with a report that lacks its field, while the node waits to read it.
+    File.write!(Path.join(gates, "answer"), "{}")
+    until(thread_id, &match?([%{"status" => "completed"}], &1))
+
+    # The cancel is in the node's mailbox as it reads the turn's end.
+    :erlang.trace(agent, true, [:receive])
+    Process.exit(run, :kill)
+    assert_receive {:trace, ^agent, :receive, {:EXIT, ^run, :killed}}, @wait
+    :erlang.trace(agent, false, [:receive])
+    send(agent, {:go, :release})
+
+    assert_receive {:DOWN, _, :process, ^agent, :killed}, @wait
+    assert Streams.get(thread_id, "message", "flow-report:r:n:1") == nil
+  end
+
+  # Regression guard: a cancel stopped the turn going on in the node's thread, which let
+  # the thread's queue go on, and the report request the node had queued behind that
+  # turn started after the run was cancelled.
+  test "a run cancelled while its report request waits in the queue takes it out",
+       %{tmp_dir: dir} do
+    gates = agent(dir)
+    {run, agent, thread_id} = held_at_wait(self())
+    :ok = Streams.watch(thread_id, self())
+    File.write!(Path.join(gates, "answer"), "{}")
+    until(thread_id, &match?([%{"status" => "completed"}], &1))
+
+    # Another turn goes on in the thread, so the node's report request queues behind it.
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => thread_id,
+        "messageId" => "other",
+        "text" => "wait",
+        "attachments" => [],
+        "createdBy" => "user"
+      })
+
+    until(thread_id, &Enum.any?(&1, fn r -> r["userMessageId"] == "other" and going?(r) end))
+    send(agent, {:go, :release})
+    retry = "flow-report:r:n:1"
+
+    until(
+      thread_id,
+      &Enum.any?(&1, fn r -> r["userMessageId"] == retry and r["status"] == "queued" end)
+    )
+
+    Process.exit(run, :kill)
+    assert_receive {:DOWN, _, :process, ^agent, :killed}, @wait
+    ended(thread_id)
+
+    runs = StreamState.list(Streams.state(thread_id), "run")
+
+    assert %{"status" => "cancelled", "startedAt" => nil} =
+             Enum.find(runs, &(&1["userMessageId"] == retry))
+  end
+
+  # The fake agent: a turn whose text says "wait" stays going until it is stopped, and
+  # one that says "answer from gate" answers what the gate file "answer" says once it
+  # is there. A thread without a project works in the MC's directory: a repository of
+  # its own here. Answers the gates' directory.
+  defp agent(dir) do
+    work = Path.join(dir, "work")
+    gates = Path.join(dir, "gates")
+    File.mkdir_p!(work)
+    File.mkdir_p!(gates)
+    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+    previous_cwd = File.cwd!()
+    File.cd!(work)
+    on_exit(fn -> File.cd!(previous_cwd) end)
+
+    Application.put_env(:hal_c2, :codex_command, [
+      "env",
+      "FAKE_CODEX_GATE=#{gates}",
+      "python3",
+      "-u",
+      @fake_codex
+    ])
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :codex_command) end)
+    start_supervised!(HalC2.Shell)
+    start_supervised!({Registry, keys: :unique, name: HalC2.Codex.Registry})
+    start_supervised!({DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one})
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold, [self()]})
+    on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+    gates
+  end
+
+  # Starts a run of an agent node that asks for a report with a "verdict", and holds
+  # the node's process as it first looks at its turn. Answers the run's process, the
+  # node's (monitored) and its thread.
+  defp held_at_wait(test) do
+    ctx = %{
+      run_id: "r",
+      node_id: "n",
+      waiting: fn -> send(test, :waiting) end,
+      thread: fn
+        nil ->
+          :ok
+
+        id ->
+          Process.put(:held, {test, id})
+          send(test, {:thread, self(), id})
+      end
+    }
+
+    config = %{"projectId" => "p", "report" => ["verdict"]}
+    run = spawn(fn -> AgentRun.run(%{"prompt" => "answer from gate"}, config, ctx) end)
+    assert_receive {:thread, agent, thread_id}, @wait
+    Process.monitor(agent)
+    launched(agent)
+    {run, agent, thread_id}
+  end
+
+  # Lets the node's calls go on until it launched its thread; the next is its wait's.
+  defp launched(agent) do
+    receive do
+      {:ensured, ^agent} ->
+        send(agent, {:go, :hold})
+        launched(agent)
+
+      :waiting ->
+        assert_receive {:ensured, ^agent}, @wait
+    after
+      @wait -> flunk("The agent's thread did not launch.")
+    end
+  end
+
+  defp going?(run), do: run["status"] not in ["queued" | @ended]
+
+  # Waits for the thread's turns to be as `pred` wants, as its stream says.
+  defp until(thread_id, pred) do
+    runs = StreamState.list(Streams.state(thread_id), "run")
+
+    unless pred.(runs) do
+      receive do
+        {:hal_c2_stream, ^thread_id, _} -> until(thread_id, pred)
+      after
+        @wait -> flunk("The thread's turns are #{inspect(Enum.map(runs, & &1["status"]))}")
+      end
+    end
   end
 
   defp made(thread_id) do
