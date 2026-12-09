@@ -579,6 +579,18 @@ Feature: Planner
       Then the prompt of "Reschedule" is saved as changed and "Give feedback" as the plugin's
 
     @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    Scenario: Saving an action's label keeps the prompt the canvas changed since the settings were read
+      Given the user opens the settings of "planner"
+      When the canvas changes the prompt of "Reschedule", then the user changes its label in the settings and saves
+      Then "Reschedule" is labelled "Move it" with the canvas's prompt
+
+    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    Scenario: A reset made while the settings save is kept for the next save
+      Given the user opens the settings of "planner"
+      When the user resets "Reschedule", changes its prompt and saves, then resets it again before the save is answered
+      Then saving again resets "Reschedule"
+
+    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
     Scenario: What the user changes while the settings save is kept
       Given the user opens the settings of "planner"
       When the user changes the prompt of "Reschedule" and saves, then changes it again before the settings are read back

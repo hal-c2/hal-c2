@@ -126,6 +126,128 @@ defmodule HalC2.PlannerActionsFlowTest do
     assert timers(planner) |> Enum.reject(&(&1 == :poll)) == []
   end
 
+  test "a flow made but not yet written leaves the old actions to move once its nodes are there" do
+    legacy(%{"validate" => %{"label" => "Old check"}})
+    start_supervised!(Plugins)
+    :sys.get_state(Plugins)
+    :sys.get_state(@server)
+    {:ok, _} = Plugins.subscribe_topic(self(), @id, "plan")
+
+    # The MC has made the flow's row, as `Shipped` does first, and not its nodes yet,
+    # when the planner reads it.
+    at = HalC2.Orchestration.Entities.now()
+
+    row = %{
+      "id" => @flow,
+      "name" => "Actions",
+      "enabled" => false,
+      "concurrency" => 1,
+      "owner" => %{
+        "type" => "plugin",
+        "pluginId" => @id,
+        "flowId" => "actions",
+        "revision" => nil
+      },
+      "held" => nil,
+      "createdAt" => at,
+      "updatedAt" => at
+    }
+
+    HalC2.Streams.transact(Flows.index(), :flow, fn _ ->
+      {[{"flow", @flow, HalC2.Patch.diff(nil, row)}], :ok}
+    end)
+
+    send(@server, {:hal_c2_stream, "flow:plugin:planner:actions", {:changed, 0}})
+    read = :sys.get_state(@server)
+    assert read.actions == %{}
+    refute read.actions_moved
+
+    # Writing the nodes is a change of the flow: the old label moves then.
+    start_flows()
+    await_plan(&(action(&1, "validate")["label"] == "Old check" and length(&1["actions"]) > 1))
+    {:ok, nodes} = HalC2.Plugins.Host.flow_nodes(@id, "actions")
+    assert nodes["validate"]["overrides"] == ["label"]
+    assert :sys.get_state(@server).actions_moved
+  end
+
+  test "a canvas edit written while the old actions move is kept" do
+    legacy(%{"validate" => %{"prompt" => "Old prompt"}})
+    start_supervised!(Plugins)
+    :sys.get_state(Plugins)
+    planner = Process.whereis(@server)
+    :sys.get_state(planner)
+
+    # The flow is written while the planner waits, so the move comes after.
+    :ok = :sys.suspend(planner)
+    start_flows()
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(@flow))
+    :erlang.trace(stream, true, [:receive])
+    on_exit(fn -> :erlang.trace(:all, false, [:receive]) end)
+    :ok = :sys.suspend(stream)
+
+    # The planner reads the flow; before the stream answers, the user's canvas edit of
+    # the same prompt is next in line, ahead of the planner's write.
+    :ok = :sys.resume(planner)
+    assert_receive {:trace, ^stream, :receive, {:"$gen_call", {^planner, _}, :state}}, 5_000
+
+    canvas =
+      Task.async(fn ->
+        Rpc.handle("node.update", %{
+          "flowId" => @flow,
+          "nodeId" => "validate",
+          "config" => %{"prompt" => "Canvas prompt"}
+        })
+      end)
+
+    canvas_pid = canvas.pid
+    assert_receive {:trace, ^stream, :receive, {:"$gen_call", {^canvas_pid, _}, _}}, 5_000
+    :ok = :sys.resume(stream)
+    assert {:ok, _} = Task.await(canvas)
+    assert :sys.get_state(planner).actions_moved
+
+    {:ok, nodes} = HalC2.Plugins.Host.flow_nodes(@id, "actions")
+    assert nodes["validate"]["config"]["prompt"] == "Canvas prompt"
+  end
+
+  test "an action the canvas left without a prompt does not keep the settings from saving others" do
+    start_supervised!(Plugins)
+    start_flows()
+    enable()
+
+    {:ok, _} =
+      Rpc.handle("node.update", %{
+        "flowId" => @flow,
+        "nodeId" => "validate",
+        "config" => %{"prompt" => ""}
+      })
+
+    assert {:ok, _} = save_actions(%{"actions" => %{"reschedule" => %{"label" => "Replan"}}})
+    {:ok, nodes} = HalC2.Plugins.Host.flow_nodes(@id, "actions")
+    assert nodes["reschedule"]["label"] == "Replan"
+
+    # The action the save touches is still checked.
+    assert {:error, %{"message" => error}} =
+             save_actions(%{"actions" => %{"validate" => %{"label" => "Double-check"}}})
+
+    assert error =~ "the prompt of Double-check cannot be empty"
+  end
+
+  # An older planner, enabled, kept `actions` in its settings.
+  defp legacy(actions) do
+    config = %{
+      "enabled" => true,
+      "granted" => permissions(),
+      "settings" => %{"actions" => actions}
+    }
+
+    {settings, version} = HalC2.Settings.get()
+    plugins = Map.put(settings["plugins"] || %{}, @id, config)
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
+  end
+
+  defp save_actions(input),
+    do: Plugins.handle("call", %{"id" => @id, "method" => "saveActions", "input" => input}, [])
+
   # Flows start, and their boot, which makes the running plugins' flows, ends: the boot
   # step answers a call only once it has started them.
   defp start_flows do

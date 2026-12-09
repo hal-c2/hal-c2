@@ -1522,6 +1522,7 @@ planning/planner.feature: A late answer to an apply stays with the run it applie
 planning/planner.feature: A milestone without a date has no marker
 planning/planner.feature: A proposal of only a status update can be applied
 planning/planner.feature: A proposal shows on the Gantt chart before it is applied
+planning/planner.feature: A reset made while the settings save is kept for the next save
 planning/planner.feature: A run on another MC names that MC's task
 planning/planner.feature: A save whose read-back fails is what the next save starts from
 planning/planner.feature: A screen reader names the planner's settings when the board's date fields are <dates> [acme/3, picked from a list]
@@ -1536,6 +1537,7 @@ planning/planner.feature: An action's thread is marked in the thread list
 planning/planner.feature: An action's thread shows its run above the conversation
 planning/planner.feature: Dragging a bar reschedules the task
 planning/planner.feature: Dragging the end of a bar changes when the task ends
+planning/planner.feature: Saving an action's label keeps the prompt the canvas changed since the settings were read
 planning/planner.feature: Starting work is always on one task
 planning/planner.feature: The Gantt chart draws tasks, milestones, dependencies and today
 planning/planner.feature: The address <address> is not a pull request's and cannot be linked [acme/..#12]

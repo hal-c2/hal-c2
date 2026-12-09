@@ -2070,8 +2070,11 @@ defmodule HalC2Plugins.Planner do
   end
 
   # Reads the actions from the flow, and moves the old setting into it once it is there.
+  # A flow with no actions may be one the MC has made but not yet written the nodes of
+  # (`HalC2.Flows.Shipped`); that write is a change of the flow, which reads it again.
   defp read_actions(state) do
     case flow_actions() do
+      {:ok, actions} when actions == %{} -> %{state | actions: actions}
       {:ok, actions} -> move_actions(%{state | actions: actions})
       :error -> state
     end
@@ -2085,31 +2088,36 @@ defmodule HalC2Plugins.Planner do
 
   defp flow_actions do
     case Host.flow_nodes(@id, "actions") do
-      {:ok, nodes} ->
-        {:ok,
-         for {id, %{"type" => "planner.action"} = node} <- nodes, into: %{} do
-           action =
-             Map.merge(node["config"] || %{}, %{
-               "label" => node["label"] || id,
-               "builtin" => node["origin"] == "plugin",
-               "overrides" => node["overrides"] || []
-             })
-
-           {id, action}
-         end}
-
-      _ ->
-        :error
+      {:ok, nodes} -> {:ok, node_actions(nodes)}
+      _ -> :error
     end
   catch
     # No flows on this MC yet (they start after the plugins).
     :exit, _ -> :error
   end
 
+  # The `actions` flow's nodes, by id, as the planner's actions.
+  defp node_actions(nodes) do
+    for {id, %{"type" => "planner.action"} = node} <- nodes, into: %{} do
+      label = node["label"]
+
+      action =
+        Map.merge(node["config"] || %{}, %{
+          "label" => if(is_binary(label) and String.trim(label) != "", do: label, else: id),
+          "builtin" => node["origin"] == "plugin",
+          "overrides" => node["overrides"] || []
+        })
+
+      {id, action}
+    end
+  end
+
   @action_fields ~w(scope kind apply prompt)
 
   # The settings page's changes as edits of the flow, refused as a whole when an
-  # action they leave is not one (`check_action/2`).
+  # action they change or reset is not one after them (`check_action/2`). The others are
+  # as the canvas left them, which checks none of this, so one the user left half done
+  # there never keeps the page from saving the rest.
   defp save_actions(changes, reset) do
     with {:ok, now} <- flow_or_refuse() do
       reset = Enum.filter(reset, &is_map_key(@default_actions, &1))
@@ -2142,7 +2150,11 @@ defmodule HalC2Plugins.Planner do
         Enum.any?(changes, fn {id, v} -> v == nil and now[id]["builtin"] end) ->
           {:error, "actions: the plugin's own actions can be reset, not removed."}
 
-        error = Enum.find_value(Enum.sort(after_save), &refused/1) ->
+        error =
+            after_save
+            |> Map.take(reset ++ Map.keys(changes))
+            |> Enum.sort()
+            |> Enum.find_value(&refused/1) ->
           error
 
         true ->
@@ -2171,9 +2183,11 @@ defmodule HalC2Plugins.Planner do
   # the flow is there; one that would not take is tried again on the flow's next change.
   defp move_actions(%{actions_moved: true} = state), do: state
 
-  defp move_actions(%{actions: %{} = now, settings: %{"actions" => %{} = old}} = state)
+  defp move_actions(%{actions: %{}, settings: %{"actions" => %{} = old}} = state)
        when old != %{} do
-    case Host.edit_flow(@id, "actions", moved(old, now)) do
+    # Decided from the nodes as the write finds them: a canvas edit made since the
+    # planner read them is the user's, and stays.
+    case Host.edit_flow(@id, "actions", &moved(old, node_actions(&1))) do
       {:ok, _} ->
         state = %{state | actions_moved: true}
         save(state)

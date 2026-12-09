@@ -222,14 +222,24 @@ defmodule HalC2.Flows.Shipped do
     * `{:add, %{"id", "type", "label", "config"}}` adds a node of the user's under the
       lowest one, or does nothing when a node has the id
     * `{:remove, ids}` removes nodes (`Overrides.remove_nodes/2`)
+
+  `edits` may instead be a function of the visible nodes as the write finds them (as
+  `nodes/1` gives them) answering the edits, or `{:error, reason}` to write nothing: an
+  edit that depends on what the user changed, decided in the same write, so a canvas
+  edit landing just before it is seen.
   """
-  def edit(flow_id, edits) when is_list(edits) do
+  def edit(flow_id, edits) when is_list(edits), do: edit(flow_id, fn _nodes -> edits end)
+
+  def edit(flow_id, fun) when is_function(fun, 1) do
     with {:ok, shipped} <- shipped(flow_id) do
       Flows.transact(flow_id, fn state ->
         graph = full_graph(state)
+        visible = for {id, %{"hidden" => false} = node} <- graph.nodes, into: %{}, do: {id, node}
 
-        case edited(graph, shipped.base, edits) do
-          {:ok, next} -> {changes(graph, next, flow_id), {:ok, %{}}}
+        with edits when is_list(edits) <- fun.(visible),
+             {:ok, next} <- edited(graph, shipped.base, edits) do
+          {changes(graph, next, flow_id), {:ok, %{}}}
+        else
           error -> {[], error}
         end
       end)

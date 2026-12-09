@@ -337,6 +337,10 @@ defmodule HalC2.PlannerActionsFlowPropTest do
   flow, while the flow's stream stops (its watch ends with it) and the planner's
   process restarts. After every step the actions the planner holds are the flow's
   nodes, and the Planner page's plan offers them under the model's labels.
+
+  An older planner's actions, kept in its settings, move into the flow once its nodes
+  are there: not on a read of the flow made but not yet written, and without undoing
+  the canvas edits made while they move.
   """
 
   use ExUnit.Case, async: false
@@ -376,6 +380,124 @@ defmodule HalC2.PlannerActionsFlowPropTest do
         |> aggregate(command_names(cmds))
       end
     end
+  end
+
+  property "old actions move into the flow once its nodes are there, and the canvas's edits made meanwhile stay",
+    numtests: HalC2.Prop.numtests(10) do
+    old =
+      such_that(labels <- map(elements(@actions), elements(~w(Old1 Old2))), when: labels != %{})
+
+    canvas = map(elements(@actions), elements(~w(Mine Theirs)))
+
+    forall {old, canvas, early?} <- {old, canvas, boolean()} do
+      trap_exit do
+        try do
+          {read_early, held, nodes} = migrate(old, canvas, early?)
+          labels = @shipped |> Map.merge(old) |> Map.merge(canvas)
+          shown = Map.new(actions(nodes), fn {id, action} -> {id, action["label"]} end)
+
+          (read_early in [nil, {%{}, false}] and held.actions_moved and
+             held.actions == actions(nodes) and shown == labels)
+          |> when_fail(
+            IO.puts(
+              "early read #{inspect(read_early)}, moved #{held.actions_moved}, labels #{inspect(shown)}, wanted #{inspect(labels)}"
+            )
+          )
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  # An older planner, enabled with `old` labels in its settings, starts; with `early?`
+  # it reads its flow while the flow is made and not yet written. Then flows start and
+  # write the flow's nodes while the planner waits; it moves the old labels as the
+  # canvas sets `canvas`, each action's label at once. Answers what the early read
+  # held, then what the planner holds and the flow's nodes once every change reached it.
+  defp migrate(old, canvas, early?) do
+    HalC2.Prop.put_env(:settings_check_ms, nil)
+    HalC2.Prop.put_env(:bundled_plugins, [])
+    HalC2.Prop.put_env(:bundled_packages, [])
+    home = HalC2.Prop.scratch_home("planner-actions-move")
+
+    sup =
+      HalC2.Prop.start_services([
+        {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+        HalC2.Streams,
+        HalC2.Settings
+      ])
+
+    File.mkdir_p!(Path.join(HalC2.Paths.data_dir(), "plugins"))
+    File.cp_r!(@package, Path.join([HalC2.Paths.data_dir(), "plugins", @id]))
+    permissions = JSON.decode!(File.read!(Path.join(@package, "plugin.json")))["permissions"]
+
+    config = %{
+      "enabled" => true,
+      "granted" => Enum.map(permissions, & &1["id"]),
+      "settings" => %{"actions" => Map.new(old, fn {id, label} -> {id, %{"label" => label}} end)}
+    }
+
+    {settings, version} = HalC2.Settings.get()
+    plugins = Map.put(settings["plugins"] || %{}, @id, config)
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
+    {:ok, _} = Supervisor.start_child(sup, Plugins)
+    :sys.get_state(Plugins)
+    :sys.get_state(@server)
+    read_early = if early?, do: read_unwritten()
+    :ok = :sys.suspend(@server)
+    {:ok, _} = Supervisor.start_child(sup, Flows.Supervisor)
+
+    {_, boot, _, _} =
+      List.keyfind(Supervisor.which_children(Flows.Supervisor), {Flows.Boot, :start}, 0)
+
+    :sys.get_state(boot)
+
+    edits =
+      for {action, label} <- canvas do
+        Task.async(fn ->
+          Rpc.handle("node.update", %{"flowId" => @flow, "nodeId" => action, "label" => label})
+        end)
+      end
+
+    :ok = :sys.resume(@server)
+    Enum.each(edits, &({:ok, _} = Task.await(&1)))
+
+    # The planner's own write reaches it after the read it made.
+    :sys.get_state(@server)
+    held = :sys.get_state(@server)
+    {:ok, nodes} = Host.flow_nodes(@id, "actions")
+    {read_early, held, nodes}
+  end
+
+  # The flow's row as `Shipped` makes it before writing its nodes, and the planner's
+  # read of it then: the actions it holds and whether it counts the old ones moved.
+  defp read_unwritten do
+    at = HalC2.Orchestration.Entities.now()
+
+    row = %{
+      "id" => @flow,
+      "name" => "Actions",
+      "enabled" => false,
+      "concurrency" => 1,
+      "owner" => %{
+        "type" => "plugin",
+        "pluginId" => @id,
+        "flowId" => "actions",
+        "revision" => nil
+      },
+      "held" => nil,
+      "createdAt" => at,
+      "updatedAt" => at
+    }
+
+    HalC2.Streams.transact(Flows.index(), :flow, fn _ ->
+      {[{"flow", @flow, HalC2.Patch.diff(nil, row)}], :ok}
+    end)
+
+    send(@server, {:hal_c2_stream, Flows.stream_id(@flow), {:changed, 0}})
+    held = :sys.get_state(@server)
+    {held.actions, held.actions_moved}
   end
 
   # The real planner, installed and turned on, its flow made.

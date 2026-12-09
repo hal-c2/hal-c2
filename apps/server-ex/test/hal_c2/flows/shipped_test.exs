@@ -208,6 +208,23 @@ defmodule HalC2.Flows.ShippedTest do
     assert {:ok, _} = rpc("node.reset", %{"nodeIds" => ["brief"]})
     assert {:ok, %{"brief" => _}} = host.flow_nodes("shipper", "actions")
 
+    # Edits decided from the nodes as the write finds them: the user's change is there
+    # to keep, an answered error writes nothing, and the page still adds only its types.
+    assert {:ok, _} = rpc("node.update", %{"nodeId" => "ask", "config" => %{"prompt" => "Hers."}})
+
+    assert {:ok, _} =
+             edit.(fn nodes ->
+               if "config.prompt" in nodes["ask"]["overrides"],
+                 do: [{:update, "ask", %{"label" => "Kept"}}],
+                 else: [{:update, "ask", %{"config" => %{"prompt" => "Old."}}}]
+             end)
+
+    assert %{"label" => "Kept", "config" => %{"prompt" => "Hers."}} = stored("ask")
+    assert {:error, "no"} = edit.(fn _nodes -> {:error, "no"} end)
+
+    assert {:error, "A plugin adds only nodes of its own types" <> _} =
+             edit.(fn _nodes -> [{:add, %{node | "type" => "text.template"}}] end)
+
     # Off, the plugin's flow is not put back from its page either.
     assert {:ok, _} = Plugins.handle("disable", %{"id" => "shipper"})
     assert {:error, %{"_tag" => "FlowHeld"}} = edit.([{:reset, ["ask"]}])

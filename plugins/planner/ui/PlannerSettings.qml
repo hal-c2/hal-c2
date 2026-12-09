@@ -83,7 +83,9 @@ ColumnLayout {
                 if (JSON.stringify(settings.values[key]) !== JSON.stringify(sent[key]))
                     edits[key] = settings.values[key];
             }
-            const resets = sent ? settings.resets : [];
+            // A reset made since the save stays only beside a change of its action
+            // still to save, so none waits unseen for an unrelated save.
+            const resets = !sent ? [] : settings.resets.filter(id => JSON.stringify(settings.values.actions?.[id]) !== JSON.stringify(sent.actions?.[id]));
             settings.problem = "";
             settings.saved = Object.assign({}, result.settings ?? {}, { actions: result.actions ?? {} });
             settings.providers = result.providers ?? [];
@@ -210,6 +212,20 @@ ColumnLayout {
         return changed;
     }
 
+    // The fields of `action` to send: all of a new or reset one, and of another only
+    // those changed from `before`, as the settings were read, so what the canvas
+    // changed since stays. Null when none changed.
+    function actionChanges(action, before, reset) {
+        if (before === undefined || reset)
+            return action;
+        const changed = {};
+        for (const key of ["label", "scope", "kind", "apply", "prompt"]) {
+            if (JSON.stringify(action[key]) !== JSON.stringify(before[key]))
+                changed[key] = action[key];
+        }
+        return Object.keys(changed).length === 0 ? null : changed;
+    }
+
     // The form stays editable while it saves; the read-back keeps what was typed since.
     // The actions save first, then the other settings; what took stays saved when the
     // rest is refused.
@@ -217,12 +233,15 @@ ColumnLayout {
         const sent = Object.assign({}, settings.values);
         const rest = Object.assign({}, values);
         delete rest.actions;
+        // The resets this save sends; one made while it saves waits for the next.
         const resets = settings.resets;
+        settings.resets = [];
         const actions = {};
         const before = settings.saved.actions ?? {};
         for (const id in values.actions ?? {}) {
-            if (resets.includes(id) || JSON.stringify(values.actions[id]) !== JSON.stringify(before[id]))
-                actions[id] = values.actions[id];
+            const changed = settings.actionChanges(values.actions[id], before[id], resets.includes(id));
+            if (changed !== null)
+                actions[id] = changed;
         }
         for (const id in values.actions === undefined ? {} : before) {
             if (values.actions[id] === undefined)
@@ -233,6 +252,11 @@ ColumnLayout {
         const refused = error => {
             settings.saving = false;
             settings.refusal = error;
+        };
+        // Refused, the resets it sent are still to make.
+        const actionsRefused = error => {
+            settings.resets = resets.concat(settings.resets.filter(id => !resets.includes(id)));
+            refused(error);
         };
         // What took is the baseline until the read-back lands, and if it fails.
         const saveRest = () => {
@@ -251,9 +275,8 @@ ColumnLayout {
             return saveRest();
         settings.plugin.call("saveActions", { actions: actions, reset: resets }, (result, error) => {
             if (error)
-                return refused(error);
+                return actionsRefused(error);
             settings.saved = Object.assign({}, settings.saved, { actions: sent.actions });
-            settings.resets = settings.resets.filter(id => !resets.includes(id));
             saveRest();
         });
     }

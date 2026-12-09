@@ -517,6 +517,13 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         return Ok(());
     }
     if method == "saveActions" {
+        if mc.holding("planner.saveActions") {
+            let held = rpc.clone();
+            mc.defer(move |mc| {
+                let _ = answer(mc, &held);
+            });
+            return Ok(());
+        }
         save_actions(state(mc), &input);
         mc.reply(rpc, json!({}));
         return Ok(());
@@ -2626,6 +2633,96 @@ fn register_settings(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step(
+        &format!("the canvas changes the prompt of {Q}, then the user changes its label in the settings and saves"),
+        |world, c, _| {
+            wait_loaded(world)?;
+            let id = action_id(&mut world.mc, &c[0])?;
+            // Changed on the actions flow's canvas after the settings were read.
+            let fake = state(&mut world.mc);
+            fake.settings["actions"][&id]["prompt"] = json!("The canvas's prompt.");
+            fake.settings["actions"][&id]["overrides"] = json!(["config.prompt"]);
+            set_text_and(world, &format!("plannerActionLabel:{id}"), "Move it", "textEdited")?;
+            save_settings(world)
+        },
+    );
+    steps.step(
+        &format!("{Q} is labelled {Q} with the canvas's prompt"),
+        |world, c, _| {
+            world.wait_for_with(
+                |w| !asked(&w.mc, "saveActions").is_empty(),
+                |_| "the actions to be saved".to_owned(),
+            )?;
+            // Found by its new label: the old one is gone.
+            let id = action_id(&mut world.mc, &c[1])?;
+            let sent = asked(&world.mc, "saveActions")[0].clone();
+            expect!(
+                sent["actions"][&id] == json!({"label": c[1]}),
+                "the settings sent {}",
+                show(&sent)
+            );
+            let kept = state(&mut world.mc).settings["actions"][&id].clone();
+            expect!(
+                text(&kept["label"]) == c[1] && text(&kept["prompt"]) == "The canvas's prompt.",
+                "the MC keeps {}",
+                show(&kept)
+            );
+            Ok(())
+        },
+    );
+
+    steps.step(
+        &format!("the user resets {Q}, changes its prompt and saves, then resets it again before the save is answered"),
+        |world, c, _| {
+            let brick = shell(world)?;
+            let settings = wait_loaded(world)?;
+            let id = action_id(&mut world.mc, &c[0])?;
+            let prompt = shown_named(world, &format!("plannerActionPrompt:{id}"))?;
+            let reset = shown_named(world, &format!("plannerActionReset:{id}"))?;
+            // Changed first, so it has something to reset.
+            brick.write(world, prompt, "text", Value::from("A first prompt."))?;
+            wait_enabled(world, reset, "the reset to be enabled")?;
+            press_button(world, reset, "the reset cannot be pressed")?;
+            brick.write(world, prompt, "text", Value::from("My own reschedule prompt."))?;
+            world.mc.hold("planner.saveActions");
+            save_settings(world)?;
+            world.wait_for_with(
+                |w| !asked(&w.mc, "saveActions").is_empty(),
+                |_| "the actions to be sent".to_owned(),
+            )?;
+            wait_enabled(world, reset, "the reset to be enabled again")?;
+            press_button(world, reset, "the reset cannot be pressed again")?;
+            world.mc.answer_held();
+            world.wait_for_with(
+                |w| {
+                    !brick.flag(w, settings, "saving")
+                        && prompt_of(&property_json(w, brick, settings, "saved")["actions"], &id)
+                            == "My own reschedule prompt."
+                },
+                |_| "the settings to be read back".to_owned(),
+            )
+        },
+    );
+    steps.step(&format!("saving again resets {Q}"), |world, c, _| {
+        let id = action_id(&mut world.mc, &c[0])?;
+        save_settings(world)?;
+        world.wait_for_with(
+            |w| asked(&w.mc, "saveActions").len() > 1,
+            |_| "the actions to be saved again".to_owned(),
+        )?;
+        let sent = asked(&world.mc, "saveActions")[1].clone();
+        expect!(
+            sent["reset"] == json!([id]),
+            "{} was not reset: {}",
+            c[0],
+            show(&sent)
+        );
+        let kept = state(&mut world.mc).settings["actions"][&id].clone();
+        let defaults = state(&mut world.mc).default_actions.clone();
+        expect!(kept == defaults[&id], "the MC keeps {}", show(&kept));
+        Ok(())
+    });
+
     steps.step(
         &format!("the prompt of {Q} holds the second change, left to save"),
         |world, c, _| {

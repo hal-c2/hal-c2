@@ -61,12 +61,24 @@ defmodule HalC2.Plugins.Host do
   Changes the flow plugin `id` ships as `flow_id` as the user would on its canvas, for a
   page of the plugin's own showing the same nodes (`HalC2.Flows.Shipped.edit/2`). Each
   change is the user's override of the plugin's flow; a node it adds is of one of the
-  plugin's own node types.
+  plugin's own node types. `edits` may be a function of the flow's nodes, as
+  `flow_nodes/2` gives them, answering the edits in the same write.
   """
-  def edit_flow(id, flow_id, edits) when is_list(edits) do
-    if Enum.all?(edits, &own_type?(id, &1)),
-      do: HalC2.Flows.Shipped.edit(HalC2.Flows.Shipped.id(id, flow_id), edits),
-      else: {:error, "A plugin adds only nodes of its own types to its flows."}
+  def edit_flow(id, flow_id, edits) when is_list(edits),
+    do: edit_flow(id, flow_id, fn _nodes -> edits end)
+
+  def edit_flow(id, flow_id, fun) when is_function(fun, 1) do
+    HalC2.Flows.Shipped.edit(HalC2.Flows.Shipped.id(id, flow_id), fn nodes ->
+      case fun.(nodes) do
+        edits when is_list(edits) ->
+          if Enum.all?(edits, &own_type?(id, &1)),
+            do: edits,
+            else: {:error, "A plugin adds only nodes of its own types to its flows."}
+
+        error ->
+          error
+      end
+    end)
   end
 
   @doc """

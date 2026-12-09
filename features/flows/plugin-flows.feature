@@ -297,6 +297,9 @@ Feature: Plugins made of flows, and the user's changes to them
       When the MC starts with the planner enabled
       Then the node "validate" in the flow "plugin:planner:actions" has that prompt as the user's change
 
+    # The MC steps prove the page's topic hears the change; no client runner
+    # renders the Planner page against the MC's flow yet.
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A label changed on the actions flow's canvas shows on the Planner page
       Given the planner is enabled
       And the Planner page is open
