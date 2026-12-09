@@ -37,6 +37,7 @@ defmodule HalC2.Flows.Rpc do
   defp call("revoke", input), do: ack(Flows.revoke(input))
   defp call("runNow", input), do: Flows.run_now(input)
   defp call("run.cancel", input), do: ack(Flows.cancel_run(input))
+  defp call("run.decide", input), do: ack(Flows.decide_run(input))
   defp call("run.value", input), do: Flows.run_value(input)
   defp call("mermaid", %{"flowId" => id}), do: Flows.mermaid(id)
   defp call("node.reset", input), do: Flows.Shipped.reset_nodes(input)

@@ -264,22 +264,35 @@ defmodule HalC2.Flows.Live do
   @impl true
   def init(flow_id) do
     Process.flag(:trap_exit, true)
-    take_over(flow_id)
+    waiting = take_over(flow_id)
 
     state = %{
       flow_id: flow_id,
       running: nil,
-      queue: [],
+      queue: Enum.map(waiting, &resumed/1),
       tasks: MapSet.new(),
       github: %{},
       armed: Store.meta(Store.path(), armed_key(flow_id))
     }
 
-    {:ok, arm(state)}
+    {:ok, state |> arm() |> next()}
   end
 
+  # A run that waits on a proposal, taken up again: it walks on from where it stood.
+  defp resumed(run),
+    do: %{
+      run_id: run["id"],
+      node_id: nil,
+      payload: nil,
+      coalesce: false,
+      waiters: [],
+      resume: true
+    }
+
   # A Live that stopped without ending its runs (it crashed, or the processes around it
-  # restarted) left them to this one: its task is stopped, and what it left going ends.
+  # restarted) left them to this one: its task is stopped, and what it left going ends,
+  # but for a run waiting on a proposal (`Run.proposal_waits?/1`), which this one takes
+  # up again. Answers those runs, oldest first.
   defp take_over(flow_id) do
     for {pid, _} <- Registry.lookup(HalC2.Flows.Registry, {:run, flow_id}) do
       ref = Process.monitor(pid)
@@ -293,15 +306,22 @@ defmodule HalC2.Flows.Live do
       end
     end
 
-    left =
+    {waiting, left} =
       Streams.transact(Flows.stream_id(flow_id), :flow, fn stream ->
-        left =
-          for run <- StreamState.list(stream, "flowRun"), run["status"] not in @ended, do: run
+        {waiting, left} =
+          stream
+          |> StreamState.list("flowRun")
+          |> Enum.filter(&(&1["status"] not in @ended))
+          |> Enum.split_with(&Run.proposal_waits?/1)
 
-        {Enum.map(left, &{"flowRun", &1["id"], Patch.diff(&1, Run.cut_off(&1, @stopped))}), left}
+        changes =
+          Enum.map(left, &{"flowRun", &1["id"], Patch.diff(&1, Run.cut_off(&1, @stopped))})
+
+        {changes, {Enum.sort_by(waiting, &{&1["startedAt"], &1["id"]}), left}}
       end)
 
     Enum.each(left, &stop_turns/1)
+    waiting
   end
 
   @impl true
@@ -587,12 +607,15 @@ defmodule HalC2.Flows.Live do
     # Linked: the run goes if its Live does. A node that fails ends only its node (the
     # run catches it), and a task that crashes is a `:DOWN` here, as the Live traps exits.
     task =
-      Task.Supervisor.async(HalC2.Flows.Tasks, Run, :execute, [
-        state.flow_id,
-        entry.run_id,
-        entry.node_id,
-        entry.payload
-      ])
+      if entry[:resume],
+        do: Task.Supervisor.async(HalC2.Flows.Tasks, Run, :resume, [state.flow_id, entry.run_id]),
+        else:
+          Task.Supervisor.async(HalC2.Flows.Tasks, Run, :execute, [
+            state.flow_id,
+            entry.run_id,
+            entry.node_id,
+            entry.payload
+          ])
 
     running = %{run_id: entry.run_id, ref: task.ref, pid: task.pid, waiters: entry.waiters}
     %{state | running: running, queue: rest}

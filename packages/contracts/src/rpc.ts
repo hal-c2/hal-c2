@@ -447,6 +447,7 @@ import {
   FlowResetInput,
   FlowRevokeInput,
   FlowRunCancelInput,
+  FlowRunDecideInput,
   FlowRunNowInput,
   FlowRunNowResult,
   FlowRunValueInput,
@@ -697,6 +698,7 @@ export const WS_METHODS = {
   flowEdgeDisconnect: "flow.edge.disconnect",
   flowRunNow: "flow.runNow",
   flowRunCancel: "flow.run.cancel",
+  flowRunDecide: "flow.run.decide",
   flowRunValue: "flow.run.value",
   flowMermaid: "flow.mermaid",
   // A plugin's flows: the way back from the user's changes, and a copy of their own
@@ -2476,6 +2478,12 @@ const WsFlowRunCancelRpc = Rpc.make(WS_METHODS.flowRunCancel, {
   error: FlowRpcError,
 });
 
+const WsFlowRunDecideRpc = Rpc.make(WS_METHODS.flowRunDecide, {
+  payload: FlowRunDecideInput,
+  success: FlowAck,
+  error: FlowRpcError,
+});
+
 const WsFlowRunValueRpc = Rpc.make(WS_METHODS.flowRunValue, {
   payload: FlowRunValueInput,
   success: FlowRunValueResult,
@@ -2680,6 +2688,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsFlowEdgeDisconnectRpc,
   WsFlowRunNowRpc,
   WsFlowRunCancelRpc,
+  WsFlowRunDecideRpc,
   WsFlowRunValueRpc,
   WsFlowMermaidRpc,
   WsFlowNodeResetRpc,

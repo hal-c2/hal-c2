@@ -12,7 +12,9 @@ defmodule HalC2.Flows.NodeType do
   `%{"type" => "user"}`, or a plugin's with its `"pluginId"`), `trigger`, `thread`
   (a function a node calls with the thread it started) and `waiting`, a function a
   node calls when it starts waiting on something outside the MC (an agent's turn, a
-  person), so the run shows it waiting rather than working. `allowed?.(permission,
+  person), so the run shows it waiting rather than working. `propose.(text)` shows the
+  node waiting on a person's decision about `text` and answers it, `{:ok, "approved"}`
+  or `{:ok, "rejected"}`, once they decided (`HalC2.Flows.Nodes.Proposal`). `allowed?.(permission,
   name, value)` reads the node's grant as it stands now, so a revoke stops the node at
   its next check, and `counts.(%{what => n})` puts on the run what the node asked of a
   service that bills by the request.
@@ -40,7 +42,14 @@ defmodule HalC2.Flows.NodeType do
   """
   @callback validate(config :: map) :: :ok | {:error, String.t()}
 
-  @optional_callbacks needs: 1, consent: 3, validate: 1
+  @doc """
+  Whether the node takes branches: an output it answers no value on feeds nothing, so
+  the nodes down that output are skipped. A node of any other type feeds every edge
+  once it completed, its value or not.
+  """
+  @callback branches?() :: boolean
+
+  @optional_callbacks needs: 1, consent: 3, validate: 1, branches?: 0
 
   @doc "An input port; `optional` ones may be left unconnected."
   def input(id, label, type, optional \\ false),

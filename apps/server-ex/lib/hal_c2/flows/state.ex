@@ -59,6 +59,9 @@ defmodule HalC2.Flows.State do
   def output(flow_id, run_id, node_id, port),
     do: get_in(read_json(run_path(flow_id, run_id)), [node_id, port])
 
+  @doc "Every node output a kept run holds: node id to port to `%{\"type\", \"value\"}`."
+  def outputs(flow_id, run_id), do: read_json(run_path(flow_id, run_id))
+
   # The path is one `path/1` built from checked ids, or nil.
   # sobelow_skip ["Traversal.FileModule"]
   def drop_run(flow_id, run_id) do

@@ -11,7 +11,7 @@ defmodule HalC2.Flows do
   run at a time; each run is a `HalC2.Flows.Run`.
   """
 
-  alias HalC2.Flows.{Graph, Grants, Live, NodeTypes, Overrides, Shipped, State}
+  alias HalC2.Flows.{Graph, Grants, Live, NodeTypes, Overrides, Run, Shipped, State}
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState, Streams}
 
@@ -672,6 +672,33 @@ defmodule HalC2.Flows do
 
   def cancel_run(_input), do: invalid("flowId and runId are required.")
 
+  @doc """
+  Decides the proposal the run's node waits on (`Run.decide/4`), and makes sure the
+  flow has a `Live` to take the run on, as one that was off when the MC started may not.
+  """
+  def decide_run(%{
+        "flowId" => flow_id,
+        "runId" => run_id,
+        "nodeId" => node_id,
+        "decision" => decision
+      })
+      when decision in ~w(approved rejected) do
+    with {:ok, _} <- fetch(flow_id),
+         %{} <- Streams.get(stream_id(flow_id), "flowRun", run_id) || run_not_found(run_id) do
+      case Run.decide(flow_id, run_id, node_id, decision) do
+        {:ok, _} ->
+          Live.ensure(flow_id)
+          {:ok, %{}}
+
+        {:error, message} ->
+          invalid(message)
+      end
+    end
+  end
+
+  def decide_run(_input),
+    do: invalid("flowId, runId, nodeId and a decision, approved or rejected, are required.")
+
   def run_value(%{"flowId" => flow_id, "runId" => run_id, "nodeId" => node_id, "port" => port}) do
     with {:ok, _} <- fetch(flow_id),
          %{} <- Streams.get(stream_id(flow_id), "flowRun", run_id) || run_not_found(run_id) do
@@ -900,6 +927,8 @@ defmodule HalC2.Flows do
   Fails what a stop cut off: every run of every flow still queued, running or waiting
   ends failed, saying `reason` (by default, that the MC restarted). Run as the MC starts
   flows, and again whenever the processes they run in restart, before any starts again.
+  A run waiting on a proposal (`Run.proposal_waits?/1`) is left to wait: its flow's
+  `Live` takes it up again.
   """
   def fail_cut_off(reason \\ nil) do
     cut_off =
@@ -910,6 +939,7 @@ defmodule HalC2.Flows do
         changes =
           for run <- StreamState.list(state, "flowRun"),
               run["status"] in ~w(queued running waiting),
+              not Run.proposal_waits?(run),
               do: {"flowRun", run["id"], Patch.diff(run, cut_off.(run))}
 
         {changes, :ok}
@@ -940,7 +970,8 @@ defmodule HalC2.Flows do
     Shipped.refresh()
     # A flow that cannot start leaves the rest to start; the GitHub poller starts
     # every flow that is on without a Live again, and shows why on the flow.
-    for flow <- list(), flow["enabled"] do
+    # A flow that is off still takes up the runs it left waiting on a proposal.
+    for flow <- list(), flow["enabled"] or proposal_waits?(flow["id"]) do
       try do
         Live.ensure(flow["id"])
       catch
@@ -956,6 +987,13 @@ defmodule HalC2.Flows do
 
     :ok
   end
+
+  defp proposal_waits?(flow_id),
+    do:
+      Enum.any?(
+        StreamState.list(Streams.state(stream_id(flow_id)), "flowRun"),
+        &Run.proposal_waits?/1
+      )
 
   # A timer record stands while its flow has the schedule node it names, turned off
   # with a flow that is off; a record whose flow or node is gone goes.
