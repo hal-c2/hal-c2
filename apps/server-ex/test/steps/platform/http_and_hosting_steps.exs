@@ -197,4 +197,83 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
     end
     |> ask_diff()
   end
+
+  step "a client is receiving a large response or a socket upgrade", context do
+    context = World.create_project(context, "stream-drop")
+    root = World.project(context, "stream-drop").root
+    large = Path.join(root, "big.bin")
+    File.write!(large, :binary.copy(<<0, 1, 2, 3, 4, 5, 6, 7>>, 256 * 1024))
+
+    {:ok, %{"relativeUrl" => asset_url}} =
+      HalC2.Attachments.create_url(%{
+        "resource" => %{
+          "_tag" => "draft-workspace-file",
+          "cwd" => root,
+          "path" => "big.bin"
+        }
+      })
+
+    Map.merge(context, %{
+      web_pid_before: Process.whereis(HalC2.Web),
+      large_asset_path: asset_url
+    })
+  end
+
+  step "the client disconnects before the MC finishes writing", context do
+    port = context.mc.port
+
+    # 1. Abruptly abort a connection mid-stream on a 2 MiB response.
+    {:ok, http_sock} =
+      :gen_tcp.connect({127, 0, 0, 1}, port, [
+        :binary,
+        active: false,
+        recbuf: 4096,
+        linger: {true, 0}
+      ])
+
+    req =
+      "GET #{context.large_asset_path} HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\nConnection: close\r\n\r\n"
+
+    :ok = :gen_tcp.send(http_sock, req)
+    {:ok, _head} = :gen_tcp.recv(http_sock, 64, 5_000)
+    :ok = :gen_tcp.close(http_sock)
+
+    # 2. Abruptly abort a connection during a WebSocket upgrade.
+    {:ok, ws_sock} =
+      :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false, linger: {true, 0}])
+
+    upgrade =
+      "GET /ws?token=#{HalC2.Web.token()} HTTP/1.1\r\n" <>
+        "Host: 127.0.0.1:#{port}\r\n" <>
+        "Upgrade: websocket\r\n" <>
+        "Connection: Upgrade\r\n" <>
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" <>
+        "Sec-WebSocket-Version: 13\r\n\r\n"
+
+    :ok = :gen_tcp.send(ws_sock, upgrade)
+    :ok = :gen_tcp.close(ws_sock)
+
+    Map.merge(context, %{dropped_http: http_sock, dropped_ws: ws_sock})
+  end
+
+  step "the MC drops that connection", context do
+    assert Port.info(context.dropped_http) == nil
+    assert Port.info(context.dropped_ws) == nil
+    assert Process.whereis(HalC2.Web) == context.web_pid_before
+    context
+  end
+
+  step "every other client keeps being served", context do
+    assert {200, _, %{"environmentId" => id}} =
+             Mc.request(context.mc, :get, "/.well-known/hal-c2/environment")
+
+    assert id == context.mc.environment
+
+    assert {:ok, client} =
+             HalC2.Test.WsClient.connect(context.mc.port, "/ws?token=#{HalC2.Web.token()}")
+
+    client = HalC2.Test.WsClient.send_json(client, %{"t" => "ping"})
+    assert {%{"t" => "pong"}, _} = Mc.await(client, &(&1["t"] == "pong"))
+    context
+  end
 end
