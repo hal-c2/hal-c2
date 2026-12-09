@@ -167,7 +167,9 @@ defmodule HalC2.Flows.Run do
     end
   end
 
-  # What the run's nodes did before it stopped, as a walk.
+  # What the run's nodes did before it stopped, as a walk. The outputs of a lock that
+  # completed and then failed or was skipped as a resumed run took its keys again stay
+  # with it: they are what tells the next resume it was lost (`hold_again/4`).
   defp settled(run, graph, kept, walk) do
     for {id, %{"status" => shown} = entry} <- run["nodes"] || %{},
         Map.has_key?(graph.nodes, id),
@@ -177,14 +179,16 @@ defmodule HalC2.Flows.Run do
       acc ->
         acc = %{acc | status: Map.put(acc.status, id, status)}
 
-        case status do
-          "completed" ->
-            %{acc | outputs: Map.put(acc.outputs, id, kept[id] || %{})}
+        acc =
+          if status == "completed" or kept[id],
+            do: %{acc | outputs: Map.put(acc.outputs, id, kept[id] || %{})},
+            else: acc
 
+        case status do
           "failed" ->
             %{acc | failure: acc.failure || "#{label(graph.nodes[id])}: #{entry["error"]}"}
 
-          "skipped" ->
+          _ ->
             acc
         end
     end
@@ -202,17 +206,23 @@ defmodule HalC2.Flows.Run do
   # waiting, as it did the first time, and completed again once it holds it; one whose
   # wait would never end (`Nodes.Lock.hold/3`) fails. What it let through before then
   # stands, but feeds nothing on (`cut_below/3`), so nothing below it runs without
-  # the key: a lock below it is not taken again, and shows skipped.
+  # the key: a lock below it is not taken again, and shows skipped. The cut is not
+  # kept: a later resume makes it again from the locks it finds failed or skipped
+  # though they took a key, which only a resume makes.
   defp hold_again(flow_id, run_id, graph, walked) do
     Enum.reduce(Graph.order(graph), walked, fn id, acc ->
-      with "completed" <- acc.status[id],
-           %{"type" => "lock"} = node <- graph.nodes[id],
-           key when is_binary(key) <- acc.outputs[id]["key"] do
-        if MapSet.member?(acc.cut, id),
-          do: skip(flow_id, run_id, id, acc),
-          else: take_again(flow_id, run_id, graph, node, key, acc)
-      else
-        _ -> acc
+      case {acc.status[id], graph.nodes[id], acc.outputs[id]} do
+        {"completed", %{"type" => "lock"} = node, %{"key" => key}} when is_binary(key) ->
+          if MapSet.member?(acc.cut, id),
+            do: skip(flow_id, run_id, id, acc),
+            else: take_again(flow_id, run_id, graph, node, key, acc)
+
+        {status, %{"type" => "lock"}, %{"key" => key}}
+        when status in ~w(failed skipped) and is_binary(key) ->
+          cut_below(graph, id, acc)
+
+        _ ->
+          acc
       end
     end)
   end

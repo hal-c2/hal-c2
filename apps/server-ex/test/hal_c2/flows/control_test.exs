@@ -323,6 +323,63 @@ defmodule HalC2.Flows.ControlTest do
       refute_received {:flow_held, ^run, _}
     end
 
+    # Regression guard: what a resumed run cut off below a lock it could not take again
+    # was cut off only in memory, so a run restarted once more while a proposal waited
+    # fed it on, and a step below the lock ran without its key.
+    test "what a lock a resumed run lost let through stays cut off over another restart" do
+      Application.put_env(:hal_c2, :flow_test_hold, self())
+      {:ok, %{"id" => flow}} = Flows.create("Twice")
+      # The proposal comes before the step in the run's order, which goes by place.
+      trigger = node(flow, "trigger.manual", %{}, 0)
+      first = node(flow, "lock", %{"key" => "first-{{number}}"}, 1)
+      second = node(flow, "lock", %{"key" => "second-{{number}}"}, 2)
+      template = node(flow, "text.template", %{"template" => "Fix {{number}}"}, 3)
+      proposal = node(flow, "proposal", %{}, 4)
+      step = node(flow, "test.hold", %{}, 5)
+      wire(flow, trigger, "event", first, "value")
+      wire(flow, first, "value", second, "value")
+      wire(flow, second, "value", template, "variables")
+      wire(flow, trigger, "event", proposal, "value")
+      wire(flow, template, "text", step, "value")
+
+      {:ok, %{"runId" => run}} =
+        Flows.run_now(%{"flowId" => flow, "inputs" => %{"number" => 12}})
+
+      await(flow, run, &Run.proposal_waits?/1)
+      stop_live(flow)
+
+      # As before, the second key cannot be taken again; the proposal waits on.
+      giver = holding(["first-12"])
+      other = holding(["second-12"])
+      take(other, "first-12")
+      assert_receive {:waiting, ^other}, @wait
+      send(giver, {:give_up, "first-12"})
+      assert_receive {:gave_up, ^giver}, @wait
+      Live.ensure(flow)
+
+      await(flow, run, &(&1["nodes"][second]["status"] == "failed" and Run.proposal_waits?(&1)))
+
+      # Restarted again, with every key free.
+      stop_live(flow)
+      for pid <- [giver, other], do: Process.exit(pid, :kill)
+      decide(%{flow: flow, run: run, proposal: proposal})
+
+      ended =
+        await(
+          flow,
+          run,
+          &(&1["status"] in ~w(completed failed) or
+              &1["nodes"][step]["status"] in ~w(running waiting))
+        )
+
+      assert ended["nodes"][step]["status"] == "skipped"
+      assert ended["status"] == "failed"
+      assert ended["nodes"][second]["status"] == "failed"
+      assert ended["nodes"][template]["status"] == "completed"
+      assert ended["nodes"][proposal]["status"] == "completed"
+      refute_received {:flow_held, ^run, _}
+    end
+
     # Regression guard: a resumed run took its keys again in the order its receipt's map
     # held them, so a run that took them in the flow's order waited on it, each holding
     # what the other wanted.
@@ -526,12 +583,12 @@ defmodule HalC2.Flows.ControlTest do
     %{flow: flow, lock: lock, nodes: nodes}
   end
 
-  defp node(flow_id, type, config \\ %{}) do
+  defp node(flow_id, type, config \\ %{}, y \\ 0) do
     {:ok, node} =
       Flows.add_node(%{
         "flowId" => flow_id,
         "type" => type,
-        "position" => %{"x" => 0, "y" => 0},
+        "position" => %{"x" => 0, "y" => y},
         "config" => config
       })
 

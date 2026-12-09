@@ -34,7 +34,11 @@ defmodule HalC2.FlowsPropTest do
   apply without asking, waits on until a person decides; then it goes on exactly once,
   down the branch they chose, with the value it was given whole, and a second decision
   is refused. A run cancelled while it waits, with its Live there or gone, stays
-  cancelled: no restart or decision takes it up again.
+  cancelled: no restart or decision takes it up again. Beside the proposal, two
+  locks in a line let a template through to a probe that waits below it; a resume that
+  cannot take the second lock's key again fails it, and from then on, over any more
+  restarts, what it let through stays completed but feeds nothing: the probe below it
+  never runs, and the run ends failed.
 
   The sixth is a for each (`HalC2.Flows.Nodes.ForEach`) whose items are let go in any
   order: no more than its limit are ever going at once, and as many as it allows are;
@@ -629,7 +633,8 @@ defmodule HalC2.FlowsPropTest do
                    {2, :crash},
                    {2, :kill},
                    {2, :edit},
-                   {1, :cancel}
+                   {1, :cancel},
+                   {1, :lose}
                  ])
                )
              ) do
@@ -643,10 +648,13 @@ defmodule HalC2.FlowsPropTest do
         try do
           {flow, run_id} = proposal_run()
 
-          {decision, broke} =
-            Enum.reduce(steps, {nil, []}, fn step, {decision, broke} ->
+          # `lost`: a resume could not take the second lock's key again before the
+          # person decided.
+          {decision, lost, broke} =
+            Enum.reduce(steps, {nil, false, []}, fn step, {decision, lost, broke} ->
+              lost = lost or (step == :lose and decision == nil)
               {decision, more} = proposal_step(step, decision, flow, run_id)
-              {decision, broke ++ Enum.map(more, &{step, &1})}
+              {decision, lost, broke ++ Enum.map(more, &{step, &1})}
             end)
 
           # Nobody decided along the way: the person decides last. A cancelled run is
@@ -670,9 +678,11 @@ defmodule HalC2.FlowsPropTest do
           run = receipt(flow.id, run_id)
 
           {status, decided, expected} =
-            if decision == :cancelled,
-              do: {"cancelled", nil, []},
-              else: {"completed", decision, [{decision, @event}]}
+            cond do
+              decision == :cancelled -> {"cancelled", nil, []}
+              lost -> {"failed", decision, [{decision, @event}]}
+              true -> {"completed", decision, [{decision, @event}, {"below", "Fix 12"}]}
+            end
 
           broke =
             broke ++
@@ -681,6 +691,10 @@ defmodule HalC2.FlowsPropTest do
               if(run["nodes"][flow.proposal]["decision"] == decided,
                 do: [],
                 else: [{:decision, run["nodes"][flow.proposal]["decision"]}]
+              ) ++
+              if(run["nodes"][flow.template]["status"] == "completed",
+                do: [],
+                else: [{:template, run["nodes"][flow.template]["status"]}]
               )
 
           (broke == [])
@@ -694,46 +708,54 @@ defmodule HalC2.FlowsPropTest do
   end
 
   # A flow that is on: a manual trigger feeds a proposal whose "approved" and "rejected"
-  # outputs each feed a probe; and its run, waiting on the proposal.
+  # outputs each feed a probe, and, beside it, two locks in a line, on "prop-first-12"
+  # and "prop-second-12", then a template and a probe "below". The run, waiting on the
+  # proposal, has gone through the locks and the template, and the probe below waits
+  # its turn after the proposal: the run's order goes by place.
   defp proposal_run do
     {:ok, %{"id" => flow_id}} = Flows.create("Proposal")
 
-    add = fn type, config ->
+    add = fn type, config, y ->
       {:ok, node} =
         Flows.add_node(%{
           "flowId" => flow_id,
           "type" => type,
-          "position" => %{"x" => 0, "y" => 0},
+          "position" => %{"x" => 0, "y" => y},
           "config" => config
         })
 
       node["id"]
     end
 
-    trigger = add.("trigger.manual", %{})
-    proposal = add.("proposal", %{"text" => "Close issue 12"})
-
-    for {branch, port} <- [{"approved", "approved"}, {"rejected", "rejected"}],
-        probe = add.("prop.probe", %{"branch" => branch}),
-        from <- [%{"nodeId" => proposal, "port" => port}] do
+    wire = fn from, from_port, to, to_port ->
       {:ok, _} =
         Flows.connect(%{
           "flowId" => flow_id,
-          "from" => from,
-          "to" => %{"nodeId" => probe, "port" => "value"}
+          "from" => %{"nodeId" => from, "port" => from_port},
+          "to" => %{"nodeId" => to, "port" => to_port}
         })
     end
 
-    {:ok, _} =
-      Flows.connect(%{
-        "flowId" => flow_id,
-        "from" => %{"nodeId" => trigger, "port" => "event"},
-        "to" => %{"nodeId" => proposal, "port" => "value"}
-      })
+    trigger = add.("trigger.manual", %{}, 0)
+    first = add.("lock", %{"key" => "prop-first-{{n}}"}, 1)
+    second = add.("lock", %{"key" => "prop-second-{{n}}"}, 2)
+    template = add.("text.template", %{"template" => "Fix {{n}}"}, 3)
+    proposal = add.("proposal", %{"text" => "Close issue 12"}, 4)
+    below = add.("prop.probe", %{"branch" => "below"}, 6)
+
+    for {branch, port} <- [{"approved", "approved"}, {"rejected", "rejected"}],
+        probe = add.("prop.probe", %{"branch" => branch}, 5),
+        do: wire.(proposal, port, probe, "value")
+
+    wire.(trigger, "event", proposal, "value")
+    wire.(trigger, "event", first, "value")
+    wire.(first, "value", second, "value")
+    wire.(second, "value", template, "variables")
+    wire.(template, "text", below, "value")
 
     {:ok, _} = Flows.set_enabled(flow_id, true)
     {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => @event})
-    flow = %{id: flow_id, proposal: proposal}
+    flow = %{id: flow_id, proposal: proposal, second: second, template: template}
     {flow, await_receipt(flow_id, run_id, &Flows.Run.proposal_waits?/1) && run_id}
   end
 
@@ -794,6 +816,51 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
+  # The run's Live goes, and with it the run's keys. Another run takes the second key
+  # and waits for the first, which its holder gives up without ending: free, but still
+  # waited on. The resumed run takes the first key, and taking the second would never
+  # end, so it fails that lock and waits on its proposal again. The other runs go, and
+  # every key is free once more.
+  defp proposal_step(:lose, nil, flow, run_id) do
+    broke =
+      case live(flow.id) do
+        nil ->
+          []
+
+        live ->
+          ref = Process.monitor(live)
+          Process.exit(live, :kill)
+          await_down(ref)
+      end
+
+    giver = holding("prop-first-12")
+    other = holding("prop-second-12")
+    send(other, {:take, "prop-first-12"})
+    waited? = receive_within({:waiting, other})
+    send(giver, :give_up)
+    gave_up? = receive_within({:gave_up, giver})
+    Live.ensure(flow.id)
+
+    failed? =
+      await_receipt(
+        flow.id,
+        run_id,
+        &(&1["nodes"][flow.second]["status"] == "failed" and Flows.Run.proposal_waits?(&1))
+      )
+
+    for pid <- [giver, other], do: Process.exit(pid, :kill)
+
+    {nil,
+     broke ++
+       for(
+         {ok?, what} <- [{waited?, :not_waiting}, {gave_up?, :not_given_up}, {failed?, :kept}],
+         not ok?,
+         do: what
+       )}
+  end
+
+  defp proposal_step(:lose, decision, _flow, _run_id), do: {decision, []}
+
   defp proposal_step(:restart, decision, flow, run_id) do
     :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
     still_waits(decision, flow, run_id)
@@ -823,6 +890,43 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
+  # A process standing in for another run: it holds `key`, takes the key it is sent
+  # (`{:take, key}`), telling the case `{:waiting, pid}` as it starts to wait, and
+  # gives `key` up without ending (`:give_up`), which a run never does: its waiters
+  # wait on.
+  defp holding(key) do
+    case_pid = self()
+
+    pid =
+      spawn(fn ->
+        :ok = Flows.Nodes.Lock.hold(key)
+        send(case_pid, {:holding, self()})
+
+        Stream.repeatedly(fn ->
+          receive do
+            {:take, more} ->
+              Flows.Nodes.Lock.hold(more, fn -> send(case_pid, {:waiting, self()}) end)
+
+            :give_up ->
+              :ok = Registry.unregister(HalC2.Flows.Locks, key)
+              send(case_pid, {:gave_up, self()})
+          end
+        end)
+        |> Stream.run()
+      end)
+
+    receive_within({:holding, pid})
+    pid
+  end
+
+  defp receive_within(message) do
+    receive do
+      ^message -> true
+    after
+      @wait -> false
+    end
+  end
+
   # Undecided, the run still waits on its proposal; decided, it ended and stays so.
   defp still_waits(decision, flow, run_id) do
     run = receipt(flow.id, run_id)
@@ -831,7 +935,8 @@ defmodule HalC2.FlowsPropTest do
       case decision do
         nil -> Flows.Run.proposal_waits?(run)
         :cancelled -> run["status"] == "cancelled"
-        _ -> run["status"] == "completed"
+        # Failed when a resume lost a lock's key; the final check tells which.
+        _ -> run["status"] in ~w(completed failed)
       end
 
     {decision, if(ok?, do: [], else: [{:receipt, Map.take(run, ~w(status error))}])}
