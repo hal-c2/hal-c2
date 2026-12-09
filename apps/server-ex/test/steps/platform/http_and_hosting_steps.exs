@@ -197,4 +197,82 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
     end
     |> ask_diff()
   end
+
+  step "a client is receiving a large response or a socket upgrade", context do
+    context = World.create_project(context, "stream-drop")
+    root = World.project(context, "stream-drop").root
+    # 2 MiB, far more than the client's receive buffer, so the MC is still writing.
+    File.write!(Path.join(root, "big.bin"), :binary.copy(<<0, 1, 2, 3, 4, 5, 6, 7>>, 256 * 1024))
+
+    {:ok, %{"relativeUrl" => asset_url}} =
+      HalC2.Attachments.create_url(%{
+        "resource" => %{"_tag" => "draft-workspace-file", "cwd" => root, "path" => "big.bin"}
+      })
+
+    listener = Process.whereis(HalC2.Web.Listener)
+    assert is_pid(listener)
+    Map.merge(context, %{listener: listener, large_asset_path: asset_url})
+  end
+
+  step "the client disconnects before the MC finishes writing", context do
+    port = context.mc.port
+    opts = [:binary, active: false, recbuf: 4096, linger: {true, 0}]
+
+    # A download hung up after its first bytes.
+    before = handlers(context.listener)
+    {:ok, http} = :gen_tcp.connect({127, 0, 0, 1}, port, opts)
+
+    :ok =
+      :gen_tcp.send(
+        http,
+        "GET #{context.large_asset_path} HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\nConnection: close\r\n\r\n"
+      )
+
+    {:ok, _head} = :gen_tcp.recv(http, 64, 5_000)
+    [http_handler] = handlers(context.listener) -- before
+
+    # A socket hung up as soon as it was upgraded.
+    {:ok, ws} = :gen_tcp.connect({127, 0, 0, 1}, port, opts)
+
+    :ok =
+      :gen_tcp.send(
+        ws,
+        "GET /ws?protocol=#{HalC2.Web.Protocol.version()}&token=#{HalC2.Web.token()} HTTP/1.1\r\n" <>
+          "Host: 127.0.0.1:#{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" <>
+          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+      )
+
+    {:ok, "HTTP/1.1 101" <> _} = :gen_tcp.recv(ws, 0, 5_000)
+    [ws_handler] = handlers(context.listener) -- [http_handler | before]
+
+    dropped = for handler <- [http_handler, ws_handler], do: Process.monitor(handler)
+    :ok = :gen_tcp.close(http)
+    :ok = :gen_tcp.close(ws)
+    Map.put(context, :dropped, dropped)
+  end
+
+  step "the MC drops that connection", context do
+    for ref <- context.dropped, do: assert_receive({:DOWN, ^ref, :process, _, _}, 5_000)
+    assert Process.whereis(HalC2.Web.Listener) == context.listener
+    context
+  end
+
+  step "every other client keeps being served", context do
+    assert {200, _, %{"environmentId" => id}} =
+             Mc.request(context.mc, :get, "/.well-known/hal-c2/environment")
+
+    assert id == context.mc.environment
+
+    assert {:ok, client} =
+             HalC2.Test.WsClient.connect(context.mc.port, "/ws?token=#{HalC2.Web.token()}")
+
+    client = HalC2.Test.WsClient.send_json(client, %{"t" => "ping"})
+    assert {%{"t" => "pong"}, _} = Mc.await(client, &(&1["t"] == "pong"))
+    context
+  end
+
+  defp handlers(listener) do
+    {:ok, pids} = ThousandIsland.connection_pids(listener)
+    pids
+  end
 end

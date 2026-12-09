@@ -14,6 +14,7 @@
 //! {name}` (opens it), `flow.rename`, `flow.delete` (closes it),
 //! `flow.setEnabled`, `flow.node.add|update|move|remove`,
 //! `flow.edge.connect|disconnect`, `flow.runNow`, `flow.run.cancel`,
+//! `flow.run.decide {runId, nodeId, decision}`,
 //! `flow.node.reset`, `flow.reset`, `flow.duplicate {name}` (opens the
 //! copy), `flow.grant`, `flow.revoke`,
 //! `flow.run.value {runId, nodeId, port}` (fills `value`) and
@@ -43,7 +44,7 @@ const NO_FLOW: &str = "Open a flow first.";
 const KEY: &str = "flows";
 
 /// The calls the editor and the page send as they are.
-const CALLS: [&str; 17] = [
+const CALLS: [&str; 18] = [
     "flow.rename",
     "flow.delete",
     "flow.setEnabled",
@@ -55,6 +56,7 @@ const CALLS: [&str; 17] = [
     "flow.edge.disconnect",
     "flow.runNow",
     "flow.run.cancel",
+    "flow.run.decide",
     "flow.create",
     "flow.node.reset",
     "flow.reset",

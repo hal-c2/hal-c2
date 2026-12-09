@@ -82,21 +82,17 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     with {:ok, target} <- target(args, me) do
       key = Map.take(target, ~w(host repository number))
 
-      if Enum.any?(links(me["id"]), &same?(&1, target)) do
-        with {:ok, _} <-
-               orchestration(
-                 Orchestration.dispatch(
-                   Map.merge(key, %{
-                     "type" => "thread.pull-request.unlink",
-                     "commandId" => command_id(),
-                     "threadId" => me["id"]
-                   })
-                 )
-               ),
-             do: {:ok, Map.put(key, "wasLinked", true)}
-      else
-        {:ok, Map.put(key, "wasLinked", false)}
-      end
+      with {:ok, result} <-
+             orchestration(
+               Orchestration.dispatch(
+                 Map.merge(key, %{
+                   "type" => "thread.pull-request.unlink",
+                   "commandId" => command_id(),
+                   "threadId" => me["id"]
+                 })
+               )
+             ),
+           do: {:ok, Map.put(key, "wasLinked", result["wasLinked"] == true)}
     end
   end
 
@@ -121,26 +117,20 @@ defmodule HalC2.Mcp.Tools.PullRequests do
   # caller dismissed from a stack is linked again. `extra` joins the link command (a
   # new link's `notify`, so it is subscribed in the same write).
   defp link(target, me, extra \\ %{}) do
-    existing = Enum.find(links(me["id"]), &same?(&1, target))
-
-    if existing && existing["source"] != "stack-dismissed" do
-      {:ok, true}
-    else
-      with {:ok, _} <-
-             orchestration(
-               Orchestration.dispatch(
-                 target
-                 |> Map.merge(extra)
-                 |> Map.merge(%{
-                   "type" => "thread.pull-request.link",
-                   "commandId" => command_id(),
-                   "threadId" => me["id"],
-                   "source" => "agent"
-                 })
-               )
-             ),
-           do: {:ok, false}
-    end
+    with {:ok, result} <-
+           orchestration(
+             Orchestration.dispatch(
+               target
+               |> Map.merge(extra)
+               |> Map.merge(%{
+                 "type" => "thread.pull-request.link",
+                 "commandId" => command_id(),
+                 "threadId" => me["id"],
+                 "source" => "agent"
+               })
+             )
+           ),
+         do: {:ok, result["alreadyLinked"] == true}
   end
 
   # `change` is `%{"notify" => events}` or `%{"drop" => events}`.

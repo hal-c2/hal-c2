@@ -1,7 +1,8 @@
 # Sources:
 #   vision.md and spec.md of the flows campaign (2026-12-01): "everything is nodes", the phone's outline
 #   packages/contracts/src/flow.ts (flow, flowNode, flowEdge, flowRun, FlowNodeTypeSpec)
-#   apps/desktop-ljos/shell/src/controllers/flows/mod.rs, which the phone shares (`Shell.state.flows`, the flows and flow:<id> streams)
+#   apps/desktop-ljos/shell/src/controllers/flows/mod.rs, which the phone shares (`Shell.state.flows`, the flows and flow:<id> streams,
+#     flow.run.cancel, flow.run.decide)
 #   packages/qml/HalC2/Mobile/FlowsScreen.qml, HomeScreen.qml, MobileShell.qml
 #   packages/qml/HalC2/Bricks/FlowOutline.qml, js/flowOutline.js, NodeInspector.qml
 #   packages/qml/HalC2/Bricks/FlowsPage.qml, NodeEditor.qml (touchTargets, pinchZoom, longPressAddMenu, tapToConnect)
@@ -84,6 +85,24 @@ Feature: Flows on a phone
       And the user has the flow "Triage" open
       When the user runs the flow from the "Template" node
       Then the MC is asked to run "Triage" from the "Template" node
+
+  Rule: A run waiting on a proposal is decided on the phone
+
+    Scenario: The user approves a proposal a run waits on
+      Given the flow "Triage" has a run waiting on the proposal "Close issue 12"
+      And the user has the flow "Triage" open
+      Then the proposal "Close issue 12" is shown
+      When the user approves the proposal
+      Then the MC is asked to approve that proposal
+      And no proposal is shown
+
+    Scenario: The user rejects a proposal a run waits on
+      Given the flow "Triage" has a run waiting on the proposal "Close issue 12"
+      And the user has the flow "Triage" open
+      Then the proposal "Close issue 12" is shown
+      When the user rejects the proposal
+      Then the MC is asked to reject that proposal
+      And no proposal is shown
 
   Rule: A tablet gets the node editor, set up for fingers
 

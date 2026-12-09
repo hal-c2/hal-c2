@@ -914,6 +914,202 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     context
   end
 
+  # --- printed URL logging & level --------------------------------------------------------
+
+  step "the URL with its token is printed to the terminal", context do
+    {_port, token} = printed_url!(context)
+    Map.put(context, :announced_token, token)
+  end
+
+  step "neither the MC's log files nor its traces hold the token", context do
+    token = context.announced_token
+
+    # The announcement again, with tracing on and every log level let through: the
+    # test MC logs at :warning, which would hide a token logged at info or debug.
+    World.put_app_env(:trace, true)
+    level = Logger.level()
+    Logger.configure(level: :debug)
+
+    log =
+      try do
+        ExUnit.CaptureLog.capture_log([level: :debug], fn ->
+          World.mix_output(Mix.Tasks.HalC2.Server, :announce)
+        end)
+      after
+        Logger.configure(level: level)
+      end
+
+    refute log =~ token
+
+    logs_dir = Path.join(Paths.state_dir(), "logs")
+
+    for file <- Path.wildcard(Path.join(logs_dir, "**/*")), File.regular?(file) do
+      refute File.read!(file) =~ token, "token leaked into #{file}"
+    end
+
+    context
+  end
+
+  step "the MC's log level is {string}", %{args: [level]} = context do
+    prev = Logger.level()
+    Logger.configure(level: String.to_existing_atom(level))
+    ExUnit.Callbacks.on_exit(fn -> Logger.configure(level: prev) end)
+    context
+  end
+
+  step "it still prints its client URL", context do
+    printed_url!(context)
+    context
+  end
+
+  # The printed URL's port and token, which must be the MC's own.
+  defp printed_url!(context) do
+    assert [_, port, token] =
+             Regex.run(~r{ws://127\.0\.0\.1:(\d+)/ws\?protocol=3&token=(\S+)$}, context.printed),
+           "printed #{inspect(context.printed)}"
+
+    assert String.to_integer(port) == context.mc.port
+    assert token == File.read!(Path.join(context.mc.home, "access-token"))
+    {String.to_integer(port), token}
+  end
+
+  # --- secrets permissions and write errors -----------------------------------------------
+
+  step "the MC creates a secret it keeps on disk", context do
+    :ok = HalC2.Secrets.put("owner-only-secret", "sensitive-payload")
+    Map.put(context, :secret_name, "owner-only-secret")
+  end
+
+  step "the secrets directory and the secret's file are not readable by other users", context do
+    dir = Path.join(Paths.data_dir(), "secrets")
+    file = Path.join(dir, context.secret_name <> ".bin")
+
+    assert {:ok, %File.Stat{mode: dir_mode}} = File.stat(dir)
+    assert Bitwise.band(dir_mode, 0o777) == 0o700
+
+    assert {:ok, %File.Stat{mode: file_mode}} = File.stat(file)
+    assert Bitwise.band(file_mode, 0o777) == 0o600
+    context
+  end
+
+  step "the MC cannot write its secrets directory", context do
+    dir = Path.join(Paths.data_dir(), "secrets")
+    File.rm_rf!(dir)
+    File.mkdir_p!(Path.dirname(dir))
+    # A regular file where the secrets directory belongs stops mkdir_p! even as root.
+    File.write!(dir, "not a directory")
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(dir) end)
+    context
+  end
+
+  step "it needs to create a secret", context do
+    result =
+      try do
+        HalC2.Secrets.put("blocked-secret", "cannot-be-stored")
+      rescue
+        error in File.Error -> {:error, error}
+      end
+
+    Map.put(context, :secret_write, result)
+  end
+
+  step "the step that needed it fails with the reason", context do
+    assert {:error, %File.Error{reason: reason}} = context.secret_write
+    assert reason in [:eexist, :enotdir, :eacces]
+    context
+  end
+
+  step "the MC does not carry on as if the secret existed", context do
+    assert HalC2.Secrets.get("blocked-secret") == nil
+    context
+  end
+
+  # --- stale runtime record ---------------------------------------------------------------
+
+  step "a runtime record whose process no longer exists", context do
+    # A subshell exits immediately, yielding a real OS pid that is guaranteed dead.
+    {pid_text, 0} = System.cmd("sh", ["-c", "echo $$"])
+    dead_pid = pid_text |> String.trim() |> String.to_integer()
+
+    stale_home = {:root, Mc.tmp_dir(context.mc, "stale-runtime")}
+    state = Paths.mc_dirs(stale_home, System.get_env(), Paths.user_home()).state
+    File.mkdir_p!(state)
+
+    record = %{
+      "version" => 1,
+      "pid" => dead_pid,
+      "port" => 49_999,
+      "origin" => "http://127.0.0.1:49999",
+      "startedAt" => World.iso_from_now(-60)
+    }
+
+    File.write!(Path.join(state, "server-runtime.json"), JSON.encode!(record) <> "\n")
+    Map.put(context, :stale_runtime_home, stale_home)
+  end
+
+  step "a local tool looks for a running MC", context do
+    Map.put(context, :found_runtime, HalC2.RuntimeRecord.running(context.stale_runtime_home))
+  end
+
+  step "it does not treat that MC as running", context do
+    assert context.found_runtime == nil
+    context
+  end
+
+  # --- desktop bootstrap edge cases -------------------------------------------------------
+
+  step "nothing writes a bootstrap line to the MC's standard input", context do
+    World.put_os_env("HAL_C2_BOOTSTRAP_STDIN", nil)
+    Map.put(context, :pre_bootstrap_home, Application.get_env(:hal_c2, :home))
+  end
+
+  step "it starts from its own configuration without waiting on the desktop app", context do
+    # Unset bootstrap flag returns immediately without reading stdin.
+    assert :ok = HalC2.Desktop.configure()
+
+    # Even with bootstrap mode enabled, an empty/closed stdin returns immediately without altering config.
+    World.put_os_env("HAL_C2_BOOTSTRAP_STDIN", "1")
+    {:ok, eof_stdin} = StringIO.open("")
+
+    assert :ok =
+             Task.async(fn ->
+               Process.group_leader(self(), eof_stdin)
+               HalC2.Desktop.configure()
+             end)
+             |> Task.await(2_000)
+
+    assert Application.get_env(:hal_c2, :home) == context.pre_bootstrap_home
+
+    assert {200, _, %{"environmentId" => _}} =
+             Mc.request(context.mc, :get, "/.well-known/hal-c2/environment")
+
+    context
+  end
+
+  step "it writes a line that is not a valid bootstrap", context do
+    {:ok, stdin} = StringIO.open("{not valid json\n")
+
+    error =
+      Task.async(fn ->
+        Process.group_leader(self(), stdin)
+
+        try do
+          HalC2.Desktop.configure()
+          :ok
+        rescue
+          e -> {:raised, e}
+        end
+      end)
+      |> Task.await(2_000)
+
+    Map.put(context, :bootstrap_error, error)
+  end
+
+  step "the MC stops saying the bootstrap could not be decoded", context do
+    assert {:raised, %JSON.DecodeError{}} = context.bootstrap_error
+    context
+  end
+
   # --- importing an earlier install's history ---------------------------------------------
 
   step "a consistent snapshot of a TypeScript server's database", context do

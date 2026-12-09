@@ -520,6 +520,29 @@ defmodule HalC2.McpTest do
              })
 
     assert {:ok, %{"pullRequests" => []}} = tool.("list_thread_pull_requests", %{})
+
+    # A tombstoned link is not treated as linked by unlink or link_pull_request (hal-c2#2109).
+    {:ok, _} = tool.("link_pull_request", %{"url" => url})
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.pull-request.unlink",
+        "commandId" => "cmd:tombstone",
+        "threadId" => caller,
+        "host" => "github.com",
+        "repository" => "acme/app",
+        "number" => 7,
+        "tombstone" => true
+      })
+
+    assert {:ok, %{"pullRequests" => []}} = tool.("list_thread_pull_requests", %{})
+    assert {:ok, %{"wasLinked" => false}} = tool.("unlink_pull_request", %{"url" => url})
+    assert {:ok, %{"alreadyLinked" => false}} = tool.("link_pull_request", %{"url" => url})
+
+    assert {:ok, %{"pullRequests" => [%{"url" => ^url, "source" => "agent"}]}} =
+             tool.("list_thread_pull_requests", %{})
+
+    assert {:ok, %{"alreadyLinked" => true}} = tool.("link_pull_request", %{"url" => url})
   end
 
   test "an agent subscribes to some of a pull request's news, on GitHub or Forgejo" do

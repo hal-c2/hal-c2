@@ -320,6 +320,72 @@ step("the outline no longer offers to cancel a run", async (ctx: FlowsWorld) => 
   expect(pageText(ctx)).not.toContain("Cancel run");
 });
 
+step(
+  "a run of {string} waits on the proposal {string}",
+  (ctx: FlowsWorld, name: string, proposal: string) => {
+    flows(ctx).run(flows(ctx).named(name), {
+      id: "run-waiting",
+      summary: "A message in #bugs",
+      status: "waiting",
+      nodes: { propose: { status: "waiting", proposal } },
+    });
+  },
+);
+
+step("the outline shows the proposal {string}", async (ctx: FlowsWorld, proposal: string) => {
+  await expectLine(ctx, `Proposal: ${proposal}`);
+});
+
+step("the user approves the proposal", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Approve");
+});
+
+step("the user rejects the proposal", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Reject");
+});
+
+for (const [verb, decision] of [
+  ["approve", "approved"],
+  ["reject", "rejected"],
+] as const) {
+  step(`the MC is asked to ${verb} the proposal`, (ctx: FlowsWorld) => {
+    expect(lastCall(ctx, "flow.run.decide")).toEqual({
+      flowId: only(ctx).flow.id,
+      runId: "run-waiting",
+      nodeId: "propose",
+      decision,
+    });
+  });
+}
+
+step("the outline no longer offers to decide a proposal", async (ctx: FlowsWorld) => {
+  await settle(ctx);
+  const shown = lines(ctx);
+  expect(shown.some((line) => line.startsWith("Proposal:"))).toBe(false);
+  expect(shown).not.toContain("Approve");
+  expect(shown).not.toContain("Reject");
+});
+
+step(
+  "another client has already approved the proposal when the user decides",
+  (ctx: FlowsWorld) => {
+    // As the MC: the other client's answer lands first, and this one is refused.
+    mc(ctx).on("flow.run.decide", ({ runId, nodeId }) => {
+      const flow = only(ctx);
+      flow.runs = flow.runs.map((each) =>
+        each.id === runId
+          ? {
+              ...each,
+              nodes: { ...each.nodes, [nodeId]: { ...each.nodes[nodeId]!, decision: "approved" } },
+            }
+          : each,
+      );
+      flows(ctx).changed();
+      throw new Error("That proposal was decided already.");
+    });
+  },
+);
+
 step("the outline shows the last run as {string}", async (ctx: FlowsWorld, status: string) => {
   expect(await lastRunLine(ctx)).toStartWith(status);
 });

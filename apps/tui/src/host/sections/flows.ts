@@ -1,6 +1,7 @@
 import {
   activeRuns,
   connectionChoices,
+  openProposals,
   type FlowGraph,
   placeNewNode,
   readFlowGraph,
@@ -665,6 +666,33 @@ export function flowsSection(
             () => host.status("Cancel requested.", "success"),
           ),
       });
+    }
+    // A run waiting on a proposal goes on once someone approves or rejects it;
+    // the MC takes the first answer and refuses the rest.
+    for (const proposal of openProposals(graph)) {
+      const key = `${proposal.run.id}:${proposal.nodeId}`;
+      const decide = (decision: "approved" | "rejected", said: string) =>
+        call(
+          "flow.run.decide",
+          { flowId: flow.id, runId: proposal.run.id, nodeId: proposal.nodeId, decision },
+          "Could not decide the proposal",
+          () => host.status(said, "success"),
+        );
+      items.push(
+        { kind: "note", text: `Proposal: ${proposal.text}`, tone: "warning" },
+        {
+          kind: "row",
+          id: `approve:${key}`,
+          label: "Approve",
+          run: () => decide("approved", "Approved."),
+        },
+        {
+          kind: "row",
+          id: `reject:${key}`,
+          label: "Reject",
+          run: () => decide("rejected", "Rejected."),
+        },
+      );
     }
     items.push(
       {

@@ -1,0 +1,74 @@
+defmodule HalC2.Flows.AgentRunTest do
+  use ExUnit.Case, async: false
+
+  alias HalC2.Flows.Nodes.AgentRun
+  alias HalC2.Streams
+
+  @moduletag :tmp_dir
+  @moduletag capture_log: true
+
+  # Every wait is for a message; this only bounds a failing test.
+  @wait 10_000
+
+  setup %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :home, dir)
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(Streams)
+    :ok
+  end
+
+  # A process waiting on the turn `message_id` starts in `thread_id`, as the node's own
+  # wait does, looking again each `recheck` ms; tells the test what it got.
+  defp waiter(thread_id, message_id, recheck) do
+    parent = self()
+
+    spawn(fn ->
+      receive do: (:go -> :ok)
+      :ok = Streams.watch(thread_id, self())
+      send(parent, {:ended, self(), AgentRun.await(thread_id, message_id, recheck)})
+    end)
+  end
+
+  defp end_turn(thread_id, message_id, status) do
+    :ok =
+      Streams.transact(thread_id, :thread, fn state ->
+        {[
+           HalC2.Orchestration.upsert(state, "run", "r", fn run ->
+             Map.merge(run || %{"id" => "r"}, %{"userMessageId" => message_id, "status" => status})
+           end)
+         ], :ok}
+      end)
+  end
+
+  # Regression guard: the wait looked again with local calls, so the process waiting on
+  # an agent's turn (up to an hour) stayed on the module's code as it was when the wait
+  # began, and held back release upgrades (`{:old_processes, M}`).
+  test "a wait on an agent's turn calls in by name as it wakes and as the thread changes" do
+    # A global trace pattern sees only calls made by module name, which are what move a
+    # process to new code. It needs the module loaded to take.
+    Code.ensure_loaded!(AgentRun)
+    :erlang.trace_pattern({AgentRun, :await, 3}, true, [:global])
+    on_exit(fn -> :erlang.trace_pattern({AgentRun, :await, 3}, false, [:global]) end)
+
+    # One wakes every few ms; the other only as the thread's stream changes.
+    waking = waiter("t", "m", 10)
+    watching = waiter("t", "m", :timer.minutes(10))
+
+    for pid <- [waking, watching] do
+      :erlang.trace(pid, true, [:call])
+      send(pid, :go)
+    end
+
+    call = fn pid -> assert_receive {:trace, ^pid, :call, {AgentRun, :await, _}}, @wait end
+    for _ <- 1..3, do: call.(waking)
+    call.(watching)
+    refute_received {:ended, _, _}
+
+    end_turn("t", "m", "failed")
+
+    # The turn's patch wakes the watching one, which calls in again to read it.
+    call.(watching)
+    assert_receive {:ended, ^waking, {:error, "The agent's turn ended failed."}}, @wait
+    assert_receive {:ended, ^watching, {:error, "The agent's turn ended failed."}}, @wait
+  end
+end

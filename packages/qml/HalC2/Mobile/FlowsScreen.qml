@@ -11,6 +11,8 @@ import HalC2.Bricks
 // nodes' settings in a sheet, its wires made from pick lists. Which shows is
 // the controller's: a flow is open or it is not. Every change is the flow.*
 // action of the same name, and the stream's patch is what moves the view.
+// A run waiting on a proposal shows it under the run's line, to approve or
+// reject (flow.run.decide).
 Item {
     id: screen
 
@@ -23,6 +25,11 @@ Item {
     readonly property var nodeTypes: model ? model.nodeTypes : []
     readonly property var run: model ? model.run : null
     readonly property bool running: run !== null && outline.going(run.status)
+    // The proposals the latest run waits on that nobody has decided yet, as {nodeId, text}.
+    readonly property var proposals: run && run.status === "waiting" ? Object.keys(run.nodes ?? {}).filter(id => run.nodes[id].status === "waiting" && run.nodes[id].proposal !== undefined && run.nodes[id].decision === undefined).map(id => ({
+                nodeId: id,
+                text: run.nodes[id].proposal
+            })) : []
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     // The node whose inspector is up, by id, so it follows the stream.
     property string inspectedId: ""
@@ -310,6 +317,54 @@ Item {
                     return qsTr("%1 · Not run yet").arg(state);
                 const runLine = screen.run.status === "failed" && screen.run.error ? qsTr("Last run failed: %1").arg(screen.run.error) : qsTr("Last run: %1").arg(screen.run.status);
                 return state + " · " + runLine;
+            }
+        }
+
+        // What the run waits for a person to approve or reject.
+        Repeater {
+            model: screen.proposals
+
+            ColumnLayout {
+                id: proposalRow
+
+                required property var modelData
+
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.bottomMargin: 8
+                spacing: 8
+
+                Label {
+                    objectName: "flowProposal"
+                    Layout.fillWidth: true
+                    text: qsTr("Waiting for you: %1").arg(proposalRow.modelData.text)
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 6
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(14 * Theme.fontScale)
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    MobileButton {
+                        objectName: "flowProposalReject"
+                        Layout.fillWidth: true
+                        subtle: true
+                        text: qsTr("Reject")
+                        onClicked: Shell.dispatch("flow.run.decide", { runId: screen.run.id, nodeId: proposalRow.modelData.nodeId, decision: "rejected" })
+                    }
+
+                    MobileButton {
+                        objectName: "flowProposalApprove"
+                        Layout.fillWidth: true
+                        primary: true
+                        text: qsTr("Approve")
+                        onClicked: Shell.dispatch("flow.run.decide", { runId: screen.run.id, nodeId: proposalRow.modelData.nodeId, decision: "approved" })
+                    }
+                }
             }
         }
 

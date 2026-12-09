@@ -1557,12 +1557,13 @@ defmodule HalC2.Orchestration.TurnWriter do
   # run resumed is its, though an earlier run's item and node may be cold.
   defp left_open(
          stream,
-         %{"id" => run_id, "rootNodeId" => root},
+         %{"id" => run_id} = run,
          status,
          at,
          ended \\ nil,
          keep? \\ true
        ) do
+    root = run["rootNodeId"]
     ended = unless_later(ended, stream, run_id)
     driven = NativeSubagent.driven(stream)
     taken = StreamState.lookup(stream, for({key, ^run_id} <- driven, do: key))

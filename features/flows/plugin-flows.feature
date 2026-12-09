@@ -1,7 +1,11 @@
 # Sources:
 #   packages/contracts/src/plugin.ts (PluginContributions: flows, nodeTypes)
 #   packages/contracts/src/flow.ts (FlowOwner, FlowHold, flowNode origin/overrides/hidden)
-#   packages/contracts/src/rpc.ts (flow.node.reset, flow.reset, flow.duplicate)
+#   packages/contracts/src/rpc.ts (flow.node.reset, flow.reset, flow.duplicate, flow.run.decide)
+#   apps/server-ex/lib/hal_c2/flows/nodes/proposal.ex (proposal and decision; a wait that outlives a restart)
+#   apps/server-ex/lib/hal_c2/flows/nodes/control.ex (forEach, lock and filter)
+#   apps/server-ex/lib/hal_c2/flows/nodes/steps.ex (HalC2.Flows.Nodes.AgentRun: the report it asks for)
+#   apps/server-ex/lib/hal_c2/flows/nodes/effects.ex (HalC2.Flows.Nodes.GitHubComment: the GitHub write)
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (contributes.flows, contributes.nodeTypes)
 #   apps/server-ex/lib/hal_c2/plugins.ex (node_types/0: the running plugins' node types)
 #   apps/server-ex/lib/hal_c2/plugins/kinds.ex (HalC2.Plugins.Extension node_types/0)
@@ -216,8 +220,9 @@ Feature: Plugins made of flows, and the user's changes to them
       When the flow "plugin:shipper:actions" runs
       Then the setting node fails with "secret"
 
-  # Backlog: needs node types the MC does not have yet (hal-c2/hal-c2#1931).
-  @mc @backlog
+  # A GitHub watch is the `trigger.github` node: "A GitHub issue that opens starts the
+  # flow once, however often GitHub is polled" in flows.feature says what this Rule did.
+  @mc
   Rule: Agent pipelines share their nodes
 
     Scenario: An agent's report that does not fit the node's schema goes back to the agent
@@ -254,8 +259,8 @@ Feature: Plugins made of flows, and the user's changes to them
       And no more than 2 are handled at once
 
     Scenario: A lock lets one run per key through at a time
-      Given a flow with a lock on the issue number
-      When two runs for issue 12 arrive together
+      Given two flows with a lock on the issue number
+      When a run of each for issue 12 arrives together
       Then the second waits until the first is done
 
     Scenario: A filter passes on only what matches
@@ -263,15 +268,20 @@ Feature: Plugins made of flows, and the user's changes to them
       When the flow runs over issues labelled "bug" and "docs"
       Then only the issue labelled "bug" goes on
 
-    Scenario: A GitHub watch starts a run for each new issue it finds, once
-      Given a flow watching the repository's issues
-      When a new issue appears and is seen on two polls
-      Then the flow runs once for it
+    Scenario: A filter that keeps nothing skips what it feeds
+      Given a flow with a filter keeping issues labelled "bug"
+      When the flow runs over issues labelled "docs"
+      Then nothing goes on past the filter
 
     Scenario: A GitHub write comments on the issue it is given
       Given a flow ending in a GitHub write that comments
       When the flow runs for issue 12
       Then issue 12 has the comment
+
+    Scenario: A GitHub write comments on the pull request it is given
+      Given a flow ending in a GitHub write that comments on pull requests
+      When the flow runs for pull request 7
+      Then pull request 7 has the comment
 
   @mc @plugin-planner
   Rule: The planner's actions are a flow it ships

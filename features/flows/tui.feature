@@ -1,5 +1,6 @@
 # Sources:
 #   apps/tui/src/host/sections/flows.ts
+#   packages/contracts/src/rpc.ts (flow.run.cancel, flow.run.decide)
 #   packages/client-runtime/src/state/flows.ts
 #   docs/user/flows.md
 
@@ -145,6 +146,34 @@ Feature: Flows in the terminal
       And the user cancels the run
       Then the status says "Cancel requested."
       And the outline shows the last run as "completed"
+
+    Scenario: Approving a proposal a run waits on
+      Given the MC has a flow "Triage" that is on
+      And a run of "Triage" waits on the proposal "Close issue 12"
+      When the user opens the flow "Triage"
+      Then the outline shows the proposal "Close issue 12"
+      When the user approves the proposal
+      Then the MC is asked to approve the proposal
+      And the status says "Approved."
+      And the outline no longer offers to decide a proposal
+
+    Scenario: Rejecting a proposal a run waits on
+      Given the MC has a flow "Triage" that is on
+      And a run of "Triage" waits on the proposal "Close issue 12"
+      When the user opens the flow "Triage"
+      And the user rejects the proposal
+      Then the MC is asked to reject the proposal
+      And the status says "Rejected."
+      And the outline no longer offers to decide a proposal
+
+    Scenario: A proposal decided elsewhere first says so
+      Given the MC has a flow "Triage" that is on
+      And a run of "Triage" waits on the proposal "Close issue 12"
+      And another client has already approved the proposal when the user decides
+      When the user opens the flow "Triage"
+      And the user rejects the proposal
+      Then the status says "Could not decide the proposal: That proposal was decided already."
+      And the outline no longer offers to decide a proposal
 
     Scenario: A run the MC refuses says why
       Given the MC holds the flow "Spend watch" because "The aws-budget plugin is off."

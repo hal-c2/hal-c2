@@ -50,6 +50,19 @@ on does the same. A flow that cannot start stays on, says why, and tries again a
 GitHub cannot be reached, or the GitHub plugin is off, the flow says why, in the list and in the
 open flow, until a look succeeds again or the flow is turned off.
 
+**For each** runs one node type over every item of a list, up to its **At most at once** (1 to 16) at a time, and passes on the results in the list's order; the first item that fails fails
+the node. **Lock** holds a key, such as `issue-{{number}}`, from where the run reaches it until
+the run ends, so a second run reaching a lock with the same key, in this flow or another on the
+same machine, waits there until the first is done. **Filter** keeps the items (or the value)
+whose field equals what you give it; when it keeps nothing, the nodes after it are skipped.
+
+An **Agent** node with **Report fields** asks the agent to end its answer with a report, one JSON
+object with those fields, and passes it on as **Report**. When the report lacks a field, the
+node tells the agent what is missing in the same thread and waits for a report that has it,
+three times at most before it fails. **Comment on GitHub** comments on the issue or pull request
+it is given, through this machine's `gh` sign-in, with the text fed into it or its own
+**Comment**, where `{{title}}`, `{{number}}` and the item's other fields are filled in.
+
 ### Runs
 
 **Run now** starts the flow by hand, and **Cancel run** stops a run in progress. While a flow is
@@ -58,6 +71,10 @@ each wire a short preview of the value it carried. A node is skipped, and drawn 
 of its required inputs had nothing that completed, so the nodes after it are skipped too. A
 trigger that did not start the run is skipped as well. Select a node and choose **Full value** on an
 output to fetch the whole of what it produced.
+
+A **Proposal** node stops the run until someone approves or rejects what it proposes. The
+proposal shows under the flow's name, on the desktop and on a phone, with **Approve** and
+**Reject**. The run waits for as long as it takes, even across a restart, and only the first answer counts.
 
 ## In the terminal
 
@@ -73,6 +90,8 @@ connections, so a step can be fed by whichever of two triggers started the run.
 
 A node shows as skipped, not failed, when the run never reached it: a trigger that did
 not start the run, or a node whose required input got nothing, and what depends on it.
+
+A run waiting on a proposal shows it at the top of the flow, with **Approve** and **Reject**.
 
 **Picture** draws the whole flow as text. It can't be edited there.
 
