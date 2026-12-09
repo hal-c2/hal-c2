@@ -795,7 +795,8 @@ defmodule HalC2.Subprocess.Durable do
   @doc """
   Kills the program of `dir` (and its systemd scope, if any) at once and removes the
   dir. `{:error, reason}` when the scope could not be stopped: the dir is then kept,
-  marked, and program starts are refused until a reap stops it (`retry_unstopped/0`).
+  marked, and program starts are refused until a reap stops it (`retry_unstopped/0`), or,
+  when the mark cannot be written, until the MC restarts.
   """
   def kill_dir(dir) do
     if meta = meta(dir) do
@@ -818,14 +819,17 @@ defmodule HalC2.Subprocess.Durable do
   end
 
   # The recorded scope stopped. One that could not be leaves the dir, which records
-  # it, for the next reap: the program group's sweep in `remove/1` cannot reach a
+  # it, for the next reap (or, unmarked, for the next boot): the program group's sweep in `remove/1` cannot reach a
   # helper in a session of its own. `dir` is one of `root/0`'s, never a caller's path.
   # sobelow_skip ["Traversal.FileModule"]
   defp stop_recorded_scope(dir, mode) do
     with %{"scope" => scope} when is_binary(scope) <- meta(dir),
          {:error, reason} <- Scopes.stop(scope, mode) do
-      _ = File.write(Path.join(dir, "unstopped"), "")
-      Orphans.scopes_unreaped({:not_stopped, scope, reason})
+      case File.write(Path.join(dir, "unstopped"), "") do
+        :ok -> Orphans.scopes_unreaped({:not_stopped, scope, reason})
+        {:error, unwritten} -> Orphans.scope_unmarked({:not_stopped, scope, reason, unwritten})
+      end
+
       {:error, {:scope_not_stopped, scope, reason}}
     else
       _ -> :ok

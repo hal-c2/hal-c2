@@ -22,6 +22,8 @@ defmodule HalC2.SubprocessScopesPropTest do
     * A rejection whose scope stop fails keeps the scope's helper alive and refuses
       program starts until a reap ends it: the next start, an `Orphans` restart, or a
       boot.
+    * One whose dir cannot be marked either holds starts refused, through `Orphans`
+      restarts, until the MC restarts; the next boot meets the dir as a survivor again.
   """
 
   use ExUnit.Case, async: false
@@ -123,7 +125,9 @@ defmodule HalC2.SubprocessScopesPropTest do
       durable: %{},
       survivors: %{},
       orphans: %{},
-      stuck: %{}
+      stuck: %{},
+      unmarked: %{},
+      held: false
     }
   end
 
@@ -163,7 +167,8 @@ defmodule HalC2.SubprocessScopesPropTest do
           do: [
             {5, {:call, __MODULE__, :adopt_survivor, [oneof(survivor_ids)]}},
             {5, {:call, __MODULE__, :reject_survivor, [oneof(survivor_ids)]}},
-            {4, {:call, __MODULE__, :reject_fails, [oneof(survivor_ids)]}}
+            {4, {:call, __MODULE__, :reject_fails, [oneof(survivor_ids)]}},
+            {2, {:call, __MODULE__, :reject_unmarked, [oneof(survivor_ids)]}}
           ],
           else: []
         )
@@ -174,19 +179,30 @@ defmodule HalC2.SubprocessScopesPropTest do
   def precondition(%{up: false}, {:call, _, :boot, []}), do: true
   def precondition(%{up: false}, _), do: false
   def precondition(%{up: true}, {:call, _, :boot, []}), do: false
+
+  # While held nothing can be tracked: no start, adoption, or reap runs until the MC dies.
+  def precondition(%{held: true}, {:call, _, name, _})
+      when name in [:start_owned, :start_durable, :adopt_survivor, :reject_fails],
+      do: false
+
   def precondition(state, {:call, _, :stop_owned, [id]}), do: Map.has_key?(state.owned, id)
   def precondition(state, {:call, _, :owned_exits, [id]}), do: Map.has_key?(state.owned, id)
   def precondition(state, {:call, _, :stop_durable, [id]}), do: Map.has_key?(state.durable, id)
   def precondition(state, {:call, _, :durable_exits, [id]}), do: Map.has_key?(state.durable, id)
 
+  # `kill_dir/1` killed the agent of a dir it could not mark: only its scope lives on.
   def precondition(state, {:call, _, :adopt_survivor, [id]}),
-    do: Map.has_key?(state.survivors, id)
+    do: Map.get(state.survivors, id) == :detached
 
   def precondition(state, {:call, _, :reject_survivor, [id]}),
     do: Map.has_key?(state.survivors, id)
 
   def precondition(state, {:call, _, :reject_fails, [id]}),
     do: Map.has_key?(state.survivors, id)
+
+  # A hold leaves no reap to end what an earlier failed stop left.
+  def precondition(state, {:call, _, :reject_unmarked, [id]}),
+    do: Map.has_key?(state.survivors, id) and state.stuck == %{}
 
   def precondition(_state, _call), do: true
 
@@ -240,6 +256,15 @@ defmodule HalC2.SubprocessScopesPropTest do
     %{state | survivors: Map.delete(state.survivors, id), stuck: Map.put(state.stuck, id, true)}
   end
 
+  def next_state(state, _res, {:call, _, :reject_unmarked, [id]}) do
+    %{
+      state
+      | survivors: Map.delete(state.survivors, id),
+        unmarked: Map.put(state.unmarked, id, :agent_killed),
+        held: true
+    }
+  end
+
   def next_state(state, _res, {:call, _, :restart_service, []}), do: %{state | stuck: %{}}
 
   def next_state(state, _res, {:call, _, :die, []}) do
@@ -247,10 +272,9 @@ defmodule HalC2.SubprocessScopesPropTest do
       Enum.split_with(state.durable, fn {_id, %{snapshot: snap?}} -> snap? end)
 
     new_survivors =
-      Map.merge(
-        state.survivors,
-        Map.new(checkpointed, fn {id, _} -> {id, :detached} end)
-      )
+      state.survivors
+      |> Map.merge(Map.new(checkpointed, fn {id, _} -> {id, :detached} end))
+      |> Map.merge(state.unmarked)
 
     new_orphans =
       state.orphans
@@ -263,7 +287,9 @@ defmodule HalC2.SubprocessScopesPropTest do
         owned: %{},
         durable: %{},
         survivors: new_survivors,
-        orphans: new_orphans
+        orphans: new_orphans,
+        unmarked: %{},
+        held: false
     }
   end
 
@@ -337,8 +363,19 @@ defmodule HalC2.SubprocessScopesPropTest do
       result.active_scopes == expected_scopes(next)
   end
 
+  def postcondition(state, {:call, _, :reject_unmarked, [_id]} = call, result) do
+    next = next_state(state, result, call)
+
+    match?({:error, {:scope_not_stopped, _, :bus_gone}}, result.killed) and
+      result.helper_alive == true and result.start == {:error, {:untracked, :scope_unmarked}} and
+      result.active_scopes == expected_scopes(next)
+  end
+
   def postcondition(state, {:call, _, :restart_service, []} = call, result) do
-    result.all_live_alive == true and result.other_mc_alive == true and
+    held_start = if state.held, do: {:error, {:untracked, :scope_unmarked}}
+
+    result.held_start == held_start and
+      result.all_live_alive == true and result.other_mc_alive == true and
       result.stuck_dead == true and
       result.active_scopes == expected_scopes(next_state(state, result, call))
   end
@@ -586,10 +623,40 @@ defmodule HalC2.SubprocessScopesPropTest do
     end
   end
 
+  # A failed stop whose dir cannot be marked (made read-only here): the stop works again
+  # straight after, but nothing in this MC can find the scope, so starts stay refused.
+  def reject_unmarked(id) do
+    %{dir: dir} = take_survivor_entry(id)
+    helper = Process.get({:helper, id})
+    Process.put(:survivor_ids, List.delete(Process.get(:survivor_ids, []), id))
+    Process.put(:unmarked_ids, [id | Process.get(:unmarked_ids, [])])
+    Process.put(:held, true)
+
+    FakeSystemd.set_stop({:error, :bus_gone})
+    File.chmod!(dir, 0o500)
+
+    try do
+      killed = Durable.kill_dir(dir)
+      FakeSystemd.set_stop(:ok)
+      start = Subprocess.start(program())
+
+      %{
+        killed: killed,
+        start: start,
+        helper_alive: not Orphans.gone?(helper),
+        active_scopes: active_scopes()
+      }
+    after
+      File.chmod(dir, 0o700)
+      FakeSystemd.set_stop(:ok)
+    end
+  end
+
   def restart_service do
     kill_service()
     start_service()
     stuck_dead = clear_stuck()
+    held_start = if Process.get(:held), do: Subprocess.start(program())
 
     all_live_alive =
       for {{:helper, _id}, helper} <- Process.get(), reduce: true do
@@ -597,6 +664,7 @@ defmodule HalC2.SubprocessScopesPropTest do
       end
 
     %{
+      held_start: held_start,
       all_live_alive: all_live_alive,
       other_mc_alive: other_mc_alive?(),
       stuck_dead: stuck_dead,
@@ -634,7 +702,11 @@ defmodule HalC2.SubprocessScopesPropTest do
     :persistent_term.erase(Orphans)
     Scopes.reset()
 
-    new_survivors = for {id, true} <- durable_entries, do: id
+    # Their dirs were never marked: the next boot meets them as survivors again.
+    new_survivors =
+      for({id, true} <- durable_entries, do: id) ++ (Process.delete(:unmarked_ids) || [])
+
+    Process.delete(:held)
     uncheckpointed = for {id, false} <- durable_entries, do: id
 
     Process.put(:survivor_ids, (Process.get(:survivor_ids, []) ++ new_survivors) |> Enum.uniq())
@@ -745,7 +817,8 @@ defmodule HalC2.SubprocessScopesPropTest do
         Map.keys(state.durable) ++
         Map.keys(state.survivors) ++
         Map.keys(state.orphans) ++
-        Map.keys(state.stuck)
+        Map.keys(state.stuck) ++
+        Map.keys(state.unmarked)
 
     ids
     |> Enum.map(&Process.get({:scope, &1}))
@@ -824,6 +897,8 @@ defmodule HalC2.SubprocessScopesPropTest do
             :other_mc,
             :other_home,
             :survivor_ids,
+            :unmarked_ids,
+            :held,
             :orphan_ids,
             :survivor_entries
           ],

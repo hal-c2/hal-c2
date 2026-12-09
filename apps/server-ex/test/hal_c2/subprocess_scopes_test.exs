@@ -546,6 +546,46 @@ defmodule HalC2.SubprocessScopesTest do
       refute File.exists?(dir)
       assert {:ok, _} = Subprocess.stop(sub2, 100)
     end
+
+    test "whose dir cannot be marked refuses starts even after stops work again",
+         %{home: home} do
+      FakeSystemd.install!(probe: :ok)
+      start_orphans!()
+
+      helper_pid_file = Path.join(home, "unmarked-helper.pid")
+      script = @detached_helper <> "echo ready\nread _\n"
+
+      {:ok, sub} = Subprocess.start(["sh", "-c", script, "_", helper_pid_file], durable: "t1")
+      assert_receive {:subprocess_lines, _, ["ready"]}, 3_000
+      {:ok, helper_pid_str} = await_file(helper_pid_file)
+      helper_pid = helper_pid_str |> String.trim() |> String.to_integer()
+      scope = Subprocess.scope(sub)
+      dir = sub.durable.dir
+
+      on_exit(fn ->
+        File.chmod(dir, 0o700)
+        System.cmd("kill", ["-KILL", Integer.to_string(helper_pid)], stderr_to_stdout: true)
+      end)
+
+      FakeSystemd.set_stop({:error, :bus_gone})
+      File.chmod!(dir, 0o500)
+      assert {:error, {:scope_not_stopped, ^scope, :bus_gone}} = Durable.kill_dir(dir)
+      refute File.exists?(Path.join(dir, "unstopped"))
+
+      # No reap could find the scope again, so neither a working stop nor a retried reap
+      # reopens starts.
+      FakeSystemd.set_stop(:ok)
+
+      assert {:error, {:untracked, :scope_unmarked}} =
+               Subprocess.start(["sh", "-c", "echo ready; read _"])
+
+      Orphans.scopes_unreaped(:again)
+
+      assert {:error, {:untracked, :scope_unmarked}} =
+               Subprocess.start(["sh", "-c", "echo ready; read _"])
+
+      refute Orphans.gone?(helper_pid)
+    end
   end
 
   # --- boot reap & two-MC isolation ---------------------------------------------------

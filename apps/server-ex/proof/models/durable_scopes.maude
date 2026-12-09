@@ -13,7 +13,9 @@ sload model-checker
 ---   * an in-VM Orphans restart while the MC is live, and
 ---   * a scope listing or a scope stop that fails (the user manager gone, a timeout):
 ---     program starts are refused (gate) until a later reap (a start's retry, an
----     Orphans restart) ends what was left.
+---     Orphans restart) ends what was left, and
+---   * a failed stop whose dir cannot be marked either: no reap can find the scope
+---     again, so starts are held refused until the MC restarts.
 ---
 --- proof/hal_c2/durable_scopes_proof_test.exs maps this model to the code and checks it.
 
@@ -27,13 +29,16 @@ mod DURABLE-SCOPES is
   ops down never booting recovering ready restarting : -> BootPhase [ctor] .
   ops byReap bySurvivors byReject byWatcher byEnd byRetry : -> Reason [ctor] .
   --- Whether program starts may run (Orphans.available?/0), apart from the MC's phase.
-  ops open refused : -> Gate [ctor] .
+  --- held: refused until the MC restarts (Orphans.scope_unmarked/1); no retry opens it.
+  ops open refused held : -> Gate [ctor] .
 
   op active : -> ScopeState [ctor] .
   op adopted : -> ScopeState [ctor] .
   op stopped : Reason -> ScopeState [ctor] .
   --- A stop that failed: Durable keeps the dir, marked `unstopped`, for a retry.
   op unstopped : -> ScopeState [ctor] .
+  --- A stop that failed and whose `unstopped` mark could not be written: no reap sees it.
+  op unmarked : -> ScopeState [ctor] .
 
   op mc : BootPhase -> Item [ctor] .
   op gate : Gate -> Item [ctor] .
@@ -55,6 +60,11 @@ mod DURABLE-SCOPES is
                              scope(sc1, sliceA, durSnap, active)
                              scope(sc2, sliceA, durNoSnap, active)
                              scope(sc4, sliceB, otherMc, active) } .
+
+  --- Refusing starts never lifts a hold (Orphans.scopes_unreaped/1).
+  op refuse : Gate -> Gate .
+  eq refuse(held) = held .
+  eq refuse(G) = refused [owise] .
 
   vars U : Unit .
   vars Sl : Slice .
@@ -109,12 +119,12 @@ mod DURABLE-SCOPES is
 
   --- A stop that fails leaves the scope running and refuses program starts.
   crl [reapFail] : mc(booting) gate(G) scope(U, sliceA, K, active)
-    => mc(booting) gate(refused) scope(U, sliceA, K, unstopped)
+    => mc(booting) gate(refuse(G)) scope(U, sliceA, K, unstopped)
     if reapable(K) .
 
   --- A listing that fails (no answer from the user manager) stops nothing; the boot
   --- goes on with program starts refused, the reap still owed.
-  rl [listFail] : { mc(booting) gate(G) C } => { mc(recovering) gate(refused) C } .
+  rl [listFail] : { mc(booting) gate(G) C } => { mc(recovering) gate(refuse(G)) C } .
 
   --- The boot goes on once nothing reapable is left active.
   crl [reapDone] : { mc(booting) C } => { mc(recovering) C }
@@ -126,7 +136,9 @@ mod DURABLE-SCOPES is
   rl [dropUncheckpointed] : mc(recovering) scope(U, sliceA, durNoSnap, active)
     => mc(recovering) scope(U, sliceA, durNoSnap, stopped(bySurvivors)) .
   rl [dropFails] : mc(recovering) gate(G) scope(U, sliceA, durNoSnap, active)
-    => mc(recovering) gate(refused) scope(U, sliceA, durNoSnap, unstopped) .
+    => mc(recovering) gate(refuse(G)) scope(U, sliceA, durNoSnap, unstopped) .
+  rl [dropFailsUnmarked] : mc(recovering) gate(G) scope(U, sliceA, durNoSnap, active)
+    => mc(recovering) gate(held) scope(U, sliceA, durNoSnap, unmarked) .
 
   --- Recovery decides each surviving durable program: either reattaches (Subprocess.adopt/3)
   --- keeping its scope alive, or rejects it (Durable.kill_dir/1) stopping its scope.
@@ -135,7 +147,9 @@ mod DURABLE-SCOPES is
   rl [rejectSurvivor] : mc(recovering) scope(U, sliceA, durSnap, active)
     => mc(recovering) scope(U, sliceA, durSnap, stopped(byReject)) .
   rl [rejectFails] : mc(recovering) gate(G) scope(U, sliceA, durSnap, active)
-    => mc(recovering) gate(refused) scope(U, sliceA, durSnap, unstopped) .
+    => mc(recovering) gate(refuse(G)) scope(U, sliceA, durSnap, unstopped) .
+  rl [rejectFailsUnmarked] : mc(recovering) gate(G) scope(U, sliceA, durSnap, active)
+    => mc(recovering) gate(held) scope(U, sliceA, durSnap, unmarked) .
 
   --- Threads resume only once every surviving durable program has been decided.
   crl [recoveryDone] : { mc(recovering) C } => { mc(ready) C }
@@ -182,6 +196,8 @@ mod DURABLE-SCOPES is
 
   --- Starts never run while a scope a stop failed on is still running.
   eq badOpenUnstopped({ gate(open) scope(U, Sl, K, unstopped) C }) = true .
+  eq badOpenUnstopped({ gate(open) scope(U, Sl, K, unmarked) C }) = true .
+  eq badOpenUnstopped({ gate(refused) scope(U, Sl, K, unmarked) C }) = true .
   eq badOpenUnstopped(X) = false [owise] .
 
   --- Boot reap never kills a checkpointed durable survivor.
@@ -217,6 +233,11 @@ mod DURABLE-SCOPES is
   op goodRetried : Sys -> Bool .
   eq goodRetried({ mc(ready) gate(open) scope(U, sliceA, K, stopped(byRetry)) C }) = true .
   eq goodRetried(X) = false [owise] .
+
+  --- A scope left unmarked holds starts refused while threads go on.
+  op goodHeld : Sys -> Bool .
+  eq goodHeld({ mc(ready) gate(held) scope(U, sliceA, K, unmarked) C }) = true .
+  eq goodHeld(X) = false [owise] .
 endm
 
 mod DURABLE-SCOPES-PROPS is

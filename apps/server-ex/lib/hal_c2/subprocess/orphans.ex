@@ -167,12 +167,38 @@ defmodule HalC2.Subprocess.Orphans do
       nil ->
         :ok
 
+      # Already refused for good: a retried reap must not reopen starts.
+      {:unavailable, :scope_unmarked} ->
+        :ok
+
       _tracking_or_unavailable ->
         Logger.warning(
           "not starting programs: an agent scope was left running: #{inspect(reason)}"
         )
 
         :persistent_term.put(__MODULE__, {:unavailable, :scopes_unreaped})
+    end
+  end
+
+  @doc """
+  As `scopes_unreaped/1`, for a scope left running whose dir could not be marked: no reap
+  can find it again, so program starts stay refused until the MC restarts, whose boot
+  meets the dir again in `Durable.survivors/0`. A no-op where this service keeps no
+  tracking.
+  """
+  @spec scope_unmarked(term) :: :ok
+  def scope_unmarked(reason) do
+    case :persistent_term.get(__MODULE__, nil) do
+      nil ->
+        :ok
+
+      _tracking_or_unavailable ->
+        Logger.error(
+          "not starting programs until the MC restarts: an agent scope was left running " <>
+            "and could not be recorded: #{inspect(reason)}"
+        )
+
+        :persistent_term.put(__MODULE__, {:unavailable, :scope_unmarked})
     end
   end
 
@@ -499,7 +525,20 @@ defmodule HalC2.Subprocess.Orphans do
   defp read_owner(owner) when is_function(owner), do: owner.()
   defp read_owner(owner), do: owner
 
+  # Nothing short of a restart of the MC finds a scope `scope_unmarked/1` refused for.
   defp set_up(owner, restart?) do
+    case :persistent_term.get(__MODULE__, nil) do
+      {:unavailable, :scope_unmarked} ->
+        Logger.warning(
+          "not starting programs until the MC restarts: an agent scope is unrecorded"
+        )
+
+      _ ->
+        set_up_tracking(owner, restart?)
+    end
+  end
+
+  defp set_up_tracking(owner, restart?) do
     # A reap still owed (scopes that could not be listed or stopped) is owed until one
     # succeeds: a probe that now finds no user manager does not settle it.
     owed? = :persistent_term.get(__MODULE__, nil) == {:unavailable, :scopes_unreaped}

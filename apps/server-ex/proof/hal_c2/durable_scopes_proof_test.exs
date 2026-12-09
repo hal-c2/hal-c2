@@ -26,7 +26,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Scopes.list/1" => ~w(reapNonSurvivor reapDone listFail retryReap),
       "HalC2.Subprocess.Scopes.stop/2" =>
         ~w(reapNonSurvivor reapFail dropUncheckpointed dropFails rejectFails stopSession
-           retryStop retryReap),
+           retryStop retryReap dropFailsUnmarked rejectFailsUnmarked),
       "HalC2.Subprocess.Scopes.watcher_killer/0" =>
         ~w(watcherGiveUpSnap watcherGiveUpNoSnap watcherNeverSnap watcherNeverNoSnap),
 
@@ -36,6 +36,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Orphans.watch_durable/2" => ~w(adoptSurvivor),
       "HalC2.Subprocess.Orphans.available?/0" => ~w(retryOpen),
       "HalC2.Subprocess.Orphans.scopes_unreaped/1" => ~w(reapFail dropFails rejectFails),
+      "HalC2.Subprocess.Orphans.scope_unmarked/1" => ~w(dropFailsUnmarked rejectFailsUnmarked),
       "HalC2.Subprocess.Orphans handle_call :retry_setup" =>
         ~w(mcBoot reapDone retryStop retryReap retryOpen),
       "HalC2.Subprocess.Orphans handle_cast {:watch, _, _}" => ~w(adoptSurvivor),
@@ -48,7 +49,8 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.survivors/0" =>
         ~w(dropUncheckpointed adoptSurvivor rejectSurvivor recoveryDone),
       "HalC2.Subprocess.Durable.kill_dir/1" =>
-        ~w(dropUncheckpointed dropFails rejectSurvivor rejectFails retryStop),
+        ~w(dropUncheckpointed dropFails rejectSurvivor rejectFails retryStop dropFailsUnmarked
+           rejectFailsUnmarked),
       "HalC2.Subprocess.Durable.retry_unstopped/0" => ~w(retryStop retryOpen),
       "HalC2.Subprocess.Durable.stop/2" => ~w(stopSession),
       "HalC2.Subprocess.Durable.stop_scope/2" => ~w(stopSession)
@@ -150,6 +152,10 @@ defmodule HalC2.DurableScopesProofTest do
 
   test "starts never run while a scope a stop failed on still runs", %{proof: proof} do
     refute_reachable(proof, "initial", "badOpenUnstopped", [])
+  end
+
+  test "a failed stop that cannot be marked holds starts refused", %{proof: proof} do
+    assert_reachable(proof, "initial", "goodHeld", [])
   end
 
   test "a failed stop or listing refuses starts, and a retry that ends it runs them again",
