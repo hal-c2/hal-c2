@@ -233,11 +233,17 @@ defmodule HalC2.Flows.Nodes.Lock do
   defp no_key,
     do: "The lock needs a key that says what runs share it by, such as issue-{{number}}."
 
+  # How long a waiting run sits in `await/3` before it calls in again by name. A run can
+  # wait as long as another holds the key, so it wakes now and then to move to this
+  # module's newest code, or it would hold back the next release upgrade.
+  @wake 5_000
+
   @doc """
   Takes `key` for the calling process, waiting while another holds it; `waiting` is
   called once, as it starts to wait. A process holding it already holds it still.
+  `wake` is how often, in ms, a wait moves to new code (see `await/3`).
   """
-  def hold(key, waiting \\ fn -> :ok end) do
+  def hold(key, waiting \\ fn -> :ok end, wake \\ @wake) do
     case Registry.register(HalC2.Flows.Locks, key, nil) do
       {:ok, _} ->
         :ok
@@ -248,10 +254,19 @@ defmodule HalC2.Flows.Nodes.Lock do
       {:error, {:already_registered, holder}} ->
         ref = Process.monitor(holder)
         waiting.()
+        __MODULE__.await(key, ref, wake)
+    end
+  end
 
-        receive do
-          {:DOWN, ^ref, :process, _, _} -> hold(key, fn -> :ok end)
-        end
+  @doc false
+  # Waits for the holder `ref` monitors to go, then takes `key`. Each `wake` ms with no
+  # word it calls itself again by name, keeping the one monitor, so the waiting process
+  # runs the module's newest code and an upgrade can purge the old.
+  def await(key, ref, wake) do
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> hold(key, fn -> :ok end, wake)
+    after
+      wake -> __MODULE__.await(key, ref, wake)
     end
   end
 
