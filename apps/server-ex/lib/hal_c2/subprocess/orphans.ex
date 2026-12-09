@@ -561,30 +561,37 @@ defmodule HalC2.Subprocess.Orphans do
         # its pid, so its records could get a live MC's programs killed: track nothing.
         # On Windows no start time can ever be read, so programs there run
         # untracked by design; anywhere else the same unavailable mark applies.
-        cond do
-          owner["started"] ->
-            :persistent_term.put(__MODULE__, %{dir: dir, owner: owner})
+        # Published once, the reap's outcome included: starts read the mark without
+        # this service, so an interim one would let them through.
+        case scopes do
+          {:error, reason} ->
+            Logger.warning("not starting programs: agent scopes left running: #{inspect(reason)}")
+            :persistent_term.put(__MODULE__, {:unavailable, :scopes_unreaped})
 
-          HalC2.Paths.platform() == :windows ->
-            Logger.warning("not tracking programs: this MC's start time cannot be read")
-            :persistent_term.erase(__MODULE__)
+          :ok ->
+            cond do
+              owner["started"] ->
+                :persistent_term.put(__MODULE__, %{dir: dir, owner: owner})
 
-          true ->
-            Logger.warning("not tracking programs: this MC's start time cannot be read")
-            :persistent_term.put(__MODULE__, {:unavailable, :no_start_time})
-        end
+              HalC2.Paths.platform() == :windows ->
+                Logger.warning("not tracking programs: this MC's start time cannot be read")
+                :persistent_term.erase(__MODULE__)
 
-        with {:error, reason} <- scopes do
-          Logger.warning("not starting programs: agent scopes left running: #{inspect(reason)}")
-          :persistent_term.put(__MODULE__, {:unavailable, :scopes_unreaped})
+              true ->
+                Logger.warning("not tracking programs: this MC's start time cannot be read")
+                :persistent_term.put(__MODULE__, {:unavailable, :no_start_time})
+            end
         end
 
       :error ->
         # As the no-start-time branch: on Windows programs run untracked by
-        # design, so an unmakeable dir is not a reason to refuse every start.
-        if HalC2.Paths.platform() == :windows,
-          do: :persistent_term.erase(__MODULE__),
-          else: :persistent_term.put(__MODULE__, {:unavailable, :no_records_dir})
+        # design, so an unmakeable dir is not a reason to refuse every start. A reap
+        # owed stays owed: no reap ran.
+        cond do
+          HalC2.Paths.platform() == :windows -> :persistent_term.erase(__MODULE__)
+          owed? -> :persistent_term.put(__MODULE__, {:unavailable, :scopes_unreaped})
+          true -> :persistent_term.put(__MODULE__, {:unavailable, :no_records_dir})
+        end
     end
   end
 

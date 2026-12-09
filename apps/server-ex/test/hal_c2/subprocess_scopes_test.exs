@@ -754,6 +754,41 @@ defmodule HalC2.SubprocessScopesTest do
       assert {:ok, sub} = Subprocess.start(["sh", "-c", "echo ready; read _"])
       assert {:ok, _} = Subprocess.stop(sub, 100)
     end
+
+    test "is not settled by a retry whose records dir cannot be made", %{home: home} do
+      %{dir: dir} = FakeSystemd.install!(probe: :ok)
+      unlistable = Path.join([dir, "slices", Scopes.slice(home)])
+      File.write!(unlistable, "")
+      start_orphans!()
+
+      # A file where the records dir's parent goes: the retry fails before any reap runs.
+      parent = Path.dirname(Orphans.dir())
+      aside = parent <> ".aside"
+      File.rm_rf!(aside)
+      File.rename!(parent, aside)
+      File.write!(parent, "")
+
+      on_exit(fn ->
+        if File.regular?(parent), do: File.rm!(parent)
+        if File.dir?(aside), do: File.rename!(aside, parent)
+      end)
+
+      assert {:error, {:untracked, :scopes_unreaped}} =
+               Subprocess.start(["sh", "-c", "echo ready; read _"])
+
+      # With the dir back but no user manager, the reap is still owed.
+      File.rm!(parent)
+      File.rename!(aside, parent)
+      FakeSystemd.set_probe({:error, "no bus"})
+
+      assert {:error, {:untracked, :scopes_unreaped}} =
+               Subprocess.start(["sh", "-c", "echo ready; read _"])
+
+      FakeSystemd.set_probe(:ok)
+      File.rm!(unlistable)
+      assert {:ok, sub} = Subprocess.start(["sh", "-c", "echo ready; read _"])
+      assert {:ok, _} = Subprocess.stop(sub, 100)
+    end
   end
 
   describe "systemctl and systemd-run" do
