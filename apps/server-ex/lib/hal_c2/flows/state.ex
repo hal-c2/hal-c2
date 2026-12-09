@@ -2,8 +2,10 @@ defmodule HalC2.Flows.State do
   @moduledoc """
   A flow's files in the MC's data dir, `flows/<flowId>/`: `state.json`, the values its
   `state.write` nodes keep between runs, and `runs/<runId>.json`, each kept run's node
-  outputs whole (`flow.run.value`), every one cut to `FLOW_LIMITS.valueBytes`. A flow
-  runs one run at a time (`HalC2.Flows.Live`), so nothing writes them at once.
+  outputs whole (`flow.run.value`), every one cut to `FLOW_LIMITS.valueBytes`. A run
+  waiting on a proposal also keeps `runs/<runId>.wait.json`, what it takes up again
+  after a restart (`put_checkpoint/3`). A flow runs one run at a time
+  (`HalC2.Flows.Live`), so nothing writes them at once.
 
   Only ids reach a path: a flow's and a run's, both the MC's own uuids, and each must
   still be one plain file name (`path/1`), so no id from a client or a plugin climbs
@@ -62,9 +64,33 @@ defmodule HalC2.Flows.State do
   @doc "Every node output a kept run holds: node id to port to `%{\"type\", \"value\"}`."
   def outputs(flow_id, run_id), do: read_json(run_path(flow_id, run_id))
 
+  @doc """
+  Keeps what a run waiting on a proposal walks on with after a restart: the graph it
+  started with and its nodes' outputs, whole, as the run holds them. Only a waiting
+  run has one, a flow at most one at a time, and it goes as the run ends
+  (`drop_checkpoint/2`) or is pruned.
+  """
+  def put_checkpoint(flow_id, run_id, checkpoint),
+    do: write_json(checkpoint_path(flow_id, run_id), checkpoint)
+
+  @doc "What `put_checkpoint/3` kept for the run, or nil."
+  def checkpoint(flow_id, run_id) do
+    case read_json(checkpoint_path(flow_id, run_id)) do
+      empty when empty == %{} -> nil
+      checkpoint -> checkpoint
+    end
+  end
+
+  # The path is one `path/1` built from checked ids, or nil.
+  # sobelow_skip ["Traversal.FileModule"]
+  def drop_checkpoint(flow_id, run_id) do
+    with path when is_binary(path) <- checkpoint_path(flow_id, run_id), do: File.rm(path)
+  end
+
   # The path is one `path/1` built from checked ids, or nil.
   # sobelow_skip ["Traversal.FileModule"]
   def drop_run(flow_id, run_id) do
+    drop_checkpoint(flow_id, run_id)
     with path when is_binary(path) <- run_path(flow_id, run_id), do: File.rm(path)
   end
 
@@ -93,6 +119,12 @@ defmodule HalC2.Flows.State do
   end
 
   defp run_path(_flow_id, _run_id), do: nil
+
+  defp checkpoint_path(flow_id, run_id) when is_binary(run_id) do
+    if name?(run_id), do: path([flow_id, "runs", run_id <> ".wait.json"])
+  end
+
+  defp checkpoint_path(_flow_id, _run_id), do: nil
 
   # A path under the MC's `flows/` dir, or nil when a part is not one plain file name:
   # empty, `.` or `..`, or holding a separator or a NUL.
