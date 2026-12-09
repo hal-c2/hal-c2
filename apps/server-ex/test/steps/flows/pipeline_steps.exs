@@ -4,7 +4,8 @@ defmodule HalC2.Steps.Flows.Pipeline do
   types agent pipelines are built from (`HalC2.Flows.Nodes.Proposal` and the rest).
 
   The agent runs on the fake Codex, which answers "say X" with X, so a flow's prompt
-  template is `say {{text}}` and a run's `text` input is what the agent says.
+  template is `say {{text}}` and a run's `text` input is what the agent says. `gh` is
+  `test/support/fake_gh.py`.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -266,6 +267,97 @@ defmodule HalC2.Steps.Flows.Pipeline do
     end
   end
 
+  # --- agent reports and GitHub writes --------------------------------------------------
+
+  step "a flow whose agent node asks for a report with a {string} field",
+       %{args: [field]} = context do
+    context = context |> World.providers() |> World.create_project("Pipelines")
+    project = World.project(context, "Pipelines").id
+
+    context
+    |> create("Reports")
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => "say {{text}}"})
+    |> add("agent", "agent.run", %{"projectId" => project, "report" => [field]})
+    |> connect!({"trigger", "event"}, {"template", "variables"})
+    |> connect!({"template", "text"}, {"agent", "prompt"})
+    |> Map.put(:field, field)
+  end
+
+  # The fake Codex says what it is told to, with no report in it; told what its report
+  # lacks, it answers the report again with that filled in.
+  step "the agent reports without a {string}", context do
+    context |> run_now(%{"text" => "all good"}) |> await_run()
+  end
+
+  step "the agent is told what is missing in the same thread", context do
+    assert run(context)["status"] == "completed"
+    assert %{"value" => %{"threadId" => thread}} = value(context, "agent", "thread")
+
+    asked =
+      Streams.state(thread)
+      |> StreamState.list("message")
+      |> Enum.filter(&(&1["role"] == "user"))
+      |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
+      |> Enum.map(& &1["text"])
+
+    assert [first, again] = asked
+    assert first =~ ~r/\Asay all good\n/
+    assert again =~ ~s(Your report lacks "#{context.field}".)
+    Map.put(context, :thread, thread)
+  end
+
+  step "the node waits for a report that fits", context do
+    field = context.field
+    report = %{field => "the #{field}"}
+    assert %{"value" => ^report} = value(context, "agent", "report")
+    assert %{"value" => answer} = value(context, "agent", "text")
+    assert JSON.decode!(answer) == report
+
+    assert [_, _] =
+             thread_turns = StreamState.list(Streams.state(context.thread), "run")
+
+    assert Enum.all?(thread_turns, &(&1["status"] == "completed"))
+    context
+  end
+
+  step "a flow ending in a GitHub write that comments", context do
+    context
+    |> create("Comments")
+    |> add("trigger", "trigger.github", %{"repository" => "acme/app"})
+    |> add("comment", "github.comment", %{"comment" => "Seen: {{title}}"})
+    |> connect!({"trigger", "issue"}, {"comment", "issue"})
+  end
+
+  # The flow is off, so nothing watches GitHub: the run is started by hand with the
+  # event a look would have heard, and `gh` is the fake, which keeps every call.
+  step "the flow runs for issue {int}", %{args: [number]} = context do
+    url = "https://github.com/acme/app/issues/#{number}#issuecomment-1"
+    item = %{"kind" => "issue", "repository" => "acme/app", "number" => number}
+
+    context
+    |> fake_gh([%{"args" => ["issue comment #{number}"], "stdout" => url <> "\n"}])
+    |> Map.put(:comment_url, url)
+    |> run_now(%{"kind" => "opened", "item" => Map.put(item, "title", "Crash on start")})
+    |> await_run()
+  end
+
+  step "issue {int} has the comment", %{args: [number]} = context do
+    assert run(context)["status"] == "completed"
+
+    commented =
+      for line <- String.split(File.read!(context.gh_log), "\n", trim: true),
+          call = JSON.decode!(line),
+          "comment" in call["args"],
+          do: {call["args"], call["stdin"]}
+
+    assert [{args, "Seen: Crash on start"}] = commented
+    assert args == ~w(issue comment #{number} --repo acme/app --body-file -)
+    assert %{"value" => url} = value(context, "comment", "url")
+    assert url == context.comment_url
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   # Flows run on the scenario's MC with the test node types on its catalog.
@@ -279,6 +371,24 @@ defmodule HalC2.Steps.Flows.Pipeline do
     |> Map.put(:flows_ready, true)
     |> Map.put_new(:flows, %{})
     |> Map.put_new(:nodes, %{})
+  end
+
+  # Answers `gh` from `rules` (see test/support/fake_gh.py), logging each call.
+  defp fake_gh(context, rules) do
+    dir = Mc.tmp_dir(context.mc, "gh")
+    log = Path.join(dir, "calls.jsonl")
+    File.write!(Path.join(dir, "rules.json"), JSON.encode!(rules))
+    File.write!(log, "")
+    System.put_env("FAKE_GH_LOG", log)
+    System.put_env("FAKE_GH_RULES", Path.join(dir, "rules.json"))
+    World.put_app_env(:gh_command, Path.expand("../../support/fake_gh.py", __DIR__))
+
+    ExUnit.Callbacks.on_exit(fn ->
+      System.delete_env("FAKE_GH_LOG")
+      System.delete_env("FAKE_GH_RULES")
+    end)
+
+    Map.put(context, :gh_log, log)
   end
 
   defp create(context, name) do

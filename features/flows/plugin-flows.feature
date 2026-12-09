@@ -4,6 +4,8 @@
 #   packages/contracts/src/rpc.ts (flow.node.reset, flow.reset, flow.duplicate, flow.run.decide)
 #   apps/server-ex/lib/hal_c2/flows/nodes/proposal.ex (proposal and decision; a wait that outlives a restart)
 #   apps/server-ex/lib/hal_c2/flows/nodes/control.ex (forEach, lock and filter)
+#   apps/server-ex/lib/hal_c2/flows/nodes/steps.ex (HalC2.Flows.Nodes.AgentRun: the report it asks for)
+#   apps/server-ex/lib/hal_c2/flows/nodes/effects.ex (HalC2.Flows.Nodes.GitHubComment: the GitHub write)
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (contributes.flows, contributes.nodeTypes)
 #   apps/server-ex/lib/hal_c2/plugins.ex (node_types/0: the running plugins' node types)
 #   apps/server-ex/lib/hal_c2/plugins/kinds.ex (HalC2.Plugins.Extension node_types/0)
@@ -217,13 +219,11 @@ Feature: Plugins made of flows, and the user's changes to them
       When the flow "plugin:shipper:actions" runs
       Then the setting node fails with "secret"
 
-  # The scenarios still @backlog need node types the MC does not have yet (hal-c2/hal-c2#1931).
   # A GitHub watch is the `trigger.github` node: "A GitHub issue that opens starts the
   # flow once, however often GitHub is polled" in flows.feature says what this Rule did.
   @mc
   Rule: Agent pipelines share their nodes
 
-    @backlog
     Scenario: An agent's report that does not fit the node's schema goes back to the agent
       Given a flow whose agent node asks for a report with a "verdict" field
       When the agent reports without a "verdict"
@@ -272,7 +272,6 @@ Feature: Plugins made of flows, and the user's changes to them
       When the flow runs over issues labelled "docs"
       Then nothing goes on past the filter
 
-    @backlog
     Scenario: A GitHub write comments on the issue it is given
       Given a flow ending in a GitHub write that comments
       When the flow runs for issue 12
