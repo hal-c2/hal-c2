@@ -730,6 +730,31 @@ defmodule HalC2.Steps.Flows.PluginFlows do
     save_actions(context, %{"reset" => [action]})
   end
 
+  # The page follows the planner's `plan` topic, whose actions are its action menus.
+  step "the Planner page is open", context do
+    sub = System.unique_integer([:positive])
+
+    shape = %{
+      "type" => "plugin",
+      "environment" => context.mc.environment,
+      "id" => "planner",
+      "topic" => "plan"
+    }
+
+    client = context |> World.client("page") |> Mc.sub(sub, shape)
+    context |> World.put_client("page", client) |> Map.put(:plan_sub, sub)
+  end
+
+  step "the Planner page offers the action {string}", %{args: [label]} = context do
+    offers? = fn frame ->
+      frame["t"] == "plugin" and frame["id"] == context.plan_sub and
+        Enum.any?(frame["value"]["actions"] || [], &(&1["label"] == label))
+    end
+
+    {_frame, client} = Mc.await(World.client(context, "page"), offers?, 10_000)
+    World.put_client(context, "page", client)
+  end
+
   # The settings page shows what the node holds.
   step "the node {string} in the flow {string} prompts {string}",
        %{args: [node, name, prompt]} = context do

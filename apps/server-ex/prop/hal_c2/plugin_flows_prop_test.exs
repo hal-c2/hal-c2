@@ -328,3 +328,194 @@ defmodule HalC2.PluginFlowsPropTest do
     )
   end
 end
+
+defmodule HalC2.PlannerActionsFlowPropTest do
+  @moduledoc """
+  The planner's actions, which it keeps from its `actions` flow and learns of through
+  `HalC2.Plugins.Host.watch_flow/2`, against a model of the labels the user gave them:
+  from the canvas, from the planner's settings page, reset from either or with the whole
+  flow, while the flow's stream stops (its watch ends with it) and the planner's
+  process restarts. After every step the actions the planner holds are the flow's
+  nodes, and the Planner page's plan offers them under the model's labels.
+  """
+
+  use ExUnit.Case, async: false
+  use PropCheck
+  use PropCheck.StateM
+
+  alias HalC2.{Flows, Plugins}
+  alias HalC2.Flows.{Rpc, Shipped}
+  alias HalC2.Plugins.Host
+
+  @moduletag timeout: :infinity
+  @moduletag capture_log: true
+
+  @id "planner"
+  @server HalC2Plugins.Planner
+  @package Path.expand("../../../../plugins/planner", __DIR__)
+  @flow Shipped.id(@id, "actions")
+  @shipped for node <-
+                 JSON.decode!(File.read!(Path.join(@package, "flows/actions.json")))[
+                   "nodes"
+                 ],
+               into: %{},
+               do: {node["id"], node["label"]}
+  @actions ~w(validate reschedule)
+
+  property "the planner's actions are its flow's nodes after every change to the flow",
+    numtests: HalC2.Prop.numtests(10),
+    max_size: 20 do
+    forall cmds <- commands(__MODULE__) do
+      trap_exit do
+        start()
+        {history, state, result} = run_commands(__MODULE__, cmds)
+        HalC2.Prop.stop_services()
+
+        (result == :ok)
+        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+        |> aggregate(command_names(cmds))
+      end
+    end
+  end
+
+  # The real planner, installed and turned on, its flow made.
+  defp start do
+    HalC2.Prop.put_env(:settings_check_ms, nil)
+    HalC2.Prop.put_env(:bundled_plugins, [])
+    HalC2.Prop.put_env(:bundled_packages, [])
+    home = HalC2.Prop.scratch_home("planner-actions-flow")
+
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams,
+      HalC2.Settings,
+      Plugins,
+      Flows.Supervisor
+    ])
+
+    File.mkdir_p!(Path.join(HalC2.Paths.data_dir(), "plugins"))
+    File.cp_r!(@package, Path.join([HalC2.Paths.data_dir(), "plugins", @id]))
+    {:ok, _} = Plugins.handle("rescan", %{})
+    {:ok, %{"plugins" => plugins}} = Plugins.handle("list", %{})
+    permissions = Enum.find(plugins, &(&1["id"] == @id))["permissions"] |> Enum.map(& &1["id"])
+    {:ok, _} = Plugins.handle("enable", %{"id" => @id, "acceptPermissions" => permissions})
+    :sys.get_state(@server)
+  end
+
+  # --- model ------------------------------------------------------------------------
+
+  # labels: the label the user gave each action. restarts: the planner's restarts, kept
+  # under the host's limit on crashes.
+  def initial_state, do: %{labels: %{}, restarts: 0}
+
+  def command(_state) do
+    action = elements(@actions)
+    label = elements(~w(Mine Theirs))
+
+    frequency([
+      {3, {:call, __MODULE__, :canvas_label, [action, label]}},
+      {3, {:call, __MODULE__, :page_label, [action, label]}},
+      {2, {:call, __MODULE__, :node_reset, [action]}},
+      {2, {:call, __MODULE__, :page_reset, [action]}},
+      {1, {:call, __MODULE__, :flow_reset, []}},
+      {2, {:call, __MODULE__, :stream_stop, []}},
+      {1, {:call, __MODULE__, :planner_restart, []}}
+    ])
+  end
+
+  def precondition(s, {:call, _, :planner_restart, []}), do: s.restarts < 2
+  def precondition(_s, _call), do: true
+
+  def next_state(s, _result, {:call, _, op, [action, label]})
+      when op in [:canvas_label, :page_label],
+      do: %{s | labels: Map.put(s.labels, action, label)}
+
+  def next_state(s, _result, {:call, _, op, [action]}) when op in [:node_reset, :page_reset],
+    do: %{s | labels: Map.delete(s.labels, action)}
+
+  def next_state(s, _result, {:call, _, :flow_reset, []}), do: %{s | labels: %{}}
+
+  def next_state(s, _result, {:call, _, :planner_restart, []}),
+    do: %{s | restarts: s.restarts + 1}
+
+  def next_state(s, _result, _call), do: s
+
+  # The planner has handled every change sent it before this call: a commit's change
+  # reaches its watchers before the commit answers.
+  def postcondition(s, call, result) do
+    s = next_state(s, result, call)
+    held = :sys.get_state(@server)
+    {:ok, nodes} = Host.flow_nodes(@id, "actions")
+    labels = Map.merge(@shipped, s.labels)
+
+    offered =
+      for action <- held.published["plan"]["actions"],
+          into: %{},
+          do: {action["id"], action["label"]}
+
+    held.actions == actions(nodes) and
+      Map.new(held.actions, fn {id, action} -> {id, action["label"]} end) == labels and
+      offered == labels
+  end
+
+  # The actions the flow's nodes are, as the planner's settings page reads them.
+  defp actions(nodes) do
+    for {id, %{"type" => "planner.action"} = node} <- nodes, into: %{} do
+      {id,
+       Map.merge(node["config"] || %{}, %{
+         "label" => node["label"] || id,
+         "builtin" => node["origin"] == "plugin",
+         "overrides" => node["overrides"] || []
+       })}
+    end
+  end
+
+  # --- commands ---------------------------------------------------------------------
+
+  def canvas_label(action, label) do
+    {:ok, _} =
+      Rpc.handle("node.update", %{"flowId" => @flow, "nodeId" => action, "label" => label})
+
+    :ok
+  end
+
+  def page_label(action, label), do: save(%{"actions" => %{action => %{"label" => label}}})
+
+  def node_reset(action) do
+    {:ok, _} = Rpc.handle("node.reset", %{"flowId" => @flow, "nodeIds" => [action]})
+    :ok
+  end
+
+  def page_reset(action), do: save(%{"reset" => [action]})
+
+  def flow_reset do
+    {:ok, _} = Rpc.handle("reset", %{"flowId" => @flow})
+    :ok
+  end
+
+  # The flow's stream stops, as an idle one does, and the planner's watch with it.
+  def stream_stop, do: HalC2.Streams.stop(Flows.stream_id(@flow))
+
+  # The planner's process ends and its supervisor starts it again, as after a crash.
+  def planner_restart do
+    pid = Process.whereis(@server)
+    {:dictionary, dictionary} = Process.info(pid, :dictionary)
+    [sup | _] = dictionary[:"$ancestors"]
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    end
+
+    :sys.get_state(sup)
+    :ok
+  end
+
+  defp save(input) do
+    {:ok, _} =
+      Plugins.handle("call", %{"id" => @id, "method" => "saveActions", "input" => input}, [])
+
+    :ok
+  end
+end

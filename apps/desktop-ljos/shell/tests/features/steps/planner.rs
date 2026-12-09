@@ -462,7 +462,11 @@ fn save_actions(fake: &mut FakePlanner, input: &Json) {
                 continue;
             }
             next[key] = patch[key].clone();
-            let changed = json!(if key == "label" { key.to_owned() } else { format!("config.{key}") });
+            let changed = json!(if key == "label" {
+                key.to_owned()
+            } else {
+                format!("config.{key}")
+            });
             if next["builtin"] == json!(true) && !overrides.contains(&changed) {
                 overrides.push(changed);
             }

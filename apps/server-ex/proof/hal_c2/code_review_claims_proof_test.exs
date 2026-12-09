@@ -179,6 +179,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.data_dir/1" => @host,
       "HalC2.Plugins.Host.flow_nodes/2" => @host,
       "HalC2.Plugins.Host.edit_flow/3" => @host,
+      "HalC2.Plugins.Host.watch_flow/2" => @host,
       "HalC2.Plugins.Host.provider_usage_limits/3" => @host,
       "HalC2.Plugins.Host.usage_limits_unavailable/3" => @host,
       "HalC2.Plugins.Host.provider_plan_label/2" => @host,

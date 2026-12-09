@@ -24,6 +24,8 @@ defmodule HalC2Plugins.Planner do
   alias HalC2Plugins.Planner.{Plan, Slack, Sync}
 
   @id "planner"
+  # The stream of the `actions` flow, as its watch names it (`Host.watch_flow/2`).
+  @actions_stream "flow:plugin:planner:actions"
   @actions_flow Path.join(__DIR__, "../flows/actions.json")
   @external_resource @actions_flow
   # The built-in actions as the plugin's `actions` flow ships them, one
@@ -688,7 +690,7 @@ defmodule HalC2Plugins.Planner do
 
   # Answers a slash command, seen only by who ran it.
   defp command(event, settings) do
-    actions = action_list(settings)
+    actions = action_list(server(:actions))
 
     text =
       case Slack.command(event["text"], actions) do
@@ -751,28 +753,31 @@ defmodule HalC2Plugins.Planner do
        slack_at: nil,
        polling: nil,
        published: %{},
-       launching: %{}
+       launching: %{},
+       actions: nil,
+       actions_watch: nil
      }), {:continue, :announce}}
   end
 
   @impl GenServer
   def handle_continue(:announce, state),
-    do: {:noreply, state |> move_actions(true) |> pump() |> changed()}
+    do: {:noreply, state |> watch_actions() |> read_actions() |> pump() |> changed()}
 
   @impl GenServer
   def handle_call(:plan, _from, state), do: {:reply, plan(state), state}
 
-  def handle_call(:actions, _from, state) do
-    state = move_actions(state, false)
-    {:reply, actions(state.settings), state}
-  end
+  def handle_call(:actions, _from, state), do: {:reply, actions(state), state}
 
+  # The flow's change comes to the watch too; it is read here as well, so the page
+  # is answered with what it saved.
   def handle_call({:save_actions, changes, reset}, _from, state) do
-    state = move_actions(state, false)
-
     case save_actions(changes, reset) do
-      :ok -> {:reply, {:ok, %{"actions" => actions(state.settings)}}, changed(state)}
-      error -> {:reply, error, state}
+      :ok ->
+        state = read_actions(state)
+        {:reply, {:ok, %{"actions" => actions(state)}}, changed(state)}
+
+      error ->
+        {:reply, error, state}
     end
   end
 
@@ -937,7 +942,7 @@ defmodule HalC2Plugins.Planner do
   # A slash command names its task by title, or by id when tasks share the title; the
   # answer is what its runner is told, or `{:several, tasks}` to ask which.
   def handle_call({:run_titled, action_id, title}, _from, state) do
-    action = actions(state.settings)[action_id]
+    action = actions(state)[action_id]
     wanted = String.downcase(title)
     titled = for {_, item} <- state.items, String.downcase(item["title"]) == wanted, do: item
     named = state.items[wanted]
@@ -1352,7 +1357,12 @@ defmodule HalC2Plugins.Planner do
 
   def handle_info(:poll, state), do: {:noreply, state}
 
-  def handle_info(:move_actions, state), do: {:noreply, move_actions(state, true)}
+  # The `actions` flow changed, on its canvas, its settings page or as the MC made it.
+  def handle_info({:hal_c2_stream, @actions_stream, {:changed, _seq}}, state),
+    do: {:noreply, actions_changed(state)}
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{actions_watch: ref} = state),
+    do: {:noreply, state |> watch_actions() |> actions_changed()}
 
   # Changed even when GitHub had nothing new, so a new day reaches clients.
   def handle_info({:polled, found}, state),
@@ -1478,7 +1488,7 @@ defmodule HalC2Plugins.Planner do
   # --- runs -------------------------------------------------------------------------------
 
   defp start_run(state, action_id, item_ids, project) do
-    action = actions(state.settings)[action_id]
+    action = actions(state)[action_id]
     item_ids = if is_list(item_ids), do: item_ids, else: [item_ids]
     items = Enum.map(item_ids, &state.items[&1])
     missing = Enum.find(Enum.zip(item_ids, items), &(elem(&1, 1) == nil))
@@ -1582,7 +1592,7 @@ defmodule HalC2Plugins.Planner do
       derived = Plan.derive(state.items, today())
       on = for id <- run["itemIds"], item = Enum.find(derived, &(&1["id"] == id)), do: item
       values = Plan.values(derived, on, today(), nil)
-      action = actions(state.settings)[run["action"]]
+      action = actions(state)[run["action"]]
       settings = state.settings
       launcher = spawn_link(fn -> start(run, action, values, settings) end)
       state = put_in(state.launching[launcher], {run["id"], run["threadId"]})
@@ -2039,13 +2049,38 @@ defmodule HalC2Plugins.Planner do
     do: Enum.find_value(state.runs, fn {_, run} -> if run["threadId"] == thread_id, do: run end)
 
   # The actions are the `actions` flow's `planner.action` nodes as the user left them,
-  # on its canvas or the settings page. Before the MC has made the flow they are the
-  # plugin's own, or the ones an older planner kept in its `actions` setting.
-  defp actions(settings) do
-    case flow_actions() do
-      {:ok, actions} -> actions
-      :error -> if is_map(settings["actions"]), do: settings["actions"], else: @default_actions
+  # on its canvas or the settings page, as the planner last read them: it reads them
+  # again whenever the flow changes (`watch_actions/1`). Before the MC has made the flow
+  # they are the plugin's own, or the ones an older planner kept in its `actions` setting.
+  defp actions(%{actions: nil, settings: settings}),
+    do: if(is_map(settings["actions"]), do: settings["actions"], else: @default_actions)
+
+  defp actions(%{actions: actions}), do: actions
+
+  # Watches the `actions` flow (`Host.watch_flow/2`), made or not: flows start after
+  # the plugins, and its first write tells the planner it is there.
+  defp watch_actions(state) do
+    case Host.watch_flow(@id, "actions") do
+      {:ok, ref} -> %{state | actions_watch: ref}
+      _ -> %{state | actions_watch: nil}
     end
+  catch
+    # No streams: the MC is stopping.
+    :exit, _ -> %{state | actions_watch: nil}
+  end
+
+  # Reads the actions from the flow, and moves the old setting into it once it is there.
+  defp read_actions(state) do
+    case flow_actions() do
+      {:ok, actions} -> move_actions(%{state | actions: actions})
+      :error -> state
+    end
+  end
+
+  # Announces actions that changed, for the Planner page's menus.
+  defp actions_changed(state) do
+    read = read_actions(state)
+    if read.actions == state.actions, do: read, else: changed(read)
   end
 
   defp flow_actions do
@@ -2132,32 +2167,26 @@ defmodule HalC2Plugins.Planner do
 
   # Prompts an older planner kept in its `actions` setting become the user's changes to
   # the `actions` flow, once: the plugin's actions changed where they differ from the
-  # flow's, and the user's own added with their ids. Until the MC has made the flow
-  # (flows start after the plugins), `retry?` looks again in a second.
-  defp move_actions(%{actions_moved: true} = state, _retry?), do: state
+  # flow's, and the user's own added with their ids. `read_actions/1` calls it once
+  # the flow is there; one that would not take is tried again on the flow's next change.
+  defp move_actions(%{actions_moved: true} = state), do: state
 
-  defp move_actions(state, retry?) do
-    case {state.settings["actions"], flow_actions()} do
-      {old, {:ok, now}} when is_map(old) and old != %{} ->
-        case Host.edit_flow(@id, "actions", moved(old, now)) do
-          {:ok, _} ->
-            state = %{state | actions_moved: true}
-            save(state)
-            state
+  defp move_actions(%{actions: %{} = now, settings: %{"actions" => %{} = old}} = state)
+       when old != %{} do
+    case Host.edit_flow(@id, "actions", moved(old, now)) do
+      {:ok, _} ->
+        state = %{state | actions_moved: true}
+        save(state)
+        read_actions(state)
 
-          {:error, error} ->
-            Logger.warning("planner: its old actions did not move to its flow: #{message(error)}")
-            state
-        end
-
-      {old, :error} when is_map(old) and old != %{} ->
-        if retry?, do: Process.send_after(self(), :move_actions, 1_000)
+      {:error, error} ->
+        Logger.warning("planner: its old actions did not move to its flow: #{message(error)}")
         state
-
-      _ ->
-        %{state | actions_moved: true}
     end
   end
+
+  defp move_actions(%{actions: %{}} = state), do: %{state | actions_moved: true}
+  defp move_actions(state), do: state
 
   defp moved(old, now) do
     for {id, %{} = action} <- Enum.sort(old) do
@@ -2197,9 +2226,8 @@ defmodule HalC2Plugins.Planner do
   end
 
   # The actions in the order the plugin gives its own, then the user's by label.
-  defp action_list(settings) do
-    settings
-    |> actions()
+  defp action_list(actions) do
+    actions
     |> Enum.map(fn {id, action} -> Map.put(action, "id", id) end)
     |> Enum.sort_by(
       &{Enum.find_index(@builtin, fn id -> id == &1["id"] end) || length(@builtin), &1["label"]}
@@ -2240,7 +2268,8 @@ defmodule HalC2Plugins.Planner do
       "updates" => Enum.take(state.updates, 50),
       "planFeedback" => state.plan_feedback,
       "today" => today(),
-      "actions" => Enum.map(action_list(settings), &Map.take(&1, ~w(id label scope kind apply))),
+      "actions" =>
+        Enum.map(action_list(actions(state)), &Map.take(&1, ~w(id label scope kind apply))),
       "projects" => Enum.map(state.projects, &Map.take(&1, ~w(id title repository))),
       "sync" => %{
         "repositories" => settings["repositories"] || [],

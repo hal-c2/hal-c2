@@ -69,6 +69,25 @@ defmodule HalC2.Plugins.Host do
       else: {:error, "A plugin adds only nodes of its own types to its flows."}
   end
 
+  @doc """
+  Sends the caller `{:hal_c2_stream, "flow:plugin:<id>:<flowId>", {:changed, seq}}`
+  after every write to the flow plugin `id` ships as `flow_id`, the one that first
+  makes it included, whether the plugin, the canvas or the plugin's own page wrote it
+  (`HalC2.Streams.watch/2`, which sends `{:live, seq}` first). Watch first, then read
+  `flow_nodes/2`: a change in between comes again. Returns `{:ok, ref}`, a monitor of
+  the flow's stream: the watch ends with the stream, and its `:DOWN` is the cue to
+  watch again.
+  """
+  def watch_flow(id, flow_id) do
+    stream = HalC2.Flows.stream_id(HalC2.Flows.Shipped.id(id, flow_id))
+
+    HalC2.Streams.with_server(stream, fn server ->
+      # A stream that stopped in between is watched again on the monitor's `:DOWN`.
+      :ok = HalC2.Streams.watch(stream, self())
+      {:ok, Process.monitor(server)}
+    end)
+  end
+
   defp own_type?(id, {:add, %{"type" => type}}), do: String.starts_with?(type, id <> ".")
   defp own_type?(_id, _edit), do: true
 
