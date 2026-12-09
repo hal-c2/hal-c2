@@ -198,9 +198,12 @@ defmodule HalC2.BackgroundPolicy do
   end
 
   def handle_cast({:power, snapshot}, state) do
-    # A report older than the one held (reordered on the way) is dropped.
+    # A report replaces the MC's own reading whatever its stamp, since the client's
+    # clock may lag the MC's. Between two reports, which share the client's clock, an
+    # older one (reordered on the way) is dropped.
     newer =
-      with {:ok, at, _} <- DateTime.from_iso8601(snapshot["updatedAt"] || ""),
+      with false <- state.power["source"] in ["unknown", "node-linux"],
+           {:ok, at, _} <- DateTime.from_iso8601(snapshot["updatedAt"] || ""),
            {:ok, held, _} <- DateTime.from_iso8601(state.power["updatedAt"] || "") do
         DateTime.compare(at, held) != :lt
       else
