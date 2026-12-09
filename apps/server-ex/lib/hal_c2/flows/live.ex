@@ -183,12 +183,33 @@ defmodule HalC2.Flows.Live do
       live_call(flow_id, message, timeout, tries - 1)
   end
 
-  @doc "Cancels a run that is queued or going; one that ended stays as it ended."
+  @doc """
+  Cancels a run that is queued or going; one that ended stays as it ended. A flow
+  with no Live has no run going, but may have one waiting on a proposal, which its
+  next Live would take up again: that one ends here, so nothing does.
+  """
   def cancel(flow_id, run_id) do
     case whereis(flow_id) do
-      nil -> {:ok, %{}}
+      nil -> cancel_left(flow_id, run_id)
       pid -> GenServer.call(pid, {:cancel, run_id})
     end
+  catch
+    # A Live that stopped as it was asked runs nothing any more.
+    :exit, {reason, {GenServer, :call, _}} when reason in [:noproc, :normal] ->
+      cancel_left(flow_id, run_id)
+  end
+
+  defp cancel_left(flow_id, run_id) do
+    case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
+      %{"status" => status} when status not in @ended ->
+        stop_turns(Run.cancel(flow_id, run_id))
+        prune(flow_id)
+
+      _ ->
+        :ok
+    end
+
+    {:ok, %{}}
   end
 
   @doc """
