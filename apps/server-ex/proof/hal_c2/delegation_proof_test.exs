@@ -94,6 +94,8 @@ defmodule HalC2.DelegationProofTest do
         "ends the background work of a child whose provider process went without ending it, as recover-settle does at boot; the model's child process lives as long as the MC, so its work ends by bg-end or crash, and the sweep that follows is sweep",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>
         "checks a continuation is still wanted when its effect runs; the model's continue decides and sends in one step, and one not wanted is skip-continue",
+      "HalC2.Orchestration.Delegation hook(:hand_over_unlink)" =>
+        "a test pause inside hand_over_pull_requests/1 (abstracted), between linking onto the caller and unlinking from the child; changes no task, run or delivery",
       "HalC2.Orchestration.Delegation hook(:handed_over)" =>
         "the point after hand_over_pull_requests/1 (abstracted) in a settle, before the task ends; the handover changes no task, so a settle failing here is one failing before it commits, which the model has as report-fail",
       "HalC2.Orchestration.Delegation hook(:continuations)" => @continuations,

@@ -726,7 +726,7 @@ defmodule HalC2.Orchestration do
 
           # A deleted thread is gone for good; deleting it again changes nothing.
           %{"deletedAt" => deleted} when deleted != nil and type == "thread.delete" ->
-            {[], {:ok, nil}}
+            {[], {:ok, nil, %{}}}
 
           %{"deletedAt" => deleted} when deleted != nil ->
             {[], {:error, "Thread #{thread_id} is deleted."}}
@@ -765,12 +765,13 @@ defmodule HalC2.Orchestration do
                   deleted_thread(type, state, at) ++ [change | archived_queue(type, state, at)]
 
                 changes = Enum.reject(changes, &is_nil/1)
-                {changes, {:ok, Selection.moved(state, thread_id, changes)}}
+                extra = link_reply(type, command, thread, changes)
+                {changes, {:ok, Selection.moved(state, thread_id, changes), extra}}
             end
         end
       end)
 
-    with {:ok, moved} <- result do
+    with {:ok, moved, extra} <- result do
       if type == "thread.metadata.update" and command["regenerateTitle"] == true,
         do: regenerate_title(thread_id)
 
@@ -809,7 +810,8 @@ defmodule HalC2.Orchestration do
       {:ok,
        %{"sequence" => sequence(thread_id)}
        |> Map.merge(shell_version(type))
-       |> Map.merge(revised(moved))}
+       |> Map.merge(revised(moved))
+       |> Map.merge(extra)}
     end
   end
 
@@ -4646,7 +4648,30 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # A delegated child's pull request handover unlinks from the child only while it is
+  # still quiet: if a new turn started meanwhile, its links stay with the child.
+  defp refusal("thread.pull-request.unlink", %{"onlyWhenQuiet" => true}, _thread, state) do
+    unless HalC2.Orchestration.Delegation.quiet?(state), do: {:error, :not_quiet}
+  end
+
   defp refusal(_type, _command, _thread, _state), do: nil
+
+  defp link_reply("thread.pull-request.link", command, thread, []) do
+    key = PullRequests.key(command)
+
+    %{
+      "alreadyLinked" =>
+        Enum.any?(PullRequests.visible(PullRequests.of(thread)), &(PullRequests.key(&1) == key))
+    }
+  end
+
+  defp link_reply("thread.pull-request.link", _command, _thread, _changes),
+    do: %{"alreadyLinked" => false}
+
+  defp link_reply("thread.pull-request.unlink", _command, _thread, changes),
+    do: %{"wasLinked" => changes != []}
+
+  defp link_reply(_type, _command, _thread, _changes), do: %{}
 
   # An ACP agent's session switches models only when it offers a way to (a `model`
   # config option or a model list); its runtime records whether it did on the provider

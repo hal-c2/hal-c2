@@ -370,21 +370,29 @@ defmodule HalC2.DelegationPropTest do
 
   def next_state(state, _result, {:call, _, :hand_over, []}), do: state
 
-  # The cancel cancels what the child queued and asks its turn to stop, which with no
-  # provider behind these runs stays running. A cancel refused (the task had ended)
-  # cancels nothing; the model takes the queue as cancelled all the same, which no
-  # check reads once the task has settled.
+  # The cancel cancels what the child queued and interrupts its active turn, ending an
+  # undriven run as interrupted along with the open commands it left (hal-c2#2108). A
+  # cancel refused (the task had ended) cancels nothing; the model takes the queue and
+  # active run as ended all the same, which no check reads once the task has settled.
   def next_state(state, _result, {:call, _, :cancel, []}) do
+    interrupted = MapSet.new(for %{status: "running", id: id} <- state.runs, do: id)
+
     runs =
       for run <- state.runs do
         case run.status do
+          "running" -> %{run | status: "interrupted", ended_as: "interrupted"}
           "queued" -> %{run | status: "cancelled"}
           "held" -> %{run | status: "discarded"}
           _ -> run
         end
       end
 
-    %{state | runs: runs}
+    commands =
+      for command <- state.commands do
+        if command.run in interrupted, do: %{command | open: false}, else: command
+      end
+
+    %{state | runs: runs, commands: commands}
   end
 
   def next_state(state, _result, {:call, _, :stop_child, []}), do: state
@@ -431,8 +439,8 @@ defmodule HalC2.DelegationPropTest do
     do: %{state | runs: Enum.map(state.runs, &if(&1.id == id, do: fun.(&1), else: &1))}
 
   # A cancel ends the task at once, child working or not, and no result wakes the
-  # caller; nothing the child queued is left to start. One that ended stays as it was.
-  # (Its running turn is the provider's to stop, and these runs have none behind them.)
+  # caller; nothing the child queued is left to start and an undriven run is recorded as
+  # interrupted (hal-c2#2108). One that ended stays as it was.
   def postcondition(_state, {:call, _, call, []}, {before, task, child})
       when call in [:cancel, :stop_child] do
     agree?(task) and delivered_once?() and pending_has_wake?() and wakes_agree?() and
@@ -442,7 +450,7 @@ defmodule HalC2.DelegationPropTest do
         else:
           task["subagent"]["status"] == "cancelled" and
             task["subagent"]["completionDelivery"]["state"] == "disposed" and
-            not Enum.any?(runs(child), &(&1["status"] == "queued"))
+            not Enum.any?(runs(child), &(&1["status"] in ~w(queued starting running waiting)))
   end
 
   # Nothing of the task changes but its delivery, which the interrupted run no longer
@@ -984,11 +992,15 @@ defmodule HalC2.DelegationPropTest do
   def cancel do
     observe(fn ->
       ended = settled?(task())
+      preparing? = Enum.any?(runs(stream(@child)), &(&1["status"] == "preparing"))
       result = Delegation.cancel(@parent, @task)
 
-      if ended,
-        do: assert(match?({:error, "task_not_cancellable", _}, result)),
-        else: assert(match?({:ok, %{"status" => "cancelled"}}, result))
+      if ended do
+        assert match?({:error, "task_not_cancellable", _}, result)
+      else
+        assert {:ok, %{"status" => "cancelled"} = status} = result
+        unless preparing?, do: refute(Map.has_key?(status, "interruptFailed"))
+      end
     end)
   end
 
