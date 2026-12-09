@@ -487,4 +487,90 @@ defmodule HalC2.StoreTest do
       refute HalC2.Search.read?()
     end
   end
+
+  describe "write lock outlasting retries on projection writes" do
+    test "put_snapshot, put_cold, and put_shell return locked instead of crashing the store and succeed once released",
+         %{path: path} do
+      assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+      store = Process.whereis(Store)
+      set_busy_timeout(store, 10)
+      on_exit(fn -> if Process.alive?(store), do: set_busy_timeout(store, 5_000) end)
+
+      locker = hold_write_lock(path)
+
+      assert {:error, "database is locked"} =
+               Store.put_snapshot(Store, "t1", 1, %{state: :locked})
+
+      assert {:error, "database is locked"} =
+               Store.put_cold(
+                 Store,
+                 "t1",
+                 [{"turn-item", "i1", "r1", 0, 1, %{"id" => "i1"}}],
+                 true
+               )
+
+      assert {:error, "database is locked"} =
+               Store.put_shell(Store, "t1", 1, {"thread", %{"id" => "t1"}})
+
+      # The store stayed up and wrote none of the refused updates.
+      assert Process.whereis(Store) == store
+      assert Store.get_snapshot(path, "t1") == nil
+      assert Store.cold_rows(path, "t1", [{"turn-item", "i1"}]) == []
+      assert Store.list_shell(path) == []
+
+      release_write_lock(locker)
+
+      assert :ok = Store.put_snapshot(Store, "t1", 1, %{state: :saved})
+
+      assert :ok =
+               Store.put_cold(
+                 Store,
+                 "t1",
+                 [{"turn-item", "i1", "r1", 0, 1, %{"id" => "i1"}}],
+                 true
+               )
+
+      assert :ok = Store.put_shell(Store, "t1", 1, {"thread", %{"id" => "t1"}})
+
+      assert {1, %{state: :saved}} = Store.get_snapshot(path, "t1")
+
+      assert [{"turn-item", "i1", "r1", 0, 1, %{"id" => "i1"}}] =
+               Store.cold_rows(path, "t1", [{"turn-item", "i1"}])
+
+      assert [{"t1", "thread", %{"id" => "t1"}}] = Store.list_shell(path)
+    end
+  end
+
+  defp set_busy_timeout(store, ms) do
+    :sys.replace_state(store, fn state ->
+      :ok = Sqlite3.execute(state.db, "PRAGMA busy_timeout = #{ms}")
+      state
+    end)
+  end
+
+  defp hold_write_lock(path) do
+    parent = self()
+
+    pid =
+      spawn_link(fn ->
+        {:ok, db} = Sqlite3.open(path)
+        :ok = Sqlite3.execute(db, "BEGIN IMMEDIATE")
+        send(parent, {:locked, self()})
+
+        receive do
+          {:release, from} ->
+            :ok = Sqlite3.execute(db, "ROLLBACK")
+            Sqlite3.close(db)
+            send(from, {:released, self()})
+        end
+      end)
+
+    assert_receive {:locked, ^pid}
+    pid
+  end
+
+  defp release_write_lock(pid) do
+    send(pid, {:release, self()})
+    assert_receive {:released, ^pid}
+  end
 end

@@ -247,7 +247,7 @@ defmodule HalC2.Store do
   must already exist, like a snapshot's.
   """
   @spec put_shell(GenServer.server(), String.t(), non_neg_integer, {String.t(), map}) ::
-          :ok | {:error, :unknown_stream}
+          :ok | {:error, :unknown_stream | String.t()}
   def put_shell(store \\ __MODULE__, stream_id, seq, {kind, row}),
     do: write(store, {:put_shell, stream_id, seq, kind, row})
 
@@ -1095,12 +1095,26 @@ defmodule HalC2.Store do
 
   def handle_call({:put_shell, stream_id, seq, kind, row}, _from, state) do
     with_existing_stream(state, stream_id, fn key ->
-      :ok =
-        exec(
-          state.db,
-          "INSERT INTO shell (stream, seq, kind, row) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(stream) DO UPDATE SET seq = excluded.seq, kind = excluded.kind, row = excluded.row",
-          [key, seq, kind, IO.iodata_to_binary(JSON.encode_to_iodata!(row))]
-        )
+      case begin_immediate(state.db) do
+        :ok ->
+          try do
+            :ok =
+              exec(
+                state.db,
+                "INSERT INTO shell (stream, seq, kind, row) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(stream) DO UPDATE SET seq = excluded.seq, kind = excluded.kind, row = excluded.row",
+                [key, seq, kind, IO.iodata_to_binary(JSON.encode_to_iodata!(row))]
+              )
+
+            :ok = Sqlite3.execute(state.db, "COMMIT")
+          rescue
+            error ->
+              Sqlite3.execute(state.db, "ROLLBACK")
+              {:error, error}
+          end
+
+        {:error, reason} ->
+          {:error, reason}
+      end
     end)
   end
 

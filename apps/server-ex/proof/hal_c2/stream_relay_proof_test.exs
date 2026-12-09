@@ -62,6 +62,7 @@ defmodule HalC2.StreamRelayProofTest do
       "HalC2.Streams.Server.await_cold/1" => @await,
       "HalC2.Streams.Server handle_call :await_cold" => @await,
       "HalC2.Streams.Server handle_info {:hal_c2_cold_migrated, _}" => @migrated,
+      "HalC2.Streams.Server handle_info {:hal_c2_cold_migration_failed, _, _}" => @migrated,
       "HalC2.Streams.Server state :migration" => @migration,
       "HalC2.Streams.Server state :cold_waiters" => @await,
       "HalC2.Streams.Server state :pins" => @pins,

@@ -678,6 +678,281 @@ defmodule HalC2.StreamsColdTest do
     assert_receive {:DOWN, ^ref, :process, ^pid, _}
   end
 
+  describe "write lock outlasting store retries" do
+    setup do
+      store = Process.whereis(Store)
+      set_busy_timeout(store, 10)
+      on_exit(fn -> if Process.alive?(store), do: set_busy_timeout(store, 5_000) end)
+      :ok
+    end
+
+    @tag capture_log: true
+    test "StreamState.load/3 keeps all entities in memory when the initial snapshot is locked",
+         %{path: path} do
+      for i <- 1..5, do: run("th", i, 2)
+      expected = whole(path, "th")
+      stop("th")
+      assert :ok = Store.drop_projections("th")
+
+      locker = hold_write_lock(path)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          server = Streams.ensure("th")
+          assert Process.alive?(server)
+          assert Streams.ensure("th") == server
+          assert Streams.read("th", &rows/1) == expected
+          assert Store.get_snapshot(path, "th") == nil
+        end)
+
+      assert log =~ "skipped snapshot"
+
+      release_write_lock(locker)
+
+      # A subsequent commit clears the backlog and writes the hot snapshot.
+      run("th", 6, 2)
+      assert {_, _} = Store.get_snapshot(path, "th")
+      assert Streams.read("th", &rows/1) == whole(path, "th")
+    end
+
+    @tag capture_log: true
+    test "StreamState.compact/2 drops nothing from memory when put_snapshot is locked and retries once released",
+         %{path: path} do
+      for i <- 1..5, do: run("th", i, 2)
+      stop("th")
+      assert :ok = Store.drop_projections("th")
+
+      # Load without writing a snapshot so memory holds every run eligible to demote.
+      state = StreamState.load(path, "th")
+      assert state.floor == nil
+      assert map_size(StreamState.get(state, "turn-item")) == 10
+
+      locker = hold_write_lock(path)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, "database is locked"} = StreamState.try_compact(state, Store)
+          assert StreamState.compact(state, Store) == state
+        end)
+
+      assert log =~ "skipped snapshot"
+      assert Store.get_snapshot(path, "th") == nil
+
+      release_write_lock(locker)
+
+      assert {:ok, compacted} = StreamState.try_compact(state, Store)
+      assert compacted.floor != nil
+      assert {_, _} = Store.get_snapshot(path, "th")
+      assert rows(compacted) == whole(path, "th")
+    end
+
+    @tag capture_log: true
+    test "legacy migration survives a locked put_cold and completes after the lock is released",
+         %{path: path} do
+      previous = Application.get_env(:hal_c2, :stream_max_legacy_bytes)
+      Application.put_env(:hal_c2, :stream_max_legacy_bytes, 1)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:hal_c2, :stream_max_legacy_bytes, previous),
+          else: Application.delete_env(:hal_c2, :stream_max_legacy_bytes)
+      end)
+
+      for i <- 1..5, do: run("th", i, 2)
+      expected = whole(path, "th")
+      stop("th")
+      legacy = legacy(path, "th", nil)
+      assert :ok = Store.drop_projections("th")
+      put_legacy(path, "th", legacy.seq, legacy)
+
+      turn = hold_migration_turn()
+      locker = hold_write_lock(path)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          server = Streams.ensure("th")
+          migrator = :sys.get_state(server).migration
+          assert is_pid(migrator)
+          ref = Process.monitor(migrator)
+
+          release_migration_turn(turn)
+          assert_receive {:DOWN, ^ref, :process, ^migrator, :normal}
+
+          # Server stays alive, legacy snapshot remains on disk, and hot reads still work.
+          state = :sys.get_state(server)
+          assert state.migration == nil
+          assert StreamState.migration(state.stream) != nil
+          assert Process.alive?(server)
+          assert Streams.ensure("th") == server
+          assert Store.get_snapshot(path, "th") == nil
+          assert Store.legacy_snapshot(path, "th", 100_000_000) != nil
+          assert Streams.get("th", "run", "r5")["status"] == "completed"
+        end)
+
+      assert log =~ "skipped cold migration"
+
+      release_write_lock(locker)
+
+      # Any read/wait restarts the migration and completes it cleanly.
+      server = Streams.ensure("th")
+      assert :ok = Server.await_cold(server)
+      assert :sys.get_state(server).migration == nil
+      assert Store.legacy_snapshot(path, "th", 100_000_000) == nil
+      assert {_, _} = Store.get_snapshot(path, "th")
+      assert Streams.read("th", &rows/1) == expected
+    end
+
+    @tag capture_log: true
+    test "legacy migration survives a locked put_snapshot after cold rows land",
+         %{path: path} do
+      previous = Application.get_env(:hal_c2, :stream_max_legacy_bytes)
+      Application.put_env(:hal_c2, :stream_max_legacy_bytes, 1)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:hal_c2, :stream_max_legacy_bytes, previous),
+          else: Application.delete_env(:hal_c2, :stream_max_legacy_bytes)
+      end)
+
+      for i <- 1..5, do: run("th", i, 2)
+      expected = whole(path, "th")
+      stop("th")
+      legacy = legacy(path, "th", nil)
+      assert :ok = Store.drop_projections("th")
+      put_legacy(path, "th", legacy.seq, legacy)
+
+      turn = hold_migration_turn()
+      server = Streams.ensure("th")
+      migrator = :sys.get_state(server).migration
+      assert is_pid(migrator)
+      ref = Process.monitor(migrator)
+
+      # Pause the stream so the migrator finishes `put_cold` and queues
+      # `:hal_c2_cold_migrated` before we acquire the write lock.
+      :ok = :sys.suspend(server)
+      release_migration_turn(turn)
+      assert_receive {:DOWN, ^ref, :process, ^migrator, :normal}
+
+      locker = hold_write_lock(path)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          :ok = :sys.resume(server)
+          state = :sys.get_state(server)
+          assert state.migration == nil
+          assert StreamState.migration(state.stream) == nil
+          assert Process.alive?(server)
+          assert Streams.ensure("th") == server
+          # Hot snapshot was skipped; legacy snapshot is still intact on disk,
+          # while live reads see every hot and cold entity.
+          assert Store.get_snapshot(path, "th") == nil
+          assert Store.legacy_snapshot(path, "th", 100_000_000) != nil
+          assert Streams.read("th", &rows/1) == expected
+        end)
+
+      assert log =~ "skipped migration snapshot"
+
+      release_write_lock(locker)
+
+      # Later commits cross `demote_at` and persist the hot snapshot.
+      for i <- 6..7, do: run("th", i, 2)
+      assert {_, _} = Store.get_snapshot(path, "th")
+      assert Store.legacy_snapshot(path, "th", 100_000_000) == nil
+      assert Streams.read("th", &rows/1) == whole(path, "th")
+    end
+
+    @tag capture_log: true
+    test "shell projection write skips cleanly without crashing Store or Streams.Server when locked",
+         %{path: path} do
+      {:ok, _} =
+        Streams.commit("th", :thread, [
+          {"thread", "th", %{"s" => %{"id" => "th", "title" => "hello", "projectId" => "p1"}}}
+        ])
+
+      store = Process.whereis(Store)
+      server = Streams.ensure("th")
+      locker = hold_write_lock(path)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          send(server, :shell)
+          assert :sys.get_state(server).shell_scheduled == false
+          assert Process.whereis(Store) == store
+          assert Process.alive?(server)
+          assert Streams.ensure("th") == server
+        end)
+
+      assert log =~ "skipped shell row"
+      release_write_lock(locker)
+
+      send(server, :shell)
+      assert :sys.get_state(server).shell_scheduled == false
+
+      assert [{"th", "thread", %{"id" => "th"}}] =
+               for(
+                 {id, kind, row} <- Store.list_shell(path),
+                 do: {id, kind, Map.take(row, ["id"])}
+               )
+    end
+  end
+
+  defp set_busy_timeout(store, ms) do
+    :sys.replace_state(store, fn state ->
+      :ok = Exqlite.Sqlite3.execute(state.db, "PRAGMA busy_timeout = #{ms}")
+      state
+    end)
+  end
+
+  defp hold_write_lock(path) do
+    parent = self()
+
+    pid =
+      spawn_link(fn ->
+        {:ok, db} = Exqlite.Sqlite3.open(path)
+        :ok = Exqlite.Sqlite3.execute(db, "BEGIN IMMEDIATE")
+        send(parent, {:locked, self()})
+
+        receive do
+          {:release, from} ->
+            :ok = Exqlite.Sqlite3.execute(db, "ROLLBACK")
+            Exqlite.Sqlite3.close(db)
+            send(from, {:released, self()})
+        end
+      end)
+
+    assert_receive {:locked, ^pid}
+    pid
+  end
+
+  defp release_write_lock(pid) do
+    send(pid, {:release, self()})
+    assert_receive {:released, ^pid}
+  end
+
+  defp hold_migration_turn do
+    parent = self()
+
+    pid =
+      spawn_link(fn ->
+        :ok = HalC2.Streams.Migrations.turn()
+        send(parent, {:turn_held, self()})
+
+        receive do
+          {:release_turn, from} -> send(from, {:turn_released, self()})
+        end
+      end)
+
+    assert_receive {:turn_held, ^pid}
+    pid
+  end
+
+  defp release_migration_turn(pid) do
+    ref = Process.monitor(pid)
+    send(pid, {:release_turn, self()})
+    assert_receive {:turn_released, ^pid}
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+  end
+
   # What an older MC kept of a stream as of `seq` (all of it with `nil`): every entity.
   defp legacy(path, id, seq) do
     legacy =
