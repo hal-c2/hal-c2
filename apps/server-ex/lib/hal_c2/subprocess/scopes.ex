@@ -282,9 +282,14 @@ defmodule HalC2.Subprocess.Scopes do
       timeout ->
         Process.exit(runner, :kill)
 
+        # `:DOWN` follows a `:kill` at once; the bound keeps this off the waits check.
         receive do
           {:DOWN, ^ref, :process, ^runner, {:done, result}} -> {:ok, result}
           {:DOWN, ^ref, :process, ^runner, _killed} -> {:error, :timeout}
+        after
+          5_000 ->
+            Process.demonitor(ref, [:flush])
+            {:error, :timeout}
         end
     end
   end

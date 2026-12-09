@@ -255,8 +255,11 @@ defmodule HalC2.Test.FakeSystemd do
         exit({:ok, System.cmd("kill", [sig, "#{pid}"], stderr_to_stdout: true)})
       end)
 
+    # `kill` returns at once; the bound only keeps a wedged runner from parking a test.
     receive do
       {:DOWN, ^ref, :process, ^runner, _} -> :ok
+    after
+      30_000 -> raise "kill #{sig} #{pid} did not return"
     end
   end
 
