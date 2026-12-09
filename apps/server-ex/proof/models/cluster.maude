@@ -39,8 +39,9 @@ mod CLUSTER is
   op _;_ : Queue Queue -> Queue [ctor assoc id: nothing] .
   --- A `{:nodeup, mc}` waiting in an MC's mailbox.
   op up : Id Id -> Item [ctor] .
-  --- Whose `:gossip` timer fires next.
+  --- Whose `:gossip` timer fires next, or, with `timers`, any MC's.
   op turn : Id -> Item [ctor] .
+  op timers : -> Item [ctor] .
   --- The clock, each MC's skew from it, the addresses it listens at now, and what is
   --- left to happen.
   op time : Nat -> Item [ctor] .
@@ -298,6 +299,13 @@ mod CLUSTER is
   --- turn, and only with nothing in flight: a table cast sooner is one the receiver
   --- could merge later, and merge is a join, so earlier or extra copies add nothing.
   --- A timer of a cluster process that is down does not fire.
+  ---
+  --- In turn, the timers take every order a fair path needs, and liveness checks need
+  --- one. A safety check needs none: with `timers` instead, each running MC's timer
+  --- fires whenever nothing is in flight, in any order. That reaches every state the
+  --- turn does, less the turn, and so in fewer states.
+  crl [gossip] : { timers mc(N, true, Tb, V) C } => { timers tell(N, Tb, mc(N, true, Tb, V) C) }
+    if quiet(C) .
   crl [gossip] :
     { turn(N) mc(N, true, Tb, V) C } => { turn(next(N)) tell(N, Tb, mc(N, true, Tb, V) C) }
     if quiet(C) .
@@ -355,7 +363,8 @@ mod CLUSTER is
 
   --- a and b running (and c in three), connected, every id a member admitted at 1;
   --- b's clock (and c's) runs ahead of a's. Then admits, removes, faults, upgrades,
-  --- clock steps and moves to come.
+  --- clock steps and moves to come. Two gossips in turn, for the liveness checks; three
+  --- is only checked for safety, so its timers fire in any order.
   ops two three : Nat Nat Nat Nat Nat Nat -> Sys .
   op fresh : -> Table .
   eq fresh = t(e(0, 1, never, 1, 0), e(0, 1, never, 1, 0), e(0, 1, never, 1, 0)) .
@@ -375,7 +384,7 @@ mod CLUSTER is
          link(a, b) link(a, c) link(b, c)
          ch(a, b, nothing) ch(b, a, nothing) ch(a, c, nothing) ch(c, a, nothing)
          ch(b, c, nothing) ch(c, b, nothing) skew(a, 0) skew(b, 1) skew(c, 2)
-         ids turn(a) time(1) admits(A) removes(F) faults(K) upgrades(U) later(T) } .
+         ids timers time(1) admits(A) removes(F) faults(K) upgrades(U) later(T) } .
 
   --- Three entries to draw for the laws, from every entry with addresses 0 or 1,
   --- admitted at 1 to 3, removed never or at 2, updated at 1 or 2, on version 0 or 1.

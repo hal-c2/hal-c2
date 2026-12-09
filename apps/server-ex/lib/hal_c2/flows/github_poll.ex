@@ -26,22 +26,18 @@ defmodule HalC2.Flows.GitHubPoll do
   next ask in a look starts from the last row's change time rather than a page
   number, so rows changed or deleted meanwhile move none past it. A page all
   changed in one second is followed by its next page, where a row deleted above
-  shifts one past unread, so a look that pages through a second and finds rows
-  there no look had read holds there, behind its cursor or not: the next look
-  reads that second again, with where this one took events from (`from`), and so
-  on until a read finds nothing new there (`settle/4`). A read that finds nothing
-  new there proves nothing about a row a deletion shifted past it, so one
-  deletion at the wrong moment can lose a row for good, as nothing GitHub lists
-  tells (hal-c2#2143). A look reads at most `@max_pages` pages of rows it had
-  not read, and asks at most `@event_pages` pages of issue events: the items whose
-  events are still to read wait in the feed's `"pending"` with where to go on
-  from (`labels/4`), first on the next look, while the cursor moves on. The items
-  new in the newest second a look read have their events read once more by the
-  next, as a label can come and go within that second without the item changing
-  again. What a row holds is new when it happened at or after where the look
-  reads from, or, after a look that did not reach the end, where that one read
-  from (`from`): an old item changed again is not opened again, and nothing a
-  feed has passed is told twice.
+  moves one onto a page already read, so a look that paged through a second
+  reads those pages again from the last to the first: a row still there can then
+  only move onto a page it has yet to read (`pages/5`). A look reads at most
+  `@max_pages` pages of rows it had not read, and asks at most `@event_pages`
+  pages of issue events: the items whose events are still to read wait in the
+  feed's `"pending"` with where to go on from (`labels/4`), first on the next
+  look, while the cursor moves on. The items new in the newest second a look
+  read have their events read once more by the next, as a label can come and go
+  within that second without the item changing again. What a row holds is new
+  when it happened at or after where the look reads from, or, after a look that
+  did not reach the end, where that one read from (`from`): an old item changed
+  again is not opened again, and nothing a feed has passed is told twice.
 
   Who listens is what `HalC2.Flows.Live` armed: each node with the moment it
   was armed, read from the registry after GitHub answered, so a node armed
@@ -492,33 +488,25 @@ defmodule HalC2.Flows.GitHubPoll do
     known = with {^first, tag} <- etag, do: tag, else: (_ -> nil)
     walk = %{repo: repo, name: name, seen: seen, known: known}
     low = feed["from"] || start
-    feed = %{name: name, cursor: cursor, low: low, seen: seen, stepped: [], feed: feed}
+    feed = %{name: name, cursor: cursor, low: low, seen: seen, feed: feed}
 
-    case pages(walk, start - 1, 1, @max_pages, {[], MapSet.new(), []}) do
+    case pages(walk, start - 1, 1, @max_pages, {[], MapSet.new()}) do
       :not_modified ->
         {:ok, %{rows: [], new: [], opened: [], low: low, next: feed.feed, tag: etag, feed: feed}}
 
-      {:ok, rows, whole?, tag, stepped} ->
-        {:ok, settle(Map.put(feed, :stepped, stepped), rows, whole?, tag && {first, tag})}
+      {:ok, rows, whole?, tag} ->
+        {:ok, settle(feed, rows, whole?, tag && {first, tag})}
 
       {:error, _} = error ->
         error
     end
   end
 
-  # What a feed's rows, as read in order, come to (`read/4`). Read page by page, a
-  # second's rows shift when one above goes between asks, and one passes unread.
-  # So a look that paged through a second by page number and found rows there no
-  # look had read holds there (`held`, the earliest such): it moves its cursor no
-  # further than the next look starts at that second, and never back, and keeps
-  # `low` for it, so the next reads that second again, events and all, and holds
-  # it again only if it finds more rows there.
+  # What a feed's rows, as read in order, come to (`read/4`).
   defp settle(feed, rows, whole?, tag) do
-    %{name: name, cursor: cursor, low: low, seen: seen, stepped: stepped} = feed
+    %{name: name, cursor: cursor, low: low, seen: seen} = feed
     new = Enum.reject(rows, &MapSet.member?(seen, change(name, &1)))
-    held = Enum.min(for(s <- stepped, Enum.any?(new, &(changed(&1) == s)), do: s), fn -> nil end)
     at = Enum.max([cursor | Enum.map(rows, &changed/1)])
-    at = if held, do: max(cursor, min(at, held - 1 + @overlap_s)), else: at
 
     # The next look asks from a second before its window.
     kept =
@@ -533,7 +521,7 @@ defmodule HalC2.Flows.GitHubPoll do
     next = %{
       "at" => at,
       "seen" => kept,
-      "from" => if(whole? and held == nil, do: nil, else: low)
+      "from" => if(whole?, do: nil, else: low)
     }
 
     opened =
@@ -546,14 +534,20 @@ defmodule HalC2.Flows.GitHubPoll do
   end
 
   # The pages asked from `since` (unix, a second before what is wanted, as GitHub's
-  # `since` may leave its own second out): `{:ok, rows, read to the end?, etag,
-  # stepped}`, the ETag only when the first page was the whole feed, or
-  # `:not_modified` when it is the one read before. After a full page the next ask
-  # starts from its last row's change, or with the page all changed in that second,
-  # asks the page after it. A page holding only rows read before costs nothing of
-  # the `left` a look may read, so a window full of them never keeps a feed from
-  # moving on. `stepped` is every second it paged through by page number.
-  defp pages(walk, since, page, left, {rows, taken, stepped}) do
+  # `since` may leave its own second out): `{:ok, rows, read to the end?, etag}`,
+  # the ETag only when the first page was the whole feed, or `:not_modified` when it
+  # is the one read before. After a full page the next ask starts from its last
+  # row's change, or with the page all changed in that second, asks the page after
+  # it. A page holding only rows read before costs nothing of the `left` a look may
+  # read, so a window full of them never keeps a feed from moving on.
+  #
+  # Paged by number, a second's rows move up a place when one above them goes
+  # between asks, so one can move onto a page already read. Once a run of numbered
+  # pages reaches past its second, its pages are read again from the last to the
+  # first (`back/5`): rows only move up, so each still there is on the page read
+  # next or one read later. A run cut short by `left` reads none again, as the
+  # cursor stays at or behind its second and the next look reads it whole.
+  defp pages(walk, since, page, left, {rows, taken}) do
     first? = rows == []
 
     case api(walk.repo, endpoint(walk.repo, walk.name, since, page), if(first?, do: walk.known)) do
@@ -561,27 +555,22 @@ defmodule HalC2.Flows.GitHubPoll do
         :not_modified
 
       {:ok, answer, tag} when is_list(answer) ->
-        fresh = Enum.reject(answer, &MapSet.member?(taken, change(walk.name, &1)))
-        taken = MapSet.union(taken, MapSet.new(fresh, &change(walk.name, &1)))
+        {rows, taken, fresh} = take(walk, answer, rows, taken)
 
         left =
           if Enum.any?(fresh, &(change(walk.name, &1) not in walk.seen)), do: left - 1, else: left
 
-        rows = rows ++ fresh
+        whole? = length(answer) < per_page()
         last = answer |> List.last() |> changed()
+        on? = not whole? and last - 1 <= since
 
-        cond do
-          length(answer) < per_page() ->
-            {:ok, rows, true, if(first?, do: tag), stepped}
-
-          left == 0 ->
-            {:ok, rows, false, nil, stepped}
-
-          last - 1 <= since ->
-            pages(walk, since, page + 1, left, {rows, taken, [last | stepped]})
-
-          true ->
-            pages(walk, last - 1, 1, left, {rows, taken, stepped})
+        with {:ok, rows, taken} <- back(walk, since, if(on?, do: 0, else: page - 1), rows, taken) do
+          cond do
+            whole? -> {:ok, rows, true, if(first?, do: tag)}
+            left == 0 -> {:ok, rows, false, nil}
+            on? -> pages(walk, since, page + 1, left, {rows, taken})
+            true -> pages(walk, last - 1, 1, left, {rows, taken})
+          end
         end
 
       {:error, _} = error ->
@@ -590,6 +579,29 @@ defmodule HalC2.Flows.GitHubPoll do
       _other ->
         {:error, @unreadable}
     end
+  end
+
+  # The pages from `since` again, `page` down to the first (`pages/5`).
+  defp back(_walk, _since, page, rows, taken) when page < 1, do: {:ok, rows, taken}
+
+  defp back(walk, since, page, rows, taken) do
+    case api(walk.repo, endpoint(walk.repo, walk.name, since, page), nil) do
+      {:ok, answer, _tag} when is_list(answer) ->
+        {rows, taken, _fresh} = take(walk, answer, rows, taken)
+        back(walk, since, page - 1, rows, taken)
+
+      {:error, _} = error ->
+        error
+
+      _other ->
+        {:error, @unreadable}
+    end
+  end
+
+  # The rows of `answer` this look had not read yet, added to those it had.
+  defp take(walk, answer, rows, taken) do
+    fresh = Enum.reject(answer, &MapSet.member?(taken, change(walk.name, &1)))
+    {rows ++ fresh, MapSet.union(taken, MapSet.new(fresh, &change(walk.name, &1))), fresh}
   end
 
   defp endpoint(repo, name, since, page) do

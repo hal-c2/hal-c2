@@ -1,18 +1,21 @@
 sload model-checker
 
---- The files a thread's messages carry (HalC2.Attachments): a message too long to send
---- whole, saved as a file before its message is written, through every interleaving
---- with the thread moving to another MC, forks copying its files, deletes removing
---- them, and a send dying between its two steps.
+--- The files a thread's messages and question answers carry (HalC2.Attachments): a
+--- message too long to send whole, saved as a file before its message is written, or
+--- a file attached to a user_input_request answer, through every interleaving with
+--- the thread moving to another MC, forks copying its files, deletes removing them,
+--- and a send or answer dying between its two steps.
 --- proof/hal_c2/thread_files_proof_test.exs maps it to the code and checks it.
 ---
---- Each part of the design is a switch, cfg(Ahead, Own, Recheck, Rebuild, Refuse):
+--- Each part of the design is a switch, cfg(Ahead, Own, Recheck, Rebuild, Refuse, Ans):
 ---   Ahead    a send writes the file before the message that names it;
 ---   Own      a fork gives its messages their own copies of the files;
 ---   Recheck  a fork that copied files checks its source was not deleted meanwhile;
 ---   Rebuild  a move whose thread changed since its archive was built builds it again;
 ---   Refuse   a fork that cannot copy a file that is there (a full disk) is refused,
----            its copies taken back, rather than name the source's file.
+---            its copies taken back, rather than name the source's file;
+---   Ans      a move carries and a fork copies files attached to question answers
+---            questionAnswer.attachmentsByQuestionId, just as they do for messages.
 
 mod THREAD-FILES is
   protecting NAT .
@@ -28,33 +31,38 @@ mod THREAD-FILES is
   --- moved from, deleted.
   ops still moving moved deleted : -> St [ctor] .
 
-  --- Message M, its file named for thread O: the thread's own, or the thread a fork
-  --- came from when the fork did not copy it.
+  --- Message M or question answer M, its file named for thread O: the thread's own,
+  --- or the thread a fork came from when the fork did not copy it.
   op m : Nat Nat -> Msg [ctor] .
+  op ans : Nat Nat -> Msg [ctor] .
   op none : -> Msgs [ctor] .
   op _;_ : Msgs Msgs -> Msgs [ctor assoc comm id: none] .
-  --- A file an archive carries: message M's, named for thread O.
+  --- A file an archive carries: item M's, named for thread O.
   op fl : Nat Nat -> Fl [ctor] .
   op nofl : -> Fls [ctor] .
   op _&_ : Fls Fls -> Fls [ctor assoc comm id: nofl] .
 
-  op cfg : Bool Bool Bool Bool Bool -> Item [ctor] .
-  --- Thread T on an MC: its state, how often it changed, its messages.
+  op cfg : Bool Bool Bool Bool Bool Bool -> Item [ctor] .
+  --- Thread T on an MC: its state, how often it changed, its messages and answers.
   op th : Mc Nat St Nat Msgs -> Item [ctor] .
-  --- The file of message M named for thread O, on an MC.
+  --- The file of item M named for thread O, on an MC.
   op file : Mc Nat Nat -> Item [ctor] .
   --- A send of message M to thread T still to come; one whose file is written and its
   --- message not yet; with Ahead off, one whose message is written and its file not yet.
   op send : Nat Nat -> Item [ctor] .
   op folded : Nat Nat -> Item [ctor] .
   op told : Nat Nat -> Item [ctor] .
+  --- A question answer attaching file M on thread T still to come, and one whose upload
+  --- was claimed before the turn item recorded it.
+  op answer : Nat Nat -> Item [ctor] .
+  op answered : Nat Nat -> Item [ctor] .
   --- A move of T still to come; its archive built when T had changed V times; the
   --- archive on its way to b with T marked moving.
   op move : Nat -> Item [ctor] .
   op built : Nat Nat Msgs Fls -> Item [ctor] .
   op sent : Nat Msgs Fls -> Item [ctor] .
   --- A fork of S as F still to come; checked live and about to read S; copying the
-  --- files of what it read, message by message.
+  --- files of what it read, item by item.
   op fork : Nat Nat -> Item [ctor] .
   op forking : Nat Nat -> Item [ctor] .
   op copying : Nat Nat Msgs Msgs -> Item [ctor] .
@@ -74,7 +82,7 @@ mod THREAD-FILES is
   var FS : Fls .
   var X : Mc .
   var St : St .
-  vars W OW K R Q : Bool .
+  vars W OW K R Q AN : Bool .
   var C : Conf .
 
   op hasFile : Mc Nat Nat Conf -> Bool .
@@ -93,12 +101,14 @@ mod THREAD-FILES is
   eq deletedOn(T, th(a, T, deleted, V, ML) C) = true .
   eq deletedOn(T, C) = false [owise] .
 
-  --- What ThreadArchive.build/2 carries: the files of the messages that are on a,
-  --- skipping any that is not.
-  op carried : Msgs Conf -> Fls .
-  eq carried(m(M, O) ; ML, file(a, O, M) C) = fl(O, M) & carried(ML, file(a, O, M) C) .
-  eq carried(none, C) = nofl .
-  eq carried(m(M, O) ; ML, C) = carried(ML, C) [owise] .
+  --- What ThreadArchive.build/2 carries: the files of the messages (and with Ans on,
+  --- of the question answers) that are on a, skipping any that is not.
+  op carried : Msgs Bool Conf -> Fls .
+  eq carried(m(M, O) ; ML, AN, file(a, O, M) C) = fl(O, M) & carried(ML, AN, file(a, O, M) C) .
+  eq carried(ans(M, O) ; ML, true, file(a, O, M) C) = fl(O, M) & carried(ML, true, file(a, O, M) C) .
+  eq carried(none, AN, C) = nofl .
+  eq carried(m(M, O) ; ML, AN, C) = carried(ML, AN, C) [owise] .
+  eq carried(ans(M, O) ; ML, AN, C) = carried(ML, AN, C) [owise] .
 
   op placed : Fls -> Conf .
   eq placed(fl(O, M) & FS) = file(b, O, M) placed(FS) .
@@ -115,6 +125,7 @@ mod THREAD-FILES is
 
   op sub : Msgs Msgs -> Bool .
   eq sub(m(M, O) ; ML, m(M, O) ; ML2) = sub(ML, ML2) .
+  eq sub(ans(M, O) ; ML, ans(M, O) ; ML2) = sub(ML, ML2) .
   eq sub(none, ML2) = true .
   eq sub(ML, ML2) = false [owise] .
 
@@ -123,31 +134,37 @@ mod THREAD-FILES is
   --- Attachments.fold_long_text/3 writes the whole message to a file named for the
   --- thread, then the thread's stream writes the message naming it, unless the thread
   --- is no longer live here; the file then goes, as no message names it.
-  rl [fold] : send(T, M) cfg(true, OW, K, R, Q) => folded(T, M) file(a, T, M) cfg(true, OW, K, R, Q) .
+  rl [fold] : send(T, M) cfg(true, OW, K, R, Q, AN) => folded(T, M) file(a, T, M) cfg(true, OW, K, R, Q, AN) .
   rl [append] : folded(T, M) th(a, T, still, V, ML) => th(a, T, still, s V, ML ; m(M, T)) .
   crl [refuse] : { folded(T, M) C } => { rmfile(a, T, M, C) } if not stillOn(T, C) .
   --- With Ahead off, the message first and its file after.
-  rl [tell] : send(T, M) th(a, T, still, V, ML) cfg(false, OW, K, R, Q)
-    => told(T, M) th(a, T, still, s V, ML ; m(M, T)) cfg(false, OW, K, R, Q) .
-  crl [refuse] : { send(T, M) cfg(false, OW, K, R, Q) C } => { cfg(false, OW, K, R, Q) C }
+  rl [tell] : send(T, M) th(a, T, still, V, ML) cfg(false, OW, K, R, Q, AN)
+    => told(T, M) th(a, T, still, s V, ML ; m(M, T)) cfg(false, OW, K, R, Q, AN) .
+  crl [refuse] : { send(T, M) cfg(false, OW, K, R, Q, AN) C } => { cfg(false, OW, K, R, Q, AN) C }
     if not stillOn(T, C) .
   rl [write] : told(T, M) => file(a, T, M) .
-  --- The process sending dies between its steps.
+  --- A question answer claims its upload before the turn item records it, and releases
+  --- it if the thread is no longer live here.
+  rl [answer-claim] : answer(T, M) => answered(T, M) file(a, T, M) .
+  rl [answer-record] : answered(T, M) th(a, T, still, V, ML) => th(a, T, still, s V, ML ; ans(M, T)) .
+  crl [answer-refuse] : { answered(T, M) C } => { rmfile(a, T, M, C) } if not stillOn(T, C) .
+  --- The process sending or answering dies between its steps.
   rl [crash] : folded(T, M) faults(s N) => faults(N) .
   rl [crash] : told(T, M) faults(s N) => faults(N) .
+  rl [crash] : answered(T, M) faults(s N) => faults(N) .
 
   --- a move (ThreadMove.move/3, ThreadArchive.build/2) --------------------------------
 
-  --- The archive: the thread's messages and the files they name that are here.
-  rl [build] : { move(T) th(a, T, still, V, ML) C }
-    => { built(T, V, ML, carried(ML, th(a, T, still, V, ML) C)) th(a, T, still, V, ML) C } .
+  --- The archive: the thread's messages and answers and the files they name that are here.
+  rl [build] : { move(T) th(a, T, still, V, ML) cfg(W, OW, K, R, Q, AN) C }
+    => { built(T, V, ML, carried(ML, AN, th(a, T, still, V, ML) C)) th(a, T, still, V, ML) cfg(W, OW, K, R, Q, AN) C } .
   --- begin/4 marks the thread moving; a thread that changed since its archive was built
   --- has it built again.
-  crl [begin] : built(T, V, ML, FS) th(a, T, still, V2, ML2) cfg(W, OW, K, R, Q)
-    => sent(T, ML, FS) th(a, T, moving, V2, ML2) cfg(W, OW, K, R, Q)
+  crl [begin] : built(T, V, ML, FS) th(a, T, still, V2, ML2) cfg(W, OW, K, R, Q, AN)
+    => sent(T, ML, FS) th(a, T, moving, V2, ML2) cfg(W, OW, K, R, Q, AN)
     if V == V2 or not R .
-  crl [rebuild] : { built(T, V, ML, FS) th(a, T, still, V2, ML2) cfg(W, OW, K, true, Q) C }
-    => { sent(T, ML2, carried(ML2, C)) th(a, T, moving, V2, ML2) cfg(W, OW, K, true, Q) C }
+  crl [rebuild] : { built(T, V, ML, FS) th(a, T, still, V2, ML2) cfg(W, OW, K, true, Q, AN) C }
+    => { sent(T, ML2, carried(ML2, AN, C)) th(a, T, moving, V2, ML2) cfg(W, OW, K, true, Q, AN) C }
     if V =/= V2 .
   crl [called-off] : { built(T, V, ML, FS) C } => { C } if not stillOn(T, C) .
   crl [called-off] : { move(T) C } => { C } if not stillOn(T, C) .
@@ -163,31 +180,43 @@ mod THREAD-FILES is
     if St =/= deleted .
   crl [fork-gone] : { fork(S, F) C } => { C } if not here(S, C) .
   --- It reads the source again for its history: it may have been deleted since.
-  rl [read] : forking(S, F) th(a, S, St, V, ML) cfg(W, true, K, R, Q)
-    => copying(S, F, ML, none) th(a, S, St, V, ML) cfg(W, true, K, R, Q) .
-  --- With Own off, the fork's messages name the source's files.
-  rl [read] : forking(S, F) th(a, S, St, V, ML) cfg(W, false, K, R, Q)
-    => th(a, F, still, 0, ML) th(a, S, St, V, ML) cfg(W, false, K, R, Q) .
+  rl [read] : forking(S, F) th(a, S, St, V, ML) cfg(W, true, K, R, Q, AN)
+    => copying(S, F, ML, none) th(a, S, St, V, ML) cfg(W, true, K, R, Q, AN) .
+  --- With Own off, the fork's messages and answers name the source's files.
+  rl [read] : forking(S, F) th(a, S, St, V, ML) cfg(W, false, K, R, Q, AN)
+    => th(a, F, still, 0, ML) th(a, S, St, V, ML) cfg(W, false, K, R, Q, AN) .
   --- Each file is linked or copied under a name of the fork's; one that is gone is
   --- passed through as it was.
   rl [copy] : copying(S, F, m(M, O) ; ML, D) file(a, O, M)
     => copying(S, F, ML, D ; m(M, F)) file(a, O, M) file(a, F, M) .
   crl [copy] : { copying(S, F, m(M, O) ; ML, D) C } => { copying(S, F, ML, D ; m(M, O)) C }
     if not hasFile(a, O, M, C) .
+  --- Answer attachments are copied when Ans is on; with Ans off, they keep the source's id.
+  rl [copy] : copying(S, F, ans(M, O) ; ML, D) file(a, O, M) cfg(W, OW, K, R, Q, true)
+    => copying(S, F, ML, D ; ans(M, F)) file(a, O, M) file(a, F, M) cfg(W, OW, K, R, Q, true) .
+  crl [copy] : { copying(S, F, ans(M, O) ; ML, D) cfg(W, OW, K, R, Q, true) C }
+    => { copying(S, F, ML, D ; ans(M, O)) cfg(W, OW, K, R, Q, true) C }
+    if not hasFile(a, O, M, C) .
+  rl [copy] : copying(S, F, ans(M, O) ; ML, D) cfg(W, OW, K, R, Q, false)
+    => copying(S, F, ML, D ; ans(M, O)) cfg(W, OW, K, R, Q, false) .
   --- A full disk takes neither link nor copy of a file that is there: the fork is
   --- refused and the copies it made go; with Refuse off, the file passes through.
-  rl [copy-failed] : { copying(S, F, m(M, O) ; ML, D) file(a, O, M) full(s N) cfg(W, OW, K, R, true) C }
-    => { rmfiles(a, F, file(a, O, M) full(N) cfg(W, OW, K, R, true) C) } .
-  rl [copy-failed] : copying(S, F, m(M, O) ; ML, D) file(a, O, M) full(s N) cfg(W, OW, K, R, false)
-    => copying(S, F, ML, D ; m(M, O)) file(a, O, M) full(N) cfg(W, OW, K, R, false) .
+  rl [copy-failed] : { copying(S, F, m(M, O) ; ML, D) file(a, O, M) full(s N) cfg(W, OW, K, R, true, AN) C }
+    => { rmfiles(a, F, file(a, O, M) full(N) cfg(W, OW, K, R, true, AN) C) } .
+  rl [copy-failed] : copying(S, F, m(M, O) ; ML, D) file(a, O, M) full(s N) cfg(W, OW, K, R, false, AN)
+    => copying(S, F, ML, D ; m(M, O)) file(a, O, M) full(N) cfg(W, OW, K, R, false, AN) .
+  rl [copy-failed] : { copying(S, F, ans(M, O) ; ML, D) file(a, O, M) full(s N) cfg(W, OW, K, R, true, true) C }
+    => { rmfiles(a, F, file(a, O, M) full(N) cfg(W, OW, K, R, true, true) C) } .
+  rl [copy-failed] : copying(S, F, ans(M, O) ; ML, D) file(a, O, M) full(s N) cfg(W, OW, K, R, false, true)
+    => copying(S, F, ML, D ; ans(M, O)) file(a, O, M) full(N) cfg(W, OW, K, R, false, true) .
   --- The fork is written, unless (with Recheck) its source was deleted since it was
   --- read: the files that delete removes may have gone before they were copied. The
   --- copies are taken back.
-  crl [forked] : { copying(S, F, none, D) cfg(W, OW, K, R, Q) C }
-    => { th(a, F, still, 0, D) cfg(W, OW, K, R, Q) C }
+  crl [forked] : { copying(S, F, none, D) cfg(W, OW, K, R, Q, AN) C }
+    => { th(a, F, still, 0, D) cfg(W, OW, K, R, Q, AN) C }
     if not (K and deletedOn(S, C)) .
-  crl [fork-gone] : { copying(S, F, none, D) cfg(W, OW, true, R, Q) C }
-    => { rmfiles(a, F, cfg(W, OW, true, R, Q) C) }
+  crl [fork-gone] : { copying(S, F, none, D) cfg(W, OW, true, R, Q, AN) C }
+    => { rmfiles(a, F, cfg(W, OW, true, R, Q, AN) C) }
     if deletedOn(S, C) .
 
   --- a delete (thread.delete, the attachment.cleanup effect) -------------------------
@@ -198,27 +227,30 @@ mod THREAD-FILES is
   crl [delete-gone] : { del(T) C } => { C } if not here(T, C) .
   rl [cleanup] : { cleanup(X, T) C } => { rmfiles(X, T, C) } .
 
-  --- Threads 1 and 2 on a, with these sends, moves, forks, deletes and full disks still
-  --- to come.
-  op start : Bool Bool Bool Bool Bool Nat Conf -> Sys .
-  eq start(W, OW, K, R, Q, N, C) =
-    { cfg(W, OW, K, R, Q) faults(N) th(a, 1, still, 0, none) C } .
+  --- Threads 1 and 2 on a, with these sends, answers, moves, forks, deletes and full
+  --- disks still to come.
+  op start : Bool Bool Bool Bool Bool Bool Nat Conf -> Sys .
+  eq start(W, OW, K, R, Q, AN, N, C) =
+    { cfg(W, OW, K, R, Q, AN) faults(N) th(a, 1, still, 0, none) C } .
 
-  --- A thread that is not deleted shows a message whose file is not on its MC.
+  --- A thread that is not deleted shows a message or answer whose file is not on its MC.
   op dangling : Sys -> Bool .
   ceq dangling({ th(X, T, St, V, m(M, O) ; ML) C }) = true
     if St =/= deleted /\ not hasFile(X, O, M, C) .
+  ceq dangling({ th(X, T, St, V, ans(M, O) ; ML) C }) = true
+    if St =/= deleted /\ not hasFile(X, O, M, C) .
   eq dangling({ C }) = false [owise] .
 
-  --- A thread arrived without a message it had where it came from.
+  --- A thread arrived without a message or answer it had where it came from.
   op lost : Sys -> Bool .
   ceq lost({ th(a, T, moved, V, ML) th(b, T, St, V2, ML2) C }) = true if not sub(ML, ML2) .
   eq lost({ C }) = false [owise] .
 
-  --- Once nothing is under way, a file that no message of a thread here names: nothing
-  --- will remove it.
+  --- Once nothing is under way, a file that no message or answer of a thread here names:
+  --- nothing will remove it.
   op named : Mc Nat Nat Conf -> Bool .
   ceq named(X, O, M, th(X, T, St, V, m(M, O) ; ML) C) = true if St =/= deleted .
+  ceq named(X, O, M, th(X, T, St, V, ans(M, O) ; ML) C) = true if St =/= deleted .
   eq named(X, O, M, C) = false [owise] .
 
   op leftover : Sys -> Bool .
@@ -228,11 +260,14 @@ mod THREAD-FILES is
   op unsafe : Sys -> Bool .
   eq unsafe(Y:Sys) = dangling(Y:Sys) or lost(Y:Sys) .
 
-  --- Nothing is left to happen: no send, move, fork or delete still to come or under way.
+  --- Nothing is left to happen: no send, answer, move, fork or delete still to come or
+  --- under way.
   op busy : Conf -> Bool .
   eq busy(send(T, M) C) = true .
   eq busy(folded(T, M) C) = true .
   eq busy(told(T, M) C) = true .
+  eq busy(answer(T, M) C) = true .
+  eq busy(answered(T, M) C) = true .
   eq busy(move(T) C) = true .
   eq busy(built(T, V, ML, FS) C) = true .
   eq busy(sent(T, ML, FS) C) = true .

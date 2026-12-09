@@ -322,6 +322,18 @@ Feature: Scheduled tasks
       And the failed task is badged "Failed"
       And each task shows its prompt
 
+    # #2142: a task whose flow cannot start stays on and its task view carries
+    # `triggerError` until the flow starts (#2135). The MC's half is the ExUnit test of this
+    # name in apps/server-ex/test/hal_c2/scheduled_tasks_flows_test.exs.
+    @shared @backlog-mobile
+    Scenario: A task resumed whose flow cannot start says why until it starts
+      Given a paused task "Check Sentry" whose flow cannot start because "The flow could not start: its stream is not there"
+      When the user opens scheduled tasks
+      And the user resumes the task "Check Sentry"
+      Then the task "Check Sentry" says "The flow could not start: its stream is not there"
+      When the flow of "Check Sentry" starts
+      Then the task "Check Sentry" no longer says "The flow could not start: its stream is not there"
+
     # Upstream #31764: a task that posts into one thread gave no way to get to that thread.
     @backlog @shared
     Scenario Outline: A task that posts into one thread opens it from scheduled tasks

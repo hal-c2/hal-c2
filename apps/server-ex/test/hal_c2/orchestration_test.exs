@@ -857,8 +857,12 @@ defmodule HalC2.OrchestrationTest do
     items = StreamState.list(state, "turn-item")
     assert Enum.any?(items, &(&1["text"] == "input text,image saved True"))
 
-    assert %{"attachments" => [%{"id" => "thread-" <> _}]} =
+    expected_prefix = HalC2.Attachments.thread_segment(thread_id) <> "-"
+
+    assert %{"attachments" => [%{"id" => claimed_id}]} =
              StreamState.get(state, "message")["m1"]
+
+    assert String.starts_with?(claimed_id, expected_prefix)
   end
 
   test "a message sent again under its id keeps its first copies and leaves no others" do
@@ -2480,6 +2484,138 @@ defmodule HalC2.OrchestrationTest do
 
       assert StreamState.get(current(thread_id), "message")["m2"]["attachments"] in [nil, []]
       refute HalC2.Attachments.path(old)
+    end
+
+    test "editing a queued message deletes replaced and removed attachments (#1365)" do
+      thread_id = launch("wait for it")
+      _ = await_run(thread_id, "running")
+      upload1 = pending_upload()
+      upload2 = pending_upload()
+
+      {:ok, _} = send_message(thread_id, "m2", "first", %{"attachments" => [upload1]})
+
+      [_, second] = runs(await_statuses(thread_id, ["running", "queued"]))
+      [claimed1] = StreamState.get(current(thread_id), "message")["m2"]["attachments"]
+      assert HalC2.Attachments.path(claimed1)
+
+      # Replace claimed1 with upload2 -> claimed1 is deleted, claimed2 is kept, pending uploads stay.
+      {:ok, _} =
+        queue_command("queued-run.edit", thread_id, second["id"], %{
+          "text" => "second",
+          "attachments" => [upload2]
+        })
+
+      [claimed2] = StreamState.get(current(thread_id), "message")["m2"]["attachments"]
+      assert claimed2["id"] != claimed1["id"]
+      assert HalC2.Attachments.path(claimed2)
+      refute HalC2.Attachments.path(claimed1)
+      assert HalC2.Attachments.path(upload1)
+      assert HalC2.Attachments.path(upload2)
+
+      # Clearing attachments deletes claimed2.
+      {:ok, _} =
+        queue_command("queued-run.edit", thread_id, second["id"], %{
+          "text" => "third",
+          "attachments" => []
+        })
+
+      assert StreamState.get(current(thread_id), "message")["m2"]["attachments"] == []
+      refute HalC2.Attachments.path(claimed2)
+    end
+
+    test "refused or resumed worktree launches release claimed uploads and folded files (#1365)" do
+      upload = pending_upload()
+      long_text = String.duplicate("z", 125_000)
+
+      # 1. reuseExistingThread on a missing thread
+      assert {:error, _} =
+               Orchestration.launch_thread(%{
+                 "commandId" => "cmd-wt-missing",
+                 "threadId" => "missing-wt-thread",
+                 "projectId" => "p1",
+                 "reuseExistingThread" => true,
+                 "workspaceStrategy" => %{"type" => "worktree"},
+                 "initialMessage" => %{"text" => long_text, "attachments" => [upload]}
+               })
+
+      assert Enum.filter(
+               File.ls!(HalC2.Attachments.dir()),
+               &String.starts_with?(
+                 &1,
+                 HalC2.Attachments.thread_segment("missing-wt-thread") <> "-"
+               )
+             ) == []
+
+      assert HalC2.Attachments.path(upload)
+
+      # 2. reuseExistingThread on a non-empty thread
+      existing = launch("already has history")
+      _ = await_statuses(existing, ["completed"])
+      before = MapSet.new(File.ls!(HalC2.Attachments.dir()))
+
+      assert {:error, _} =
+               Orchestration.launch_thread(%{
+                 "commandId" => "cmd-wt-nonempty",
+                 "threadId" => existing,
+                 "projectId" => "p1",
+                 "reuseExistingThread" => true,
+                 "workspaceStrategy" => %{"type" => "worktree"},
+                 "initialMessage" => %{"text" => long_text, "attachments" => [upload]}
+               })
+
+      assert MapSet.new(File.ls!(HalC2.Attachments.dir())) == before
+      assert HalC2.Attachments.path(upload)
+
+      # 3. Repeated launch on an already-live thread (:resumed branch) with its existing message id
+      [existing_msg_id | _] =
+        for {id, %{"role" => "user"}} <- StreamState.get(current(existing), "message"), do: id
+
+      before_resumed = MapSet.new(File.ls!(HalC2.Attachments.dir()))
+
+      assert {:ok, %{"resumed" => true}} =
+               Orchestration.launch_thread(%{
+                 "commandId" => "cmd-wt-resumed",
+                 "threadId" => existing,
+                 "projectId" => "p1",
+                 "workspaceStrategy" => %{"type" => "worktree"},
+                 "initialMessage" => %{
+                   "messageId" => existing_msg_id,
+                   "text" => long_text,
+                   "attachments" => [upload]
+                 }
+               })
+
+      assert MapSet.new(File.ls!(HalC2.Attachments.dir())) == before_resumed
+      assert HalC2.Attachments.path(upload)
+
+      # 4. Provider turned off
+      if Process.whereis(HalC2.Settings) == nil, do: start_supervised!(HalC2.Settings)
+      {settings, version} = HalC2.Settings.get()
+      providers = Map.get(settings, "providers", %{})
+      codex_cfg = Map.get(providers, "codex", %{})
+
+      {:ok, _} =
+        HalC2.Settings.put(
+          %{"providers" => Map.put(providers, "codex", Map.put(codex_cfg, "enabled", false))},
+          version
+        )
+
+      assert {:error, _} =
+               Orchestration.launch_thread(%{
+                 "commandId" => "cmd-wt-off",
+                 "threadId" => "off-wt-thread",
+                 "projectId" => "p1",
+                 "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+                 "workspaceStrategy" => %{"type" => "worktree"},
+                 "initialMessage" => %{"text" => long_text, "attachments" => [upload]}
+               })
+
+      assert Enum.filter(
+               File.ls!(HalC2.Attachments.dir()),
+               &String.starts_with?(&1, HalC2.Attachments.thread_segment("off-wt-thread") <> "-")
+             ) == []
+
+      assert HalC2.Attachments.path(upload)
     end
 
     test "a long message sent without an id keeps the file it was folded into" do
@@ -5018,6 +5154,98 @@ defmodule HalC2.OrchestrationTest do
 
       HalC2.Attachments.delete_thread(source_id)
       assert File.read!(HalC2.Attachments.path(%{"id" => copy})) == "<p>app</p>"
+    end
+
+    test "a fork copies and remaps question-answer attachments so they outlive the source (#1364)" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+
+      source_ans = "#{HalC2.Attachments.thread_segment(source_id)}-ans-1"
+      File.mkdir_p!(HalC2.Attachments.dir())
+      File.write!(Path.join(HalC2.Attachments.dir(), source_ans <> ".txt"), "answer bytes")
+
+      {:ok, _} =
+        HalC2.Streams.commit(source_id, :thread, [
+          {"turn-item", "q-item",
+           %{
+             "s" => %{
+               "id" => "q-item",
+               "threadId" => source_id,
+               "runId" => run["id"],
+               "type" => "user_input_request",
+               "requestId" => "req-1",
+               "questionAnswer" => %{
+                 "answers" => %{"q1" => "attached"},
+                 "attachmentsByQuestionId" => %{
+                   "q1" => [%{"type" => "file", "id" => source_ans, "name" => "ans.txt"}]
+                 }
+               }
+             }
+           }}
+        ])
+
+      fork_id = fork(source_id, run["id"])
+
+      assert %{
+               "questionAnswer" => %{
+                 "answers" => %{"q1" => "attached"},
+                 "attachmentsByQuestionId" => %{"q1" => [%{"id" => copy, "name" => "ans.txt"}]}
+               }
+             } = StreamState.get(current(fork_id), "turn-item")["q-item"]
+
+      assert copy != source_ans
+      assert String.starts_with?(copy, HalC2.Attachments.thread_segment(fork_id) <> "-")
+
+      HalC2.Attachments.delete_thread(source_id)
+      assert HalC2.Attachments.path(%{"id" => source_ans}) == nil
+      assert File.read!(HalC2.Attachments.path(%{"id" => copy})) == "answer bytes"
+    end
+
+    test "a fork is refused and leaves no copies if a question-answer attachment cannot be copied (#1364)" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+
+      source_ans = "#{HalC2.Attachments.thread_segment(source_id)}-ans-1"
+      File.mkdir_p!(HalC2.Attachments.dir())
+      File.write!(Path.join(HalC2.Attachments.dir(), source_ans <> ".txt"), "answer bytes")
+
+      {:ok, _} =
+        HalC2.Streams.commit(source_id, :thread, [
+          {"turn-item", "q-item",
+           %{
+             "s" => %{
+               "id" => "q-item",
+               "threadId" => source_id,
+               "runId" => run["id"],
+               "type" => "user_input_request",
+               "requestId" => "req-1",
+               "questionAnswer" => %{
+                 "answers" => %{"q1" => "attached"},
+                 "attachmentsByQuestionId" => %{
+                   "q1" => [%{"type" => "file", "id" => source_ans, "name" => "ans.txt"}]
+                 }
+               }
+             }
+           }}
+        ])
+
+      target_id = "fork-readonly-ans"
+      File.chmod!(HalC2.Attachments.dir(), 0o555)
+
+      reply =
+        try do
+          fork_to(source_id, run, target_id)
+        after
+          File.chmod!(HalC2.Attachments.dir(), 0o755)
+        end
+
+      assert {:error, "The fork could not copy " <> _} = reply
+      assert StreamState.list(current(target_id), "thread") == []
+
+      assert Enum.filter(
+               File.ls!(HalC2.Attachments.dir()),
+               &String.starts_with?(&1, HalC2.Attachments.thread_segment(target_id) <> "-")
+             ) == []
     end
 
     # The copies are made before the target's stream decides, so a rejected fork must

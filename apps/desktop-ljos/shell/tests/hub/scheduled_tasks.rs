@@ -139,6 +139,27 @@ fn the_section_follows_the_tasks_while_it_shows() {
 }
 
 #[test]
+fn a_task_that_is_on_says_why_its_flow_could_not_start_until_it_starts() {
+    let why = "The flow could not start: its stream is not there";
+    let mut armed_not = task("a", true);
+    armed_not["triggerError"] = json!(why);
+    // A paused task's reason, should one be left, is not shown.
+    let mut paused = task("b", false);
+    paused["triggerError"] = json!(why);
+    let (hub, _dir) = ready(&[armed_not, paused]);
+    let rows = state(&hub)["environments"][0]["tasks"].clone();
+    assert_eq!(rows[0]["triggerError"], why);
+    assert_eq!(rows[1]["triggerError"], "");
+
+    // The flow starts: the MC's next listing has no reason.
+    listed(&hub, &[task("a", true), task("b", false)]);
+    assert_eq!(
+        state(&hub)["environments"][0]["tasks"][0]["triggerError"],
+        ""
+    );
+}
+
+#[test]
 fn the_next_run_reads_against_the_shells_clock() {
     let (hub, _dir) = clustered();
     hub.engine.set_wall_clock_origin(Some(1_700_000_000_000.0));
