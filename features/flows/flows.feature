@@ -404,6 +404,15 @@ Feature: Flows the user builds from nodes
       Then the run ends cancelled
       And the agent's thread has no turn going
 
+    Scenario: Cancelling a run stops every turn its for each's agents started
+      Given a project "Demo"
+      And the flow "Ask agents" running an agent in "Demo" for each of the prompts it is given
+      And the user starts "Ask agents" with the prompts "wait for me" and "wait for me"
+      And both of its agents are waiting on their turns
+      When the user cancels that run
+      Then the run ends cancelled
+      And no thread its agents started has a turn going
+
     Scenario: A flow posts to Slack
       Given Slack is connected
       And the flow "Announce" with a manual trigger, a template "Shipped" and a Slack post to "#planning"

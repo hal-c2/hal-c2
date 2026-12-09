@@ -3,11 +3,14 @@ defmodule HalC2.Test.FlowNodes do
   Node types flow scenarios add to the MC's catalog (`:flow_node_types`):
   `test.fail` always fails, and `test.hold` waits until it is let go while the app
   env's `:flow_test_hold` names a process, which it tells `{:flow_held, run_id, pid}`
-  as it starts waiting; `send(pid, :let_go)` lets it finish. `test.requests` starts a
-  run and hands on the `requests` it was run with, a list no core node gives.
+  as it starts waiting; `send(pid, :let_go)` lets it finish. While `:flow_test_active`
+  names an atomics of two (`:atomics.new(2, [])`), it counts the holds going in the
+  first and the most going at once in the second. `test.requests` starts a run and
+  hands on the `requests` it was run with, a list no core node gives. `test.raise`
+  raises.
   """
 
-  def modules, do: [__MODULE__.Fail, __MODULE__.Hold, __MODULE__.Requests]
+  def modules, do: [__MODULE__.Fail, __MODULE__.Hold, __MODULE__.Requests, __MODULE__.Raise]
 
   defmodule Fail do
     @moduledoc false
@@ -53,6 +56,8 @@ defmodule HalC2.Test.FlowNodes do
     def run(inputs, _config, ctx) do
       case Application.get_env(:hal_c2, :flow_test_hold) do
         probe when is_pid(probe) ->
+          active = Application.get_env(:hal_c2, :flow_test_active)
+          if active, do: most(active, :atomics.add_get(active, 1, 1))
           ctx.waiting.()
           send(probe, {:flow_held, ctx.run_id, self()})
 
@@ -60,12 +65,43 @@ defmodule HalC2.Test.FlowNodes do
             :let_go -> :ok
           end
 
+          if active, do: :atomics.sub(active, 1, 1)
+
         _ ->
           :ok
       end
 
       {:ok, %{"value" => inputs["value"]}}
     end
+
+    defp most(active, now) do
+      seen = :atomics.get(active, 2)
+
+      if now > seen and :atomics.compare_exchange(active, 2, seen, now) != :ok,
+        do: most(active, now)
+    end
+  end
+
+  defmodule Raise do
+    @moduledoc false
+    @behaviour HalC2.Flows.NodeType
+    import HalC2.Flows.NodeType
+
+    @impl true
+    def spec do
+      spec(%{
+        "type" => "test.raise",
+        "label" => "Raises",
+        "description" => "Raises, for a test.",
+        "category" => "transform",
+        "role" => "step",
+        "inputs" => [input("value", "Value", "any", true)],
+        "outputs" => [output("value", "Value", "any")]
+      })
+    end
+
+    @impl true
+    def run(_inputs, _config, _ctx), do: raise("It broke.")
   end
 
   defmodule Requests do

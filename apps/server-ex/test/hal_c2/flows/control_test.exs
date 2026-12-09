@@ -3,7 +3,7 @@ defmodule HalC2.Flows.ControlTest do
 
   alias HalC2.{Flows, ScheduledTasks, StreamState, Streams}
   alias HalC2.Flows.Nodes.{Filter, ForEach, Lock}
-  alias HalC2.Flows.Run
+  alias HalC2.Flows.{Live, Run}
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -48,6 +48,13 @@ defmodule HalC2.Flows.ControlTest do
                ForEach.run(%{"items" => [1, 2]}, config, ctx())
     end
 
+    # Regression guard: an item ran in a task linked to the run, so one that raised took
+    # the run down with it instead of failing its node.
+    test "an item that raises fails as its item, and the caller goes on" do
+      assert {:error, "Item 1: It broke."} =
+               ForEach.run(%{"items" => [1, 2]}, %{"type" => "test.raise"}, ctx())
+    end
+
     test "runs nothing over no items, and one item over a value that is not a list" do
       config = %{"type" => "text.template", "config" => %{"template" => "{{value}}"}}
       assert {:ok, %{"results" => []}} = ForEach.run(%{"items" => nil}, config, ctx())
@@ -59,7 +66,7 @@ defmodule HalC2.Flows.ControlTest do
       assert :ok = ForEach.validate(%{"type" => "someplugin.offNow"})
       assert :ok = ForEach.validate(%{"type" => "agent.run", "limit" => 4})
 
-      for type <- ~w(trigger.manual proposal forEach aws.billing),
+      for type <- ~w(trigger.manual proposal forEach lock aws.billing),
           do: assert({:error, _} = ForEach.validate(%{"type" => type}), type)
 
       for limit <- [0, 17, 1.5, "2"],
@@ -69,36 +76,64 @@ defmodule HalC2.Flows.ControlTest do
 
   describe "lock" do
     test "a run waits for the key until its holder ends, however it ends" do
-      parent = self()
+      holder = holding(["k"])
+      waiter = holding([])
 
-      holder = spawn(fn -> Lock.hold("k") && send(parent, :held) && Process.sleep(:infinity) end)
-      assert_receive :held, @wait
-
-      waiter =
-        spawn(fn ->
-          Lock.hold("k", fn -> send(parent, :waiting) end)
-          send(parent, :got_it)
-        end)
-
-      assert_receive :waiting, @wait
+      take(waiter, "k")
+      assert_receive {:waiting, ^waiter}, @wait
       assert Lock.holder("k") == holder
 
       # Another key does not wait.
       assert :ok = Lock.hold("other")
 
       Process.exit(holder, :kill)
-      assert_receive :got_it, @wait
-      refute Lock.holder("k") in [holder]
-      refute Process.alive?(waiter) and Lock.holder("k") == waiter
+      assert_receive {:took, ^waiter, :ok}, @wait
+      assert Lock.holder("k") == waiter
+    end
+
+    test "a run that would wait on a run waiting on it fails its lock, naming the keys" do
+      first = holding(["a"])
+      second = holding(["b"])
+
+      take(first, "b")
+      assert_receive {:waiting, ^first}, @wait
+
+      take(second, "a")
+      assert_receive {:took, ^second, {:error, message}}, @wait
+
+      assert message ==
+               "Waiting for a would never end: the run holding it waits for b, " <>
+                 "which this run holds."
+
+      # It holds what it held, and nothing more; the other waits on.
+      assert {Lock.holder("a"), Lock.holder("b")} == {first, second}
+      refute_received {:took, ^first, _}
+
+      # Round three runs, each holding one key and wanting the next.
+      third = holding(["c"])
+      take(second, "c")
+      assert_receive {:waiting, ^second}, @wait
+
+      take(third, "a")
+      assert_receive {:took, ^third, {:error, message}}, @wait
+
+      assert message ==
+               "Waiting for a would never end: the run holding it waits for b, " <>
+                 "whose holder waits for c, which this run holds."
+
+      # The loop gone, the waits end as the holders do.
+      Process.exit(third, :kill)
+      assert_receive {:took, ^second, :ok}, @wait
+      Process.exit(second, :kill)
+      assert_receive {:took, ^first, :ok}, @wait
+      assert Lock.holder("b") == first
     end
 
     # Regression guard: the wait sat in a bare `receive`, so a run waiting on a long-held
     # key stayed on old code and blocked the MC's release upgrades (`{:old_processes, M}`).
     test "a waiting run calls in by name as it wakes, and still takes the key at once" do
       parent = self()
-
-      holder = spawn(fn -> Lock.hold("k") && send(parent, :held) && Process.sleep(:infinity) end)
-      assert_receive :held, @wait
+      holder = holding(["k"])
 
       # A global trace pattern sees only calls made by module name, which are what move
       # a process to new code.
@@ -112,6 +147,8 @@ defmodule HalC2.Flows.ControlTest do
           send(parent, :got_it)
           receive do: (:done -> :ok)
         end)
+
+      on_exit(fn -> Process.exit(waiter, :kill) end)
 
       :erlang.trace(waiter, true, [:call])
       send(waiter, :go)
@@ -216,17 +253,9 @@ defmodule HalC2.Flows.ControlTest do
       await(first.flow, run, &Run.proposal_waits?/1)
 
       # Its Live goes, and the key with it; another takes the key meanwhile.
-      [{live, _}] = Registry.lookup(Flows.Registry, first.flow)
-      ref = Process.monitor(live)
-      Process.exit(live, :kill)
-      assert_receive {:DOWN, ^ref, :process, _, _}, @wait
+      stop_live(first.flow)
 
-      parent = self()
-
-      holder =
-        spawn(fn -> Lock.hold("issue-12") && send(parent, :held) && Process.sleep(:infinity) end)
-
-      assert_receive :held, @wait
+      holder = holding(["issue-12"])
 
       assert {:ok, _} =
                Flows.decide_run(%{
@@ -245,6 +274,43 @@ defmodule HalC2.Flows.ControlTest do
 
       ended = await(first.flow, run, &(&1["status"] == "completed"))
       assert ended["nodes"][first.lock]["status"] == "completed"
+    end
+
+    # Regression guard: a resumed run took its keys again in the order its receipt's map
+    # held them, so a run that took them in the flow's order waited on it, each holding
+    # what the other wanted.
+    test "a resumed run takes its keys again in the order the flow takes them" do
+      {both, other, held} = crossed()
+      decide(both)
+
+      # It waits for the first key, holding neither: the other run can take the second.
+      await(both.flow, both.run, &(&1["nodes"][both.first]["status"] == "waiting"))
+      send(held, :let_go)
+
+      assert await(other.flow, other.run, &(&1["status"] in ~w(completed failed)))["status"] ==
+               "completed"
+
+      assert await(both.flow, both.run, &(&1["status"] == "completed"))
+    end
+
+    # Regression guard: a run stopped again while it waited to take a key again showed
+    # its lock waiting, which the next resume took for a lock that had never run.
+    test "a run stopped again as it takes its keys again goes on as before" do
+      {both, other, held} = crossed()
+      decide(both)
+
+      shown = await(both.flow, both.run, &(&1["nodes"][both.first]["status"] == "waiting"))
+      started = shown["nodes"][both.first]["startedAt"]
+      stop_live(both.flow)
+      Live.ensure(both.flow)
+
+      send(held, :let_go)
+
+      assert await(other.flow, other.run, &(&1["status"] in ~w(completed failed)))["status"] ==
+               "completed"
+
+      ended = await(both.flow, both.run, &(&1["status"] == "completed"))
+      assert ended["nodes"][both.first]["startedAt"] == started
     end
   end
 
@@ -268,6 +334,18 @@ defmodule HalC2.Flows.ControlTest do
       assert {:ok, %{}} == kept.(%{"field" => "labels", "equals" => "wontfix"})
     end
 
+    # Regression guard: a path through a list gave a list of what each item had, so items
+    # none of which had the field still matched (`[nil]` was there).
+    test "looks into each item of a list on the path, and finds the field only where it is" do
+      named = %{"labels" => [%{"name" => "bug"}]}
+      items = [named, %{"labels" => [%{"color" => "red"}]}, %{"labels" => []}]
+      kept = fn config -> Filter.run(%{"value" => items}, config, %{}) end
+
+      assert {:ok, %{"kept" => [^named]}} = kept.(%{"field" => "labels.name"})
+      assert {:ok, %{"kept" => [^named]}} = kept.(%{"field" => "labels.name", "equals" => "bug"})
+      assert {:ok, %{}} == kept.(%{"field" => "labels.name", "equals" => "red"})
+    end
+
     test "passes a value that is not a list on when it matches, and nothing when not" do
       assert {:ok, %{"kept" => 12}} = Filter.run(%{"value" => 12}, %{"equals" => "12"}, %{})
       assert {:ok, %{}} == Filter.run(%{"value" => 13}, %{"equals" => "12"}, %{})
@@ -276,6 +354,106 @@ defmodule HalC2.Flows.ControlTest do
 
   defp ctx,
     do: %{flow_id: "f", run_id: "r", node_id: "each", trigger: nil, waiting: fn -> :ok end}
+
+  # A process standing in for a run: it holds `keys`, then takes each key it is sent
+  # (`take/2`), telling the test `{:waiting, pid}` as it starts to wait and
+  # `{:took, pid, answer}` once it has an answer. It goes as the test ends.
+  defp holding(keys) do
+    parent = self()
+
+    pid =
+      spawn(fn ->
+        for key <- keys, do: :ok = Lock.hold(key)
+        send(parent, {:holding, self()})
+        taking(parent)
+      end)
+
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    assert_receive {:holding, ^pid}, @wait
+    pid
+  end
+
+  defp taking(parent) do
+    receive do
+      {:take, key} ->
+        answer = Lock.hold(key, fn -> send(parent, {:waiting, self()}) end)
+        send(parent, {:took, self(), answer})
+        taking(parent)
+    end
+  end
+
+  defp take(pid, key), do: send(pid, {:take, key})
+
+  # A flow taking two keys, `first-{{number}}` then `second-{{number}}`, before a
+  # proposal. Its locks' ids sort the other way round, as a map of them hands them on.
+  defp both_locks do
+    {:ok, %{"id" => flow}} = Flows.create("Both")
+    trigger = node(flow, "trigger.manual")
+    [second, first] = Enum.sort([node(flow, "lock"), node(flow, "lock")])
+    proposal = node(flow, "proposal")
+
+    for {id, key} <- [{first, "first-{{number}}"}, {second, "second-{{number}}"}] do
+      {:ok, _} =
+        Flows.update_node(%{"flowId" => flow, "nodeId" => id, "config" => %{"key" => key}})
+    end
+
+    wire(flow, trigger, "event", first, "value")
+    wire(flow, first, "value", second, "value")
+    wire(flow, second, "value", proposal, "value")
+    %{flow: flow, first: first, second: second, proposal: proposal}
+  end
+
+  # A flow taking `first-{{number}}`, holding (`test.hold`), then `second-{{number}}`.
+  defp other_way do
+    {:ok, %{"id" => flow}} = Flows.create("Other way")
+    trigger = node(flow, "trigger.manual")
+    first = node(flow, "lock", %{"key" => "first-{{number}}"})
+    hold = node(flow, "test.hold")
+    second = node(flow, "lock", %{"key" => "second-{{number}}"})
+    wire(flow, trigger, "event", first, "value")
+    wire(flow, first, "value", hold, "value")
+    wire(flow, hold, "value", second, "value")
+    %{flow: flow}
+  end
+
+  # Runs `both_locks/0` to its proposal and stops its Live, which lets its keys go, then
+  # runs `other_way/0`, which takes the first key and holds. Answers both, with their
+  # runs, and the other's holder to let go.
+  defp crossed do
+    Application.put_env(:hal_c2, :flow_test_hold, self())
+    both = both_locks()
+    other = other_way()
+
+    {:ok, %{"runId" => run}} =
+      Flows.run_now(%{"flowId" => both.flow, "inputs" => %{"number" => 12}})
+
+    await(both.flow, run, &Run.proposal_waits?/1)
+    stop_live(both.flow)
+
+    {:ok, %{"runId" => other_run}} =
+      Flows.run_now(%{"flowId" => other.flow, "inputs" => %{"number" => 12}})
+
+    assert_receive {:flow_held, ^other_run, held}, @wait
+    {Map.put(both, :run, run), Map.put(other, :run, other_run), held}
+  end
+
+  defp decide(both) do
+    assert {:ok, _} =
+             Flows.decide_run(%{
+               "flowId" => both.flow,
+               "runId" => both.run,
+               "nodeId" => both.proposal,
+               "decision" => "approved"
+             })
+  end
+
+  # Kills the flow's Live, and the run it runs with it, waiting until it is gone.
+  defp stop_live(flow) do
+    [{live, _}] = Registry.lookup(Flows.Registry, flow)
+    ref = Process.monitor(live)
+    Process.exit(live, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, _}, @wait
+  end
 
   # A manual trigger feeding a lock on `issue-{{number}}`, then `steps` in a line.
   defp locked(name, steps) do

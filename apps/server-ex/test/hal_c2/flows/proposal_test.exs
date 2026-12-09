@@ -188,7 +188,9 @@ defmodule HalC2.Flows.ProposalTest do
 
     call = fn pid -> assert_receive {:trace, ^pid, :call, {Run, :decided, _}}, @wait end
     for _ <- 1..3, do: call.(waking)
-    call.(watching)
+    # Once as it starts, and once for the note a watch starts with (`{:live, seq}`), so
+    # the call after the patch below is the patch's.
+    for _ <- 1..2, do: call.(watching)
     refute_received {:decided, _, _}
 
     assert {:ok, %{}} = decide(flow, run_id, "approved")

@@ -262,6 +262,17 @@ Feature: Plugins made of flows, and the user's changes to them
       When a run of each for issue 12 arrives together
       Then the second waits until the first is done
 
+    Scenario: Runs that would each wait on the other's key fail the one closing the loop
+      Given two flows taking the keys "a" and "b" in opposite orders
+      When a run of each holds its first key
+      Then the run that would wait on the other fails with "Waiting for a would never end: the run holding it waits for b, which this run holds."
+      And the other run goes on and completes
+
+    Scenario: For each does not run a lock
+      Given a flow with a for-each node
+      When the user sets the for each to run a lock for each item
+      Then the request is refused with "A lock holds for the run; put it before the for each."
+
     Scenario: A filter passes on only what matches
       Given a flow with a filter keeping issues labelled "bug"
       When the flow runs over issues labelled "bug" and "docs"

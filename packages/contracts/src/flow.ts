@@ -224,6 +224,8 @@ export const FlowRunNode = Schema.Struct({
   preview: Schema.optional(Schema.String),
   /** The thread it started, if it started one. */
   threadId: Schema.optional(ThreadId),
+  /** A for each's items' threads, by item number, while their turns go on. */
+  itemThreads: Schema.optional(Schema.Record(Schema.String, ThreadId)),
   counts: Schema.optional(Schema.Record(Schema.String, Schema.Finite)),
   /**
    * What a proposal node proposes, cut to `FLOW_LIMITS.previewBytes`. While the node waits

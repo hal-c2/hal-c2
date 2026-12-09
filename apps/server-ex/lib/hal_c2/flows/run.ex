@@ -135,8 +135,7 @@ defmodule HalC2.Flows.Run do
     case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
       %{"trigger" => %{"nodeId" => fired}} = run ->
         {graph, walk, outputs} = restore(flow_id, run_id)
-        walked = settled(run, graph, outputs, walk)
-        hold_again(flow_id, run_id, graph, walked)
+        walked = hold_again(flow_id, run_id, graph, settled(run, graph, outputs, walk))
         walk_on(flow_id, run_id, graph, {fired, nil}, walked)
 
       _ ->
@@ -167,8 +166,9 @@ defmodule HalC2.Flows.Run do
 
   # What the run's nodes did before it stopped, as a walk.
   defp settled(run, graph, kept, walk) do
-    for {id, %{"status" => status} = entry} <- run["nodes"] || %{},
+    for {id, %{"status" => shown} = entry} <- run["nodes"] || %{},
         Map.has_key?(graph.nodes, id),
+        status = restored(shown, graph.nodes[id], kept[id]),
         status in ~w(completed skipped failed),
         reduce: walk do
       acc ->
@@ -187,17 +187,34 @@ defmodule HalC2.Flows.Run do
     end
   end
 
-  # The keys the run's locks took before it stopped, taken again: a restart let them go.
-  # A lock that finds its key held meanwhile shows waiting, as it did the first time,
-  # and completed again once it holds it.
+  # A lock shown waiting whose output the run kept had completed: it waited to take its
+  # key again (`hold_again/4`) when the MC stopped, and takes it again as before.
+  defp restored("waiting", %{"type" => "lock"}, %{"key" => key}) when is_binary(key),
+    do: "completed"
+
+  defp restored(status, _node, _kept), do: status
+
+  # The keys the run's locks took before it stopped, taken again, in the order the run
+  # took them: a restart let them go. A lock that finds its key held meanwhile shows
+  # waiting, as it did the first time, and completed again once it holds it; one whose
+  # wait would never end (`Nodes.Lock.hold/3`) fails.
   defp hold_again(flow_id, run_id, graph, walked) do
-    for {id, "completed"} <- walked.status,
-        graph.nodes[id]["type"] == "lock",
-        key = walked.outputs[id]["key"],
-        is_binary(key) do
-      Nodes.Lock.hold(key, waiting(flow_id, run_id, id))
-      set_node(flow_id, run_id, id, %{"status" => "completed"})
-    end
+    Enum.reduce(Graph.order(graph), walked, fn id, acc ->
+      with "completed" <- acc.status[id],
+           %{"type" => "lock"} = node <- graph.nodes[id],
+           key when is_binary(key) <- acc.outputs[id]["key"] do
+        case Nodes.Lock.hold(key, waiting(flow_id, run_id, id)) do
+          :ok ->
+            set_node(flow_id, run_id, id, %{"status" => "completed"})
+            acc
+
+          {:error, message} ->
+            fail(flow_id, run_id, node, message, acc)
+        end
+      else
+        _ -> acc
+      end
+    end)
   end
 
   # Shows the node, and its run, waiting on something outside the MC.
@@ -303,6 +320,7 @@ defmodule HalC2.Flows.Run do
       waiting: waiting(flow_id, run_id, id),
       propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
       thread: fn thread_id -> set_node(flow_id, run_id, id, %{"threadId" => thread_id}) end,
+      item_thread: fn n, thread_id -> item_thread(flow_id, run_id, id, n, thread_id) end,
       allowed?: fn permission, name, value ->
         Flows.allowed?(flow_id, id, permission, name, value)
       end,
@@ -457,6 +475,27 @@ defmodule HalC2.Flows.Run do
           fields = %{"status" => "running", "startedAt" => Entities.now()}
           Map.update!(run, "nodes", &Map.update(&1, id, fields, fn e -> Map.merge(e, fields) end))
       end
+    end)
+  end
+
+  # Keeps the thread item `n` of a for each started on its node, under `itemThreads`,
+  # or lets it go (`thread_id` nil) as the item ends: a cancel stops the turns still
+  # going there, and none an item finished.
+  defp item_thread(flow_id, run_id, id, n, thread_id) do
+    update(flow_id, run_id, fn run ->
+      update_in(run, ["nodes", id], fn entry ->
+        entry = entry || %{}
+        threads = entry["itemThreads"] || %{}
+
+        threads =
+          if thread_id,
+            do: Map.put(threads, Integer.to_string(n), thread_id),
+            else: Map.delete(threads, Integer.to_string(n))
+
+        if threads == %{},
+          do: Map.delete(entry, "itemThreads"),
+          else: Map.put(entry, "itemThreads", threads)
+      end)
     end)
   end
 

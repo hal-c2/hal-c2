@@ -41,10 +41,12 @@ defmodule HalC2.FlowsPropTest do
   no item starts twice; and it answers every item's result in the list's order, or
   fails naming the first item in that order that failed.
 
-  The seventh is a lock (`HalC2.Flows.Nodes.Lock`) on two keys, over runs that arrive,
-  end and are killed: no two runs ever hold one key, a run waits only while another
-  holds its key, and a holder that goes, however it goes, lets one run waiting on its
-  key through.
+  The seventh is a lock (`HalC2.Flows.Nodes.Lock`) on three keys, over runs that
+  arrive, take more keys, end and are killed: no two runs ever hold one key, a run waits
+  only while another holds its key, and a holder that goes, however it goes, lets one
+  run waiting on its key through. A run whose wait would close a loop of runs each
+  waiting on the next's key is refused instead, holding what it held, and only then:
+  no loop of waits ever forms.
   """
 
   use ExUnit.Case, async: false
@@ -921,43 +923,50 @@ defmodule HalC2.FlowsPropTest do
              {resize(8, list(boolean())), integer(1, 4), resize(16, list(integer(0, 7)))} do
       HalC2.Prop.put_env(:flow_node_types, [Gate])
 
-      try do
-        items = for {fail, n} <- Enum.with_index(fails, 1), do: %{"n" => n, "fail" => fail}
-        counts = :atomics.new(2, [])
-
-        config = %{
-          "type" => "prop.gate",
-          "limit" => limit,
-          "config" => %{"counts" => counts, "case" => self()}
-        }
-
-        ctx = %{flow_id: "f", run_id: "r", node_id: "each", trigger: nil, waiting: fn -> :ok end}
-        task = Task.async(fn -> Flows.Nodes.ForEach.run(%{"items" => items}, config, ctx) end)
-        {result, started} = each_case(task, length(items), limit, picks, [], [], 0)
-
-        first_fail = Enum.find(items, & &1["fail"])
-        most = :atomics.get(counts, 2)
-
-        broke =
-          if(most <= limit, do: [], else: [{:most, most}]) ++
-            if(length(Enum.uniq(started)) == length(started), do: [], else: [{:twice, started}]) ++
-            case {first_fail, result} do
-              {nil, {:ok, %{"results" => ^items}}} ->
-                if most == min(limit, length(items)), do: [], else: [{:not_used, most}]
-
-              {%{"n" => n}, {:error, message}} ->
-                if message == "Item #{n}: no", do: [], else: [{:error, message}]
-
-              _ ->
-                [{:result, result}]
-            end
-
-        (broke == [])
-        |> when_fail(IO.inspect(%{fails: fails, limit: limit, broke: broke}))
-        |> collect(if(first_fail, do: :failing, else: :all_ok))
-      after
-        HalC2.Prop.stop_services()
+      # An item that brings the case down takes the shell with it but for this.
+      trap_exit do
+        each_property(fails, limit, picks)
       end
+    end
+  end
+
+  defp each_property(fails, limit, picks) do
+    try do
+      items = for {fail, n} <- Enum.with_index(fails, 1), do: %{"n" => n, "fail" => fail}
+      counts = :atomics.new(2, [])
+
+      config = %{
+        "type" => "prop.gate",
+        "limit" => limit,
+        "config" => %{"counts" => counts, "case" => self()}
+      }
+
+      ctx = %{flow_id: "f", run_id: "r", node_id: "each", trigger: nil, waiting: fn -> :ok end}
+      task = Task.async(fn -> Flows.Nodes.ForEach.run(%{"items" => items}, config, ctx) end)
+      {result, started} = each_case(task, length(items), limit, picks, [], [], 0)
+
+      first_fail = Enum.find(items, & &1["fail"])
+      most = :atomics.get(counts, 2)
+
+      broke =
+        if(most <= limit, do: [], else: [{:most, most}]) ++
+          if(length(Enum.uniq(started)) == length(started), do: [], else: [{:twice, started}]) ++
+          case {first_fail, result} do
+            {nil, {:ok, %{"results" => ^items}}} ->
+              if most == min(limit, length(items)), do: [], else: [{:not_used, most}]
+
+            {%{"n" => n}, {:error, message}} ->
+              if message == "Item #{n}: no", do: [], else: [{:error, message}]
+
+            _ ->
+              [{:result, result}]
+          end
+
+      (broke == [])
+      |> when_fail(IO.inspect(%{fails: fails, limit: limit, broke: broke}))
+      |> collect(if(first_fail, do: :failing, else: :all_ok))
+    after
+      HalC2.Prop.stop_services()
     end
   end
 
@@ -986,14 +995,15 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
-  property "a lock never lets two runs of one key through at once",
+  property "a lock lets one run of a key through at a time, and no runs wait in a loop",
     numtests: HalC2.Prop.numtests(100) do
     forall steps <-
              resize(
                30,
                list(
                  frequency([
-                   {3, {:arrive, oneof(~w(a b))}},
+                   {3, {:arrive, oneof(~w(a b c))}},
+                   {3, {:take, integer(0, 5), oneof(~w(a b c))}},
                    {2, {:finish, integer(0, 5)}},
                    {1, {:kill, integer(0, 5)}}
                  ])
@@ -1003,12 +1013,12 @@ defmodule HalC2.FlowsPropTest do
         HalC2.Prop.start_services([{Registry, keys: :unique, name: HalC2.Flows.Locks}])
 
         try do
-          model = %{runs: [], holders: %{}, waiting: %{}}
+          model = %{runs: [], holders: %{}, waits: %{}}
 
           {model, broke} =
             Enum.reduce(steps, {model, []}, fn step, {model, broke} ->
               {model, more} = lock_step(step, model)
-              {model, broke ++ Enum.map(more, &{step, &1})}
+              {model, broke ++ Enum.map(more ++ looped(model), &{step, &1})}
             end)
 
           broke =
@@ -1029,45 +1039,101 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
-  # A run reaching a lock on `key`: it holds it, or waits while another does. A run that
-  # ends, or is killed, lets its key go, and one run waiting on it (any) takes it.
+  # A run reaching a lock on `key` takes it: it holds it, waits while another does, or is
+  # refused when that wait would close a loop. Only a run not waiting goes on to take
+  # another key or end; any run can be killed. A run that goes lets its keys go, and
+  # one run waiting on each (any) takes it.
   defp lock_step({:arrive, key}, model) do
     case_pid = self()
+    pid = spawn(fn -> lock_run(case_pid) end)
+    lock_take(pid, key, %{model | runs: model.runs ++ [pid]})
+  end
 
-    pid =
-      spawn(fn ->
-        Flows.Nodes.Lock.hold(key, fn -> send(case_pid, {:waits, self()}) end)
-        send(case_pid, {:holds, self(), key})
-
-        receive do
-          :finish -> :ok
-        end
-      end)
-
-    model = %{model | runs: model.runs ++ [pid]}
-
-    receive do
-      {:holds, ^pid, ^key} ->
-        broke = if model.holders[key], do: [{:two_hold, key}], else: []
-        {put_in(model, [:holders, key], pid), broke ++ stray(model)}
-
-      {:waits, ^pid} ->
-        broke = if model.holders[key], do: [], else: [{:waits_on_free, key}]
-        waiting = Map.update(model.waiting, key, [pid], &(&1 ++ [pid]))
-        {%{model | waiting: waiting}, broke ++ stray(model)}
-    after
-      10_000 -> {model, [:stalled]}
+  defp lock_step({:take, i, key}, model) do
+    case unblocked(model) do
+      [] -> {model, []}
+      runs -> lock_take(Enum.at(runs, rem(i, length(runs))), key, model)
     end
   end
 
   defp lock_step({how, i}, model) do
-    # Only a run holding its key gets as far as ending; any run can be killed.
-    pick = if how == :finish, do: Map.values(model.holders), else: model.runs
+    pick = if how == :finish, do: unblocked(model), else: model.runs
 
     case pick do
       [] -> {model, []}
       runs -> lock_end(how, Enum.at(runs, rem(i, length(runs))), model)
     end
+  end
+
+  defp unblocked(model), do: Enum.reject(model.runs, &Map.has_key?(model.waits, &1))
+
+  # A run: it takes each key it is sent, saying what came of it, until it ends.
+  defp lock_run(case_pid) do
+    receive do
+      {:take, key} ->
+        case Flows.Nodes.Lock.hold(key, fn -> send(case_pid, {:waits, self(), key}) end) do
+          :ok -> send(case_pid, {:holds, self(), key})
+          {:error, message} -> send(case_pid, {:refused, self(), key, message})
+        end
+
+        lock_run(case_pid)
+
+      :finish ->
+        :ok
+    end
+  end
+
+  defp lock_take(pid, key, model) do
+    send(pid, {:take, key})
+    expected = expect(pid, key, model)
+
+    receive do
+      {:holds, ^pid, ^key} ->
+        {put_in(model, [:holders, key], pid), was(:holds, expected, key) ++ stray()}
+
+      {:waits, ^pid, ^key} ->
+        {put_in(model, [:waits, pid], key), was(:waits, expected, key) ++ stray()}
+
+      {:refused, ^pid, ^key, message} ->
+        named = if message =~ "Waiting for #{key} ", do: [], else: [{:message, message}]
+        {model, was(:refused, expected, key) ++ named ++ stray()}
+    after
+      10_000 -> {model, [:stalled]}
+    end
+  end
+
+  defp was(got, got, _key), do: []
+  defp was(got, expected, key), do: [{got, key, expected}]
+
+  # What taking `key` comes to for `pid`: free or its own, it holds it; held by a run
+  # whose waits lead back to `pid`, it is refused; otherwise it waits.
+  defp expect(pid, key, model) do
+    case model.holders[key] do
+      nil -> :holds
+      ^pid -> :holds
+      holder -> if leads_to?(holder, pid, model, []), do: :refused, else: :waits
+    end
+  end
+
+  # Whether the waits from `from`, each on a key the next run holds, reach `pid`.
+  defp leads_to?(pid, pid, _model, _seen), do: true
+
+  defp leads_to?(from, pid, model, seen) do
+    with key when is_binary(key) <- model.waits[from],
+         false <- key in seen,
+         holder when is_pid(holder) <- model.holders[key] do
+      leads_to?(holder, pid, model, [key | seen])
+    else
+      _ -> false
+    end
+  end
+
+  # The runs whose waits lead back to themselves: a loop that never ends.
+  defp looped(model) do
+    for {pid, key} <- model.waits,
+        holder = model.holders[key],
+        is_pid(holder) and leads_to?(holder, pid, model, [key]),
+        do: {:loop, key}
   end
 
   defp lock_end(how, pid, %{runs: runs} = model) do
@@ -1080,41 +1146,41 @@ defmodule HalC2.FlowsPropTest do
       10_000 -> :stalled
     end
 
-    model = %{
-      model
-      | runs: List.delete(runs, pid),
-        waiting: Map.new(model.waiting, fn {k, ps} -> {k, List.delete(ps, pid)} end)
-    }
+    {gone, holders} = Map.split_with(model.holders, fn {_, holder} -> holder == pid end)
+    model = %{model | runs: List.delete(runs, pid), holders: holders}
+    model = %{model | waits: Map.delete(model.waits, pid)}
 
-    case Enum.find(model.holders, fn {_, holder} -> holder == pid end) do
-      nil ->
-        {model, stray(model)}
+    Enum.reduce(Map.keys(gone), {model, []}, fn key, {model, broke} ->
+      case for({waiter, ^key} <- model.waits, do: waiter) do
+        [] ->
+          {model, broke}
 
-      {key, _} ->
-        model = %{model | holders: Map.delete(model.holders, key)}
+        waiters ->
+          receive do
+            {:holds, next, ^key} ->
+              more = if next in waiters, do: [], else: [{:not_waiting, key}]
 
-        case model.waiting[key] || [] do
-          [] ->
-            {model, stray(model)}
+              model = %{
+                model
+                | waits: Map.delete(model.waits, next),
+                  holders: Map.put(model.holders, key, next)
+              }
 
-          waiters ->
-            receive do
-              {:holds, next, ^key} ->
-                broke = if next in waiters, do: [], else: [{:not_waiting, key}]
-                waiting = Map.put(model.waiting, key, List.delete(waiters, next))
-                model = %{model | waiting: waiting, holders: Map.put(model.holders, key, next)}
-                {model, broke ++ stray(model)}
-            after
-              10_000 -> {model, [{:none_took, key}]}
-            end
-        end
-    end
+              {model, broke ++ more}
+          after
+            10_000 -> {model, broke ++ [{:none_took, key}]}
+          end
+      end
+    end)
+    |> then(fn {model, broke} -> {model, broke ++ stray()} end)
   end
 
-  # A run that says it holds a key when the model has nobody take it: two through at once.
-  defp stray(_model) do
+  # A run that says it holds a key, or was refused one, when the model has nothing come
+  # of it: two through at once, or a refusal out of nowhere.
+  defp stray do
     receive do
       {:holds, _pid, key} -> [{:two_hold, key}]
+      {:refused, _pid, key, _} -> [{:stray_refusal, key}]
     after
       0 -> []
     end
