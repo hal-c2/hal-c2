@@ -126,7 +126,15 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
           {200, [%{"user" => %{"login" => "stranger"}, "body" => "+1", "created_at" => @t1}]},
         "/api/v1/repos/acme/shop/issues/7/timeline" => {200, []},
         "/api/v1/repos/acme/shop/pulls/7/commits" =>
-          {200, [%{"committer" => %{"id" => 3, "login" => "agent"}}]},
+          {200,
+           [
+             %{
+               "committer" => %{"id" => 3, "login" => "agent"},
+               "commit" => %{
+                 "verification" => %{"verified" => true, "signer" => %{"username" => "agent"}}
+               }
+             }
+           ]},
         "/api/v1/users/agent" => {200, %{"id" => 3, "login" => "agent"}}
       },
       overrides
@@ -952,5 +960,35 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
         :error -> Application.delete_env(:hal_c2, key)
       end
     end)
+  end
+
+  test "unsigned or mismatched-signer Forgejo commits are unverified, never the email-linked committer",
+       %{tmp_dir: tmp} do
+    {base, _} =
+      serve(
+        tmp,
+        routes("reviewer", %{
+          "/api/v1/repos/acme/shop/pulls/7/commits" =>
+            {200,
+             [
+               %{
+                 "committer" => %{"id" => 2, "login" => "maint"},
+                 "commit" => %{"verification" => %{"verified" => false}}
+               },
+               %{
+                 "committer" => %{"id" => 2, "login" => "maint"},
+                 "commit" => %{
+                   "verification" => %{
+                     "verified" => true,
+                     "signer" => %{"username" => "stranger"}
+                   }
+                 }
+               }
+             ]}
+        })
+      )
+
+    assert {:ok, %{"committers" => [%{"login" => nil, "unverified" => true}]}} =
+             Forgejo.trust(ctx(base), nil)
   end
 end

@@ -4665,7 +4665,7 @@ defmodule HalC2Plugins.CodeReview do
         suspect = suspects(found, project["host"], bound)
         {reread, rest} = Enum.split_with(settled, &(String.downcase(&1) in suspect))
         again = if rest == [], do: [], else: [Enum.random(rest)]
-        {project["host"], resolve_logins(project, (logins -- settled) ++ reread ++ again)}
+        {project["host"], resolve_logins(project, (logins -- settled) ++ reread ++ again, bound)}
       end)
 
     Map.put(found, :bindings, bindings)
@@ -4705,44 +4705,116 @@ defmodule HalC2Plugins.CodeReview do
       end)
   end
 
-  # Each login is read as entered, and binds only an account of the kind it names
-  # (`of_kind?/2`): a bot by its `name[bot]` login, anyone else by a bare one. A
-  # login held by an account of the other kind binds nothing and is warned of as
-  # one no account holds, with which kind holds it (`"kind"`).
-  defp resolve_logins(project, logins) do
-    Enum.flat_map(logins, fn login ->
+  # Resolves each login in `logins` on `project`'s server:
+  # - An explicit `name[bot]` login binds only a bot.
+  # - A bare login binds a user when one holds it, or a bot (`name[bot]` or a bot
+  #   returned directly for `name`) when no user of that name exists.
+  # - A login already bound to a bot rechecks the bot's login (`name[bot]`, falling
+  #   back to `name` on 404); one bound to a non-bot rechecks `name` directly.
+  # When the host's account read errors, returns `%{"login" => login, "error" => reason}`
+  # so Settings and any blocked review say why the login trusts nobody.
+  defp resolve_logins(project, logins, bound) do
+    Map.new(logins, fn login ->
       key = String.downcase(login)
-
-      ref = %{
-        "projectId" => project["id"],
-        "host" => project["host"],
-        "repository" => project["repository"],
-        "login" => login
-      }
-
-      case Host.pull_request_account(@id, ref) do
-        {:ok, %{"id" => id} = account} when is_binary(id) ->
-          if of_kind?(key, account),
-            do: [{key, Map.take(account, ~w(login id type))}],
-            else: [{key, %{"login" => login, "dead" => true, "kind" => account["type"]}}]
-
-        {:ok, nil} ->
-          [{key, %{"login" => login, "dead" => true}}]
-
-        _ ->
-          []
-      end
+      {key, resolve_login(project, login, bound[key])}
     end)
-    |> Map.new()
   end
 
-  # Whether `account` is of the kind the trusted login `key` names: a bot for a
-  # `name[bot]` login, any other kind for a bare one. Trust goes by the account's id
-  # and kind, so a bot bound from a bare login would be trusted as no one meant.
+  defp resolve_login(project, login, existing) do
+    key = String.downcase(login)
+    explicit_bot? = String.ends_with?(key, "[bot]")
+    bound_id? = is_map(existing) and is_binary(existing["id"])
+    bound_bot? = bound_id? and existing["type"] == "Bot"
+
+    cond do
+      explicit_bot? ->
+        case fetch_account(project, login) do
+          {:ok, %{"id" => id, "type" => "Bot"} = account} when is_binary(id) ->
+            Map.take(account, ~w(login id type))
+
+          {:ok, %{"id" => id} = account} when is_binary(id) ->
+            %{"login" => login, "dead" => true, "kind" => account["type"]}
+
+          {:ok, nil} ->
+            %{"login" => login, "dead" => true}
+
+          {:error, reason} ->
+            %{"login" => login, "error" => message(reason)}
+        end
+
+      bound_bot? ->
+        case fetch_account(project, login <> "[bot]") do
+          {:ok, %{"id" => id, "type" => "Bot"} = account} when is_binary(id) ->
+            Map.take(account, ~w(login id type))
+
+          {:ok, _} ->
+            case fetch_account(project, login) do
+              {:ok, %{"id" => id, "type" => "Bot"} = account} when is_binary(id) ->
+                Map.take(account, ~w(login id type))
+
+              {:ok, _} ->
+                %{"login" => login, "dead" => true}
+
+              {:error, reason} ->
+                %{"login" => login, "error" => message(reason)}
+            end
+
+          {:error, reason} ->
+            %{"login" => login, "error" => message(reason)}
+        end
+
+      bound_id? ->
+        case fetch_account(project, login) do
+          {:ok, %{"id" => id} = account} when is_binary(id) ->
+            Map.take(account, ~w(login id type))
+
+          {:ok, nil} ->
+            %{"login" => login, "dead" => true}
+
+          {:error, reason} ->
+            %{"login" => login, "error" => message(reason)}
+        end
+
+      true ->
+        case fetch_account(project, login) do
+          {:ok, %{"id" => id} = account} when is_binary(id) ->
+            Map.take(account, ~w(login id type))
+
+          {:ok, nil} ->
+            case fetch_account(project, login <> "[bot]") do
+              {:ok, %{"id" => id, "type" => "Bot"} = account} when is_binary(id) ->
+                Map.take(account, ~w(login id type))
+
+              {:ok, _} ->
+                %{"login" => login, "dead" => true}
+
+              {:error, reason} ->
+                %{"login" => login, "error" => message(reason)}
+            end
+
+          {:error, reason} ->
+            %{"login" => login, "error" => message(reason)}
+        end
+    end
+  end
+
+  defp fetch_account(project, login) do
+    Host.pull_request_account(@id, %{
+      "projectId" => project["id"],
+      "host" => project["host"],
+      "repository" => project["repository"],
+      "login" => login
+    })
+  end
+
+  # Whether `account` is allowed for trusted login `key`: an explicit `name[bot]`
+  # login binds only a bot; a bare login may bind either a user or a bot (when no
+  # user of that name exists).
   defp of_kind?(_key, %{"dead" => true}), do: true
+  defp of_kind?(_key, %{"error" => _}), do: true
 
   defp of_kind?(key, account),
-    do: String.ends_with?(key, "[bot]") == (account["type"] == "Bot")
+    do: not String.ends_with?(key, "[bot]") or account["type"] == "Bot"
 
   # Binds what a look read (`bind_logins/3`) for the logins still trusted, and
   # warns of each afresh. A login bound to an account keeps it whoever holds the
@@ -4789,11 +4861,11 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   # What to warn of `login`, bound to `binding`, now that `holder` holds it, or
-  # :unknown when the read says nothing of it: an account of another kind holds a
-  # name of its own, not the one bound.
-  defp warning(%{"dead" => true, "kind" => "Bot"}, _holder, login, server),
+  # :unknown when the read says nothing of it (a transient error while rechecking an
+  # already-bound login, or an account of another kind holding a name of its own).
+  defp warning(%{"error" => reason}, _holder, login, server),
     do:
-      "Trusted login #{login} is a bot's on #{server}, and a login without [bot] trusts only a user. Enter #{login}[bot] to trust the bot."
+      "Trusted login #{login} could not be checked on #{server} (#{reason}), so it trusts nobody there."
 
   defp warning(%{"dead" => true, "kind" => kind}, _holder, login, server) when is_binary(kind),
     do:
@@ -4802,6 +4874,8 @@ defmodule HalC2Plugins.CodeReview do
   defp warning(%{"dead" => true}, _holder, login, server),
     do:
       "Trusted login #{login} names no account on #{server}, so it trusts nobody there. Enter the login of the account you mean to trust."
+
+  defp warning(_binding, %{"error" => _}, _login, _server), do: :unknown
 
   defp warning(binding, holder, _login, _server) do
     cond do
@@ -4886,8 +4960,9 @@ defmodule HalC2Plugins.CodeReview do
   # supplied the head being reviewed — whoever the host links to its commits, or
   # last force-pushed it — whoever opened it. Read afresh from the facts kept, so a
   # change to the trusted logins applies at once.
-  defp untrusted(settings, %{"trust" => %{"author" => %{} = author} = trust}) do
-    settings = on_host(settings, trust["host"])
+  defp untrusted(raw_settings, %{"trust" => %{"author" => %{} = author} = trust}) do
+    settings = on_host(raw_settings, trust["host"])
+    host = trust["host"]
     owner = trust["headOwner"]
     viewer = viewer(trust)
 
@@ -4904,7 +4979,12 @@ defmodule HalC2Plugins.CodeReview do
 
     cond do
       not trusted?(settings, author, viewer) ->
-        "Opened by #{author["login"]}, who is not a member or collaborator of the repository."
+        with_reason(
+          "Opened by #{author["login"]}, who is not a member or collaborator of the repository.",
+          raw_settings,
+          host,
+          author
+        )
 
       trust["isCrossRepository"] == true and not same?(owner, author["login"]) and
           not trusted?(settings, head_owner, viewer) ->
@@ -4913,8 +4993,16 @@ defmodule HalC2Plugins.CodeReview do
       trust["committersComplete"] != true ->
         "Who supplied its commits has not been read in full yet."
 
+      committer != nil and committer["unverified"] == true ->
+        "Its commits have no verified signature, so who supplied them cannot be verified."
+
       committer != nil ->
-        "Its commits were supplied by #{committer["login"] || "someone the host links to no account"}, who is not trusted."
+        with_reason(
+          "Its commits were supplied by #{committer["login"] || "someone the host links to no account"}, who is not trusted.",
+          raw_settings,
+          host,
+          committer
+        )
 
       # A force-push older than the events the host gave, or by an account since
       # deleted: whoever made it is unknown.
@@ -4922,7 +5010,12 @@ defmodule HalC2Plugins.CodeReview do
         "Who last force-pushed it is not known, so neither is who supplied its head."
 
       pusher != nil ->
-        "Its commits were supplied by #{pusher["login"]}, who is not trusted."
+        with_reason(
+          "Its commits were supplied by #{pusher["login"]}, who is not trusted.",
+          raw_settings,
+          host,
+          pusher
+        )
 
       true ->
         nil
@@ -4930,6 +5023,41 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   defp untrusted(_settings, _review), do: "Who opened it has not been read yet."
+
+  defp with_reason(base, settings, host, actor) do
+    case trusted_login_reason(settings, host, actor) do
+      nil -> base
+      why -> "#{base} #{why}"
+    end
+  end
+
+  # Why `actor`, whose login is listed in `settings`'s trusted logins, is not yet
+  # trusted on `host`: its lookup failed or has not run yet, so a blocked review
+  # explains why trust could not be established rather than failing closed silently.
+  defp trusted_login_reason(settings, host, %{"login" => login})
+       when is_binary(login) and is_binary(host) do
+    actor_bare = String.downcase(bare(login))
+    bindings = get_in(settings, ["trustedBindings", host]) || %{}
+
+    Enum.find_value(entered_logins(settings), fn entered ->
+      key = String.downcase(entered)
+
+      if String.downcase(bare(entered)) == actor_bare do
+        case bindings[key] do
+          %{"error" => reason} when is_binary(reason) ->
+            "Trusted login #{entered} could not be checked on #{host} (#{reason})."
+
+          nil ->
+            "Trusted login #{entered} has not been checked on #{host} yet."
+
+          _ ->
+            nil
+        end
+      end
+    end)
+  end
+
+  defp trusted_login_reason(_settings, _host, _actor), do: nil
 
   # The approval the user gave `review`, as the binding it vouches for:
   # `%{"headSha", "baseBranch", "mergeBase"}`, all three read when they approved

@@ -309,6 +309,11 @@ defmodule HalC2.PullRequests.GitHub do
           nodes { commit {
             committer { user { __typename login id } }
             author { user { __typename login id } }
+            signature {
+              isValid
+              wasSignedByGitHub
+              signer { __typename login id }
+            }
           } }
         }
         comments(last: 100) { nodes { author { #{@trust_actor} } authorAssociation body createdAt } }
@@ -2646,24 +2651,27 @@ defmodule HalC2.PullRequests.GitHub do
   # of its own, and one past them keeps no role, which only keeps it untrusted.
   @committer_roles 10
 
-  # The distinct accounts that supplied the head's commits, as GitHub links them
-  # (`trust/2`), each with its standing in the repository, and whether every commit
-  # was read. No `commits` at all reads as none read.
+  # The distinct accounts that supplied the head's commits, each backed by a
+  # GitHub-verified signature (`supplier/1`) and with its standing in the repository,
+  # and whether every commit was read. No `commits` at all reads as none read.
   defp trust_committers(ctx, %{"nodes" => nodes} = commits, author) when is_list(nodes) do
     suppliers =
       nodes
       |> Enum.filter(&is_map/1)
       |> Enum.map(&supplier(get_in(&1, ["commit"]) || %{}))
-      |> Enum.uniq_by(&account_key/1)
+      |> Enum.uniq_by(&supplier_key/1)
 
     committers =
       suppliers
       |> Enum.with_index()
       |> Enum.map(fn
-        {nil, _index} ->
+        {:unverified, _index} ->
+          %{"login" => nil, "unverified" => true}
+
+        {:unlinked, _index} ->
           %{"login" => nil}
 
-        {raw, index} ->
+        {{:verified, raw}, index} ->
           case trust_actor(raw, nil) do
             nil -> %{"login" => nil}
             actor -> if index < @committer_roles, do: standing(actor, ctx, author), else: actor
@@ -2675,23 +2683,50 @@ defmodule HalC2.PullRequests.GitHub do
 
   defp trust_committers(_ctx, _commits, _author), do: {[], false}
 
-  # Who supplied one commit: the account GitHub links to its committer, or, for a
-  # commit GitHub made itself (`web-flow`), the account it links to its author, who
-  # had GitHub make it. Nil when it links the committer to no account: whoever
-  # GitHub links its author to did not commit it.
+  # Who supplied one commit: never an account linked solely by the commit's
+  # self-reported email, which anyone can forge. A commit names a supplier only when
+  # GitHub verified its signature (`signature.isValid`):
+  # - signed with a user's verified key (`signature.signer`), that signer;
+  # - signed by GitHub itself (`signature.wasSignedByGitHub`), the authenticated
+  #   account GitHub created it for (`author.user` for `web-flow`, else
+  #   `committer.user`), or `:unlinked` when no account is linked.
+  # Any unsigned or unverified commit returns `:unverified` so the caller fails closed.
   defp supplier(commit) do
-    committer = get_in(commit, ["committer", "user"])
+    case commit["signature"] do
+      %{"isValid" => true} = sig ->
+        signer = sig["signer"]
 
-    cond do
-      not is_map(committer) -> nil
-      same_login?(committer["login"], "web-flow") -> get_in(commit, ["author", "user"])
-      true -> committer
+        cond do
+          is_map(signer) and not same_login?(signer["login"], "web-flow") ->
+            {:verified, signer}
+
+          sig["wasSignedByGitHub"] == true ->
+            committer = get_in(commit, ["committer", "user"])
+
+            actor =
+              cond do
+                not is_map(committer) -> nil
+                same_login?(committer["login"], "web-flow") -> get_in(commit, ["author", "user"])
+                true -> committer
+              end
+
+            if is_map(actor), do: {:verified, actor}, else: :unlinked
+
+          true ->
+            :unverified
+        end
+
+      _ ->
+        :unverified
     end
   end
 
+  defp supplier_key(:unverified), do: :unverified
+  defp supplier_key(:unlinked), do: :unlinked
+  defp supplier_key({:verified, raw}), do: {:verified, account_key(raw)}
+
   # One account, told apart from another that shares its login: its kind and its
   # immutable id where GitHub gave one, else its login.
-  defp account_key(nil), do: nil
   defp account_key(raw), do: {raw["__typename"], raw["id"] || String.downcase(raw["login"] || "")}
 
   # The same account as `author`, by id where both have one, else by kind and login.

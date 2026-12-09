@@ -3310,17 +3310,24 @@ defmodule HalC2.CodeReviewPropTest do
                   "commits" => %{
                     "pageInfo" => %{"hasNextPage" => false},
                     "nodes" => [
-                      %{
-                        "commit" => %{
-                          "committer" => %{
-                            "user" =>
-                              if(world.prs[key].supplied,
-                                do: author,
-                                else: account("User", "stranger")
-                              )
+                      (
+                        signer =
+                          if(world.prs[key].supplied,
+                            do: author,
+                            else: account("User", "stranger")
+                          )
+
+                        %{
+                          "commit" => %{
+                            "committer" => %{"user" => signer},
+                            "signature" => %{
+                              "isValid" => true,
+                              "wasSignedByGitHub" => false,
+                              "signer" => signer
+                            }
                           }
                         }
-                      }
+                      )
                     ]
                   },
                   "comments" => %{"nodes" => comments(world.prs[key].comment, hubot(world))},

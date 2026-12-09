@@ -576,8 +576,8 @@ defmodule HalC2.PullRequests.Forgejo do
 
       committers =
         commits
-        |> Enum.map(&(as_actor.(&1["committer"]) || %{"login" => nil}))
-        |> Enum.uniq_by(&(&1["id"] || &1["login"]))
+        |> Enum.map(&verified_committer(&1, as_actor))
+        |> Enum.uniq_by(&committer_key/1)
 
       {:ok,
        %{
@@ -608,6 +608,46 @@ defmodule HalC2.PullRequests.Forgejo do
        }}
     end
   end
+
+  # Who supplied one Forgejo commit: only when Forgejo verified its signature
+  # (`commit.verification.verified`), never from an email-linked committer alone.
+  # When `verification.signer.username` names the signing account, it must match
+  # the committer (or author) user object so the immutable id belongs to the signer.
+  defp verified_committer(commit, as_actor) when is_map(commit) do
+    case get_in(commit, ["commit", "verification"]) do
+      %{"verified" => true} = verification ->
+        signer = trimmed(get_in(verification, ["signer", "username"]))
+        committer = as_actor.(commit["committer"])
+        author = as_actor.(commit["author"])
+
+        cond do
+          is_binary(signer) ->
+            cond do
+              committer && down(committer["login"] || "") == down(signer) -> committer
+              author && down(author["login"] || "") == down(signer) -> author
+              true -> %{"login" => nil, "unverified" => true}
+            end
+
+          committer != nil ->
+            committer
+
+          author != nil ->
+            author
+
+          true ->
+            %{"login" => nil}
+        end
+
+      _ ->
+        %{"login" => nil, "unverified" => true}
+    end
+  end
+
+  defp verified_committer(_commit, _as_actor), do: %{"login" => nil, "unverified" => true}
+
+  defp committer_key(%{"id" => id}) when is_binary(id), do: {:id, id}
+  defp committer_key(%{"login" => nil, "unverified" => true}), do: :unverified
+  defp committer_key(%{"login" => login}), do: {:login, login}
 
   # The newest matching timeline event's actor with its `createdAt`; the others at
   # that second by someone else are `tied`, as GitHub's are. Nil when none matches.

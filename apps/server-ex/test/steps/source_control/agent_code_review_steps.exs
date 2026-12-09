@@ -392,9 +392,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     trusted_warning(context, login, "names no account")
   end
 
-  step "the settings of {string} say the trusted login {string} is a bot's",
+  step "the settings of {string} say the trusted login {string} could not be checked",
        %{args: [@id, login]} = context do
-    trusted_warning(context, login, "is a bot's")
+    trusted_warning(context, login, "could not be checked")
   end
 
   step "the settings of {string} warn of no trusted login", %{args: [@id]} = context do
@@ -414,14 +414,37 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> refresh()
   end
 
-  # The login is a bot's on GitHub, entered without its `[bot]`.
-  step "{string} watches {string} automatically and trusts {string}, a bot's login",
+  # GitHub's users endpoint errors when checking this login.
+  step "{string} watches {string} automatically and trusts {string}, whose account cannot be read",
        %{args: [@id, repo, login]} = context do
     context
     |> World.cli_rules([
       %{
         "args" => ["users/#{login}"],
-        "stdout" => %{"login" => login <> "[bot]", "node_id" => "id-#{login}", "type" => "Bot"}
+        "stderr" => "gh: Internal Server Error (HTTP 500)\n",
+        "exit" => 1
+      }
+    ])
+    |> save(%{"repositories" => [repo], "activation" => "automatic", "trustedLogins" => [login]})
+    |> refresh()
+  end
+
+  # The login is a bot's on GitHub: `users/<bare>` returns 404 while
+  # `users/<bare>%5Bbot%5D` returns the Bot account.
+  step "{string} watches {string} automatically and trusts {string}, a bot's login",
+       %{args: [@id, repo, login]} = context do
+    bare = String.trim_trailing(login, "[bot]")
+
+    context
+    |> World.cli_rules([
+      %{
+        "args" => ["users/#{bare}%5Bbot%5D"],
+        "stdout" => %{"login" => bare <> "[bot]", "node_id" => "id-#{bare}", "type" => "Bot"}
+      },
+      %{
+        "args" => ["users/#{bare}"],
+        "stderr" => "gh: Not Found (HTTP 404)\n",
+        "exit" => 1
       }
     ])
     |> save(%{"repositories" => [repo], "activation" => "automatic", "trustedLogins" => [login]})
@@ -431,6 +454,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # GitHub says the login's own account, by the id the trust reads give it, holds it.
   step "the login {string} is its account's again", %{args: [login]} = context do
     holds(context, login)
+  end
+
+  step "no account holds the login {string}", %{args: [login]} = context do
+    World.cli_rules(context, [
+      %{"args" => ["users/#{login}"], "stderr" => "gh: Not Found (HTTP 404)\n", "exit" => 1}
+    ])
   end
 
   step "an account takes the login {string}", %{args: [login]} = context do
@@ -458,6 +487,13 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
        %{args: [number, supplier, _repo]} = context do
     context
     |> open(number, %{"committers" => [supplier]})
+    |> refresh()
+  end
+
+  step "\#{int}, whose commits have no verified signature even though their email links to its author, is opened on {string}",
+       %{args: [number, _repo]} = context do
+    context
+    |> open(number, %{"unsignedCommits" => true})
     |> refresh()
   end
 
@@ -586,6 +622,18 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   # The pull request's head moves on the host while the list still shows the one before.
   step "\#{int} is pushed again before {string} lists it", %{args: [number, @id]} = context do
     push_head(context, number, %{"src/limits.ts" => @limits <> "export const later = 1;\n"})
+    context
+  end
+
+  # The base branch on the host is rewritten under the pull request's approved head
+  # commit before the checkout fetches it.
+  step "the base of \#{int} is rewritten before {string} lists it",
+       %{args: [_number, @id]} = context do
+    source = base_checkout(context)
+    File.write!(Path.join(source, "README.md"), "# rewritten base\n")
+    World.git!(source, ["add", "README.md"])
+    World.git!(source, ["commit", "--amend", "--no-edit", "-q"])
+    World.git!(source, ["push", "-q", "--force", "origin", "HEAD:refs/heads/main"])
     context
   end
 
@@ -3846,9 +3894,41 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         )
 
     committers =
-      Enum.map(pr["committers"] || [pr["author"]["login"]], fn login ->
-        %{"commit" => %{"committer" => %{"user" => account(pr, "User", login)}}}
-      end)
+      if pr["unsignedCommits"] == true do
+        [%{"commit" => %{"committer" => %{"user" => author}, "author" => %{"user" => author}}}]
+      else
+        Enum.map(pr["committers"] || [pr["author"]["login"]], fn login ->
+          actor =
+            if login == pr["author"]["login"],
+              do: author,
+              else: account(pr, "User", login)
+
+          if actor["__typename"] == "Bot" do
+            %{
+              "commit" => %{
+                "committer" => %{"user" => account(pr, "User", "web-flow")},
+                "author" => %{"user" => actor},
+                "signature" => %{
+                  "isValid" => true,
+                  "wasSignedByGitHub" => true,
+                  "signer" => nil
+                }
+              }
+            }
+          else
+            %{
+              "commit" => %{
+                "committer" => %{"user" => actor},
+                "signature" => %{
+                  "isValid" => true,
+                  "wasSignedByGitHub" => false,
+                  "signer" => actor
+                }
+              }
+            }
+          end
+        end)
+      end
 
     [
       %{

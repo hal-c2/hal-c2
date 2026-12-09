@@ -303,7 +303,18 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
       "#{base}/pulls/7/commits" => fn _conn ->
         author = Agent.get(pr, & &1.author)
         user = %{"login" => author}
-        {200, [%{"sha" => Agent.get(pr, & &1.head), "author" => user, "committer" => user}]}
+
+        {200,
+         [
+           %{
+             "sha" => Agent.get(pr, & &1.head),
+             "author" => user,
+             "committer" => user,
+             "commit" => %{
+               "verification" => %{"verified" => true, "signer" => %{"username" => author}}
+             }
+           }
+         ]}
       end,
       "#{base}/issues/7/comments" => {200, []},
       "#{base}/issues/7/timeline" => {200, []},

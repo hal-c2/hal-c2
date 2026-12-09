@@ -194,11 +194,17 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     refute trust["labeled"]["tied"]
   end
 
-  # Synthetic: who supplied the head, from the accounts GitHub links to its commits
-  # and its last force-push, each with its immutable id and standing. A commit
-  # GitHub links to no account names no one.
+  # Synthetic: who supplied the head, from the verified signatures on its commits
+  # and its last force-push, each with its immutable id and standing. A GitHub-signed
+  # commit linked to no account names no one; an unsigned commit is unverified.
   test "who supplied the head: its committers and its last force-pusher", context do
     user = fn login, id -> %{"__typename" => "User", "login" => login, "id" => id} end
+
+    signed = fn signer ->
+      %{"isValid" => true, "wasSignedByGitHub" => false, "signer" => signer}
+    end
+
+    gh_signed = %{"isValid" => true, "wasSignedByGitHub" => true, "signer" => nil}
 
     edit = fn answer ->
       answer
@@ -207,13 +213,29 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
         %{
           "pageInfo" => %{"hasNextPage" => true},
           "nodes" => [
-            %{"commit" => %{"committer" => %{"user" => user.("olafura", "U_1")}}},
-            %{"commit" => %{"committer" => %{"user" => user.("stranger", "U_2")}}},
-            %{"commit" => %{"committer" => %{"user" => nil}}},
+            %{
+              "commit" => %{
+                "committer" => %{"user" => user.("olafura", "U_1")},
+                "signature" => signed.(user.("olafura", "U_1"))
+              }
+            },
+            %{
+              "commit" => %{
+                "committer" => %{"user" => user.("stranger", "U_2")},
+                "signature" => signed.(user.("stranger", "U_2"))
+              }
+            },
+            %{
+              "commit" => %{
+                "committer" => %{"user" => nil},
+                "signature" => gh_signed
+              }
+            },
             %{
               "commit" => %{
                 "committer" => %{"user" => user.("web-flow", "U_3")},
-                "author" => %{"user" => user.("olafura", "U_1")}
+                "author" => %{"user" => user.("olafura", "U_1")},
+                "signature" => gh_signed
               }
             }
           ]
@@ -421,8 +443,8 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     assert %{"login" => "MikeMcC399", "id" => "id-MikeMcC399", "role" => nil} = trust["labeled"]
   end
 
-  # Synthetic: GitHub links a commit's author to a member, but its committer to no
-  # account. Whoever committed it is unknown, never the linked author.
+  # Synthetic: GitHub signed a commit whose author links to a member, but whose
+  # committer links to no account. Whoever committed it is unknown, never the author.
   test "an unlinked committer is no one, whoever its author is linked to", context do
     edit = fn answer ->
       put_in(answer, ["data", "repository", "pullRequest", "commits"], %{
@@ -433,7 +455,8 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
               "committer" => %{"user" => nil},
               "author" => %{
                 "user" => %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
-              }
+              },
+              "signature" => %{"isValid" => true, "wasSignedByGitHub" => true, "signer" => nil}
             }
           }
         ]
@@ -443,6 +466,105 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
     assert trust["committers"] == [%{"login" => nil}]
     assert trust["committersComplete"] == true
+  end
+
+  # Synthetic (#2094): a stranger can set any member's email (or noreply@github.com
+  # for web-flow) on an unsigned commit so GitHub links committer/author to a member.
+  # Without a verified signature, the supplier must be unverified, never the member.
+  test "unsigned or invalidly signed email-linked commits are unverified, never the member",
+       context do
+    member = %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
+    web_flow = %{"__typename" => "User", "login" => "web-flow", "id" => "U_3"}
+
+    edit = fn answer ->
+      put_in(answer, ["data", "repository", "pullRequest", "commits"], %{
+        "pageInfo" => %{"hasNextPage" => false},
+        "nodes" => [
+          %{
+            "commit" => %{
+              "committer" => %{"user" => member},
+              "author" => %{"user" => member},
+              "signature" => nil
+            }
+          },
+          %{
+            "commit" => %{
+              "committer" => %{"user" => web_flow},
+              "author" => %{"user" => member},
+              "signature" => %{
+                "isValid" => false,
+                "wasSignedByGitHub" => false,
+                "signer" => member
+              }
+            }
+          }
+        ]
+      })
+    end
+
+    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
+    assert trust["committers"] == [%{"login" => nil, "unverified" => true}]
+    assert trust["committersComplete"] == true
+  end
+
+  # Synthetic (#2094): a commit signed by a stranger whose commit email links to a
+  # member names the verified signer (the stranger), never the email-linked member.
+  test "a commit signed by a stranger with a member's email names the signer", context do
+    member = %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
+    stranger = %{"__typename" => "User", "login" => "stranger", "id" => "U_2"}
+
+    edit = fn answer ->
+      put_in(answer, ["data", "repository", "pullRequest", "commits"], %{
+        "pageInfo" => %{"hasNextPage" => false},
+        "nodes" => [
+          %{
+            "commit" => %{
+              "committer" => %{"user" => member},
+              "author" => %{"user" => member},
+              "signature" => %{
+                "isValid" => true,
+                "wasSignedByGitHub" => false,
+                "signer" => stranger
+              }
+            }
+          }
+        ]
+      })
+    end
+
+    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"stranger" => "read"}, edit)
+    assert [%{"login" => "stranger", "id" => "U_2", "role" => "read"}] = trust["committers"]
+  end
+
+  # Synthetic (#2094): a GitHub-signed bot commit (such as Dependabot) attributes
+  # the commit to the authenticated bot author.
+  test "a GitHub-signed bot commit names the bot author", context do
+    bot = %{"__typename" => "Bot", "login" => "dependabot", "id" => "B_1"}
+    web_flow = %{"__typename" => "User", "login" => "web-flow", "id" => "U_3"}
+
+    edit = fn answer ->
+      put_in(answer, ["data", "repository", "pullRequest", "commits"], %{
+        "pageInfo" => %{"hasNextPage" => false},
+        "nodes" => [
+          %{
+            "commit" => %{
+              "committer" => %{"user" => web_flow},
+              "author" => %{"user" => bot},
+              "signature" => %{
+                "isValid" => true,
+                "wasSignedByGitHub" => true,
+                "signer" => nil
+              }
+            }
+          }
+        ]
+      })
+    end
+
+    trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
+
+    assert [%{"login" => "dependabot", "id" => "B_1", "type" => "Bot", "isBot" => true}] =
+             trust["committers"]
   end
 
   # Synthetic: a hundred later label events push the last force-push out of the page

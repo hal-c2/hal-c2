@@ -1989,7 +1989,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
                   },
                   "commits" => %{
                     "pageInfo" => %{"hasNextPage" => false},
-                    "nodes" => [%{"commit" => %{"committer" => %{"user" => author}}}]
+                    "nodes" => [
+                      %{
+                        "commit" => %{
+                          "committer" => %{"user" => author},
+                          "signature" => %{
+                            "isValid" => true,
+                            "wasSignedByGitHub" => false,
+                            "signer" => author
+                          }
+                        }
+                      }
+                    ]
                   },
                   "comments" => %{"nodes" => []},
                   "timelineItems" => %{"nodes" => []}
