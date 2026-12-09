@@ -8,6 +8,10 @@ defmodule HalC2.AuthTest do
 
   @moduletag :tmp_dir
 
+  # How long a test waits for a message another process sends it. The message is the
+  # receipt; the bound only ends a failing run, so a loaded CI runner does not fail it.
+  @wait 5_000
+
   # The MC's home sits beside the test's files: what is inside it no client may write.
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, Path.join(dir, "mc"))
@@ -161,7 +165,7 @@ defmodule HalC2.AuthTest do
     connect_socket(id)
 
     assert HalC2.Auth.revoke_session(path, id)
-    assert_receive {:socket, {:hal_c2_session_revoked, ^id}}
+    assert_receive {:socket, {:hal_c2_session_revoked, ^id}}, @wait
   end
 
   # The CLI revokes from another VM, where no close message can reach the
@@ -676,10 +680,11 @@ defmodule HalC2.AuthTest do
 
     assert HalC2.Auth.session("dev-token-a") == :error
     assert HalC2.Auth.take_ticket(old_ticket) == :error
-    assert_receive {:socket, {:hal_c2_session_revoked, ^old_id}}
+    assert_receive {:socket, {:hal_c2_session_revoked, ^old_id}}, @wait
 
     assert_receive {:hal_c2_auth_access,
-                    %{"type" => "clientRemoved", "payload" => %{"sessionId" => ^old_id}}}
+                    %{"type" => "clientRemoved", "payload" => %{"sessionId" => ^old_id}}},
+                   @wait
 
     assert {:ok, %{id: new_id}} = HalC2.Auth.session("dev-token-b")
     {:ok, new_ticket, _} = HalC2.Auth.issue_ticket("dev-token-b")
@@ -689,10 +694,11 @@ defmodule HalC2.AuthTest do
 
     assert HalC2.Auth.session("dev-token-b") == :error
     assert HalC2.Auth.take_ticket(new_ticket) == :error
-    assert_receive {:socket, {:hal_c2_session_revoked, ^new_id}}
+    assert_receive {:socket, {:hal_c2_session_revoked, ^new_id}}, @wait
 
     assert_receive {:hal_c2_auth_access,
-                    %{"type" => "clientRemoved", "payload" => %{"sessionId" => ^new_id}}}
+                    %{"type" => "clientRemoved", "payload" => %{"sessionId" => ^new_id}}},
+                   @wait
   end
 
   test "a non-development start removes a seeded dev credential" do
@@ -722,7 +728,7 @@ defmodule HalC2.AuthTest do
     server = Process.whereis(HalC2.Auth)
     ref = Process.monitor(server)
     Process.exit(server, :kill)
-    assert_receive {:DOWN, ^ref, _, _, _}
+    assert_receive {:DOWN, ^ref, _, _, _}, @wait
     :sys.get_state(HalC2.Auth.Supervisor)
     :sys.get_state(HalC2.Auth)
   end
@@ -738,7 +744,7 @@ defmodule HalC2.AuthTest do
         receive do: (message -> send(test, {:socket, message}))
       end)
 
-    assert_receive {:socket_ready, ^pid}
+    assert_receive {:socket_ready, ^pid}, @wait
   end
 
   # A socket opened with a ticket from a session paired with `scopes`, and that session's id.
