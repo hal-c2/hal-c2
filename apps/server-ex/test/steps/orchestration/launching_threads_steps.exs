@@ -453,7 +453,7 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
     assert String.starts_with?(
              attachment["id"],
-             String.replace(World.thread_id(context, "new"), ~r/[^a-zA-Z0-9_-]/, "-")
+             HalC2.Attachments.thread_segment(World.thread_id(context, "new")) <> "-"
            )
 
     assert File.read!(HalC2.Attachments.path(attachment)) == @png

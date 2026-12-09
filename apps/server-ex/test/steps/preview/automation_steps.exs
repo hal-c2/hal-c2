@@ -985,7 +985,12 @@ defmodule HalC2.Steps.Preview.Automation do
 
   step "the recording is attached to the thread", context do
     assert {:ok, %{"id" => id} = recording} = context.result
-    assert String.starts_with?(id, "th-agent-")
+
+    assert String.starts_with?(
+             id,
+             HalC2.Attachments.thread_segment(caller(context).thread_id) <> "-"
+           )
+
     assert recording["fileName"] == "recording.webm"
     refute Map.has_key?(recording, "uploadedAttachmentId")
     context
