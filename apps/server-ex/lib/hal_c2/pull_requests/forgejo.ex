@@ -582,7 +582,8 @@ defmodule HalC2.PullRequests.Forgejo do
       # its owner is gone.
       pushers =
         cond do
-          is_map(head_repo) and is_map(base_repo) and head_repo["id"] == base_repo["id"] ->
+          is_map(head_repo) and is_map(base_repo) and head_repo["id"] != nil and
+              head_repo["id"] == base_repo["id"] ->
             :writers
 
           actor = is_map(head_repo) && as_actor.(head_repo["owner"]) ->
