@@ -238,10 +238,13 @@ defmodule HalC2.Flows.Run do
     end
   end
 
-  # Cuts off the completed nodes below `id`, through the completed nodes there.
+  # Cuts off the completed nodes below `id`, through the completed nodes there, along
+  # the edges that carried a value (`supplied?/3`): a node fed only past a branch
+  # `id` did not take used nothing from it.
   defp cut_below(graph, id, acc) do
-    for {_, %{"from" => %{"nodeId" => ^id}, "to" => %{"nodeId" => next}}} <- graph.edges,
+    for {_, %{"from" => %{"nodeId" => ^id} = from, "to" => %{"nodeId" => next}}} <- graph.edges,
         acc.status[next] == "completed",
+        supplied?(acc, graph, from),
         reduce: acc do
       acc ->
         if MapSet.member?(acc.cut, next),
@@ -333,12 +336,17 @@ defmodule HalC2.Flows.Run do
   defp fed?(edges, port), do: Enum.any?(edges, &(&1["to"]["port"] == port))
 
   # An output feeds its edges once its node completed, and was not cut off below a
-  # lock a resumed run lost (`hold_again/4`); a branching node's, once it completed
-  # with a value on that output.
-  defp fed_by?(acc, graph, %{"nodeId" => from, "port" => port}) do
+  # lock a resumed run lost (`hold_again/4`), if it carried a value (`supplied?/3`).
+  defp fed_by?(acc, graph, %{"nodeId" => from} = output) do
     acc.status[from] == "completed" and not MapSet.member?(acc.cut, from) and
-      (Map.has_key?(acc.outputs[from] || %{}, port) or
-         not NodeTypes.branches?(graph.nodes[from]["type"]))
+      supplied?(acc, graph, output)
+  end
+
+  # Whether a node's output carried a value: a branching node's only on the branches it
+  # took, every other node's on all of them.
+  defp supplied?(acc, graph, %{"nodeId" => from, "port" => port}) do
+    Map.has_key?(acc.outputs[from] || %{}, port) or
+      not NodeTypes.branches?(graph.nodes[from]["type"])
   end
 
   defp run_node(flow_id, run_id, graph, node, spec, inputs, payload, acc) do

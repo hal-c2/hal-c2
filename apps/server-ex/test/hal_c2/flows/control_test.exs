@@ -380,6 +380,78 @@ defmodule HalC2.Flows.ControlTest do
       refute_received {:flow_held, ^run, _}
     end
 
+    # Regression guard: the cut below a lock a resumed run lost went along every edge,
+    # so a node fed only past a branch it did not take was cut off too, and a step
+    # below that node was skipped although nothing it had came from the lock.
+    test "what a lost lock let through is cut off only along the branches it took" do
+      Application.put_env(:hal_c2, :flow_test_hold, self())
+      {:ok, %{"id" => flow}} = Flows.create("Branches")
+      trigger = node(flow, "trigger.manual", %{}, 0)
+      first = node(flow, "lock", %{"key" => "first-{{number}}"}, 1)
+      second = node(flow, "lock", %{"key" => "second-{{number}}"}, 2)
+      rejected = node(flow, "proposal", %{}, 3)
+      template = node(flow, "text.template", %{"template" => "Fix {{number}}"}, 4)
+      waits = node(flow, "proposal", %{}, 5)
+      step = node(flow, "test.hold", %{}, 6)
+      # Past the branch the proposal took, which the cut goes along.
+      went = node(flow, "text.template", %{"template" => "Not {{number}}"}, 4)
+      below = node(flow, "text.template", %{"template" => "{{text}}"}, 7)
+      wire(flow, trigger, "event", first, "value")
+      wire(flow, first, "value", second, "value")
+      wire(flow, second, "value", rejected, "value")
+      wire(flow, rejected, "rejected", went, "variables")
+      wire(flow, went, "text", below, "variables")
+      # The template is fed by the trigger, and past the rejected proposal's approval.
+      wire(flow, rejected, "approved", template, "variables")
+      wire(flow, trigger, "event", template, "variables")
+      wire(flow, trigger, "event", waits, "value")
+      wire(flow, template, "text", step, "value")
+
+      {:ok, %{"runId" => run}} =
+        Flows.run_now(%{"flowId" => flow, "inputs" => %{"number" => 12}})
+
+      await(flow, run, &Run.proposal_waits?/1)
+
+      assert {:ok, _} =
+               Flows.decide_run(%{
+                 "flowId" => flow,
+                 "runId" => run,
+                 "nodeId" => rejected,
+                 "decision" => "rejected"
+               })
+
+      await(flow, run, &(&1["nodes"][waits]["status"] == "waiting" and Run.proposal_waits?(&1)))
+      stop_live(flow)
+
+      # The second key cannot be taken again, as in the tests above.
+      giver = holding(["first-12"])
+      other = holding(["second-12"])
+      take(other, "first-12")
+      assert_receive {:waiting, ^other}, @wait
+      send(giver, {:give_up, "first-12"})
+      assert_receive {:gave_up, ^giver}, @wait
+      Live.ensure(flow)
+
+      await(flow, run, &(&1["nodes"][second]["status"] == "failed" and Run.proposal_waits?(&1)))
+
+      # Restarted again, so the cut is made once more from the failed lock.
+      stop_live(flow)
+      for pid <- [giver, other], do: Process.exit(pid, :kill)
+      decide(%{flow: flow, run: run, proposal: waits})
+
+      assert_receive {:flow_held, ^run, held}, @wait
+      send(held, :let_go)
+
+      ended = await(flow, run, &(&1["status"] in ~w(completed failed)))
+      assert ended["status"] == "failed"
+      assert ended["nodes"][second]["status"] == "failed"
+      assert ended["nodes"][rejected]["status"] == "completed"
+      assert ended["nodes"][template]["status"] == "completed"
+      assert ended["nodes"][step]["status"] == "completed"
+      assert ended["nodes"][went]["status"] == "completed"
+      assert ended["nodes"][below]["status"] == "skipped"
+    end
+
     # Regression guard: a resumed run took its keys again in the order its receipt's map
     # held them, so a run that took them in the flow's order waited on it, each holding
     # what the other wanted.

@@ -38,7 +38,9 @@ defmodule HalC2.FlowsPropTest do
   locks in a line let a template through to a probe that waits below it; a resume that
   cannot take the second lock's key again fails it, and from then on, over any more
   restarts, what it let through stays completed but feeds nothing: the probe below it
-  never runs, and the run ends failed.
+  never runs, and the run ends failed. The cut goes only along the branches taken: a
+  filter below the second lock keeps nothing, and a template fed by the trigger and
+  past that filter feeds a probe that runs either way.
 
   The sixth is a for each (`HalC2.Flows.Nodes.ForEach`) whose items are let go in any
   order: no more than its limit are ever going at once, and as many as it allows are;
@@ -679,9 +681,15 @@ defmodule HalC2.FlowsPropTest do
 
           {status, decided, expected} =
             cond do
-              decision == :cancelled -> {"cancelled", nil, []}
-              lost -> {"failed", decision, [{decision, @event}]}
-              true -> {"completed", decision, [{decision, @event}, {"below", "Fix 12"}]}
+              decision == :cancelled ->
+                {"cancelled", nil, []}
+
+              lost ->
+                {"failed", decision, [{decision, @event}, {"beside", "Beside 12"}]}
+
+              true ->
+                {"completed", decision,
+                 [{decision, @event}, {"below", "Fix 12"}, {"beside", "Beside 12"}]}
             end
 
           broke =
@@ -709,9 +717,11 @@ defmodule HalC2.FlowsPropTest do
 
   # A flow that is on: a manual trigger feeds a proposal whose "approved" and "rejected"
   # outputs each feed a probe, and, beside it, two locks in a line, on "prop-first-12"
-  # and "prop-second-12", then a template and a probe "below". The run, waiting on the
-  # proposal, has gone through the locks and the template, and the probe below waits
-  # its turn after the proposal: the run's order goes by place.
+  # and "prop-second-12", then a template and a probe "below". Below the second lock a
+  # filter keeps nothing; a template fed by the trigger and past that filter feeds a
+  # probe "beside". The run, waiting on the proposal, has gone through the locks, the
+  # filter and the templates, and the probes below wait their turn after the proposal:
+  # the run's order goes by place.
   defp proposal_run do
     {:ok, %{"id" => flow_id}} = Flows.create("Proposal")
 
@@ -742,6 +752,9 @@ defmodule HalC2.FlowsPropTest do
     template = add.("text.template", %{"template" => "Fix {{n}}"}, 3)
     proposal = add.("proposal", %{"text" => "Close issue 12"}, 4)
     below = add.("prop.probe", %{"branch" => "below"}, 6)
+    filter = add.("filter", %{"field" => "nothing"}, 3)
+    beside = add.("text.template", %{"template" => "Beside {{n}}"}, 3)
+    beside_probe = add.("prop.probe", %{"branch" => "beside"}, 7)
 
     for {branch, port} <- [{"approved", "approved"}, {"rejected", "rejected"}],
         probe = add.("prop.probe", %{"branch" => branch}, 5),
@@ -752,6 +765,10 @@ defmodule HalC2.FlowsPropTest do
     wire.(first, "value", second, "value")
     wire.(second, "value", template, "variables")
     wire.(template, "text", below, "value")
+    wire.(second, "value", filter, "value")
+    wire.(filter, "kept", beside, "variables")
+    wire.(trigger, "event", beside, "variables")
+    wire.(beside, "text", beside_probe, "value")
 
     {:ok, _} = Flows.set_enabled(flow_id, true)
     {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => @event})
