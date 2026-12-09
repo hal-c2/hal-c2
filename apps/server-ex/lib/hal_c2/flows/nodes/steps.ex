@@ -153,7 +153,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
           {:ok, _} ->
             ctx.thread.(thread_id)
             ctx.waiting.()
-            thread_id |> await(message_id) |> fits(thread_id, fields, ctx, 1)
+            thread_id |> __MODULE__.await(message_id, @recheck) |> fits(thread_id, fields, ctx, 1)
 
           {:error, message} when is_binary(message) ->
             {:error, message}
@@ -214,10 +214,19 @@ defmodule HalC2.Flows.Nodes.AgentRun do
           })
 
         case sent do
-          {:ok, _} -> thread_id |> await(message_id) |> fits(thread_id, fields, ctx, try + 1)
-          {:error, %{"message" => message}} -> {:error, message}
-          {:error, message} when is_binary(message) -> {:error, message}
-          other -> {:error, "The report did not go back to the agent: #{inspect(other)}"}
+          {:ok, _} ->
+            thread_id
+            |> __MODULE__.await(message_id, @recheck)
+            |> fits(thread_id, fields, ctx, try + 1)
+
+          {:error, %{"message" => message}} ->
+            {:error, message}
+
+          {:error, message} when is_binary(message) ->
+            {:error, message}
+
+          other ->
+            {:error, "The report did not go back to the agent: #{inspect(other)}"}
         end
     end
   end
@@ -280,11 +289,14 @@ defmodule HalC2.Flows.Nodes.AgentRun do
     :ok
   end
 
-  # Waits for the turn `message_id` started to end, as the thread's stream says. Each
-  # wait is bounded, so the loop looks again at least every few seconds, and the wait
-  # as a whole ends from outside: `start/3` gives up at `@cap`, and cancelling the run
-  # kills the run's process and this one, linked to it.
-  defp await(thread_id, message_id) do
+  @doc false
+  # Waits for the turn `message_id` started to end, as the thread's stream, which the
+  # caller watches, says. Each wait is bounded, so the loop looks again at least every
+  # `recheck` ms, and calls in again by name to do so: a turn can run for an hour, and
+  # the waiting process moves to the module's newest code. (The run's process, waiting
+  # on this one in `start/3`, does not.) The wait as a whole ends from outside: `start/3` gives up at `@cap`, and
+  # cancelling the run kills the run's process and this one, linked to it.
+  def await(thread_id, message_id, recheck) do
     state = HalC2.Streams.state(thread_id)
 
     case Enum.find(StreamState.list(state, "run"), &(&1["userMessageId"] == message_id)) do
@@ -296,9 +308,9 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
       _ ->
         receive do
-          {:hal_c2_stream, ^thread_id, _} -> await(thread_id, message_id)
+          {:hal_c2_stream, ^thread_id, _} -> __MODULE__.await(thread_id, message_id, recheck)
         after
-          @recheck -> await(thread_id, message_id)
+          recheck -> __MODULE__.await(thread_id, message_id, recheck)
         end
     end
   end

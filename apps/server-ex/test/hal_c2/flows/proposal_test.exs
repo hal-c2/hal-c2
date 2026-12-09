@@ -153,6 +153,56 @@ defmodule HalC2.Flows.ProposalTest do
     assert run["nodes"][flow.rejected]["status"] == "skipped"
   end
 
+  # A process waiting on the proposal as the run's own wait does, looking again each
+  # `recheck` ms; tells the test what it got.
+  defp waiter(flow, run_id, recheck) do
+    parent = self()
+
+    spawn(fn ->
+      receive do: (:go -> :ok)
+      :ok = Streams.watch(Flows.stream_id(flow.flow), self())
+      send(parent, {:decided, self(), Run.decided(flow.flow, run_id, flow.proposal, recheck)})
+    end)
+  end
+
+  # Regression guard: the wait looked again with local calls, so the process waiting on
+  # a proposal stayed on the module's code as it was when the wait began, however long
+  # it waited, and held back release upgrades (`{:old_processes, M}`).
+  test "a wait on a proposal calls in by name as it wakes and as the flow changes" do
+    flow = branching()
+    run_id = waiting(flow)
+
+    # A global trace pattern sees only calls made by module name, which are what move a
+    # process to new code.
+    :erlang.trace_pattern({Run, :decided, 4}, true, [:global])
+    on_exit(fn -> :erlang.trace_pattern({Run, :decided, 4}, false, [:global]) end)
+
+    # One wakes every few ms; the other only as the flow's stream changes.
+    waking = waiter(flow, run_id, 10)
+    watching = waiter(flow, run_id, :timer.minutes(10))
+
+    for pid <- [waking, watching] do
+      :erlang.trace(pid, true, [:call])
+      send(pid, :go)
+    end
+
+    call = fn pid -> assert_receive {:trace, ^pid, :call, {Run, :decided, _}}, @wait end
+    for _ <- 1..3, do: call.(waking)
+    call.(watching)
+    refute_received {:decided, _, _}
+
+    assert {:ok, %{}} = decide(flow, run_id, "approved")
+
+    # The decision's patch wakes the watching one, which calls in again to read it.
+    call.(watching)
+    assert_receive {:decided, ^waking, {:ok, "approved"}}, @wait
+    assert_receive {:decided, ^watching, {:ok, "approved"}}, @wait
+
+    run = ended(flow.flow, run_id)
+    assert run["status"] == "completed"
+    assert run["nodes"][flow.approved]["status"] == "completed"
+  end
+
   # Regression guard for the one wait a restart keeps: the flows' processes stop with
   # the run waiting, the person decides while they are down, and the run goes on with
   # that decision once they are back, for a flow that is off as much as one that is on.
