@@ -17,9 +17,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use hal_c2_mc::pairing::{Outcome, Pairing as Exchanged};
 use hal_c2_mobile::pairing;
@@ -176,38 +176,70 @@ impl ScanCamera for FakeCamera {
 
 /// The scanner's reader, held by the test: a reading taken while held
 /// waits until [`Gate::release`], so it is in flight across what the
-/// test does meanwhile.
+/// test does meanwhile. A held reading parks a thread of `ljos::task`'s
+/// compute pool, which is two to four threads for the whole test
+/// binary, and its answer is a promise the window's `advance` waits
+/// for: see [`Phone::wait_for`].
 #[derive(Default)]
 struct Gate {
-    held: Mutex<bool>,
-    opened: Condvar,
-    /// Readings waiting on the gate.
-    waiting: AtomicU64,
+    state: Mutex<Held>,
+    /// Signalled when the gate opens and when a reading reaches it.
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Held {
+    held: bool,
+    /// Readings waiting at the gate.
+    waiting: u64,
 }
 
 impl Gate {
     fn reader(gate: Arc<Gate>) -> hal_c2_mobile::scanner::Reader {
         Arc::new(move |picture| {
-            let mut held = gate.held.lock().unwrap();
-            if *held {
-                gate.waiting.fetch_add(1, Ordering::SeqCst);
-                while *held {
-                    held = gate.opened.wait(held).unwrap();
+            let mut state = gate.state.lock().unwrap();
+            if state.held {
+                state.waiting += 1;
+                gate.changed.notify_all();
+                while state.held {
+                    state = gate.changed.wait(state).unwrap();
                 }
-                gate.waiting.fetch_sub(1, Ordering::SeqCst);
+                state.waiting -= 1;
             }
-            drop(held);
+            drop(state);
             qr_reader::read(picture)
         })
     }
 
     fn hold(&self) {
-        *self.held.lock().unwrap() = true;
+        self.state.lock().unwrap().held = true;
+    }
+
+    fn is_held(&self) -> bool {
+        self.state.lock().unwrap().held
     }
 
     fn release(&self) {
-        *self.held.lock().unwrap() = false;
-        self.opened.notify_all();
+        self.state.lock().unwrap().held = false;
+        self.changed.notify_all();
+    }
+
+    /// Blocks until `count` readings wait at the gate. One reaches it
+    /// once a compute thread is free, which other tests' held readings
+    /// can delay; a minute without is a hang (a reading never
+    /// spawned), and fails as one.
+    fn until_waiting(&self, count: u64) {
+        let hung = Instant::now() + Duration::from_secs(60);
+        let mut state = self.state.lock().unwrap();
+        while state.waiting < count {
+            let left = hung.saturating_duration_since(Instant::now());
+            assert!(
+                !left.is_zero(),
+                "{count} reading(s) never reached the gate, {} did",
+                state.waiting
+            );
+            state = self.changed.wait_timeout(state, left).unwrap().0;
+        }
     }
 }
 
@@ -394,19 +426,27 @@ impl Phone {
         }
     }
 
-    /// Pumps until `condition` holds (a frame read on its own thread
-    /// is real time), up to five seconds; a timeout is a failure.
+    /// Settles until `condition` holds. Each round's `advance` waits
+    /// for every answer promised (a frame read on a compute thread
+    /// among them), so a round ends on an event, not a slice of wall
+    /// time.
+    ///
+    /// Never while the gate is held: that wait would sit out the held
+    /// reading (`Platform::finish` gives up after 10 s without an
+    /// answer, twice an advance) with its compute thread parked, and
+    /// another test's reading queued behind it could miss its own
+    /// wait. [`Phone::taken`] waits on the gate instead.
     fn wait_for(&mut self, condition: impl Fn(&Phone) -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
+        const ROUNDS: usize = 64;
+        assert!(!self.gate.is_held(), "wait_for while a reading is held");
+        for _ in 0..ROUNDS {
             self.settle();
             if condition(self) {
                 return;
             }
             let _ = self.window.advance(16);
-            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(condition(self), "wait_for timed out");
+        assert!(condition(self), "wait_for: not so after {ROUNDS} rounds");
     }
 
     /// How many frames the scanner is done with, read or dropped.
@@ -421,12 +461,16 @@ impl Phone {
     }
 
     /// Every frame shown is done with or being read behind the gate:
-    /// what happens next happens while it is read.
+    /// what happens next happens while it is read. Not held, nothing
+    /// waits and [`Phone::drain`] is the receipt.
     fn taken(&mut self) {
-        self.wait_for(|phone| {
-            phone.frames_done() + phone.gate.waiting.load(Ordering::SeqCst)
-                == phone.camera.delivered.get()
-        });
+        if !self.gate.is_held() {
+            return;
+        }
+        // Showing a frame is synchronous: the scanner drops it then,
+        // or spawns its reading (scanner.rs, `frame`).
+        let reading = self.camera.delivered.get() - self.frames_done();
+        self.gate.until_waiting(reading);
     }
 
     /// Lets every reading land and waits until the scanner is done
