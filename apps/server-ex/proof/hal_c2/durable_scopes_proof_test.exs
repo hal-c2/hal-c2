@@ -54,7 +54,9 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Scopes.slice/1" => @naming,
       "HalC2.Subprocess.Scopes.new_unit/1" => @naming,
       "HalC2.Subprocess.Scopes.wrap_argv/2" => "systemd-run argv wrapping at spawn",
-      "HalC2.Subprocess.Scopes.argv/5" => "systemd-run argv wrapping at spawn",
+      "HalC2.Subprocess.Scopes.argv/6" => "systemd-run argv wrapping at spawn",
+      "HalC2.Subprocess.Scopes.expand_environment_flag?/1" =>
+        "systemd-run version check at spawn",
 
       # Orphans fallback & helper functions
       "HalC2.Subprocess.Orphans.available?/0" => @fallback,

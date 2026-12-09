@@ -27,6 +27,7 @@ defmodule HalC2.Subprocess.Scopes do
   """
 
   @status_key {__MODULE__, :status}
+  @expand_key {__MODULE__, :expand_environment_flag}
   @probe_timeout 5_000
   @cmd_timeout 15_000
 
@@ -45,6 +46,7 @@ defmodule HalC2.Subprocess.Scopes do
   @spec reset() :: :ok
   def reset do
     :persistent_term.erase(@status_key)
+    :persistent_term.erase(@expand_key)
     :ok
   end
 
@@ -82,7 +84,7 @@ defmodule HalC2.Subprocess.Scopes do
     case runner() do
       :real ->
         systemd_run = System.find_executable("systemd-run") || "systemd-run"
-        argv(systemd_run, cmd, unit, slice())
+        argv(systemd_run, cmd, unit, slice(), cgroup_v2?(), expand_flag?(systemd_run))
 
       mod ->
         mod.wrap_argv(cmd, unit, slice())
@@ -90,23 +92,30 @@ defmodule HalC2.Subprocess.Scopes do
   end
 
   @doc false
-  # The `systemd-run` argv, pinned in a test. `--expand-environment=no`, or systemd-run
-  # expands `$` in the agent's arguments. `Delegate=yes` lets a tool in the scope make
-  # cgroups of its own (rootless kind, upstream #23913); it needs cgroup v2.
-  def argv(systemd_run, cmd, unit, slice, cgroup_v2? \\ cgroup_v2?()) do
+  # The `systemd-run` argv, pinned in a test. `--expand-environment=no` where systemd-run
+  # has it (`expand_flag?`), or it expands `$` in the agent's arguments; before systemd
+  # 254 it neither expands nor knows the option. `Delegate=yes` lets a tool in the scope
+  # make cgroups of its own (rootless kind, upstream #23913); it needs cgroup v2.
+  def argv(systemd_run, cmd, unit, slice, cgroup_v2?, expand_flag?) do
+    expand = if expand_flag?, do: ["--expand-environment=no"], else: []
     delegate = if cgroup_v2?, do: ["--property=Delegate=yes"], else: []
 
-    [
-      systemd_run,
-      "--user",
-      "--scope",
-      "--quiet",
-      "--collect",
-      "--expand-environment=no",
-      "--unit=#{unit}",
-      "--slice=#{slice}",
-      "--property=TimeoutStopSec=1s"
-    ] ++ delegate ++ ["--" | cmd]
+    [systemd_run, "--user", "--scope", "--quiet", "--collect"] ++
+      expand ++
+      ["--unit=#{unit}", "--slice=#{slice}", "--property=TimeoutStopSec=1s"] ++
+      delegate ++ ["--" | cmd]
+  end
+
+  @doc false
+  # Whether a systemd-run whose `--version` printed `text` takes `--expand-environment`,
+  # added in systemd 254. An unreadable version gets the flag: a systemd-run that rejects
+  # it fails the launch loudly, one that expands `$` unasked would corrupt arguments.
+  @spec expand_environment_flag?(String.t()) :: boolean
+  def expand_environment_flag?(text) do
+    case Regex.run(~r/^systemd (\d+)/, text) do
+      [_, version] -> String.to_integer(version) >= 254
+      nil -> true
+    end
   end
 
   @doc "The scopes of the MC home `home` the user manager has loaded."
@@ -225,6 +234,28 @@ defmodule HalC2.Subprocess.Scopes do
   end
 
   defp cgroup_v2?, do: File.regular?("/sys/fs/cgroup/cgroup.controllers")
+
+  # Asked once per systemd-run path and kept until `reset/0`. The path is
+  # `System.find_executable/1`'s, never a client's.
+  # sobelow_skip ["CI.System"]
+  defp expand_flag?(systemd_run) do
+    case :persistent_term.get(@expand_key, nil) do
+      {^systemd_run, flag?} ->
+        flag?
+
+      _ ->
+        flag? =
+          case System.cmd(systemd_run, ["--version"], stderr_to_stdout: true) do
+            {out, 0} -> expand_environment_flag?(out)
+            _ -> true
+          end
+
+        :persistent_term.put(@expand_key, {systemd_run, flag?})
+        flag?
+    end
+  rescue
+    ErlangError -> true
+  end
 
   # In a process of its own, so a caller trapping exits never gets the port's exit, and
   # bounded, so a stuck user manager cannot hold the boot.

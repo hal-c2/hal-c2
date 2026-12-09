@@ -113,6 +113,7 @@ defmodule HalC2.SubprocessScopesTest do
           cmd,
           "halc2-agent-aaaaaaaaaaaa-bbbbbbbbbbbbbbbb.scope",
           "halc2_agents_aaaaaaaaaaaa.slice",
+          true,
           true
         )
 
@@ -140,10 +141,34 @@ defmodule HalC2.SubprocessScopesTest do
           cmd,
           "halc2-agent-aaaaaaaaaaaa-bbbbbbbbbbbbbbbb.scope",
           "halc2_agents_aaaaaaaaaaaa.slice",
-          false
+          false,
+          true
         )
 
       refute "--property=Delegate=yes" in without_delegate
+
+      # Before systemd 254 the option is unknown and systemd-run expands nothing.
+      old_systemd =
+        Scopes.argv(
+          "/usr/bin/systemd-run",
+          cmd,
+          "halc2-agent-aaaaaaaaaaaa-bbbbbbbbbbbbbbbb.scope",
+          "halc2_agents_aaaaaaaaaaaa.slice",
+          true,
+          false
+        )
+
+      assert old_systemd == List.delete(argv, "--expand-environment=no")
+    end
+
+    test "the expand-environment flag follows systemd-run's version" do
+      refute Scopes.expand_environment_flag?("systemd 249 (249.11-0ubuntu3)\n+PAM +AUDIT")
+      refute Scopes.expand_environment_flag?("systemd 253 (253.5-1)\n")
+      assert Scopes.expand_environment_flag?("systemd 254 (254.1)\n")
+      assert Scopes.expand_environment_flag?("systemd 262 (262.3-1-arch)\n")
+      # Unreadable: keep the flag, so `$` in arguments is never expanded silently.
+      assert Scopes.expand_environment_flag?("")
+      assert Scopes.expand_environment_flag?("something else 300")
     end
   end
 
