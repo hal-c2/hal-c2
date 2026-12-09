@@ -136,7 +136,7 @@ defmodule HalC2.Flows.Run do
       %{"trigger" => %{"nodeId" => fired}} = run ->
         {graph, walk, outputs} = restore(flow_id, run_id)
         walked = settled(run, graph, outputs, walk)
-        hold_again(graph, walked)
+        hold_again(flow_id, run_id, graph, walked)
         walk_on(flow_id, run_id, graph, {fired, nil}, walked)
 
       _ ->
@@ -188,13 +188,21 @@ defmodule HalC2.Flows.Run do
   end
 
   # The keys the run's locks took before it stopped, taken again: a restart let them go.
-  defp hold_again(graph, walked) do
+  # A lock that finds its key held meanwhile shows waiting, as it did the first time,
+  # and completed again once it holds it.
+  defp hold_again(flow_id, run_id, graph, walked) do
     for {id, "completed"} <- walked.status,
         graph.nodes[id]["type"] == "lock",
         key = walked.outputs[id]["key"],
-        is_binary(key),
-        do: Nodes.Lock.hold(key)
+        is_binary(key) do
+      Nodes.Lock.hold(key, waiting(flow_id, run_id, id))
+      set_node(flow_id, run_id, id, %{"status" => "completed"})
+    end
   end
+
+  # Shows the node, and its run, waiting on something outside the MC.
+  defp waiting(flow_id, run_id, id),
+    do: fn -> set_node(flow_id, run_id, id, %{"status" => "waiting"}, "waiting") end
 
   @doc """
   Whether `run` waits on a proposal a person has to decide: the run waits, and its
@@ -292,7 +300,7 @@ defmodule HalC2.Flows.Run do
       node_id: id,
       owner: acc.owner,
       trigger: if(spec["role"] == "source", do: payload),
-      waiting: fn -> set_node(flow_id, run_id, id, %{"status" => "waiting"}, "waiting") end,
+      waiting: waiting(flow_id, run_id, id),
       propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
       thread: fn thread_id -> set_node(flow_id, run_id, id, %{"threadId" => thread_id}) end,
       allowed?: fn permission, name, value ->

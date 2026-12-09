@@ -132,6 +132,80 @@ defmodule HalC2.Flows.ControlTest do
     end
   end
 
+  describe "lock keys" do
+    # Regression guard: a blank key fell back to `{{value}}`, which a map value leaves
+    # as it is, so every such run on the MC shared one key.
+    test "a blank key is refused as it is saved, and a lock with none fails as it runs" do
+      {:ok, %{"id" => flow}} = Flows.create("Keys")
+      lock = node(flow, "lock")
+
+      for key <- ["", "  "] do
+        assert {:error, message} =
+                 Flows.update_node(%{
+                   "flowId" => flow,
+                   "nodeId" => lock,
+                   "config" => %{"key" => key}
+                 })
+
+        assert message =~ "key"
+      end
+
+      assert {:error, _} =
+               Flows.add_node(%{
+                 "flowId" => flow,
+                 "type" => "lock",
+                 "position" => %{"x" => 0, "y" => 0},
+                 "config" => %{"key" => " "}
+               })
+
+      assert {:error, "The lock needs a key" <> _} =
+               Lock.run(%{"value" => %{"number" => 12}}, %{}, ctx())
+    end
+
+    # Regression guard: a resumed run took its keys again without showing it waited,
+    # so one blocked behind a new holder looked as if it were not waiting on anything.
+    test "a resumed run whose key another holds now shows its lock waiting" do
+      Application.put_env(:hal_c2, :flow_test_hold, self())
+      first = locked("First", ["proposal", "test.hold"])
+
+      {:ok, %{"runId" => run}} =
+        Flows.run_now(%{"flowId" => first.flow, "inputs" => %{"number" => 12}})
+
+      await(first.flow, run, &Run.proposal_waits?/1)
+
+      # Its Live goes, and the key with it; another takes the key meanwhile.
+      [{live, _}] = Registry.lookup(Flows.Registry, first.flow)
+      ref = Process.monitor(live)
+      Process.exit(live, :kill)
+      assert_receive {:DOWN, ^ref, :process, _, _}, @wait
+
+      parent = self()
+
+      holder =
+        spawn(fn -> Lock.hold("issue-12") && send(parent, :held) && Process.sleep(:infinity) end)
+
+      assert_receive :held, @wait
+
+      assert {:ok, _} =
+               Flows.decide_run(%{
+                 "flowId" => first.flow,
+                 "runId" => run,
+                 "nodeId" => first.nodes["proposal"],
+                 "decision" => "approved"
+               })
+
+      await(first.flow, run, &(&1["nodes"][first.lock]["status"] == "waiting"))
+      refute_received {:flow_held, ^run, _}
+
+      Process.exit(holder, :kill)
+      assert_receive {:flow_held, ^run, held}, @wait
+      send(held, :let_go)
+
+      ended = await(first.flow, run, &(&1["status"] == "completed"))
+      assert ended["nodes"][first.lock]["status"] == "completed"
+    end
+  end
+
   describe "filter" do
     test "keeps the items whose field is or holds the value, by a path into them" do
       items = [
