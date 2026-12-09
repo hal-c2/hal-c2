@@ -766,7 +766,7 @@ Feature: The MC working with its host machine
     And the MC and the other agent keep running
 
   # Upstream #23913: rootless kind in an agent's session failed, asking for "Delegate=yes".
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An agent on Linux can manage the cgroups under its own scope
     Given the MC runs on Linux under a systemd user manager with cgroup v2
     When an agent or a terminal of a thread starts a tool that makes its own cgroups, such as rootless kind
@@ -783,7 +783,7 @@ Feature: The MC working with its host machine
     And the agents may use at most a quarter of the machine's processes, so the MC can still start git and providers
     And the background service asks the kernel to reclaim the agents' memory before the MC's
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Where there is no systemd user manager agents start as before
     Given the MC runs on macOS or in a container without a systemd user manager
     When a thread starts an agent
@@ -794,7 +794,7 @@ Feature: The MC working with its host machine
   # and what that does to detached helpers waits on hal-c2/hal-c2#483's question, in
   # mc/platform/agent-containment.feature. hal-c2/hal-c2#1480 adds force stop, stop session and
   # delete.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: An agent's detached helpers end with it on Linux
     Given the MC runs on Linux under a systemd user manager
     And a <provider> agent started a browser that detached from it
@@ -812,7 +812,7 @@ Feature: The MC working with its host machine
       | ACP      | the session ends while a helper still holds its pipe |
 
   # Upstream #21299: servers shared by several agents keep their helpers when one session ends.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Agents that share one server keep their helpers when a session ends
     Given Codex and OpenCode serve several threads from one server
     When one of their sessions ends

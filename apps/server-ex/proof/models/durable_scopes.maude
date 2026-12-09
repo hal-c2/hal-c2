@@ -1,0 +1,160 @@
+sload model-checker
+
+--- Boot scope reap and durable survivor protocol (hal-c2/hal-c2#1480).
+---
+--- Models HalC2.Subprocess.Orphans.reap_scopes/2, HalC2.Subprocess.Durable.survivor_scopes/0,
+--- HalC2.Subprocess.Scopes, HalC2.Subprocess.Durable's @shim watcher, and
+--- HalC2.Orchestration.Recovery's adopt/reject handoff across every interleaving of:
+---   * an MC restarting after a crash with a durable checkpointed survivor (sc1), an
+---     uncheckpointed durable program (sc2), and an owned dead-MC program (sc3) in
+---     its own slice (sliceA),
+---   * a second MC running on the same Linux machine in its own slice (sliceB, sc4),
+---   * the durable @shim watcher giving up if the MC stays down for 10 minutes, and
+---   * an in-VM Orphans restart while the MC is live.
+---
+--- proof/hal_c2/durable_scopes_proof_test.exs maps this model to the code and checks it.
+
+mod DURABLE-SCOPES is
+  sorts Slice Unit Kind BootPhase Reason ScopeState Item Conf Sys .
+  subsort Item < Conf .
+
+  ops sliceA sliceB : -> Slice [ctor] .
+  ops sc1 sc2 sc3 sc4 : -> Unit [ctor] .
+  ops durSnap durNoSnap ownedDead otherMc : -> Kind [ctor] .
+  ops down never booting recovering ready restarting : -> BootPhase [ctor] .
+  ops byReap byReject byWatcher byEnd : -> Reason [ctor] .
+
+  op active : -> ScopeState [ctor] .
+  op adopted : -> ScopeState [ctor] .
+  op stopped : Reason -> ScopeState [ctor] .
+
+  op mc : BootPhase -> Item [ctor] .
+  op scope : Unit Slice Kind ScopeState -> Item [ctor] .
+
+  op empty : -> Conf [ctor] .
+  op __ : Conf Conf -> Conf [ctor assoc comm id: empty] .
+  op {_} : Conf -> Sys [ctor] .
+
+  op initial : -> Sys .
+  eq initial = { mc(down)
+                 scope(sc1, sliceA, durSnap, active)
+                 scope(sc2, sliceA, durNoSnap, active)
+                 scope(sc3, sliceA, ownedDead, active)
+                 scope(sc4, sliceB, otherMc, active) } .
+
+  op initialNeverReturns : -> Sys .
+  eq initialNeverReturns = { mc(never)
+                             scope(sc1, sliceA, durSnap, active)
+                             scope(sc2, sliceA, durNoSnap, active)
+                             scope(sc4, sliceB, otherMc, active) } .
+
+  vars U : Unit .
+  vars Sl : Slice .
+  vars K : Kind .
+  vars R : Reason .
+  var C : Conf .
+  var X : Sys .
+
+  op reapable : Kind -> Bool .
+  eq reapable(durNoSnap) = true .
+  eq reapable(ownedDead) = true .
+  eq reapable(K) = false [owise] .
+
+  op hasReapable : Slice Conf -> Bool .
+  ceq hasReapable(Sl, scope(U, Sl, K, active) C) = true if reapable(K) .
+  eq hasReapable(Sl, C) = false [owise] .
+
+  op hasPendingSurvivor : Slice Conf -> Bool .
+  eq hasPendingSurvivor(Sl, scope(U, Sl, durSnap, active) C) = true .
+  eq hasPendingSurvivor(Sl, C) = false [owise] .
+
+  --- While the MC is down (or never returns), a durable program's @shim watcher may
+  --- observe 10 minutes without an MC heartbeat and end its entire scope via cgroup.kill.
+  rl [watcherGiveUpSnap] : mc(down) scope(U, sliceA, durSnap, active)
+    => mc(down) scope(U, sliceA, durSnap, stopped(byWatcher)) .
+  rl [watcherGiveUpNoSnap] : mc(down) scope(U, sliceA, durNoSnap, active)
+    => mc(down) scope(U, sliceA, durNoSnap, stopped(byWatcher)) .
+  rl [watcherNeverSnap] : mc(never) scope(U, sliceA, durSnap, active)
+    => mc(never) scope(U, sliceA, durSnap, stopped(byWatcher)) .
+  rl [watcherNeverNoSnap] : mc(never) scope(U, sliceA, durNoSnap, active)
+    => mc(never) scope(U, sliceA, durNoSnap, stopped(byWatcher)) .
+
+  --- MC boots: Orphans.init runs Scopes.probe!/0 and reap_scopes/2 on sliceA
+  --- before any thread resumes (Recovery.run/0 and Recovery.continue/0).
+  rl [mcBoot] : mc(down) => mc(booting) .
+
+  --- Orphans.reap_scopes/2 lists only sliceA (Scopes.list_scopes/0) and stops every
+  --- scope that is not in Durable.survivor_scopes/0 (or owned by a live MC).
+  crl [reapNonSurvivor] : mc(booting) scope(U, sliceA, K, active)
+    => mc(booting) scope(U, sliceA, K, stopped(byReap))
+    if reapable(K) .
+
+  --- Boot reap completes only once no non-survivor scope remains active in sliceA.
+  crl [reapDone] : { mc(booting) C } => { mc(recovering) C }
+    if not hasReapable(sliceA, C) .
+
+  --- Recovery decides each surviving durable program: either reattaches (Subprocess.adopt/3)
+  --- keeping its scope alive, or rejects it (Durable.kill_dir/1) stopping its scope.
+  rl [adoptSurvivor] : mc(recovering) scope(U, sliceA, durSnap, active)
+    => mc(recovering) scope(U, sliceA, durSnap, adopted) .
+  rl [rejectSurvivor] : mc(recovering) scope(U, sliceA, durSnap, active)
+    => mc(recovering) scope(U, sliceA, durSnap, stopped(byReject)) .
+
+  --- Threads resume only once every surviving durable program has been decided.
+  crl [recoveryDone] : { mc(recovering) C } => { mc(ready) C }
+    if not hasPendingSurvivor(sliceA, C) .
+
+  --- After recovery, ending the adopted session (stop, force stop, delete, exit) stops its scope.
+  rl [stopSession] : mc(ready) scope(U, sliceA, durSnap, adopted)
+    => mc(ready) scope(U, sliceA, durSnap, stopped(byEnd)) .
+
+  --- An in-VM Orphans restart inside the same live MC spares every live/adopted scope
+  --- via live-MC records and Durable.all_scopes/0.
+  rl [orphansCrash] : mc(ready) => mc(restarting) .
+  rl [orphansRestartDone] : mc(restarting) => mc(ready) .
+
+  --- Bad states (must be unreachable).
+  op badOtherMc : Sys -> Bool .
+  op badLeakedOrphan : Sys -> Bool .
+  op badReapedSurvivor : Sys -> Bool .
+  op badPrematureResume : Sys -> Bool .
+
+  --- mcA never stops a scope belonging to mcB's slice.
+  eq badOtherMc({ scope(sc4, sliceB, otherMc, stopped(R)) C }) = true .
+  eq badOtherMc(X) = false [owise] .
+
+  --- No non-survivor scope from a dead MC remains active once recovery or normal runs begin.
+  ceq badLeakedOrphan({ mc(recovering) scope(U, sliceA, K, active) C }) = true if reapable(K) .
+  ceq badLeakedOrphan({ mc(ready) scope(U, sliceA, K, active) C }) = true if reapable(K) .
+  eq badLeakedOrphan(X) = false [owise] .
+
+  --- Boot reap never kills a checkpointed durable survivor.
+  eq badReapedSurvivor({ scope(U, sliceA, durSnap, stopped(byReap)) C }) = true .
+  eq badReapedSurvivor(X) = false [owise] .
+
+  --- Threads never resume while a survivor is still undecided.
+  eq badPrematureResume({ mc(ready) scope(U, sliceA, durSnap, active) C }) = true .
+  eq badPrematureResume(X) = false [owise] .
+
+  --- Positive witness states (must be reachable so the model is non-vacuous).
+  op goodAdopted : Sys -> Bool .
+  eq goodAdopted({ mc(ready)
+                   scope(sc1, sliceA, durSnap, adopted)
+                   scope(sc2, sliceA, durNoSnap, stopped(byReap))
+                   scope(sc3, sliceA, ownedDead, stopped(byReap))
+                   scope(sc4, sliceB, otherMc, active) }) = true .
+  eq goodAdopted(X) = false [owise] .
+
+  op goodAbandonedStopped : Sys -> Bool .
+  eq goodAbandonedStopped({ mc(never)
+                            scope(sc1, sliceA, durSnap, stopped(byWatcher))
+                            scope(sc2, sliceA, durNoSnap, stopped(byWatcher))
+                            scope(sc4, sliceB, otherMc, active) }) = true .
+  eq goodAbandonedStopped(X) = false [owise] .
+endm
+
+mod DURABLE-SCOPES-PROPS is
+  including DURABLE-SCOPES .
+  including MODEL-CHECKER .
+  subsort Sys < State .
+endm

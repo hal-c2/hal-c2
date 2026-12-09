@@ -370,7 +370,7 @@ defmodule HalC2.Plugins.Sandbox do
   end
 
   defp start(argv) do
-    Subprocess.start(argv, stderr_tail: true)
+    Subprocess.start(argv, stderr_tail: true, scope: false)
   catch
     :exit, reason -> {:error, reason}
   end

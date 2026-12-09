@@ -37,7 +37,7 @@ Feature: Containing what an agent runs
 
   # The boot kills by scope first; the records and marks of recovery-and-idle-sessions.feature
   # stay as the fallback where there are no scopes.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Restarting the MC ends what agents left behind, except the sessions it takes back
     Given the MC runs on Linux under a systemd user manager
     And "t1" is mid-run on an agent the MC takes back when it restarts
@@ -46,14 +46,14 @@ Feature: Containing what an agent runs
     Then the agent of "t1" and everything it started keep running
     And the dev server of "t2" has been stopped before any thread resumes
 
-  @backlog @mc
+  @mc
   Scenario: Two MCs on one machine do not stop each other's agents
     Given a development MC and an installed MC run on one Linux machine, each with its own home
     And each has a thread whose agent is working
     When the development MC restarts
     Then the installed MC's agent and everything it started keep running
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An agent whose MC never comes back ends with everything it started
     Given the MC runs on Linux under a systemd user manager
     And an agent of "t1" that survives MC restarts started a dev server in a session of its own
@@ -61,17 +61,21 @@ Feature: Containing what an agent runs
     Then the agent and the dev server have ended
 
   # The way to see that containment is off, for a host without a user manager.
-  @backlog @mc
+  @mc
   Scenario Outline: Process diagnostics say how agents are contained
     Given the MC runs <where>
     When the user reads the process diagnostics
     Then they say <containment>
 
     Examples:
-      | where                                   | containment                                                     |
-      | on Linux under a systemd user manager   | each agent runs in its own scope with the agents' limits        |
-      | on Linux without a systemd user manager | agents run without a scope or limits, and why                   |
-      | on macOS                                | agents are stopped by process group and run at a lower priority |
+      | where                                   | containment                                              |
+      | on Linux under a systemd user manager   | each agent runs in its own scope with the agents' limits |
+      | on Linux without a systemd user manager | agents run without a scope or limits, and why            |
+
+    @backlog
+    Examples:
+      | where    | containment                                                     |
+      | on macOS | agents are stopped by process group and run at a lower priority |
 
   # A terminal that hands the MC a raised priority hands it to every agent too.
   @backlog @mc

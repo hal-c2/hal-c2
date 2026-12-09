@@ -34,7 +34,7 @@ defmodule HalC2.Diagnostics do
   @doc "`server.getProcessDiagnostics`."
   def processes(_input \\ %{}) do
     root = os_pid()
-    base = %{"serverPid" => root, "readAt" => now()}
+    base = %{"serverPid" => root, "readAt" => now(), "agentScopes" => agent_scopes()}
 
     case tree(root) do
       {:ok, rows} ->
@@ -56,6 +56,16 @@ defmodule HalC2.Diagnostics do
            "processes" => [],
            "error" => some(%{"message" => message})
          })}
+    end
+  end
+
+  defp agent_scopes do
+    case HalC2.Subprocess.Scopes.status() do
+      {:active, slice} ->
+        %{"active" => true, "slice" => some(slice), "reason" => none()}
+
+      {:inactive, reason} ->
+        %{"active" => false, "slice" => none(), "reason" => some(reason)}
     end
   end
 

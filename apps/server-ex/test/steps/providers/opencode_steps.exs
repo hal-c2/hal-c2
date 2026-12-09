@@ -3685,14 +3685,18 @@ defmodule HalC2.Steps.Providers.Opencode do
   end
 
   step "the user deletes the thread", context do
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "thread.delete",
-        "commandId" => "cmd-#{System.unique_integer([:positive])}",
-        "threadId" => World.thread_id(context, @thread)
-      })
+    if Map.has_key?(context, :scoped_agent) do
+      HalC2.Steps.Platform.AgentContainment.delete_thread(context)
+    else
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.delete",
+          "commandId" => "cmd-#{System.unique_integer([:positive])}",
+          "threadId" => World.thread_id(context, @thread)
+        })
 
-    context
+      context
+    end
   end
 
   step "the thread is deleted", context do
