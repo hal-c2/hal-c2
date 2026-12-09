@@ -441,6 +441,133 @@ defmodule HalC2.Steps.Platform.BackgroundAndCleanup do
     context
   end
 
+  step "a client shows a checkout but its window is not focused", context do
+    report(context, %{
+      "visible" => true,
+      "focused" => false,
+      "recentlyInteracted" => false
+    })
+  end
+
+  step "the user has not touched it recently", context do
+    assert [%{"visible" => true, "focused" => false, "recentlyInteracted" => false}] =
+             BackgroundPolicy.snapshot()["leases"]
+
+    context
+  end
+
+  step "the MC does no periodic work for that checkout", context do
+    assert BackgroundPolicy.snapshot()["activeForegroundLeaseCount"] == 0
+    refute BackgroundPolicy.run_scope_work?(scope("/repo"))
+    context
+  end
+
+  step "the user interacts with the client again", context do
+    report(context, %{
+      "visible" => true,
+      "focused" => false,
+      "recentlyInteracted" => true
+    })
+  end
+
+  step "the MC resumes refreshing that checkout", context do
+    assert BackgroundPolicy.snapshot()["activeForegroundLeaseCount"] == 1
+    assert BackgroundPolicy.run_scope_work?(scope("/repo"))
+    context
+  end
+
+  step "a client in front shows a checkout", context do
+    context = report(context, %{})
+    assert BackgroundPolicy.run_scope_work?(scope("/repo"))
+    context
+  end
+
+  step ~r/^the client reports (?<state>low power mode, with pausing on|being unplugged, with pausing on)$/,
+       %{args: [state]} = context do
+    {override, lease} =
+      case state do
+        "low power mode, with pausing on" ->
+          {%{"pauseWhenClientLowPower" => true}, %{"lowPowerMode" => "true"}}
+
+        "being unplugged, with pausing on" ->
+          {%{"pauseWhenOnBattery" => true}, %{"batteryState" => "unplugged"}}
+      end
+
+    World.merge_settings(%{
+      "backgroundActivity" => %{
+        "profile" => "custom",
+        "baseProfile" => "balanced",
+        "overrides" => override
+      }
+    })
+
+    report(context, lease)
+  end
+
+  step "the MC does no periodic work for that checkout on its behalf", context do
+    refute BackgroundPolicy.run_scope_work?(scope("/repo"))
+    context
+  end
+
+  step "the host's last power report is too old to trust", context do
+    host_power(context, %{
+      "locked" => "true",
+      "suspended" => true,
+      "onBattery" => "true",
+      "lowPowerMode" => "true",
+      "thermalState" => "critical",
+      "stale" => true
+    })
+  end
+
+  step "the MC keeps refreshing that checkout", context do
+    assert BackgroundPolicy.snapshot()["hostPower"]["stale"] == true
+    assert BackgroundPolicy.snapshot()["shouldRunOpportunisticWork"]
+    assert BackgroundPolicy.run_scope_work?(scope("/repo"))
+    context
+  end
+
+  step "the host reported it is locked", context do
+    # The policy first: it starts holding an unknown reading stamped now, and a
+    # report stamped before that would be dropped as older.
+    context = policy(context)
+    at = World.iso_from_now(0)
+    context = host_power(context, %{"locked" => "true", "updatedAt" => at})
+    Map.put(context, :accepted_power_at, at)
+  end
+
+  step "an older report that says it is unlocked arrives afterwards", context do
+    policy = Mc.ensure(BackgroundPolicy)
+    :erlang.trace(policy, true, [:receive])
+
+    older = %{
+      "source" => "electron-main",
+      "idle" => "false",
+      "idleSeconds" => 0,
+      "locked" => "false",
+      "suspended" => false,
+      "onBattery" => "false",
+      "lowPowerMode" => "false",
+      "thermalState" => "nominal",
+      "stale" => false,
+      "updatedAt" => World.iso_from_now(-60)
+    }
+
+    {nil, context} = World.call!(context, "server.reportHostPowerState", older, "host-reporter")
+    assert_receive {:trace, ^policy, :receive, {:"$gen_cast", {:power, ^older}}}, 2_000
+    _ = :sys.get_state(policy)
+    context
+  end
+
+  step "the MC still treats the host as locked", context do
+    power = BackgroundPolicy.snapshot()["hostPower"]
+    assert power["locked"] == "true"
+    assert power["updatedAt"] == context.accepted_power_at
+    context = report(context, %{})
+    refute BackgroundPolicy.run_scope_work?(scope("/repo"))
+    context
+  end
+
   # --- reading and following the policy ------------------------------------------------
 
   step "a client asks for the background policy", context do
