@@ -105,16 +105,24 @@ fi
 json_list() { jq -Rsc 'split("\n") | map(select(. != ""))' <<<"$1"; }
 
 # A proof whose checks outrun one job tags some of them `@tag shard: :name`; each shard
-# is a job of its own (`proof:name`), and `proof` runs the checks no shard has.
+# is a job of its own (`proof:name`), and `proof` runs the checks no shard has. The tags
+# are read from HEAD, not the working tree: the `changes` job checks out only .github.
 with_shards() {
-  local proof
+  local proof file source
   while read -r proof; do
     [ -n "$proof" ] || continue
     echo "$proof"
-    sed -nE 's/^ *@tag shard: :([a-z_]+)$/\1/p' "apps/server-ex/proof/hal_c2/${proof}_proof_test.exs" |
-      sort -u | sed "s/^/$proof:/"
+    file="apps/server-ex/proof/hal_c2/${proof}_proof_test.exs"
+    if ! source=$(git show "HEAD:$file"); then
+      echo "ci-changes: can't read $file at HEAD to find its shards" >&2
+      return 1
+    fi
+    sed -nE 's/^ *@tag shard: :([a-z_]+)$/\1/p' <<<"$source" | sort -u | sed "s/^/$proof:/"
   done <<<"$1"
 }
+
+# Before any output, so a failed read fails the step instead of emitting a short list.
+proof_jobs=$(with_shards "$selected")
 
 echo "mc=$mc"
 echo "unit=$unit"
@@ -122,4 +130,4 @@ echo "props=$props"
 echo "tui=$tui"
 echo "scenarios=$(json_list "$scenarios")"
 echo "named=$named"
-echo "proofs=$(json_list "$(with_shards "$selected")")"
+echo "proofs=$(json_list "$proof_jobs")"

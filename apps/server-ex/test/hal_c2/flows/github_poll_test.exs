@@ -335,7 +335,8 @@ defmodule HalC2.Flows.GitHubPollTest do
     assert Enum.sort(heard(flow_id)) == Enum.sort(for n <- 1..7, do: key(n, "opened"))
   end
 
-  # A page changed all in one second asks the page after it, from the same second.
+  # A page changed all in one second asks the page after it, from the same second,
+  # and once past the second reads its pages again, the last first.
   # Regression: GitHub lists what changed after `since`, so a look asking on from
   # a full page's last second left out the rows still unread in it.
   test "a full page changed in one second asks the page after it", %{github: github} do
@@ -347,8 +348,8 @@ defmodule HalC2.Flows.GitHubPollTest do
     github(github, %{issues: for(n <- 1..5, do: item(n, [], 60))})
     :ok = GitHubPoll.poll_now()
 
-    assert sinces(github, :issues) == [-600, 60, 60, 60]
-    assert asked(github, :issues) |> Enum.map(&elem(&1, 0)) == [1, 1, 2, 3]
+    assert sinces(github, :issues) == [-600, 60, 60, 60, 60, 60]
+    assert asked(github, :issues) |> Enum.map(&elem(&1, 0)) == [1, 1, 2, 3, 2, 1]
     assert Enum.sort(heard(flow_id)) == Enum.sort(for n <- 1..5, do: key(n, "opened"))
   end
 
@@ -1391,11 +1392,9 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     :ok = GitHubPoll.poll_now()
     assert_received :deleted
-    on_ask(github, nil)
-    refute key(7, "commented", 3003) in heard(flow_id)
-    :ok = GitHubPoll.poll_now()
 
     assert key(7, "commented", 3003) in heard(flow_id)
+    assert key(7, "commented", 3004) in heard(flow_id)
   end
 
   # Regression: a look compared the ask it stepped from (a second before) with
@@ -1425,18 +1424,15 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     :ok = GitHubPoll.poll_now()
     assert_received :deleted
-    on_ask(github, nil)
-    refute key(7, "commented", 3003) in heard(flow_id)
-    assert key(7, "commented", 4001) in heard(flow_id)
-    :ok = GitHubPoll.poll_now()
 
     assert key(7, "commented", 3003) in heard(flow_id)
+    assert key(7, "commented", 4001) in heard(flow_id)
   end
 
   # Regression: a look reading a held second again let its cursor go on however
   # that read went, so a second deletion while it paged through hid a comment
-  # for good. A look holds the second again while it finds rows there.
-  test "a second deletion while a held second is read again hides none", %{github: github} do
+  # for good.
+  test "two deletions while a look pages through a second hide none", %{github: github} do
     per_page(2)
     flow_id = flow(%{"events" => ["commented"]})
     :ok = GitHubPoll.poll_now()
@@ -1446,7 +1442,7 @@ defmodule HalC2.Flows.GitHubPollTest do
     without = fn ids -> %{comments: Enum.reject(all, &(&1["id"] in ids)), items: items} end
     github(github, without.([]))
 
-    # The first look loses 3003 and 3006 to one deletion each between its pages.
+    # Read forward only, 3003 and 3006 would each move onto a page already read.
     on_ask(github, fn
       {:comments, 1, since} when since == @joined + 59 -> github(github, without.([3001]))
       {:comments, 2, since} when since == @joined + 59 -> github(github, without.([3001, 3002]))
@@ -1454,15 +1450,34 @@ defmodule HalC2.Flows.GitHubPollTest do
     end)
 
     :ok = GitHubPoll.poll_now()
-    heard = heard(flow_id)
-    assert key(7, "commented", 4001) in heard
-    refute key(7, "commented", 3003) in heard
-    refute key(7, "commented", 3006) in heard
+    on_ask(github, nil)
 
-    # The next finds 3003 and loses 3006 again; the one after finds it.
+    heard = heard(flow_id)
+    for id <- [3003, 3006, 4001], do: assert(key(7, "commented", id) in heard)
+  end
+
+  # Regression (hal-c2#2143): a look paging through a second whose pages it had
+  # read held only rows read before, so when one deletion moved the one unread
+  # row onto a page already read, it found nothing new there and moved its
+  # cursor past it for good.
+  test "one deletion in a second read before hides no row there", %{github: github} do
+    per_page(2)
+    flow_id = flow(%{"events" => ["commented"]})
+    :ok = GitHubPoll.poll_now()
+
+    items = %{7 => item(7)}
+    all = for(id <- 3001..3011, do: comment(id, 7)) ++ [comment(4001, 7, 800)]
+    github(github, %{comments: all, items: items})
+
+    # The first look stops at its five pages, with 3011 unread.
+    :ok = GitHubPoll.poll_now()
+    refute key(7, "commented", 3011) in heard(flow_id)
+    assert key(7, "commented", 3010) in heard(flow_id)
+
+    # The next reads those five pages again; 3001 goes before it asks the sixth.
     on_ask(github, fn
-      {:comments, 1, since} when since == @joined + 59 ->
-        github(github, without.([3001, 3002, 3003, 3004]))
+      {:comments, 5, since} when since == @joined + 59 ->
+        github(github, %{comments: tl(all), items: items})
 
       _ ->
         :ok
@@ -1470,11 +1485,9 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     :ok = GitHubPoll.poll_now()
     on_ask(github, nil)
-    assert key(7, "commented", 3003) in heard(flow_id)
-    refute key(7, "commented", 3006) in heard(flow_id)
-    :ok = GitHubPoll.poll_now()
 
-    assert key(7, "commented", 3006) in heard(flow_id)
+    assert key(7, "commented", 3011) in heard(flow_id)
+    assert key(7, "commented", 4001) in heard(flow_id)
   end
 
   # Regression: a look capped its cursor only for the first second it paged
@@ -1508,8 +1521,6 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     :ok = GitHubPoll.poll_now()
     on_ask(github, nil)
-    refute key(7, "commented", 3003) in heard(flow_id)
-    :ok = GitHubPoll.poll_now()
 
     assert key(7, "commented", 3003) in heard(flow_id)
     assert key(7, "commented", 4001) in heard(flow_id)
@@ -1901,11 +1912,9 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     :ok = GitHubPoll.poll_now()
     on_ask(github, nil)
-    refute key(7, "commented", 2003) in heard(flow_id)
-    assert key(7, "commented", 4001) in heard(flow_id)
-    :ok = GitHubPoll.poll_now()
 
     assert key(7, "commented", 2003) in heard(flow_id)
+    assert key(7, "commented", 4001) in heard(flow_id)
   end
 
   # Regression: the poller's own rounds looked on an MC started with

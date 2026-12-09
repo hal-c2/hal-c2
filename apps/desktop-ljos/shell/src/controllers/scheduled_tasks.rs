@@ -8,9 +8,10 @@
 //! message, linkMissing, tasks [{id, title, prompt, schedule ("Weekdays at
 //! 09:00"), when ("Next run in 5m", "Paused"), enabled, lastRunStatus (never
 //! | running | succeeded | failed), lastRun ("Succeeded", "Failed",
-//! "Running", empty before the first run), lastRunError, busy}]}], editor:
-//! null | {environmentId, environmentLabel, environments [{id, label}], seq
-//! (a new one with each editor opened), editing, connected, saving, missing
+//! "Running", empty before the first run), lastRunError, triggerError (why
+//! a task that is on could not arm its flow, empty once it does), busy}]}],
+//! editor: null | {environmentId, environmentLabel, environments [{id,
+//! label}], seq (a new one with each editor opened), editing, connected, saving, missing
 //! (the task edited is gone), error (the list could not load),
 //! legacyInterval (the task runs more often than once a minute), draft
 //! (below), projects [{id, title}], models [{key, label}], branches [{name,
@@ -923,6 +924,9 @@ impl ScheduledTasks {
                                 "lastRunStatus": if status.is_empty() { "never" } else { status },
                                 "lastRun": last_run_label(status),
                                 "lastRunError": at(&task, "lastRunError"),
+                                // The MC clears it as it pauses a task; a stale one is not
+                                // shown on a paused row either.
+                                "triggerError": if enabled { at(&task, "triggerError") } else { "" },
                                 "busy": self.busy.contains(&format!("{environment_id}\n{id}")),
                             }));
                         }

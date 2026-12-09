@@ -119,6 +119,7 @@ files/file-viewer-and-editing.feature: The open file's text is copied whole [fro
 files/file-viewer-and-editing.feature: The open file's text is copied whole [from the viewer]
 files/file-viewer-and-editing.feature: The way back leaves a thread's files for the thread
 flows/editor.feature: A flow the MC holds says why
+flows/editor.feature: A flow whose trigger cannot reach its source says why until it can
 flows/editor.feature: A node the run skipped is shown skipped, not failed
 flows/editor.feature: A wire the MC refuses is not drawn and the reason is said
 flows/editor.feature: Another client's edit shows without a reload

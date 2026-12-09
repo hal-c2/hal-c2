@@ -544,7 +544,7 @@ defmodule HalC2.Orchestration do
 
     with :ok <- users_run(state, run_id, "edited"),
          :ok <- not_emptied(state, run_id, command),
-         {:ok, uploads, claimed_command, folded} <-
+         {:ok, claimed_command, candidates} <-
            edit_claims(thread_id, state, run_id, command) do
       command = claimed_command
 
@@ -564,21 +564,12 @@ defmodule HalC2.Orchestration do
           end
         end)
 
-      # The file a long text was folded into goes unless the message names it.
-      drop_unnamed(thread_id, folded)
+      # Any file this edit claimed, folded, or replaced that no entity in the thread now
+      # names goes; pending uploads stay untouched, and files still named by this or
+      # another entity stay.
+      drop_unnamed(thread_id, candidates)
 
-      # An edit that changed nothing (the run is no longer queued, or the thread
-      # refused it) gives its copies back.
-      with {:ok, _} = ok <- result do
-        unless edit_applied?(thread_id, run_id, edited),
-          do: HalC2.Attachments.release(uploads, edited["attachments"] || [])
-
-        ok
-      else
-        {:error, _} = refused ->
-          HalC2.Attachments.release(uploads, command["attachments"] || [])
-          refused
-      end
+      result
     end
   end
 
@@ -2392,9 +2383,38 @@ defmodule HalC2.Orchestration do
         end
       end)
 
+    release_unused_worktree_claims(in_worktree, transacted)
+
     with {:ok, created, first} <- transacted,
          do: launch_message(thread_id, strategy, command, titling, created, first)
   end
+
+  # Releases uploads claimed and long text folded for a worktree launch whenever the
+  # transaction did not record that message as the thread's prepared first run (refused
+  # launch, non-reusable/missing thread, disabled provider, or resumed/duplicate launch).
+  defp release_unused_worktree_claims(
+         {:ok, _project, _command, _claims},
+         {:ok, _created, {_project2, _cmd2, {:ok, {:prepared, _run_id}}}}
+       ),
+       do: :ok
+
+  # The folded files come from `HalC2.Attachments.path/1`: `safe_id?` ids created by this
+  # launch inside the attachments directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp release_unused_worktree_claims(
+         {:ok, _project, _command, {uploads, attachments, folded}},
+         _transacted
+       ) do
+    HalC2.Attachments.release(uploads, attachments)
+
+    for file <- folded,
+        path = HalC2.Attachments.path(file),
+        do: File.rm(path)
+
+    :ok
+  end
+
+  defp release_unused_worktree_claims(_in_worktree, _transacted), do: :ok
 
   # The thread's `change`, and with it the first message's run when the launch makes a
   # new worktree (`in_worktree`), decided as the thread will be once it is committed.
@@ -2404,7 +2424,7 @@ defmodule HalC2.Orchestration do
   defp with_first_run(_state, _thread_id, _change, _created, {:error, _} = refused),
     do: {[], refused}
 
-  defp with_first_run(state, thread_id, change, created, {:ok, project, command}) do
+  defp with_first_run(state, thread_id, change, created, {:ok, project, command, _claims}) do
     {kind, id, patch} = change || {"thread", thread_id, %{}}
 
     launched = StreamState.with_changes(state, [{kind, id, patch}])
@@ -2470,7 +2490,8 @@ defmodule HalC2.Orchestration do
   defp workspace_fields(_strategy), do: %{"branch" => nil}
 
   # The project a new worktree is made from, and the first message as it waits for
-  # it: its attachments claimed and its run deferred.
+  # it: its attachments claimed and its run deferred, along with the files created so
+  # `release_unused_worktree_claims/2` can clean them up if the launch does not record them.
   defp in_worktree(thread_id, thread, command) do
     project =
       case HalC2.Shell.row(node(), thread["projectId"]) do
@@ -2478,15 +2499,19 @@ defmodule HalC2.Orchestration do
         _ -> nil
       end
 
+    uploads = command["attachments"] || []
+
     with %{"workspaceRoot" => _} <- project || {:error, "The project is not on this MC."},
-         {:ok, attachments} <- HalC2.Attachments.claim(thread_id, command["attachments"] || []),
+         {:ok, attachments} <- HalC2.Attachments.claim(thread_id, uploads),
          {:ok, command} <- claimed(thread_id, command, attachments) do
+      folded = (command["attachments"] || []) -- attachments
+
       command =
         command
         |> Map.put("dispatchMode", %{"type" => "defer_start"})
         |> Map.put("workspacePreparation", %{"type" => "worktree"})
 
-      {:ok, project, command}
+      {:ok, project, command, {uploads, attachments, folded}}
     end
   end
 
@@ -3713,31 +3738,21 @@ defmodule HalC2.Orchestration do
         do: upsert(state, "run", id, &Map.put(&1, "queuePosition", position))
   end
 
-  defp edit_applied?(thread_id, run_id, edited) do
-    state = HalC2.Streams.state(thread_id)
-
-    with %{"userMessageId" => id} <- StreamState.get(state, "run")[run_id],
-         %{"attachments" => named} <- StreamState.get(state, "message")[id] do
-      Enum.all?(edited["attachments"] || [], fn a -> Enum.any?(named, &(&1["id"] == a["id"])) end)
-    else
-      _ -> edited["attachments"] in [nil, []]
-    end
-  end
-
   # An edit that names no attachments keeps the message's, which a text too long to send
   # whole is folded beside. The file the message's old text was folded into holds that
   # text, not the edit's, so it is not kept, and goes once the edit lands, unless the
   # edit is of the folded text and still names it among the attachments it keeps
-  # (`Attachments.left_behind/4`). With
-  # the uploads it claimed from, and the files to drop unless the message names them.
+  # (`Attachments.left_behind/4`). Any attachment the edit replaces or removes, and any
+  # upload copy or folded file it creates, is returned as a cleanup candidate to remove
+  # unless some entity in the thread names it once the edit finishes.
   defp edit_claims(thread_id, state, run_id, command) do
     message_id = StreamState.get(state, "run")[run_id]["userMessageId"]
     message = StreamState.get(state, "message")[message_id] || %{}
 
     had = message["attachments"] || []
 
-    # An edit that lists its attachments keeps only those, so a folded file it leaves
-    # out goes even when its text still carries the cut mark.
+    # An edit that lists its attachments keeps only those, so any attachment it leaves
+    # out (folded or regular) goes once the edit lands unless another entity names it.
     kept =
       case command["attachments"] do
         attachments when is_list(attachments) ->
@@ -3748,6 +3763,7 @@ defmodule HalC2.Orchestration do
           had
       end
 
+    removed = had -- kept
     stale = HalC2.Attachments.left_behind(message["text"], command["text"], had, kept)
 
     stale_ids = Enum.map(stale, & &1["id"])
@@ -3763,19 +3779,29 @@ defmodule HalC2.Orchestration do
         with {:ok, claimed} <- HalC2.Attachments.claim(thread_id, uploads),
              claimed =
                Enum.map(claimed, &(Enum.find(kept, fn a -> a["id"] == &1["id"] end) || &1)),
-             {:ok, command} <- claimed(thread_id, command, claimed),
-             do: {:ok, uploads, command, (command["attachments"] -- claimed) ++ stale}
+             {:ok, command} <- claimed(thread_id, command, claimed) do
+          new_claims =
+            for {%{"id" => from}, %{"id" => to} = copy} <- Enum.zip(uploads, claimed),
+                from != to,
+                do: copy
+
+          folded = command["attachments"] -- claimed
+          candidates = Enum.uniq_by(new_claims ++ folded ++ stale ++ removed, & &1["id"])
+          {:ok, command, candidates}
+        end
 
       _ ->
         kept = unstale.(had)
 
         case HalC2.Attachments.fold_long_text(thread_id, command["text"], kept) do
           {:ok, _text, ^kept} when stale == [] ->
-            {:ok, [], command, []}
+            {:ok, command, []}
 
           {:ok, text, attachments} ->
-            {:ok, [], command |> Map.put("text", text) |> Map.put("attachments", attachments),
-             (attachments -- kept) ++ stale}
+            candidates = Enum.uniq_by((attachments -- kept) ++ stale, & &1["id"])
+
+            {:ok, command |> Map.put("text", text) |> Map.put("attachments", attachments),
+             candidates}
 
           error ->
             error
@@ -3783,10 +3809,9 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # The file a long message was folded into (`claimed/3`), once its send or edit is
-  # over: removed unless a message of the thread names it. Then the thread refused it,
-  # had the message already (a resend folds again), or the edit left it behind. Another
-  # message may name it, as one sent with a file the thread already has does.
+  # Removes candidate files once a send or edit is over unless some entity in the thread
+  # names them (message attachments or turn-item attachments, including cold rows). Pending
+  # uploads are never removed here.
   defp drop_unnamed(_thread_id, []), do: :ok
 
   # The file comes from `HalC2.Attachments.path/1`: a `safe_id?` id inside the
@@ -3794,12 +3819,25 @@ defmodule HalC2.Orchestration do
   # sobelow_skip ["Traversal.FileModule"]
   defp drop_unnamed(thread_id, files) do
     named =
-      for message <- StreamState.list(HalC2.Streams.state(thread_id), "message"),
-          %{"id" => id} <- List.wrap(message["attachments"]),
-          into: MapSet.new(),
-          do: id
+      HalC2.Streams.read(thread_id, fn state ->
+        messages =
+          for message <- StreamState.all(state, "message"),
+              %{"id" => id} <- List.wrap(message["attachments"]),
+              is_binary(id),
+              do: id
+
+        items =
+          for item <- StreamState.all(state, "turn-item"),
+              %{"id" => id} <- HalC2.ThreadArchive.item_attachment_refs(item),
+              is_binary(id),
+              do: id
+
+        MapSet.new(messages ++ items)
+      end)
 
     for %{"id" => id} = file <- files,
+        is_binary(id),
+        not String.starts_with?(id, "pending-"),
         id not in named,
         path = HalC2.Attachments.path(file),
         do: File.rm(path)

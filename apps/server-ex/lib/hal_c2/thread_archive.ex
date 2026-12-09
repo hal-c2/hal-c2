@@ -622,11 +622,22 @@ defmodule HalC2.ThreadArchive do
       is_binary(name) and name not in ["", ".", ".."] and
         not String.contains?(name, ["/", "\\", <<0>>])
 
-  # Whether an attachment id is the thread's: one its messages show (version 2), or one
-  # named for it, as an earlier install named them (version 1).
-  defp attachment_ids(%{"version" => 1, "thread" => %{"id" => id}}) do
-    prefix = String.downcase(Attachments.thread_segment(id)) <> "-"
-    &(Attachments.valid_id?(&1) and String.starts_with?(String.downcase(&1), prefix))
+  # Whether an attachment id is the thread's: one its entities show (version 2), or one
+  # its event log names (version 1). Matching exact ids prevents a prefix-colliding
+  # archive from smuggling another thread's file name.
+  defp attachment_ids(%{"version" => 1, "thread" => %{"id" => id}} = archive) do
+    ids =
+      for event <- List.wrap(archive["events"]),
+          event["streamId"] == id,
+          is_binary(event["payloadJson"]),
+          {:ok, payload} <- [JSON.decode(event["payloadJson"])],
+          is_map(payload),
+          %{"id" => att_id} <- List.wrap(payload["attachments"]) ++ item_attachment_refs(payload),
+          is_binary(att_id),
+          into: MapSet.new(),
+          do: att_id
+
+    &(Attachments.valid_id?(&1) and MapSet.member?(ids, &1))
   end
 
   defp attachment_ids(archive) do
@@ -1141,9 +1152,15 @@ defmodule HalC2.ThreadArchive do
   end
 
   @doc false
-  # The attachments a turn item references: its MCP app document (`mcpApp`) and the
-  # saved images of a tool call's `output` and `images`.
+  # The attachments a turn item references: its own attachments, its MCP app document
+  # (`mcpApp`), the saved images of a tool call's `output` and `images`, and files
+  # attached to answers of a `user_input_request` (`questionAnswer.attachmentsByQuestionId`).
   def item_attachment_refs(item) do
+    own =
+      for %{"id" => id} <- List.wrap(item["attachments"]),
+          is_binary(id),
+          do: %{"id" => id}
+
     app =
       case item["mcpApp"] do
         %{"attachmentId" => id} when is_binary(id) -> [%{"id" => id}]
@@ -1156,7 +1173,19 @@ defmodule HalC2.ThreadArchive do
           is_binary(id),
           do: %{"id" => id}
 
-    app ++ images
+    answers =
+      case item["questionAnswer"] do
+        %{"attachmentsByQuestionId" => by_question} when is_map(by_question) ->
+          for {_question, attachments} <- by_question,
+              %{"id" => id} <- List.wrap(attachments),
+              is_binary(id),
+              do: %{"id" => id}
+
+        _ ->
+          []
+      end
+
+    own ++ app ++ images ++ answers
   end
 
   # The thread's checkpoint refs (and the workspace before its first run) as one

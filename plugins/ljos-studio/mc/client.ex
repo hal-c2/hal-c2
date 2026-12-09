@@ -15,22 +15,42 @@ defmodule HalC2Plugins.LjosStudio.Client do
   @protocol "2025-03-26"
 
   @doc "Runs `calls` (`[{tool, arguments}]`) against `program args`, all within `timeout` ms."
+  #
+  # The port is linked to the caller, and a write to a Studio that already exited
+  # ends the port with `:epipe`, which would end the caller too. Exits are trapped
+  # for the session, so the port's end is a message the session reads as Studio
+  # stopping, and `close/3` takes it from the mailbox before the flag is restored.
   def run(program, args, calls, timeout) do
-    port =
-      Port.open({:spawn_executable, program}, [
-        :binary,
-        :exit_status,
-        :use_stdio,
-        {:line, 65_536},
-        args: args
-      ])
+    trapping = Process.flag(:trap_exit, true)
 
-    deadline = System.monotonic_time(:millisecond) + timeout
-    os_pid = Port.info(port, :os_pid)
+    try do
+      with {:ok, port} <- start(program, args) do
+        deadline = System.monotonic_time(:millisecond) + timeout
+        os_pid = Port.info(port, :os_pid)
 
-    result = session(port, calls, deadline)
-    close(port, os_pid, match?({:error, _}, result))
-    result
+        case session(port, calls, deadline) do
+          {:exited, message} ->
+            {:error, message}
+
+          result ->
+            close(port, os_pid, match?({:error, _}, result))
+            result
+        end
+      end
+    after
+      Process.flag(:trap_exit, trapping)
+    end
+  end
+
+  defp start(program, args) do
+    {:ok,
+     Port.open({:spawn_executable, program}, [
+       :binary,
+       :exit_status,
+       :use_stdio,
+       {:line, 65_536},
+       args: args
+     ])}
   rescue
     error -> {:error, "Studio could not start (#{program}): #{Exception.message(error)}"}
   end
@@ -53,7 +73,7 @@ defmodule HalC2Plugins.LjosStudio.Client do
         case request(port, id, "tools/call", params, deadline) do
           {:ok, result} -> {:cont, {:ok, [answer(result) | answers]}}
           {:refused, message} -> {:cont, {:ok, [{:error, message} | answers]}}
-          {:error, _} = failed -> {:halt, failed}
+          failed -> {:halt, failed}
         end
       end)
       |> case do
@@ -98,6 +118,9 @@ defmodule HalC2Plugins.LjosStudio.Client do
 
       {^port, {:exit_status, status}} ->
         {:error, "Studio stopped (exit status #{status})."}
+
+      {:EXIT, ^port, reason} ->
+        {:exited, "Studio stopped (#{inspect(reason)})."}
     after
       left -> {:error, "Studio did not answer in time."}
     end
@@ -142,12 +165,21 @@ defmodule HalC2Plugins.LjosStudio.Client do
   defp message(%{"message" => message}) when is_binary(message), do: message
   defp message(error), do: inspect(error)
 
-  defp send_line(port, message), do: Port.command(port, [JSON.encode!(message), "\n"])
+  # A port that already ended refuses the write; the session then reads its exit.
+  defp send_line(port, message) do
+    Port.command(port, [JSON.encode!(message), "\n"])
+  rescue
+    ArgumentError -> false
+  end
 
   # Closing the port closes Studio's input, which ends its session. A server that
   # failed to answer in time may be busy (a deck renders for minutes): it is
   # stopped by the process id the port started, never one found by name. A
   # session that ended by Studio exiting has nothing left to close.
+  #
+  # The port's exit signal reaches the trapping caller once the port is gone (before
+  # `Port.close/1` returns, when it closes it), so it is waited for and dropped. A
+  # session that ended on that signal has already read it and does not close.
   defp close(port, os_pid, stop?) do
     if Port.info(port) != nil do
       Port.close(port)
@@ -159,8 +191,16 @@ defmodule HalC2Plugins.LjosStudio.Client do
       end
     end
 
-    :ok
+    drop_exit(port)
   rescue
-    _ -> :ok
+    _ -> drop_exit(port)
+  end
+
+  defp drop_exit(port) do
+    receive do
+      {:EXIT, ^port, _reason} -> :ok
+    after
+      1_000 -> :ok
+    end
   end
 end

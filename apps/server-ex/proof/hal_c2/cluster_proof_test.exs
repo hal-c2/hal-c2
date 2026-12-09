@@ -17,7 +17,7 @@ defmodule HalC2.ClusterProofTest do
     model: "cluster.maude",
     module: "CLUSTER",
     check: "CLUSTER-PROPS",
-    # Its widest search takes about two minutes alone, and longer on a CI runner.
+    # Its widest search takes under two minutes alone, and four times that or more on a CI runner.
     timeout: 900_000,
     code: [
       {:exports, HalC2.Cluster},
@@ -162,7 +162,9 @@ defmodule HalC2.ClusterProofTest do
   # A version change keeps an MC connected, so every step after it interleaves with the
   # other members: the two-MC start takes one, with one clock step (two take past the
   # timeout), and the three-MC start takes none. A version change only changes what an
-  # MC says of itself, which the two-MC start and the agreement below cover.
+  # MC says of itself, which the two-MC start and the agreement below cover. The
+  # three-MC start's gossip timers fire in any order rather than in turn: every state
+  # the turn reaches and more, in 596k states rather than 1.03M.
   for init <- ["two(1, 1, 2, 1, 1, 1)", "three(1, 1, 1, 0, 0, 0)"] do
     test "no change is undone or misordered, and no non-member kept or told, from #{init}",
          %{proof: proof} do

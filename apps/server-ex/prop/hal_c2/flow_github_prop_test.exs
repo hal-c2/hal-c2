@@ -21,8 +21,10 @@ defmodule HalC2.FlowGitHubPropTest do
   reports a few seconds after the opening, which starts a run of its own, as
   does a label put on just after a flow heard the opening and was turned off
   and on within its second;
-  comments deleted while a look pages through them, once or twice, the second
-  time as the next look reads the held second again; comments GitHub shows in a
+  comments deleted while a look pages through them, once or twice, at any page
+  it asks of a second it reads by page number, going on or reading back, so one
+  can move an unread comment onto a page a look already read, in a second an
+  earlier look read in part; comments GitHub shows in a
   second already read, at or behind the cursor; a node pointed at another
   repository, or at none, and back, or at the same one spelled in another case
   (which keeps what it hears), or collapsed and opened (which keeps it too); the
@@ -157,14 +159,15 @@ defmodule HalC2.FlowGitHubPropTest do
           {:error, "GitHub has no such repository, or this machine's gh sign-in cannot see it."},
         else: answer_now(repo, endpoint, etag)
 
-    # Each delete `look_deleting/3` holds goes once a look is to ask the next page
-    # of one second's comments: after a full page all changed at the second asked.
+    # Each delete `look_deleting/4` holds goes once a look is to ask another page
+    # of one second's comments (after a full page all changed at the second asked),
+    # the first after `skip` such pages.
     with true <- String.contains?(endpoint, "/issues/comments?"),
          {:ok, [_ | _] = rows, _tag} <- answer,
          true <- length(rows) == @per_page,
          %{"since" => since} <- URI.decode_query(URI.parse(endpoint).query),
          true <- GitHubEvents.unix(List.last(rows)["updated_at"]) == GitHubEvents.unix(since) + 1,
-         do: Agent.update(__MODULE__.GitHub, &delete_held/1)
+         do: Agent.update(__MODULE__.GitHub, &paged_delete/1)
 
     answer
   end
@@ -296,7 +299,12 @@ defmodule HalC2.FlowGitHubPropTest do
               [choose(1, min(length(state.comments), 6)), choose(1, 5)]}},
             {2,
              {:call, __MODULE__, :look_deleting,
-              [choose(1, min(length(state.comments), 6)), choose(1, 5), choose(1, 2)]}}
+              [
+                choose(1, min(length(state.comments), 6)),
+                choose(1, 5),
+                choose(1, 2),
+                choose(0, 6)
+              ]}}
           ]
         ) ++
         if(late?(state),
@@ -457,7 +465,7 @@ defmodule HalC2.FlowGitHubPropTest do
     end
   end
 
-  defp happen(state, {:call, _, :look_deleting, [from, count, times]}),
+  defp happen(state, {:call, _, :look_deleting, [from, count, times, _skip]}),
     do:
       Enum.reduce(1..times, state, fn _, state ->
         happen(state, {:call, nil, :delete, [from, count]})
@@ -867,31 +875,37 @@ defmodule HalC2.FlowGitHubPropTest do
   # Deletes `count` comments from the `from`th newest on, as `happen/2` does.
   def delete(from, count) do
     tick()
-    Agent.update(__MODULE__.GitHub, &delete_held(%{&1 | deleting: {from, count, 1}}))
+    Agent.update(__MODULE__.GitHub, &delete_held(%{&1 | deleting: {from, count, 1, 0}}))
     heard()
   end
 
   # `times` looks during which the same delete goes `times` times, each as a look
-  # pages through one second's comments (a row a page): a second one as the
-  # first look's next page or the next look's reading of the second the first
-  # held. What did not go during them goes after.
-  def look_deleting(from, count, times) do
+  # pages through one second's comments (a row a page), the first once `skip`
+  # pages of such a second were asked, a second one at the next: the same look's
+  # next page or one it reads back, or the next look's. What did not go during
+  # them goes after.
+  def look_deleting(from, count, times, skip) do
     tick()
-    Agent.update(__MODULE__.GitHub, &%{&1 | deleting: {from, count, times}})
+    Agent.update(__MODULE__.GitHub, &%{&1 | deleting: {from, count, times, skip}})
     for _ <- 1..times, do: :ok = GitHubPoll.poll_now()
     for _ <- 1..times, do: Agent.update(__MODULE__.GitHub, &delete_held/1)
     heard()
   end
 
+  defp paged_delete(%{deleting: {from, count, times, skip}} = state) when skip > 0,
+    do: %{state | deleting: {from, count, times, skip - 1}}
+
+  defp paged_delete(state), do: delete_held(state)
+
   defp delete_held(%{deleting: nil} = state), do: state
 
-  defp delete_held(%{deleting: {from, count, times}} = state) do
+  defp delete_held(%{deleting: {from, count, times, _skip}} = state) do
     gone = state.comments |> Enum.slice(from - 1, count) |> MapSet.new(& &1["id"])
 
     %{
       state
       | comments: Enum.reject(state.comments, &(&1["id"] in gone)),
-        deleting: if(times > 1, do: {from, count, times - 1})
+        deleting: if(times > 1, do: {from, count, times - 1, 0})
     }
   end
 

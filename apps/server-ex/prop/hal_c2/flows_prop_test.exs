@@ -9,9 +9,10 @@ defmodule HalC2.FlowsPropTest do
   reason (`node`, `port`, `type` or `cycle`); one it takes adds an edge beside any
   already on that input, and connecting the same ports again adds nothing.
 
-  The second property is the trigger receipt: whatever the order of fires and restarts
-  of the flows' processes, a key always answers the run it first started, and distinct
-  keys start distinct runs.
+  The second property is the trigger receipt: whatever the order of fires, restarts of
+  the flows' processes, bursts of more than twenty other runs (which prune the runs
+  before them) and days passing within a receipt's week, a key always answers the run
+  it first started, and distinct keys start distinct runs.
 
   The third is run gating, over random graphs of two triggers and steps with required
   and optional inputs, one trigger fired: the fired trigger completes and the other is
@@ -72,11 +73,32 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
-  property "a trigger's key answers the run it first started, across restarts",
+  property "a trigger's key answers the run it first started, across restarts and pruning",
     numtests: HalC2.Prop.numtests(30) do
-    forall steps <- resize(15, list(frequency([{5, {:fire, oneof(~w(a b c d))}}, {1, :restart}]))) do
+    forall steps <-
+             resize(
+               15,
+               list(
+                 frequency([
+                   {5, {:fire, oneof(~w(a b c d))}},
+                   {1, :restart},
+                   {1, :others},
+                   {1, :later}
+                 ])
+               )
+             ) do
+      # Six days at most, so every fire falls within its key's receipt week; three
+      # bursts at most, each enough to prune every run before it.
+      steps = steps |> at_most(:later, 6) |> at_most(:others, 3)
+
       trap_exit do
         start()
+        clock = :counters.new(1, [])
+
+        HalC2.Prop.put_env(:flow_github_clock, fn ->
+          DateTime.from_unix!(1_800_000_000 + :counters.get(clock, 1))
+        end)
+
         {:ok, flow} = Flows.create("Receipts")
 
         {:ok, node} =
@@ -86,36 +108,57 @@ defmodule HalC2.FlowsPropTest do
             "position" => %{"x" => 0, "y" => 0}
           })
 
-        {runs, ok?} =
-          Enum.reduce(steps, {%{}, true}, fn
+        trigger = fn key ->
+          %{
+            node_id: node["id"],
+            payload: %{},
+            key: key,
+            summary: "Prop",
+            coalesce: false,
+            by_hand: true
+          }
+        end
+
+        {runs, others, ok?} =
+          Enum.reduce(steps, {%{}, [], true}, fn
             :restart, acc ->
               :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
               acc
 
-            {:fire, key}, {runs, ok?} ->
-              {:ok, run_id} =
-                Live.fire(flow["id"], %{
-                  node_id: node["id"],
-                  payload: %{},
-                  key: key,
-                  summary: "Prop",
-                  coalesce: false,
-                  by_hand: true
-                })
+            :later, acc ->
+              :counters.add(clock, 1, 86_400)
+              acc
+
+            # Each waits for its run to end, so the runs before the burst are pruned.
+            :others, {runs, others, ok?} ->
+              burst =
+                for _ <- 1..21 do
+                  {:ok, run, _} = Live.call(flow["id"], trigger.(HalC2.Environment.uuid4()))
+                  run["id"]
+                end
+
+              {runs, others ++ burst, ok? and Enum.all?(burst, &(&1 not in Map.values(runs)))}
+
+            {:fire, key}, {runs, others, ok?} ->
+              {:ok, run_id} = Live.fire(flow["id"], trigger.(key))
 
               case runs[key] do
-                nil -> {Map.put(runs, key, run_id), ok? and run_id not in Map.values(runs)}
-                first -> {runs, ok? and first == run_id}
+                nil ->
+                  new? = run_id not in Map.values(runs) and run_id not in others
+                  {Map.put(runs, key, run_id), others, ok? and new?}
+
+                first ->
+                  {runs, others, ok? and first == run_id}
               end
           end)
 
         kept = Streams.state(Flows.stream_id(flow["id"])) |> HalC2.StreamState.get("flowRun")
         HalC2.Prop.stop_services()
 
-        (ok? and Enum.all?(Map.values(runs), &Map.has_key?(kept, &1)) and
-           map_size(kept) == map_size(runs))
+        # No run the model did not start.
+        (ok? and Enum.all?(Map.keys(kept), &(&1 in Map.values(runs) or &1 in others)))
         |> when_fail(IO.inspect(%{steps: steps, runs: runs, kept: Map.keys(kept)}))
-        |> aggregate(Enum.map(steps, &if(&1 == :restart, do: :restart, else: :fire)))
+        |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :fire, else: &1)))
       end
     end
   end
@@ -285,7 +328,7 @@ defmodule HalC2.FlowsPropTest do
              ) do
       # More restarts than `HalC2.Flows.Supervisor`'s intensity (3 in 5 s) end it, as
       # OTP should, and hand the restart to the supervisor above.
-      steps = restarts_at_most(steps, 3)
+      steps = at_most(steps, :restart, 3)
 
       trap_exit do
         start()
@@ -312,12 +355,13 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
-  defp restarts_at_most(steps, n) do
+  # `steps` with only the first `n` of `step`.
+  defp at_most(steps, step, n) do
     {kept, _} =
       Enum.flat_map_reduce(steps, 0, fn
-        :restart, seen when seen >= n -> {[], seen}
-        :restart, seen -> {[:restart], seen + 1}
-        step, seen -> {[step], seen}
+        ^step, seen when seen >= n -> {[], seen}
+        ^step, seen -> {[step], seen + 1}
+        other, seen -> {[other], seen}
       end)
 
     kept
