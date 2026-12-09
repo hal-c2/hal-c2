@@ -46,7 +46,9 @@ defmodule HalC2.FlowsPropTest do
   only while another holds its key, and a holder that goes, however it goes, lets one
   run waiting on its key through. A run whose wait would close a loop of runs each
   waiting on the next's key is refused instead, holding what it held, and only then:
-  no loop of waits ever forms.
+  no loop of waits ever forms. Two runs taking keys at the same moment come to what
+  one of them taking its key after the other would: of two closing a loop at once,
+  exactly one is refused, and the other waits.
   """
 
   use ExUnit.Case, async: false
@@ -1004,6 +1006,8 @@ defmodule HalC2.FlowsPropTest do
                  frequency([
                    {3, {:arrive, oneof(~w(a b c))}},
                    {3, {:take, integer(0, 5), oneof(~w(a b c))}},
+                   {2,
+                    {:together, integer(0, 5), integer(0, 5), oneof(~w(a b c)), oneof(~w(a b c))}},
                    {2, {:finish, integer(0, 5)}},
                    {1, {:kill, integer(0, 5)}}
                  ])
@@ -1056,6 +1060,18 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
+  defp lock_step({:together, i, j, key, other_key}, model) do
+    case unblocked(model) do
+      [_, _ | _] = runs ->
+        pid = Enum.at(runs, rem(i, length(runs)))
+        rest = List.delete(runs, pid)
+        lock_together([{pid, key}, {Enum.at(rest, rem(j, length(rest))), other_key}], model)
+
+      _ ->
+        {model, []}
+    end
+  end
+
   defp lock_step({how, i}, model) do
     pick = if how == :finish, do: unblocked(model), else: model.runs
 
@@ -1099,6 +1115,58 @@ defmodule HalC2.FlowsPropTest do
         {model, was(:refused, expected, key) ++ named ++ stray()}
     after
       10_000 -> {model, [:stalled]}
+    end
+  end
+
+  # Two runs take their keys at once. What came of it is what one order of the two
+  # takes, one after the other, comes to; the model goes on as that order left it.
+  defp lock_together(takes, model) do
+    for {pid, key} <- takes, do: send(pid, {:take, key})
+    got = Enum.map(takes, fn {pid, key} -> answer(pid, key) end)
+    seen = Enum.map(got, &shown/1)
+
+    orders =
+      for order <- [takes, Enum.reverse(takes)],
+          {done, ^seen} <- [take_in_order(order, takes, model)],
+          do: done
+
+    named =
+      for {:refused, message, key} <- got,
+          not (message =~ "Waiting for #{key} "),
+          do: {:message, message}
+
+    case orders do
+      [done | _] -> {done, named ++ stray()}
+      [] -> {model, [{:together, takes, got}] ++ named ++ stray()}
+    end
+  end
+
+  # The model after `order`, and what each take in `takes` came to in it.
+  defp take_in_order(order, takes, model) do
+    {model, came} =
+      Enum.reduce(order, {model, %{}}, fn {pid, key}, {model, came} ->
+        case expect(pid, key, model) do
+          :holds -> {put_in(model, [:holders, key], pid), Map.put(came, pid, :holds)}
+          :waits -> {put_in(model, [:waits, pid], key), Map.put(came, pid, :waits)}
+          :refused -> {model, Map.put(came, pid, {:refused, key})}
+        end
+      end)
+
+    {model, Enum.map(takes, fn {pid, _key} -> came[pid] end)}
+  end
+
+  # An answer as the model has it: a refusal of its key, whatever it said.
+  defp shown({:refused, _message, key}), do: {:refused, key}
+  defp shown(came), do: came
+
+  # What came of `pid` taking `key`: it holds it, waits, or was refused (with what).
+  defp answer(pid, key) do
+    receive do
+      {:holds, ^pid, ^key} -> :holds
+      {:waits, ^pid, ^key} -> :waits
+      {:refused, ^pid, ^key, message} -> {:refused, message, key}
+    after
+      10_000 -> :stalled
     end
   end
 

@@ -57,7 +57,9 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   @moduledoc """
   Starts a thread in a project with the prompt as its first message, waits up to an
   hour for that turn to end, and gives the agent's last words and the thread. A run
-  that gives up on the turn, at the hour or cancelled, stops it (`stop_turn/1`).
+  that gives up on the turn, at the hour or cancelled, stops it (`stop_turn/1`). The
+  thread is on the node (`ctx.thread`) from just before it starts, so stopping a turn
+  that has not started yet stops nothing.
 
   With report fields set, the prompt asks the agent to end with its report, one JSON
   object with those fields, and the node hands it on as `report`. An answer whose
@@ -130,10 +132,13 @@ defmodule HalC2.Flows.Nodes.AgentRun do
     message_id = HalC2.Environment.uuid4()
 
     # The wait runs in its own process, so the thread's stream messages never reach
-    # the run's mailbox, and the watch ends with it.
+    # the run's mailbox, and the watch ends with it. The thread goes on the node before
+    # it starts, so a cancel landing as it starts finds it, and stops its turn; it
+    # comes off again when it did not start.
     task =
       Task.async(fn ->
         HalC2.Streams.watch(thread_id, self())
+        ctx.thread.(thread_id)
 
         launched =
           HalC2.Orchestration.launch_thread(%{
@@ -151,14 +156,15 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
         case launched do
           {:ok, _} ->
-            ctx.thread.(thread_id)
             ctx.waiting.()
             thread_id |> __MODULE__.await(message_id, @recheck) |> fits(thread_id, fields, ctx, 1)
 
           {:error, message} when is_binary(message) ->
+            ctx.thread.(nil)
             {:error, message}
 
           other ->
+            ctx.thread.(nil)
             {:error, "The thread did not start: #{inspect(other)}"}
         end
       end)

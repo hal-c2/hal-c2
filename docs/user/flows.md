@@ -57,6 +57,8 @@ the run ends, so a second run reaching a lock with the same key, in this flow or
 same machine, waits there until the first is done. Two runs that take keys in opposite orders
 could wait on each other forever; instead, the run whose wait would close that loop fails at its
 lock, naming the keys, and the other goes on. Take keys in the same order everywhere to avoid it.
+After a restart, the run takes its locks' keys again as it goes on; if one of them can no longer be
+taken, that lock fails and nothing after it runs.
 **Filter** keeps the items (or the value)
 whose field equals what you give it; when it keeps nothing, the nodes after it are skipped.
 

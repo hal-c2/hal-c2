@@ -209,8 +209,10 @@ defmodule HalC2.Flows.Nodes.Lock do
   wants `b` while the other holds `b` and wants `a`. A run about to wait records the
   key it waits for in the registry (`{:waits, pid}`) and then follows who holds that
   key, what that holder waits for, and so on; reaching itself, it fails its lock
-  instead of waiting forever, naming the keys. Recording before looking means that of
-  two runs closing a loop at once, at least one sees it (both may, and both fail).
+  instead of waiting forever, naming the keys. Recording and looking are one step that
+  no other run's comes between (a lock on this MC, `:global.trans/3`), so no loop
+  forms that its last run did not see: of runs closing one at once, exactly one, the
+  last to look, fails, and the others wait on.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -288,19 +290,34 @@ defmodule HalC2.Flows.Nodes.Lock do
         :ok
 
       {:error, {:already_registered, holder}} ->
-        wait_for(key)
-
-        case loop(key) do
+        case wait_unless_looped(key) do
           nil ->
             ref = Process.monitor(holder)
             waiting.()
             __MODULE__.await(key, ref, wake)
 
           keys ->
-            Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
             {:error, looped(keys)}
         end
     end
+  end
+
+  # Records that the caller waits for `key`, unless that closes a loop, whose keys it
+  # answers. One run at a time on this MC, so two runs closing a loop at once do not
+  # both see it: every wait recorded before has been looked past, and no loop stands.
+  defp wait_unless_looped(key) do
+    :global.trans(
+      {{__MODULE__, :waits}, self()},
+      fn ->
+        wait_for(key)
+
+        with keys when is_list(keys) <- loop(key) do
+          Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
+          keys
+        end
+      end,
+      [node()]
+    )
   end
 
   @doc false

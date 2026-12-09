@@ -40,6 +40,38 @@ defmodule HalC2.Flows.AgentRunTest do
       end)
   end
 
+  # Regression guard: the thread went on the node only once its launch answered, so a
+  # cancel landing in between found no thread there and left the item's turn going.
+  test "the agent's thread is on the node before it starts, and off again if it did not" do
+    parent = self()
+
+    ctx = %{
+      run_id: "r",
+      node_id: "n",
+      waiting: fn -> :ok end,
+      thread: fn id -> send(parent, {:thread, id, id && Streams.get(id, "thread", id)}) end
+    }
+
+    # With every provider off, the launch is refused and no thread is made.
+    start_supervised!(HalC2.Settings)
+    {settings, version} = HalC2.Settings.get()
+    providers = Map.new(["codex", "claudeAgent"], &{&1, %{"enabled" => false}})
+    providers = Map.merge(settings["providers"] || %{}, providers)
+    {:ok, _} = HalC2.Settings.put(%{"providers" => providers}, version)
+
+    assert {:error, message} = AgentRun.run(%{"prompt" => "Hi"}, %{"projectId" => "p"}, ctx)
+    assert message =~ "turned off"
+
+    # Put on before the thread was there; taken off as the launch was refused.
+    assert_receive {:thread, thread_id, nil}, @wait
+    assert is_binary(thread_id)
+    assert_receive {:thread, nil, nil}, @wait
+
+    # Stopping the turn of a thread that never started stops nothing, and makes nothing.
+    assert :ok = AgentRun.stop_turn(thread_id)
+    assert Streams.get(thread_id, "thread", thread_id) == nil
+  end
+
   # Regression guard: the wait looked again with local calls, so the process waiting on
   # an agent's turn (up to an hour) stayed on the module's code as it was when the wait
   # began, and held back release upgrades (`{:old_processes, M}`).
