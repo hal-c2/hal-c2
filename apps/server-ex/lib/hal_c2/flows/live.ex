@@ -42,7 +42,8 @@ defmodule HalC2.Flows.Live do
   ends what it was running and had queued as it goes. One killed outright cannot, so a
   Live starting takes over its flow's runs: it waits for a task the last one left to be
   gone, then ends what that one left queued, running or waiting, before it accepts a
-  trigger.
+  trigger. A run waiting on a proposal (`HalC2.Flows.Nodes.Proposal`) is the exception
+  to each: whatever stops, it waits on, and the flow's next Live takes it up again.
   """
 
   use GenServer, restart: :temporary
@@ -426,7 +427,8 @@ defmodule HalC2.Flows.Live do
   def handle_info(_message, state), do: {:noreply, state}
 
   # A Live that crashes stops its run's task and ends its runs, rather than leave them to
-  # look as if they were going. A stop it chose ended them already, and the runs of one
+  # look as if they were going, but for a run waiting on a proposal, which the flow's
+  # next Live takes up again (`Flows.decide_run/1` starts one). A stop it chose ended them already, and the runs of one
   # its supervisor stops end as flows start again (`HalC2.Flows.Boot`).
   @impl true
   def terminate(reason, _state) when reason in [:normal, :shutdown], do: :ok
@@ -449,10 +451,12 @@ defmodule HalC2.Flows.Live do
       Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
         # A run whose receipt ended already (its task crashed, or the flows restarted
         # around it) has nothing to change: a patch of no change would stop the stream.
+        # A run waiting on a proposal waits on: the flow's next Live takes it up again.
         left =
           for run <- StreamState.list(stream, "flowRun"),
               run["id"] in ids,
               run["status"] not in @ended,
+              not Run.proposal_waits?(run),
               do: run
 
         {Enum.map(left, &{"flowRun", &1["id"], Patch.diff(&1, Run.cut_off(&1, @stopped))}), left}

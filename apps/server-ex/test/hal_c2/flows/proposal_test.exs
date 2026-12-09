@@ -161,6 +161,27 @@ defmodule HalC2.Flows.ProposalTest do
     assert ended(flow.flow, run_id)["nodes"][flow.rejected]["status"] == "completed"
   end
 
+  # Regression guard for what the proposal property found: a Live that crashed ended
+  # the run it waited on, where a restart kept it.
+  test "a run waiting on a proposal outlives its Live crashing, and a decision then ends it" do
+    flow = branching()
+    run_id = waiting(flow)
+
+    [{live, _}] = Registry.lookup(Flows.Registry, flow.flow)
+    ref = Process.monitor(live)
+    catch_exit(GenServer.call(live, :no_such_call))
+    assert_receive {:DOWN, ^ref, :process, _, _}, @wait
+
+    assert Run.proposal_waits?(
+             StreamState.get(Streams.state(Flows.stream_id(flow.flow)), "flowRun")[run_id]
+           )
+
+    assert {:ok, %{}} = decide(flow, run_id, "approved")
+    run = ended(flow.flow, run_id)
+    assert run["status"] == "completed"
+    assert run["nodes"][flow.approved]["status"] == "completed"
+  end
+
   # Once the flows' boot step has started the flows it starts: it does so in a continue,
   # which the step's state call waits behind.
   defp booted do

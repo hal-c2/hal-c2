@@ -250,7 +250,7 @@ defmodule HalC2.Flows.Run do
 
   defp run_node(flow_id, run_id, node, spec, inputs, payload, acc) do
     id = node["id"]
-    set_node(flow_id, run_id, id, %{"status" => "running", "startedAt" => Entities.now()})
+    start_node(flow_id, run_id, id)
 
     ctx = %{
       flow_id: flow_id,
@@ -386,6 +386,21 @@ defmodule HalC2.Flows.Run do
   defp label(node),
     do: node["label"] || (NodeTypes.spec(node["type"]) || %{})["label"] || node["type"]
 
+  # Shows the node running, but for one a resumed run finds waiting on its proposal:
+  # it waits on, so a restart before it asks again still finds the run waiting.
+  defp start_node(flow_id, run_id, id) do
+    update(flow_id, run_id, fn run ->
+      case run["nodes"][id] do
+        %{"status" => "waiting", "proposal" => _} ->
+          run
+
+        _ ->
+          fields = %{"status" => "running", "startedAt" => Entities.now()}
+          Map.update!(run, "nodes", &Map.update(&1, id, fields, fn e -> Map.merge(e, fields) end))
+      end
+    end)
+  end
+
   # Merges `fields` into the node's entry, and sets the run's status when given.
   defp set_node(flow_id, run_id, id, fields, run_status \\ nil) do
     update(flow_id, run_id, fn run ->
@@ -408,8 +423,10 @@ defmodule HalC2.Flows.Run do
           {[], run}
 
         run ->
-          next = fun.(run)
-          {[{"flowRun", run_id, Patch.diff(run, next)}], next}
+          case fun.(run) do
+            ^run -> {[], run}
+            next -> {[{"flowRun", run_id, Patch.diff(run, next)}], next}
+          end
       end
     end)
   end

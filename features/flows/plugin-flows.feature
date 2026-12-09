@@ -1,7 +1,8 @@
 # Sources:
 #   packages/contracts/src/plugin.ts (PluginContributions: flows, nodeTypes)
 #   packages/contracts/src/flow.ts (FlowOwner, FlowHold, flowNode origin/overrides/hidden)
-#   packages/contracts/src/rpc.ts (flow.node.reset, flow.reset, flow.duplicate)
+#   packages/contracts/src/rpc.ts (flow.node.reset, flow.reset, flow.duplicate, flow.run.decide)
+#   apps/server-ex/lib/hal_c2/flows/nodes/proposal.ex (proposal and decision; a wait that outlives a restart)
 #   apps/server-ex/lib/hal_c2/plugins/package.ex (contributes.flows, contributes.nodeTypes)
 #   apps/server-ex/lib/hal_c2/plugins.ex (node_types/0: the running plugins' node types)
 #   apps/server-ex/lib/hal_c2/plugins/kinds.ex (HalC2.Plugins.Extension node_types/0)
