@@ -337,14 +337,13 @@ defmodule HalC2.Orchestration.Fork do
     end
   end
 
-  # The fork's own copy of each file its messages name, so it keeps them when the
-  # source is deleted: the copy's id for each source id, and the copies' ids. A message and
-  # the turn item that shows it name the same files, and get the same copies.
+  # The fork's own copy of each file its messages and question answers name, so it keeps
+  # them when the source is deleted: the copy's id for each source id, and the copies' ids.
+  # A message and the turn item that shows it name the same files, and get the same copies.
   defp own_files(rows, target_id) do
     named =
       for {kind, _id, entity} <- rows,
-          files?(kind, entity),
-          %{"id" => _} = attachment <- entity["attachments"],
+          %{"id" => _} = attachment <- entity_files(kind, entity),
           do: attachment
 
     named = Enum.uniq_by(named, & &1["id"])
@@ -361,32 +360,75 @@ defmodule HalC2.Orchestration.Fork do
     end
   end
 
+  defp entity_files(kind, entity) do
+    own = if files?(kind, entity), do: entity["attachments"], else: []
+    own ++ answer_attachments(kind, entity)
+  end
+
   # A message and the turn item that shows it carry attachments.
   defp files?(kind, entity),
     do:
       kind in ~w(message turn-item) and is_list(entity["attachments"]) and
         entity["attachments"] != []
 
-  # The entity naming the fork's copies, in its attachments and its context's records.
+  defp answer_attachments("turn-item", %{"questionAnswer" => %{"attachmentsByQuestionId" => by_q}})
+       when is_map(by_q) do
+    for {_question, attachments} <- by_q,
+        is_list(attachments),
+        %{"id" => _} = attachment <- attachments,
+        do: attachment
+  end
+
+  defp answer_attachments(_kind, _entity), do: []
+
+  # The entity naming the fork's copies, in its attachments, its context's records, and
+  # any question answer attachments.
   defp with_files(entity, kind, ids) do
+    entity
+    |> remap_entity_attachments(kind, ids)
+    |> remap_answer_attachments(kind, ids)
+  end
+
+  defp remap_entity_attachments(entity, kind, ids) do
     if files?(kind, entity) do
       before = entity["attachments"]
-
-      copied =
-        Enum.map(before, fn
-          %{"id" => id} = attachment when is_map_key(ids, id) ->
-            Map.put(attachment, "id", ids[id])
-
-          attachment ->
-            attachment
-        end)
-
+      copied = remap_attachment_list(before, ids)
       context = HalC2.ComposerContext.remap_attachments(entity["context"], before, copied)
       entity = Map.put(entity, "attachments", copied)
       if context, do: Map.put(entity, "context", context), else: entity
     else
       entity
     end
+  end
+
+  defp remap_answer_attachments(
+         %{"questionAnswer" => %{"attachmentsByQuestionId" => by_q} = qa} = entity,
+         "turn-item",
+         ids
+       )
+       when is_map(by_q) do
+    remapped =
+      Map.new(by_q, fn
+        {question, attachments} when is_list(attachments) ->
+          {question, remap_attachment_list(attachments, ids)}
+
+        pair ->
+          pair
+      end)
+
+    %{entity | "questionAnswer" => %{qa | "attachmentsByQuestionId" => remapped}}
+  end
+
+  defp remap_answer_attachments(entity, _kind, _ids), do: entity
+
+  defp remap_attachment_list(attachments, ids) do
+    Enum.map(attachments, fn
+      %{"id" => id} = attachment when is_map_key(ids, id) ->
+        Map.put(attachment, "id", ids[id])
+
+      attachment ->
+        attachment
+    end)
   end
 
   # An MCP app's document and the images of a tool's output are attachments of the

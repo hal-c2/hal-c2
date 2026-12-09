@@ -24,6 +24,9 @@ struct FakeTasks {
     next: i64,
     /// The scenario's new task, before it is saved.
     draft: Value,
+    /// Why a task's flow cannot start, by task id: the MC's `triggerError`
+    /// on the task while it is on.
+    cannot_start: HashMap<String, String>,
 }
 
 fn environment_of(mc: &FakeMc, rpc: &Rpc) -> String {
@@ -109,8 +112,15 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) {
             tasks.remove(at);
             mc.reply(rpc, json!({}));
         } else if rpc.method == "scheduledTasks.setEnabled" {
-            tasks[at]["enabled"] = rpc.payload["enabled"].clone();
-            let task = tasks[at].clone();
+            let task = &mut tasks[at];
+            task["enabled"] = rpc.payload["enabled"].clone();
+            let on = task["enabled"].as_bool() == Some(true);
+            let task = task.as_object_mut().expect("a task is an object");
+            match fake.cannot_start.get(&id).filter(|_| on) {
+                Some(why) => task.insert("triggerError".to_owned(), json!(why)),
+                None => task.remove("triggerError"),
+            };
+            let task = Value::Object(task.clone());
             mc.reply(rpc, task);
         } else {
             mc.reply(rpc, json!({}));
@@ -574,6 +584,85 @@ pub fn register(steps: &mut Steps) {
     steps.step("the user opens scheduled tasks", |world, _, _| {
         open_tasks(world)
     });
+    steps.step(
+        &format!("a paused task {Q} whose flow cannot start because {Q}"),
+        |world, c, _| {
+            let paused = json!({"enabled": false, "nextRunAt": null});
+            seed(world, task("task-sentry", &c[0], "api", paused));
+            let fake = world.mc.part::<FakeTasks>();
+            fake.cannot_start
+                .insert("task-sentry".to_owned(), c[1].clone());
+            Ok(())
+        },
+    );
+    steps.step(&format!("the user resumes the task {Q}"), |world, c, _| {
+        let id = text(&row(world, &c[0])?["id"]);
+        let environment_id = world.mc.environment_id.clone();
+        world.dispatch(
+            "scheduledTasks.enable",
+            json!({"environmentId": environment_id, "id": id, "enabled": true}),
+        )?;
+        let title = c[0].clone();
+        world.wait_for_with(
+            |w| {
+                section(w)["environments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|env| env["tasks"].as_array().into_iter().flatten())
+                    .any(|t| text(&t["title"]) == title && t["enabled"] == json!(true))
+            },
+            |w| format!("the task to be on; the section is {}", show(&section(w))),
+        )
+    });
+    steps.step(&format!("the flow of {Q} starts"), |world, c, _| {
+        let id = text(&row(world, &c[0])?["id"]);
+        let environment = world.mc.environment_id.clone();
+        let fake = world.mc.part::<FakeTasks>();
+        fake.cannot_start.remove(&id);
+        for task in fake.tasks.get_mut(&environment).into_iter().flatten() {
+            if text(&task["id"]) == id {
+                task.as_object_mut().map(|task| task.remove("triggerError"));
+            }
+        }
+        broadcast(&mut world.mc, &environment);
+        world.sync()
+    });
+    steps.step(
+        &format!("the task {Q} (says|no longer says) {Q}"),
+        |world, c, _| {
+            let (title, says, why) = (c[0].clone(), c[1] == "says", c[2].clone());
+            let id = text(&row(world, &title)?["id"]);
+            // The page on screen, for what it tells the user.
+            crate::brick::Brick::show(
+                world,
+                "import QtQuick\nimport HalC2.Bricks\nScheduledTasksSettings {}\n",
+                800.0,
+                1200.0,
+            )?;
+            let brick = crate::brick::shown(world)?;
+            world.wait_for_with(
+                |w| {
+                    let label = brick
+                        .find(w, &format!("scheduledTask:{id}"))
+                        .ok()
+                        .flatten()
+                        .and_then(|row| brick.find_under(w, row, "triggerError").ok().flatten());
+                    let shown = label.is_some_and(|label| {
+                        brick.flag(w, label, "visible") && brick.text_of(w, label, "text") == why
+                    });
+                    shown == says
+                },
+                |w| {
+                    let wanted = if says { "say" } else { "no longer say" };
+                    format!(
+                        "{title} to {wanted} {why:?}; the section is {}",
+                        show(&section(w))
+                    )
+                },
+            )
+        },
+    );
     // Labels that move on with the clock ("Next run in 7m").
     steps.step(
         r"an enabled task whose next run is (\d+) (seconds?|minutes?|hours?|days?) away",

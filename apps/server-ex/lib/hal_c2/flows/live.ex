@@ -26,12 +26,13 @@ defmodule HalC2.Flows.Live do
   Each trigger carries a key; the first run a key starts is kept as a receipt in the
   store's meta (`flow-receipt:<flowId>:<key>`), so a trigger delivered again (a Slack
   retry, a schedule fired twice) answers the same run instead of starting another, as
-  `HalC2.Orchestration.dispatch_once` does for messages. A receipt goes with its run
-  when the run is pruned, except a GitHub one: the poller delivers an event again
-  until its repository's cursor moves past it, however many runs that look started,
-  so those stay `@github_receipts_s` from when they were written, and after that
-  until no look of their repository can deliver them again
-  (`HalC2.Flows.GitHubPoll.checked/0`).
+  `HalC2.Orchestration.dispatch_once` does for messages. A receipt outlives its run, on
+  a clock of its own, so a key delivered again after its run was pruned still starts
+  nothing: it stays `@receipts_s` from when it was written. A GitHub one stays
+  `@github_receipts_s`, and after that until no look of its repository can deliver it
+  again (`HalC2.Flows.GitHubPoll.checked/0`): the poller delivers an event again until
+  its repository's cursor moves past it, however many runs that look started.
+  Receipts are swept as runs are pruned, and go with their flow (`HalC2.Flows.drop/1`).
   A trigger that arrives while a run is going waits; triggers from the same source
   that `coalesce` join one queued run, and each other source queues its own. Only a
   trigger fired by hand starts a flow that is off or held: one armed as the flow was
@@ -51,6 +52,11 @@ defmodule HalC2.Flows.Live do
   alias HalC2.{Patch, ScheduledTasks, Store, StreamState, Streams}
 
   @runs_kept 20
+  # A week: far longer than any source delivers a key again (Slack retries within
+  # minutes, a schedule's timer fires an overdue time again as the MC starts, and a
+  # tool call's key is its own), and short enough that a busy flow's receipts, swept
+  # as its runs are pruned, do not pile up.
+  @receipts_s 7 * 86_400
   # Far longer than a repository's looks can fail and deliver the same events again.
   @github_receipts_s 30 * 86_400
   @ended ~w(completed failed cancelled)
@@ -543,26 +549,30 @@ defmodule HalC2.Flows.Live do
     |> Enum.map(& &1["id"])
   end
 
-  # A pruned run's file and receipts go with it, but for GitHub's, which go once they
-  # are `@github_receipts_s` old and no look of their repository can deliver them
-  # again (`GitHubPoll.checked/0`): a look failing on the same events for longer, or
-  # not yet reaching them, still does. The watches are read only for a flow that has
-  # GitHub receipts.
+  # A pruned run's file goes with it, and receipts on their own clock: each once it is
+  # `@receipts_s` old, but for GitHub's, which go once they are `@github_receipts_s` old
+  # and no look of their repository can deliver them again (`GitHubPoll.checked/0`): a
+  # look failing on the same events for longer, or not yet reaching them, still does.
+  # A receipt from before receipts had a time goes with its run. The watches are read
+  # only for a flow that has GitHub receipts.
   defp forget(_flow_id, []), do: :ok
 
   defp forget(flow_id, gone) do
     ids = MapSet.new(gone)
     Enum.each(gone, &Flows.State.drop_run(flow_id, &1))
     prefix = receipt_prefix(flow_id)
+    now = GitHubEvents.unix(GitHubPoll.now())
 
     {github, other} =
       Store.metas(Store.path(), prefix)
       |> Enum.split_with(fn {meta, _} -> String.starts_with?(meta, prefix <> "github:") end)
 
-    for {meta, text} <- other, MapSet.member?(ids, receipt_run(text)), do: Store.delete_meta(meta)
+    for {meta, text} <- other,
+        outlived?(text, ids, now - @receipts_s),
+        do: Store.delete_meta(meta)
 
     if github != [] do
-      window = {GitHubEvents.unix(GitHubPoll.now()) - @github_receipts_s, GitHubPoll.checked()}
+      window = {now - @github_receipts_s, GitHubPoll.checked()}
 
       for {meta, text} <- github,
           expired?(String.replace_prefix(meta, prefix <> "github:", ""), text, window),
@@ -570,6 +580,13 @@ defmodule HalC2.Flows.Live do
     end
 
     :ok
+  end
+
+  defp outlived?(text, ids, oldest) do
+    case JSON.decode(text) do
+      {:ok, %{"at" => at}} when is_integer(at) -> at < oldest
+      _ -> MapSet.member?(ids, receipt_run(text))
+    end
   end
 
   # A GitHub key is `github:<node>:<repository key>:<number>:<kind>...`. A repository no

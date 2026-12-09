@@ -931,6 +931,7 @@ flows/capabilities.feature: The user forgets a connection's access key
 flows/editor.feature: A choice setting offers the node type's options
 flows/editor.feature: A dragged wire only offers sockets of a matching type
 flows/editor.feature: A flow the MC holds says why
+flows/editor.feature: A flow whose trigger cannot reach its source says why until it can
 flows/editor.feature: A list setting takes one entry per line, so an entry may hold a comma
 flows/editor.feature: A node added on the canvas lands where the add menu was opened
 flows/editor.feature: A node the run skipped is shown skipped, not failed
@@ -2258,6 +2259,7 @@ settings/saving-settings.feature: The desktop reads the MC's settings when it co
 settings/scheduled-tasks.feature: A link to a task that is gone says so
 settings/scheduled-tasks.feature: A selection with no tasks says so
 settings/scheduled-tasks.feature: A slow save does not close a task opened after it
+settings/scheduled-tasks.feature: A task resumed whose flow cannot start says why until it starts
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a new worktree, a fresh worktree from the base]
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a specific checkout, the chosen checkout path]
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [the project checkout, the project root]
