@@ -59,6 +59,10 @@ of its required inputs had nothing that completed, so the nodes after it are ski
 trigger that did not start the run is skipped as well. Select a node and choose **Full value** on an
 output to fetch the whole of what it produced.
 
+A **Proposal** node stops the run until someone approves or rejects what it proposes. The
+proposal shows under the flow's name, on the desktop and on a phone, with **Approve** and
+**Reject**. The run waits for as long as it takes, even across a restart, and only the first answer counts.
+
 ## In the terminal
 
 Press `Ctrl+X` and then `o`, or pick **Flows** from the command palette. The list shows
@@ -73,6 +77,8 @@ connections, so a step can be fed by whichever of two triggers started the run.
 
 A node shows as skipped, not failed, when the run never reached it: a trigger that did
 not start the run, or a node whose required input got nothing, and what depends on it.
+
+A run waiting on a proposal shows it at the top of the flow, with **Approve** and **Reject**.
 
 **Picture** draws the whole flow as text. It can't be edited there.
 

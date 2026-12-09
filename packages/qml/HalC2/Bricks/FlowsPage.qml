@@ -11,7 +11,8 @@ import HalC2.Shell
 // inspector beside it. Every change is the flow.* action of the same name.
 // A plugin's flow has the way back: reset it as the plugin ships it
 // (flow.reset), or take a copy of one's own (flow.duplicate, which opens it);
-// a held one says why and offers what unblocks it.
+// a held one says why and offers what unblocks it. A run waiting on a
+// proposal shows it, to approve or reject (flow.run.decide).
 Rectangle {
     id: page
 
@@ -30,6 +31,11 @@ Rectangle {
     // The node a held flow names: the one an override conflicts on, or the first a grant is missing for.
     readonly property string heldNodeId: !held ? "" : held.nodeId ? held.nodeId : held.code === "awaitingGrant" && (held.missing ?? []).length > 0 ? held.missing[0].nodeId : ""
     readonly property var heldNode: heldNodeId.length > 0 && model ? (model.nodes.find(node => node.id === heldNodeId) ?? null) : null
+    // The proposals the latest run waits on that nobody has decided yet, as {nodeId, text}.
+    readonly property var proposals: run && run.status === "waiting" ? Object.keys(run.nodes ?? {}).filter(id => run.nodes[id].status === "waiting" && run.nodes[id].proposal !== undefined && run.nodes[id].decision === undefined).map(id => ({
+                nodeId: id,
+                text: run.nodes[id].proposal
+            })) : []
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
     readonly property color muted: Theme.palette.color("textMuted", "#a1a1aa")
     readonly property color errorColor: Theme.palette.color("errorForeground", "#ef4444")
@@ -412,6 +418,52 @@ Rectangle {
                     text: qsTr("Review")
                     Accessible.name: qsTr("Show the node waiting for a grant")
                     onClicked: editor.select([page.heldNodeId], false)
+                }
+            }
+
+            // What the run waits for a person to approve or reject. The MC
+            // answers once: deciding a proposal another client decided first
+            // says so in a toast.
+            Repeater {
+                model: page.proposals
+
+                RowLayout {
+                    id: proposalRow
+
+                    required property var modelData
+
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space.md
+                    Layout.rightMargin: Theme.space.md
+                    Layout.bottomMargin: Theme.space.xs
+                    spacing: Theme.space.sm
+
+                    Label {
+                        objectName: "flowProposal"
+                        Layout.fillWidth: true
+                        text: qsTr("Waiting for you: %1").arg(proposalRow.modelData.text)
+                        color: page.foreground
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 4
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.type.meta.size
+                    }
+
+                    ShellButton {
+                        objectName: "flowProposalReject"
+                        subtle: true
+                        text: qsTr("Reject")
+                        Accessible.name: qsTr("Reject the proposal")
+                        onClicked: Shell.dispatch("flow.run.decide", { flowId: page.openFlowId, runId: page.run.id, nodeId: proposalRow.modelData.nodeId, decision: "rejected" })
+                    }
+
+                    ShellButton {
+                        objectName: "flowProposalApprove"
+                        primary: true
+                        text: qsTr("Approve")
+                        Accessible.name: qsTr("Approve the proposal")
+                        onClicked: Shell.dispatch("flow.run.decide", { flowId: page.openFlowId, runId: page.run.id, nodeId: proposalRow.modelData.nodeId, decision: "approved" })
+                    }
                 }
             }
 
