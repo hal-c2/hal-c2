@@ -703,10 +703,12 @@ defmodule HalC2.Steps.Flows.PluginFlows do
 
   @planner Path.expand("../../../../../plugins/planner", __DIR__)
 
-  step "the planner is enabled", context, do: planner(context)
+  step("the planner is enabled", context, do: planner(context))
 
   step "it has a node for each of the planner's actions", context do
-    nodes = for {id, %{"hidden" => false} = node} <- graph(context).nodes, into: %{}, do: {id, node}
+    nodes =
+      for {id, %{"hidden" => false} = node} <- graph(context).nodes, into: %{}, do: {id, node}
+
     assert Map.keys(nodes) |> Enum.sort() == Map.keys(planner_defaults()) |> Enum.sort()
     assert Enum.all?(Map.values(nodes), &(&1["type"] == "planner.action"))
     context
@@ -717,7 +719,8 @@ defmodule HalC2.Steps.Flows.PluginFlows do
     save_actions(context, %{"actions" => %{action => %{"prompt" => prompt}}})
   end
 
-  step "the user changed the prompt of the planner's action {string}", %{args: [action]} = context do
+  step "the user changed the prompt of the planner's action {string}",
+       %{args: [action]} = context do
     context
     |> planner()
     |> save_actions(%{"actions" => %{action => %{"prompt" => "Check it twice."}}})
@@ -831,7 +834,11 @@ defmodule HalC2.Steps.Flows.PluginFlows do
   # The actions as the planner's settings page reads them.
   defp planner_actions(context) do
     {reply, _} =
-      World.call(context, "plugins.call", %{"id" => "planner", "method" => "settings", "input" => %{}})
+      World.call(context, "plugins.call", %{
+        "id" => "planner",
+        "method" => "settings",
+        "input" => %{}
+      })
 
     assert {:ok, %{"actions" => actions}} = reply
     actions

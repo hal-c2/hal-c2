@@ -80,9 +80,12 @@ defmodule HalC2.PluginFlowsPropTest do
   def command(state) do
     id = oneof(@ids)
 
-    if MapSet.size(state.disk) == 0,
-      do: {:call, __MODULE__, :install, [id]},
-      else: some(id)
+    cond do
+      MapSet.size(state.disk) == 0 -> {:call, __MODULE__, :install, [id]}
+      MapSet.size(running(state)) == 0 -> some(id)
+      # Edits of a running plugin's flow, interleaved with the rest often enough.
+      true -> frequency([{1, some(id)}, {1, edit(elements(MapSet.to_list(running(state))))}])
+    end
   end
 
   defp some(id) do
@@ -94,7 +97,12 @@ defmodule HalC2.PluginFlowsPropTest do
       {:call, __MODULE__, :remove, [id]},
       {:call, __MODULE__, :remove_while_down, [id]},
       {:call, __MODULE__, :restart, []},
-      {:call, __MODULE__, :update, [id]},
+      {:call, __MODULE__, :update, [id]}
+    ])
+  end
+
+  defp edit(id) do
+    oneof([
       {:call, __MODULE__, :page_prompt, [id, elements(~w(x y))]},
       {:call, __MODULE__, :canvas_prompt, [id, elements(~w(x y))]},
       {:call, __MODULE__, :page_reset, [id]},
@@ -171,7 +179,10 @@ defmodule HalC2.PluginFlowsPropTest do
   # The page and the canvas show the one node, as the model says it is.
   defp one_brief?(s, id) do
     {:ok, %{"brief" => shown}} = Host.flow_nodes(id, "actions")
-    canvas = StreamState.get(Streams.state(Flows.stream_id(Shipped.id(id, "actions"))), "flowNode")
+
+    canvas =
+      StreamState.get(Streams.state(Flows.stream_id(Shipped.id(id, "actions"))), "flowNode")
+
     mine = s.prompt[id]
 
     shown == canvas["brief"] and
@@ -222,7 +233,9 @@ defmodule HalC2.PluginFlowsPropTest do
   end
 
   def page_prompt(id, prompt) do
-    {:ok, _} = Host.edit_flow(id, "actions", [{:update, "brief", %{"config" => %{"template" => prompt}}}])
+    {:ok, _} =
+      Host.edit_flow(id, "actions", [{:update, "brief", %{"config" => %{"template" => prompt}}}])
+
     :ok
   end
 

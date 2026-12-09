@@ -775,6 +775,7 @@ defmodule HalC2Plugins.Planner do
       error -> {:reply, error, state}
     end
   end
+
   def handle_call(:runs, _from, state), do: {:reply, runs(state), state}
   def handle_call(:looking, _from, state), do: {:reply, {state.items, reusable(state)}, state}
 

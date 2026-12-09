@@ -4074,8 +4074,15 @@ defmodule HalC2.Steps.Planning.Planner do
   # Saves the actions as the settings page does, each its fields; one of the user's left
   # out is removed.
   defp save_actions(context, actions) do
-    gone = for id <- Map.keys(shown_actions(context)), not is_map_key(actions, id), into: %{}, do: {id, nil}
-    {reply, context} = plugin(context, "saveActions", %{"actions" => Map.merge(gone, fields(actions))})
+    gone =
+      for id <- Map.keys(shown_actions(context)),
+          not is_map_key(actions, id),
+          into: %{},
+          do: {id, nil}
+
+    {reply, context} =
+      plugin(context, "saveActions", %{"actions" => Map.merge(gone, fields(actions))})
+
     assert {:ok, _} = reply
     Map.put(context, :actions, actions)
   end

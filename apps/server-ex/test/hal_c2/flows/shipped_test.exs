@@ -194,7 +194,9 @@ defmodule HalC2.Flows.ShippedTest do
 
     # A node of the page's own, and its removal; a missing node refuses the whole edit.
     node = %{"id" => "mine", "type" => "shipper.x", "label" => "Mine", "config" => %{}}
-    assert {:error, "A plugin adds only nodes of its own types" <> _} = edit.([{:add, %{node | "type" => "text.template"}}])
+
+    assert {:error, "A plugin adds only nodes of its own types" <> _} =
+             edit.([{:add, %{node | "type" => "text.template"}}])
 
     assert {:error, %{"_tag" => "FlowNotFound"}} =
              edit.([{:update, "ask", %{"label" => "A"}}, {:update, "gone", %{"label" => "B"}}])
