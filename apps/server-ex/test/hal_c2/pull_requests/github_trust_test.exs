@@ -593,10 +593,10 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     assert [%{"login" => "stranger", "id" => "U_2", "role" => "read"}] = trust["committers"]
   end
 
-  # Synthetic (#2094): a GitHub-signed bot commit (such as Dependabot) attributes
-  # the commit to the authenticated bot author.
-  test "a GitHub-signed bot commit names the bot author", context do
-    bot = %{"__typename" => "Bot", "login" => "dependabot", "id" => "B_1"}
+  # Synthetic (#2094): GitHub's `GitActor.user` is a `User`, so a commit GitHub signed
+  # for a bot (such as Dependabot) links no account: its supplier is unknown, never
+  # the bot by the name and email it carries.
+  test "a GitHub-signed bot commit is someone unknown", context do
     web_flow = %{"__typename" => "User", "login" => "web-flow", "id" => "U_3"}
 
     edit = fn answer ->
@@ -606,7 +606,11 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
           %{
             "commit" => %{
               "committer" => %{"user" => web_flow},
-              "author" => %{"user" => bot},
+              "author" => %{
+                "name" => "dependabot[bot]",
+                "email" => "49699333+dependabot[bot]@users.noreply.github.com",
+                "user" => nil
+              },
               "signature" => %{
                 "isValid" => true,
                 "wasSignedByGitHub" => true,
@@ -620,8 +624,7 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
 
     trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
 
-    assert [%{"login" => "dependabot", "id" => "B_1", "type" => "Bot", "isBot" => true}] =
-             trust["committers"]
+    assert trust["committers"] == [%{"login" => nil}]
   end
 
   # Synthetic: a hundred later label events push the last force-push out of the page

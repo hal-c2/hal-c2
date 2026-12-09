@@ -2401,6 +2401,36 @@ defmodule HalC2.CodeReviewTest do
     assert status in ~w(queued running)
   end
 
+  # A fork's owner the user trusts by login, whose lookup failed, is no one trusted
+  # yet: the blocked review says why, as one opened by that login would.
+  test "a fork whose trusted owner cannot be checked says why it waits", context do
+    member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    forker = %{"__typename" => "User", "login" => "forker", "id" => "id-forker"}
+
+    err_rules = [
+      %{
+        "args" => ["users/forker"],
+        "stderr" => "gh: Internal Server Error (HTTP 500)\n",
+        "exit" => 1
+      }
+    ]
+
+    rules!(context,
+      head: 1,
+      committers: [{:unsigned, member}],
+      cross: true,
+      head_owner: forker,
+      account_rules: err_rules
+    )
+
+    save_settings(%{"activation" => "automatic", "trustedLogins" => ["forker"]})
+    refresh()
+
+    assert %{"status" => "ready", "untrusted" => why} = review()
+    assert why =~ "Its commits come from forker"
+    assert why =~ "Trusted login forker could not be checked"
+  end
+
   test "unsigned commits on a fork that is gone are not trusted", context do
     member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
     rules!(context, head: 1, committers: [{:unsigned, member}], cross: true, head_owner: nil)

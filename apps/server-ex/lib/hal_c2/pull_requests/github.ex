@@ -2688,7 +2688,8 @@ defmodule HalC2.PullRequests.GitHub do
   # - signed with a user's key GitHub verified (`signature.signer`), that signer;
   # - signed by GitHub itself (`signature.wasSignedByGitHub`), the authenticated
   #   account GitHub made it for (`author.user` for `web-flow`, else `committer.user`),
-  #   or `:unlinked` when it links none;
+  #   or `:unlinked` when it links none, as a bot's never does (`GitActor.user` is a
+  #   `User`);
   # - anything else, whoever can push to the head repository: on a branch of the
   #   repository itself only its writers can, so `:writers`, which adds no supplier;
   #   on a fork its owner, or `:unlinked` when the fork or its owner is gone.

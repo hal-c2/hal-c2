@@ -4997,7 +4997,12 @@ defmodule HalC2Plugins.CodeReview do
 
       trust["isCrossRepository"] == true and not same?(owner, author["login"]) and
           not trusted?(settings, head_owner, viewer) ->
-        "Its commits come from #{owner || "a fork"}, not from its author."
+        with_reason(
+          "Its commits come from #{owner || "a fork"}, not from its author.",
+          raw_settings,
+          host,
+          head_owner
+        )
 
       trust["committersComplete"] != true ->
         "Who supplied its commits has not been read in full yet."

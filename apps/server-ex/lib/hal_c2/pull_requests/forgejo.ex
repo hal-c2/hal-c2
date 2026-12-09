@@ -630,39 +630,25 @@ defmodule HalC2.PullRequests.Forgejo do
   end
 
   # Who supplied one Forgejo commit. Where Forgejo verified its signature
-  # (`commit.verification.verified`), its signer: when `verification.signer.username`
-  # names the signing account, it must match the committer (or author) user object, so
-  # the immutable id is the signer's, and a signer neither is stays unknown; without a
-  # username, the committer (or author), whose email Forgejo's verification bound to
-  # the signing key's owner. Any other commit is `pushers`', never the account its
-  # email alone links it to.
+  # (`commit.verification.verified`) and `verification.signer.username` names the
+  # signing account, that signer, matched against the committer (or author) user object
+  # for its immutable id; a signer neither is stays unknown. Any other commit, a verified
+  # one whose signer is unnamed included, is `pushers'`: Forgejo verifies a commit its
+  # instance key signed whatever committer email it carries, and the API names no
+  # username for that signer (nor, on Gitea, for any), so an email never names one.
   defp supplier(commit, as_actor, pushers) when is_map(commit) do
-    case get_in(commit, ["commit", "verification"]) do
-      %{"verified" => true} = verification ->
-        signer = trimmed(get_in(verification, ["signer", "username"]))
-        committer = as_actor.(commit["committer"])
-        author = as_actor.(commit["author"])
+    with %{"verified" => true} = verification <- get_in(commit, ["commit", "verification"]),
+         signer when is_binary(signer) <- trimmed(get_in(verification, ["signer", "username"])) do
+      committer = as_actor.(commit["committer"])
+      author = as_actor.(commit["author"])
 
-        cond do
-          is_binary(signer) ->
-            cond do
-              committer && down(committer["login"] || "") == down(signer) -> committer
-              author && down(author["login"] || "") == down(signer) -> author
-              true -> %{"login" => nil}
-            end
-
-          committer != nil ->
-            committer
-
-          author != nil ->
-            author
-
-          true ->
-            %{"login" => nil}
-        end
-
-      _ ->
-        pushers
+      cond do
+        committer && down(committer["login"] || "") == down(signer) -> committer
+        author && down(author["login"] || "") == down(signer) -> author
+        true -> %{"login" => nil}
+      end
+    else
+      _unsigned_or_unnamed -> pushers
     end
   end
 

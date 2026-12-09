@@ -81,7 +81,11 @@ the one it is bound to, until the login is that account's again or nobody's, and
 while a trusted login names no account, until an account takes it and the login
 binds to that one. Who supplied the head counts too, and a commit's email never
 says who that is, as anyone can set it. A commit the host verified the signature
-of counts as its signer's. Any other commit counts as whoever can push to the
+of counts as its signer's. On Forgejo the signer must be the commit's author or
+committer: a commit someone else signed has no known supplier, so its review
+waits even when you trust the signer, and a verified commit whose signer Forgejo
+does not name counts as unsigned. On GitHub a commit GitHub signed for a bot,
+such as Dependabot, has no known supplier either. Any other commit counts as whoever can push to the
 branch: on a branch of the repository itself only people with write access can,
 so it adds no one; on a fork, its owner. A pull request with a commit supplied by
 someone the repository does not trust, or by a fork that is gone, is treated like
