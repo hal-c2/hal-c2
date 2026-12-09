@@ -142,7 +142,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
 
   step "Forgejo pull request \#{int} is listed as not reviewed, saying {string}",
        %{args: [7, why]} = context do
-    {review, context} = await_review(context, 7, &(&1["status"] == "ready" and is_binary(&1["untrusted"])))
+    {review, context} =
+      await_review(context, 7, &(&1["status"] == "ready" and is_binary(&1["untrusted"])))
+
     assert review["threadId"] == nil, inspect(review)
     assert review["untrusted"] =~ why
     context
