@@ -467,6 +467,64 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert result =~ "(checks pending)"
     end
 
+    # A handover that read the child as quiet must not tombstone its links once a new
+    # turn has started on the child (hal-c2#2109).
+    test "does not unlink a child's pull requests once a new run starts before unlink (hal-c2#2109)" do
+      :ok = delegate("completed")
+
+      for number <- [2099, 2100, 2107] do
+        {:ok, _} =
+          HalC2.Orchestration.dispatch(%{
+            "type" => "thread.pull-request.link",
+            "commandId" => "cmd:link:#{number}",
+            "threadId" => "c",
+            "host" => "github.com",
+            "repository" => "acme/app",
+            "number" => number,
+            "url" => "https://github.com/acme/app/pull/#{number}",
+            "source" => "agent"
+          })
+      end
+
+      hook_with(fn
+        :hand_over_unlink, "c" ->
+          {:ok, _} =
+            HalC2.Streams.commit("c", :thread, [
+              {"run", "cr-2",
+               %{
+                 "s" => %{
+                   "id" => "cr-2",
+                   "threadId" => "c",
+                   "ordinal" => 2,
+                   "status" => "running",
+                   "createdAt" => @at,
+                   "updatedAt" => @at
+                 }
+               }}
+            ])
+
+        _stage, _id ->
+          :ok
+      end)
+
+      assert Delegation.hand_over_pull_requests("c") == :ok
+      assert Enum.map(links("c"), & &1["number"]) == [2099, 2100, 2107]
+
+      me = %{row: %{"id" => "c", "projectId" => "proj"}}
+
+      assert {:ok, %{"number" => 2107, "alreadyLinked" => true}} =
+               HalC2.Mcp.Tools.PullRequests.run(
+                 "link_pull_request",
+                 %{"url" => "https://github.com/acme/app/pull/2107"},
+                 me
+               )
+
+      assert {:ok, %{"pullRequests" => listed}} =
+               HalC2.Mcp.Tools.PullRequests.run("list_thread_pull_requests", %{}, me)
+
+      assert Enum.map(listed, & &1["number"]) == [2099, 2100, 2107]
+    end
+
     # A tombstone the caller does not carry is a link the child dismissed, not
     # one it handed back: the result does not name it.
     test "does not name a dismissed link the caller does not carry" do
@@ -789,6 +847,36 @@ defmodule HalC2.Orchestration.DelegationTest do
 
       assert {:ok, %{"status" => "cancelled"} = status} = Delegation.cancel("p", "task")
       refute Map.has_key?(status, "interruptFailed")
+    end
+
+    test "ends an undriven child run as interrupted when no provider owns it (hal-c2#2108)" do
+      start_supervised!(HalC2.Orchestration.TurnWatch)
+      delegate("running")
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"run", "cr", %{"s" => %{"providerInstanceId" => "codex"}}},
+          {"turn-item", "turn-item:bg",
+           %{
+             "s" => %{
+               "id" => "turn-item:bg",
+               "runId" => "cr",
+               "ordinal" => 1,
+               "type" => "command",
+               "status" => "running",
+               "createdAt" => @at,
+               "updatedAt" => @at
+             }
+           }}
+        ])
+
+      assert {:ok, %{"status" => "cancelled"} = status} = Delegation.cancel("p", "task")
+      refute Map.has_key?(status, "interruptFailed")
+
+      state = HalC2.Streams.state("c")
+      assert %{"status" => "interrupted"} = StreamState.get(state, "run")["cr"]
+      assert %{"status" => "interrupted"} = StreamState.get(state, "turn-item")["turn-item:bg"]
+      refute woken?()
     end
   end
 

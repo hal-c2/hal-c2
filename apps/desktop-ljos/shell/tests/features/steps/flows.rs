@@ -320,7 +320,7 @@ pub fn open_flow(world: &mut World, name: &str) -> Outcome<Brick> {
     Ok(brick)
 }
 
-fn open_flow_id(world: &World) -> String {
+pub fn open_flow_id(world: &World) -> String {
     text(&flows(world)["openFlowId"])
 }
 
@@ -460,7 +460,71 @@ fn zoom(world: &World, brick: Brick) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn latest_run(world: &mut World, flow_id: &str) -> Value {
+/// The node a waiting run's proposal is on (a "Proposal" node the fake's
+/// catalog has no type for: the run's entry is what the page reads).
+pub const PROPOSAL_NODE: &str = "propose";
+
+/// The button for the user's "approves" or "rejects".
+pub fn proposal_button(verb: &str) -> &'static str {
+    if verb.starts_with("approve") {
+        "flowProposalApprove"
+    } else {
+        "flowProposalReject"
+    }
+}
+
+/// The decision `flow.run.decide` carries for "approve" or "reject".
+pub fn decision_of(verb: &str) -> &'static str {
+    if verb.starts_with("approve") {
+        "approved"
+    } else {
+        "rejected"
+    }
+}
+
+/// The page shows the proposal `said` the run waits on.
+pub fn proposal_shown(world: &mut World, said: &str) -> Outcome {
+    let brick = page(world)?;
+    let said = said.to_owned();
+    expect_shown(world, &format!("the proposal {said}"), move |w| {
+        brick
+            .find_visible(w, "flowProposal")
+            .ok()
+            .flatten()
+            .is_some_and(|p| brick.text_of(w, p, "text").contains(&said))
+    })
+}
+
+/// The user "approves" or "rejects" the proposal on the page.
+pub fn decide(world: &mut World, verb: &str) -> Outcome {
+    let brick = page(world)?;
+    brick.click(world, proposal_button(verb))?;
+    world.sync()
+}
+
+/// The page shows no proposal.
+pub fn no_proposal(world: &mut World) -> Outcome {
+    let brick = page(world)?;
+    expect_shown(world, "no proposal", move |w| {
+        brick
+            .find_visible(w, "flowProposal")
+            .ok()
+            .flatten()
+            .is_none()
+    })
+}
+
+/// Whether the MC was asked to decide the proposal of `run` as `decision`.
+pub fn asked_to_decide(world: &World, flow_id: &str, run: &str, decision: &str) -> bool {
+    calls(world, "flow.run.decide").iter().any(|p| {
+        text(&p["flowId"]) == flow_id
+            && text(&p["runId"]) == run
+            && text(&p["nodeId"]) == PROPOSAL_NODE
+            && text(&p["decision"]) == decision
+    })
+}
+
+pub fn latest_run(world: &mut World, flow_id: &str) -> Value {
     let mut runs = fake::of(&mut world.mc, flow_id, "flowRun");
     runs.sort_by_key(|r| text(&r["id"]));
     runs.pop().unwrap_or(Value::Null)
@@ -1796,6 +1860,37 @@ pub fn register(steps: &mut Steps) {
                 .any(|p| text(&p["runId"]) == run && text(&p["flowId"]) == flow_id)
         })
     });
+    steps.step(
+        &format!("the flow {Q} has a run waiting on the proposal {Q}"),
+        |world, c, _| {
+            let flow_id = given_flow(world, &c[0])?;
+            fake::put_run(
+                &mut world.mc,
+                &flow_id,
+                "waiting",
+                json!({PROPOSAL_NODE: {"status": "waiting", "proposal": c[1]}}),
+            );
+            world.sync()
+        },
+    );
+    steps.step(&format!("the proposal {Q} is shown"), |world, c, _| {
+        proposal_shown(world, &c[0])
+    });
+    steps.step("the user (approves|rejects) the proposal", |world, c, _| {
+        decide(world, &c[0])
+    });
+    steps.step(
+        "the MC is asked to (approve|reject) that proposal",
+        |world, c, _| {
+            let flow_id = open_flow_id(world);
+            let run = text(&latest_run(world, &flow_id)["id"]);
+            let decision = decision_of(&c[0]);
+            expect_shown(world, &format!("flow.run.decide {decision}"), move |w| {
+                asked_to_decide(w, &flow_id, &run, decision)
+            })
+        },
+    );
+    steps.step("no proposal is shown", |world, _, _| no_proposal(world));
     steps.step(
         &format!("the latest run of {Q} gave the {Q} node the preview {Q}"),
         |world, c, _| {

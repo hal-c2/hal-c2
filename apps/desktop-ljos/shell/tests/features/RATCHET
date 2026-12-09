@@ -949,6 +949,7 @@ flows/editor.feature: The Flows page lists the flows by name
 flows/editor.feature: The add menu finds a node type by name
 flows/editor.feature: The full value a node produced is fetched only when asked
 flows/editor.feature: The user adds a node from the add menu
+flows/editor.feature: The user approves a proposal a run waits on
 flows/editor.feature: The user cancels a running flow
 flows/editor.feature: The user changes a node's setting in the inspector
 flows/editor.feature: The user creates a flow and it opens
@@ -956,6 +957,7 @@ flows/editor.feature: The user deletes a flow
 flows/editor.feature: The user expands a collapsed node again
 flows/editor.feature: The user opens the Flows page from the command palette
 flows/editor.feature: The user opens the Flows page with its keybinding
+flows/editor.feature: The user rejects a proposal a run waits on
 flows/editor.feature: The user removes a wire
 flows/editor.feature: The user renames a flow
 flows/editor.feature: The user runs a flow now

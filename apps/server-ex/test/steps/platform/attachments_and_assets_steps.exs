@@ -289,7 +289,7 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
   defp attachment_dir_count(context),
     do:
       HalC2.Attachments.dir()
-      |> Path.join(String.downcase(thread(context)) <> "-*")
+      |> Path.join(HalC2.Attachments.thread_segment(thread(context)) <> "-*")
       |> Path.wildcard()
       |> length()
 
@@ -573,7 +573,7 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
              message(context)["attachments"]
 
     refute String.starts_with?(id, "pending-")
-    assert String.starts_with?(id, thread(context))
+    assert String.starts_with?(id, HalC2.Attachments.thread_segment(thread(context)) <> "-")
     context
   end
 
@@ -691,7 +691,12 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
 
     for {stored, name} <- [{first, "paste-1.png"}, {second, "paste-2.png"}] do
       assert %{"type" => "image", "name" => ^name, "sizeBytes" => 300} = stored
-      assert String.starts_with?(stored["id"], thread(context))
+
+      assert String.starts_with?(
+               stored["id"],
+               HalC2.Attachments.thread_segment(thread(context)) <> "-"
+             )
+
       assert File.read!(HalC2.Attachments.path(stored)) == context.pasted
     end
 
@@ -700,7 +705,7 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
 
   # --- asset URLs ------------------------------------------------------------------
 
-  step ~r/^the client asks for an asset URL for (?!the GitHub media address|"https?:)(?<resource>.+)$/,
+  step ~r/^the client asks for an asset URL for (?!the GitHub media address|"https?:|it with no thread$)(?<resource>.+)$/,
        %{args: [name]} = context do
     {resource, bytes} = resource(context, name)
     context |> Map.merge(%{resource: resource, bytes: bytes}) |> create_url(resource)
@@ -1321,8 +1326,18 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
     context
   end
 
-  step "a client asks for the project's favicon URL", context do
-    create_url(context, %{"_tag" => "project-favicon", "cwd" => root(context)})
+  step ~r/^a client asks for the project's favicon URL(?: with no hint| suggesting "(?<hint>[^"]+)")?$/,
+       %{args: args} = context do
+    resource =
+      case args do
+        [hint] when hint != "" ->
+          %{"_tag" => "project-favicon", "cwd" => root(context), "faviconPath" => hint}
+
+        _ ->
+          %{"_tag" => "project-favicon", "cwd" => root(context)}
+      end
+
+    create_url(context, resource)
   end
 
   step "the MC refuses it saying only images are served as icons", context do
@@ -1619,6 +1634,560 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
              HalC2.Attachments.GitHubMedia.serve(expired, %{})
 
     assert {"cache-control", "private, no-store"} in headers
+    context
+  end
+
+  # --- answer attachment retries & queued message edits -----------------------------------
+
+  step "the user answered a question attaching {string} and the answer was accepted",
+       %{args: [name]} = context do
+    context = World.fake_codex(context)
+    bytes = png(1024)
+    upload = upload!(context, "image", name, "image/png", bytes)
+
+    context = World.socket_message(context, "main", "ask me")
+
+    state =
+      World.await_state(context, "main", fn s ->
+        Enum.any?(
+          HalC2.StreamState.list(s, "runtime-request"),
+          &(&1["status"] == "pending")
+        )
+      end)
+
+    request =
+      state
+      |> HalC2.StreamState.list("runtime-request")
+      |> Enum.find(&(&1["status"] == "pending"))
+
+    answer_command = %{
+      "type" => "runtime-request.respond",
+      "threadId" => thread(context),
+      "requestId" => request["id"],
+      "answers" => %{"color" => "Red"},
+      "attachmentsByQuestionId" => %{"color" => [upload]}
+    }
+
+    {{:ok, _}, context} = World.dispatch(context, answer_command, "paired")
+
+    state = World.await_runs(context, "main", ["completed"])
+
+    [item] =
+      state
+      |> HalC2.StreamState.list("turn-item")
+      |> Enum.filter(&(&1["type"] == "user_input_request"))
+
+    [claimed] = item["questionAnswer"]["attachmentsByQuestionId"]["color"]
+
+    Map.merge(context, %{
+      answer_command: answer_command,
+      first_claimed_answer: claimed,
+      answer_name: name
+    })
+  end
+
+  step "the client sends the same answer again", context do
+    {reply, context} = World.dispatch(context, context.answer_command, "paired")
+    Map.put(context, :retry_answer_reply, reply)
+  end
+
+  step "the thread holds one copy of {string}", %{args: [_name]} = context do
+    assert {:error, _, _} = context.retry_answer_reply
+    assert attachment_dir_count(context) == 1
+    assert File.regular?(HalC2.Attachments.path(context.first_claimed_answer))
+    context
+  end
+
+  step "the answer still names the copy saved the first time", context do
+    state = HalC2.Streams.state(thread(context))
+
+    [item] =
+      state
+      |> HalC2.StreamState.list("turn-item")
+      |> Enum.filter(&(&1["type"] == "user_input_request"))
+
+    assert [claimed] = item["questionAnswer"]["attachmentsByQuestionId"]["color"]
+    assert claimed["id"] == context.first_claimed_answer["id"]
+    context
+  end
+
+  step "the thread has a queued message and the client uploaded an image", context do
+    context = World.fake_codex(context)
+    context = World.socket_message(context, "main", "wait")
+
+    World.await_state(context, "main", fn s ->
+      Enum.any?(HalC2.StreamState.list(s, "run"), &(&1["status"] == "running"))
+    end)
+
+    queued_msg_id = "msg-queued-#{System.unique_integer([:positive])}"
+
+    {{:ok, _}, context} =
+      World.dispatch(
+        context,
+        %{
+          "type" => "message.dispatch",
+          "threadId" => thread(context),
+          "messageId" => queued_msg_id,
+          "text" => "follow up",
+          "attachments" => [],
+          "dispatchMode" => %{"type" => "queue_after_active"}
+        },
+        "paired"
+      )
+
+    state =
+      World.await_state(context, "main", fn s ->
+        Enum.any?(
+          HalC2.StreamState.list(s, "run"),
+          &(&1["status"] == "queued" and &1["userMessageId"] == queued_msg_id)
+        )
+      end)
+
+    queued_run =
+      state
+      |> HalC2.StreamState.list("run")
+      |> Enum.find(&(&1["status"] == "queued" and &1["userMessageId"] == queued_msg_id))
+
+    upload = upload!(context, "image", "shot.png", "image/png", png(2048))
+
+    Map.merge(context, %{
+      queued_run_id: queued_run["id"],
+      message_id: queued_msg_id,
+      attachment: upload
+    })
+  end
+
+  step "the client edits the queued message to attach that upload", context do
+    {reply, context} =
+      World.dispatch(
+        context,
+        %{
+          "type" => "queued-run.edit",
+          "threadId" => thread(context),
+          "runId" => context.queued_run_id,
+          "text" => "follow up with image",
+          "attachments" => [context.attachment]
+        },
+        "paired"
+      )
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the queued message carries it", context do
+    msg = message(context)
+    assert [%{"id" => id, "name" => "shot.png", "type" => "image"} = claimed] = msg["attachments"]
+    refute String.starts_with?(id, "pending-")
+    assert File.regular?(HalC2.Attachments.path(claimed))
+    context
+  end
+
+  # --- altered upload URLs ----------------------------------------------------------------
+
+  step ~r/^the client sends the bytes to the URL with (?<change>.+)$/,
+       %{args: [change]} = context do
+    token = String.replace_prefix(context.upload_url, "/api/attachments/upload/", "")
+    [payload, sig] = String.split(token, ".", parts: 2)
+
+    altered =
+      case change do
+        "one character added to the payload" -> payload <> "A." <> sig
+        "a third dot-separated segment" -> token <> ".extra"
+        "a word that is not a token" -> "not-a-token"
+      end
+
+    Map.put(
+      context,
+      :response,
+      Mc.request(context.mc, :post, "/api/attachments/upload/" <> altered, body: "bytes")
+    )
+  end
+
+  step "nothing is stored", context do
+    pending = Path.wildcard(Path.join(HalC2.Attachments.dir(), "pending-*"))
+    assert pending == []
+    refute HalC2.Attachments.path(context.attachment)
+    context
+  end
+
+  # --- saved favicon precedence -----------------------------------------------------------
+
+  step "the project has the automatic icon {string}", %{args: [file]} = context do
+    auto = "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle id=\"auto\" r=\"4\"/></svg>"
+    path = Path.join(root(context), file)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, auto)
+    Map.put(context, :favicon_files, %{file => auto})
+  end
+
+  step ~r/^the user saved "(?<path>[^"]+)" as the icon$/, %{args: [path]} = context do
+    svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect id=\"#{path}\"/></svg>"
+    full = Path.join(root(context), path)
+    File.mkdir_p!(Path.dirname(full))
+    File.write!(full, svg)
+
+    # Also write a distractor hint file so we prove a client hint is ignored.
+    hint_full = Path.join(root(context), "brand/hint.svg")
+    File.mkdir_p!(Path.dirname(hint_full))
+    File.write!(hint_full, "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect id=\"hint\"/></svg>")
+
+    project = World.project(context, "widgets")
+
+    {reply, context} =
+      World.call(context, "projects.mutate", %{
+        "type" => "project.update",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "projectId" => project.id,
+        "faviconPath" => path
+      })
+
+    assert {:ok, _} = reply
+    :ok = HalC2.Streams.flush_shell(project.id)
+    update_in(context.favicon_files, &Map.put(&1, path, svg))
+  end
+
+  step "the user saved {string}, outside the project", %{args: [logical_path]} = context do
+    bytes = png(512)
+    external = host_file(context, Path.basename(logical_path), bytes)
+    project = World.project(context, "widgets")
+
+    {reply, context} =
+      World.call(context, "projects.mutate", %{
+        "type" => "project.update",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "projectId" => project.id,
+        "faviconPath" => external
+      })
+
+    assert {:ok, _} = reply
+    :ok = HalC2.Streams.flush_shell(project.id)
+    update_in(context.favicon_files, &Map.put(&1, logical_path, bytes))
+  end
+
+  step "the user saved nothing", context do
+    context
+  end
+
+  step ~r/^the MC serves "(?<file>[^"]+)"$/, %{args: [file]} = context do
+    expected = Map.fetch!(context.favicon_files, file)
+    context = read(context, asset_url!(context))
+    assert {200, _headers, ^expected} = context.response
+    Map.put(context, :expected_favicon_bytes, expected)
+  end
+
+  step "the URL answers only for that file, whatever name is asked for", context do
+    tok = token(asset_url!(context))
+    expected = context.expected_favicon_bytes
+
+    for name <- ["other.svg", "favicon.svg", "hint.svg"] do
+      assert {200, _headers, ^expected} =
+               Mc.request(context.mc, :get, "/api/assets/#{tok}/#{name}")
+    end
+
+    context
+  end
+
+  # --- macOS application bundle icon conversion -------------------------------------------
+
+  step ~r/^the application bundle (?<bundle>.+)$/, %{args: [bundle]} = context do
+    context = mac(context)
+
+    {app_bundle, expected} =
+      case bundle do
+        "names its icon in Info.plist and holds it in Resources" ->
+          {mac_app(context, "Sample.app", "CFBundleIconFile=CustomIcon\n", [
+             {"CustomIcon.icns", "custom-icon-bytes"}
+           ]), "custom-icon-bytes"}
+
+        ~s(has no icon name but holds "AppIcon.icns") ->
+          {mac_app(context, "Sample.app", "", [{"AppIcon.icns", "app-icon-bytes"}]),
+           "app-icon-bytes"}
+
+        ~s(has no icon name and no "AppIcon.icns" but holds one other ".icns") ->
+          {mac_app(context, "Sample.app", "", [{"Fallback.icns", "only-icns-bytes"}]),
+           "only-icns-bytes"}
+
+        "names an icon with a folder in its name" ->
+          b = mac_app(context, "Sample.app", "CFBundleIconFile=sub/Evil.icns\n", [])
+          sub = Path.join([b, "Contents", "Resources", "sub"])
+          File.mkdir_p!(sub)
+          File.write!(Path.join(sub, "Evil.icns"), "evil-bytes")
+          {b, nil}
+
+        "holds an icon that is a link to a file outside Resources" ->
+          outside = host_file(context, "outside.icns", "secret-icon-bytes")
+          b = mac_app(context, "Sample.app", "CFBundleIconFile=Escape\n", [])
+          File.ln_s!(outside, Path.join([b, "Contents", "Resources", "Escape.icns"]))
+          {b, nil}
+
+        "holds no icon at all" ->
+          {mac_app(context, "Sample.app", "", []), nil}
+      end
+
+    set_spotlight(context, [app_bundle], ["2026-01-01"])
+
+    Map.merge(context, %{
+      app: %{"_tag" => "display-name", "displayName" => "Sample"},
+      expected_mac_icon: expected
+    })
+  end
+
+  step "the MC serves it as a 64 by 64 PNG", context do
+    assert {200, headers, body} = context.response
+    assert body == context.expected_mac_icon
+    assert {"content-type", "image/png"} in headers
+    assert Enum.any?(mac_calls(context), &(&1 =~ ~r/^sips\t-z 64 64 -s format png /))
+    context
+  end
+
+  step ~r/^the MC serves (?:"AppIcon\.icns"|that icon) as a PNG$/, context do
+    assert {200, headers, body} = context.response
+    assert body == context.expected_mac_icon
+    assert {"content-type", "image/png"} in headers
+    context
+  end
+
+  # --- symlink binding and swap races -----------------------------------------------------
+
+  step ~s("alias.png" is a link to "actual.svg" and a signed URL was issued for "alias.png"),
+       context do
+    dir = host_dir(context)
+    actual = Path.join(dir, "actual.svg")
+    other = Path.join(dir, "other.svg")
+    alias_path = Path.join(dir, "alias.png")
+
+    File.write!(actual, "<svg>actual</svg>")
+    File.write!(other, "<svg>other</svg>")
+    File.ln_s!(actual, alias_path)
+
+    context
+    |> Map.merge(%{symlink_dir: dir, actual_svg: actual, other_svg: other, alias_png: alias_path})
+    |> create_url(%{
+      "_tag" => "media-file",
+      "threadId" => thread(context),
+      "path" => alias_path
+    })
+  end
+
+  step ~s("alias.png" is made to point at "other.svg"), context do
+    File.rm!(context.alias_png)
+    File.ln_s!(context.other_svg, context.alias_png)
+    context
+  end
+
+  step ~s(the URL still serves "actual.svg" as an SVG image), context do
+    context = read(context, asset_url!(context))
+    assert {200, headers, "<svg>actual</svg>"} = context.response
+    assert {"content-type", "image/svg+xml"} in headers
+    context
+  end
+
+  step ~s("actual.svg" is replaced by a link to "other.svg"), context do
+    File.rm!(context.actual_svg)
+    File.ln_s!(context.other_svg, context.actual_svg)
+    context
+  end
+
+  step "the URL no longer serves anything", context do
+    context = read(context, asset_url!(context))
+    assert {404, _, _} = context.response
+    context
+  end
+
+  step ~s(a signed URL for the video "recording.mp4", beside a private "secret.txt"), context do
+    parent = host_dir(context)
+    dir = Path.join(parent, "media")
+    other_dir = Path.join(parent, "other")
+    File.mkdir_p!(dir)
+    File.mkdir_p!(other_dir)
+
+    video = Path.join(dir, "recording.mp4")
+    secret = Path.join(dir, "secret.txt")
+    other_video = Path.join(other_dir, "recording.mp4")
+
+    File.write!(video, "0123456789ABCDEF")
+    File.write!(secret, "TOP-SECRET-BYTES")
+    File.write!(other_video, "OTHER-FOLDER-VID")
+
+    context
+    |> Map.merge(%{
+      swap_dir: dir,
+      swap_other_dir: other_dir,
+      swap_video: video,
+      swap_secret: secret
+    })
+    |> create_url(%{
+      "_tag" => "media-file",
+      "threadId" => thread(context),
+      "path" => video
+    })
+  end
+
+  step ~r/^(?<swap>"recording\.mp4" is replaced by a link to "secret\.txt" (?:after|before) the MC (?:opened|opens) it|the folder holding "recording\.mp4" is swapped for a link to another folder) and the client reads the URL (?<range>in full|asking for bytes 2-5)$/,
+       %{args: [swap, range]} = context do
+    url = asset_url!(context)
+
+    case swap do
+      ~s("recording.mp4" is replaced by a link to "secret.txt" after the MC opened it) ->
+        headers = if range == "asking for bytes 2-5", do: %{"range" => "bytes=2-5"}, else: %{}
+
+        {:ok, status, resp_headers, {:stream, pid, ref}} =
+          HalC2.Attachments.serve(token(url), headers)
+
+        File.rm!(context.swap_video)
+        File.ln_s!(context.swap_secret, context.swap_video)
+
+        send(pid, {ref, :start, self()})
+        body = pid |> stream_pieces(ref, []) |> IO.iodata_to_binary()
+        Map.put(context, :response, {status, resp_headers, body})
+
+      ~s("recording.mp4" is replaced by a link to "secret.txt" before the MC opens it) ->
+        File.rm!(context.swap_video)
+        File.ln_s!(context.swap_secret, context.swap_video)
+        read(context, url)
+
+      ~s(the folder holding "recording.mp4" is swapped for a link to another folder) ->
+        File.rm_rf!(context.swap_dir)
+        File.ln_s!(context.swap_other_dir, context.swap_dir)
+        read(context, url)
+    end
+  end
+
+  step ~r/^the MC serves (?<served>the video's own bytes|bytes 2-5 of the video|nothing)$/,
+       %{args: [served]} = context do
+    case served do
+      "the video's own bytes" ->
+        assert {200, _, "0123456789ABCDEF"} = context.response
+
+      "bytes 2-5 of the video" ->
+        assert {206, _, "2345"} = context.response
+
+      "nothing" ->
+        assert {status, _, body} = context.response
+        assert status in [403, 404]
+        refute body =~ "TOP-SECRET"
+        refute body =~ "OTHER-FOLDER"
+    end
+
+    context
+  end
+
+  # --- draft workspace audio/video & symlink escape ---------------------------------------
+
+  step ~r/^a draft in the project "\/work\/app" refers to "(?<file>[^"]+)"$/,
+       %{args: [file]} = context do
+    bytes = :crypto.strong_rand_bytes(1024)
+    full = Path.join(root(context), file)
+    File.mkdir_p!(Path.dirname(full))
+    File.write!(full, bytes)
+    Map.merge(context, %{draft_file: file, draft_bytes: bytes})
+  end
+
+  step "{string} is replaced by a link to a file outside the project as its URL is made",
+       %{args: [file]} = context do
+    outside = host_file(context, "escape.mp4", "outside-video")
+    full = Path.join(root(context), file)
+    File.rm!(full)
+    File.ln_s!(outside, full)
+    context
+  end
+
+  step "the client asks for an asset URL for it with no thread", context do
+    create_url(context, %{
+      "_tag" => "draft-workspace-file",
+      "cwd" => root(context),
+      "path" => context.draft_file
+    })
+  end
+
+  step "the MC serves {string} and lets a player seek through it", %{args: [_file]} = context do
+    url = asset_url!(context)
+    assert {200, headers, body} = Mc.request(context.mc, :get, url)
+    assert body == context.draft_bytes
+    assert {"accept-ranges", "bytes"} in headers
+
+    assert {206, range_headers, part} =
+             Mc.request(context.mc, :get, url, headers: [{"range", "bytes=10-29"}])
+
+    assert part == binary_part(context.draft_bytes, 10, 20)
+    assert {"content-range", "bytes 10-29/#{byte_size(context.draft_bytes)}"} in range_headers
+    context
+  end
+
+  step "no URL is issued", context do
+    assert {:error, _message, %{"_tag" => "AssetWorkspaceResolutionError"}} = context.asset
+    context
+  end
+
+  # --- suffix byte ranges -----------------------------------------------------------------
+
+  step "a player asks for only the last bytes of the file", context do
+    read(context, asset_url!(context), [{"range", "bytes=-500"}])
+  end
+
+  step "the MC serves exactly those bytes", context do
+    size = byte_size(context.bytes)
+    assert {206, headers, body} = context.response
+    assert body == binary_part(context.bytes, size - 500, 500)
+    assert {"content-range", "bytes #{size - 500}-#{size - 1}/#{size}"} in headers
+    assert {"content-length", "500"} in headers
+    context
+  end
+
+  # --- office documents -------------------------------------------------------------------
+
+  step "a signed download URL for an uploaded Word, Excel or PowerPoint file", context do
+    specs = [
+      {"report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+       "docx-bytes"},
+      {"sheet.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+       "xlsx-bytes"},
+      {"deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+       "pptx-bytes"}
+    ]
+
+    uploads =
+      for {name, mime, bytes} <- specs do
+        upload!(context, "file", name, mime, bytes)
+      end
+
+    context = send_message(context, uploads)
+    assert {:ok, _} = context.reply
+    claimed = message(context)["attachments"]
+
+    {urls, context} =
+      Enum.map_reduce(Enum.zip(claimed, specs), context, fn {att, {name, mime, bytes}}, ctx ->
+        ctx =
+          create_url(ctx, %{
+            "_tag" => "attachment",
+            "attachmentId" => att["id"],
+            "fileName" => name,
+            "disposition" => "attachment"
+          })
+
+        {{asset_url!(ctx), name, mime, bytes}, ctx}
+      end)
+
+    [{first_url, _, _, _} | _] = urls
+
+    context
+    |> Map.put(:asset, {:ok, %{"relativeUrl" => first_url}})
+    |> Map.put(:office_downloads, urls)
+  end
+
+  step "the MC serves it with its official document type", context do
+    [{_first_url, first_name, first_mime, first_bytes} | rest] = context.office_downloads
+
+    assert {200, headers, ^first_bytes} = context.response
+    assert {"content-type", first_mime} in headers
+    assert {"content-disposition", ~s(attachment; filename="#{first_name}")} in headers
+
+    for {url, name, mime, bytes} <- rest do
+      assert {200, h, ^bytes} = Mc.request(context.mc, :get, url)
+      assert {"content-type", mime} in h
+      assert {"content-disposition", ~s(attachment; filename="#{name}")} in h
+    end
+
     context
   end
 end

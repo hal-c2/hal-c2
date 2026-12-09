@@ -3723,13 +3723,18 @@ defmodule HalC2.Steps.Providers.Claude do
   end
 
   step "the turn carries on", context do
-    if context[:provider] == "pi" do
-      # Pi already carried on past what the step before this did to the turn.
-      World.await_runs(context, context.thread, ["completed"])
-      assert World.replies(context, context.thread) != []
-      context
-    else
-      turn_carries_on(context)
+    cond do
+      context[:provider] == "pi" ->
+        # Pi already carried on past what the step before this did to the turn.
+        World.await_runs(context, context.thread, ["completed"])
+        assert World.replies(context, context.thread) != []
+        context
+
+      context[:provider_log_failure] ->
+        HalC2.Steps.Platform.Diagnostics.turn_carries_on(context)
+
+      true ->
+        turn_carries_on(context)
     end
   end
 

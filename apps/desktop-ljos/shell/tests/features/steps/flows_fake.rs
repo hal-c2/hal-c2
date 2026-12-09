@@ -556,6 +556,40 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
             );
             Answer::Ok(json!({}))
         }
+        "run.decide" => {
+            // As the MC: a proposal is decided once, while its run waits on it.
+            let run_id = text(&input["runId"]);
+            let node_id = text(&input["nodeId"]);
+            let Some(run) = of(mc, &flow_id, "flowRun")
+                .into_iter()
+                .find(|r| text(&r["id"]) == run_id)
+            else {
+                return Answer::Refused(
+                    "That run is not waiting on a proposal there.".into(),
+                    Value::Null,
+                );
+            };
+            let mut nodes = run["nodes"].clone();
+            let entry = &mut nodes[node_id.as_str()];
+            if text(&entry["status"]) != "waiting" || entry.get("proposal").is_none() {
+                return Answer::Refused(
+                    "That run is not waiting on a proposal there.".into(),
+                    Value::Null,
+                );
+            }
+            if entry.get("decision").is_some() {
+                return Answer::Refused("That proposal was decided already.".into(), Value::Null);
+            }
+            entry["decision"] = input["decision"].clone();
+            put(
+                mc,
+                &stream,
+                "flowRun",
+                &run_id,
+                json!({"s": {"nodes": nodes}}),
+            );
+            Answer::Ok(json!({}))
+        }
         "run.value" => {
             let key = format!(
                 "{}\n{}\n{}",
@@ -596,7 +630,7 @@ pub fn put_run(mc: &mut FakeMc, flow_id: &str, status: &str, nodes: Value) -> St
             "id": id, "flowId": flow_id,
             "trigger": {"nodeId": "", "key": "manual", "summary": "Run now"},
             "status": status, "startedAt": at,
-            "endedAt": if status == "running" { Value::Null } else { json!(at) },
+            "endedAt": if status == "running" || status == "waiting" { Value::Null } else { json!(at) },
             "error": null, "nodes": nodes,
         }}),
     );
