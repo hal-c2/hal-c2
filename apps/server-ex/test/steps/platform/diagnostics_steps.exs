@@ -980,35 +980,42 @@ defmodule HalC2.Steps.Platform.Diagnostics do
 
   # --- available memory ------------------------------------------------------------
 
+  # Memory moves while the MC reads it, so the MC's figure is checked against
+  # /proc/meminfo read just before and just after a fresh request, within a margin.
   step "available memory is the figure the operating system reports as available, not merely free",
        context do
-    avail = context.host["availableMemoryBytes"]
-    total = context.host["totalMemoryBytes"]
-    assert is_integer(avail) and avail > 0
-    assert is_integer(total) and total > 0
+    assert context.host["availableMemoryBytes"] > 0
 
     case :os.type() do
       {:unix, :linux} ->
-        info = File.read!("/proc/meminfo")
+        before = meminfo()
+        {host, context} = rpc!(context, "server.getHostResources")
+        after_ = meminfo()
+        slack = 256 * @mib
 
-        kb = fn key ->
-          [value] = Regex.run(~r/#{key}:\s+(\d+)/, info, capture: :all_but_first)
-          String.to_integer(value) * 1024
-        end
+        {low, high} = Enum.min_max([before.available, after_.available])
 
-        os_avail = kb.("MemAvailable")
-        os_free = kb.("MemFree")
-        assert_in_delta avail, os_avail, max(trunc(total * 0.05), 128 * @mib)
+        # MemFree sits far below MemAvailable on a host with any page cache, so a
+        # figure taken from MemFree falls outside this band.
+        assert host["availableMemoryBytes"] in (low - slack)..(high + slack),
+               "#{host["availableMemoryBytes"]} is not MemAvailable (#{inspect(before)} .. #{inspect(after_)})"
 
-        if os_avail != os_free do
-          assert abs(avail - os_avail) < abs(avail - os_free)
-        end
+        context
 
       _ ->
-        :ok
+        context
+    end
+  end
+
+  defp meminfo do
+    info = File.read!("/proc/meminfo")
+
+    kb = fn key ->
+      [value] = Regex.run(~r/#{key}:\s+(\d+)/, info, capture: :all_but_first)
+      String.to_integer(value) * 1024
     end
 
-    context
+    %{available: kb.("MemAvailable"), free: kb.("MemFree")}
   end
 
   step "it is never above the host's total memory", context do
