@@ -28,11 +28,12 @@ defmodule HalC2.Flows.Run do
 
   A run waiting on a proposal (`HalC2.Flows.Nodes.Proposal`) is the one run a restart
   does not end: its receipt names the node and what it proposes, and the flow's next
-  `Live` takes it up again with `resume/2`, which walks on from where it stood.
+  `Live` takes it up again with `resume/2`, which walks on from where it stood, holding
+  again the keys its locks took (`HalC2.Flows.Nodes.Lock`).
   """
 
   alias HalC2.Flows
-  alias HalC2.Flows.{Graph, NodeType, NodeTypes, State}
+  alias HalC2.Flows.{Graph, NodeType, NodeTypes, Nodes, State}
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState, Streams}
 
@@ -130,6 +131,7 @@ defmodule HalC2.Flows.Run do
     case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
       %{"trigger" => %{"nodeId" => fired}} = run ->
         walked = settled(flow_id, run, graph, walk(flow_id, Graph.order(graph)))
+        hold_again(graph, walked)
         walk_on(flow_id, run_id, graph, {fired, nil}, walked)
 
       _ ->
@@ -160,6 +162,15 @@ defmodule HalC2.Flows.Run do
             acc
         end
     end
+  end
+
+  # The keys the run's locks took before it stopped, taken again: a restart let them go.
+  defp hold_again(graph, walked) do
+    for {id, "completed"} <- walked.status,
+        graph.nodes[id]["type"] == "lock",
+        key = walked.outputs[id]["key"],
+        is_binary(key),
+        do: Nodes.Lock.hold(key)
   end
 
   @doc """

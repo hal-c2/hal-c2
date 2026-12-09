@@ -110,6 +110,162 @@ defmodule HalC2.Steps.Flows.Pipeline do
     |> connect!({"agent", "text"}, {"proposal", "value"})
   end
 
+  # --- for each, lock and filter ---------------------------------------------------------
+
+  # Each item is a `test.hold` that tells the scenario it started and waits to be let go.
+  step "a flow with a for-each node limited to {int} at a time over five issues",
+       %{args: [limit]} = context do
+    World.put_app_env(:flow_test_hold, self())
+
+    context
+    |> create("Each issue")
+    |> add("source", "test.requests")
+    |> add("each", "forEach", %{"type" => "test.hold", "limit" => limit})
+    |> connect!({"source", "requests"}, {"each", "items"})
+    |> Map.put(:issues, for(n <- 1..5, do: %{"number" => n}))
+    |> Map.put(:limit, limit)
+  end
+
+  step "the flow runs", context do
+    run_now(context, %{"requests" => context.issues})
+  end
+
+  # Lets the items go one at a time, oldest first, once as many have started as the
+  # limit allows, counting how many were going at once.
+  step "each issue is handled once", context do
+    most = let_go_each(context.run, length(context.issues), context.limit, [], 0, 0)
+    context = await_run(context)
+    assert run(context)["status"] == "completed"
+    assert %{"value" => results} = value(context, "each", "results")
+    assert results == context.issues
+    Map.put(context, :most, most)
+  end
+
+  step "no more than {int} are handled at once", %{args: [limit]} = context do
+    assert context.most <= limit
+    context
+  end
+
+  step "two flows with a lock on the issue number", context do
+    World.put_app_env(:flow_test_hold, self())
+
+    for name <- ["First", "Second"], reduce: context do
+      context ->
+        context
+        |> create(name)
+        |> add("trigger", "trigger.manual")
+        |> add("lock", "lock", %{"key" => "issue-{{number}}"})
+        |> add("hold", "test.hold")
+        |> connect!({"trigger", "event"}, {"lock", "value"})
+        |> connect!({"lock", "value"}, {"hold", "value"})
+        |> then(
+          &Map.update(&1, :locks, %{name => &1.nodes}, fn l -> Map.put(l, name, &1.nodes) end)
+        )
+    end
+  end
+
+  step "a run of each for issue {int} arrives together", %{args: [number]} = context do
+    runs =
+      for name <- ["First", "Second"], into: %{} do
+        flow = context.flows[name]
+        payload = %{"flowId" => flow, "inputs" => %{"number" => number}}
+        {%{"runId" => run}, _} = World.call!(context, "flow.runNow", payload)
+        {run, flow}
+      end
+
+    Map.put(context, :lock_runs, runs)
+  end
+
+  step "the second waits until the first is done", context do
+    assert_receive {:flow_held, first, held}, 10_000
+    [second] = Map.keys(context.lock_runs) -- [first]
+    second_flow = context.lock_runs[second]
+    lock = lock_node(context, second_flow)
+
+    # The second waits at its lock while the first holds the key.
+    await_run(Map.merge(context, %{run: second, flow: second_flow}), fn run ->
+      run["nodes"][lock]["status"] == "waiting"
+    end)
+
+    send(held, :let_go)
+
+    # It goes on only once the first ended.
+    assert_receive {:flow_held, ^second, held}, 10_000
+    first_run = Map.merge(context, %{run: first, flow: context.lock_runs[first]})
+    assert run(first_run)["status"] == "completed"
+    send(held, :let_go)
+    context = await_run(Map.merge(context, %{run: second, flow: second_flow}))
+    assert run(context)["status"] == "completed"
+    context
+  end
+
+  step "a flow with a filter keeping issues labelled {string}", %{args: [label]} = context do
+    context
+    |> create("Bugs")
+    |> add("source", "test.requests")
+    |> add("filter", "filter", %{"field" => "labels", "equals" => label})
+    |> add("after", "text.template", %{"template" => "{{value}}"})
+    |> connect!({"source", "requests"}, {"filter", "value"})
+    |> connect!({"filter", "kept"}, {"after", "variables"})
+  end
+
+  step "the flow runs over issues labelled {string} and {string}",
+       %{args: [first, second]} = context do
+    run_issues(context, [first, second])
+  end
+
+  step "the flow runs over issues labelled {string}", %{args: [label]} = context do
+    run_issues(context, [label])
+  end
+
+  step "only the issue labelled {string} goes on", %{args: [label]} = context do
+    context = await_run(context)
+    assert run(context)["status"] == "completed"
+    kept = Enum.filter(context.issues, &(label in &1["labels"]))
+    assert %{"value" => ^kept} = value(context, "filter", "kept")
+    assert %{"value" => text} = value(context, "after", "text")
+    assert JSON.decode!(text) == kept
+    context
+  end
+
+  step "nothing goes on past the filter", context do
+    context = await_run(context)
+    assert run(context)["status"] == "completed"
+    assert run(context)["nodes"][node_id(context, "filter")]["status"] == "completed"
+    assert run(context)["nodes"][node_id(context, "after")]["status"] == "skipped"
+    context
+  end
+
+  defp run_issues(context, labels) do
+    issues =
+      for {label, n} <- Enum.with_index(labels, 1), do: %{"number" => n, "labels" => [label]}
+
+    context
+    |> Map.put(:issues, issues)
+    |> run_now(%{"requests" => issues})
+  end
+
+  defp lock_node(context, flow) do
+    {name, _} = Enum.find(context.flows, fn {_, id} -> id == flow end)
+    context.locks[name]["lock"]
+  end
+
+  # Lets `total` held items go, oldest first, each once `limit` of them (or all that
+  # are left) have started; answers the most that were held at once.
+  defp let_go_each(_run, total, _limit, [], gone, most) when gone == total, do: most
+
+  defp let_go_each(run, total, limit, held, gone, most) do
+    if length(held) < min(limit, total - gone) do
+      assert_receive {:flow_held, ^run, pid}, 10_000
+      held = held ++ [pid]
+      let_go_each(run, total, limit, held, gone, max(most, length(held)))
+    else
+      [oldest | rest] = held
+      send(oldest, :let_go)
+      let_go_each(run, total, limit, rest, gone + 1, most)
+    end
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   # Flows run on the scenario's MC with the test node types on its catalog.

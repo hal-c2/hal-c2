@@ -26,6 +26,9 @@ defmodule HalC2.Flows.NodeTypes do
     Nodes.StateWrite,
     Nodes.Setting,
     Nodes.Proposal,
+    Nodes.ForEach,
+    Nodes.Lock,
+    Nodes.Filter,
     Nodes.AwsBilling
   ]
 
