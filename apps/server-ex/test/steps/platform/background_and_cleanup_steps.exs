@@ -528,9 +528,6 @@ defmodule HalC2.Steps.Platform.BackgroundAndCleanup do
   end
 
   step "the host reported it is locked", context do
-    # The policy first: it starts holding an unknown reading stamped now, and a
-    # report stamped before that would be dropped as older.
-    context = policy(context)
     at = World.iso_from_now(0)
     context = host_power(context, %{"locked" => "true", "updatedAt" => at})
     Map.put(context, :accepted_power_at, at)
@@ -550,7 +547,13 @@ defmodule HalC2.Steps.Platform.BackgroundAndCleanup do
       "lowPowerMode" => "false",
       "thermalState" => "nominal",
       "stale" => false,
-      "updatedAt" => World.iso_from_now(-60)
+      # A minute before the accepted report, whenever this step runs.
+      "updatedAt" =>
+        context.accepted_power_at
+        |> DateTime.from_iso8601()
+        |> elem(1)
+        |> DateTime.add(-60)
+        |> DateTime.to_iso8601()
     }
 
     {nil, context} = World.call!(context, "server.reportHostPowerState", older, "host-reporter")

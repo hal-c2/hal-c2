@@ -82,6 +82,42 @@ defmodule HalC2.BackgroundPolicyTest do
     assert %{"leases" => []} = BackgroundPolicy.snapshot()
   end
 
+  # #2205: the held reading is the MC's own, stamped with the MC's clock, and the
+  # desktop's clock lags it by a minute.
+  test "a desktop's report replaces the MC's reading even when the desktop's clock lags",
+       %{tmp_dir: dir} do
+    ago = &DateTime.to_iso8601(DateTime.add(DateTime.utc_now(), -&1, :second))
+
+    assert %{"hostPower" => %{"source" => "unknown"}} = BackgroundPolicy.snapshot()
+    power(%{"locked" => "true", "updatedAt" => ago.(60)})
+    assert %{"hostPower" => %{"source" => "desktop"}} = BackgroundPolicy.snapshot()
+
+    supply = Path.join(dir, "power_supply/AC")
+    File.mkdir_p!(supply)
+    File.write!(Path.join(supply, "type"), "Mains\n")
+    File.write!(Path.join(supply, "online"), "1\n")
+    Application.put_env(:hal_c2, :power_supply_dir, Path.dirname(supply))
+    Application.put_env(:hal_c2, :os_type, {:unix, :linux})
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :power_supply_dir)
+      Application.delete_env(:hal_c2, :os_type)
+    end)
+
+    stop_supervised!(BackgroundPolicy)
+    start_supervised!(BackgroundPolicy)
+    assert %{"hostPower" => %{"source" => "node-linux"}} = BackgroundPolicy.snapshot()
+
+    power(%{"locked" => "true", "updatedAt" => ago.(60)})
+
+    assert %{"hostPower" => %{"source" => "desktop", "locked" => "true"}} =
+             BackgroundPolicy.snapshot()
+
+    # Two reports share the desktop's clock, so an older one is still dropped.
+    power(%{"locked" => "false", "updatedAt" => ago.(120)})
+    assert %{"hostPower" => %{"locked" => "true"}} = BackgroundPolicy.snapshot()
+  end
+
   test "the battery saver profile turns automatic fetches off" do
     {_, version} = HalC2.Settings.get()
 
