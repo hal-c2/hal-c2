@@ -30,9 +30,11 @@ defmodule HalC2.FlowsPropTest do
   which is on, has its Live again.
 
   The fifth is the one wait a restart keeps: a run waiting on a proposal, through the
-  flows' processes restarting and its Live crashing or killed, waits on until a person
-  decides; then it goes on exactly once, down the branch they chose, and a second
-  decision is refused.
+  flows' processes restarting, its Live crashing or killed, and the proposal edited to
+  apply without asking, waits on until a person decides; then it goes on exactly once,
+  down the branch they chose, with the value it was given whole, and a second decision
+  is refused. A run cancelled while it waits, with its Live there or gone, stays
+  cancelled: no restart or decision takes it up again.
 
   The sixth is a for each (`HalC2.Flows.Nodes.ForEach`) whose items are let go in any
   order: no more than its limit are ever going at once, and as many as it allows are;
@@ -597,11 +599,19 @@ defmodule HalC2.FlowsPropTest do
     end
 
     @impl true
-    def run(_inputs, config, _ctx) do
-      send(Application.get_env(:hal_c2, :flow_test_probe), {:ran, config["branch"]})
+    def run(inputs, config, _ctx) do
+      send(
+        Application.get_env(:hal_c2, :flow_test_probe),
+        {:ran, config["branch"], inputs["value"]}
+      )
+
       {:ok, %{}}
     end
   end
+
+  # Over what `flow.run.value` keeps of one value (256 KiB), so a run that went on with
+  # that instead of the value itself shows.
+  @event %{"body" => String.duplicate("a\"b", 70_000), "n" => 12}
 
   property "a run waiting on a proposal goes on exactly once, with the decision",
     numtests: HalC2.Prop.numtests(30) do
@@ -613,7 +623,9 @@ defmodule HalC2.FlowsPropTest do
                    {3, {:decide, oneof(~w(approved rejected))}},
                    {2, :restart},
                    {2, :crash},
-                   {2, :kill}
+                   {2, :kill},
+                   {2, :edit},
+                   {1, :cancel}
                  ])
                )
              ) do
@@ -633,12 +645,18 @@ defmodule HalC2.FlowsPropTest do
               {decision, broke ++ Enum.map(more, &{step, &1})}
             end)
 
-          # Nobody decided along the way: the person decides last.
+          # Nobody decided along the way: the person decides last. A cancelled run is
+          # restarted around once more, and a decision on it refused.
           {decision, broke} =
             case decision do
               nil ->
                 {decision, more} = proposal_step({:decide, "approved"}, nil, flow, run_id)
                 {decision, broke ++ more}
+
+              :cancelled ->
+                {_, more} = proposal_step(:restart, decision, flow, run_id)
+                {_, refused} = proposal_step({:decide, "approved"}, decision, flow, run_id)
+                {decision, broke ++ more ++ refused}
 
               _ ->
                 {decision, broke}
@@ -647,17 +665,22 @@ defmodule HalC2.FlowsPropTest do
           ran = ran()
           run = receipt(flow.id, run_id)
 
+          {status, decided, expected} =
+            if decision == :cancelled,
+              do: {"cancelled", nil, []},
+              else: {"completed", decision, [{decision, @event}]}
+
           broke =
             broke ++
-              if(ran == [decision], do: [], else: [{:ran, ran}]) ++
-              if(run["status"] == "completed", do: [], else: [{:run, run["status"]}]) ++
-              if(run["nodes"][flow.proposal]["decision"] == decision,
+              if(ran == expected, do: [], else: [{:ran, Enum.map(ran, &elem(&1, 0))}]) ++
+              if(run["status"] == status, do: [], else: [{:run, run["status"]}]) ++
+              if(run["nodes"][flow.proposal]["decision"] == decided,
                 do: [],
                 else: [{:decision, run["nodes"][flow.proposal]["decision"]}]
               )
 
           (broke == [])
-          |> when_fail(IO.inspect(%{steps: steps, broke: broke, run: run}))
+          |> when_fail(IO.inspect(%{steps: steps, broke: broke, run: Map.drop(run, ["trigger"])}))
           |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :decide, else: &1)))
         after
           HalC2.Prop.stop_services()
@@ -705,7 +728,7 @@ defmodule HalC2.FlowsPropTest do
       })
 
     {:ok, _} = Flows.set_enabled(flow_id, true)
-    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id})
+    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => @event})
     flow = %{id: flow_id, proposal: proposal}
     {flow, await_receipt(flow_id, run_id, &Flows.Run.proposal_waits?/1) && run_id}
   end
@@ -727,11 +750,43 @@ defmodule HalC2.FlowsPropTest do
       {nil, other} ->
         {decision, [{:not_decided, other}]}
 
+      {:cancelled, {:ok, _}} ->
+        {decision, [{:decided_cancelled, receipt(flow.id, run_id)["status"]}]}
+
       {_, {:error, _}} ->
         {decision, []}
 
       {_, other} ->
         {decision, [{:decided_twice, other}]}
+    end
+  end
+
+  # The proposal set to apply without asking, and to say something else, while its run
+  # waits: the run goes on as the graph it started with says.
+  defp proposal_step(:edit, decision, flow, run_id) do
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => flow.id,
+        "nodeId" => flow.proposal,
+        "config" => %{"apply" => true, "text" => "Something else"}
+      })
+
+    still_waits(decision, flow, run_id)
+  end
+
+  defp proposal_step(:cancel, decision, flow, run_id) do
+    answer = Flows.cancel_run(%{"flowId" => flow.id, "runId" => run_id})
+
+    case {decision, answer} do
+      {nil, {:ok, _}} ->
+        ok? = await_receipt(flow.id, run_id, &(&1["status"] == "cancelled"))
+        {:cancelled, if(ok?, do: [], else: [:not_cancelled])}
+
+      {_, {:ok, _}} ->
+        still_waits(decision, flow, run_id)
+
+      {_, other} ->
+        {decision, [{:cancel, other}]}
     end
   end
 
@@ -769,9 +824,11 @@ defmodule HalC2.FlowsPropTest do
     run = receipt(flow.id, run_id)
 
     ok? =
-      if decision == nil,
-        do: Flows.Run.proposal_waits?(run),
-        else: run["status"] == "completed"
+      case decision do
+        nil -> Flows.Run.proposal_waits?(run)
+        :cancelled -> run["status"] == "cancelled"
+        _ -> run["status"] == "completed"
+      end
 
     {decision, if(ok?, do: [], else: [{:receipt, Map.take(run, ~w(status error))}])}
   end
@@ -807,7 +864,7 @@ defmodule HalC2.FlowsPropTest do
   # The branches the probes said ran, in order.
   defp ran do
     receive do
-      {:ran, branch} -> [branch | ran()]
+      {:ran, branch, value} -> [{branch, value} | ran()]
     after
       0 -> []
     end

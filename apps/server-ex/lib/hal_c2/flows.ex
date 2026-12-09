@@ -675,6 +675,7 @@ defmodule HalC2.Flows do
   @doc """
   Decides the proposal the run's node waits on (`Run.decide/4`), and makes sure the
   flow has a `Live` to take the run on, as one that was off when the MC started may not.
+  A Live that cannot start leaves the decision kept: the next boot takes the run up.
   """
   def decide_run(%{
         "flowId" => flow_id,
@@ -687,7 +688,15 @@ defmodule HalC2.Flows do
          %{} <- Streams.get(stream_id(flow_id), "flowRun", run_id) || run_not_found(run_id) do
       case Run.decide(flow_id, run_id, node_id, decision) do
         {:ok, _} ->
-          Live.ensure(flow_id)
+          require Logger
+
+          try do
+            Live.ensure(flow_id)
+          catch
+            :exit, {:not_started, message} -> Logger.warning("#{flow_id}: #{message}")
+            :exit, reason -> Logger.warning("#{flow_id}: #{inspect(reason, limit: 5)}")
+          end
+
           {:ok, %{}}
 
         {:error, message} ->
