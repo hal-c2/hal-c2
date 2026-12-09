@@ -977,4 +977,104 @@ defmodule HalC2.Steps.Platform.Diagnostics do
 
     context
   end
+
+  # --- available memory ------------------------------------------------------------
+
+  step "available memory is the figure the operating system reports as available, not merely free",
+       context do
+    avail = context.host["availableMemoryBytes"]
+    total = context.host["totalMemoryBytes"]
+    assert is_integer(avail) and avail > 0
+    assert is_integer(total) and total > 0
+
+    case :os.type() do
+      {:unix, :linux} ->
+        info = File.read!("/proc/meminfo")
+
+        kb = fn key ->
+          [value] = Regex.run(~r/#{key}:\s+(\d+)/, info, capture: :all_but_first)
+          String.to_integer(value) * 1024
+        end
+
+        os_avail = kb.("MemAvailable")
+        os_free = kb.("MemFree")
+        assert_in_delta avail, os_avail, max(trunc(total * 0.05), 128 * @mib)
+
+        if os_avail != os_free do
+          assert abs(avail - os_avail) < abs(avail - os_free)
+        end
+
+      _ ->
+        :ok
+    end
+
+    context
+  end
+
+  step "it is never above the host's total memory", context do
+    assert context.host["availableMemoryBytes"] <= context.host["totalMemoryBytes"]
+    context
+  end
+
+  # --- provider event log write failure --------------------------------------------
+
+  step "an ACP agent is running a turn", context do
+    scripted_provider(context, ~S"""
+    import json, sys
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg.get("method") == "session/prompt":
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-1",
+                    "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "Read"}
+                }
+            }) + "\n")
+            sys.stdout.flush()
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "result": {"stopReason": "end_turn"}
+            }) + "\n")
+            sys.stdout.flush()
+    """)
+  end
+
+  step "writing one of its events to the log fails", context do
+    path = HalC2.ProviderLog.path("thread-logged")
+    File.rm_rf!(path)
+    # A directory at the log file path causes File.write!/3 to fail with :eisdir even as root.
+    File.mkdir_p!(path)
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(path) end)
+
+    {result, log} =
+      ExUnit.CaptureLog.with_log(fn ->
+        HalC2.JsonRpc.Connection.call(context.conn, "session/prompt", %{"sessionId" => "acp-1"})
+      end)
+
+    Map.merge(context, %{
+      provider_log_failure: true,
+      acp_prompt_result: result,
+      provider_log_warning: log
+    })
+  end
+
+  def turn_carries_on(context) do
+    assert {:ok, %{"stopReason" => "end_turn"}} = context.acp_prompt_result
+
+    assert_receive {:json_rpc, _,
+                    {:notification, "session/update",
+                     %{"update" => %{"sessionUpdate" => "tool_call"}}}},
+                   2_000
+
+    assert Process.alive?(context.conn)
+    context
+  end
+
+  step "the MC logs a warning about the write", context do
+    assert context.provider_log_warning =~ "Failed to log a provider event:"
+    context
+  end
 end
