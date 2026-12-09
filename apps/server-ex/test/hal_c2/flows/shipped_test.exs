@@ -166,6 +166,51 @@ defmodule HalC2.Flows.ShippedTest do
     assert is_binary(Flows.get(@flow)["owner"]["revision"])
   end
 
+  # A plugin's own page (the planner's settings) edits the nodes its flow has, as the
+  # canvas does: a change is the user's override, only what differs counts, and a reset
+  # from either puts the plugin's value back.
+  test "a plugin's page edits its flow's nodes as the user's changes" do
+    package(actions(ask("m1", "Answer in full.")))
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "shipper", "acceptPermissions" => []})
+    host = HalC2.Plugins.Host
+
+    edit = fn edits -> host.edit_flow("shipper", "actions", edits) end
+
+    # The unchanged model is not a change.
+    assert {:ok, _} =
+             edit.([{:update, "ask", %{"config" => %{"model" => "m1", "prompt" => "Mine."}}}])
+
+    assert %{"config" => %{"prompt" => "Mine."}, "overrides" => ["config.prompt"]} =
+             stored("ask")
+
+    assert {:ok, %{"ask" => %{"config" => %{"prompt" => "Mine."}}}} =
+             host.flow_nodes("shipper", "actions")
+
+    # An update of the plugin keeps it; the canvas's reset and the page's agree.
+    package(actions(ask("m2", "Answer briefly.")))
+    assert %{"model" => "m2", "prompt" => "Mine."} = stored("ask")["config"]
+    assert {:ok, _} = edit.([{:reset, ["ask"]}])
+    assert %{"config" => %{"prompt" => "Answer briefly."}, "overrides" => []} = stored("ask")
+
+    # A node of the page's own, and its removal; a missing node refuses the whole edit.
+    node = %{"id" => "mine", "type" => "shipper.x", "label" => "Mine", "config" => %{}}
+    assert {:error, "A plugin adds only nodes of its own types" <> _} = edit.([{:add, %{node | "type" => "text.template"}}])
+
+    assert {:error, %{"_tag" => "FlowNotFound"}} =
+             edit.([{:update, "ask", %{"label" => "A"}}, {:update, "gone", %{"label" => "B"}}])
+
+    assert stored("ask")["label"] == nil
+    assert {:ok, _} = edit.([{:remove, ["brief"]}])
+    assert {:ok, nodes} = host.flow_nodes("shipper", "actions")
+    refute Map.has_key?(nodes, "brief")
+    assert {:ok, _} = rpc("node.reset", %{"nodeIds" => ["brief"]})
+    assert {:ok, %{"brief" => _}} = host.flow_nodes("shipper", "actions")
+
+    # Off, the plugin's flow is not put back from its page either.
+    assert {:ok, _} = Plugins.handle("disable", %{"id" => "shipper"})
+    assert {:error, %{"_tag" => "FlowHeld"}} = edit.([{:reset, ["ask"]}])
+  end
+
   # Waits for flows' boot to end; a temporary child that ended is no longer listed.
   # The boot step starts the flows as it starts, and answers a call only once it has.
   defp await_boot(flows) do

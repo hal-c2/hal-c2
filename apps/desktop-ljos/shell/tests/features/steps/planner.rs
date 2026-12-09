@@ -42,8 +42,10 @@ fn package_dir() -> String {
 /// The MC part's state: its settings, the plan and the runs of its actions.
 #[derive(Default)]
 struct FakePlanner {
+    /// Its settings, and under `actions` its `actions` flow's actions as the
+    /// `settings` call reads them.
     settings: Json,
-    /// The manifest's actions, which the settings reset a prompt to.
+    /// The actions its `actions` flow ships, which the settings reset one to.
     default_actions: Json,
     /// How many `plugins.saveSettings` calls are in `settings` already.
     merged: usize,
@@ -415,6 +417,62 @@ fn merge_saved(mc: &mut FakeMc) -> Outcome {
     Ok(())
 }
 
+/// The actions the plugin ships in its `actions` flow, by id, as the
+/// `settings` call reads them.
+fn shipped_actions() -> Outcome<Json> {
+    let path = std::path::Path::new(&package_dir()).join("flows/actions.json");
+    let read = std::fs::read_to_string(&path);
+    expect!(read.is_ok(), "{} cannot be read", path.display());
+    let flow: Json = serde_json::from_str(&read.unwrap_or_default()).unwrap_or(Json::Null);
+    let mut actions = Map::new();
+    for node in flow["nodes"].as_array().into_iter().flatten() {
+        let mut action = node["config"].clone();
+        action["label"] = node["label"].clone();
+        action["builtin"] = json!(true);
+        action["overrides"] = json!([]);
+        actions.insert(text(&node["id"]), action);
+    }
+    Ok(Json::Object(actions))
+}
+
+/// A `saveActions` call as the MC part keeps it: the `reset` actions go back
+/// to the plugin's, then each changed field is the user's change to its node,
+/// and an action sent as null is removed.
+fn save_actions(fake: &mut FakePlanner, input: &Json) {
+    let mut actions = fake.settings["actions"].clone();
+    for id in input["reset"].as_array().into_iter().flatten() {
+        let id = text(id);
+        actions[&id] = fake.default_actions[&id].clone();
+    }
+    for (id, patch) in input["actions"].as_object().into_iter().flatten() {
+        if patch.is_null() {
+            if let Some(o) = actions.as_object_mut() {
+                o.remove(id);
+            }
+            continue;
+        }
+        let mut next = if actions[id].is_object() {
+            actions[id].clone()
+        } else {
+            json!({"builtin": false, "overrides": []})
+        };
+        let mut overrides: Vec<Json> = next["overrides"].as_array().cloned().unwrap_or_default();
+        for key in ["label", "scope", "kind", "apply", "prompt"] {
+            if patch[key].is_null() || patch[key] == next[key] {
+                continue;
+            }
+            next[key] = patch[key].clone();
+            let changed = json!(if key == "label" { key.to_owned() } else { format!("config.{key}") });
+            if next["builtin"] == json!(true) && !overrides.contains(&changed) {
+                overrides.push(changed);
+            }
+        }
+        next["overrides"] = Json::Array(overrides);
+        actions[id] = next;
+    }
+    fake.settings["actions"] = actions;
+}
+
 /// The calls the UI makes, answered as the MC part answers them.
 fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
     let method = text(&rpc.payload["method"]);
@@ -440,12 +498,23 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         } else {
             json!([])
         };
-        let answer = json!({"settings": fake.settings, "defaultActions": fake.default_actions,
+        let mut settings = fake.settings.clone();
+        let actions = settings
+            .as_object_mut()
+            .and_then(|o| o.remove("actions"))
+            .unwrap_or(json!({}));
+        let answer = json!({"settings": settings, "actions": actions,
+            "defaultActions": fake.default_actions,
             "providers": [{"instanceId": "claudeAgent", "name": "Claude", "models": []}],
             "projects": [{"id": PROJECT, "title": "api"}],
             "repositories": ["acme/api"], "slackChannels": channels,
             "slackConnected": fake.slack});
         mc.reply(rpc, answer);
+        return Ok(());
+    }
+    if method == "saveActions" {
+        save_actions(state(mc), &input);
+        mc.reply(rpc, json!({}));
         return Ok(());
     }
     if method == "boards" {
@@ -1025,15 +1094,16 @@ fn register_timeline(steps: &mut Steps) {
         for each in read["settings"].as_array().into_iter().flatten() {
             settings.insert(text(&each["key"]), each["default"].clone());
         }
-        let default_actions = settings.get("actions").cloned().unwrap_or(json!({}));
+        let default_actions = shipped_actions()?;
         // One prompt the user changed, for the settings to reset to the plugin's.
         let mut actions = default_actions.clone();
         actions["feedback"]["prompt"] = json!("My own feedback prompt.");
-        settings.insert("actions".into(), actions);
+        actions["feedback"]["overrides"] = json!(["config.prompt"]);
         let settings = Json::Object(settings);
         let fake = state(&mut world.mc);
         fake.default_actions = default_actions;
         fake.settings = settings.clone();
+        fake.settings["actions"] = actions;
         fake.views = default_views();
         let part = FakePluginPart {
             package: package_dir(),
@@ -2390,30 +2460,38 @@ fn register_settings(steps: &mut Steps) {
         &format!("the prompt of {Q} is saved as changed and {Q} as the plugin's"),
         |world, c, _| {
             world.wait_for_with(
-                |w| !saved_settings(&w.mc).is_empty(),
-                |_| "the settings to be saved".to_owned(),
+                |w| !asked(&w.mc, "saveActions").is_empty(),
+                |_| "the actions to be saved".to_owned(),
             )?;
-            let sent = saved_settings(&world.mc)[0].clone();
-            let keys: Vec<&String> = sent
-                .as_object()
-                .map(|o| o.keys().collect())
-                .unwrap_or_default();
-            expect!(keys == ["actions"], "the MC was sent {}", show(&sent));
-            let actions = sent["actions"].clone();
+            // The actions are the `actions` flow's nodes: they save on their own,
+            // and nothing else changed.
+            let sent = asked(&world.mc, "saveActions")[0].clone();
+            expect!(
+                saved_settings(&world.mc).is_empty(),
+                "the MC was sent settings {}",
+                show(&Json::Array(saved_settings(&world.mc)))
+            );
             let changed = action_id(&mut world.mc, &c[0])?;
             let reset = action_id(&mut world.mc, &c[1])?;
             expect!(
-                prompt_of(&actions, &changed) == "My own reschedule prompt.",
+                prompt_of(&sent["actions"], &changed) == "My own reschedule prompt.",
                 "{} was saved as {}",
                 c[0],
-                show(&actions[&changed])
+                show(&sent)
             );
+            expect!(
+                sent["reset"] == json!([reset]),
+                "{} was not reset: {}",
+                c[1],
+                show(&sent)
+            );
+            let actions = state(&mut world.mc).settings["actions"].clone();
             let defaults = state(&mut world.mc).default_actions.clone();
             expect!(
-                prompt_of(&actions, &reset) == prompt_of(&defaults, &reset),
-                "{} was saved as {}",
-                c[1],
-                show(&actions[&reset])
+                actions[&reset] == defaults[&reset]
+                    && actions[&changed]["overrides"] == json!(["config.prompt"]),
+                "the MC keeps {}",
+                show(&actions)
             );
             // Read again after the save, nothing is left to save.
             let brick = shell(world)?;

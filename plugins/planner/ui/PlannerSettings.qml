@@ -9,7 +9,9 @@ import HalC2.Bricks
 // and repositories, the plugin's own actions and the Slack channels come from the
 // plugin's `settings` call; the GitHub boards and their date fields come later from
 // `boards` and `boardFields`, which wait on gh. Everything is saved together, and
-// what the plugin refuses stays unsaved with its reason.
+// what the plugin refuses stays unsaved with its reason. The actions are the nodes
+// of the plugin's `actions` flow: they save through `saveActions`, a changed field
+// is the user's change to its node, and a reset resets the node.
 ColumnLayout {
     id: settings
 
@@ -23,6 +25,8 @@ ColumnLayout {
     property var offered: []
     // The plugin's own actions, by id, to reset a prompt to.
     property var defaultActions: ({})
+    // The plugin's actions reset since the settings were read, to reset on save.
+    property var resets: []
     property var slackChannels: []
     property bool slackConnected: false
     // The open GitHub boards of the projects' owners, why some could not be listed,
@@ -79,8 +83,9 @@ ColumnLayout {
                 if (JSON.stringify(settings.values[key]) !== JSON.stringify(sent[key]))
                     edits[key] = settings.values[key];
             }
+            const resets = sent ? settings.resets : [];
             settings.problem = "";
-            settings.saved = result.settings ?? {};
+            settings.saved = Object.assign({}, result.settings ?? {}, { actions: result.actions ?? {} });
             settings.providers = result.providers ?? [];
             settings.projects = result.projects ?? [];
             settings.offered = result.repositories ?? [];
@@ -91,6 +96,7 @@ ColumnLayout {
             settings.reset();
             for (const key in edits)
                 settings.set(key, edits[key]);
+            settings.resets = resets;
         });
     }
 
@@ -122,6 +128,7 @@ ColumnLayout {
 
     function reset() {
         settings.values = Object.assign({}, settings.saved);
+        settings.resets = [];
         settings.dirty = false;
         settings.refusal = "";
     }
@@ -156,9 +163,23 @@ ColumnLayout {
         settings.set("actions", next);
     }
 
-    // Returns a built-in action's prompt to the plugin's, in the unsaved form.
+    // Returns a built-in action to the plugin's, in the unsaved form; saving resets
+    // its node, so what the user changed on the canvas goes too.
     function resetPrompt(id) {
-        settings.setAction(id, "prompt", settings.defaultActions[id]?.prompt ?? "");
+        const plugin = settings.defaultActions[id];
+        if (plugin === undefined)
+            return;
+        settings.setAction(id, "", Object.assign({}, plugin, { builtin: true, overrides: [] }));
+        if (!settings.resets.includes(id))
+            settings.resets = settings.resets.concat([id]);
+    }
+
+    // Whether action `id` is still the plugin's: no field differs from it and its
+    // node records no change.
+    function asShipped(id) {
+        const action = settings.actions[id] ?? {};
+        const plugin = settings.defaultActions[id] ?? {};
+        return ["label", "scope", "kind", "apply", "prompt"].every(key => action[key] === plugin[key]) && (action.overrides ?? []).length === 0;
     }
 
     function addAction() {
@@ -190,19 +211,50 @@ ColumnLayout {
     }
 
     // The form stays editable while it saves; the read-back keeps what was typed since.
+    // The actions save first, then the other settings; what took stays saved when the
+    // rest is refused.
     function save(values) {
         const sent = Object.assign({}, settings.values);
+        const rest = Object.assign({}, values);
+        delete rest.actions;
+        const resets = settings.resets;
+        const actions = {};
+        const before = settings.saved.actions ?? {};
+        for (const id in values.actions ?? {}) {
+            if (resets.includes(id) || JSON.stringify(values.actions[id]) !== JSON.stringify(before[id]))
+                actions[id] = values.actions[id];
+        }
+        for (const id in values.actions === undefined ? {} : before) {
+            if (values.actions[id] === undefined)
+                actions[id] = null;
+        }
         settings.saving = true;
         settings.refusal = "";
-        settings.plugin.saveSettings(values, (result, error) => {
-            if (error) {
-                settings.saving = false;
-                settings.refusal = error;
-            } else {
-                // What took is the baseline until the read-back lands, and if it fails.
-                settings.saved = Object.assign({}, settings.saved, values);
+        const refused = error => {
+            settings.saving = false;
+            settings.refusal = error;
+        };
+        // What took is the baseline until the read-back lands, and if it fails.
+        const saveRest = () => {
+            if (Object.keys(rest).length === 0) {
                 settings.load(sent);
+                return;
             }
+            settings.plugin.saveSettings(rest, (result, error) => {
+                if (error)
+                    return refused(error);
+                settings.saved = Object.assign({}, settings.saved, rest);
+                settings.load(sent);
+            });
+        };
+        if (Object.keys(actions).length === 0 && resets.length === 0)
+            return saveRest();
+        settings.plugin.call("saveActions", { actions: actions, reset: resets }, (result, error) => {
+            if (error)
+                return refused(error);
+            settings.saved = Object.assign({}, settings.saved, { actions: sent.actions });
+            settings.resets = settings.resets.filter(id => !resets.includes(id));
+            saveRest();
         });
     }
 
@@ -543,7 +595,7 @@ ColumnLayout {
                             color: settings.muted
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.type.meta.size
-                            text: card.builtin && card.action.prompt !== settings.defaultActions[card.modelData]?.prompt ? qsTr("Changed from the plugin's prompt.") : ""
+                            text: !card.builtin ? "" : card.action.prompt !== settings.defaultActions[card.modelData]?.prompt ? qsTr("Changed from the plugin's prompt.") : settings.asShipped(card.modelData) ? "" : qsTr("Changed from the plugin's action.")
                         }
 
                         Item {
@@ -554,7 +606,7 @@ ColumnLayout {
                             objectName: "plannerActionReset:" + card.modelData
                             visible: card.builtin
                             iconName: "undo-2"
-                            enabled: card.action.prompt !== settings.defaultActions[card.modelData]?.prompt
+                            enabled: !settings.asShipped(card.modelData)
                             text: qsTr("Reset to the plugin's prompt")
                             Accessible.name: qsTr("Reset %1 to the plugin's prompt").arg(card.action.label || card.modelData)
                             onClicked: settings.resetPrompt(card.modelData)

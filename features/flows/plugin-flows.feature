@@ -272,8 +272,7 @@ Feature: Plugins made of flows, and the user's changes to them
       When the flow runs for issue 12
       Then issue 12 has the comment
 
-  # Backlog: needs the planner's settings and its flow kept as one (hal-c2/hal-c2#1932).
-  @mc @backlog @plugin-planner
+  @mc @plugin-planner
   Rule: The planner's actions are a flow it ships
 
     Scenario: The planner ships its actions as one flow

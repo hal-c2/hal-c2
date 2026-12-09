@@ -66,6 +66,11 @@ under it are filled in for each run. How the agent reports is added after it.
 **Reset to the plugin's prompt** undoes your changes. **Add action** makes your
 own, for one task or the whole plan.
 
+The actions are also the planner's **Actions** flow on the **Flows** page, one
+node per action. A prompt changed in either place is changed in both, and
+shows as your change to the plugin's node; a reset in either place undoes it.
+When the planner updates, your changes stay on top of its new prompts.
+
 An action runs in a thread in the task's project, or the default project. Its
 agent can read the plan, and its access is the one you picked, so analysis
 actions only change your checkout if you let them. **Start work** uses its own

@@ -6,14 +6,22 @@ defmodule HalC2.PluginFlowsPropTest do
   while the MC is down (the host scans before flows start), and restart the MC. After
   every step the plugins' flows on this MC are exactly the model's, each held
   `pluginOff` while its plugin does not run, and every copy the user made stays.
+
+  A plugin's own page edits the same nodes its flow has (`HalC2.Plugins.Host.edit_flow/3`,
+  as the planner's settings edit its actions), so the prompt of a flow's `brief` node is
+  set from that page and from the canvas, reset from either, and the plugin is updated
+  to a version that ships another prompt. What the page reads (`Host.flow_nodes/2`) and
+  what the canvas shows are one node: the user's prompt while they have one, else the
+  prompt the installed version ships, and the change recorded only while it is theirs.
   """
 
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
 
-  alias HalC2.{Flows, Plugins}
+  alias HalC2.{Flows, Plugins, StreamState, Streams}
   alias HalC2.Flows.{Rpc, Shipped}
+  alias HalC2.Plugins.Host
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -57,9 +65,17 @@ defmodule HalC2.PluginFlowsPropTest do
 
   # disk: the plugins installed. enabled: those the user turned on, which the settings
   # keep through a removal. made: the plugins whose flow is on this MC. copies: the
-  # flows the user duplicated.
+  # flows the user duplicated. version: the version installed of each plugin, whose
+  # `brief` prompt is "v<version>". prompt: the prompt the user gave a plugin's `brief`.
   def initial_state,
-    do: %{disk: MapSet.new(), enabled: MapSet.new(), made: MapSet.new(), copies: 0}
+    do: %{
+      disk: MapSet.new(),
+      enabled: MapSet.new(),
+      made: MapSet.new(),
+      copies: 0,
+      version: %{},
+      prompt: %{}
+    }
 
   def command(state) do
     id = oneof(@ids)
@@ -77,17 +93,26 @@ defmodule HalC2.PluginFlowsPropTest do
       {:call, __MODULE__, :duplicate, [id]},
       {:call, __MODULE__, :remove, [id]},
       {:call, __MODULE__, :remove_while_down, [id]},
-      {:call, __MODULE__, :restart, []}
+      {:call, __MODULE__, :restart, []},
+      {:call, __MODULE__, :update, [id]},
+      {:call, __MODULE__, :page_prompt, [id, elements(~w(x y))]},
+      {:call, __MODULE__, :canvas_prompt, [id, elements(~w(x y))]},
+      {:call, __MODULE__, :page_reset, [id]},
+      {:call, __MODULE__, :node_reset, [id]},
+      {:call, __MODULE__, :flow_reset, [id]}
     ])
   end
 
+  @edits [:page_prompt, :canvas_prompt, :page_reset, :node_reset, :flow_reset]
+
   def precondition(s, {:call, _, :install, [id]}), do: id not in s.disk
   def precondition(s, {:call, _, :duplicate, [id]}), do: id in s.made
+  def precondition(s, {:call, _, op, [id | _]}) when op in @edits, do: id in running(s)
   def precondition(_s, {:call, _, :restart, []}), do: true
   def precondition(s, {:call, _, _, [id]}), do: id in s.disk
 
   def next_state(s, _result, {:call, _, :install, [id]}) do
-    s = %{s | disk: MapSet.put(s.disk, id)}
+    s = %{s | disk: MapSet.put(s.disk, id), version: Map.put(s.version, id, 0)}
     if id in s.enabled, do: %{s | made: MapSet.put(s.made, id)}, else: s
   end
 
@@ -100,9 +125,26 @@ defmodule HalC2.PluginFlowsPropTest do
   def next_state(s, _result, {:call, _, :duplicate, [_id]}), do: %{s | copies: s.copies + 1}
 
   def next_state(s, _result, {:call, _, op, [id]}) when op in [:remove, :remove_while_down],
-    do: %{s | disk: MapSet.delete(s.disk, id), made: MapSet.delete(s.made, id)}
+    do: %{
+      s
+      | disk: MapSet.delete(s.disk, id),
+        made: MapSet.delete(s.made, id),
+        prompt: Map.delete(s.prompt, id)
+    }
 
   def next_state(s, _result, {:call, _, :restart, []}), do: s
+
+  def next_state(s, _result, {:call, _, :update, [id]}),
+    do: %{s | version: Map.update!(s.version, id, &(&1 + 1))}
+
+  def next_state(s, _result, {:call, _, op, [id, prompt]})
+      when op in [:page_prompt, :canvas_prompt],
+      do: %{s | prompt: Map.put(s.prompt, id, prompt)}
+
+  def next_state(s, _result, {:call, _, op, [id]}) when op in @edits,
+    do: %{s | prompt: Map.delete(s.prompt, id)}
+
+  defp running(s), do: s.disk |> MapSet.intersection(s.enabled) |> MapSet.intersection(s.made)
 
   def postcondition(s, call, result) do
     s = next_state(s, result, call)
@@ -122,13 +164,25 @@ defmodule HalC2.PluginFlowsPropTest do
           match?(%{"code" => "pluginOff"}, flow["held"]) == p not in running
       end)
 
-    MapSet.new(Map.keys(shipped)) == s.made and copies == s.copies and held_right?
+    MapSet.new(Map.keys(shipped)) == s.made and copies == s.copies and held_right? and
+      Enum.all?(running(s), &one_brief?(s, &1))
+  end
+
+  # The page and the canvas show the one node, as the model says it is.
+  defp one_brief?(s, id) do
+    {:ok, %{"brief" => shown}} = Host.flow_nodes(id, "actions")
+    canvas = StreamState.get(Streams.state(Flows.stream_id(Shipped.id(id, "actions"))), "flowNode")
+    mine = s.prompt[id]
+
+    shown == canvas["brief"] and
+      shown["config"]["template"] == (mine || "v#{s.version[id]}") and
+      shown["overrides"] == if(mine, do: ["config.template"], else: [])
   end
 
   # --- commands ---------------------------------------------------------------------
 
   def install(id) do
-    package(id)
+    package(id, 0)
     {:ok, _} = Plugins.handle("rescan", %{})
     :ok
   end
@@ -159,6 +213,47 @@ defmodule HalC2.PluginFlowsPropTest do
 
   def restart, do: down(fn -> :ok end)
 
+  # The next version, shipping the prompt "v<version>".
+  def update(id) do
+    %{"version" => version} = JSON.decode!(File.read!(Path.join(dir(id), "plugin.json")))
+    package(id, String.to_integer(version))
+    {:ok, _} = Plugins.handle("rescan", %{})
+    :ok
+  end
+
+  def page_prompt(id, prompt) do
+    {:ok, _} = Host.edit_flow(id, "actions", [{:update, "brief", %{"config" => %{"template" => prompt}}}])
+    :ok
+  end
+
+  def canvas_prompt(id, prompt) do
+    {:ok, _} =
+      Rpc.handle("node.update", %{
+        "flowId" => Shipped.id(id, "actions"),
+        "nodeId" => "brief",
+        "config" => %{"template" => prompt}
+      })
+
+    :ok
+  end
+
+  def page_reset(id) do
+    {:ok, _} = Host.edit_flow(id, "actions", [{:reset, ["brief"]}])
+    :ok
+  end
+
+  def node_reset(id) do
+    {:ok, _} =
+      Rpc.handle("node.reset", %{"flowId" => Shipped.id(id, "actions"), "nodeIds" => ["brief"]})
+
+    :ok
+  end
+
+  def flow_reset(id) do
+    {:ok, _} = Rpc.handle("reset", %{"flowId" => Shipped.id(id, "actions")})
+    :ok
+  end
+
   defp down(between) do
     sup = Process.get({HalC2.Prop, :services})
     :ok = Supervisor.terminate_child(sup, Flows.Supervisor)
@@ -179,8 +274,9 @@ defmodule HalC2.PluginFlowsPropTest do
 
   defp dir(id), do: Path.join([HalC2.Paths.data_dir(), "plugins", id])
 
-  # A package with no code shipping one flow, `actions`.
-  defp package(id) do
+  # A package with no code shipping one flow, `actions`: a trigger and a template
+  # `brief` whose prompt names the version.
+  defp package(id, version) do
     File.mkdir_p!(Path.join(dir(id), "flows"))
 
     graph = %{
@@ -190,6 +286,12 @@ defmodule HalC2.PluginFlowsPropTest do
           "type" => "trigger.manual",
           "config" => %{},
           "position" => %{"x" => 0, "y" => 0}
+        },
+        %{
+          "id" => "brief",
+          "type" => "text.template",
+          "config" => %{"template" => "v#{version}"},
+          "position" => %{"x" => 300, "y" => 0}
         }
       ],
       "edges" => []
@@ -202,7 +304,7 @@ defmodule HalC2.PluginFlowsPropTest do
       JSON.encode!(%{
         "id" => id,
         "name" => id,
-        "version" => "1",
+        "version" => "#{version + 1}",
         "description" => "Ships a flow.",
         "apiVersion" => 1,
         "permissions" => [],

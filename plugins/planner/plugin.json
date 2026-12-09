@@ -107,62 +107,6 @@
       "description": "On the Planner page only, its threads stay out of the thread list."
     },
     {
-      "key": "actions",
-      "label": "Actions",
-      "type": "object",
-      "default": {
-        "validate": {
-          "label": "Validate progress",
-          "scope": "item",
-          "kind": "action",
-          "apply": "propose",
-          "builtin": true,
-          "prompt": "Check how \"{{item.title}}\" in {{project}} is really going. It is {{item.status}} and {{item.progress}}% done, planned from {{item.start}} to {{item.due}}, owned by {{item.owner}}.\n\nNotes:\n{{item.notes}}\n\nIssue: {{item.issue}}\nPull requests:\n{{item.pullRequests}}\nSubtasks:\n{{item.subtasks}}\n\nLook at the code, the commits and the pull requests to see what is actually done. Propose the progress and status that match, and say what is missing. Today is {{today}}."
-        },
-        "reschedule": {
-          "label": "Reschedule",
-          "scope": "plan",
-          "kind": "action",
-          "apply": "propose",
-          "builtin": true,
-          "prompt": "Today is {{today}}. The plan:\n{{plan}}\n\nSome tasks are late or start before what they wait for ends. Propose new start and due dates so every task starts after what it waits for, late work is moved to a date it can make, and milestones move only when they have to. Give a reason for each move."
-        },
-        "feedback": {
-          "label": "Give feedback",
-          "scope": "plan",
-          "kind": "action",
-          "apply": "propose",
-          "builtin": true,
-          "prompt": "Today is {{today}}. The plan:\n{{plan}}\n\nThe tasks to look at:\n{{items}}\n\nGive feedback on them as a project lead would: missing owners or dates, tasks too big to estimate, dependencies that are missing or wrong, risks nobody tracks. Put feedback about one task on that task and feedback about the whole plan on the plan. Propose changes only where the fix is clear."
-        },
-        "breakdown": {
-          "label": "Break down",
-          "scope": "item",
-          "kind": "action",
-          "apply": "propose",
-          "builtin": true,
-          "prompt": "Break \"{{item.title}}\" in {{project}} into subtasks of a day or two each, planned between {{item.start}} and {{item.due}}.\n\nNotes:\n{{item.notes}}\n\nSubtasks it already has:\n{{item.subtasks}}\n\nRead the code it touches first. Add each subtask under {{item.id}}, with dates, and make a subtask wait for another where it has to."
-        },
-        "status": {
-          "label": "Write status update",
-          "scope": "plan",
-          "kind": "action",
-          "apply": "propose",
-          "builtin": true,
-          "prompt": "Today is {{today}}. The plan:\n{{plan}}\n\nWrite a short status update for the people following this plan: whether it is on track, at risk or off track, what moved since the last update, and what needs a decision. Report it as the summary with its health."
-        },
-        "work": {
-          "label": "Start work",
-          "scope": "item",
-          "kind": "work",
-          "apply": "apply",
-          "builtin": true,
-          "prompt": "Work on \"{{item.title}}\" in {{project}}.\n\n{{item.notes}}\n\nIssue: {{item.issue}}\nSubtasks:\n{{item.subtasks}}\n\nWhen it is ready, open a pull request that closes the issue if there is one."
-        }
-      },
-      "description": "Each action's label, whether it acts on one task or the whole plan, and its prompt. {{today}}, {{plan}}, {{items}}, {{project}} and {{item.title}}, {{item.notes}}, {{item.status}}, {{item.start}}, {{item.due}}, {{item.progress}}, {{item.owner}}, {{item.labels}}, {{item.issue}}, {{item.pullRequests}}, {{item.subtasks}} and {{item.after}} are filled in. How to report is added after it."
-    },
-    {
       "key": "offerToAllThreads",
       "label": "Let every thread read the plan",
       "type": "boolean",

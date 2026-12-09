@@ -18,6 +18,7 @@ defmodule HalC2Plugins.Planner do
   """
   @behaviour HalC2.Plugins.Extension
   use GenServer
+  require Logger
 
   alias HalC2.Plugins.Host
   alias HalC2Plugins.Planner.{Plan, Slack, Sync}
@@ -26,8 +27,9 @@ defmodule HalC2Plugins.Planner do
   @actions_flow Path.join(__DIR__, "../flows/actions.json")
   @external_resource @actions_flow
   # The built-in actions as the plugin's `actions` flow ships them, one
-  # `planner.action` node each, so a prompt can be reset to its own. The manifest's
-  # `actions` setting defaults to the same (`test/hal_c2/planner_test.exs`, "the actions flow").
+  # `planner.action` node each: what the settings page resets a prompt to, and what
+  # runs before the MC has made the flow. The flow is where the actions live
+  # (`actions/1`); its settings page and the Flows page both edit it.
   @default_actions @actions_flow
                    |> File.read!()
                    |> JSON.decode!()
@@ -77,7 +79,6 @@ defmodule HalC2Plugins.Planner do
   @impl HalC2.Plugins.Extension
   def validate_settings(settings) do
     repos = settings["repositories"] || []
-    actions = settings["actions"]
 
     cond do
       String.trim(settings["provider"] || "") == "" ->
@@ -105,15 +106,8 @@ defmodule HalC2Plugins.Planner do
       not String.starts_with?(settings["slackCommand"] || "/", "/") ->
         {:error, "slackCommand: a slash command starts with /."}
 
-      not is_map(actions) or actions == %{} ->
-        {:error, "actions: give them as {\"id\": {label, scope, kind, apply, prompt}}."}
-
       true ->
-        actions
-        |> Enum.sort()
-        |> Enum.find_value(:ok, fn {id, action} ->
-          with :ok <- check_action(id, action), do: nil
-        end)
+        :ok
     end
   end
 
@@ -152,6 +146,16 @@ defmodule HalC2Plugins.Planner do
 
   @impl HalC2.Plugins.Extension
   def call("plan", _input, _context), do: {:ok, server(:plan)}
+
+  # The settings page's actions, saved to the `actions` flow as the user's changes to
+  # it: `actions` gives each changed action's changed fields, or null to remove one of
+  # the user's, and `reset` the actions put back as the plugin ships them, first.
+  def call("saveActions", input, _context) when is_map(input) do
+    changes = if is_map(input["actions"]), do: input["actions"], else: %{}
+    reset = if is_list(input["reset"]), do: input["reset"], else: []
+    server({:save_actions, changes, reset})
+  end
+
   def call("runs", _input, _context), do: {:ok, server(:runs)}
 
   # What the settings page offers: the agents and models, this MC's projects and their
@@ -173,7 +177,8 @@ defmodule HalC2Plugins.Planner do
 
     {:ok,
      %{
-       "settings" => context.settings,
+       "settings" => Map.delete(context.settings, "actions"),
+       "actions" => server(:actions),
        "defaultActions" => @default_actions,
        "providers" => providers,
        "projects" => Enum.map(projects, &Map.take(&1, ~w(id title repository))),
@@ -751,10 +756,25 @@ defmodule HalC2Plugins.Planner do
   end
 
   @impl GenServer
-  def handle_continue(:announce, state), do: {:noreply, state |> pump() |> changed()}
+  def handle_continue(:announce, state),
+    do: {:noreply, state |> move_actions(true) |> pump() |> changed()}
 
   @impl GenServer
   def handle_call(:plan, _from, state), do: {:reply, plan(state), state}
+
+  def handle_call(:actions, _from, state) do
+    state = move_actions(state, false)
+    {:reply, actions(state.settings), state}
+  end
+
+  def handle_call({:save_actions, changes, reset}, _from, state) do
+    state = move_actions(state, false)
+
+    case save_actions(changes, reset) do
+      :ok -> {:reply, {:ok, %{"actions" => actions(state.settings)}}, changed(state)}
+      error -> {:reply, error, state}
+    end
+  end
   def handle_call(:runs, _from, state), do: {:reply, runs(state), state}
   def handle_call(:looking, _from, state), do: {:reply, {state.items, reusable(state)}, state}
 
@@ -1330,6 +1350,8 @@ defmodule HalC2Plugins.Planner do
   end
 
   def handle_info(:poll, state), do: {:noreply, state}
+
+  def handle_info(:move_actions, state), do: {:noreply, move_actions(state, true)}
 
   # Changed even when GitHub had nothing new, so a new day reaches clients.
   def handle_info({:polled, found}, state),
@@ -2015,7 +2037,163 @@ defmodule HalC2Plugins.Planner do
   defp by_thread(state, thread_id),
     do: Enum.find_value(state.runs, fn {_, run} -> if run["threadId"] == thread_id, do: run end)
 
-  defp actions(settings), do: settings["actions"] || @default_actions
+  # The actions are the `actions` flow's `planner.action` nodes as the user left them,
+  # on its canvas or the settings page. Before the MC has made the flow they are the
+  # plugin's own, or the ones an older planner kept in its `actions` setting.
+  defp actions(settings) do
+    case flow_actions() do
+      {:ok, actions} -> actions
+      :error -> if is_map(settings["actions"]), do: settings["actions"], else: @default_actions
+    end
+  end
+
+  defp flow_actions do
+    case Host.flow_nodes(@id, "actions") do
+      {:ok, nodes} ->
+        {:ok,
+         for {id, %{"type" => "planner.action"} = node} <- nodes, into: %{} do
+           action =
+             Map.merge(node["config"] || %{}, %{
+               "label" => node["label"] || id,
+               "builtin" => node["origin"] == "plugin",
+               "overrides" => node["overrides"] || []
+             })
+
+           {id, action}
+         end}
+
+      _ ->
+        :error
+    end
+  catch
+    # No flows on this MC yet (they start after the plugins).
+    :exit, _ -> :error
+  end
+
+  @action_fields ~w(scope kind apply prompt)
+
+  # The settings page's changes as edits of the flow, refused as a whole when an
+  # action they leave is not one (`check_action/2`).
+  defp save_actions(changes, reset) do
+    with {:ok, now} <- flow_or_refuse() do
+      reset = Enum.filter(reset, &is_map_key(@default_actions, &1))
+      base = Map.merge(now, Map.take(@default_actions, reset))
+
+      after_save =
+        Enum.reduce(changes, base, fn
+          {id, nil}, acc -> Map.delete(acc, id)
+          {id, %{} = patch}, acc -> Map.put(acc, id, Map.merge(acc[id] || %{}, patch))
+          {id, _}, acc -> Map.put(acc, id, nil)
+        end)
+
+      removed = for {id, nil} <- changes, now[id] && not now[id]["builtin"], do: id
+
+      edits =
+        [{:reset, reset}] ++
+          for {id, %{} = patch} <- Enum.sort(changes) do
+            fields = %{"label" => patch["label"], "config" => Map.take(patch, @action_fields)}
+            fields = Map.reject(fields, fn {_, v} -> v == nil end)
+
+            if Map.has_key?(base, id),
+              do: {:update, id, fields},
+              else: {:add, Map.merge(fields, %{"id" => id, "type" => "#{@id}.action"})}
+          end ++ [{:remove, removed}]
+
+      cond do
+        after_save == %{} ->
+          {:error, "actions: keep at least one."}
+
+        Enum.any?(changes, fn {id, v} -> v == nil and now[id]["builtin"] end) ->
+          {:error, "actions: the plugin's own actions can be reset, not removed."}
+
+        error = Enum.find_value(Enum.sort(after_save), &refused/1) ->
+          error
+
+        true ->
+          with {:ok, _} <- Host.edit_flow(@id, "actions", edits), do: :ok
+      end
+    end
+  end
+
+  defp refused({id, action}) do
+    case check_action(id, action) do
+      :ok -> nil
+      error -> error
+    end
+  end
+
+  defp flow_or_refuse do
+    case flow_actions() do
+      {:ok, actions} -> {:ok, actions}
+      :error -> {:error, "The planner's actions flow is not there yet; try again in a moment."}
+    end
+  end
+
+  # Prompts an older planner kept in its `actions` setting become the user's changes to
+  # the `actions` flow, once: the plugin's actions changed where they differ from the
+  # flow's, and the user's own added with their ids. Until the MC has made the flow
+  # (flows start after the plugins), `retry?` looks again in a second.
+  defp move_actions(%{actions_moved: true} = state, _retry?), do: state
+
+  defp move_actions(state, retry?) do
+    case {state.settings["actions"], flow_actions()} do
+      {old, {:ok, now}} when is_map(old) and old != %{} ->
+        case Host.edit_flow(@id, "actions", moved(old, now)) do
+          {:ok, _} ->
+            state = %{state | actions_moved: true}
+            save(state)
+            state
+
+          {:error, error} ->
+            Logger.warning("planner: its old actions did not move to its flow: #{message(error)}")
+            state
+        end
+
+      {old, :error} when is_map(old) and old != %{} ->
+        if retry?, do: Process.send_after(self(), :move_actions, 1_000)
+        state
+
+      _ ->
+        %{state | actions_moved: true}
+    end
+  end
+
+  defp moved(old, now) do
+    for {id, %{} = action} <- Enum.sort(old) do
+      case now[id] do
+        %{"builtin" => true} = node ->
+          overridden = node["overrides"]
+
+          config =
+            for key <- @action_fields,
+                Map.has_key?(action, key),
+                action[key] != node[key],
+                "config.#{key}" not in overridden,
+                into: %{},
+                do: {key, action[key]}
+
+          label =
+            if is_binary(action["label"]) and action["label"] != node["label"] and
+                 "label" not in overridden,
+               do: %{"label" => action["label"]},
+               else: %{}
+
+          {:update, id, Map.put(label, "config", config)}
+
+        nil ->
+          {:add,
+           %{
+             "id" => id,
+             "type" => "#{@id}.action",
+             "label" => action["label"],
+             "config" => Map.take(action, @action_fields)
+           }}
+
+        _theirs ->
+          {:update, id, %{}}
+      end
+    end
+  end
 
   # The actions in the order the plugin gives its own, then the user's by label.
   defp action_list(settings) do
@@ -2189,7 +2367,8 @@ defmodule HalC2Plugins.Planner do
       updates: data["updates"] || [],
       plan_feedback: data["planFeedback"] || [],
       runs: prune(runs),
-      latest_moves: loaded_latest(data["latestMoves"])
+      latest_moves: loaded_latest(data["latestMoves"]),
+      actions_moved: data["actionsMoved"] == true
     }
   end
 
@@ -2311,7 +2490,8 @@ defmodule HalC2Plugins.Planner do
 
           {id, saved}
         end),
-      "latestMoves" => saved_term({run_id(), state.latest_moves})
+      "latestMoves" => saved_term({run_id(), state.latest_moves}),
+      "actionsMoved" => state.actions_moved
     }
 
     tmp = file() <> ".tmp"
