@@ -691,7 +691,12 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
 
     for {stored, name} <- [{first, "paste-1.png"}, {second, "paste-2.png"}] do
       assert %{"type" => "image", "name" => ^name, "sizeBytes" => 300} = stored
-      assert String.starts_with?(stored["id"], HalC2.Attachments.thread_segment(thread(context)) <> "-")
+
+      assert String.starts_with?(
+               stored["id"],
+               HalC2.Attachments.thread_segment(thread(context)) <> "-"
+             )
+
       assert File.read!(HalC2.Attachments.path(stored)) == context.pasted
     end
 
@@ -2133,12 +2138,12 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
 
   step "a signed download URL for an uploaded Word, Excel or PowerPoint file", context do
     specs = [
-      {"report.docx",
-       "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx-bytes"},
-      {"sheet.xlsx",
-       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx-bytes"},
-      {"deck.pptx",
-       "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx-bytes"}
+      {"report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+       "docx-bytes"},
+      {"sheet.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+       "xlsx-bytes"},
+      {"deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+       "pptx-bytes"}
     ]
 
     uploads =

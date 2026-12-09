@@ -719,7 +719,7 @@ Feature: Attachments and assets served by the MC
 
   # Upstream #24275: a draft's relative audio and video paths were refused, since only images
   # and pages were accepted from a draft's folder.
-  @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: A draft's <kind> in the project is served
     Given a draft in the project "/work/app" refers to "<file>"
     When the client asks for an asset URL for it with no thread
