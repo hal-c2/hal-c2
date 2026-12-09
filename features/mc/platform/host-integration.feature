@@ -81,7 +81,7 @@ Feature: The MC working with its host machine
     Then the MC launches the Antigravity IDE at that line
 
   # Upstream #13669: a long PATH does not empty the editor list.
-  @backlog @mc
+  @mc
   Scenario: Editors installed on a long PATH are still listed
     Given the host's PATH has more than seventy folders and Cursor is installed in the last one
     When a client reads the MC's server config
