@@ -4721,6 +4721,7 @@ defmodule HalC2Plugins.CodeReview do
     end)
   end
 
+  # A reply with no usable id (none found, or an account without one) is no account.
   defp resolve_login(project, login, existing) do
     key = String.downcase(login)
     explicit_bot? = String.ends_with?(key, "[bot]")
@@ -4736,7 +4737,7 @@ defmodule HalC2Plugins.CodeReview do
           {:ok, %{"id" => id} = account} when is_binary(id) ->
             %{"login" => login, "dead" => true, "kind" => account["type"]}
 
-          {:ok, nil} ->
+          {:ok, _no_account} ->
             %{"login" => login, "dead" => true}
 
           {:error, reason} ->
@@ -4769,7 +4770,7 @@ defmodule HalC2Plugins.CodeReview do
           {:ok, %{"id" => id} = account} when is_binary(id) ->
             Map.take(account, ~w(login id type))
 
-          {:ok, nil} ->
+          {:ok, _no_account} ->
             %{"login" => login, "dead" => true}
 
           {:error, reason} ->
@@ -4781,7 +4782,7 @@ defmodule HalC2Plugins.CodeReview do
           {:ok, %{"id" => id} = account} when is_binary(id) ->
             Map.take(account, ~w(login id type))
 
-          {:ok, nil} ->
+          {:ok, _no_account} ->
             case fetch_account(project, login <> "[bot]") do
               {:ok, %{"id" => id, "type" => "Bot"} = account} when is_binary(id) ->
                 Map.take(account, ~w(login id type))

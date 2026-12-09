@@ -2252,6 +2252,28 @@ defmodule HalC2.CodeReviewTest do
     assert status in ~w(queued running)
   end
 
+  test "a trusted login whose account comes back without an id resolves to none", context do
+    no_ids = [
+      %{
+        "args" => ["users/hubot%5Bbot%5D"],
+        "stdout" => %{"login" => "hubot[bot]", "type" => "Bot"}
+      },
+      %{"args" => ["users/octocat"], "stdout" => %{"login" => "octocat", "type" => "User"}},
+      %{
+        "args" => ["users/octocat%5Bbot%5D"],
+        "stderr" => "gh: Not Found (HTTP 404)\n",
+        "exit" => 1
+      }
+    ]
+
+    rules!(context, head: 1, account_rules: no_ids)
+    save_settings(%{"trustedLogins" => ["hubot[bot]", "octocat"]})
+    refresh()
+
+    assert {:ok, %{"trustedAccounts" => accounts}} = call("settings", %{})
+    refute Enum.any?(accounts, &is_binary(&1["id"])), inspect(accounts)
+  end
+
   test "a bare trusted login prefers a user of that name over a bot", context do
     both_rules = [
       %{
