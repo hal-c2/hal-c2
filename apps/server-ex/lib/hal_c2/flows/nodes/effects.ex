@@ -116,6 +116,10 @@ defmodule HalC2.Flows.Nodes.GitHubComment do
   hands on `owner/name`), or the node's setting when the item names none; the
   comment is the `text` input when that is fed, else the node's own, a template
   over the item.
+
+  Its item port is typed `any`, since the graph has no union of `issue` and
+  `pullRequest`; anything without a number fails as the node runs. The comment goes
+  to the issues endpoint, which takes an issue or a pull request alike.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -131,7 +135,7 @@ defmodule HalC2.Flows.Nodes.GitHubComment do
       "category" => "effect",
       "role" => "step",
       "inputs" => [
-        input("issue", "Issue", "issue"),
+        input("issue", "Issue or pull request", "any"),
         input("text", "Comment", "text", true)
       ],
       "outputs" => [output("url", "Comment", "text")],
@@ -174,9 +178,30 @@ defmodule HalC2.Flows.Nodes.GitHubComment do
   end
 
   defp comment(repo, number, body) do
-    args = ["issue", "comment", to_string(number), "--repo", repo, "--body-file", "-"]
+    case String.split(repo, "/", trim: true) do
+      [owner, name] -> post("github.com", owner, name, number, body)
+      [host, owner, name] -> post(host, owner, name, number, body)
+      _ -> {:error, "Write the repository as owner/name or host/owner/name."}
+    end
+  end
 
-    case HalC2.GitHub.gh(System.tmp_dir!(), args, input: body) do
+  defp post(host, owner, name, number, body) do
+    path = "repos/#{owner}/#{name}/issues/#{number}/comments"
+
+    args = [
+      "api",
+      path,
+      "--hostname",
+      host,
+      "--method",
+      "POST",
+      "--input",
+      "-",
+      "--jq",
+      ".html_url"
+    ]
+
+    case HalC2.GitHub.gh(System.tmp_dir!(), args, input: JSON.encode!(%{"body" => body})) do
       {:ok, out} -> {:ok, %{"url" => String.trim(out)}}
       {:error, {_reason, detail}} -> {:error, "GitHub did not take the comment: #{detail}"}
     end

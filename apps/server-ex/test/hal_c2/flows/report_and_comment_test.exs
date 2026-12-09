@@ -1,6 +1,7 @@
 defmodule HalC2.Flows.ReportAndCommentTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.Flows.Graph
   alias HalC2.Flows.Nodes.{AgentRun, GitHubComment}
 
   @moduletag :tmp_dir
@@ -48,10 +49,18 @@ defmodule HalC2.Flows.ReportAndCommentTest do
         rules,
         JSON.encode!([
           %{
-            "args" => ["issue comment 12"],
+            "args" => ["repos/acme/app/issues/12/comments"],
             "stdout" => "https://github.com/acme/app/issues/12#c1\n"
           },
-          %{"args" => ["issue comment 13"], "stderr" => "no such issue", "exit" => 1}
+          %{
+            "args" => ["repos/acme/app/issues/7/comments --hostname ghe.example.com"],
+            "stdout" => "https://ghe.example.com/acme/app/pull/7#c2\n"
+          },
+          %{
+            "args" => ["repos/acme/app/issues/13/comments"],
+            "stderr" => "no such issue",
+            "exit" => 1
+          }
         ])
       )
 
@@ -80,7 +89,21 @@ defmodule HalC2.Flows.ReportAndCommentTest do
                GitHubComment.run(%{"issue" => issue, "text" => "Fixed."}, config, %{})
 
       assert [{args, "Fixed."}] = calls(log)
-      assert args == ~w(issue comment 12 --repo acme/app --body-file -)
+
+      assert ["api", "repos/acme/app/issues/12/comments", "--hostname", "github.com" | rest] =
+               args
+
+      assert ["--method", "POST", "--input", "-"] -- rest == []
+    end
+
+    test "comments on a pull request wired to it as on an issue", %{log: log} do
+      pull = %{"kind" => "pullRequest", "number" => 7, "repository" => "ghe.example.com/acme/app"}
+
+      assert {:ok, %{"url" => "https://ghe.example.com/acme/app/pull/7#c2"}} =
+               GitHubComment.run(%{"issue" => pull}, %{"comment" => "Reviewed {{number}}"}, %{})
+
+      assert [{["api", "repos/acme/app/issues/7/comments" | _], "Reviewed 7"}] = calls(log)
+      assert Graph.fits?("pullRequest", port_type()) and Graph.fits?("issue", port_type())
     end
 
     test "uses its own repository and comment for an item without them", %{log: log} do
@@ -107,13 +130,20 @@ defmodule HalC2.Flows.ReportAndCommentTest do
       assert {:error, "Write the comment, or feed it in."} =
                GitHubComment.run(%{"issue" => issue}, %{}, %{})
 
-      assert [{["issue", "comment", "13" | _], "Hi"}] = calls(log)
+      assert {:error, "Write the repository as owner/name or host/owner/name."} =
+               GitHubComment.run(%{"issue" => %{issue | "repository" => "app"}}, comment, %{})
+
+      assert [{["api", "repos/acme/app/issues/13/comments" | _], "Hi"}] = calls(log)
     end
   end
 
   defp calls(log) do
     for line <- String.split(File.read!(log), "\n", trim: true),
         call = JSON.decode!(line),
-        do: {call["args"], call["stdin"]}
+        do: {call["args"], JSON.decode!(call["stdin"])["body"]}
+  end
+
+  defp port_type do
+    Enum.find_value(GitHubComment.spec()["inputs"], &(&1["id"] == "issue" && &1["type"]))
   end
 end

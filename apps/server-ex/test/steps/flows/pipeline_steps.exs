@@ -322,37 +322,63 @@ defmodule HalC2.Steps.Flows.Pipeline do
   end
 
   step "a flow ending in a GitHub write that comments", context do
-    context
-    |> create("Comments")
-    |> add("trigger", "trigger.github", %{"repository" => "acme/app"})
-    |> add("comment", "github.comment", %{"comment" => "Seen: {{title}}"})
-    |> connect!({"trigger", "issue"}, {"comment", "issue"})
+    commenting(context, "issue")
+  end
+
+  step "a flow ending in a GitHub write that comments on pull requests", context do
+    commenting(context, "pullRequest")
   end
 
   # The flow is off, so nothing watches GitHub: the run is started by hand with the
   # event a look would have heard, and `gh` is the fake, which keeps every call.
   step "the flow runs for issue {int}", %{args: [number]} = context do
+    run_for(context, "issue", number)
+  end
+
+  step "the flow runs for pull request {int}", %{args: [number]} = context do
+    run_for(context, "pullRequest", number)
+  end
+
+  step "issue {int} has the comment", %{args: [number]} = context do
+    commented(context, number)
+  end
+
+  step "pull request {int} has the comment", %{args: [number]} = context do
+    commented(context, number)
+  end
+
+  defp commenting(context, port) do
+    context
+    |> create("Comments")
+    |> add("trigger", "trigger.github", %{"repository" => "acme/app"})
+    |> add("comment", "github.comment", %{"comment" => "Seen: {{title}}"})
+    |> connect!({"trigger", port}, {"comment", "issue"})
+  end
+
+  defp run_for(context, kind, number) do
+    endpoint = "repos/acme/app/issues/#{number}/comments"
     url = "https://github.com/acme/app/issues/#{number}#issuecomment-1"
-    item = %{"kind" => "issue", "repository" => "acme/app", "number" => number}
+    item = %{"kind" => kind, "repository" => "acme/app", "number" => number}
 
     context
-    |> fake_gh([%{"args" => ["issue comment #{number}"], "stdout" => url <> "\n"}])
+    |> fake_gh([%{"args" => [endpoint], "stdout" => url <> "\n"}])
     |> Map.put(:comment_url, url)
     |> run_now(%{"kind" => "opened", "item" => Map.put(item, "title", "Crash on start")})
     |> await_run()
   end
 
-  step "issue {int} has the comment", %{args: [number]} = context do
+  defp commented(context, number) do
     assert run(context)["status"] == "completed"
+    endpoint = "repos/acme/app/issues/#{number}/comments"
 
     commented =
       for line <- String.split(File.read!(context.gh_log), "\n", trim: true),
           call = JSON.decode!(line),
-          "comment" in call["args"],
-          do: {call["args"], call["stdin"]}
+          endpoint in call["args"],
+          do: {call["args"], JSON.decode!(call["stdin"])}
 
-    assert [{args, "Seen: Crash on start"}] = commented
-    assert args == ~w(issue comment #{number} --repo acme/app --body-file -)
+    assert [{args, %{"body" => "Seen: Crash on start"}}] = commented
+    assert ["api", ^endpoint, "--hostname", "github.com", "--method", "POST" | _] = args
     assert %{"value" => url} = value(context, "comment", "url")
     assert url == context.comment_url
     context
