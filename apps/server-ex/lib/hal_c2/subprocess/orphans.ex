@@ -15,6 +15,14 @@ defmodule HalC2.Subprocess.Orphans do
   its group. A record of an MC still running is kept, as when this service restarts
   inside one.
 
+  On Linux under a systemd user manager (`HalC2.Subprocess.Scopes`), each agent also
+  runs in a scope of its own, which a record names. The boot probes the user manager
+  once, then stops every scope of this home but those of a live MC's records and of
+  durable programs, before any thread resumes: `Durable.survivors/0` ends the durable
+  ones Recovery will not take back. Scopes that cannot be listed or stopped mark
+  tracking unavailable, as an unmakeable records dir does, so starts fail closed.
+  Without a user manager the records and marks below are all there is.
+
   SIGKILL rather than a polite signal: once `kill` returns the program runs no more
   code, so nothing the boot resumes races it.
 
@@ -99,6 +107,8 @@ defmodule HalC2.Subprocess.Orphans do
 
   require Logger
 
+  alias HalC2.Subprocess.Scopes
+
   @doc """
   `opts[:owner]` replaces this MC's identity in the records it writes, for tests: the
   identity, or a function read at each attempt to set tracking up.
@@ -146,6 +156,62 @@ defmodule HalC2.Subprocess.Orphans do
       Application.get_env(:hal_c2, :start_mc, false) and
         HalC2.Paths.platform() != :windows
 
+  @doc """
+  Marks a scope left running after a stop that could not end it (`Durable` calls this),
+  so program starts are refused until a reap stops it, as after a failed boot reap. A
+  no-op where this service keeps no tracking.
+  """
+  @spec scopes_unreaped(term) :: :ok
+  def scopes_unreaped(reason), do: refuse(:scopes_unreaped, reason)
+
+  @doc """
+  As `scopes_unreaped/1`, for a scope left running whose dir could not be marked: no reap
+  can find it again, so program starts stay refused until the MC restarts, whose boot
+  meets the dir again in `Durable.survivors/0`. A no-op where this service keeps no
+  tracking.
+  """
+  @spec scope_unmarked(term) :: :ok
+  def scope_unmarked(reason), do: refuse(:scope_unmarked, reason)
+
+  # In this service, after any setup under way: one that read the mark before this
+  # refusal would otherwise publish its own over it. This service's own stops (its
+  # reap, a durable program's end) refuse in place.
+  defp refuse(mark, reason) do
+    if Process.whereis(__MODULE__) in [nil, self()],
+      do: put_refusal(mark, reason),
+      else: GenServer.call(__MODULE__, {:refuse, mark, reason}, :infinity)
+  catch
+    # Gone mid-call: its restart reaps again, and finds what was left marked.
+    :exit, _ -> put_refusal(mark, reason)
+  end
+
+  defp put_refusal(mark, reason) do
+    case :persistent_term.get(__MODULE__, nil) do
+      nil ->
+        :ok
+
+      # Already refused for good: a retried reap must not reopen starts.
+      {:unavailable, :scope_unmarked} ->
+        :ok
+
+      _tracking_or_unavailable ->
+        if mark == :scope_unmarked,
+          do:
+            Logger.error(
+              "not starting programs until the MC restarts: an agent scope was left " <>
+                "running and could not be recorded: #{inspect(reason)}"
+            ),
+          else:
+            Logger.warning(
+              "not starting programs: an agent scope was left running: #{inspect(reason)}"
+            )
+
+        :persistent_term.put(__MODULE__, {:unavailable, mark})
+    end
+
+    :ok
+  end
+
   @doc "A new mark for a program, and the environment entry that carries it."
   def new_mark do
     mark = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
@@ -154,7 +220,9 @@ defmodule HalC2.Subprocess.Orphans do
 
   @doc """
   Records the program `os_pid`, started with the environment entry of `mark`, run by the Exile process `proc`, until `proc` ends.
-  `track/3` writes the record in the calling process, not in this service, so a
+  When `scope` is given (a Linux systemd scope unit name), the record names it and the
+  scope is stopped when `proc` ends.
+  `track/4` writes the record in the calling process, not in this service, so a
   program started while the service restarts is still on disk for the next boot; only
   removing the record when the program ends needs the service. `{:error, reason}` when
   the record could not be written, when tracking could not be set up, tried again
@@ -166,20 +234,27 @@ defmodule HalC2.Subprocess.Orphans do
   service's `init/1`, or after a hot upgrade before it is started — refuses
   with `:not_started` instead, and logs it once.
   """
-  @spec track(pid, pos_integer, String.t()) :: :ok | {:error, term}
-  def track(proc, os_pid, mark) do
+  @spec track(pid, pos_integer, String.t(), String.t() | nil) :: :ok | {:error, term}
+  def track(proc, os_pid, mark, scope \\ nil) do
     case :persistent_term.get(__MODULE__, nil) do
-      %{dir: dir, owner: owner} -> record(dir, owner, proc, os_pid, mark)
-      {:unavailable, reason} -> with :ok <- retry_setup(reason), do: track(proc, os_pid, mark)
-      nil -> untracked()
+      %{dir: dir, owner: owner} ->
+        record(dir, owner, proc, os_pid, mark, scope)
+
+      {:unavailable, reason} ->
+        with :ok <- retry_setup(reason), do: track(proc, os_pid, mark, scope)
+
+      nil ->
+        untracked()
     end
   end
 
-  defp record(dir, owner, proc, os_pid, mark) do
+  defp record(dir, owner, proc, os_pid, mark, scope) do
     case process_result(os_pid) do
-      # Already gone: nothing to record. Unreadable is not gone: refuse, as a
-      # failed write is refused, rather than run the program unrecorded.
+      # Already gone: nothing to record, but stop any scope so detached helpers end too.
+      # Unreadable is not gone: refuse, as a failed write is refused, rather than run
+      # the program unrecorded.
       :gone ->
+        if scope, do: Scopes.stop(scope)
         :ok
 
       :unknown ->
@@ -190,6 +265,7 @@ defmodule HalC2.Subprocess.Orphans do
         # before.
         path = Path.join(dir, "#{os_pid}-#{:erlang.phash2(started)}.json")
         record = %{"pid" => os_pid, "started" => started, "mark" => mark, "mc" => owner}
+        record = if scope, do: Map.put(record, "scope", scope), else: record
 
         # Written whole under another name, then renamed, so a VM that dies mid-write
         # leaves no partial record. `reap/2` reads a `.tmp` like any record, and drops
@@ -198,7 +274,7 @@ defmodule HalC2.Subprocess.Orphans do
 
         case write_record(tmp, path, record) do
           :ok ->
-            GenServer.cast(__MODULE__, {:watch, proc, path})
+            GenServer.cast(__MODULE__, {:watch, proc, path, scope})
 
           # The dir was removed under a running MC (cleanup tooling, a user
           # tidying state): tracking is still marked on, so make it again and
@@ -206,7 +282,7 @@ defmodule HalC2.Subprocess.Orphans do
           {:error, :enoent} ->
             with :ok <- mkdir(dir),
                  :ok <- write_record(tmp, path, record) do
-              GenServer.cast(__MODULE__, {:watch, proc, path})
+              GenServer.cast(__MODULE__, {:watch, proc, path, scope})
             else
               error ->
                 File.rm(tmp)
@@ -459,7 +535,24 @@ defmodule HalC2.Subprocess.Orphans do
   defp read_owner(owner) when is_function(owner), do: owner.()
   defp read_owner(owner), do: owner
 
+  # Nothing short of a restart of the MC finds a scope `scope_unmarked/1` refused for.
   defp set_up(owner, restart?) do
+    case :persistent_term.get(__MODULE__, nil) do
+      {:unavailable, :scope_unmarked} ->
+        Logger.warning(
+          "not starting programs until the MC restarts: an agent scope is unrecorded"
+        )
+
+      _ ->
+        set_up_tracking(owner, restart?)
+    end
+  end
+
+  defp set_up_tracking(owner, restart?) do
+    # A reap still owed (scopes that could not be listed or stopped) is owed until one
+    # succeeds: a probe that now finds no user manager does not settle it.
+    owed? = :persistent_term.get(__MODULE__, nil) == {:unavailable, :scopes_unreaped}
+    unless restart?, do: Scopes.probe!()
     owner = read_owner(owner)
     dir = dir()
 
@@ -471,31 +564,53 @@ defmodule HalC2.Subprocess.Orphans do
     # the moduledoc) instead of running untracked for the whole boot.
     case mkdir(dir) do
       :ok ->
+        scopes = if restart?, do: :ok, else: reap_scopes(dir, owed?)
         reap(dir, restart?)
 
         # Without its own start time no later boot could tell this MC from one that reused
         # its pid, so its records could get a live MC's programs killed: track nothing.
         # On Windows no start time can ever be read, so programs there run
         # untracked by design; anywhere else the same unavailable mark applies.
-        cond do
-          owner["started"] ->
-            :persistent_term.put(__MODULE__, %{dir: dir, owner: owner})
+        # Published once, the reap's outcome included: starts read the mark without
+        # this service, so an interim one would let them through.
+        case scopes do
+          {:error, reason} ->
+            Logger.warning("not starting programs: agent scopes left running: #{inspect(reason)}")
+            publish({:unavailable, :scopes_unreaped})
 
-          HalC2.Paths.platform() == :windows ->
-            Logger.warning("not tracking programs: this MC's start time cannot be read")
-            :persistent_term.erase(__MODULE__)
+          :ok ->
+            cond do
+              owner["started"] ->
+                publish(%{dir: dir, owner: owner})
 
-          true ->
-            Logger.warning("not tracking programs: this MC's start time cannot be read")
-            :persistent_term.put(__MODULE__, {:unavailable, :no_start_time})
+              HalC2.Paths.platform() == :windows ->
+                Logger.warning("not tracking programs: this MC's start time cannot be read")
+                publish(nil)
+
+              true ->
+                Logger.warning("not tracking programs: this MC's start time cannot be read")
+                publish({:unavailable, :no_start_time})
+            end
         end
 
       :error ->
         # As the no-start-time branch: on Windows programs run untracked by
-        # design, so an unmakeable dir is not a reason to refuse every start.
-        if HalC2.Paths.platform() == :windows,
-          do: :persistent_term.erase(__MODULE__),
-          else: :persistent_term.put(__MODULE__, {:unavailable, :no_records_dir})
+        # design, so an unmakeable dir is not a reason to refuse every start. A reap
+        # owed stays owed: no reap ran.
+        cond do
+          HalC2.Paths.platform() == :windows -> publish(nil)
+          owed? -> publish({:unavailable, :scopes_unreaped})
+          true -> publish({:unavailable, :no_records_dir})
+        end
+    end
+  end
+
+  # A hold the reap itself set (`scope_unmarked/1`) outlasts what the setup found.
+  defp publish(mark) do
+    cond do
+      :persistent_term.get(__MODULE__, nil) == {:unavailable, :scope_unmarked} -> :ok
+      mark == nil -> :persistent_term.erase(__MODULE__)
+      true -> :persistent_term.put(__MODULE__, mark)
     end
   end
 
@@ -539,10 +654,18 @@ defmodule HalC2.Subprocess.Orphans do
     {:reply, reply, state}
   end
 
+  def handle_call({:refuse, mark, reason}, _from, state),
+    do: {:reply, put_refusal(mark, reason), state}
+
   @impl true
   def handle_cast({:watch, proc, path}, state) do
     ref = Process.monitor(proc)
-    {:noreply, put_in(state.programs[ref], path)}
+    {:noreply, put_in(state.programs[ref], {path, nil})}
+  end
+
+  def handle_cast({:watch, proc, path, scope}, state) do
+    ref = Process.monitor(proc)
+    {:noreply, put_in(state.programs[ref], {path, scope})}
   end
 
   def handle_cast({:watch_durable, proc, dir}, state) do
@@ -550,11 +673,13 @@ defmodule HalC2.Subprocess.Orphans do
     {:noreply, put_in(state.programs[ref], {:durable, dir})}
   end
 
+  # Removes only record files `record/6` wrote under `dir/0`, named from an OS pid.
+  # sobelow_skip ["Traversal.FileModule"]
   @impl true
   def handle_info({:DOWN, ref, :process, _proc, _reason}, state) do
-    {path, programs} = Map.pop(state.programs, ref)
+    {entry, programs} = Map.pop(state.programs, ref)
 
-    case path do
+    case entry do
       nil ->
         :ok
 
@@ -562,7 +687,11 @@ defmodule HalC2.Subprocess.Orphans do
         unless HalC2.Orchestration.Recovery.stopping?(),
           do: HalC2.Subprocess.Durable.kill_dir(dir)
 
-      path ->
+      {path, scope} ->
+        if scope, do: Scopes.stop(scope, :no_block)
+        File.rm(path)
+
+      path when is_binary(path) ->
         File.rm(path)
     end
 
@@ -577,8 +706,76 @@ defmodule HalC2.Subprocess.Orphans do
   # the next boot reaps them. They name this MC, which that boot finds gone: leave them.
   @impl true
   def terminate(reason, _state) do
-    if reason in [:normal, :shutdown] or match?({:shutdown, _}, reason),
-      do: :persistent_term.erase(__MODULE__)
+    if reason in [:normal, :shutdown] or match?({:shutdown, _}, reason) do
+      :persistent_term.erase(__MODULE__)
+      Scopes.reset()
+    end
+  end
+
+  # Durable programs whose scope an earlier stop could not end come first: their dirs
+  # were kept for this (`Durable.retry_unstopped/0`), and they are no longer spared.
+  defp reap_scopes(dir, owed?) do
+    with {:available, true} <- {:available, Scopes.available?()},
+         [] <- HalC2.Subprocess.Durable.retry_unstopped(),
+         {:ok, live} <- live_record_scopes(dir),
+         {:ok, scopes} <- Scopes.list() do
+      keep = MapSet.union(live, HalC2.Subprocess.Durable.all_scopes())
+      orphans = Enum.reject(scopes, &MapSet.member?(keep, &1))
+      failed = for unit <- orphans, Scopes.stop(unit, :kill) != :ok, do: unit
+
+      if orphans != [],
+        do: Logger.warning("stopped #{length(orphans)} agent scopes an earlier MC left running")
+
+      if failed == [], do: :ok, else: {:error, {:not_stopped, failed}}
+    else
+      # No user manager: nothing runs in a scope, unless a reap was owed, whose scopes
+      # may still be running where this boot cannot see them.
+      {:available, false} -> if owed?, do: {:error, :no_user_manager}, else: :ok
+      [_ | _] = failed -> {:error, {:not_stopped, failed}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp live_record_scopes(dir) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        Enum.reduce_while(names, {:ok, MapSet.new()}, fn name, {:ok, acc} ->
+          if name =~ ~r/^\d+-\d+\.json(\.tmp)?$/ do
+            case read_live_scope(Path.join(dir, name)) do
+              {:ok, nil} -> {:cont, {:ok, acc}}
+              {:ok, scope} -> {:cont, {:ok, MapSet.put(acc, scope)}}
+              {:error, reason} -> {:halt, {:error, reason}}
+            end
+          else
+            {:cont, {:ok, acc}}
+          end
+        end)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Reads only record files listed under `dir/0`, the MC's own state directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_live_scope(path) do
+    case File.read(path) do
+      {:ok, text} ->
+        case JSON.decode(text) do
+          {:ok, %{"mc" => %{"pid" => _, "started" => _} = owner, "scope" => scope}}
+          when is_binary(scope) ->
+            {:ok, if(running?(owner), do: scope, else: nil)}
+
+          _ ->
+            {:ok, nil}
+        end
+
+      {:error, :enoent} ->
+        {:ok, nil}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp reap(dir, restart?) do

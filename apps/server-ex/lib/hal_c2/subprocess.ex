@@ -20,7 +20,10 @@ defmodule HalC2.Subprocess do
   the chance of a secret in it.
 
   Exile stops the program when its owner exits, but not when the VM dies;
-  `HalC2.Subprocess.Orphans` records each program so the next boot kills those.
+  `HalC2.Subprocess.Orphans` records each program so the next boot kills those. On Linux
+  under a systemd user manager, agent programs also run in transient scopes of their own
+  (`HalC2.Subprocess.Scopes`) unless `scope: false` is passed (for non-agent programs
+  such as the device hub or the plugin sandbox).
 
   With `:durable` (a thread id), the program runs detached instead and outlives the MC
   (`HalC2.Subprocess.Durable`); `adopt/3` connects a later MC to it. What crosses
@@ -40,17 +43,19 @@ defmodule HalC2.Subprocess do
   alias Exile.Process, as: Proc
   alias HalC2.Subprocess.Durable
   alias HalC2.Subprocess.Sandboxed
+  alias HalC2.Subprocess.Scopes
 
   require Logger
 
   @enforce_keys [:proc, :reader]
-  defstruct [:proc, :reader, :durable, :errors]
+  defstruct [:proc, :reader, :durable, :errors, :scope]
 
   @type t :: %__MODULE__{
           proc: Proc.t() | Sandboxed.t(),
           reader: pid,
           durable: map | nil,
-          errors: pid | nil
+          errors: pid | nil,
+          scope: String.t() | nil
         }
 
   @read_size 65_535
@@ -111,10 +116,12 @@ defmodule HalC2.Subprocess do
         do: fn dir -> cmd.(dir) |> spawn_command() end,
         else: spawn_command(cmd)
 
-    with {:ok, program} <- Durable.launch(thread_id, cmd, opts) do
+    # Refused before launch: a durable program runs detached from the start.
+    with :ok <- trackable(),
+         {:ok, program} <- Durable.launch(thread_id, cmd, opts) do
       case attach(program.dir, 0, opts[:stderr_prefix]) do
         {:ok, sub} ->
-          {:ok, sub}
+          {:ok, %{sub | scope: program.scope}}
 
         {:error, reason} ->
           Durable.kill_dir(program.dir)
@@ -140,9 +147,9 @@ defmodule HalC2.Subprocess do
 
     with :ok <- trackable(),
          {:ok, proc} <- Proc.start_link(args, stderr: stderr, env: [entry]),
-         :ok <- track(proc, mark) do
+         :ok <- track(proc, mark, nil) do
       owner = self()
-      reader = HalC2.Pump.spawn_link(__MODULE__, durable_reader(proc, owner, offset))
+      reader = HalC2.Pump.spawn_link(__MODULE__, durable_reader(proc, owner, offset, dir))
       :ok = Proc.change_pipe_owner(proc, :stdout, reader)
       send(reader, :owned)
 
@@ -153,7 +160,9 @@ defmodule HalC2.Subprocess do
       end
 
       HalC2.Subprocess.Orphans.watch_durable(proc.pid, dir)
-      {:ok, %__MODULE__{proc: proc, reader: reader, durable: %{dir: dir}}}
+
+      {:ok,
+       %__MODULE__{proc: proc, reader: reader, durable: %{dir: dir}, scope: Durable.scope(dir)}}
     end
   end
 
@@ -176,20 +185,30 @@ defmodule HalC2.Subprocess do
     Keyword.put(opts, :env, caller ++ blanked)
   end
 
+  # `cmd` with the port's control fds 3 and 4 closed before it execs (same pid). Exile
+  # reports the exit only once every holder of those fds is gone, and a detached helper
+  # inherits them; without them the exit arrives when the program ends, and the scope
+  # stop in `exit_status/2` ends the helper.
+  defp without_port_fds(cmd), do: ["sh", "-c", ~S(exec "$@" 3>&- 4>&-), "sh" | cmd]
+
   defp start_owned(cmd, opts) do
     cmd = if is_function(cmd, 1), do: cmd.(nil) |> spawn_command(), else: spawn_command(cmd)
     opts = with_scrubbed_env(opts)
     {prefix, opts} = Keyword.pop(opts, :stderr_prefix)
     {tail?, opts} = Keyword.pop(opts, :stderr_tail, false)
+    {scope?, opts} = Keyword.pop(opts, :scope, true)
     stderr = if prefix || tail?, do: :consume, else: :disable
     {mark, entry} = HalC2.Subprocess.Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
 
+    scope = if scope? and Scopes.available?(), do: Scopes.new_unit()
+    cmd = if scope, do: Scopes.wrap_argv(without_port_fds(cmd), scope), else: cmd
+
     with :ok <- trackable(),
          {:ok, proc} <- Proc.start_link(cmd, Keyword.put_new(opts, :stderr, stderr)),
-         :ok <- track(proc, mark) do
+         :ok <- track(proc, mark, scope) do
       owner = self()
-      reader = HalC2.Pump.spawn_link(__MODULE__, stdout_reader(proc, owner))
+      reader = HalC2.Pump.spawn_link(__MODULE__, stdout_reader(proc, owner, scope))
       :ok = Proc.change_pipe_owner(proc, :stdout, reader)
       send(reader, :owned)
 
@@ -204,7 +223,7 @@ defmodule HalC2.Subprocess do
           errors
         end
 
-      {:ok, %__MODULE__{proc: proc, reader: reader, errors: errors}}
+      {:ok, %__MODULE__{proc: proc, reader: reader, errors: errors, scope: scope}}
     end
   end
 
@@ -236,19 +255,21 @@ defmodule HalC2.Subprocess do
   # record. The wait is bounded: one in uninterruptible sleep takes SIGKILL only once it
   # wakes, and the caller is a session's start. A program already gone (its Exile
   # process ended, or the port has no pid) has nothing to record, as in
-  # `Orphans.track/3`.
-  defp track(proc, mark) do
+  # `Orphans.track/4`, though any scope it started in is still stopped so detached
+  # helpers do not outlive it.
+  defp track(proc, mark, scope) do
     case os_pid_of(proc) do
       {:ok, os_pid} ->
-        track(proc, os_pid, mark)
+        track_pid(proc, os_pid, mark, scope)
 
       :gone ->
+        if scope, do: Scopes.stop(scope)
         :ok
 
       # Not provably gone, and no pid to record it under: stop it, as a
       # failed record stops it, rather than let it run untracked.
       {:error, reason} ->
-        stop_untracked(proc, nil)
+        stop_untracked(proc, nil, scope)
         {:error, {:untracked, reason}}
     end
   end
@@ -269,9 +290,9 @@ defmodule HalC2.Subprocess do
     :exit, reason -> {:error, {:os_pid, {:exit, reason}}}
   end
 
-  defp track(proc, os_pid, mark) do
-    with {:error, reason} <- HalC2.Subprocess.Orphans.track(proc.pid, os_pid, mark) do
-      stop_untracked(proc, os_pid)
+  defp track_pid(proc, os_pid, mark, scope) do
+    with {:error, reason} <- HalC2.Subprocess.Orphans.track(proc.pid, os_pid, mark, scope) do
+      stop_untracked(proc, os_pid, scope)
       {:error, {:untracked, reason}}
     end
   end
@@ -283,7 +304,9 @@ defmodule HalC2.Subprocess do
   # is then checked: one still running is said to run untracked, as in the timeout
   # below. A kill that failed only because the program had already exited needs
   # neither the warning nor the port kill.
-  defp stop_untracked(proc, os_pid) do
+  defp stop_untracked(proc, os_pid, scope) do
+    if scope, do: Scopes.stop(scope, :kill)
+
     with :ok <- Proc.kill(proc, :sigkill),
          {:ok, _status} <- Proc.await_exit(proc, 2_000) do
       :ok
@@ -385,15 +408,27 @@ defmodule HalC2.Subprocess do
     pid
   end
 
+  @doc "The systemd scope `sub` runs in, or `nil`."
+  @spec scope(t) :: String.t() | nil
+  def scope(%__MODULE__{scope: scope}), do: scope
+
   @doc """
   The exit status in `message`, when it is an owned program's exit as Exile sends it to
   the owner. That can arrive before its output ends, and `stop/2` cannot get it once
   the owner has taken it from its mailbox, so an owner that receives every message
   keeps it from here.
+
+  A program run in a scope has ended, so the scope ends too (without waiting): a helper
+  it left holding its stdout would otherwise keep the scope, and the reader, going.
   """
   @spec exit_status(t, term) :: {:ok, non_neg_integer} | :error
-  def exit_status(%__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}}, {ref, {:ok, status}}),
-    do: {:ok, status}
+  def exit_status(
+        %__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}, scope: scope},
+        {ref, {:ok, status}}
+      ) do
+    if scope, do: Scopes.stop(scope, :no_block)
+    {:ok, status}
+  end
 
   def exit_status(%__MODULE__{proc: %Sandboxed{exit_ref: ref}}, {ref, {:ok, status}}),
     do: {:ok, status}
@@ -439,6 +474,20 @@ defmodule HalC2.Subprocess do
   def stop(%__MODULE__{proc: %Sandboxed{} = proc, reader: reader}, timeout),
     do: Sandboxed.stop(proc, reader, timeout)
 
+  def stop(%__MODULE__{proc: proc, scope: scope} = sub, timeout) when is_binary(scope) do
+    # The same polite window on closed stdin, then the whole scope ends: what the agent
+    # left behind (which may hold its pipes open), and the agent if it is still there.
+    status =
+      receive do
+        {ref, status} when ref == proc.exit_ref -> status
+      after
+        0 -> close_and_wait(proc, timeout)
+      end
+
+    Scopes.stop(scope)
+    if status == :none, do: stop(%{sub | scope: nil}, 2_000), else: status
+  end
+
   def stop(%__MODULE__{proc: proc}, timeout) do
     Proc.close_stdin(proc)
     Proc.await_exit(proc, timeout)
@@ -450,6 +499,25 @@ defmodule HalC2.Subprocess do
         {ref, status} when ref == proc.exit_ref -> status
       after
         0 -> exit(reason)
+      end
+  end
+
+  # A scoped program runs without the port's fds 3 and 4 (`without_port_fds/1`), so
+  # Exile mails its exit status when it exits, whatever a helper left holding.
+  defp close_and_wait(proc, timeout) do
+    Proc.close_stdin(proc)
+
+    receive do
+      {ref, status} when ref == proc.exit_ref -> status
+    after
+      timeout -> :none
+    end
+  catch
+    :exit, _ ->
+      receive do
+        {ref, status} when ref == proc.exit_ref -> status
+      after
+        0 -> :none
       end
   end
 
@@ -578,15 +646,37 @@ defmodule HalC2.Subprocess do
 
   defp read(%{proc: proc} = reader), do: {:call, {Proc, :read, [proc, @read_size]}, reader}
 
+  # The program has ended: so does what it left in its scope.
+  defp eof(%{kind: :durable, ended: true, dir: dir} = reader) when is_binary(dir) do
+    Durable.stop_scope(dir, :no_block)
+    send(reader.owner, {:subprocess_eof, self()})
+    {:done, :ok}
+  end
+
+  defp eof(%{kind: :stdout, scope: scope} = reader) when is_binary(scope) do
+    Scopes.stop(scope, :no_block)
+    send(reader.owner, {:subprocess_eof, self()})
+    {:done, :ok}
+  end
+
   defp eof(reader) do
     send(reader.owner, {:subprocess_eof, self()})
     {:done, :ok}
   end
 
-  defp stdout_reader(proc, owner), do: %{kind: :stdout, proc: proc, owner: owner, partial: ""}
+  defp stdout_reader(proc, owner, scope \\ nil),
+    do: %{kind: :stdout, proc: proc, owner: owner, partial: "", scope: scope}
 
-  defp durable_reader(proc, owner, offset),
-    do: %{kind: :durable, proc: proc, owner: owner, partial: "", offset: offset, ended: false}
+  defp durable_reader(proc, owner, offset, dir \\ nil),
+    do: %{
+      kind: :durable,
+      proc: proc,
+      owner: owner,
+      partial: "",
+      offset: offset,
+      ended: false,
+      dir: dir
+    }
 
   defp stderr_reader(proc, owner, prefix, tail),
     do: %{kind: :stderr, proc: proc, owner: owner, prefix: prefix, partial: "", tail: tail}

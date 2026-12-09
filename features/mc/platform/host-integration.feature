@@ -783,7 +783,7 @@ Feature: The MC working with its host machine
     And the agents may use at most a quarter of the machine's processes, so the MC can still start git and providers
     And the background service asks the kernel to reclaim the agents' memory before the MC's
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Where there is no systemd user manager agents start as before
     Given the MC runs on macOS or in a container without a systemd user manager
     When a thread starts an agent
@@ -794,7 +794,7 @@ Feature: The MC working with its host machine
   # and what that does to detached helpers waits on hal-c2/hal-c2#483's question, in
   # mc/platform/agent-containment.feature. hal-c2/hal-c2#1480 adds force stop, stop session and
   # delete.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: An agent's detached helpers end with it on Linux
     Given the MC runs on Linux under a systemd user manager
     And a <provider> agent started a browser that detached from it
@@ -803,13 +803,19 @@ Feature: The MC working with its host machine
 
     Examples:
       | provider | ending                                               |
-      | Claude   | the user force stops the thread                      |
-      | Claude   | the user stops the session of the thread             |
-      | Claude   | the user deletes the thread                          |
-      | Claude   | a model change restarts the agent                    |
       | Pi       | the agent exits on its own                           |
-      | Muse     | the agent is released after 30 minutes idle          |
       | ACP      | the session ends while a helper still holds its pipe |
+
+    # Each ending stops the agent's program and so its scope; these wait on steps that
+    # drive the real command through orchestration.
+    @backlog
+    Examples:
+      | provider | ending                                      |
+      | Claude   | the user force stops the thread             |
+      | Claude   | the user stops the session of the thread    |
+      | Claude   | the user deletes the thread                 |
+      | Claude   | a model change restarts the agent           |
+      | Muse     | the agent is released after 30 minutes idle |
 
   # Upstream #21299: servers shared by several agents keep their helpers when one session ends.
   @backlog @mc @priority-low

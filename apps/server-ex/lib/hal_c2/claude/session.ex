@@ -221,7 +221,13 @@ defmodule HalC2.Claude.Session do
 
   def handle_info({:subprocess_eof, _reader}, state), do: {:stop, :normal, state}
   def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
-  def handle_info(_other, state), do: {:noreply, state}
+
+  # The program's own exit, which ends what it left in its scope; the end of its output
+  # still ends the session.
+  def handle_info(other, state) do
+    _ = Subprocess.exit_status(state.sub, other)
+    {:noreply, state}
+  end
 
   @impl true
   def terminate(_reason, state) do

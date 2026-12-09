@@ -420,6 +420,13 @@ export const ServerProcessDiagnosticsEntry = Schema.Struct({
 });
 export type ServerProcessDiagnosticsEntry = typeof ServerProcessDiagnosticsEntry.Type;
 
+export const ServerAgentScopesStatus = Schema.Struct({
+  active: Schema.Boolean,
+  slice: Schema.Option(TrimmedNonEmptyString),
+  reason: Schema.Option(TrimmedNonEmptyString),
+});
+export type ServerAgentScopesStatus = typeof ServerAgentScopesStatus.Type;
+
 export const ServerProcessDiagnosticsResult = Schema.Struct({
   serverPid: PositiveInt,
   readAt: Schema.DateTimeUtc,
@@ -427,6 +434,7 @@ export const ServerProcessDiagnosticsResult = Schema.Struct({
   totalRssBytes: NonNegativeInt,
   totalCpuPercent: Schema.Number,
   processes: Schema.Array(ServerProcessDiagnosticsEntry),
+  agentScopes: Schema.optional(ServerAgentScopesStatus),
   error: Schema.Option(
     Schema.Struct({
       message: TrimmedNonEmptyString,

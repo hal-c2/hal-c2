@@ -1304,7 +1304,8 @@ defmodule HalC2.Devices do
     ]
 
     case HalC2.Subprocess.start(cmd,
-           env: host_env() ++ runtime_env() ++ [{"FORCE_COLOR", "0"}, {"NO_COLOR", "1"}]
+           env: host_env() ++ runtime_env() ++ [{"FORCE_COLOR", "0"}, {"NO_COLOR", "1"}],
+           scope: false
          ) do
       {:ok, sub} ->
         stop_hub(state)

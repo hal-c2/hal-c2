@@ -4,14 +4,15 @@ HalC2.Test.StopSignal.fail_run()
 System.put_env("SHELL", "/bin/sh")
 
 # Tests tagged :codex or :claude drive the real provider CLIs; run them with
-# `mix test --include codex` / `--include claude`. Tests tagged :parity compare
-# against output HAL-C2 produced before the MC, from real data; see
-# HalC2.Projection.ShellParityTest.
+# `mix test --include codex` / `--include claude`. Tests tagged :systemd_scope drive
+# the host's real `systemd --user` manager; run them with `mix test --include systemd_scope`.
+# Tests tagged :parity compare against output HAL-C2 produced before the MC, from real
+# data; see HalC2.Projection.ShellParityTest.
 # `HAL_C2_TEST_SLOWEST=25` ends the run with the 25 slowest tests and modules.
 slowest = if HalC2.Test.SlowestFormatter.count() > 0, do: [HalC2.Test.SlowestFormatter], else: []
 
 ExUnit.start(
-  exclude: [:codex, :claude, :opencode, :parity, :backlog],
+  exclude: [:codex, :claude, :opencode, :parity, :backlog, :systemd_scope],
   formatters: [ExUnit.CLIFormatter | slowest]
 )
 

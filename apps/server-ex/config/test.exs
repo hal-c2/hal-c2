@@ -3,6 +3,10 @@ import Config
 # Tests start the pieces they need under their own supervisors.
 config :hal_c2, start_mc: false, durable_programs: false
 
+# Tests never touch the host's real systemd user manager unless a test opts in
+# (with `@tag :systemd_scope`) or installs a fake runner (`HalC2.Test.FakeSystemd`).
+config :hal_c2, scope_runner: :disabled
+
 # Nothing is mounted unless a test starts `HalC2.MachineFiles` itself; peers have no
 # config and leave it off too.
 config :hal_c2, machine_files: false

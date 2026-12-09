@@ -42,6 +42,7 @@ defmodule HalC2.Subprocess.Durable do
   require Logger
 
   alias HalC2.Subprocess.Orphans
+  alias HalC2.Subprocess.Scopes
 
   @exit_mark "\x01hal-c2-exit "
   # How long a program waits for an MC, in minutes.
@@ -69,14 +70,19 @@ defmodule HalC2.Subprocess.Durable do
 
   # In the foreground, because `sh` starts a background job with SIGINT and SIGQUIT
   # ignored and it could not undo that: whatever the program runs would inherit it. The
-  # shim leads the program's process group (`detach/3`), so the watcher signals both.
+  # shim leads the program's process group (`detach/4`), so the watcher signals both.
   # It needs two stale looks in a row: a machine waking from sleep can run the watcher
   # before the helper has touched `alive`. It is in the group it signals, so it ignores
-  # TERM to live to send the KILL, and only KILL stops it. The watcher reads its interval
+  # TERM to live to send the KILL, and only KILL stops it. When running inside a Linux
+  # systemd user scope (`$4`), the watcher ends the whole scope (`cgroup.kill`) so
+  # detached helpers in sessions of their own end with it. The watcher reads its interval
   # and the shim then unsets it, so the program never inherits it (an MC started under
   # one would pass it on). Assigning a variable that came in exported changes it for the
-  # program, so the shim assigns none: it keeps its values in `$1`..`$3` (the function's
+  # program, so the shim assigns none: it keeps its values in `$1`..`$5` (the function's
   # `shift` leaves them), and `command` keeps a program named `program` off the function.
+  # A program that ends on the watcher's TERM must not take the watcher with it before
+  # it has ended the scope: the watcher marks `stale` first, and the shim then leaves it
+  # to finish (it kills the shim's group last) instead of killing it.
   # `kill -s`, because dash reads `kill -TERM -- -1` as a bad pid.
   @shim ~S"""
   exec </dev/null >/dev/null 2>&1
@@ -84,7 +90,7 @@ defmodule HalC2.Subprocess.Durable do
   touch "$1/alive"
   trap : TERM INT HUP
   (
-    dir=$1; wait_minutes=$2; shim=$$; look=${HAL_C2_DURABLE_LOOK:-30}
+    dir=$1; wait_minutes=$2; scope=$4; scope_killer=$5; shim=$$; look=${HAL_C2_DURABLE_LOOK:-30}
     trap '' TERM
     stale=0
     while sleep "$look"; do
@@ -94,21 +100,40 @@ defmodule HalC2.Subprocess.Durable do
         stale=0
       fi
       if [ "$stale" -ge 2 ]; then
+        : >"$dir/stale"
         kill -s TERM -- "-$shim" 2>/dev/null
         sleep 5
+        if [ -n "$scope" ]; then
+          cg=$(awk -F: '$1=="0"{print $3}' /proc/self/cgroup 2>/dev/null)
+          case "$cg" in
+            */"$scope")
+              if [ -w "/sys/fs/cgroup$cg/cgroup.kill" ]; then
+                printf 1 > "/sys/fs/cgroup$cg/cgroup.kill" 2>/dev/null
+              fi
+              ;;
+          esac
+          if [ -n "$scope_killer" ]; then
+            "$scope_killer" "$scope" 2>/dev/null
+          else
+            systemctl --user kill --signal=SIGKILL "$scope" 2>/dev/null
+          fi
+        fi
         kill -s KILL -- "-$shim" 2>/dev/null
         exit 0
       fi
     done
   ) 3<&- &
   unset HAL_C2_DURABLE_LOOK
-  program() { shift 3; command "$@"; }
+  program() { shift 5; command "$@"; }
+  report() {
+    printf '%s' "$1" >"$2/status.tmp"
+    mv "$2/status.tmp" "$2/status"
+    printf '\n\001hal-c2-exit %s\n' "$1" >>"$2/out"
+  }
   program "$@" <&3 >>"$1/out" 2>>"$3" 3<&-
   set -- "$?" "$1"
-  kill -KILL "$!" 2>/dev/null
-  printf '%s' "$1" >"$2/status.tmp"
-  mv "$2/status.tmp" "$2/status"
-  printf '\n\001hal-c2-exit %s\n' "$1" >>"$2/out"
+  [ -e "$2/stale" ] || kill -KILL "$!" 2>/dev/null
+  report "$1" "$2"
   """
 
   # `in` opened read-write, so the open cannot block once the shim is gone. A shim gone
@@ -162,18 +187,19 @@ defmodule HalC2.Subprocess.Durable do
   @doc """
   Starts `cmd` detached for `thread_id`, and returns `{:ok, %{dir, pid, started, group}}`.
   A one-argument `cmd` receives the new durable directory before the program starts, so
-  launch files can live and be removed with it. `opts`: `:cd` and `:env` as for a program.
+  launch files can live and be removed with it. `opts`: `:cd`, `:env`, and `:scope`.
   """
   def launch(thread_id, cmd, opts) do
     dir = new_dir(thread_id)
     {mark, entry} = Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
+    scope = if Keyword.get(opts, :scope, true) and Scopes.available?(), do: Scopes.new_unit()
 
     try do
       with :ok <- make_dir(dir),
            :ok <- touch_files(dir),
            cmd = command(cmd, dir),
-           {:ok, {group, pid}} <- detach(dir, cmd, opts),
+           {:ok, {group, pid}} <- detach(dir, cmd, opts, scope),
            started when is_binary(started) <- Orphans.started(pid) do
         meta = %{
           "thread" => thread_id,
@@ -184,19 +210,23 @@ defmodule HalC2.Subprocess.Durable do
           "created" => now()
         }
 
+        meta = if scope, do: Map.put(meta, "scope", scope), else: meta
         File.write!(Path.join(dir, "meta"), JSON.encode!(meta))
-        {:ok, %{dir: dir, pid: pid, started: started, group: group}}
+        {:ok, %{dir: dir, pid: pid, started: started, group: group, scope: scope}}
       else
         nil ->
+          if scope, do: Scopes.stop(scope, :kill)
           kill_dir(dir)
           {:error, :no_start_time}
 
         {:error, reason} ->
+          if scope, do: Scopes.stop(scope, :kill)
           File.rm_rf(dir)
           {:error, reason}
       end
     rescue
       e ->
+        if scope, do: Scopes.stop(scope, :kill)
         remove(dir)
         {:error, {:durable, Exception.message(e)}}
     end
@@ -229,7 +259,7 @@ defmodule HalC2.Subprocess.Durable do
   # A port rather than Exile: erl_child_setup makes the program the leader of a session of
   # its own and leaves it running when the port closes or the VM goes, and it gets no
   # background job's ignored signals. The shim lets go of the port's pipes first thing.
-  defp detach(dir, cmd, opts) do
+  defp detach(dir, cmd, opts, scope) do
     # Kept stderr grows for the session's life, as `out` does with far more, and goes
     # with the dir when the session stops; only its end is ever read.
     err =
@@ -237,7 +267,24 @@ defmodule HalC2.Subprocess.Durable do
         do: Path.join(dir, "err"),
         else: "/dev/null"
 
-    args = ["-c", @shim, "shim", dir, "#{@wait_minutes}", err | cmd]
+    sh = System.find_executable("sh")
+    scope_killer = if scope, do: Scopes.watcher_killer(), else: ""
+
+    shim_argv = [
+      sh,
+      "-c",
+      @shim,
+      "shim",
+      dir,
+      "#{@wait_minutes}",
+      err,
+      scope || "",
+      scope_killer | cmd
+    ]
+
+    [executable | args] =
+      if scope, do: Scopes.wrap_argv(shim_argv, scope), else: shim_argv
+
     look = Application.get_env(:hal_c2, :durable_look_seconds, 30)
 
     # The shim's own interval is the only one: `Subprocess.start/2` blanks every
@@ -251,7 +298,7 @@ defmodule HalC2.Subprocess.Durable do
 
     cd = if opts[:cd], do: [cd: to_charlist(opts[:cd])], else: []
     settings = [:binary, :exit_status, :hide, {:args, args}, {:env, env}] ++ cd
-    {runner, ref} = spawn_monitor(fn -> exit({:spawned, open(settings)}) end)
+    {runner, ref} = spawn_monitor(fn -> exit({:spawned, open(executable, settings)}) end)
 
     receive do
       {:DOWN, ^ref, :process, ^runner, {:spawned, pid}} when is_integer(pid) -> {:ok, {pid, pid}}
@@ -259,8 +306,8 @@ defmodule HalC2.Subprocess.Durable do
     end
   end
 
-  defp open(settings) do
-    port = Port.open({:spawn_executable, System.find_executable("sh")}, settings)
+  defp open(executable, settings) do
+    port = Port.open({:spawn_executable, executable}, settings)
     {:os_pid, pid} = Port.info(port, :os_pid)
     pid
   end
@@ -565,8 +612,9 @@ defmodule HalC2.Subprocess.Durable do
   def survivors do
     Enum.each(@runtimes, &Code.ensure_loaded/1)
 
+    # A dir kept for a scope it could not stop is no program to go on with.
     candidates =
-      for dir <- dirs(), entry = read(dir), do: entry
+      for dir <- dirs(), not unstopped?(dir), entry = read(dir), do: entry
 
     candidates
     |> Enum.group_by(& &1.thread)
@@ -583,6 +631,34 @@ defmodule HalC2.Subprocess.Durable do
           Map.put(acc, thread, newest)
       end
     end)
+  end
+
+  @doc """
+  The scopes of every durable program under `root/0`. The boot's reap in
+  `HalC2.Subprocess.Orphans` spares them all: `survivors/0` decides which of them end,
+  before Recovery resumes anything.
+  """
+  def all_scopes do
+    for dir <- dirs(),
+        %{"scope" => scope} when is_binary(scope) <- [meta(dir)],
+        into: MapSet.new(),
+        do: scope
+  end
+
+  @doc "The systemd scope unit name recorded in `dir`'s meta, or `nil`."
+  def scope(dir) do
+    case meta(dir) do
+      %{"scope" => scope} when is_binary(scope) and scope != "" -> scope
+      _ -> nil
+    end
+  end
+
+  @doc "Stops the scope recorded for `dir`, if any, without removing `dir`."
+  def stop_scope(dir, mode \\ :graceful) do
+    case meta(dir) do
+      %{"scope" => scope} when is_binary(scope) -> Scopes.stop(scope, mode)
+      _ -> :ok
+    end
   end
 
   @doc false
@@ -667,8 +743,9 @@ defmodule HalC2.Subprocess.Durable do
   end
 
   @doc """
-  Stops the program of `dir`: a polite signal, then SIGKILL when `timeout` passes. Its
-  dir goes with it. `{:ok, status}` when it reported one.
+  Stops the program of `dir`: a polite signal, then SIGKILL when `timeout` passes, and
+  stops its systemd scope if it runs in one so detached helpers end too. Its dir goes
+  with it. `{:ok, status}` when it reported one.
   """
   def stop(dir, timeout \\ 2_000) do
     if meta = meta(dir) do
@@ -679,8 +756,9 @@ defmodule HalC2.Subprocess.Durable do
       end
     end
 
+    scope = stop_recorded_scope(dir, :graceful)
     status = read_status(dir)
-    remove(dir)
+    if scope == :ok, do: remove(dir), else: forget(dir)
     if status, do: {:ok, status}, else: {:error, :killed}
   end
 
@@ -714,21 +792,57 @@ defmodule HalC2.Subprocess.Durable do
     end
   end
 
-  @doc "Kills the program of `dir` at once and removes the dir."
+  @doc """
+  Kills the program of `dir` (and its systemd scope, if any) at once and removes the
+  dir. `{:error, reason}` when the scope could not be stopped: the dir is then kept,
+  marked, and program starts are refused until a reap stops it (`retry_unstopped/0`), or,
+  when the mark cannot be written, until the MC restarts.
+  """
   def kill_dir(dir) do
     if meta = meta(dir) do
+      scope = stop_recorded_scope(dir, :kill)
       if running?(dir), do: signal("-KILL", meta["group"])
+      if scope == :ok, do: remove(dir), else: forget(dir)
+      scope
+    else
+      remove(dir)
+      :ok
     end
-
-    remove(dir)
-    :ok
   end
+
+  @doc """
+  Tries again to end the scopes of the dirs an earlier stop had to keep, for the reap in
+  `HalC2.Subprocess.Orphans`, and returns the dirs whose scope still runs.
+  """
+  def retry_unstopped do
+    for dir <- dirs(), unstopped?(dir), kill_dir(dir) != :ok, do: dir
+  end
+
+  # The recorded scope stopped. One that could not be leaves the dir, which records
+  # it, for the next reap (or, unmarked, for the next boot): the program group's sweep in `remove/1` cannot reach a
+  # helper in a session of its own. `dir` is one of `root/0`'s, never a caller's path.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp stop_recorded_scope(dir, mode) do
+    with %{"scope" => scope} when is_binary(scope) <- meta(dir),
+         {:error, reason} <- Scopes.stop(scope, mode) do
+      case File.write(Path.join(dir, "unstopped"), "") do
+        :ok -> Orphans.scopes_unreaped({:not_stopped, scope, reason})
+        {:error, unwritten} -> Orphans.scope_unmarked({:not_stopped, scope, reason, unwritten})
+      end
+
+      {:error, {:scope_not_stopped, scope, reason}}
+    else
+      _ -> :ok
+    end
+  end
+
+  defp unstopped?(dir), do: File.exists?(Path.join(dir, "unstopped"))
 
   # What the program left in its group outlives it, a dev server say, and with the dir
   # gone nothing could name it. A dir whose commands could not all be killed stays, so
   # the next boot's `survivors/0` comes here again.
   defp remove(dir) do
-    if memory?(), do: :ets.delete(@memory, dir)
+    forget(dir)
 
     with %{"group" => group, "mark" => mark} <- meta(dir),
          :kept <- sweep(Path.join(dir, "meta"), group, mark) do
@@ -737,6 +851,8 @@ defmodule HalC2.Subprocess.Durable do
       _ -> File.rm_rf(dir)
     end
   end
+
+  defp forget(dir), do: if(memory?(), do: :ets.delete(@memory, dir))
 
   # In a process of its own, as `shell/3`.
   defp sweep(path, group, mark) do
