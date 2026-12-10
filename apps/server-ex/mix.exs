@@ -70,7 +70,11 @@ defmodule HalC2.MixProject do
       # Drives the Maude model checker for the proofs in proof/ only: never compiled into
       # the MC. Maude itself is a separate GPL program it runs (proof/README.md).
       {:ex_maude, "~> 0.4.3", only: :proof},
-      {:erlexec, "~> 2.5"},
+      # Built from the locked source: without REBUILD_ERLEXEC, erlexec 2.6 downloads its
+      # port program from the newest GitHub release, unpinned and unverified. USE_EPOLL=0
+      # keeps poll(2), as 2.5 had: with 2.6's epoll loop a shell can outlive its killed
+      # terminal (prop/hal_c2/terminal_prop_test.exs finds it).
+      {:erlexec, "~> 2.6", system_env: [{"REBUILD_ERLEXEC", "1"}, {"USE_EPOLL", "0"}]},
       {:exile, "~> 0.15"},
       {:exqlite, "~> 0.41"},
       # The OpenShell gateway's gRPC API (HalC2.OpenShell.Client), over Mint with mTLS.
