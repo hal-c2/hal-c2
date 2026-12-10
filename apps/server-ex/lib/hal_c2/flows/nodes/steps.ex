@@ -57,7 +57,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   @moduledoc """
   Starts a thread in a project with the prompt as its first message, waits up to an
   hour for that turn to end, and gives the agent's last words and the thread. A run
-  that gives up on the turn, at the hour or cancelled, stops it (`stop_turn/1`). The
+  that gives up on the turn, at the hour or cancelled, stops it (`stop_turn/2`). The
   thread is on the node (`ctx.thread`) from just before it starts, so stopping a turn
   that has not started yet stops nothing.
 
@@ -129,7 +129,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
   defp start(project_id, prompt, fields, ctx) do
     thread_id = HalC2.Environment.uuid4()
-    message_id = HalC2.Environment.uuid4()
+    message_id = prompt_id(ctx.run_id, ctx.node_id)
 
     # The wait runs in its own process, so the thread's stream messages never reach
     # the run's mailbox, and the watch ends with it. The thread goes on the node before
@@ -192,7 +192,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         {:error, message}
 
       nil ->
-        stop_turn(thread_id)
+        stop_turn(thread_id, {ctx.run_id, ctx.node_id})
         {:error, "The agent did not finish within an hour."}
     end
   end
@@ -306,20 +306,89 @@ defmodule HalC2.Flows.Nodes.AgentRun do
     end)
   end
 
-  @doc "Stops the turn going on `thread_id`, if any, for a run that gave up on it."
-  def stop_turn(thread_id) do
-    if Enum.any?(
-         StreamState.list(HalC2.Streams.state(thread_id), "run"),
-         &(&1["status"] not in @ended)
-       ) do
-      HalC2.Orchestration.dispatch(%{
-        "type" => "run.interrupt",
-        "threadId" => thread_id,
-        "holdQueue" => false
-      })
-    end
+  @doc """
+  Stops the turns `target` started on `thread_id` — cancelling any queued one and
+  interrupting any active one by its run id (letting any other queued turn go on) —
+  leaving turns anyone else started alone. `target` is either a single `message_id`
+  or `{run_id, node_id}` for every turn that node started in that flow run.
+  """
+  def stop_turn(thread_id, target) when is_binary(thread_id) do
+    runs =
+      thread_id
+      |> HalC2.Streams.state()
+      |> StreamState.list("run")
+      |> Enum.filter(&(matching_run?(&1, target) and &1["status"] not in @ended))
 
+    # Queued runs first, so interrupting an active flow turn cannot promote a queued one.
+    {queued, active} = Enum.split_with(runs, &(&1["status"] == "queued"))
+    Enum.each(queued, &stop_queued(thread_id, &1["id"]))
+    Enum.each(active, &stop_active(thread_id, &1["id"]))
     :ok
+  end
+
+  defp stop_queued(thread_id, run_id) do
+    HalC2.Orchestration.dispatch(%{
+      "type" => "queued-run.cancel",
+      "threadId" => thread_id,
+      "runId" => run_id
+    })
+
+    # The cancel only takes a run that is still queued; one promoted between the
+    # read above and the cancel is stopped as active now.
+    case HalC2.Streams.get(thread_id, "run", run_id) do
+      %{"status" => status} when status not in ["queued" | @ended] ->
+        stop_active(thread_id, run_id)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp stop_active(thread_id, run_id) do
+    HalC2.Orchestration.dispatch(%{
+      "type" => "run.interrupt",
+      "threadId" => thread_id,
+      "runId" => run_id,
+      "holdQueue" => false
+    })
+
+    # A run still only starting (or preparing) after that, with nothing driving it,
+    # is one whose dispatch committed after its sender was stopped: end it here.
+    case HalC2.Streams.get(thread_id, "run", run_id) do
+      %{"status" => status} when status in ~w(starting preparing) ->
+        unless HalC2.Orchestration.TurnWatch.driven?(run_id),
+          do: HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp matching_run?(%{"userMessageId" => id}, message_id) when is_binary(message_id),
+    do: id == message_id
+
+  defp matching_run?(%{"userMessageId" => id}, {run_id, node_id})
+       when is_binary(id) and is_binary(run_id) and is_binary(node_id) do
+    id == prompt_id(run_id, node_id) or
+      id == "flow-message:#{run_id}:#{node_id}" or
+      report_for?(id, run_id, node_id)
+  end
+
+  defp matching_run?(_run, _target), do: false
+
+  defp prompt_id(run_id, node_id), do: "flow-prompt:#{run_id}:#{node_id}"
+
+  defp report_for?(id, run_id, node_id) do
+    prefix = "flow-report:#{run_id}:#{node_id}:"
+    size = byte_size(prefix)
+
+    case id do
+      <<^prefix::binary-size(^size), rest::binary>> ->
+        match?({n, ""} when n > 0, Integer.parse(rest))
+
+      _ ->
+        false
+    end
   end
 
   @doc false
@@ -329,8 +398,8 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   # the waiting process moves to the module's newest code. (The run's process, waiting
   # on this one in `start/3`, does not.) The wait as a whole ends from outside: `start/3`
   # gives up at `@cap`, and a cancel stops `parent`, the run's process, whose exit this
-  # one traps: it takes its turn out of the queue or stops it, and exits with it. A nil
-  # `parent` waits on the turn alone.
+  # one traps: it takes its turn out of the queue or stops it by run id, and exits with
+  # it. A nil `parent` waits on the turn alone.
   def await(thread_id, message_id, recheck, parent) do
     state = HalC2.Streams.state(thread_id)
 
@@ -344,8 +413,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
       _ ->
         receive do
           {:EXIT, ^parent, reason} ->
-            cancel_queued(thread_id, message_id)
-            stop_turn(thread_id)
+            stop_turn(thread_id, message_id)
             exit(reason)
 
           {:hal_c2_stream, ^thread_id, _} ->
@@ -353,23 +421,6 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         after
           recheck -> __MODULE__.await(thread_id, message_id, recheck, parent)
         end
-    end
-  end
-
-  # Takes the turn `message_id` asks for out of the thread's queue, where it waits behind
-  # another turn: the stop that follows (`stop_turn/1`) ends that one, and leaves the
-  # queue to go on. A turn that started meanwhile is that stop's to end.
-  defp cancel_queued(thread_id, message_id) do
-    with %{"id" => run_id} <-
-           Enum.find(
-             StreamState.list(HalC2.Streams.state(thread_id), "run"),
-             &(&1["userMessageId"] == message_id and &1["status"] == "queued")
-           ) do
-      HalC2.Orchestration.dispatch(%{
-        "type" => "queued-run.cancel",
-        "threadId" => thread_id,
-        "runId" => run_id
-      })
     end
   end
 

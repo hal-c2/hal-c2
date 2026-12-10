@@ -820,6 +820,119 @@ defmodule HalC2.ScheduledTasksFlowsTest do
              await_task("old-legacy")
   end
 
+  # Fails writes to the flows index stream so `Flows.set_enabled/2` fails mid-boot.
+  @doc false
+  def fail_index(index, :append_change, index), do: raise("disk full")
+  def fail_index(_index, _stage, _stream_id), do: :ok
+
+  # Regression: if turning an interrupted move's flow back on failed during boot,
+  # `prune_timer_records/0` in the same boot saw the flow off and disabled the timer
+  # record, so the next boot left the migrated task paused.
+  test "a boot whose interrupted move cannot turn its flow on keeps the record enabled for the next boot",
+       %{dir: dir} do
+    start_mc(dir)
+    on_exit(fn -> Application.delete_env(:hal_c2, :store_hook) end)
+
+    # Create a scheduled task, pause it, then restore its timer record into the
+    # interrupted-move state (flow off, timer record enabled + flowEnablePending).
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "old-1",
+        "title" => "Nightly",
+        "prompt" => "check sentry",
+        "enabled" => true,
+        "schedule" => %{"type" => "fixed_time", "timeOfDay" => "03:00", "weekdays" => [1, 2]},
+        "projectId" => "p1"
+      })
+
+    {:ok, _} = ScheduledTasks.set_enabled(%{"id" => "old-1", "enabled" => false})
+    assert %{"enabled" => false} = Flows.get("old-1")
+
+    [timer] = Enum.filter(ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == "old-1"))
+    timer_id = timer["id"]
+
+    # Also keep an ordinary paused flow whose timer record was left enabled (not pending),
+    # to confirm boot pruning still turns non-pending records off.
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "paused-1",
+        "title" => "Paused",
+        "prompt" => "nope",
+        "enabled" => false,
+        "schedule" => %{"type" => "interval", "everyMs" => 90_000},
+        "projectId" => "p1"
+      })
+
+    [%{"id" => paused_timer_id}] =
+      Enum.filter(ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == "paused-1"))
+
+    # Rewrite scheduled-tasks.json directly and restart ScheduledTasks so both records
+    # load from disk as they would on a real boot.
+    stop_supervised!(ScheduledTasks)
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    saved = path |> File.read!() |> JSON.decode!()
+
+    updated =
+      Enum.map(saved, fn
+        %{"id" => ^timer_id} = record ->
+          Map.merge(record, %{
+            "enabled" => true,
+            "flowEnablePending" => true,
+            "nextRunAt" => "2027-01-01T03:00:00.000Z",
+            "runCount" => 4
+          })
+
+        %{"id" => ^paused_timer_id} = record ->
+          Map.merge(record, %{"enabled" => true, "nextRunAt" => "2027-01-01T04:00:00.000Z"})
+
+        record ->
+          record
+      end)
+
+    File.write!(path, JSON.encode!(updated))
+    start_supervised!(ScheduledTasks)
+    {:ok, _} = ScheduledTasks.subscribe(self())
+
+    # Boot while writes to the flows index fail: `finish_interrupted_moves/0` logs and
+    # leaves the flow off, and `prune_timer_records/0` must keep the pending record enabled
+    # while still turning off the non-pending paused flow's timer record.
+    Application.put_env(:hal_c2, :store_hook, {__MODULE__, :fail_index, [Flows.index()]})
+    :ok = Flows.boot()
+    Application.delete_env(:hal_c2, :store_hook)
+
+    assert %{"enabled" => false} = Flows.get("old-1")
+
+    assert [
+             %{
+               "id" => ^timer_id,
+               "enabled" => true,
+               "flowEnablePending" => true,
+               "nextRunAt" => "2027-01-01T03:00:00.000Z",
+               "runCount" => 4
+             }
+           ] = Enum.filter(ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == "old-1"))
+
+    assert [%{"enabled" => false, "nextRunAt" => nil}] =
+             Enum.filter(ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == "paused-1"))
+
+    # Even a stale `prune_disable/1` call targeting the pending record leaves it on.
+    assert {:ok, %{"task" => %{"enabled" => true, "flowEnablePending" => true}}} =
+             ScheduledTasks.prune_disable(timer_id)
+
+    # The next boot (store healthy again) finishes turning the flow on and clears the mark,
+    # preserving `nextRunAt` and `runCount`.
+    :ok = Flows.boot()
+    :ok = await_unmarked()
+
+    assert %{"enabled" => true} = Flows.get("old-1")
+
+    assert %{
+             "enabled" => true,
+             "nextRunAt" => "2027-01-01T03:00:00.000Z",
+             "runCount" => 4
+           } = await_task("old-1", &(&1["enabled"] == true))
+  end
+
   test "concurrent saves of one task do not write each other's fields back", %{dir: dir} do
     start_mc(dir)
 

@@ -256,6 +256,14 @@ defmodule HalC2.ScheduledTasks do
     do: GenServer.call(__MODULE__, {:migrated, id, timer_id, node_id})
 
   @doc """
+  Turns a flow's timer record off during boot pruning when its flow is off and
+  unheld, unless the record is still marked `flowEnablePending` (an interrupted
+  scheduled-task move whose flow could not yet be turned on). Checked here so a
+  stale snapshot cannot turn a pending move off.
+  """
+  def prune_disable(id), do: GenServer.call(__MODULE__, {:prune_disable, id})
+
+  @doc """
   Tells the watchers the task the flow `flow_id` is now (or that it is none):
   called as a flow changes, in the changer, so this process never reads a
   flow's stream. Without this process running there is nobody to tell.
@@ -837,22 +845,23 @@ defmodule HalC2.ScheduledTasks do
         {:reply, error("Schedule task not found.", id), state}
 
       task ->
-        at = now()
+        apply_set_enabled(task, enabled, state)
+    end
+  end
 
-        task =
-          Map.merge(task, %{
-            "enabled" => enabled,
-            "updatedAt" => iso(at),
-            "nextRunAt" =>
-              cond do
-                not enabled -> nil
-                # Enabling a task that is already on keeps its pending run.
-                task["enabled"] and task["nextRunAt"] -> task["nextRunAt"]
-                true -> next_run(task["schedule"], at)
-              end
-          })
+  def handle_call({:prune_disable, id}, _from, state) do
+    case state.tasks[id] do
+      nil ->
+        {:reply, error("Schedule task not found.", id), state}
 
-        {:reply, {:ok, %{"task" => task}}, state |> heard(task) |> put(task) |> changed()}
+      %{"enabled" => true, "flowEnablePending" => true} = task ->
+        {:reply, {:ok, %{"task" => task}}, state}
+
+      %{"enabled" => false} = task ->
+        {:reply, {:ok, %{"task" => task}}, state}
+
+      task ->
+        apply_set_enabled(task, false, state)
     end
   end
 
@@ -1599,6 +1608,26 @@ defmodule HalC2.ScheduledTasks do
   # it, so for a moment the record still holds a run the task will not make.
   defp paused_without_next_run(%{"enabled" => false} = task), do: Map.put(task, "nextRunAt", nil)
   defp paused_without_next_run(task), do: task
+
+  defp apply_set_enabled(task, enabled, state) do
+    at = now()
+
+    task =
+      Map.merge(task, %{
+        "enabled" => enabled,
+        "updatedAt" => iso(at),
+        "nextRunAt" =>
+          cond do
+            not enabled -> nil
+            # Enabling a task that is already on keeps its pending run.
+            task["enabled"] and task["nextRunAt"] -> task["nextRunAt"]
+            true -> next_run(task["schedule"], at)
+          end
+      })
+      |> then(&if(enabled, do: &1, else: Map.delete(&1, "flowEnablePending")))
+
+    {:reply, {:ok, %{"task" => task}}, state |> heard(task) |> put(task) |> changed()}
+  end
 
   # A converted record still marked is a move about to turn its flow on (and
   # one an MC stop cut in two is finished at the next start), so it shows on.
