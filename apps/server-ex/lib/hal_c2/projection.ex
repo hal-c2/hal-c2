@@ -7,6 +7,8 @@ defmodule HalC2.Projection do
   alias HalC2.{Store, StreamState}
   alias HalC2.Projection.JS
 
+  require Logger
+
   @doc """
   The sidebar row for a stream, as `{"thread" | "project", row}`, or `nil` while the
   stream has no thread or project entity yet. Fork sources are read from the store
@@ -47,7 +49,16 @@ defmodule HalC2.Projection do
           |> then(&{&1.seq, row(path, stream_id, &1)})
 
     with {_kind, _row} <- kind_row do
-      :ok = Store.put_shell(store, stream_id, seq, kind_row)
+      # A lock that outlasts the Store's retry costs the stored copy only: the row is
+      # still the log's, and the next rebuild stores it.
+      case Store.put_shell(store, stream_id, seq, kind_row) do
+        :ok ->
+          :ok
+
+        {:error, reason} when is_binary(reason) ->
+          Logger.warning("sidebar row of #{stream_id} not stored: #{reason}")
+      end
+
       kind_row
     end
   end

@@ -10,6 +10,8 @@ defmodule HalC2.Projection.Check do
 
   alias HalC2.{Projection, Search, Store, StreamState}
 
+  require Logger
+
   @type problem ::
           {:missing, String.t()}
           | {:unexpected, String.t()}
@@ -124,16 +126,31 @@ defmodule HalC2.Projection.Check do
         do: for(kind <- ~w(thread project), {id, _} <- Store.stream_ends(path, kind), do: id),
         else: ids
 
-    for id <- ids do
-      :ok = Store.drop_projections(store, id)
-      state = StreamState.load(path, id, store: store, max_legacy: :infinity)
+    for id <- ids, rebuilt?(store, path, id), do: id
+  end
 
-      with {kind, _} = row <- Projection.row(path, id, state) do
-        :ok = Store.put_shell(store, id, state.seq, row)
-        if kind == "thread", do: Search.index_thread(id, state)
-      end
+  # A stream a lock that outlasts the Store's retry refuses is left out of those
+  # rebuilt: the next rebuild, or the sidebar's own look for missing rows, takes it.
+  defp rebuilt?(store, path, id) do
+    with :ok <- Store.drop_projections(store, id),
+         state = StreamState.load(path, id, store: store, max_legacy: :infinity),
+         :ok <- put_row(store, path, id, state) do
+      true
+    else
+      {:error, reason} when is_binary(reason) ->
+        Logger.warning("projections of #{id} not rebuilt: #{reason}")
+        false
+    end
+  end
 
-      id
+  defp put_row(store, path, id, state) do
+    with {kind, _} = row <- Projection.row(path, id, state),
+         :ok <- Store.put_shell(store, id, state.seq, row) do
+      if kind == "thread", do: Search.index_thread(id, state)
+      :ok
+    else
+      nil -> :ok
+      error -> error
     end
   end
 

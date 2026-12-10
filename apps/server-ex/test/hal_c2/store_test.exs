@@ -541,6 +541,45 @@ defmodule HalC2.StoreTest do
     end
   end
 
+  describe "a rebuild of a sidebar row under a lock that outlasts the retry" do
+    import ExUnit.CaptureLog
+
+    setup %{path: path} do
+      assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+      store = Process.whereis(Store)
+      set_busy_timeout(store, 10)
+      on_exit(fn -> if Process.alive?(store), do: set_busy_timeout(store, 5_000) end)
+      %{store: store, locker: hold_write_lock(path)}
+    end
+
+    # Review of #2184: `Projection.rebuild` matched `:ok =` on the write a lock now refuses.
+    test "keeps the row it computed and stores it the next time",
+         %{path: path, store: store, locker: locker} do
+      log =
+        capture_log(fn -> assert {"thread", %{"id" => "t1"}} = HalC2.Projection.rebuild("t1") end)
+
+      assert log =~ "sidebar row of t1 not stored"
+      assert Process.whereis(Store) == store
+      assert Store.list_shell(path) == []
+
+      release_write_lock(locker)
+      assert {"thread", _} = HalC2.Projection.rebuild("t1")
+      assert [{"t1", "thread", %{"id" => "t1"}}] = Store.list_shell(path)
+    end
+
+    # Review of #2184: the doctor's rebuild matched `:ok =` on the writes a lock now refuses.
+    test "by the doctor leaves the stream out of those rebuilt until it can write",
+         %{path: path, store: store, locker: locker} do
+      log = capture_log(fn -> assert HalC2.Projection.Check.rebuild(Store, ["t1"]) == [] end)
+      assert log =~ "projections of t1 not rebuilt"
+      assert Process.whereis(Store) == store
+
+      release_write_lock(locker)
+      assert HalC2.Projection.Check.rebuild(Store, ["t1"]) == ["t1"]
+      assert [{"t1", "thread", %{"id" => "t1"}}] = Store.list_shell(path)
+    end
+  end
+
   defp set_busy_timeout(store, ms) do
     :sys.replace_state(store, fn state ->
       :ok = Sqlite3.execute(state.db, "PRAGMA busy_timeout = #{ms}")
