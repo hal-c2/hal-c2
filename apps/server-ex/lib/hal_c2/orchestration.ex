@@ -765,7 +765,7 @@ defmodule HalC2.Orchestration do
                   deleted_thread(type, state, at) ++ [change | archived_queue(type, state, at)]
 
                 changes = Enum.reject(changes, &is_nil/1)
-                extra = link_reply(type, command, thread, changes)
+                extra = link_reply(type, command, thread, changes, at)
                 {changes, {:ok, Selection.moved(state, thread_id, changes), extra}}
             end
         end
@@ -4366,13 +4366,17 @@ defmodule HalC2.Orchestration do
   # over (`"tombstone"`), stays as a tombstone, so the sync or discovery
   # (`HalC2.PullRequests.Opened`) does not link it again. It forgets what the thread heard of it and
   # what it subscribed to, so a link back starts from a new baseline with every kind of news.
+  # `"tombstone" => false` drops the link without leaving a tombstone (rolling back a
+  # speculative handover link on the caller), and `"expectedLinkedAt"` guards that rollback
+  # against clobbering a link written since.
   defp thread_fields("thread.pull-request.unlink", command, thread, at) do
     links = PullRequests.of(thread)
     key = PullRequests.normalize(command)
     existing = Enum.find(links, &(PullRequests.normalize(&1) == key))
+    expected = command["expectedLinkedAt"]
 
     tombstone? =
-      existing != nil and
+      existing != nil and command["tombstone"] != false and
         (command["tombstone"] == true or existing["source"] in ["stack", "created"] or
            existing["stack"] != nil or
            Enum.any?(links, fn link ->
@@ -4381,7 +4385,8 @@ defmodule HalC2.Orchestration do
            end))
 
     cond do
-      existing == nil or existing["source"] == "stack-dismissed" ->
+      existing == nil or existing["source"] == "stack-dismissed" or
+          (expected != nil and existing["linkedAt"] != expected) ->
         %{}
 
       tombstone? ->
@@ -4650,28 +4655,47 @@ defmodule HalC2.Orchestration do
 
   # A delegated child's pull request handover unlinks from the child only while it is
   # still quiet: if a new turn started meanwhile, its links stay with the child.
-  defp refusal("thread.pull-request.unlink", %{"onlyWhenQuiet" => true}, _thread, state) do
-    unless HalC2.Orchestration.Delegation.quiet?(state), do: {:error, :not_quiet}
+  # When the link is already gone or tombstoned (for example, a concurrent handover
+  # finished before the new turn started), let the no-op succeed so the caller does not
+  # roll back a link that was already handed over.
+  defp refusal("thread.pull-request.unlink", %{"onlyWhenQuiet" => true} = command, thread, state) do
+    key = PullRequests.normalize(command)
+    existing = Enum.find(PullRequests.of(thread), &(PullRequests.normalize(&1) == key))
+
+    cond do
+      existing == nil or existing["source"] == "stack-dismissed" -> nil
+      HalC2.Orchestration.Delegation.quiet?(state) -> nil
+      true -> {:error, :not_quiet}
+    end
   end
 
   defp refusal(_type, _command, _thread, _state), do: nil
 
-  defp link_reply("thread.pull-request.link", command, thread, []) do
+  defp link_reply("thread.pull-request.link", command, thread, [], _at) do
     key = PullRequests.key(command)
 
     %{
       "alreadyLinked" =>
-        Enum.any?(PullRequests.visible(PullRequests.of(thread)), &(PullRequests.key(&1) == key))
+        Enum.any?(PullRequests.visible(PullRequests.of(thread)), &(PullRequests.key(&1) == key)),
+      "linked" => false
     }
   end
 
-  defp link_reply("thread.pull-request.link", _command, _thread, _changes),
-    do: %{"alreadyLinked" => false}
+  defp link_reply("thread.pull-request.link", command, thread, _changes, at) do
+    key = PullRequests.key(command)
+    existing = Enum.find(PullRequests.of(thread), &(PullRequests.key(&1) == key))
 
-  defp link_reply("thread.pull-request.unlink", _command, _thread, changes),
+    %{
+      "alreadyLinked" => false,
+      "linked" => true,
+      "linkedAt" => (existing && existing["linkedAt"]) || at
+    }
+  end
+
+  defp link_reply("thread.pull-request.unlink", _command, _thread, changes, _at),
     do: %{"wasLinked" => changes != []}
 
-  defp link_reply(_type, _command, _thread, _changes), do: %{}
+  defp link_reply(_type, _command, _thread, _changes, _at), do: %{}
 
   # An ACP agent's session switches models only when it offers a way to (a `model`
   # config option or a model list); its runtime records whether it did on the provider
