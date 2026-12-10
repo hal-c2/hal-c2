@@ -686,11 +686,18 @@ defmodule HalC2.Settings do
     {:ok, start_shared(state), {:continue, :watchers}}
   end
 
-  # Watchers that outlived a crash of this server are told the settings this run read:
-  # the file may have changed while it was down, and the version starts again.
+  # Watchers that outlived a crash of this server are told the settings and keybinding
+  # rules this run read: either file may have changed while it was down (a hand edit, or
+  # a merge that moved the rules into place and crashed before it told anyone), and the
+  # version starts again.
   @impl true
   def handle_continue(:watchers, state) do
-    HalC2.Watchers.notify(state.watchers, {:hal_c2_settings, node(), state.settings})
+    if state.watchers != %{} do
+      HalC2.Watchers.notify(state.watchers, {:hal_c2_settings, node(), state.settings})
+      rules = HalC2.Keybindings.rules()
+      HalC2.Watchers.notify(state.watchers, {:hal_c2_keybindings, node(), rules})
+    end
+
     {:noreply, state}
   end
 
