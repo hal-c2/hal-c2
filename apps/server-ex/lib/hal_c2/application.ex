@@ -75,6 +75,9 @@ defmodule HalC2.Application do
       {Registry, keys: :unique, name: HalC2.Claude.Registry},
       # Owns the table of Claude's sign-in reads.
       HalC2.Claude.AuthCache,
+      # Before the provider runtimes and the plugin host they run under, so it stops after
+      # them: their last saves read the credentials their agents hold.
+      HalC2.Mcp,
       {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
       # Terminals starting and storage cleanup removing a worktree take turns on its folder.
       HalC2.WorkspaceLease,
@@ -115,7 +118,6 @@ defmodule HalC2.Application do
       # Threads stopped on a usage limit resume at the reset, where the user asked.
       HalC2.Orchestration.LimitRecovery,
       HalC2.Usage,
-      HalC2.Mcp,
       # The sandboxes untrusted code reviews run in; deletes those an earlier MC left.
       HalC2.OpenShell.Review,
       # The OpenShell installs and checks Settings runs, one at a time.

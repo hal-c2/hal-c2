@@ -9,7 +9,8 @@ defmodule HalC2.Settings do
   stale version so concurrent editors retry instead of overwriting each other.
   Watchers (client sockets) get `{:hal_c2_settings, mc, settings}` on every change,
   and `{:hal_c2_providers_changed, mc}` when something else changes the MC's
-  provider list (`notify_providers/0`).
+  provider list (`notify_providers/0`). The watchers outlive a crash of this server
+  (`HalC2.Heir`): the services watching watch once, in their own `init/1`.
 
   Another process may edit the file too (`mix hal_c2.theme`), so it is checked every
   couple of seconds and a change is pushed to watchers like a `put/2`.
@@ -40,6 +41,18 @@ defmodule HalC2.Settings do
   alias HalC2.Settings.Shared
 
   require Logger
+
+  # The watchers, `{:watchers, HalC2.Watchers.t()}`: held by the heir while this server
+  # starts again, so every service and client socket watching keeps hearing changes
+  # without watching again.
+  @watchers __MODULE__.Watchers
+  @heir __MODULE__.Heir
+
+  # The heir starts first, and a restart of it takes this server with it.
+  def child_spec(_) do
+    server = %{id: __MODULE__, start: {__MODULE__, :start_link, [nil]}}
+    HalC2.Heir.supervise(@heir, server, HalC2.Settings.Supervisor)
+  end
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -662,7 +675,7 @@ defmodule HalC2.Settings do
       path: path,
       settings: settings,
       version: 0,
-      watchers: %{},
+      watchers: claim_watchers(),
       stamp: stamp(path),
       document_at: document_at,
       id: HalC2.Environment.id(),
@@ -670,7 +683,45 @@ defmodule HalC2.Settings do
       held: held
     }
 
-    {:ok, start_shared(state)}
+    {:ok, start_shared(state), {:continue, :watchers}}
+  end
+
+  # Watchers that outlived a crash of this server are told the settings this run read:
+  # the file may have changed while it was down, and the version starts again.
+  @impl true
+  def handle_continue(:watchers, state) do
+    HalC2.Watchers.notify(state.watchers, {:hal_c2_settings, node(), state.settings})
+    {:noreply, state}
+  end
+
+  # The watchers the last run kept, each monitored by this one; none after a stop of
+  # the heir too.
+  defp claim_watchers do
+    case HalC2.Heir.claim(@heir, [@watchers]) do
+      [@watchers] ->
+        watchers =
+          case :ets.lookup(@watchers, :watchers) do
+            [{_, watchers}] ->
+              Map.new(watchers, fn {pid, entry} ->
+                {pid, HalC2.Watchers.monitor_entry(entry, pid)}
+              end)
+
+            [] ->
+              %{}
+          end
+
+        keep_watchers(watchers)
+
+      [] ->
+        :ets.new(@watchers, [:named_table, :protected] ++ HalC2.Heir.option(@heir))
+        keep_watchers(%{})
+    end
+  end
+
+  # Every change to the watchers goes through here, so the heir holds what the server does.
+  defp keep_watchers(watchers) do
+    :ets.insert(@watchers, {:watchers, watchers})
+    watchers
   end
 
   # The records of what changed while this MC was not running, stamped at the time
@@ -946,7 +997,7 @@ defmodule HalC2.Settings do
   end
 
   def handle_call({:watch, pid, ref}, _from, state) do
-    watchers = HalC2.Watchers.add(state.watchers, pid, ref)
+    watchers = state.watchers |> HalC2.Watchers.add(pid, ref) |> keep_watchers()
     {:reply, :ok, %{state | watchers: watchers}}
   end
 
@@ -976,13 +1027,16 @@ defmodule HalC2.Settings do
   end
 
   def handle_cast({:unwatch, pid, ref}, state) do
-    watchers = HalC2.Watchers.remove(state.watchers, pid, ref)
+    watchers = state.watchers |> HalC2.Watchers.remove(pid, ref) |> keep_watchers()
     {:noreply, %{state | watchers: watchers}}
   end
 
   @impl true
   def handle_info({:DOWN, _ref, :process, pid, _}, state),
-    do: {:noreply, %{state | watchers: Map.delete(state.watchers, pid)}}
+    do: {:noreply, %{state | watchers: state.watchers |> Map.delete(pid) |> keep_watchers()}}
+
+  # The watchers table claimed back from the heir.
+  def handle_info({:"ETS-TRANSFER", _table, _from, _data}, state), do: {:noreply, state}
 
   # The file changed under the MC: adopt it unless it is unreadable. While held it is
   # tried every time: one that could not be read at all has no stamp, so its removal
@@ -1159,16 +1213,24 @@ defmodule HalC2.Settings do
   end
 
   # A settings process updated in place by a release upgrade does not run `init/1` again, so one
-  # from before shared settings takes up their records here.
+  # from before shared settings takes up their records here, and one from before its
+  # watchers were kept in a table makes it.
   @impl true
   def code_change(_old, %{shared: _} = state, _extra) do
     :ets.insert(__MODULE__, {:held, state.held})
-    {:ok, state}
+    {:ok, keep_watchers_table(state)}
   end
 
   def code_change(_old, state, _extra) do
     state = Map.merge(state, %{id: HalC2.Environment.id(), shared: read_shared(), held: false})
-    {:ok, start_shared(state)}
+    {:ok, state |> keep_watchers_table() |> start_shared()}
+  end
+
+  defp keep_watchers_table(state) do
+    if :ets.whereis(@watchers) == :undefined,
+      do: :ets.new(@watchers, [:named_table, :protected] ++ HalC2.Heir.option(@heir))
+
+    %{state | watchers: keep_watchers(state.watchers)}
   end
 
   defp publish(settings, version, held),

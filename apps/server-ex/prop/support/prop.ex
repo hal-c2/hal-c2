@@ -147,28 +147,12 @@ defmodule HalC2.Prop do
     restore_env()
   end
 
+  # The plugins' runs are a child of the host's supervisor, so they have stopped, and
+  # cannot save into the home of the next case, once this returns.
   defp stop_supervisor(sup) do
-    plugins = plugins_supervisor()
-
-    try do
-      Supervisor.stop(sup)
-    catch
-      :exit, :noproc -> :ok
-    end
-
-    if plugins, do: await_down(plugins)
-  end
-
-  # What runs the plugins hangs off `HalC2.Plugins` and ends after it, so stopping the
-  # services does not wait for it. A plugin still running could save into the home of
-  # the next case, which would load it.
-  defp plugins_supervisor do
-    if Process.whereis(HalC2.Plugins), do: :sys.get_state(HalC2.Plugins).supervisor
-  end
-
-  defp await_down(pid) do
-    ref = Process.monitor(pid)
-    receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+    Supervisor.stop(sup)
+  catch
+    :exit, :noproc -> :ok
   end
 
   @doc """

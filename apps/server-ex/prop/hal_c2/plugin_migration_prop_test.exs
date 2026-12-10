@@ -541,19 +541,10 @@ defmodule HalC2.PluginMigrationHeldPropTest do
   end
 
   # The host stops and starts again under its supervisor, as
-  # `HalC2.PluginsPropTest.kill_plugins/0` does; this returns once the
-  # plugins' runs of the last host have stopped.
+  # `HalC2.PluginsPropTest.kill_plugins/0` does; the new host stops the
+  # plugins' runs of the last as it starts.
   defp restart_host do
-    runs = :sys.get_state(Plugins).supervisor
-    ref = Process.monitor(runs)
     :ok = Supervisor.terminate_child(HalC2.Plugins.Supervisor, Plugins)
-
-    receive do
-      {:DOWN, ^ref, _, _, _} -> :ok
-    after
-      10_000 -> exit(:plugin_runs_never_stopped)
-    end
-
     {:ok, _} = Supervisor.restart_child(HalC2.Plugins.Supervisor, Plugins)
     :ok
   end
