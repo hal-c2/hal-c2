@@ -299,6 +299,14 @@ Feature: Agent code review
       Then the settings of "code-review" warn of no trusted login
 
     @mc
+    Scenario: A trusted login another account took is no longer warned of once no account holds it
+      Given "code-review" watches "acme/api" automatically and trusts "stranger", bound to the account holding it
+      And #12 by "stranger", an account that took the login since, is opened on "acme/api"
+      When no account holds the login "stranger"
+      And "code-review" looks at "acme/api" again
+      Then the settings of "code-review" warn of no trusted login
+
+    @mc
     Scenario: A trusted login no account holds binds once an account takes it, and is no longer warned of
       Given "code-review" watches "acme/api" automatically and trusts "newcomer", a login no account holds
       And the settings of "code-review" say the trusted login "newcomer" names no account
@@ -308,16 +316,55 @@ Feature: Agent code review
       And the settings of "code-review" warn of no trusted login
 
     @mc
-    Scenario: A bare trusted login trusts no bot of that name
-      Given "code-review" watches "acme/api" automatically and trusts "hubot", a bot's login
-      When #12 by the bot "hubot" is opened on "acme/api"
+    Scenario: A trusted login that cannot be checked trusts nobody and says why
+      Given "code-review" watches "acme/api" automatically and trusts "stranger", whose account cannot be read
+      When #12 by "stranger", who is not a member or collaborator, is opened on "acme/api"
       Then no review starts
-      And the settings of "code-review" say the trusted login "hubot" is a bot's
+      And #12 is listed as not reviewed, saying "could not be checked"
+      And the settings of "code-review" say the trusted login "stranger" could not be checked
+
+    @mc
+    Scenario Outline: A configured bot login is trusted with or without [bot]
+      Given "code-review" watches "acme/api" automatically and trusts "<entered>", a bot's login
+      When #12 by the bot "hubot" is opened on "acme/api"
+      Then a review of #12 starts
+      And the settings of "code-review" warn of no trusted login
+
+      Examples:
+        | entered    |
+        | hubot      |
+        | hubot[bot] |
 
     @mc
     Scenario: A pull request whose commits someone else supplied is not reviewed on its own
       Given "code-review" watches "acme/api" automatically
       When #12, whose commits were supplied by "stranger", is opened on "acme/api"
+      Then no review starts
+      And #12 is listed as not reviewed, saying "supplied by stranger"
+
+    @mc
+    Scenario: Unsigned commits on a branch of the repository by a trusted author are reviewed on their own
+      Given "code-review" watches "acme/api" automatically
+      When #12, whose unsigned commits on a branch of "acme/api" carry its author's email, is opened on "acme/api"
+      Then a review of #12 starts
+
+    @mc
+    Scenario: Unsigned commits on a stranger's fork are the stranger's, whoever's email they carry
+      Given "code-review" watches "acme/api" automatically
+      When #12, whose unsigned commits on the fork of "stranger" carry its author's email, is opened on "acme/api"
+      Then no review starts
+      And #12 is listed as not reviewed, saying "stranger"
+
+    @mc
+    Scenario: Unsigned commits on a trusted person's fork are reviewed on their own
+      Given "code-review" watches "acme/api" automatically and trusts "custodian"
+      When #12, whose unsigned commits on the fork of "custodian" carry its author's email, is opened on "acme/api"
+      Then a review of #12 starts
+
+    @mc
+    Scenario: A commit an untrusted person signed on a branch of the repository is not reviewed on its own
+      Given "code-review" watches "acme/api" automatically
+      When #12, whose commits on a branch of "acme/api" were signed by "stranger", is opened on "acme/api"
       Then no review starts
       And #12 is listed as not reviewed, saying "supplied by stranger"
 
@@ -409,6 +456,18 @@ Feature: Agent code review
       And #12 is pushed again before "code-review" lists it
       When the user approves #12 at its head commit
       Then the review of #12 is failed saying "has new commits since you approved it. Look at them, then approve it again."
+      And no review sandbox was made
+      And no checkout of #12 is left
+      And the approval of #12 is taken back
+
+    @mc
+    Scenario: A pull request whose base was rewritten under the commit the user approved is not checked out
+      Given "code-review" watches "acme/api" automatically
+      And review sandboxes can run on this MC
+      And #12 by "stranger", who is not a member or collaborator, is opened on "acme/api"
+      And the base of #12 is rewritten before "code-review" lists it
+      When the user approves #12 at its head commit
+      Then the review of #12 is failed saying "has a new base since you approved it. Look at it, then approve it again."
       And no review sandbox was made
       And no checkout of #12 is left
       And the approval of #12 is taken back

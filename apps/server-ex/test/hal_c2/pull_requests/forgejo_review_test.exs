@@ -126,7 +126,15 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
           {200, [%{"user" => %{"login" => "stranger"}, "body" => "+1", "created_at" => @t1}]},
         "/api/v1/repos/acme/shop/issues/7/timeline" => {200, []},
         "/api/v1/repos/acme/shop/pulls/7/commits" =>
-          {200, [%{"committer" => %{"id" => 3, "login" => "agent"}}]},
+          {200,
+           [
+             %{
+               "committer" => %{"id" => 3, "login" => "agent"},
+               "commit" => %{
+                 "verification" => %{"verified" => true, "signer" => %{"username" => "agent"}}
+               }
+             }
+           ]},
         "/api/v1/users/agent" => {200, %{"id" => 3, "login" => "agent"}}
       },
       overrides
@@ -952,5 +960,129 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
         :error -> Application.delete_env(:hal_c2, key)
       end
     end)
+  end
+
+  # #2094: a commit's email names no one. One Forgejo did not verify is supplied by
+  # whoever can push to the head repository; one whose verified signer is neither its
+  # committer nor its author is someone unknown.
+  @unsigned [
+    %{
+      "committer" => %{"id" => 2, "login" => "maint"},
+      "commit" => %{"verification" => %{"verified" => false}}
+    },
+    %{"committer" => %{"id" => 2, "login" => "maint"}, "commit" => %{}}
+  ]
+
+  defp unsigned_trust(
+         tmp,
+         head_repo,
+         base_repo \\ %{"id" => 1, "owner" => %{"login" => "acme"}},
+         commits \\ @unsigned
+       ) do
+    {base, _} =
+      serve(
+        tmp,
+        routes("reviewer", %{
+          "/api/v1/repos/acme/shop/pulls/7" =>
+            {200,
+             pull(%{
+               "head" => %{"ref" => "fix-cart", "sha" => "abc123", "repo" => head_repo},
+               "base" => %{"ref" => "main", "sha" => "def456", "repo" => base_repo}
+             })},
+          "/api/v1/repos/acme/shop/pulls/7/commits" => {200, commits}
+        })
+      )
+
+    {:ok, trust} = Forgejo.trust(ctx(base), nil)
+    trust
+  end
+
+  test "unsigned Forgejo commits on a branch of the repository add no supplier",
+       %{tmp_dir: tmp} do
+    trust = unsigned_trust(tmp, %{"id" => 1, "owner" => %{"id" => 1, "login" => "acme"}})
+    assert trust["committers"] == []
+    assert trust["isCrossRepository"] == false
+  end
+
+  test "unsigned Forgejo commits on a fork are its owner's, never the email-linked committer",
+       %{tmp_dir: tmp} do
+    trust = unsigned_trust(tmp, %{"id" => 2, "owner" => %{"id" => 9, "login" => "stranger"}})
+
+    assert [%{"login" => "stranger", "id" => "9", "association" => "NONE"}] =
+             trust["committers"]
+  end
+
+  test "unsigned Forgejo commits on a collaborator's fork are the collaborator's",
+       %{tmp_dir: tmp} do
+    trust = unsigned_trust(tmp, %{"id" => 2, "owner" => %{"id" => 2, "login" => "maint"}})
+
+    assert [%{"login" => "maint", "id" => "2", "association" => "COLLABORATOR"}] =
+             trust["committers"]
+  end
+
+  test "an unsigned Forgejo head repository without an id is never the repository itself",
+       %{tmp_dir: tmp} do
+    trust =
+      unsigned_trust(tmp, %{"owner" => %{"id" => 9, "login" => "stranger"}}, %{
+        "owner" => %{"login" => "acme"}
+      })
+
+    assert [%{"login" => "stranger", "id" => "9"}] = trust["committers"]
+  end
+
+  test "unsigned Forgejo commits whose head repository is gone are no one's", %{tmp_dir: tmp} do
+    assert unsigned_trust(tmp, nil)["committers"] == [%{"login" => nil}]
+  end
+
+  # Forgejo verifies a commit its instance key signed whatever committer email it carries,
+  # and names no username for that signer: the email would name a member.
+  test "a verified Forgejo commit whose signer is unnamed is its fork owner's, not its committer's",
+       %{tmp_dir: tmp} do
+    signed_by_instance = [
+      %{
+        "committer" => %{"id" => 2, "login" => "maint"},
+        "commit" => %{
+          "verification" => %{
+            "verified" => true,
+            "signer" => %{"name" => "Forgejo", "email" => "noreply@forgejo.example"}
+          }
+        }
+      }
+    ]
+
+    trust =
+      unsigned_trust(
+        tmp,
+        %{"id" => 2, "owner" => %{"id" => 9, "login" => "stranger"}},
+        %{"id" => 1, "owner" => %{"login" => "acme"}},
+        signed_by_instance
+      )
+
+    assert [%{"login" => "stranger", "id" => "9"}] = trust["committers"]
+  end
+
+  test "a verified Forgejo signer who is neither committer nor author is no one",
+       %{tmp_dir: tmp} do
+    {base, _} =
+      serve(
+        tmp,
+        routes("reviewer", %{
+          "/api/v1/repos/acme/shop/pulls/7/commits" =>
+            {200,
+             [
+               %{
+                 "committer" => %{"id" => 2, "login" => "maint"},
+                 "commit" => %{
+                   "verification" => %{
+                     "verified" => true,
+                     "signer" => %{"username" => "stranger"}
+                   }
+                 }
+               }
+             ]}
+        })
+      )
+
+    assert {:ok, %{"committers" => [%{"login" => nil}]}} = Forgejo.trust(ctx(base), nil)
   end
 end

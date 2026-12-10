@@ -3291,12 +3291,18 @@ defmodule HalC2.CodeReviewPropTest do
   end
 
   # Who stands behind each pull request: octocat, a member while trusted, who also
-  # supplied its commits. Each trust read compares the base with the head too.
+  # supplied its commits unless a stranger did (`supply/1`). Each trust read compares the base with the head too.
   defp trust(world) do
     Enum.flat_map(@keys, fn key ->
       {repo, number} = @prs[key]
       head = sha(key, world.prs[key].head)
       author = account("User", "octocat")
+      stranger = account("User", "stranger")
+      supplied = world.prs[key].supplied
+      # Who supplied its commits, as GitHub shows it, varies with each edit: signed by
+      # its supplier, or unsigned and on a branch only its writers can push to (the
+      # author's) or on the stranger's fork (the stranger's).
+      unsigned = rem(world.prs[key].edits, 2) == 1
 
       [
         %{
@@ -3313,25 +3319,42 @@ defmodule HalC2.CodeReviewPropTest do
                 "pullRequest" => %{
                   "author" => author,
                   "authorAssociation" => if(world.prs[key].trusted, do: "MEMBER", else: "NONE"),
-                  "isCrossRepository" => false,
+                  "isCrossRepository" => unsigned and not supplied,
                   "headRefOid" => head,
                   "baseRefName" => "main",
                   "baseRef" => %{"target" => %{"oid" => git_main(repo)}},
-                  "headRepositoryOwner" => account("Organization", "acme"),
+                  "headRepositoryOwner" =>
+                    if(unsigned and not supplied,
+                      do: stranger,
+                      else: account("Organization", "acme")
+                    ),
                   "commits" => %{
                     "pageInfo" => %{"hasNextPage" => false},
                     "nodes" => [
-                      %{
-                        "commit" => %{
-                          "committer" => %{
-                            "user" =>
-                              if(world.prs[key].supplied,
-                                do: author,
-                                else: account("User", "stranger")
-                              )
+                      if unsigned do
+                        # No signature: its email links it to the author, which says
+                        # nothing; whoever can push the head supplied it.
+                        %{
+                          "commit" => %{
+                            "committer" => %{"user" => author},
+                            "author" => %{"user" => author},
+                            "signature" => nil
                           }
                         }
-                      }
+                      else
+                        signer = if supplied, do: author, else: stranger
+
+                        %{
+                          "commit" => %{
+                            "committer" => %{"user" => signer},
+                            "signature" => %{
+                              "isValid" => true,
+                              "wasSignedByGitHub" => false,
+                              "signer" => signer
+                            }
+                          }
+                        }
+                      end
                     ]
                   },
                   "comments" => %{"nodes" => comments(world.prs[key].comment, hubot(world))},

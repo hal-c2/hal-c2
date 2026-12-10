@@ -309,6 +309,11 @@ defmodule HalC2.PullRequests.GitHub do
           nodes { commit {
             committer { user { __typename login id } }
             author { user { __typename login id } }
+            signature {
+              isValid
+              wasSignedByGitHub
+              signer { __typename login id }
+            }
           } }
         }
         comments(last: 100) { nodes { author { #{@trust_actor} } authorAssociation body createdAt } }
@@ -2513,11 +2518,13 @@ defmodule HalC2.PullRequests.GitHub do
   commenter; `role` is the actor's permission on the repository (`admin`, `maintain`,
   `write`, `triage`, `read`), read for whoever last added `label`, last asked the
   viewer for a review, last force-pushed the head and supplied its commits, and nil
-  where GitHub would not say. `committers` are the distinct accounts GitHub links
-  to the head's commits as their committer — for a commit GitHub itself made
-  (`web-flow`, the update-branch button), the account it made it for — never Git's
-  own author or committer fields; a commit GitHub links to no account is an actor
-  with a nil `login`. `committersComplete` is false when the head has more commits
+  where GitHub would not say. `committers` are the distinct accounts that supplied
+  the head's commits, never by Git's own author or committer fields: a commit's
+  signer where GitHub verified a user's signature; for a commit GitHub signed itself
+  (`web-flow`, the update-branch button), the account it made it for; for any other,
+  whoever can push to the head repository: no one added on a branch of the
+  repository itself, whose writers alone can push there, and the owner of a fork. A
+  supplier GitHub links to no account (a gone fork) is an actor with a nil `login`. `committersComplete` is false when the head has more commits
   than one read holds. `pusher` is whoever last force-pushed the head, or nil; an
   actor with a nil `login` when the last hundred events may have left it out or its
   account is gone.
@@ -2581,7 +2588,7 @@ defmodule HalC2.PullRequests.GitHub do
           _ -> event_actors(ctx, pushed, author) || %{"login" => nil}
         end
 
-      {committers, complete} = trust_committers(ctx, pr["commits"], author)
+      {committers, complete} = trust_committers(ctx, pr["commits"], author, pr)
 
       # The merge-base the diff is taken from, as GitHub compares the base's tip
       # with the head: it moves only when the head is rebased onto the base or the
@@ -2646,24 +2653,25 @@ defmodule HalC2.PullRequests.GitHub do
   # of its own, and one past them keeps no role, which only keeps it untrusted.
   @committer_roles 10
 
-  # The distinct accounts that supplied the head's commits, as GitHub links them
-  # (`trust/2`), each with its standing in the repository, and whether every commit
-  # was read. No `commits` at all reads as none read.
-  defp trust_committers(ctx, %{"nodes" => nodes} = commits, author) when is_list(nodes) do
+  # The distinct accounts that supplied the head's commits (`supplier/2`), each with
+  # its standing in the repository, and whether every commit was read. No `commits`
+  # at all reads as none read.
+  defp trust_committers(ctx, %{"nodes" => nodes} = commits, author, pr) when is_list(nodes) do
     suppliers =
       nodes
       |> Enum.filter(&is_map/1)
-      |> Enum.map(&supplier(get_in(&1, ["commit"]) || %{}))
-      |> Enum.uniq_by(&account_key/1)
+      |> Enum.map(&supplier(get_in(&1, ["commit"]) || %{}, pr))
+      |> Enum.reject(&(&1 == :writers))
+      |> Enum.uniq_by(&supplier_key/1)
 
     committers =
       suppliers
       |> Enum.with_index()
       |> Enum.map(fn
-        {nil, _index} ->
+        {:unlinked, _index} ->
           %{"login" => nil}
 
-        {raw, index} ->
+        {{:account, raw}, index} ->
           case trust_actor(raw, nil) do
             nil -> %{"login" => nil}
             actor -> if index < @committer_roles, do: standing(actor, ctx, author), else: actor
@@ -2673,25 +2681,61 @@ defmodule HalC2.PullRequests.GitHub do
     {committers, get_in(commits, ["pageInfo", "hasNextPage"]) != true}
   end
 
-  defp trust_committers(_ctx, _commits, _author), do: {[], false}
+  defp trust_committers(_ctx, _commits, _author, _pr), do: {[], false}
 
-  # Who supplied one commit: the account GitHub links to its committer, or, for a
-  # commit GitHub made itself (`web-flow`), the account it links to its author, who
-  # had GitHub make it. Nil when it links the committer to no account: whoever
-  # GitHub links its author to did not commit it.
-  defp supplier(commit) do
-    committer = get_in(commit, ["committer", "user"])
+  # Who supplied one commit of `pr`'s head. Never an account linked solely by the
+  # commit's self-reported email, which anyone can forge:
+  # - signed with a user's key GitHub verified (`signature.signer`), that signer;
+  # - signed by GitHub itself (`signature.wasSignedByGitHub`), the authenticated
+  #   account GitHub made it for (`author.user` for `web-flow`, else `committer.user`),
+  #   or `:unlinked` when it links none, as a bot's never does (`GitActor.user` is a
+  #   `User`);
+  # - anything else, whoever can push to the head repository: on a branch of the
+  #   repository itself only its writers can, so `:writers`, which adds no supplier;
+  #   on a fork its owner, or `:unlinked` when the fork or its owner is gone.
+  defp supplier(commit, pr) do
+    sig = commit["signature"]
+    signer = is_map(sig) && sig["signer"]
 
     cond do
-      not is_map(committer) -> nil
-      same_login?(committer["login"], "web-flow") -> get_in(commit, ["author", "user"])
-      true -> committer
+      not match?(%{"isValid" => true}, sig) ->
+        pushers(pr)
+
+      is_map(signer) and not same_login?(signer["login"], "web-flow") ->
+        {:account, signer}
+
+      sig["wasSignedByGitHub"] == true ->
+        committer = get_in(commit, ["committer", "user"])
+
+        actor =
+          cond do
+            not is_map(committer) -> nil
+            same_login?(committer["login"], "web-flow") -> get_in(commit, ["author", "user"])
+            true -> committer
+          end
+
+        if is_map(actor), do: {:account, actor}, else: :unlinked
+
+      true ->
+        pushers(pr)
     end
   end
 
+  # Whoever can push to `pr`'s head repository, for a commit no signature vouches for.
+  defp pushers(%{"isCrossRepository" => false}), do: :writers
+
+  defp pushers(pr) do
+    case pr["headRepositoryOwner"] do
+      %{"login" => login} = owner when is_binary(login) -> {:account, owner}
+      _ -> :unlinked
+    end
+  end
+
+  defp supplier_key(:unlinked), do: :unlinked
+  defp supplier_key({:account, raw}), do: {:account, account_key(raw)}
+
   # One account, told apart from another that shares its login: its kind and its
   # immutable id where GitHub gave one, else its login.
-  defp account_key(nil), do: nil
   defp account_key(raw), do: {raw["__typename"], raw["id"] || String.downcase(raw["login"] || "")}
 
   # The same account as `author`, by id where both have one, else by kind and login.

@@ -59,3 +59,31 @@ Feature: Agent code review on Forgejo
     Given Forgejo pull request #7 is opened by "stranger", who is no collaborator of "acme/shop"
     When the user asks for a review of Forgejo pull request #7
     Then the user is told to approve Forgejo pull request #7 on the Reviews page first
+
+  # A commit's email names no one. A commit Forgejo verified the signature of is its
+  # signer's; any other is supplied by whoever can push to the head repository.
+  @mc
+  Scenario: Unsigned commits on a branch of the repository by a collaborator are reviewed
+    Given the commits of Forgejo pull request #7 are unsigned, on a branch of "acme/shop"
+    When the user asks for a review of Forgejo pull request #7
+    Then its thread works in a checkout of the head of Forgejo pull request #7
+
+  @mc
+  Scenario: Unsigned commits on a stranger's fork wait for the user, naming the fork's owner
+    Given the commits of Forgejo pull request #7 are unsigned, on the fork of "stranger"
+    When the user asks for a review of Forgejo pull request #7
+    Then the user is told to approve Forgejo pull request #7 on the Reviews page first
+    And Forgejo pull request #7 is listed as not reviewed, saying "stranger"
+
+  @mc
+  Scenario: Unsigned commits on a collaborator's fork are reviewed
+    Given the commits of Forgejo pull request #7 are unsigned, on the fork of "maint"
+    When the user asks for a review of Forgejo pull request #7
+    Then its thread works in a checkout of the head of Forgejo pull request #7
+
+  @mc
+  Scenario: A commit someone untrusted signed on a branch of the repository waits for the user
+    Given the commits of Forgejo pull request #7 on a branch of "acme/shop" were signed by "stranger"
+    When the user asks for a review of Forgejo pull request #7
+    Then the user is told to approve Forgejo pull request #7 on the Reviews page first
+    And Forgejo pull request #7 is listed as not reviewed, saying "supplied by stranger"

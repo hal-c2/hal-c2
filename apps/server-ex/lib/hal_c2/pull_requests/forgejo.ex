@@ -513,9 +513,11 @@ defmodule HalC2.PullRequests.Forgejo do
   actor's `association` is `OWNER` for the repository's owner, `COLLABORATOR` for one
   of its collaborators and `NONE` otherwise; Forgejo has no bots or mannequins, so
   every actor is a user, its `id` the account's immutable numeric id as a string and
-  its `type` `"User"`. `committers` are the distinct accounts Forgejo links to the
-  head's commits as their committer (all of them: `committersComplete` is true, and
-  a read that cannot finish is an error); Forgejo's timeline names no force-pusher,
+  its `type` `"User"`. `committers` are the distinct accounts that supplied the
+  head's commits (all of them: `committersComplete` is true, and a read that cannot
+  finish is an error): a commit's signer where Forgejo verified its signature, else
+  whoever can push to the head repository, no one added on a branch of the
+  repository itself and the owner of a fork; Forgejo's timeline names no force-pusher,
   so `pusher` is nil. `mergeBase` is the merge-base Forgejo keeps for the pull
   request, which it updates as the head or the base moves. `labeled` is whoever last added `label` and `requested`
   whoever last asked the signed-in account for a review, from the pull request's
@@ -574,10 +576,28 @@ defmodule HalC2.PullRequests.Forgejo do
       head_repo = get_in(pull, ["head", "repo"])
       base_repo = get_in(pull, ["base", "repo"])
 
+      # Whoever can push to the head repository, for a commit no signature vouches
+      # for: no one added on a branch of the repository itself, which only its
+      # writers can push to; the owner of a fork; someone unknown when the fork or
+      # its owner is gone.
+      pushers =
+        cond do
+          is_map(head_repo) and is_map(base_repo) and head_repo["id"] != nil and
+              head_repo["id"] == base_repo["id"] ->
+            :writers
+
+          actor = is_map(head_repo) && as_actor.(head_repo["owner"]) ->
+            actor
+
+          true ->
+            %{"login" => nil}
+        end
+
       committers =
         commits
-        |> Enum.map(&(as_actor.(&1["committer"]) || %{"login" => nil}))
-        |> Enum.uniq_by(&(&1["id"] || &1["login"]))
+        |> Enum.map(&supplier(&1, as_actor, pushers))
+        |> Enum.reject(&(&1 == :writers))
+        |> Enum.uniq_by(&committer_key/1)
 
       {:ok,
        %{
@@ -608,6 +628,34 @@ defmodule HalC2.PullRequests.Forgejo do
        }}
     end
   end
+
+  # Who supplied one Forgejo commit. Where Forgejo verified its signature
+  # (`commit.verification.verified`) and `verification.signer.username` names the
+  # signing account, that signer, matched against the committer (or author) user object
+  # for its immutable id; a signer neither is stays unknown. Any other commit, a verified
+  # one whose signer is unnamed included, is `pushers'`: Forgejo verifies a commit its
+  # instance key signed whatever committer email it carries, and the API names no
+  # username for that signer (nor, on Gitea, for any), so an email never names one.
+  defp supplier(commit, as_actor, pushers) when is_map(commit) do
+    with %{"verified" => true} = verification <- get_in(commit, ["commit", "verification"]),
+         signer when is_binary(signer) <- trimmed(get_in(verification, ["signer", "username"])) do
+      committer = as_actor.(commit["committer"])
+      author = as_actor.(commit["author"])
+
+      cond do
+        committer && down(committer["login"] || "") == down(signer) -> committer
+        author && down(author["login"] || "") == down(signer) -> author
+        true -> %{"login" => nil}
+      end
+    else
+      _unsigned_or_unnamed -> pushers
+    end
+  end
+
+  defp supplier(_commit, _as_actor, pushers), do: pushers
+
+  defp committer_key(%{"id" => id}) when is_binary(id), do: {:id, id}
+  defp committer_key(%{"login" => login}), do: {:login, login}
 
   # The newest matching timeline event's actor with its `createdAt`; the others at
   # that second by someone else are `tied`, as GitHub's are. Nil when none matches.

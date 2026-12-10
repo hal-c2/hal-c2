@@ -68,18 +68,28 @@ which of them the new commits address instead of raising them again.
 
 Only pull requests from people the repository trusts are reviewed on their own:
 its owners, members and collaborators, and the logins you list under **Trusted
-logins**. A login trusts a user of that name; to trust a bot, enter its
-`name[bot]` login. Each trusted login is bound to the account that holds it when HAL-C2
-first reads it: the account keeps the trust if it is renamed, and whoever later
-takes its old login does not. Until HAL-C2 has read which account holds it, a
-trusted login trusts nobody; each server binds it on its own, and switching the
-host binds every login afresh. The settings page warns while a trusted login is
-held by another account than the one it is bound to, until the login is that
-account's again or nobody's, and while a trusted login names no account, until
-an account takes it and the login binds to that one. Who supplied the head
-counts too: a pull request with a commit supplied by someone the repository does
-not trust, or by no account the host can name, is treated like one from a
-stranger, whoever opened it. On GitHub so is one last force-pushed by someone
+logins**. A bot login matches with or without `[bot]`: a bare login binds a user
+when one holds that name, or the `name[bot]` bot when no user does, and an
+explicit `name[bot]` login binds only a bot. Each trusted login is bound to the
+account that holds it when HAL-C2 first reads it: the account keeps the trust if
+it is renamed, and whoever later takes its old login does not. Until HAL-C2 has
+read which account holds it, a trusted login trusts nobody — and if the host
+could not be checked, both the settings page and any blocked review say why; each
+server binds it on its own, and switching the host binds every login afresh. The
+settings page also warns while a trusted login is held by another account than
+the one it is bound to, until the login is that account's again or nobody's, and
+while a trusted login names no account, until an account takes it and the login
+binds to that one. Who supplied the head counts too, and a commit's email never
+says who that is, as anyone can set it. A commit the host verified the signature
+of counts as its signer's. On Forgejo the signer must be the commit's author or
+committer: a commit someone else signed has no known supplier, so its review
+waits even when you trust the signer, and a verified commit whose signer Forgejo
+does not name counts as unsigned. On GitHub a commit GitHub signed for a bot,
+such as Dependabot, has no known supplier either. Any other commit counts as whoever can push to the
+branch: on a branch of the repository itself only people with write access can,
+so it adds no one; on a fork, its owner. A pull request with a commit supplied by
+someone the repository does not trust, or by a fork that is gone, is treated like
+one from a stranger, whoever opened it. On GitHub so is one last force-pushed by someone
 untrusted, or by an account that is gone; Forgejo does not say who force-pushed.
 A pull request from anyone else, or one whose commits come from
 someone else's fork, waits on the **Reviews** page, which says why. **Approve

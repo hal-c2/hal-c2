@@ -2197,30 +2197,247 @@ defmodule HalC2.CodeReviewTest do
     assert %{"id" => "id-hubot"} = Enum.find(accounts, &(&1["entered"] == "hubot[bot]"))
   end
 
-  # A bare login trusts only a user of that name; a bot is trusted by its `name[bot]`.
-  test "a bare trusted login a bot holds trusts nobody, and is flagged", context do
-    save_settings(%{"trustedLogins" => ["hubot"]})
+  # #2095: a configured bot login matches with or without `[bot]` — trying bare
+  # first so a user wins when present, then falling back to `name[bot]`.
+  test "a bare trusted login binds a bot when no user of that name exists", context do
+    bot_rules = [
+      %{
+        "args" => ["users/dependabot%5Bbot%5D"],
+        "stdout" => %{
+          "login" => "dependabot[bot]",
+          "node_id" => "id-dependabot",
+          "type" => "Bot"
+        }
+      },
+      %{
+        "args" => ["users/dependabot"],
+        "stderr" => "gh: Not Found (HTTP 404)\n",
+        "exit" => 1
+      }
+    ]
+
+    rules!(context, head: 1, account_rules: bot_rules)
+    save_settings(%{"trustedLogins" => ["dependabot"]})
     refresh()
 
-    {:ok,
-     %{
-       "trustedAccounts" => [],
-       "trustedWarnings" => [%{"login" => "hubot", "message" => message}]
-     }} = call("settings", %{})
-
-    assert message =~ "is a bot's"
-    assert message =~ "hubot[bot]"
+    assert {:ok,
+            %{
+              "trustedAccounts" => [
+                %{
+                  "entered" => "dependabot",
+                  "login" => "dependabot[bot]",
+                  "id" => "id-dependabot",
+                  "type" => "Bot"
+                }
+              ],
+              "trustedWarnings" => []
+            }} = call("settings", %{})
 
     comment = %{
-      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-hubot"},
+      "author" => %{"__typename" => "Bot", "login" => "dependabot", "id" => "id-dependabot"},
       "authorAssociation" => "NONE",
       "body" => "/review",
       "createdAt" => "2026-09-01T00:00:00Z"
     }
 
-    rules!(context, head: 1, comments: [comment], updated: "2026-09-05T00:00:00Z")
+    rules!(context,
+      head: 1,
+      account_rules: bot_rules,
+      comments: [comment],
+      updated: "2026-09-05T00:00:00Z"
+    )
+
+    refresh()
+    assert %{"status" => status} = review()
+    assert status in ~w(queued running)
+  end
+
+  test "a trusted login whose account comes back without an id resolves to none", context do
+    no_ids = [
+      %{
+        "args" => ["users/hubot%5Bbot%5D"],
+        "stdout" => %{"login" => "hubot[bot]", "type" => "Bot"}
+      },
+      %{"args" => ["users/octocat"], "stdout" => %{"login" => "octocat", "type" => "User"}},
+      %{
+        "args" => ["users/octocat%5Bbot%5D"],
+        "stderr" => "gh: Not Found (HTTP 404)\n",
+        "exit" => 1
+      }
+    ]
+
+    rules!(context, head: 1, account_rules: no_ids)
+    save_settings(%{"trustedLogins" => ["hubot[bot]", "octocat"]})
+    refresh()
+
+    assert {:ok, %{"trustedAccounts" => accounts}} = call("settings", %{})
+    refute Enum.any?(accounts, &is_binary(&1["id"])), inspect(accounts)
+  end
+
+  test "a bare trusted login prefers a user of that name over a bot", context do
+    both_rules = [
+      %{
+        "args" => ["users/hubot%5Bbot%5D"],
+        "stdout" => %{"login" => "hubot[bot]", "node_id" => "id-hubot-bot", "type" => "Bot"}
+      },
+      %{
+        "args" => ["users/hubot"],
+        "stdout" => %{"login" => "hubot", "node_id" => "id-hubot-user", "type" => "User"}
+      }
+    ]
+
+    rules!(context, head: 1, account_rules: both_rules)
+    save_settings(%{"trustedLogins" => ["hubot"]})
+    refresh()
+
+    assert {:ok,
+            %{
+              "trustedAccounts" => [
+                %{"entered" => "hubot", "id" => "id-hubot-user", "type" => "User"}
+              ],
+              "trustedWarnings" => []
+            }} = call("settings", %{})
+
+    comment = %{
+      "author" => %{"__typename" => "Bot", "login" => "hubot", "id" => "id-hubot-bot"},
+      "authorAssociation" => "NONE",
+      "body" => "/review",
+      "createdAt" => "2026-09-01T00:00:00Z"
+    }
+
+    rules!(context,
+      head: 1,
+      account_rules: both_rules,
+      comments: [comment],
+      updated: "2026-09-05T00:00:00Z"
+    )
+
     refresh()
     assert %{"status" => "ready"} = review()
+  end
+
+  # #2095: when the forge's users endpoint errors, a trusted login fails closed
+  # visibly in both Settings and blocked reviews, then binds once the endpoint recovers.
+  test "a trusted login that cannot be checked fails closed with a visible reason", context do
+    err_rules = [
+      %{
+        "args" => ["users/octocat"],
+        "stderr" => "gh: Internal Server Error (HTTP 500)\n",
+        "exit" => 1
+      }
+    ]
+
+    rules!(context, head: 1, association: "NONE", account_rules: err_rules)
+    save_settings(%{"activation" => "automatic", "trustedLogins" => ["octocat"]})
+    refresh()
+
+    assert {:ok,
+            %{
+              "trustedAccounts" => [],
+              "trustedWarnings" => [%{"login" => "octocat", "message" => warning}]
+            }} = call("settings", %{})
+
+    assert warning =~ "could not be checked"
+    assert warning =~ "500"
+
+    assert %{"status" => "ready", "untrusted" => why} = review()
+    assert why =~ "could not be checked"
+
+    # Once the users endpoint answers again, it binds, clears the warning, and reviews.
+    rules!(context, head: 1, association: "NONE")
+    refresh()
+
+    assert {:ok,
+            %{
+              "trustedAccounts" => [%{"entered" => "octocat", "id" => "id-octocat"}],
+              "trustedWarnings" => []
+            }} = call("settings", %{})
+
+    assert %{"status" => status} = review()
+    assert status in ~w(queued running)
+  end
+
+  # #2094: a commit's email names no one. One no signature vouches for is supplied by
+  # whoever can push to the head repository: on a branch of the repository itself,
+  # only its writers, so it adds no one.
+  test "an unsigned commit on a branch of the repository is reviewed on its own", context do
+    member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    rules!(context, head: 1, committers: [{:unsigned, member}])
+    save_settings(%{"activation" => "automatic"})
+    refresh()
+
+    assert %{"status" => status} = review()
+    assert status in ~w(queued running)
+  end
+
+  test "unsigned commits on a stranger's fork carrying a member's email are not trusted",
+       context do
+    member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    stranger = %{"__typename" => "User", "login" => "stranger", "id" => "id-stranger"}
+    rules!(context, head: 1, committers: [{:unsigned, member}], cross: true, head_owner: stranger)
+    save_settings(%{"activation" => "automatic"})
+    refresh()
+
+    assert %{"status" => "ready", "untrusted" => why} = review()
+    assert why =~ "stranger"
+  end
+
+  test "unsigned commits on the fork of someone with write access are reviewed", context do
+    member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    custodian = %{"__typename" => "User", "login" => "custodian", "id" => "id-custodian"}
+
+    rules!(context,
+      head: 1,
+      committers: [{:unsigned, member}],
+      cross: true,
+      head_owner: custodian,
+      permissions: [{"custodian", %{"role_name" => "write", "permission" => "write"}}]
+    )
+
+    save_settings(%{"activation" => "automatic"})
+    refresh()
+
+    assert %{"status" => status} = review()
+    assert status in ~w(queued running)
+  end
+
+  # A fork's owner the user trusts by login, whose lookup failed, is no one trusted
+  # yet: the blocked review says why, as one opened by that login would.
+  test "a fork whose trusted owner cannot be checked says why it waits", context do
+    member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    forker = %{"__typename" => "User", "login" => "forker", "id" => "id-forker"}
+
+    err_rules = [
+      %{
+        "args" => ["users/forker"],
+        "stderr" => "gh: Internal Server Error (HTTP 500)\n",
+        "exit" => 1
+      }
+    ]
+
+    rules!(context,
+      head: 1,
+      committers: [{:unsigned, member}],
+      cross: true,
+      head_owner: forker,
+      account_rules: err_rules
+    )
+
+    save_settings(%{"activation" => "automatic", "trustedLogins" => ["forker"]})
+    refresh()
+
+    assert %{"status" => "ready", "untrusted" => why} = review()
+    assert why =~ "Its commits come from forker"
+    assert why =~ "Trusted login forker could not be checked"
+  end
+
+  test "unsigned commits on a fork that is gone are not trusted", context do
+    member = %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"}
+    rules!(context, head: 1, committers: [{:unsigned, member}], cross: true, head_owner: nil)
+    save_settings(%{"activation" => "automatic"})
+    refresh()
+
+    assert %{"status" => "ready", "untrusted" => _} = review()
   end
 
   # A look that began before a login went off the trusted ones and back on read
@@ -5173,12 +5390,37 @@ defmodule HalC2.CodeReviewTest do
 
     committers =
       Enum.map(opts[:committers] || [author], fn
-        %{} = actor -> %{"commit" => %{"committer" => %{"user" => actor}}}
-        nil -> %{"commit" => %{"committer" => %{"user" => nil}}}
+        {:unsigned, %{} = actor} ->
+          %{"commit" => %{"committer" => %{"user" => actor}, "author" => %{"user" => actor}}}
+
+        %{} = actor ->
+          %{
+            "commit" => %{
+              "committer" => %{"user" => actor},
+              "signature" => %{
+                "isValid" => true,
+                "wasSignedByGitHub" => false,
+                "signer" => actor
+              }
+            }
+          }
+
+        nil ->
+          %{
+            "commit" => %{
+              "committer" => %{"user" => nil},
+              "signature" => %{
+                "isValid" => true,
+                "wasSignedByGitHub" => true,
+                "signer" => nil
+              }
+            }
+          }
       end)
 
     rules =
-      accounts ++
+      List.wrap(opts[:account_rules]) ++
+        accounts ++
         [
           # `merge_base: :unread`: GitHub would not compare the base with the head.
           if merge_base == :unread do
@@ -5206,15 +5448,16 @@ defmodule HalC2.CodeReviewTest do
                   "pullRequest" => %{
                     "author" => author,
                     "authorAssociation" => opts[:association] || "MEMBER",
-                    "isCrossRepository" => false,
+                    "isCrossRepository" => opts[:cross] == true,
                     "headRefOid" => context.shas[opts[:head]],
                     "baseRefName" => opts[:base] || "main",
                     "baseRef" => %{"target" => %{"oid" => base_sha}},
-                    "headRepositoryOwner" => %{
-                      "__typename" => "Organization",
-                      "login" => "acme",
-                      "id" => "id-acme"
-                    },
+                    "headRepositoryOwner" =>
+                      Keyword.get(opts, :head_owner, %{
+                        "__typename" => "Organization",
+                        "login" => "acme",
+                        "id" => "id-acme"
+                      }),
                     "commits" => %{
                       "pageInfo" => %{"hasNextPage" => opts[:commits_paged] == true},
                       "nodes" => committers
