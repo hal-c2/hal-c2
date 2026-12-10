@@ -7,13 +7,16 @@ defmodule HalC2.PullRequestLinksPropTest do
   (`HalC2.PullRequests.Opened.link/3`, from the turn writer and discovery, and the same
   link sent on a stale read of the thread), a finished task's child handing a link over
   (`HalC2.Orchestration.Delegation`: the caller's automatic link, the child's tombstone),
-  and a restart of the streams.
+  the caller's link rolled back when the child turned busy before its unlink (no
+  tombstone, and only while the link is the one the handover wrote), and a restart of
+  the streams.
 
   The model keeps each pull request as shown with the source it was linked by, as a
   tombstone, or absent. A link of one already there changes nothing; unlinking one
   the thread created leaves a tombstone, which only the user or an agent bring back;
   the MC never links one the thread carries, tombstones included, and a link handed
-  over always leaves a tombstone. After every command
+  over always leaves a tombstone. A link says whether it wrote one; a rollback drops a
+  shown link outright, but never a tombstone or a link written since. After every command
   the test compares the thread's links with the model and checks that a command the
   model says changes nothing appended no event.
   """
@@ -79,6 +82,7 @@ defmodule HalC2.PullRequestLinksPropTest do
       {2, {:call, __MODULE__, :found_late, [n]}},
       {2, {:call, __MODULE__, :handed_in, [n, oneof(@sources)]}},
       {2, {:call, __MODULE__, :hand_over, [n]}},
+      {2, {:call, __MODULE__, :roll_back, [n, boolean()]}},
       {1, {:call, __MODULE__, :restart, []}}
     ])
   end
@@ -114,6 +118,14 @@ defmodule HalC2.PullRequestLinksPropTest do
     end
   end
 
+  # `current?`: the rollback names the link's linkedAt as it is now, else an older one.
+  def next_state(links, _result, {:call, _, :roll_back, [n, current?]}) do
+    case links[n] do
+      {:shown, _} when current? -> Map.delete(links, n)
+      _ -> links
+    end
+  end
+
   def next_state(links, _result, {:call, _, :restart, []}), do: links
 
   def postcondition(before, call, {reply, seq_before, seq_after, actual}) do
@@ -121,8 +133,15 @@ defmodule HalC2.PullRequestLinksPropTest do
     unchanged? = expected == before and not match?({:call, _, :restart, _}, call)
 
     match?({:ok, _}, reply) and actual == expected and
-      (not unchanged? or seq_after == seq_before)
+      (not unchanged? or seq_after == seq_before) and linked_reply?(call, reply, not unchanged?)
   end
+
+  # A link's reply says whether it wrote one, and when, which a handover rolls back by.
+  defp linked_reply?({:call, _, fun, _}, {:ok, reply}, changed?)
+       when fun in [:link, :found_late, :handed_in],
+       do: reply["linked"] == changed? and (not changed? or is_binary(reply["linkedAt"]))
+
+  defp linked_reply?(_call, _reply, _changed?), do: true
 
   # --- the real side ----------------------------------------------------------------
 
@@ -183,6 +202,24 @@ defmodule HalC2.PullRequestLinksPropTest do
     end)
   end
 
+  # What `Delegation.hand_over/3` sends the caller when the child turned busy.
+  def roll_back(n, current?) do
+    linked_at =
+      if current?,
+        do: Enum.find_value(thread_links(), &(&1["number"] == n && &1["linkedAt"])),
+        else: "1970-01-01T00:00:00.000Z"
+
+    observe(fn ->
+      Orchestration.dispatch(
+        Map.merge(key(n), %{
+          "type" => "thread.pull-request.unlink",
+          "tombstone" => false,
+          "expectedLinkedAt" => linked_at
+        })
+      )
+    end)
+  end
+
   def restart do
     observe(fn ->
       HalC2.Prop.restart_service(HalC2.Streams)
@@ -199,10 +236,11 @@ defmodule HalC2.PullRequestLinksPropTest do
 
   defp seq, do: HalC2.Streams.state(@thread).seq
 
-  defp links do
-    thread = StreamState.get(HalC2.Streams.state(@thread), "thread")[@thread]
+  defp thread_links,
+    do: Links.of(StreamState.get(HalC2.Streams.state(@thread), "thread")[@thread])
 
-    Map.new(Links.of(thread), fn link ->
+  defp links do
+    Map.new(thread_links(), fn link ->
       {link["number"],
        if(link["source"] == "stack-dismissed", do: :tombstone, else: {:shown, link["source"]})}
     end)
