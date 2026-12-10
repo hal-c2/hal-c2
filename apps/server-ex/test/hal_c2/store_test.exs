@@ -580,6 +580,34 @@ defmodule HalC2.StoreTest do
     end
   end
 
+  # Review of #2184: a snapshot `StreamState.load/3` could not write still counted
+  # the stream as rebuilt once its sidebar row was stored.
+  @tag capture_log: true
+  test "the doctor leaves out a stream whose snapshot a write refuses", %{path: path} do
+    assert {:ok, 1} = Store.append([{:thread, "t1", [change("t1")]}])
+    {:ok, db} = Sqlite3.open(path)
+    on_exit(fn -> Sqlite3.close(db) end)
+
+    :ok =
+      Sqlite3.execute(
+        db,
+        "CREATE TRIGGER refuse_snapshot BEFORE INSERT ON hot_snapshots BEGIN SELECT RAISE(ABORT, 'database is locked'); END"
+      )
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert HalC2.Projection.Check.rebuild(Store, ["t1"]) == []
+      end)
+
+    assert log =~ "projections of t1 not rebuilt: its snapshot was not written"
+    assert Store.list_shell(path) == []
+
+    :ok = Sqlite3.execute(db, "DROP TRIGGER refuse_snapshot")
+    assert HalC2.Projection.Check.rebuild(Store, ["t1"]) == ["t1"]
+    assert {_, _} = Store.get_snapshot(path, "t1")
+    assert [{"t1", "thread", %{"id" => "t1"}}] = Store.list_shell(path)
+  end
+
   defp set_busy_timeout(store, ms) do
     :sys.replace_state(store, fn state ->
       :ok = Sqlite3.execute(state.db, "PRAGMA busy_timeout = #{ms}")

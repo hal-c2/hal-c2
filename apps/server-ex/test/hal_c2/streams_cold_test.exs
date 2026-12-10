@@ -680,6 +680,9 @@ defmodule HalC2.StreamsColdTest do
 
   describe "write lock outlasting store retries" do
     setup do
+      # Without the service `Migrations.turn/0` answers at once, and a held turn
+      # would hold no migrator back.
+      start_supervised!(Streams.Migrations)
       store = Process.whereis(Store)
       set_busy_timeout(store, 10)
       on_exit(fn -> if Process.alive?(store), do: set_busy_timeout(store, 5_000) end)

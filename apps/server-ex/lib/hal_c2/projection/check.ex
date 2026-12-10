@@ -131,9 +131,12 @@ defmodule HalC2.Projection.Check do
 
   # A stream a lock that outlasts the Store's retry refuses is left out of those
   # rebuilt: the next rebuild, or the sidebar's own look for missing rows, takes it.
+  # `StreamState.load/3` keeps going when its snapshot is refused, so whether it
+  # was written is read back here.
   defp rebuilt?(store, path, id) do
     with :ok <- Store.drop_projections(store, id),
          state = StreamState.load(path, id, store: store, max_legacy: :infinity),
+         :ok <- snapshot_written(path, id, state),
          :ok <- put_row(store, path, id, state) do
       true
     else
@@ -142,6 +145,11 @@ defmodule HalC2.Projection.Check do
         false
     end
   end
+
+  defp snapshot_written(_path, _id, %{seq: 0}), do: :ok
+
+  defp snapshot_written(path, id, _state),
+    do: if(Store.get_snapshot(path, id), do: :ok, else: {:error, "its snapshot was not written"})
 
   defp put_row(store, path, id, state) do
     with {kind, _} = row <- Projection.row(path, id, state),
