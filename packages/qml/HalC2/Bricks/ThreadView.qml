@@ -65,16 +65,45 @@ Item {
             external: external === true
         })
 
-    // Web addresses leave the app; anything else is a path in the project.
+    // Web and mail leave the app, hal-c2: and /settings/... stay in it, and
+    // local file:/// or project paths open in the files panel; remote
+    // file://host/... URLs, bare #fragments, and unknown schemes are not files.
     function openLink(link, external) {
-        if (/^(https?|mailto):/i.test(link)) {
-            view.openExternally(link, external);
+        const trimmed = String(link ?? "").trim();
+        if (trimmed.length === 0 || trimmed.startsWith("#"))
+            return;
+        if (/^(https?|mailto):/i.test(trimmed)) {
+            view.openExternally(trimmed, external);
             return;
         }
-        let path = link.replace(/^file:\/\//i, "");
+        if (/^hal-c2:/i.test(trimmed)) {
+            Shell.dispatch("link.open", {
+                url: trimmed
+            });
+            return;
+        }
+        if (/^\/settings(\/|$|[?#])/.test(trimmed)) {
+            Shell.dispatch("settings.navigate", {
+                to: trimmed.replace(/[?#].*$/, "")
+            });
+            return;
+        }
+        let path = trimmed;
+        if (/^file:/i.test(trimmed)) {
+            if (!/^file:\/\/(\/|localhost\/)/i.test(trimmed))
+                return;
+            path = trimmed.replace(/^file:\/\/(?:localhost)?/i, "");
+        } else if (/^[a-zA-Z][a-zA-Z0-9+.-]+:/.test(trimmed)) {
+            return;
+        }
         // "src/cart.ts#L12" and "src/cart.ts:12:3" name the file and its line.
         const line = /#L(\d+)/.exec(path) ?? /:(\d+)(:\d+)?$/.exec(path);
-        path = decodeURIComponent(path.replace(/#.*$/, "").replace(/(:\d+)+$/, ""));
+        const rawPath = path.replace(/#.*$/, "").replace(/(:\d+)+$/, "");
+        try {
+            path = decodeURIComponent(rawPath);
+        } catch (_) {
+            path = rawPath;
+        }
         if (path.length === 0)
             return;
         const options = {

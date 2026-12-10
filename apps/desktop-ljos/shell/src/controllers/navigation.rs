@@ -170,6 +170,9 @@ pub struct Navigation {
     tab_environments: Vec<String>,
     /// The palette entries of the pages, by command.
     page_commands: Vec<String>,
+    /// True in split tablet layout: choosing another thread beside the list
+    /// swaps the thread in place instead of stacking threads on `back_stack`.
+    replace_threads: bool,
 }
 
 impl Controller for Navigation {
@@ -205,6 +208,7 @@ impl Controller for Navigation {
             tab: THREADS_TAB.into(),
             tab_environments: Vec::new(),
             page_commands: Vec::new(),
+            replace_threads: false,
         }
     }
 
@@ -353,6 +357,12 @@ impl Navigation {
         &self.tab
     }
 
+    /// In split tablet layout, switching from one thread to another replaces
+    /// the detail pane instead of stacking previous threads onto `back_stack`.
+    pub fn set_replace_threads(&mut self, replace: bool) {
+        self.replace_threads = replace;
+    }
+
     pub fn open(&mut self, engine: &Engine, route: Route) {
         self.go(engine, route, false);
     }
@@ -466,13 +476,15 @@ impl Navigation {
             (&route, &self.route),
             (Route::Settings(_), Route::Settings(_))
         );
+        let thread_to_thread = self.replace_threads
+            && matches!((&route, &self.route), (Route::Thread(_), Route::Thread(_)));
         // Home is on the way somewhere: back should not return to it, and
         // landing from it keeps where back left.
         let passes_through = self.route == Route::Home;
         if !replace && !passes_through {
             self.forward_stack.clear();
         }
-        if !replace && !settings_to_settings && !passes_through {
+        if !replace && !settings_to_settings && !thread_to_thread && !passes_through {
             let from = self.route.clone();
             self.back_stack.retain(|r| *r != from);
             self.back_stack.push(from);

@@ -3895,6 +3895,16 @@ timeline/markdown.feature: A code block is coloured only when its fence names a 
 timeline/markdown.feature: A code block is coloured only when its fence names a language [ts, coloured as TypeScript]
 timeline/markdown.feature: A code block is shown as code while it is written
 timeline/markdown.feature: A code block still being written keeps the colours of its finished lines
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [#install, not a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [/Users/me/shop/src/cart.ts, a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [/etc/hosts, a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [/settings/profile, not a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [C:\work\shop\src\cart.ts, a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [Makefile, a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [file:///work/shop/src/cart.ts#L9, a file link to line 9]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [file://build-box/share/out.log, not a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [https://example.com/cart.ts, not a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [mailto:dev@example.com, not a file link]
 timeline/markdown.feature: A link to a script is not a link
 timeline/markdown.feature: A linked image opens as a preview
 timeline/markdown.feature: A reply being written keeps what is already shown

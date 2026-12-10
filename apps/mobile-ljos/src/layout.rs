@@ -13,6 +13,7 @@
 
 use hal_c2_shell::controller::{self, Controller, Init};
 use hal_c2_shell::controllers::drafts::DraftController;
+use hal_c2_shell::controllers::navigation::Navigation;
 use hal_c2_shell::controllers::space::Space;
 use hal_c2_shell::controllers::terminals::Terminals;
 use hal_c2_shell::json::Json;
@@ -62,5 +63,8 @@ fn apply(engine: &Engine, desktop: bool) {
     });
     controller::with::<Terminals, _>(engine, |terminals, engine| {
         terminals.set_single_screen(engine, !desktop);
+    });
+    controller::with::<Navigation, _>(engine, |navigation, _| {
+        navigation.set_replace_threads(desktop);
     });
 }

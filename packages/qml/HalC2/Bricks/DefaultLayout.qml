@@ -24,6 +24,10 @@ Item {
     // is turned off (`ShellWindow.connectionNotice`), so the two never both
     // show; a root that places the notice itself (the phone) turns this off too.
     property bool connectionNotice: !window.connectionNotice
+    // Whether the split thread list stays visible beside Settings (true on a
+    // tablet so choosing a thread in the sidebar leaves Settings directly;
+    // false on desktop, where Settings takes the full window).
+    property bool keepSidebarInSettings: false
     // A page an MC plugin added is showing: it takes the place of everything
     // right of the sidebar.
     readonly property bool pluginTab: (window.route?.tab ?? "threads") !== "threads" && !window.settingsActive
@@ -122,7 +126,7 @@ Item {
                 columns: sidebarExtension.active && layout.window.width >= 1100 ? 2 : 1
                 rowSpacing: 0
                 columnSpacing: 0
-                visible: !layout.window.settingsActive && !layout.window.sidebarCollapsed
+                visible: (!layout.window.settingsActive || layout.keepSidebarInSettings) && !layout.window.sidebarCollapsed
 
                 Sidebar {
                     id: sidebarView

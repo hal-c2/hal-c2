@@ -296,17 +296,27 @@ pub fn register(steps: &mut Steps) {
     });
 
     // Copying.
-    steps.step("the user copies the contents", |world, _, _| {
+    steps.step("the user copies the (contents|path)", |world, c, _| {
         let brick = show_panel(world)?;
         wait_ready(world)?;
         world.set_clipboard("");
-        brick.click(world, "fileCopy")?;
+        let button = if c[0] == "path" {
+            "fileCopyPath"
+        } else {
+            "fileCopy"
+        };
+        brick.click(world, button)?;
         world.sync()
     });
-    steps.step("the contents is on the clipboard", |world, _, _| {
+    steps.step("the (contents|path) is on the clipboard", |world, c, _| {
         let path = open_path(world);
-        let Some(wanted) = fake_files(&mut world.mc).files.get(&path).cloned() else {
-            fail!("{path} has no contents");
+        let wanted = if c[0] == "path" {
+            path
+        } else {
+            let Some(body) = fake_files(&mut world.mc).files.get(&path).cloned() else {
+                fail!("{path} has no contents");
+            };
+            body
         };
         world.wait_for_with(
             |w| w.clipboard() == wanted,

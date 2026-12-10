@@ -128,24 +128,61 @@ fn keep_untimed_pages(engine: &Engine, project: &str) {
     }
 }
 
-/// A conversation link that names a project file rather than an address:
-/// "src/cart.ts", "src/cart.ts#L12" or "src/cart.ts:12:3", as ThreadView's
-/// openLink reads it. None for web, mail and the app's own links.
+/// An in-app settings route written as a link destination: `/settings` or
+/// `/settings/...` (stripping any query or fragment).
+pub fn settings_link(link: &str) -> Option<&str> {
+    let trimmed = link.trim();
+    let path = trimmed.split(['?', '#']).next().unwrap_or("");
+    if path == "/settings" || path.starts_with("/settings/") {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// A conversation link that names a local/project file rather than an address:
+/// "src/cart.ts", "src/cart.ts#L12", "src/cart.ts:12:3", "file:///a/b.ts#L9",
+/// or "C:\\work\\a.ts", as ThreadView's openLink reads it. None for web, mail,
+/// app routes (`/settings/...`), non-local `file://host/...` URLs, bare
+/// `#fragment` anchors, and other URI schemes.
 pub fn file_link(link: &str) -> Option<(String, i32)> {
-    static ADDRESS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)^(https?|mailto|hal-c2):").expect("a pattern"));
+    static SCHEME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^([a-z][a-z0-9+.-]*):").expect("a pattern"));
     static ANCHOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#L(\d+)").expect("a pattern"));
     static POSITION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r":(\d+)(:\d+)?$").expect("a pattern"));
     static FRAGMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#.*$").expect("a pattern"));
     static POSITIONS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(:\d+)+$").expect("a pattern"));
-    if ADDRESS.is_match(link) {
+    let link = link.trim();
+    if link.is_empty() || link.starts_with('#') || settings_link(link).is_some() {
         return None;
     }
-    let path = match link.get(..7) {
-        Some(scheme) if scheme.eq_ignore_ascii_case("file://") => &link[7..],
-        _ => link,
+    let path = if let Some(caps) = SCHEME.captures(link) {
+        let scheme = &caps[1];
+        if scheme.eq_ignore_ascii_case("file") {
+            let rest = link
+                .get(..7)
+                .filter(|prefix| prefix.eq_ignore_ascii_case("file://"))
+                .map(|_| &link[7..])?;
+            if rest.starts_with('/') {
+                rest
+            } else if rest
+                .get(..10)
+                .is_some_and(|host| host.eq_ignore_ascii_case("localhost/"))
+            {
+                &rest[9..]
+            } else {
+                return None;
+            }
+        } else if scheme.len() == 1 {
+            // A single-letter prefix (e.g. `C:\work\cart.ts`) is a Windows drive.
+            link
+        } else {
+            return None;
+        }
+    } else {
+        link
     };
     let line = ANCHOR
         .captures(path)
@@ -1878,6 +1915,11 @@ impl RightPanel {
     /// MC's forward to it (`Previews::open_address`); anything else as it
     /// is.
     pub fn open_address(&mut self, engine: &Engine, url: &str) {
+        if let Some(section) = settings_link(url) {
+            let route = Route::Settings(section.to_owned());
+            controller::with::<Navigation, _>(engine, |n, e| n.open(e, route));
+            return;
+        }
         match self.previews.filter(|_| self.on_thread) {
             Some(previews) => {
                 ThreadPreviews::update(engine, previews, |p| p.open_address(url));
@@ -2563,9 +2605,45 @@ mod tests {
             Some(("src/cart.ts".into(), 12))
         );
         assert_eq!(file_link("FILE:///a%20b.ts:4"), Some(("/a b.ts".into(), 4)));
+        assert_eq!(
+            file_link("file:///work/shop/src/cart.ts#L9"),
+            Some(("/work/shop/src/cart.ts".into(), 9))
+        );
+        assert_eq!(
+            file_link("file://localhost/work/shop/src/cart.ts#L9"),
+            Some(("/work/shop/src/cart.ts".into(), 9))
+        );
+        assert_eq!(
+            file_link("/Users/me/shop/src/cart.ts"),
+            Some(("/Users/me/shop/src/cart.ts".into(), 0))
+        );
+        assert_eq!(file_link("/etc/hosts"), Some(("/etc/hosts".into(), 0)));
+        assert_eq!(file_link("Makefile"), Some(("Makefile".into(), 0)));
+        assert_eq!(
+            file_link(r"C:\work\shop\src\cart.ts"),
+            Some((r"C:\work\shop\src\cart.ts".into(), 0))
+        );
+        assert_eq!(
+            file_link("/settings-extra/foo.ts"),
+            Some(("/settings-extra/foo.ts".into(), 0))
+        );
+        assert_eq!(file_link("file://build-box/share/out.log"), None);
+        assert_eq!(file_link("file://"), None);
+        assert_eq!(file_link("file:relative.ts"), None);
+        assert_eq!(file_link("/settings"), None);
+        assert_eq!(file_link("/settings/profile"), None);
+        assert_eq!(file_link("/settings/profile?tab=1#top"), None);
+        assert_eq!(file_link("#install"), None);
+        assert_eq!(file_link("ftp://example.com/a.ts"), None);
         assert_eq!(file_link("https://example.com/a.ts"), None);
         assert_eq!(file_link("Mailto:me@example.com"), None);
         assert_eq!(file_link("hal-c2://thread/x"), None);
+        assert_eq!(
+            settings_link("/settings/profile?tab=1#top"),
+            Some("/settings/profile")
+        );
+        assert_eq!(settings_link("/settings"), Some("/settings"));
+        assert_eq!(settings_link("/settings-extra/foo.ts"), None);
     }
 
     #[test]

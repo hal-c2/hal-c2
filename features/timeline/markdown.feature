@@ -768,7 +768,7 @@ Feature: Formatted messages
       | "../shop/.env"             | a file chip  |
 
   # Legacy: packages/client-runtime/src/markdownLinks.ts (parseMarkdownFileLink)
-  @backlog @desktop @mobile @priority-low
+  @desktop @mobile @priority-low
   Scenario Outline: A link in a reply is a file only when its destination looks like one
     When the agent's reply links to "<destination>"
     Then the link is <shown>

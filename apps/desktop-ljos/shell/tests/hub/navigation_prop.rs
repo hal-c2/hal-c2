@@ -10,6 +10,8 @@ use std::path::PathBuf;
 
 use hal_c2_shell::Launch;
 use hal_c2_shell::commands::Commands;
+use hal_c2_shell::controller;
+use hal_c2_shell::controllers::navigation::Navigation;
 use hal_c2_shell::json::Json;
 use proptest::prelude::*;
 use serde_json::json;
@@ -277,6 +279,173 @@ proptest! {
         for op in ops {
             world.step(op);
             world.check();
+        }
+    }
+}
+
+/// Reference model of Navigation's back/forward stack when `replace_threads`
+/// is switched on and off (tablet split layout vs stacked layout).
+#[derive(Clone, Debug)]
+enum SplitOp {
+    Open(usize),
+    Settings(usize),
+    Usage,
+    Back,
+    Forward,
+    ReplaceThreads(bool),
+}
+
+fn split_op() -> impl Strategy<Value = SplitOp> {
+    prop_oneof![
+        5 => (0..THREADS.len()).prop_map(SplitOp::Open),
+        2 => (0..SECTIONS.len()).prop_map(SplitOp::Settings),
+        2 => Just(SplitOp::Usage),
+        4 => Just(SplitOp::Back),
+        2 => Just(SplitOp::Forward),
+        2 => any::<bool>().prop_map(SplitOp::ReplaceThreads),
+    ]
+}
+
+struct SplitModel {
+    at: At,
+    back: Vec<At>,
+    forward: Vec<At>,
+    replace_threads: bool,
+}
+
+impl SplitModel {
+    fn new() -> Self {
+        Self {
+            at: At::Draft,
+            back: Vec::new(),
+            forward: Vec::new(),
+            replace_threads: true,
+        }
+    }
+
+    fn go(&mut self, next: At) {
+        if next == self.at {
+            return;
+        }
+        let settings_to_settings = matches!((&next, &self.at), (At::Section(_), At::Section(_)));
+        let thread_to_thread =
+            self.replace_threads && matches!((&next, &self.at), (At::Thread(_), At::Thread(_)));
+        self.forward.clear();
+        if !settings_to_settings && !thread_to_thread {
+            self.back.retain(|r| r != &self.at);
+            self.back.push(self.at.clone());
+        }
+        self.at = next;
+    }
+
+    fn take_other(stack: &mut Vec<At>, current: &At) -> Option<At> {
+        while let Some(next) = stack.pop() {
+            if &next != current {
+                return Some(next);
+            }
+        }
+        None
+    }
+
+    fn back(&mut self) {
+        let from = self.at.clone();
+        let to = Self::take_other(&mut self.back, &self.at).unwrap_or(At::Draft);
+        self.at = to;
+        if self.at != from {
+            self.forward.push(from);
+        }
+    }
+
+    fn forward(&mut self) {
+        let mut rest = std::mem::take(&mut self.forward);
+        if let Some(to) = Self::take_other(&mut rest, &self.at) {
+            self.go(to);
+            self.forward = rest;
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn split_layout_thread_switches_replace_without_stacking_screens(
+        ops in proptest::collection::vec(split_op(), 1..40)
+    ) {
+        let world = World::new();
+        let mut model = SplitModel::new();
+        controller::with::<Navigation, _>(&world.hub().engine, |nav, _| {
+            nav.set_replace_threads(model.replace_threads);
+        });
+
+        for op in ops {
+            match op {
+                SplitOp::Open(t) => {
+                    let prev_thread = match model.at {
+                        At::Thread(prev) if model.replace_threads && prev != t => Some(prev),
+                        _ => None,
+                    };
+                    let back_len = model.back.len();
+                    world
+                        .hub()
+                        .dispatch("thread.open", json!({"key": World::key(t)}));
+                    model.go(At::Thread(t));
+                    if let Some(prev) = prev_thread {
+                        assert_eq!(
+                            model.back.len(),
+                            back_len,
+                            "switching threads in split layout must not push to back stack"
+                        );
+                        assert!(
+                            model.back.last() != Some(&At::Thread(prev)),
+                            "replaced thread must not sit on top of back stack"
+                        );
+                    }
+                }
+                SplitOp::Settings(s) => {
+                    world
+                        .hub()
+                        .dispatch("settings.navigate", json!({"to": SECTIONS[s]}));
+                    model.go(At::Section(s));
+                }
+                SplitOp::Usage => {
+                    world.hub().dispatch("usage.open", json!({}));
+                    model.go(At::Usage);
+                }
+                SplitOp::Back => {
+                    world.command("navigation.back");
+                    model.back();
+                }
+                SplitOp::Forward => {
+                    world.command("navigation.forward");
+                    model.forward();
+                }
+                SplitOp::ReplaceThreads(replace) => {
+                    model.replace_threads = replace;
+                    controller::with::<Navigation, _>(&world.hub().engine, |nav, _| {
+                        nav.set_replace_threads(replace);
+                    });
+                }
+            }
+
+            let shown = route(world.hub());
+            match &model.at {
+                At::Thread(t) => {
+                    assert_eq!(shown["kind"], "thread", "{shown}");
+                    assert_eq!(shown["threadKey"], World::key(*t).as_str(), "{shown}");
+                }
+                At::Section(s) => {
+                    assert_eq!(shown["kind"], "settings", "{shown}");
+                    assert_eq!(shown["section"], SECTIONS[*s], "{shown}");
+                }
+                At::Usage => assert_eq!(shown["kind"], "usage", "{shown}"),
+                At::Draft => assert_eq!(shown["kind"], "draft", "{shown}"),
+            }
+            assert_eq!(
+                shown["canGoBack"],
+                Json::Bool(!model.back.is_empty()),
+                "canGoBack mismatch: {shown}"
+            );
         }
     }
 }

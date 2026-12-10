@@ -247,6 +247,9 @@ ShellWindow {
                     centreView.touch: true
                     // The notice is above the layouts (this shell's own).
                     connectionNotice: false
+                    // Keep the split thread list visible beside Settings so
+                    // tapping another thread leaves Settings directly.
+                    keepSidebarInSettings: true
                 }
             }
 

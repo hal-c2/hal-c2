@@ -534,6 +534,54 @@ pub fn register(steps: &mut Steps) {
         )
     });
 
+    steps.step("Settings is open", |world, _, _| {
+        world.dispatch("settings.open", json!({}))?;
+        world.wait_until(
+            |w| w.state("route")["kind"] == "settings",
+            |w| format!("Settings to open; the route is {}", show(&w.state("route"))),
+        )
+    });
+
+    steps.step(
+        &format!("{Q} takes the place of {Q} beside the list without sliding in"),
+        |world, c, _| {
+            let (shown, replaced) = (c[0].clone(), c[1].clone());
+            world.wait_until(
+                |w| {
+                    shell_text(w, "layout") == "desktop"
+                        && side_by_side(w, &shown)
+                        && shown_thread(w) == shown
+                        && shown_thread(w) != replaced
+                },
+                |w| {
+                    format!(
+                        "{shown} to replace {replaced} beside the list (layout {}); shows {} and says: {}",
+                        shell_text(w, "layout"),
+                        shown_thread(w),
+                        screen_texts(w)
+                    )
+                },
+            )
+        },
+    );
+
+    steps.step(
+        &format!("the user does not return to {Q}"),
+        |world, c, _| {
+            let title = c[0].clone();
+            world.wait_until(
+                |w| shown_thread(w) != title,
+                |w| {
+                    format!(
+                        "back not to return to {title}; the screen shows {} and says: {}",
+                        shown_thread(w),
+                        screen_texts(w)
+                    )
+                },
+            )
+        },
+    );
+
     steps.step("the new task opens", |world, _, _| {
         world.wait_until(
             |w| w.state("route")["kind"] == "draft",

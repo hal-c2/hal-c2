@@ -1217,6 +1217,36 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| answer(world, &format!("Open [the pricing docs]({}) now.", c[0])),
     );
     steps.step(
+        r"the link is (a file link to line \d+|a file link|not a file link)",
+        |world, c, _| {
+            let brick = timeline_brick(world)?;
+            let message = reply(world, 1)?;
+            let edit = one(world, message, "markdownProse")?;
+            let target = world.part::<Seen>().link.clone();
+            let (link, _) = link_at(world, brick, edit, &target)?;
+            expect!(!link.is_empty(), "the reply drew no link for \"{target}\"");
+            let parsed = hal_c2_shell::controllers::panel::file_link(&link);
+            if c[0] == "not a file link" {
+                expect!(
+                    parsed.is_none(),
+                    "\"{link}\" was classified as a file link: {parsed:?}"
+                );
+            } else if let Some(num) = c[0].strip_prefix("a file link to line ") {
+                let wanted: i32 = num.parse().unwrap_or(-1);
+                expect!(
+                    matches!(parsed, Some((ref path, line)) if !path.is_empty() && line == wanted),
+                    "\"{link}\" classified as {parsed:?}, expected line {wanted}"
+                );
+            } else {
+                expect!(
+                    matches!(parsed, Some((ref path, _)) if !path.is_empty()),
+                    "\"{link}\" was not classified as a file link"
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step(
         "the link's text is shown and nothing can be opened",
         |world, _, _| {
             let brick = timeline_brick(world)?;

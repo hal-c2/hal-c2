@@ -206,11 +206,6 @@ Feature: Tablet layout and hardware keyboards
     Examples:
       | screen     |
       | a new task |
-
-    # On a tablet Settings covers the whole window, thread list included.
-    @backlog
-    Examples:
-      | screen     |
       | Settings   |
 
   # Upstream #21071: sidebar taps did nothing until the app had navigated once.
@@ -695,7 +690,7 @@ Feature: Tablet layout and hardware keyboards
     And the thread screen does not
 
   # Upstream #21071: in split view a thread or pull request replaces the detail pane with no slide-in.
-  @backlog @mobile
+  @mobile
   Scenario: Choosing another thread beside the list swaps the thread without stacking screens
     Given the layout is split
     And the user is reading "Fix checkout"
