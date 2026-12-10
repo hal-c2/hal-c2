@@ -15,13 +15,17 @@ defmodule HalC2.Git do
   Runs `git args` in `cwd`. Options: `:env` (`[{name, value}]`), `:unset` (names of
   variables of the MC's environment git does not see), `:input` (stdin: a binary, or
   an enumerable of binaries streamed to it),
-  `:max_bytes` (default 50 MB), `:timeout` (ms; none by default), `:on_stderr` (called
+  `:max_bytes` (default 50 MB; bounds stdout, setting `truncated` past it, while
+  stderr keeps its own rolling tail of `:max_bytes` without counting against stdout),
+  `:timeout` (ms; none by default), `:on_stderr` (called
   with each chunk of stderr as it arrives), `:on_stdout` (called with each chunk of
   stdout as it arrives, which is then not held: the result's `out` is empty; git is
-  stopped once its output passes `:max_bytes`, no more of it is passed on, and the
+  stopped once stdout passes `:max_bytes`, no more of it is passed on, and the
   result is `truncated` with the status `:stopped`),
   `:watch` with `:max_write_bytes` and `:stop_children` (the file or directory git
-  may grow by at most that many bytes: past it git and what it started are killed
+  may grow by at most that many bytes from its starting size, or from `:write_baseline`
+  when given, so multiple steps on one directory tree can share a single budget: past
+  it git and what it started are killed
   and the run fails saying so) and `:stop_children` (a key: a git that does not
   finish takes the programs it started with it before this returns; see
   `stop_children/1`). Fails only when
@@ -94,27 +98,41 @@ defmodule HalC2.Git do
     # between two looks.
     watch = opts[:watch]
     max_write = opts[:max_write_bytes]
-    watching = if(watch && max_write && key, do: watch_writes(watch, max_write, key))
 
-    result =
-      case if(key, do: stopping_children(key, argv, run), else: run.(argv)) do
-        {:ok, result} -> result
-        {:exit, reason} -> {:error, "git #{command_name(args)} exited: #{inspect(reason)}"}
-        :timeout -> {:error, "git #{command_name(args)} timed out after #{opts[:timeout]} ms"}
+    before =
+      if watch && max_write && key do
+        case opts[:write_baseline] do
+          n when is_integer(n) -> n
+          nil -> watched_bytes(watch)
+        end
       end
 
-    case watching do
-      nil ->
-        result
+    if is_integer(before) and watched_bytes(watch) - before > max_write do
+      {:error,
+       "git #{command_name(args)} to #{Enum.join(List.wrap(watch), ", ")} wrote more than #{max_write} bytes"}
+    else
+      watching = if(is_integer(before), do: watch_writes(watch, max_write, key, before))
 
-      {watcher, flag, before} ->
-        Process.exit(watcher, :kill)
+      result =
+        case if(key, do: stopping_children(key, argv, run), else: run.(argv)) do
+          {:ok, result} -> result
+          {:exit, reason} -> {:error, "git #{command_name(args)} exited: #{inspect(reason)}"}
+          :timeout -> {:error, "git #{command_name(args)} timed out after #{opts[:timeout]} ms"}
+        end
 
-        if :atomics.get(flag, 1) == 1 or watched_bytes(watch) - before > max_write,
-          do:
-            {:error,
-             "git #{command_name(args)} to #{Enum.join(List.wrap(watch), ", ")} wrote more than #{max_write} bytes"},
-          else: result
+      case watching do
+        nil ->
+          result
+
+        {watcher, flag, before} ->
+          Process.exit(watcher, :kill)
+
+          if :atomics.get(flag, 1) == 1 or watched_bytes(watch) - before > max_write,
+            do:
+              {:error,
+               "git #{command_name(args)} to #{Enum.join(List.wrap(watch), ", ")} wrote more than #{max_write} bytes"},
+            else: result
+      end
     end
   end
 
@@ -125,15 +143,13 @@ defmodule HalC2.Git do
   defp command_name([]), do: ""
 
   # Watches `watch` (a path, or the paths git writes under) while git runs: past
-  # `max_write` bytes of growth it records the breach in the flag and kills git's
+  # `max_write` bytes above `before` it records the breach in the flag and kills git's
   # group (`stop_children/1`). Checks once a second, as a directory of many files
-  # is not measured for less than that. Growth counts everything under the
-  # watched paths, another review's fetch into a shared clone included; the
-  # bounds callers set are generous enough for that not to end a run it should
-  # not. The watcher ends with the caller that started it, as well as when
-  # `run/3` is done with it.
-  defp watch_writes(watch, max_write, key) do
-    before = watched_bytes(watch)
+  # is not measured for less than that. Callers watching a shared directory serialize
+  # writers or watch directories of their own, and pass `:write_baseline` when multiple
+  # steps share one budget. The watcher ends with the caller that started it, as well as
+  # when `run/3` is done with it.
+  defp watch_writes(watch, max_write, key, before) do
     flag = :atomics.new(1, [])
     caller = self()
 
@@ -174,9 +190,11 @@ defmodule HalC2.Git do
   defp watched_bytes(watch),
     do: Enum.reduce(List.wrap(watch), 0, fn path, total -> total + tree_bytes(path) end)
 
-  # The bytes at `path`: a file's, or every file under a directory, links counted
-  # as themselves. What goes or cannot be read while git works counts as nothing.
-  defp tree_bytes(path) do
+  @doc """
+  The bytes at `path`: a file's, or every file under a directory, links counted
+  as themselves. What goes or cannot be read while git works counts as nothing.
+  """
+  def tree_bytes(path) do
     case File.lstat(path) do
       {:ok, %{type: :directory}} ->
         case File.ls(path) do
@@ -330,42 +348,43 @@ defmodule HalC2.Git do
           input -> [input: input]
         end
 
-    {out, {err, _}, size, status} =
+    {out, {err, _}, out_size, status} =
       argv
       |> Exile.stream(exile_opts)
       |> Enum.reduce_while({[], {[], 0}, 0, nil}, fn
-        {:stdout, data}, {out, err, size, status} when size < max ->
-          size = size + IO.iodata_length(data)
+        {:stdout, data}, {out, err, out_size, status} when out_size < max ->
+          out_size = out_size + IO.iodata_length(data)
 
           # A caller taking stdout as it arrives (`:on_stdout`) does not have it
-          # held here as well. It has all it takes once the output passes `max`:
+          # held here as well. It has all it takes once stdout passes `max`:
           # git is stopped there (halting the stream closes its output and ends
           # it) rather than drained to its deadline into a caller that gives the
           # run up anyway.
           if on_stdout = opts[:on_stdout] do
             on_stdout.(IO.iodata_to_binary(data))
 
-            if size > max,
-              do: {:halt, {out, err, size, :stopped}},
-              else: {:cont, {out, err, size, status}}
+            if out_size > max,
+              do: {:halt, {out, err, out_size, :stopped}},
+              else: {:cont, {out, err, out_size, status}}
           else
-            {:cont, {[out, data], err, size, status}}
+            {:cont, {[out, data], err, out_size, status}}
           end
 
-        {:stdout, data}, {out, err, size, status} ->
-          size = size + IO.iodata_length(data)
+        {:stdout, data}, {out, err, out_size, status} ->
+          out_size = out_size + IO.iodata_length(data)
 
           if opts[:on_stdout],
-            do: {:halt, {out, err, size, :stopped}},
-            else: {:cont, {out, err, size, status}}
+            do: {:halt, {out, err, out_size, :stopped}},
+            else: {:cont, {out, err, out_size, status}}
 
-        {:stderr, data}, {out, {err, kept}, size, status} ->
+        {:stderr, data}, {out, {err, kept}, out_size, status} ->
           if on_stderr = opts[:on_stderr], do: on_stderr.(data)
 
           # A rolling tail, not a head that fills and then discards: the
           # lines a caller acts on are at the end of a long stderr. It is
           # cut back to `max` only once it holds twice that, so a chatty git
-          # costs linear copying. Total size is still counted for `truncated`.
+          # costs linear copying. Stderr keeps its own bound and does not
+          # count against stdout's `max_bytes` or `truncated`.
           length = IO.iodata_length(data)
 
           err =
@@ -373,10 +392,10 @@ defmodule HalC2.Git do
               do: {tail_bytes([err, data], max), max},
               else: {[err, data], kept + length}
 
-          {:cont, {out, err, size + length, status}}
+          {:cont, {out, err, out_size, status}}
 
-        {:exit, status}, {out, err, size, _} ->
-          {:cont, {out, err, size, status}}
+        {:exit, status}, {out, err, out_size, _} ->
+          {:cont, {out, err, out_size, status}}
       end)
 
     out = IO.iodata_to_binary(out)
@@ -394,7 +413,7 @@ defmodule HalC2.Git do
            byte_size(err) - min(byte_size(err), max),
            min(byte_size(err), max)
          ),
-       truncated: size > max
+       truncated: out_size > max
      }}
   rescue
     error -> {:error, "#{name} could not be started: #{Exception.message(error)}"}

@@ -1030,6 +1030,174 @@ defmodule HalC2.CodeReviewTest do
     :ok = apply(checkout, :release, [])
   end
 
+  # #2076: nested submodule levels share one checkout write budget instead of each
+  # level getting the full bound on its own.
+  test "nested submodule levels share one checkout write budget", context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    restore = app([:code_review_checkout_bytes])
+    on_exit(restore)
+
+    # Two nested submodules, each writing ~80 KB (working tree + gitdir): either one
+    # alone fits inside 130 KB, while both together exceed the single budget.
+    leaf = repo!(context.dir, "leaf", "leaf.bin")
+    File.write!(Path.join(leaf.seed, "leaf.bin"), :crypto.strong_rand_bytes(40_000))
+    git!(leaf.seed, ["add", "leaf.bin"])
+    git!(leaf.seed, ["commit", "-q", "-m", "Leaf payload"])
+    git!(leaf.seed, ["push", "-q", leaf.bare, "main:main"])
+
+    mid =
+      repo!(context.dir, "mid", "mid.bin", [
+        {"leaf", "https://github.com/acme/leaf.git", leaf}
+      ])
+
+    File.write!(Path.join(mid.seed, "mid.bin"), :crypto.strong_rand_bytes(40_000))
+    git!(mid.seed, ["add", "mid.bin"])
+    git!(mid.seed, ["commit", "-q", "-m", "Mid payload"])
+    git!(mid.seed, ["push", "-q", mid.bare, "main:main"])
+
+    pull!(context, 3, [{"mid", "https://github.com/acme/mid.git", mid}])
+
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "nested-budget/api.git")
+    bounded = Path.join(context.dir, "nested-budget/bounded")
+    generous = Path.join(context.dir, "nested-budget/generous")
+
+    Application.put_env(:hal_c2, :code_review_checkout_bytes, 130_000)
+    assert {:ok, _} = apply(checkout, :prepare, [clone, bounded, remote, 3, "main", :any])
+    assert {:error, reason} = apply(checkout, :submodules, [clone, bounded, remote])
+    assert reason =~ "wrote more than 130000 bytes"
+    :ok = apply(checkout, :remove, [clone, bounded])
+    :ok = apply(checkout, :release, [])
+
+    Application.put_env(:hal_c2, :code_review_checkout_bytes, 500_000)
+    assert {:ok, _} = apply(checkout, :prepare, [clone, generous, remote, 3, "main", :any])
+    assert :ok = apply(checkout, :submodules, [clone, generous, remote])
+    assert File.regular?(Path.join(generous, "mid/leaf/leaf.bin"))
+    :ok = apply(checkout, :remove, [clone, generous])
+    :ok = apply(checkout, :release, [])
+  end
+
+  # #2076: concurrent reviews sharing one bare clone serialise their fetches and watch
+  # their own checkout directories, so neither fails its write bound from the other's work.
+  test "concurrent reviews sharing one clone measure only their own writes", context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    restore = app([:code_review_fetch_bytes, :code_review_checkout_bytes])
+    on_exit(restore)
+
+    # Two PRs each adding 120 KB of incompressible data: one fits inside 180 KB,
+    # both together (~240 KB) would exceed it if they measured each other's writes.
+    seed = Path.join(context.dir, "seed")
+    bare = Path.join(context.dir, "remotes/acme/api.git")
+
+    for {number, file} <- [{3, "pr3.bin"}, {4, "pr4.bin"}] do
+      git!(seed, ["checkout", "-q", "--detach", "main"])
+      File.write!(Path.join(seed, file), :crypto.strong_rand_bytes(120_000))
+      git!(seed, ["add", file])
+      git!(seed, ["commit", "-q", "-m", "Payload #{number}"])
+      sha = git!(seed, ["rev-parse", "HEAD"])
+      git!(seed, ["push", "-q", bare, "#{sha}:refs/pull/#{number}/head"])
+    end
+
+    Application.put_env(:hal_c2, :code_review_fetch_bytes, 180_000)
+    Application.put_env(:hal_c2, :code_review_checkout_bytes, 180_000)
+
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "concurrent-budget/api.git")
+    first = Path.join(context.dir, "concurrent-budget/first")
+    second = Path.join(context.dir, "concurrent-budget/second")
+
+    # Slow fetch slightly so both tasks would overlap if fetches were not serialised.
+    real = System.find_executable("git")
+    fake = Path.join(context.dir, "bin/git")
+
+    File.write!(fake, """
+    #!/bin/sh
+    case "$*" in
+      *" fetch "*) sleep 0.2 ;;
+    esac
+    exec '#{real}' "$@"
+    """)
+
+    File.chmod!(fake, 0o755)
+
+    t1 =
+      Task.async(fn ->
+        res = apply(checkout, :prepare, [clone, first, remote, 3, "main", :any])
+        :ok = apply(checkout, :release, [])
+        res
+      end)
+
+    t2 =
+      Task.async(fn ->
+        res = apply(checkout, :prepare, [clone, second, remote, 4, "main", :any])
+        :ok = apply(checkout, :release, [])
+        res
+      end)
+
+    assert {:ok, _} = Task.await(t1, :infinity)
+    assert {:ok, _} = Task.await(t2, :infinity)
+    assert File.regular?(Path.join(first, "pr3.bin"))
+    assert File.regular?(Path.join(second, "pr4.bin"))
+    :ok = apply(checkout, :remove, [clone, first])
+    :ok = apply(checkout, :remove, [clone, second])
+  end
+
+  # #2075: objects fetched by a pull request that exceeds the fetch write bound are
+  # pruned from the shared clone without disturbing an active review.
+  test "a fetch past its write bound prunes its unreachable objects without disturbing an active review",
+       context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    restore = app([:code_review_fetch_bytes])
+    on_exit(restore)
+
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "prune-budget/api.git")
+    active = Path.join(context.dir, "prune-budget/active")
+    oversized = Path.join(context.dir, "prune-budget/oversized")
+
+    # Start an active review on PR #1 first.
+    assert {:ok, _} = apply(checkout, :prepare, [clone, active, remote, 1, "main", :any])
+    :ok = apply(checkout, :release, [])
+
+    objects = Path.join(clone, "objects")
+    before_bytes = HalC2.Git.tree_bytes(objects)
+
+    # Push an oversized PR #5 (~200 KB incompressible) and bound fetches to 50 KB.
+    seed = Path.join(context.dir, "seed")
+    bare = Path.join(context.dir, "remotes/acme/api.git")
+    git!(seed, ["checkout", "-q", "--detach", "main"])
+    File.write!(Path.join(seed, "huge.bin"), :crypto.strong_rand_bytes(200_000))
+    git!(seed, ["add", "huge.bin"])
+    git!(seed, ["commit", "-q", "-m", "Huge payload"])
+    sha = git!(seed, ["rev-parse", "HEAD"])
+    git!(seed, ["push", "-q", bare, "#{sha}:refs/pull/5/head"])
+
+    Application.put_env(:hal_c2, :code_review_fetch_bytes, 50_000)
+
+    # Retrying an oversized fetch fails each time and leaves no unreachable objects behind.
+    for _ <- 1..2 do
+      assert {:error, reason} =
+               apply(checkout, :prepare, [clone, oversized, remote, 5, "main", :any])
+
+      assert reason =~ "wrote more than 50000 bytes"
+      :ok = apply(checkout, :release, [])
+
+      assert HalC2.Git.tree_bytes(objects) < before_bytes + 10_000
+      counts = git!(clone, ["count-objects", "-v"])
+      assert counts =~ ~r/^count: 0$/m
+      assert counts =~ ~r/^garbage: 0$/m
+      assert git!(clone, ["for-each-ref", "refs/hal-c2/code-review/5/"]) == ""
+    end
+
+    # The active review's worktree and objects remain completely intact.
+    assert git!(active, ["show", "HEAD:README.md"]) != ""
+
+    assert {_, 0} =
+             System.cmd("git", ["fsck", "--no-dangling"], cd: active, stderr_to_stdout: true)
+
+    :ok = apply(checkout, :remove, [clone, active])
+  end
+
   test "a checkout git could not add leaves nothing behind", context do
     checkout = HalC2Plugins.CodeReview.Checkout
     inner = repo!(context.dir, "inner", "inner.txt")
