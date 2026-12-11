@@ -336,7 +336,7 @@ defmodule HalC2.ProjectEnvironment do
     argv
     |> Exile.stream(
       cd: cwd,
-      env: HalC2.Subprocess.Env.for_exile(env),
+      env: HalC2.Subprocess.Env.overlay(env),
       stderr: :consume,
       ignore_epipe: true
     )

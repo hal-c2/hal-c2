@@ -488,7 +488,7 @@ defmodule HalC2.Service do
         "Type=simple",
         "WorkingDirectory=#{unit_value(cwd, :path)}",
         for({name, dir} <- chosen_home(), do: "Environment=#{name}=#{unit_value(dir, :env)}"),
-        "Environment=PATH=#{unit_value(HalC2.Subprocess.Env.clean_path(), :env)}",
+        "Environment=PATH=#{unit_value(System.get_env("PATH", ""), :env)}",
         "Environment=HAL_C2_WAIT_FOR_HOME=1",
         "ExecStart=#{Enum.map_join(argv, " ", &unit_value(&1, :exec))}",
         # The provider programs outlive a restart (`HalC2.Subprocess.Durable`).
@@ -519,7 +519,7 @@ defmodule HalC2.Service do
     log = x.(log_path())
 
     env =
-      [{"PATH", HalC2.Subprocess.Env.clean_path()}, {"HAL_C2_WAIT_FOR_HOME", "1"} | chosen_home()]
+      [{"PATH", System.get_env("PATH", "")}, {"HAL_C2_WAIT_FOR_HOME", "1"} | chosen_home()]
       |> Enum.map_join("\n", fn {k, v} ->
         "    <key>#{k}</key>\n    <string>#{x.(v)}</string>"
       end)

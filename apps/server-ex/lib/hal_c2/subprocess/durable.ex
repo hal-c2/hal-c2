@@ -41,7 +41,6 @@ defmodule HalC2.Subprocess.Durable do
 
   require Logger
 
-  alias HalC2.Subprocess.Env
   alias HalC2.Subprocess.Orphans
   alias HalC2.Subprocess.Scopes
 
@@ -288,12 +287,14 @@ defmodule HalC2.Subprocess.Durable do
 
     look = Application.get_env(:hal_c2, :durable_look_seconds, 30)
 
-    # The shim reads `HAL_C2_DURABLE_LOOK` and unsets it before execing the
-    # program; every other MC, release, BEAM, and AppImage variable is unset here.
+    # The shim's own interval is the only one: `Subprocess.start/2` blanks every
+    # `HAL_C2_*` name of the MC's environment, and a blank after the real value wins.
     caller =
       for {key, _} = entry <- opts[:env] || [], to_string(key) != "HAL_C2_DURABLE_LOOK", do: entry
 
-    env = Env.for_port([{"HAL_C2_DURABLE_LOOK", "#{look}"} | caller])
+    env =
+      for {key, value} <- [{"HAL_C2_DURABLE_LOOK", "#{look}"} | caller],
+          do: {to_charlist(key), to_charlist(value)}
 
     cd = if opts[:cd], do: [cd: to_charlist(opts[:cd])], else: []
     settings = [:binary, :exit_status, :hide, {:args, args}, {:env, env}] ++ cd

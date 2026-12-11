@@ -1486,7 +1486,7 @@ defmodule HalC2.TextGeneration do
             input: if(input == "", do: [], else: [input]),
             stderr: :consume,
             ignore_epipe: true,
-            env: HalC2.Subprocess.Env.for_exile(opts[:env] || [])
+            env: HalC2.Subprocess.Env.overlay(opts[:env] || [])
           )
           |> Enum.reduce({[], [], nil}, fn
             {:stdout, data}, {out, err, status} -> {[out, data], err, status}

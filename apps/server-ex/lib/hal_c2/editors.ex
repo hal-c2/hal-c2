@@ -504,10 +504,8 @@ defmodule HalC2.Editors do
 
       _ ->
         script = ~s("$@" </dev/null >/dev/null 2>&1 &)
-
-        System.cmd("/bin/sh", ["-c", script, "sh" | new_session() ++ [command | args]],
-          env: HalC2.Subprocess.Env.for_system_cmd()
-        )
+        argv = ["-c", script, "sh" | new_session() ++ [command | args]]
+        System.cmd("/bin/sh", argv, env: HalC2.Subprocess.Env.overlay())
     end
 
     {:ok, nil}
@@ -537,14 +535,7 @@ defmodule HalC2.Editors do
   # quote round-trips only as far as OTP's Windows quoting is correct.
   defp launch_detached(command, args) do
     with path when path != nil <- System.find_executable(command) do
-      port =
-        Port.open({:spawn_executable, path}, [
-          :binary,
-          :nouse_stdio,
-          :hide,
-          args: args,
-          env: HalC2.Subprocess.Env.for_port()
-        ])
+      port = Port.open({:spawn_executable, path}, [:binary, :nouse_stdio, :hide, args: args])
 
       try do
         Port.close(port)

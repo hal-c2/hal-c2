@@ -582,7 +582,7 @@ defmodule HalC2.Devices do
 
       path ->
         exile_opts =
-          [env: HalC2.Subprocess.Env.for_exile(host_env()), stderr: :consume, ignore_epipe: true] ++
+          [env: host_env(), stderr: :consume, ignore_epipe: true] ++
             if(input = opts[:input], do: [input: [input]], else: [])
 
         task =
@@ -634,7 +634,7 @@ defmodule HalC2.Devices do
         path = [
           Path.join(root, "platform-tools"),
           Path.join(root, "emulator"),
-          HalC2.Subprocess.Env.clean_path()
+          System.get_env("PATH", "")
         ]
 
         [{"ANDROID_HOME", root}, {"PATH", Enum.join(path, ":")}]

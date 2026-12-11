@@ -354,7 +354,7 @@ defmodule HalC2.GitHub do
       [
         stderr: :consume,
         ignore_epipe: true,
-        env: HalC2.Subprocess.Env.for_exile([{"GH_PROMPT_DISABLED", "1"}])
+        env: HalC2.Subprocess.Env.overlay([{"GH_PROMPT_DISABLED", "1"}])
       ] ++
         if(cwd && File.dir?(cwd), do: [cd: cwd], else: []) ++
         if(opts[:input], do: [input: [opts[:input]]], else: [])

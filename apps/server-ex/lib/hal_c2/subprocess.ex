@@ -42,7 +42,6 @@ defmodule HalC2.Subprocess do
 
   alias Exile.Process, as: Proc
   alias HalC2.Subprocess.Durable
-  alias HalC2.Subprocess.Env
   alias HalC2.Subprocess.Sandboxed
   alias HalC2.Subprocess.Scopes
 
@@ -89,7 +88,7 @@ defmodule HalC2.Subprocess do
         HalC2.Subprocess.Sandboxed.start(argv, sandbox, self())
 
       durable && Durable.enabled?() ->
-        start_durable(durable, cmd, opts)
+        start_durable(durable, cmd, with_scrubbed_env(opts))
 
       true ->
         start_owned(cmd, opts)
@@ -101,7 +100,7 @@ defmodule HalC2.Subprocess do
   # A durable program records the proxy listener it goes out through, so the next MC
   # listens there again for it and lets go of the ones no program uses.
   defp contained(cmd, opts, spec) do
-    env = HalC2.AgentSandbox.env(with_clean_path(Enum.to_list(opts[:env] || [])), spec)
+    env = HalC2.AgentSandbox.env(Enum.to_list(opts[:env] || []), spec)
 
     cmd = fn dir ->
       if dir, do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts)
@@ -167,20 +166,24 @@ defmodule HalC2.Subprocess do
     end
   end
 
-  defp with_clean_path(env) do
-    has_path? = Enum.any?(env, fn {name, _} -> String.upcase(to_string(name)) == "PATH" end)
-    orig = System.get_env("PATH")
-    cleaned = Env.clean_path(orig)
-
-    if has_path? or orig == nil or cleaned == orig do
-      env
-    else
-      env ++ [{"PATH", cleaned}]
-    end
-  end
+  # Environment prefixes of the MC itself (its settings and credentials, the
+  # release launcher's): a spawned program never inherits their values, nor the
+  # rest of what a release put there (`HalC2.Subprocess.Env`). A caller that
+  # passes one of the names itself (an MCP endpoint for its bridge) still has
+  # its say.
+  @scrubbed_env_prefixes ~w(HAL_C2_ RELEASE_)
 
   defp with_scrubbed_env(opts) do
-    Keyword.put(opts, :env, Env.for_exile(opts[:env] || []))
+    caller = Enum.to_list(opts[:env] || [])
+    given = MapSet.new(Enum.map(caller, fn {name, _value} -> to_string(name) end))
+
+    blanked =
+      for {name, _value} <- System.get_env(),
+          String.starts_with?(name, @scrubbed_env_prefixes),
+          not MapSet.member?(given, name),
+          do: {name, ""}
+
+    Keyword.put(opts, :env, HalC2.Subprocess.Env.overlay(caller ++ blanked))
   end
 
   # `cmd` with the port's control fds 3 and 4 closed before it execs (same pid). Exile
@@ -190,11 +193,8 @@ defmodule HalC2.Subprocess do
   defp without_port_fds(cmd), do: ["sh", "-c", ~S(exec "$@" 3>&- 4>&-), "sh" | cmd]
 
   defp start_owned(cmd, opts) do
+    cmd = if is_function(cmd, 1), do: cmd.(nil) |> spawn_command(), else: spawn_command(cmd)
     opts = with_scrubbed_env(opts)
-
-    cmd =
-      if is_function(cmd, 1), do: cmd.(nil) |> spawn_command(opts), else: spawn_command(cmd, opts)
-
     {prefix, opts} = Keyword.pop(opts, :stderr_prefix)
     {tail?, opts} = Keyword.pop(opts, :stderr_tail, false)
     {scope?, opts} = Keyword.pop(opts, :scope, true)
@@ -230,41 +230,16 @@ defmodule HalC2.Subprocess do
 
   # Windows cannot exec a command script (`.cmd`/`.bat`, which is how npm installs
   # its shims there) directly: `cmd.exe` runs it, as every Windows launcher does.
-  # Bare command names are also resolved on the child's cleaned PATH so Exile does
-  # not pick up HAL-C2's bundled ERTS/release binaries from the MC's own PATH.
-  defp spawn_command(cmd, opts \\ [])
-
-  defp spawn_command([executable | args], opts) do
+  defp spawn_command([executable | args]) do
     os = Application.get_env(:hal_c2, :os_type, :os.type())
 
     if match?({:win32, _}, os) and
-         String.downcase(Path.extname(executable)) in [".cmd", ".bat"] do
-      [System.find_executable("cmd.exe") || "cmd.exe", "/c", executable | args]
-    else
-      resolved = resolve_on_clean_path(executable, opts)
-      [resolved | args]
-    end
+         String.downcase(Path.extname(executable)) in [".cmd", ".bat"],
+       do: [System.find_executable("cmd.exe") || "cmd.exe", "/c", executable | args],
+       else: [executable | args]
   end
 
-  defp spawn_command(cmd, _opts), do: cmd
-
-  defp resolve_on_clean_path(executable, opts) do
-    if String.contains?(executable, ["/", "\\"]) do
-      executable
-    else
-      path =
-        opts[:env]
-        |> List.wrap()
-        |> Enum.reverse()
-        |> Enum.find(fn {k, _} -> String.upcase(to_string(k)) == "PATH" end)
-        |> case do
-          {_, val} -> to_string(val)
-          nil -> Env.clean_path()
-        end
-
-      Env.find_executable(executable, path) || executable
-    end
-  end
+  defp spawn_command(cmd), do: cmd
 
   # A failure to track that is already known refuses before anything is
   # started, so no program (a provider CLI, a JSON-RPC connection, the device

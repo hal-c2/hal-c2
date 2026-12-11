@@ -167,7 +167,7 @@ defmodule HalC2.ProjectEnvironmentTest do
       root = checkout(dir, %{"mise.toml" => "", ".envrc" => ""})
 
       assert ProjectEnvironment.load(%{"projectEnvironment" => "auto"}, root) ==
-               {[{"PATH", "/envrc/bin:/mise/bin:" <> HalC2.Subprocess.Env.clean_path()}], []}
+               {[{"PATH", "/envrc/bin:/mise/bin:" <> System.get_env("PATH")}], []}
     end
 
     # direnv is a program the MC starts: what mise loaded reaches it only as far as it

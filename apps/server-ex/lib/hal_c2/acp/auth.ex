@@ -183,20 +183,10 @@ defmodule HalC2.Acp.Auth do
   defp terminal(command, env, method, cwd, server, flow_id) do
     # erlexec runs an argv as is, without a PATH lookup.
     [program | args] = command ++ Enum.filter(method["args"] || [], &is_binary/1)
+    argv = [System.find_executable(program) || program | args]
     method_env = for {k, v} <- method["env"] || %{}, is_binary(v), do: {k, v}
-    clean_env = HalC2.Subprocess.Env.clean_list(env ++ method_env)
-
-    path =
-      case List.keyfind(clean_env, "PATH", 0) do
-        {_, val} -> val
-        nil -> ""
-      end
-
-    argv = [
-      HalC2.Subprocess.Env.find_executable(program, path) || System.find_executable(program) ||
-        program
-      | args
-    ]
+    # erlexec sets a blank variable rather than unsetting it, so the whole environment.
+    env = Map.merge(HalC2.Subprocess.Env.clean(), Map.new(env ++ method_env))
 
     # Linked, so a cancelled sign-in (this worker killed) takes the command down too.
     Process.flag(:trap_exit, true)
@@ -211,7 +201,7 @@ defmodule HalC2.Acp.Auth do
       :monitor,
       {:winsz, {24, 80}},
       {:cd, String.to_charlist(cwd)},
-      {:env, [:clear | clean_env]},
+      {:env, [:clear | Map.to_list(env)]},
       {:kill_timeout, 1}
     ]
 
