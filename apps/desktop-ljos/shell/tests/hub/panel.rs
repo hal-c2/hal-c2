@@ -1023,6 +1023,28 @@ fn opening_a_file_in_the_panel_reads_it_at_the_line() {
     assert_eq!(open.as_deref(), Some("src/a.rs"));
 }
 
+/// A link clicked in the conversation that is not a web address (ThreadView's
+/// openLink) is read as its menu reads it: a file opens at its line, a
+/// settings route in settings, and a file on another host not at all
+/// (features/timeline/markdown.feature).
+#[test]
+fn a_followed_link_opens_the_file_or_settings_it_names() {
+    let hub = hub(&["t1"]);
+    open(&hub, "t1");
+    let follow = |url: &str| hub.dispatch("thread.followLink", json!({"url": url}));
+    follow("file://build-box/share/out.log");
+    follow("#install");
+    assert_eq!(panel(&hub)["isOpen"], false, "nothing opens");
+    follow("cart.ts:12");
+    assert_eq!(panel(&hub)["activeId"], "files");
+    let files = hub.with_controller::<RightPanel, _>(|p, _| p.files().unwrap());
+    let open = WorkspaceFiles::read(&hub.engine, files, |f| f.open_path().to_owned());
+    assert_eq!(open.as_deref(), Some("cart.ts"));
+    follow("/settings/profile?tab=1");
+    assert_eq!(hub.published("route")["kind"], "settings");
+    assert_eq!(hub.published("route")["section"], "/settings/profile");
+}
+
 /// The environment's devices: an iPhone, with the thread's session when
 /// `open`.
 fn devices(name: &str, open: bool) -> Json {
