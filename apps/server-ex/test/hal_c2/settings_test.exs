@@ -31,6 +31,19 @@ defmodule HalC2.SettingsTest do
     assert {^doc, 0} = Settings.get()
   end
 
+  # A watcher that outlived a crash of Settings hears both files the next run read, the
+  # keybinding rules included: the restart is the only push an edit made meanwhile gets.
+  test "watchers kept across a crash hear the settings and rules the next run read" do
+    :ok = Settings.watch(self())
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+
+    HalC2.Keybindings.write([%{"key" => "mod+k", "command" => "commandPalette.toggle"}])
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
+
+    assert_receive {:hal_c2_settings, _, %{}}
+    assert_receive {:hal_c2_keybindings, _, [%{"key" => "mod+k"}]}
+  end
+
   test "a leftover legacy hub key in plain text is sealed, never what a client reads", %{
     path: path
   } do

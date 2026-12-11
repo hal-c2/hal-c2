@@ -1,7 +1,9 @@
 defmodule HalC2.McpPropTest do
   @moduledoc """
   `HalC2.Mcp` against a model of its promises: a thread's credential answers
-  until it is revoked or the server restarts; `initialize` always answers 200
+  until it is revoked or the MC restarts, through a crash of the server alone
+  (`crash`, which may revoke a thread while the server is down: that revocation
+  holds once it is back); `initialize` always answers 200
   for a live credential and opens a session; a session lives until the
   credential that opened it ends it, its credential is revoked, or the server
   restarts, except one a reattached program holds (`save` checkpoints a thread's
@@ -170,6 +172,15 @@ defmodule HalC2.McpPropTest do
     :ok
   end
 
+  # The server alone stops and starts again, its heir holding its tables meanwhile, and
+  # `thread` (unless nil) is revoked in that gap.
+  def crash(thread) do
+    :ok = Supervisor.terminate_child(HalC2.Mcp.Supervisor, HalC2.Mcp)
+    if thread, do: HalC2.Mcp.revoke(thread)
+    {:ok, _} = Supervisor.restart_child(HalC2.Mcp.Supervisor, HalC2.Mcp)
+    :ok
+  end
+
   # The MC restarts with no durable program: those it ran go with it.
   def restart do
     Enum.each(programs(), fn {_thread, pid} -> Agent.stop(pid) end)
@@ -318,6 +329,7 @@ defmodule HalC2.McpPropTest do
       {1, {:call, __MODULE__, :lose_sessions_table, []}},
       {1, {:call, __MODULE__, :reload, []}},
       {1, {:call, __MODULE__, :restart, []}},
+      {2, {:call, __MODULE__, :crash, [oneof([nil | @threads])]}},
       {3, {:call, __MODULE__, :save, [oneof(@threads)]}},
       {3, {:call, __MODULE__, :reattach_restart, []}},
       {3,
@@ -390,6 +402,18 @@ defmodule HalC2.McpPropTest do
         held: Map.delete(state.held, thread)
     }
   end
+
+  # Credentials and sessions outlive the crash, and a table the server never made it
+  # makes as it starts again.
+  def next_state(state, _result, {:call, _, :crash, [nil]}), do: %{state | kept: true}
+
+  def next_state(state, result, {:call, m, :crash, [thread]}),
+    do:
+      next_state(
+        next_state(state, result, {:call, m, :revoke, [thread]}),
+        result,
+        {:call, m, :crash, [nil]}
+      )
 
   def next_state(state, _result, {:call, _, :lose_sessions_table, []}),
     do: %{state | sessions: %{}, kept: false}

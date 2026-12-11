@@ -422,6 +422,31 @@ defmodule HalC2.McpTest do
     assert {200, _} = HalC2.Mcp.handle(auth, initialize)
   end
 
+  # hal-c2/hal-c2#2105: the credentials lived and died with the server.
+  test "credentials and sessions outlive a crash of the server, and a revocation in the gap holds" do
+    initialize =
+      JSON.encode!(%{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "initialize",
+        "params" => %{"protocolVersion" => "2025-06-18"}
+      })
+
+    %{authorization: kept} = HalC2.Mcp.server("t-kept", "codex")
+    %{authorization: revoked} = HalC2.Mcp.server("t-revoked", "codex")
+    {200, %{"mcp-session-id" => session}, _} = HalC2.Mcp.handle_request(kept, %{}, initialize)
+
+    :ok = Supervisor.terminate_child(HalC2.Mcp.Supervisor, HalC2.Mcp)
+    assert [_] = HalC2.Mcp.credentials("t-kept")
+    :ok = HalC2.Mcp.revoke("t-revoked")
+    {:ok, _} = Supervisor.restart_child(HalC2.Mcp.Supervisor, HalC2.Mcp)
+
+    assert HalC2.Mcp.session?(session)
+    assert {200, %{"mcp-session-id" => _}, _} = HalC2.Mcp.handle_request(kept, %{}, initialize)
+    assert {401, _, _} = HalC2.Mcp.handle_request(revoked, %{}, initialize)
+    assert HalC2.Mcp.credentials("t-revoked") == []
+  end
+
   test "an agent answers a pending question through MCP" do
     {caller, tool} = caller("ask me")
     request = await_request(caller)

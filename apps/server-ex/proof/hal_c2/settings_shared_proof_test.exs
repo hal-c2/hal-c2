@@ -60,6 +60,8 @@ defmodule HalC2.SettingsSharedProofTest do
       "HalC2.Settings handle_cast {:upgraded, _}" => @watch,
       "HalC2.Settings handle_cast {:themes_changed, _}" => @watch,
       "HalC2.Settings handle_info {:DOWN, _, :process, _, _}" => @watch,
+      "HalC2.Settings handle_info {:\"ETS-TRANSFER\", _, _, _}" =>
+        "the watchers table claimed back from the heir; no part of the shared records",
       "HalC2.Settings state :path" => @names,
       "HalC2.Settings state :id" => @names,
       "HalC2.Settings state :watchers" => @watch,

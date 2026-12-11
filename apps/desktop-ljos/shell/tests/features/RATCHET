@@ -2272,6 +2272,7 @@ settings/scheduled-tasks.feature: A task runs in the workspace the user chose [t
 settings/scheduled-tasks.feature: A task with no next run says it is not scheduled
 settings/scheduled-tasks.feature: A task's schedule is described in words [at 09:00 from Monday to Friday, Weekdays at 09:00]
 settings/scheduled-tasks.feature: A task's schedule is described in words [at 09:00 on every day, Daily at 09:00]
+settings/scheduled-tasks.feature: A task's schedule is described in words [at 18:30 on Saturday and Sunday, Sun, Sat at 18:30]
 settings/scheduled-tasks.feature: A task's schedule is described in words [every 15 minutes, Every 15 min]
 settings/scheduled-tasks.feature: A task's schedule is described in words [every 90 seconds, Every 90 sec]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [on an environment that is disconnected, Reconnect this environment before saving]

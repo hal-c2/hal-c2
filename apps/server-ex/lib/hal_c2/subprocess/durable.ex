@@ -394,9 +394,10 @@ defmodule HalC2.Subprocess.Durable do
   end
 
   defp save(%{dir: dir} = checkpoint, runtime, state) do
-    # The MC stops `HalC2.Mcp` before the runtimes that save here as it goes, and its
-    # table goes with it: the credentials this program was given are kept from its
-    # last save then, or the next MC would refuse its every HAL-C2 tool call (#840).
+    # The MC stops `HalC2.Mcp` after the runtimes that save here as it goes, but a
+    # runtime can still save after its table went (a release upgrade restarting the
+    # server, a stop of its heir): the credentials this program was given are kept
+    # from its last save then, or the next MC would refuse its every HAL-C2 tool call (#840).
     # One revoked since is kept from the next MC by `revoked/2`, and from this save by
     # `record/1`, so a `revoked` the next MC cannot read holds it back from no one. Only
     # this program's own save counts: one before a relaunch may hold a credential

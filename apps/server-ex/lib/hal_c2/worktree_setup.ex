@@ -687,7 +687,8 @@ defmodule HalC2.WorktreeSetup do
 
   defp origin?(root), do: match?({:ok, _}, HalC2.Git.ok(root, ~w(remote get-url origin)))
 
-  # The remote and branch `base` tracks, else origin's branch of its name; nil without either.
+  # The remote and branch `base` tracks, a remote-tracking ref (`origin/main`), else
+  # origin's branch of its name; nil without any of those.
   defp fetch_source(root, base) do
     config = &HalC2.Git.ok(root, ["config", "--get", "branch.#{base}.#{&1}"])
 
@@ -696,9 +697,29 @@ defmodule HalC2.WorktreeSetup do
          {:ok, merge} <- config.("merge") do
       {remote, String.replace_prefix(String.trim(merge), "refs/heads/", "")}
     else
-      _ -> if origin?(root), do: {"origin", base}
+      _ -> remote_tracking(root, base) || if(origin?(root), do: {"origin", base})
     end
   end
+
+  defp remote_tracking(root, base) when is_binary(base) do
+    with {:ok, _} <-
+           HalC2.Git.ok(root, ["rev-parse", "--verify", "--quiet", "refs/remotes/#{base}"]),
+         {:ok, remotes} <- HalC2.Git.ok(root, ~w(remote)) do
+      remotes
+      |> String.split("\n", trim: true)
+      |> Enum.sort_by(&byte_size/1, :desc)
+      |> Enum.find_value(fn remote ->
+        case String.split(base, remote <> "/", parts: 2) do
+          ["", branch] when branch != "" -> {remote, branch}
+          _ -> nil
+        end
+      end)
+    else
+      _ -> nil
+    end
+  end
+
+  defp remote_tracking(_root, _base), do: nil
 
   # A fetch that lost a ref's lock to another fetch (a background `git fetch` of the
   # editor's, say) is tried once more; one that still cannot update the ref fails the

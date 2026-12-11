@@ -154,7 +154,8 @@ defmodule HalC2.PluginsBundledTest do
     File.mkdir_p!(Path.dirname(settings_path))
     :ok = stop_supervised(HalC2.Settings)
     File.write!(settings_path, "{not json")
-    server = start_supervised!(HalC2.Settings)
+    start_supervised!(HalC2.Settings)
+    server = Process.whereis(HalC2.Settings)
     assert HalC2.Settings.unreadable?()
 
     start_supervised!(Plugins)

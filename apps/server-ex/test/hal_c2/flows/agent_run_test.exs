@@ -70,7 +70,7 @@ defmodule HalC2.Flows.AgentRunTest do
     assert_receive {:thread, nil, nil}, @wait
 
     # Stopping the turn of a thread that never started stops nothing, and makes nothing.
-    assert :ok = AgentRun.stop_turn(thread_id)
+    assert :ok = AgentRun.stop_turn(thread_id, {"r", "n"})
     assert Streams.get(thread_id, "thread", thread_id) == nil
   end
 
@@ -159,7 +159,7 @@ defmodule HalC2.Flows.AgentRunTest do
     assert StreamState.list(Streams.state(thread_id), "run") == []
 
     # The cancel's stop lands there, and finds no turn to stop.
-    assert :ok = AgentRun.stop_turn(thread_id)
+    assert :ok = AgentRun.stop_turn(thread_id, {"r", "n"})
     send(held, {:go, :release})
 
     # The message went; only now is the run's process stopped.
@@ -194,10 +194,11 @@ defmodule HalC2.Flows.AgentRunTest do
     assert Streams.get(thread_id, "message", "flow-report:r:n:1") == nil
   end
 
-  # Regression guard: a cancel stopped the turn going on in the node's thread, which let
-  # the thread's queue go on, and the report request the node had queued behind that
-  # turn started after the run was cancelled.
-  test "a run cancelled while its report request waits in the queue takes it out",
+  # Regression guard: a cancel stopped the turn going on in the node's thread, which
+  # both killed the person's turn and let the thread's queue go on so the report request
+  # started after the run was cancelled. Cancelling now cancels only the queued report
+  # request and leaves the person's turn running.
+  test "a run cancelled while its report request waits in the queue takes it out and leaves another turn going",
        %{tmp_dir: dir} do
     gates = agent(dir)
     {run, agent, thread_id} = held_at_wait(self())
@@ -227,12 +228,249 @@ defmodule HalC2.Flows.AgentRunTest do
 
     Process.exit(run, :kill)
     assert_receive {:DOWN, _, :process, ^agent, :killed}, @wait
-    ended(thread_id)
+
+    # Live.stop_turns/1 also calls stop_turn/2 scoped to the flow run and node.
+    assert :ok = AgentRun.stop_turn(thread_id, {"r", "n"})
 
     runs = StreamState.list(Streams.state(thread_id), "run")
 
     assert %{"status" => "cancelled", "startedAt" => nil} =
              Enum.find(runs, &(&1["userMessageId"] == retry))
+
+    other = Enum.find(runs, &(&1["userMessageId"] == "other"))
+    assert going?(other)
+
+    # Clean up the person's turn so the provider exits before teardown.
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => thread_id,
+        "runId" => other["id"],
+        "holdQueue" => false
+      })
+
+    ended(thread_id)
+  end
+
+  # Regression guard: cancelling a flow run stops the flow's own turn by run id, lets
+  # a person's queued turn promote, and does not stop that person's turn when Live's
+  # own stop_turn/2 lands after promotion.
+  test "cancelling a flow run stops its own turn and leaves a person's turn going",
+       %{tmp_dir: dir} do
+    agent(dir)
+    test = self()
+
+    ctx = %{
+      run_id: "r",
+      node_id: "n",
+      waiting: fn -> send(test, :waiting) end,
+      thread: fn
+        nil -> :ok
+        id -> send(test, {:thread, self(), id})
+      end
+    }
+
+    run = spawn(fn -> AgentRun.run(%{"prompt" => "wait"}, %{"projectId" => "p"}, ctx) end)
+    assert_receive {:thread, agent, thread_id}, @wait
+    agent_down = Process.monitor(agent)
+    assert_receive :waiting, @wait
+    :ok = Streams.watch(thread_id, test)
+
+    flow_msg = "flow-prompt:r:n"
+    until(thread_id, &Enum.any?(&1, fn r -> r["userMessageId"] == flow_msg and going?(r) end))
+
+    # A person queues a turn on the flow's thread while the flow's turn is running.
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => thread_id,
+        "messageId" => "human-1",
+        "text" => "wait",
+        "attachments" => [],
+        "createdBy" => "user",
+        "dispatchMode" => %{"type" => "queue_after_active"}
+      })
+
+    until(
+      thread_id,
+      &Enum.any?(&1, fn r -> r["userMessageId"] == "human-1" and r["status"] == "queued" end)
+    )
+
+    # Cancelling the run stops the flow's turn; the person's queued turn promotes and runs.
+    Process.exit(run, :kill)
+    assert_receive {:DOWN, ^agent_down, :process, ^agent, :killed}, @wait
+
+    until(
+      thread_id,
+      fn runs ->
+        flow = Enum.find(runs, &(&1["userMessageId"] == flow_msg))
+        human = Enum.find(runs, &(&1["userMessageId"] == "human-1"))
+
+        flow != nil and flow["status"] in @ended and human != nil and
+          human["status"] == "running"
+      end
+    )
+
+    # A second stop_turn from Live.stop_turns/1 after promotion leaves the person's turn alone.
+    assert :ok = AgentRun.stop_turn(thread_id, {"r", "n"})
+    runs = StreamState.list(Streams.state(thread_id), "run")
+    human = Enum.find(runs, &(&1["userMessageId"] == "human-1"))
+    assert going?(human)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => thread_id,
+        "runId" => human["id"],
+        "holdQueue" => false
+      })
+
+    ended(thread_id)
+  end
+
+  # End-to-end guard for Live.stop_turns/1 on a ForEach item thread: cancelling the
+  # flow run stops only the flow's item turn (`flow-prompt:<run>:<node>:1`) and leaves
+  # a person's queued turn on that thread running.
+  test "Flows.cancel_run stops only the flow's ForEach item turn and leaves a person's turn going",
+       %{tmp_dir: dir} do
+    agent(dir)
+    start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(HalC2.Flows.Supervisor)
+
+    {:ok, %{"id" => flow_id}} = HalC2.Flows.create("ForEach cancel")
+
+    {:ok, %{"id" => trigger_id}} =
+      HalC2.Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "trigger.manual",
+        "position" => %{"x" => 0, "y" => 0}
+      })
+
+    {:ok, %{"id" => pass_id}} =
+      HalC2.Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "lock",
+        "position" => %{"x" => 150, "y" => 0},
+        "config" => %{"key" => "items"}
+      })
+
+    {:ok, %{"id" => each_id}} =
+      HalC2.Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "forEach",
+        "position" => %{"x" => 350, "y" => 0},
+        "config" => %{
+          "type" => "agent.run",
+          "port" => "prompt",
+          "output" => "text",
+          "config" => %{"projectId" => "p"}
+        }
+      })
+
+    {:ok, _} =
+      HalC2.Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => trigger_id, "port" => "event"},
+        "to" => %{"nodeId" => pass_id, "port" => "value"}
+      })
+
+    {:ok, _} =
+      HalC2.Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => pass_id, "port" => "value"},
+        "to" => %{"nodeId" => each_id, "port" => "items"}
+      })
+
+    {:ok, %{"runId" => run_id}} =
+      HalC2.Flows.run_now(%{
+        "flowId" => flow_id,
+        "nodeId" => trigger_id,
+        "payload" => ["wait"]
+      })
+
+    flow_stream = HalC2.Flows.stream_id(flow_id)
+    :ok = Streams.watch(flow_stream, self())
+
+    thread_id =
+      await_flow(flow_stream, fn ->
+        case Streams.get(flow_stream, "flowRun", run_id) do
+          %{"nodes" => %{^each_id => %{"itemThreads" => %{"1" => id}}}} when is_binary(id) ->
+            {:ok, id}
+
+          _ ->
+            :wait
+        end
+      end)
+
+    :ok = Streams.watch(thread_id, self())
+    flow_msg = "flow-prompt:#{run_id}:#{each_id}:1"
+    until(thread_id, &Enum.any?(&1, fn r -> r["userMessageId"] == flow_msg and going?(r) end))
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => thread_id,
+        "messageId" => "human-each-1",
+        "text" => "wait",
+        "attachments" => [],
+        "createdBy" => "user",
+        "dispatchMode" => %{"type" => "queue_after_active"}
+      })
+
+    until(
+      thread_id,
+      &Enum.any?(&1, fn r -> r["userMessageId"] == "human-each-1" and r["status"] == "queued" end)
+    )
+
+    assert {:ok, _} = HalC2.Flows.cancel_run(%{"flowId" => flow_id, "runId" => run_id})
+
+    await_flow(flow_stream, fn ->
+      case Streams.get(flow_stream, "flowRun", run_id) do
+        %{"status" => "cancelled"} -> {:ok, :cancelled}
+        _ -> :wait
+      end
+    end)
+
+    until(
+      thread_id,
+      fn runs ->
+        flow = Enum.find(runs, &(&1["userMessageId"] == flow_msg))
+        human = Enum.find(runs, &(&1["userMessageId"] == "human-each-1"))
+
+        flow != nil and flow["status"] in @ended and human != nil and
+          human["status"] == "running"
+      end
+    )
+
+    human =
+      thread_id
+      |> Streams.state()
+      |> StreamState.list("run")
+      |> Enum.find(&(&1["userMessageId"] == "human-each-1"))
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => thread_id,
+        "runId" => human["id"],
+        "holdQueue" => false
+      })
+
+    ended(thread_id)
+  end
+
+  defp await_flow(stream_id, check) do
+    case check.() do
+      {:ok, value} ->
+        value
+
+      :wait ->
+        receive do
+          {:hal_c2_stream, ^stream_id, _} -> await_flow(stream_id, check)
+        after
+          @wait -> flunk("flow stream #{stream_id} did not reach expected state")
+        end
+    end
   end
 
   # The fake agent: a turn whose text says "wait" stays going until it is stopped, and

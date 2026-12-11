@@ -318,6 +318,26 @@ defmodule HalC2.PluginsTest do
     assert {:ok, %{"enabled" => false}} = Plugins.handle("disable", %{"id" => "notes"})
   end
 
+  # hal-c2/hal-c2#2088: a restarted Settings forgot its watchers, so the host missed
+  # every change it did not make itself.
+  test "after Settings starts again the host still hears an edit it did not make" do
+    package("notes", "1")
+    Plugins.handle("rescan", %{})
+    assert {:ok, %{"enabled" => true}} = Plugins.handle("enable", %{"id" => "notes"})
+    assert listed("notes")["status"] == "running"
+
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
+
+    {:ok, _} =
+      HalC2.Settings.update(fn settings ->
+        put_in(settings, ["plugins", "notes", "enabled"], false)
+      end)
+
+    _ = :sys.get_state(Plugins)
+    assert listed("notes")["status"] == "disabled"
+  end
+
   @operator ~w(orchestration:read orchestration:operate)
 
   test "a save without the shell's scope cannot change a setting the manifest marks exec" do
@@ -655,10 +675,13 @@ defmodule HalC2.PluginsTest do
     refute Plugins.threads_stay?("other")
     :ok = :sys.resume(Plugins)
 
-    # The host starting again loses the version that ran, and the table with it: the
-    # disk answers, and the table fills as the plugins load.
+    # While the host is down the table still answers (hal-c2/hal-c2#2088). Starting
+    # again it loses the version that ran: its first scan loads what the disk holds,
+    # and the table follows.
     :ok = Supervisor.terminate_child(HalC2.Plugins.Supervisor, Plugins)
+    assert Plugins.threads_stay?("busy")
     {:ok, _} = Supervisor.restart_child(HalC2.Plugins.Supervisor, Plugins)
+    _ = :sys.get_state(Plugins)
     refute Plugins.threads_stay?("busy")
 
     code_package("busy", "3", [{"a.ex", busy_source("3")}])

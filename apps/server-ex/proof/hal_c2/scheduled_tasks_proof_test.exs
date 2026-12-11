@@ -17,6 +17,7 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks.upsert/1" => "upsert",
       "HalC2.ScheduledTasks.delete/1" => "delete",
       "HalC2.ScheduledTasks.set_enabled/1" => "set-enabled",
+      "HalC2.ScheduledTasks.prune_disable/1" => "set-enabled",
       "HalC2.ScheduledTasks.run_now/1" => ~w(run-now run-now-gone run-now-running),
       "HalC2.ScheduledTasks.put_page_task/1" => "put-page-task",
       "HalC2.ScheduledTasks.put_flow_task/1" => "put-flow-task",
@@ -26,6 +27,7 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks.unsubscribe/2" => "unsubscribe",
       "HalC2.ScheduledTasks handle_call {:delete, _}" => "delete",
       "HalC2.ScheduledTasks handle_call {:set_enabled, _, _}" => "set-enabled",
+      "HalC2.ScheduledTasks handle_call {:prune_disable, _}" => "set-enabled",
       "HalC2.ScheduledTasks handle_call {:run_now, _}" =>
         ~w(run-now run-now-gone run-now-running),
       "HalC2.ScheduledTasks handle_call {:put_page_task, _}" => "put-page-task",

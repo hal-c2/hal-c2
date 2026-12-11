@@ -673,7 +673,7 @@ defmodule HalC2.Orchestration.Delegation do
           })
         )
 
-      with {:ok, _} <- linked do
+      with {:ok, reply} <- linked do
         hook(:hand_over_unlink, child_id)
 
         case Orchestration.dispatch(
@@ -689,6 +689,10 @@ defmodule HalC2.Orchestration.Delegation do
             done
 
           {:error, :not_quiet} ->
+            if reply["linked"] == true do
+              rollback_parent_link(key, parent_id, reply["linkedAt"])
+            end
+
             :active
 
           error ->
@@ -704,6 +708,27 @@ defmodule HalC2.Orchestration.Delegation do
       end
     else
       :active
+    end
+  end
+
+  # Undoes a parent link written by this handover when the child became active before
+  # its guarded unlink ran (hal-c2/hal-c2#2194). Drops the link without tombstoning it
+  # so a later handover succeeds, and only if the parent still holds the link we wrote.
+  defp rollback_parent_link(key, parent_id, linked_at) do
+    case Orchestration.dispatch(
+           Map.merge(key, %{
+             "type" => "thread.pull-request.unlink",
+             "commandId" => "command:pr-handover-rollback:#{HalC2.Environment.uuid4()}",
+             "threadId" => parent_id,
+             "tombstone" => false,
+             "expectedLinkedAt" => linked_at
+           })
+         ) do
+      {:ok, _} ->
+        :ok
+
+      error ->
+        Logger.warning("rolling back #{Links.key(key)} on #{parent_id} failed: #{inspect(error)}")
     end
   end
 
@@ -2730,12 +2755,19 @@ defmodule HalC2.Orchestration.Delegation do
     end)
   end
 
-  # The caller's branch, or its commit when detached.
+  # The caller's live branch, or its commit when detached. Read from the checkout
+  # before `thread["branch"]`: a thread's recorded branch goes stale when the
+  # checkout switches branches (hal-c2/hal-c2#2168).
   defp caller_ref(thread, root) do
     cwd = thread["worktreePath"] || root
+    HalC2.Git.current_branch(cwd) || head_sha(cwd) || thread["branch"]
+  end
 
-    thread["branch"] || HalC2.Git.current_branch(cwd) ||
-      with {:ok, sha} <- HalC2.Git.ok(cwd, ~w(rev-parse HEAD)), do: String.trim(sha)
+  defp head_sha(cwd) do
+    case HalC2.Git.ok(cwd, ~w(rev-parse HEAD)) do
+      {:ok, sha} -> String.trim(sha)
+      _ -> nil
+    end
   end
 
   defp ref?(root, ref, from_origin) do
@@ -2763,8 +2795,14 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   # The child works where the parent does.
-  defp workspace(%{"worktreePath" => path, "branch" => branch}) when is_binary(path),
-    do: %{"type" => "existing_worktree", "worktreePath" => path, "branch" => branch}
+  defp workspace(%{"worktreePath" => path} = thread) when is_binary(path) do
+    branch =
+      if File.dir?(path) and head_sha(path) != nil,
+        do: HalC2.Git.current_branch(path),
+        else: thread["branch"]
+
+    %{"type" => "existing_worktree", "worktreePath" => path, "branch" => branch}
+  end
 
   defp workspace(_thread), do: %{"type" => "root"}
 
