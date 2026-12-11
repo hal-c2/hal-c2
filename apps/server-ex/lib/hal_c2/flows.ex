@@ -1005,7 +1005,10 @@ defmodule HalC2.Flows do
       )
 
   # A timer record stands while its flow has the schedule node it names, turned off
-  # with a flow that is off; a record whose flow or node is gone goes.
+  # with a flow that is off; a record whose flow or node is gone goes. For an off,
+  # unheld flow, disabling goes through `prune_disable/1` so a record still marked
+  # `flowEnablePending` (owned by `finish_interrupted_moves/0` for the next boot) stays
+  # enabled, checked inside `HalC2.ScheduledTasks` against live state.
   defp prune_timer_records do
     for task <- HalC2.ScheduledTasks.flow_tasks() do
       %{"flowId" => flow_id, "nodeId" => node_id} = task["flow"]
@@ -1016,8 +1019,11 @@ defmodule HalC2.Flows do
         node == nil or node["type"] != "trigger.schedule" ->
           HalC2.ScheduledTasks.delete(%{"id" => task["id"]})
 
-        (not flow["enabled"] or flow["held"] != nil) and task["enabled"] ->
+        flow["held"] != nil and task["enabled"] ->
           HalC2.ScheduledTasks.set_enabled(%{"id" => task["id"], "enabled" => false})
+
+        not flow["enabled"] and task["enabled"] ->
+          HalC2.ScheduledTasks.prune_disable(task["id"])
 
         true ->
           :ok

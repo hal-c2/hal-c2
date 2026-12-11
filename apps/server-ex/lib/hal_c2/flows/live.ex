@@ -676,15 +676,31 @@ defmodule HalC2.Flows.Live do
     %{state | running: nil}
   end
 
-  # An agent node a cancel or a stop cut off leaves a turn going on its thread; stop it
-  # too, and every turn a for each's items had going (`itemThreads`). `run` is the
+  # An agent node a cancel or a stop cut off leaves a turn going on its thread; stop
+  # only the turns this run started — and every item's turn a for each started
+  # (`itemThreads`) — so turns anyone else started in those threads go on. `run` is the
   # receipt as it was before it ended, or as it ended.
-  defp stop_turns(run) do
-    for {_, %{"status" => status} = entry} <- run["nodes"] || %{},
+  defp stop_turns(%{"id" => run_id} = run) do
+    for {node_id, %{"status" => status} = entry} <- run["nodes"] || %{},
         status in ~w(running waiting cancelled),
-        thread <- Enum.uniq([entry["threadId"] | Map.values(entry["itemThreads"] || %{})]),
-        is_binary(thread),
-        do: Task.start(fn -> HalC2.Flows.Nodes.AgentRun.stop_turn(thread) end)
+        {target_node_id, thread} <- node_threads(node_id, entry),
+        do:
+          Task.start(fn ->
+            HalC2.Flows.Nodes.AgentRun.stop_turn(thread, {run_id, target_node_id})
+          end)
+  end
+
+  defp stop_turns(_run), do: :ok
+
+  defp node_threads(node_id, entry) do
+    own = if is_binary(entry["threadId"]), do: [{node_id, entry["threadId"]}], else: []
+
+    items =
+      for {item, thread} <- entry["itemThreads"] || %{},
+          is_binary(thread),
+          do: {"#{node_id}:#{item}", thread}
+
+    own ++ items
   end
 
   defp drop_queued(state, entry) do

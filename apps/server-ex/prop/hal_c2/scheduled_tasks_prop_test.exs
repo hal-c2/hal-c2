@@ -29,9 +29,9 @@ defmodule HalC2.ScheduledTasksPropTest do
   writes the prompt its read of the task held back over the editor's. And
   re-running the
   move of saved tasks into flows changes nothing — in particular a paused
-  task stays paused. (A move interrupted between its record's conversion
-  and its flow turning on starts from a saved record this model has none
-  of; `test/hal_c2/scheduled_tasks_flows_test.exs` covers it.) A
+  task stays paused — and an interrupted move whose flow cannot be turned
+  on during one boot survives boot pruning and turns back on at the next
+  boot with its next run and history intact. A
   whole-view snapshot of the watchers' list (`refresh_all/0`'s) taken
   before a task's change and submitted after it is stale: it drops
   nothing and tells nobody, and so is one in flight while a flow that
@@ -131,6 +131,7 @@ defmodule HalC2.ScheduledTasksPropTest do
     Application.delete_env(:hal_c2, :scheduled_tasks_fire)
     Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
     Application.delete_env(:hal_c2, :auto_actions)
+    Application.delete_env(:hal_c2, :store_hook)
   end
 
   # --- model ------------------------------------------------------------------
@@ -175,7 +176,8 @@ defmodule HalC2.ScheduledTasksPropTest do
             {4, {:call, __MODULE__, :run_now, [oneof(known)]}},
             {2, {:call, __MODULE__, :bad_edit, [oneof(known)]}},
             {3, {:call, __MODULE__, :edit_prompt, [oneof(known), oneof(["ok", "fail"])]}},
-            {2, {:call, __MODULE__, :stale_refresh, [oneof(known)]}}
+            {2, {:call, __MODULE__, :stale_refresh, [oneof(known)]}},
+            {2, {:call, __MODULE__, :interrupted_move_boot, [oneof(known)]}}
           ]
         )
     )
@@ -225,6 +227,10 @@ defmodule HalC2.ScheduledTasksPropTest do
   # A stale refresh renames a task's flow, so it needs the task to still
   # exist once shrinking has dropped the call that saved it.
   def precondition(state, {:call, _, :stale_refresh, [id]}), do: Map.has_key?(state.tasks, id)
+
+  def precondition(state, {:call, _, :interrupted_move_boot, [id]}),
+    do: match?(%{enabled: true}, state.tasks[id])
+
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :upsert, args}), do: upsert_model(state, args)
@@ -455,6 +461,15 @@ defmodule HalC2.ScheduledTasksPropTest do
       else: match?({:refused, {:error, _}, {:error, _}, {:error, _}}, result)
   end
 
+  defp ok?(
+         _state,
+         {:call, _, :interrupted_move_boot, [_id]},
+         {:interrupted_move_boot, false, true, true, true, false}
+       ),
+       do: true
+
+  defp ok?(_state, {:call, _, :interrupted_move_boot, [_id]}, _), do: false
+
   # The snapshot a removal the view never held staled told nobody, and a
   # watcher is still answered with every task.
   defp ok?(state, {:call, _, :absent_removal, []}, result) do
@@ -602,6 +617,69 @@ defmodule HalC2.ScheduledTasksPropTest do
       ScheduledTasks.list() |> then(fn {:ok, %{"tasks" => t}} -> {:ok, view_of(t)} end)
 
     {:ok, tasks, []}
+  end
+
+  @doc false
+  def fail_index(index, :append_change, index), do: raise("disk full")
+  def fail_index(_index, _stage, _stream_id), do: :ok
+
+  # Places an enabled task in the interrupted-move state (flow off, timer record
+  # enabled + `flowEnablePending`), runs a boot whose store rejects turning the
+  # flow back on, verifies boot pruning preserved the record, then runs a healthy
+  # boot and checks the flow and timer recover with nextRunAt and history intact.
+  def interrupted_move_boot(id) do
+    flush()
+    [timer] = Enum.filter(ScheduledTasks.flow_tasks(), &(&1["flow"]["flowId"] == id))
+    timer_id = timer["id"]
+    saved_next = timer["nextRunAt"]
+
+    {:ok, _} = HalC2.Flows.set_enabled(id, false)
+
+    sup = Process.get({HalC2.Prop, :services})
+    :ok = Supervisor.terminate_child(sup, ScheduledTasks)
+
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    records = path |> File.read!() |> JSON.decode!()
+
+    updated =
+      Enum.map(records, fn
+        %{"id" => ^timer_id} = record ->
+          Map.merge(record, %{
+            "enabled" => true,
+            "flowEnablePending" => true,
+            "nextRunAt" => saved_next
+          })
+
+        record ->
+          record
+      end)
+
+    File.write!(path, JSON.encode!(updated))
+    {:ok, _} = Supervisor.restart_child(sup, ScheduledTasks)
+    {:ok, _} = ScheduledTasks.subscribe(self())
+
+    Application.put_env(:hal_c2, :store_hook, {__MODULE__, :fail_index, [HalC2.Flows.index()]})
+
+    try do
+      :ok = HalC2.Flows.boot()
+    after
+      Application.delete_env(:hal_c2, :store_hook)
+    end
+
+    flow_after_fail = HalC2.Flows.get(id)["enabled"]
+    [after_fail] = Enum.filter(ScheduledTasks.flow_tasks(), &(&1["id"] == timer_id))
+    record_enabled_after_fail = after_fail["enabled"]
+    pending_after_fail = after_fail["flowEnablePending"] == true
+
+    :ok = HalC2.Flows.boot()
+    flow_after_recover = HalC2.Flows.get(id)["enabled"]
+    [after_recover] = Enum.filter(ScheduledTasks.flow_tasks(), &(&1["id"] == timer_id))
+    pending_after_recover = Map.has_key?(after_recover, "flowEnablePending")
+
+    {:interrupted_move_boot, flow_after_fail, record_enabled_after_fail, pending_after_fail,
+     flow_after_recover, pending_after_recover}
+    |> wrap()
+    |> finish()
   end
 
   defp nodes_of(id) do
