@@ -34,7 +34,10 @@ defmodule HalC2.Orchestration.Rollback do
       HalC2.Workspace.invalidate(plan.cwd)
       # The turn rolled back may have been all a subagent's task waited on (work it
       # left in the background, say); nothing else ends a run to check (hal-c2#524).
-      Task.start(fn -> HalC2.Orchestration.Delegation.report(thread_id, nil, "rolled_back") end)
+      HalC2.Streams.Tasks.start(fn ->
+        HalC2.Orchestration.Delegation.report(thread_id, nil, "rolled_back")
+      end)
+
       :ok
     end
   end

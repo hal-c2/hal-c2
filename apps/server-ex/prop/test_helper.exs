@@ -4,6 +4,7 @@
 # PROPCHECK_NUMTESTS raises or lowers the number of cases every property runs, such
 # as 1000 before a release or 20 while writing a model.
 HalC2.Test.StopSignal.fail_run()
+HalC2.Test.TmpDir.ensure_short!()
 
 ExUnit.start(exclude: [:slow])
 

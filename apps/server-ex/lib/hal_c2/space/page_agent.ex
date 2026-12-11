@@ -211,9 +211,13 @@ defmodule HalC2.Space.PageAgent do
     :ok
   catch
     _kind, reason when attempts > 0 ->
-      Logger.warning("page agent report for #{thread_id} retried: #{inspect(reason)}")
-      Process.sleep(backoff)
-      retrying(thread_id, fun, attempts - 1, backoff * 2)
+      if HalC2.Streams.Tasks.streams_running?() do
+        Logger.warning("page agent report for #{thread_id} retried: #{inspect(reason)}")
+        Process.sleep(backoff)
+        retrying(thread_id, fun, attempts - 1, backoff * 2)
+      else
+        :ok
+      end
   end
 
   # Settles the page's entity if `thread_id` is still its agent and has nothing left to do.

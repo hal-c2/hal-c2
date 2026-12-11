@@ -533,9 +533,13 @@ defmodule HalC2.Orchestration.Delegation do
     finished(thread_id, run_id, status)
   catch
     _kind, reason when attempts > 0 ->
-      Logger.warning("delegated task report for #{thread_id} retried: #{inspect(reason)}")
-      Process.sleep(backoff)
-      report(thread_id, run_id, status, attempts - 1, backoff * 2)
+      if HalC2.Streams.Tasks.streams_running?() do
+        Logger.warning("delegated task report for #{thread_id} retried: #{inspect(reason)}")
+        Process.sleep(backoff)
+        report(thread_id, run_id, status, attempts - 1, backoff * 2)
+      else
+        false
+      end
   end
 
   @doc """
