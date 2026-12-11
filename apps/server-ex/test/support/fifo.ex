@@ -21,7 +21,8 @@ defmodule HalC2.Test.Fifo do
         args: [fifo]
       ])
 
-    {:os_pid, os_pid} = Port.info(port, :os_pid)
+    # nil once the port has closed: `cat` is done, and its exit status is on its way.
+    os_pid = with {:os_pid, pid} <- Port.info(port, :os_pid), do: pid
 
     case collect(port, System.monotonic_time(:millisecond) + timeout, []) do
       {out, 0} ->
@@ -32,7 +33,8 @@ defmodule HalC2.Test.Fifo do
 
       :timeout ->
         # The pid is this port's own, and it had not exited: no exit status came.
-        System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+        if os_pid,
+          do: System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
 
         receive do
           {^port, {:exit_status, _}} -> :ok
