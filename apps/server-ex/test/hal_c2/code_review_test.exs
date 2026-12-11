@@ -1209,6 +1209,69 @@ defmodule HalC2.CodeReviewTest do
     :ok = apply(checkout, :remove, [clone, active])
   end
 
+  test "a failed fetch leaves the pack another git fetched into the clone meanwhile",
+       context do
+    checkout = HalC2Plugins.CodeReview.Checkout
+    restore = app([:code_review_fetch_bytes])
+    on_exit(restore)
+
+    remote = %{"url" => "https://github.com/acme/api.git"}
+    clone = Path.join(context.dir, "foreign/api.git")
+    active = Path.join(context.dir, "foreign/active")
+    oversized = Path.join(context.dir, "foreign/oversized")
+    assert {:ok, _} = apply(checkout, :prepare, [clone, active, remote, 1, "main", :any])
+    :ok = apply(checkout, :release, [])
+
+    # A branch the active review's agent fetches, and an oversized PR #5.
+    seed = Path.join(context.dir, "seed")
+    bare = Path.join(context.dir, "remotes/acme/api.git")
+    git!(seed, ["checkout", "-q", "--detach", "main"])
+    File.write!(Path.join(seed, "agent.txt"), "the agent's branch")
+    git!(seed, ["add", "agent.txt"])
+    git!(seed, ["commit", "-q", "-m", "Agent branch"])
+    agent = git!(seed, ["rev-parse", "HEAD"])
+    git!(seed, ["push", "-q", bare, "#{agent}:refs/heads/agent"])
+    git!(seed, ["checkout", "-q", "--detach", "main"])
+    File.write!(Path.join(seed, "huge.bin"), :crypto.strong_rand_bytes(200_000))
+    git!(seed, ["add", "huge.bin"])
+    git!(seed, ["commit", "-q", "-m", "Huge payload"])
+    git!(seed, ["push", "-q", bare, "HEAD:refs/pull/5/head"])
+    Application.put_env(:hal_c2, :code_review_fetch_bytes, 50_000)
+
+    # The agent's fetch lands in the clone while the plugin's fetch of PR #5 runs (in
+    # the agent's own environment, not the plugin's git's).
+    real = System.find_executable("git")
+    fake = Path.join(context.dir, "bin/git")
+
+    File.write!(fake, """
+    #!/bin/sh
+    case "$*" in
+      *"refs/pull/5/head"*)
+        env -u GIT_DIR '#{real}' -C '#{active}' -c fetch.unpackLimit=1 fetch -q '#{bare}' \\
+          +refs/heads/agent:refs/agent ;;
+    esac
+    exec '#{real}' "$@"
+    """)
+
+    File.chmod!(fake, 0o755)
+
+    assert {:error, reason} =
+             apply(checkout, :prepare, [clone, oversized, remote, 5, "main", :any])
+
+    assert reason =~ "wrote more than 50000 bytes"
+    :ok = apply(checkout, :release, [])
+    File.rm!(fake)
+
+    assert git!(clone, ["cat-file", "-t", "#{agent}:agent.txt"]) == "blob"
+    assert git!(clone, ["for-each-ref", "refs/hal-c2/code-review/5/"]) == ""
+    assert File.ls!(Path.join(clone, "hal-c2-incoming")) == []
+
+    assert {_, 0} =
+             System.cmd(real, ["fsck", "--no-dangling"], cd: active, stderr_to_stdout: true)
+
+    :ok = apply(checkout, :remove, [clone, active])
+  end
+
   defp loose_count(clone) do
     [_, count] = Regex.run(~r/^count: (\d+)$/m, git!(clone, ["count-objects", "-v"]))
     String.to_integer(count)

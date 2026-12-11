@@ -154,83 +154,123 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     end
   end
 
-  # Serialises fetches into one clone's object store so concurrent reviews neither
-  # inflate each other's write-bound measurements nor run `git fetch` while a
-  # failed fetch is removing its packs. If the fetch fails past its write bound (or
-  # after writing objects into the clone), its attempt refs are dropped and what it
-  # wrote is removed while still holding the fetch lock (`prune_clone/2`).
+  # Serialises fetches into one clone's object store, so concurrent reviews do not
+  # inflate each other's write-bound measurements. The fetch goes into a repository of
+  # its own (`incoming/2`) that borrows the clone's objects, so it downloads only what
+  # is new and nothing in the clone names what it wrote until it has finished: then its
+  # packs are moved into the clone and the attempt refs set. A failed fetch is removed
+  # by removing that repository, leaving the clone, and whatever an agent's own git
+  # wrote into it meanwhile, as it was.
   defp fetch_attempt(clone, credentials, env, url, number, base, attempt) do
     fetching(clone, fn ->
       sweep(clone, number)
-      objects = Path.join(clone, "objects")
-      before = HalC2.Git.tree_bytes(objects)
-      packs = pack_files(clone)
+      # Fetches are serialised, so any incoming repository left now is one whose fetch
+      # was stopped.
+      File.rm_rf(Path.join(clone, "hal-c2-incoming"))
       max_write = Application.get_env(:hal_c2, :code_review_fetch_bytes, @fetch_bytes)
 
-      case git(
-             clone,
-             credentials ++
-               [
-                 # A transfer under 1 KB/s for a minute is dropped long before the deadline.
-                 "-c",
-                 "http.lowSpeedLimit=1000",
-                 "-c",
-                 "http.lowSpeedTime=60",
-                 # No repack behind the fetch: it would write past the bound, and
-                 # `prune_clone/2` takes every new pack file to be the fetch's.
-                 "-c",
-                 "gc.auto=0",
-                 "-c",
-                 "maintenance.auto=false",
-                 # The fetch keeps what it receives as one pack, never loose objects,
-                 # so a failed one is removed by its pack files alone.
-                 "-c",
-                 "fetch.unpackLimit=1",
-                 "fetch",
-                 "-q",
-                 "--no-tags",
-                 "--no-write-fetch-head",
-                 url,
-                 "+refs/pull/#{number}/head:#{attempt}/head",
-                 "+refs/heads/#{base}:#{attempt}/base"
-               ],
-             env,
-             timeout: @fetch_ms,
-             watch: objects,
-             max_write_bytes: max_write
-           ) do
-        {:ok, _} = ok ->
-          ok
-
-        {:error, reason} = error ->
-          if write_bound_error?(reason) or HalC2.Git.tree_bytes(objects) > before do
-            drop(clone, attempt)
-            alone(clone, fn -> prune_clone(clone, packs) end)
+      with {:ok, incoming} <- incoming(clone, attempt) do
+        result =
+          with {:ok, _} <-
+                 git(
+                   incoming,
+                   credentials ++
+                     [
+                       # A transfer under 1 KB/s for a minute is dropped long before the deadline.
+                       "-c",
+                       "http.lowSpeedLimit=1000",
+                       "-c",
+                       "http.lowSpeedTime=60",
+                       # No repack behind the fetch: it would write past the bound.
+                       "-c",
+                       "gc.auto=0",
+                       "-c",
+                       "maintenance.auto=false",
+                       # What it receives stays one pack, never loose objects, so moving
+                       # its packs moves all it wrote.
+                       "-c",
+                       "fetch.unpackLimit=1",
+                       "fetch",
+                       "-q",
+                       "--no-tags",
+                       "--no-write-fetch-head",
+                       url,
+                       "+refs/pull/#{number}/head:refs/head",
+                       "+refs/heads/#{base}:refs/base"
+                     ],
+                   env,
+                   timeout: @fetch_ms,
+                   watch: incoming,
+                   max_write_bytes: max_write
+                 ),
+               {:ok, head} <- git(incoming, ["rev-parse", "refs/head"]),
+               {:ok, base_sha} <- git(incoming, ["rev-parse", "refs/base"]),
+               :ok <- absorb(incoming, clone),
+               :ok <- publish(clone, [{"#{attempt}/head", head}, {"#{attempt}/base", base_sha}]) do
+            {:ok, head}
+          else
+            error ->
+              drop(clone, attempt)
+              error
           end
 
-          error
+        File.rm_rf(incoming)
+        result
       end
     end)
   end
 
-  # Removes what a failed fetch wrote into `clone`, writing nothing itself (a repack
-  # would need room for another copy of the clone): the pack files that were not in
-  # `packs` before it (a whole pack, or the `tmp_pack_*` of one cut short) are
-  # deleted. Called under `fetching/2` and `alone/2`, and that fetch ran with
-  # automatic gc off, so no other writer made those packs. Loose objects are left
-  # alone: the fetch wrote none, and the ones there may be a review worktree's
-  # checkpoint, written before the ref that keeps it.
-  defp prune_clone(clone, packs) do
-    dir = Path.join([clone, "objects", "pack"])
-    for file <- pack_files(clone), file not in packs, do: File.rm(Path.join(dir, file))
-    :ok
+  # A bare repository under `clone` for `attempt`'s fetch, with the clone's objects as
+  # its alternate: git sends what the clone has (its refs included) as what it need not
+  # download. Made with no template, so it starts with no hooks.
+  defp incoming(clone, attempt) do
+    incoming = Path.join([clone, "hal-c2-incoming", Path.basename(attempt)])
+    File.mkdir_p!(Path.dirname(incoming))
+
+    with {:ok, _} <-
+           git(Path.dirname(incoming), ["init", "-q", "--bare", "--template=", incoming]),
+         :ok <-
+           File.write(
+             Path.join([incoming, "objects", "info", "alternates"]),
+             Path.join(clone, "objects") <> "\n"
+           ) do
+      {:ok, incoming}
+    else
+      {:error, reason} when is_atom(reason) ->
+        {:error, "Could not make the fetch's repository: #{:file.format_error(reason)}."}
+
+      error ->
+        error
+    end
   end
 
-  defp pack_files(clone) do
-    case File.ls(Path.join([clone, "objects", "pack"])) do
-      {:ok, files} -> MapSet.new(files)
-      {:error, _} -> MapSet.new()
-    end
+  # Moves the packs `incoming` received into `clone`, each pack's index last: git finds
+  # a pack by its index, so another git in the clone never sees an index without its
+  # pack. The two are on one filesystem, so each move is a rename. A `.keep` left by a
+  # fetch cut short stays behind, to be removed with `incoming`.
+  defp absorb(incoming, clone) do
+    from = Path.join([incoming, "objects", "pack"])
+    to = Path.join([clone, "objects", "pack"])
+    File.mkdir_p!(to)
+
+    files =
+      case File.ls(from) do
+        {:ok, files} -> Enum.reject(files, &String.ends_with?(&1, ".keep"))
+        {:error, _} -> []
+      end
+
+    {indexes, rest} = Enum.split_with(files, &String.ends_with?(&1, ".idx"))
+
+    Enum.reduce_while(rest ++ indexes, :ok, fn file, :ok ->
+      case File.rename(Path.join(from, file), Path.join(to, file)) do
+        :ok ->
+          {:cont, :ok}
+
+        {:error, reason} ->
+          {:halt,
+           {:error, "Could not move #{file} into the clone: #{:file.format_error(reason)}."}}
+      end
+    end)
   end
 
   # The merge-base of `base` and `head` in `clone`, read before anything is
