@@ -197,7 +197,8 @@ defmodule HalC2.TerminalTest do
       settings = Path.join(HalC2.Paths.config_dir(), "settings.json")
       File.mkdir_p!(Path.dirname(settings))
       File.write!(settings, "{not json")
-      server = start_supervised!(HalC2.Settings)
+      start_supervised!(HalC2.Settings)
+      server = Process.whereis(HalC2.Settings)
 
       for id <- ~w(codex work) do
         assert {:error, %{"_tag" => "TerminalProviderEnvironmentError", "message" => message}} =
@@ -242,7 +243,8 @@ defmodule HalC2.TerminalTest do
          %{input: input} do
       settings = Path.join(HalC2.Paths.config_dir(), "settings.json")
       File.mkdir_p!(settings)
-      server = start_supervised!(HalC2.Settings)
+      start_supervised!(HalC2.Settings)
+      server = Process.whereis(HalC2.Settings)
       codex = Map.put(input, "providerInstanceId", "codex")
 
       assert {:error, %{"_tag" => "TerminalProviderEnvironmentError"}} = Terminal.open(codex)
@@ -257,7 +259,8 @@ defmodule HalC2.TerminalTest do
     test "settings that break while running keep the last document's terminals",
          %{input: input} do
       settings = Path.join(HalC2.Paths.config_dir(), "settings.json")
-      server = start_supervised!(HalC2.Settings)
+      start_supervised!(HalC2.Settings)
+      server = Process.whereis(HalC2.Settings)
       {:ok, _} = HalC2.Settings.update(&Map.put(&1, "nativeSubagents", "provider"))
 
       File.write!(settings, "{not json")

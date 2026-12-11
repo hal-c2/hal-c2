@@ -12,6 +12,12 @@ defmodule HalC2.Mcp do
   revoked when the thread's provider session stops (`revoke/1`) or its thread
   is archived.
 
+  The credentials and sessions live in tables that outlive a crash of this server
+  (`HalC2.Heir`), so the agents running keep their tools while it starts again, and a
+  revocation in that gap still deletes from the table the next run takes back. The
+  MC starts this server before the provider runtimes, so it stops after them and
+  their last saves read the credentials they hold.
+
   A credential also carries what the user lets agents reach: the `"preview"`
   capability when agent browser access is on for the thread's project, the
   `"device"` capability when agent device access is. Settings that cannot be
@@ -43,6 +49,7 @@ defmodule HalC2.Mcp do
 
   @table __MODULE__.Credentials
   @sessions __MODULE__.Sessions
+  @heir __MODULE__.Heir
   @protocol "2025-06-18"
   @liveness_ms 24 * 60 * 60 * 1_000
 
@@ -51,6 +58,12 @@ defmodule HalC2.Mcp do
   @subagent_delegation "A native subagent can't own HAL-C2 workers: nothing can wake it " <>
                          "when they finish. Work that fans out must itself be started " <>
                          "with delegate_task."
+
+  # The heir starts first, and a restart of it takes this server with it.
+  def child_spec(_) do
+    server = %{id: __MODULE__, start: {__MODULE__, :start_link, [nil]}}
+    HalC2.Heir.supervise(@heir, server, HalC2.Mcp.Supervisor)
+  end
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -674,9 +687,14 @@ defmodule HalC2.Mcp do
 
   @impl true
   def init(nil) do
+    HalC2.Heir.claim(@heir, [@table, @sessions])
     ensure_tables()
     {:ok, nil}
   end
+
+  # The tables claimed back from the heir.
+  @impl true
+  def handle_info({:"ETS-TRANSFER", _table, _from, _data}, state), do: {:noreply, state}
 
   # A release upgrade loading code over this server migrates it here, never through
   # init: a table a newer module keeps is made now, in this process, so the
@@ -687,9 +705,15 @@ defmodule HalC2.Mcp do
     {:ok, state}
   end
 
+  # A table this server already holds is handed to the heir too: one a server from
+  # before the heir made has none.
   defp ensure_tables do
-    for name <- [@table, @sessions], :ets.whereis(name) == :undefined do
-      :ets.new(name, [:named_table, :public, read_concurrency: true])
+    heir = HalC2.Heir.option(@heir)
+
+    for name <- [@table, @sessions] do
+      if :ets.whereis(name) == :undefined,
+        do: :ets.new(name, [:named_table, :public, read_concurrency: true] ++ heir),
+        else: :ets.setopts(name, heir)
     end
 
     :ok
@@ -741,7 +765,7 @@ defmodule HalC2.Mcp do
   @doc """
   The thread's live credentials, for `restore/1`: a provider program that outlives the MC
   keeps the token it was started with, and this table does not outlive it. Nil once this
-  server has stopped, which says nothing of what the thread holds.
+  server and its heir have stopped, which says nothing of what the thread holds.
   """
   def credentials(thread_id) do
     if :ets.whereis(@table) != :undefined,

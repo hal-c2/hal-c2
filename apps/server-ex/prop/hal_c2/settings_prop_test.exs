@@ -9,7 +9,9 @@ defmodule HalC2.SettingsPropTest do
   over a provider value its manifest now refuses (held values are kept, a changed
   one is refused), break it,
   and restart the server, which must keep the
-  document but starts counting versions again. Some keys are shared with the cluster
+  document but starts counting versions again. A crash of the server alone leaves its
+  heir holding the watchers, so a watcher stays one and is sent the document and the
+  keybinding rules the next run read. Some keys are shared with the cluster
   (`HalC2.Settings.Shared`), and so are the keybinding rules: every change to one is
   stamped, and members' records arrive in any order, from clocks behind or ahead of
   this one, and win only when newer; a keybinding edit queued behind them is made on
@@ -138,6 +140,7 @@ defmodule HalC2.SettingsPropTest do
             {1, {:call, __MODULE__, :unwatch, []}},
             {4, {:call, __MODULE__, :drain, []}},
             {2, {:call, __MODULE__, :restart, []}},
+            {2, {:call, __MODULE__, :crash, []}},
             {1, {:call, __MODULE__, :restart_unreadable_then_removed, []}},
             {4, {:call, __MODULE__, :gossip, [incoming()]}},
             {2, {:call, __MODULE__, :gossip_unwritable, [unwritable(), incoming()]}},
@@ -348,6 +351,17 @@ defmodule HalC2.SettingsPropTest do
     }
   end
 
+  # The server alone, its heir kept: a watcher stays one and is sent what this run read.
+  def next_state(state, result, {:call, _, :crash, []}) do
+    restarted = next_state(state, result, {:call, __MODULE__, :restart, []})
+
+    %{
+      restarted
+      | watching: state.watching,
+        pending: if(state.watching, do: [restarted.doc | state.pending], else: state.pending)
+    }
+  end
+
   # Started on a file with nothing to read, which is then removed: a machine starting
   # over, as a deleted file is.
   def next_state(state, _result, {:call, _, :restart_unreadable_then_removed, []}) do
@@ -541,6 +555,10 @@ defmodule HalC2.SettingsPropTest do
       end)
   end
 
+  # The rules a crash sends: once to a watcher it kept, nothing to anyone else.
+  def postcondition(state, {:call, _, :crash, _}, rules),
+    do: rules == if(state.watching, do: [state.rules], else: [])
+
   def postcondition(_state, _call, result), do: result in [:ok, true]
 
   # --- system under test --------------------------------------------------------
@@ -694,6 +712,24 @@ defmodule HalC2.SettingsPropTest do
   end
 
   def restart, do: HalC2.Prop.restart_service(Settings)
+
+  # Stops the server under its heir's supervisor, and returns the keybinding rules a
+  # watcher was sent once the next run started.
+  def crash do
+    rules_sent()
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
+    :sys.get_state(Settings)
+    rules_sent()
+  end
+
+  defp rules_sent(acc \\ []) do
+    receive do
+      {:hal_c2_keybindings, _node, rules} -> rules_sent([rules | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
 
   # A directory at settings.json reads as an error with no bytes to stamp.
   def restart_unreadable_then_removed do

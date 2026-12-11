@@ -80,6 +80,9 @@ defmodule HalC2.Plugins do
   @watchers __MODULE__.Watchers
   @heir __MODULE__.Heir
   @shapes __MODULE__.Shapes
+  # The tables a scan fills (`sync/1`), held by the heir across a restart of the host.
+  @scanned [@stays, @node_types, @flows]
+  @runs __MODULE__.Runs
 
   @kinds %{
     HalC2.Plugins.ProviderAdapter => "providerAdapter",
@@ -101,7 +104,17 @@ defmodule HalC2.Plugins do
     hooks = {Registry, keys: :unique, name: HalC2.Plugins.Hooks}
     # The plugins' answers to `shape_run/1`, unlinked from the turn that asks.
     shapes = {Task.Supervisor, name: @shapes}
-    HalC2.Heir.supervise(@heir, server, HalC2.Plugins.Supervisor, [hooks, shapes])
+    # What the running plugins run under. Started before the host, it stops after it
+    # and is waited for: the provider runtimes in it save as they stop, and the MC
+    # stops `HalC2.Mcp`, whose credentials those saves read, only once they are down.
+    # A restart of it takes the host with it; a restart of the host stops what is in it.
+    runs = %{
+      id: :runs,
+      start: {DynamicSupervisor, :start_link, [[strategy: :one_for_one, name: @runs]]},
+      type: :supervisor
+    }
+
+    HalC2.Heir.supervise(@heir, server, HalC2.Plugins.Supervisor, [hooks, shapes, runs])
   end
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -1330,24 +1343,29 @@ defmodule HalC2.Plugins do
 
   @impl true
   def init(nil) do
-    {:ok, supervisor} = DynamicSupervisor.start_link(strategy: :one_for_one)
-    :ets.new(@stays, [:named_table, :protected, :set, read_concurrency: true])
-    :ets.new(@node_types, [:named_table, :protected, :set, read_concurrency: true])
-    :ets.new(@flows, [:named_table, :protected, :set, read_concurrency: true])
+    # What the last run of the host left running stops before this one starts its own.
+    supervisor = Process.whereis(@runs)
+
+    for {_, pid, _, _} <- DynamicSupervisor.which_children(supervisor),
+        is_pid(pid),
+        do: DynamicSupervisor.terminate_child(supervisor, pid)
+
     :ok = HalC2.Settings.watch(self())
     dir = Path.join(HalC2.Paths.data_dir(), "plugins")
 
-    # Watchers of the last run stay registered, and its providers stay the answer
-    # until this run's first scan replaces them (`sync/1` drops the keys it does
-    # not re-register): a reader in the restart window sees the agents that were
-    # there, not none. The providers table is made in `sync/1`, not here: its
-    # being there is what says the host has scanned (`rows/0`), and an empty one
-    # made at start read as having no agents, so a thread move to this MC was
-    # refused while the host came back.
-    claimed = HalC2.Heir.claim(@heir, [@watchers, @providers])
+    # Watchers of the last run stay registered, and its providers, the threads that
+    # stay, node types and flows stay the answer until this run's first scan
+    # replaces them (`sync/1` drops the keys it does not re-register): a reader in
+    # the restart window sees what was there, not nothing. The providers table is
+    # made in `sync/1`, not here: its being there is what says the host has
+    # scanned (`rows/0`), and an empty one made at start read as having no agents,
+    # so a thread move to this MC was refused while the host came back.
+    claimed = HalC2.Heir.claim(@heir, [@watchers, @providers | @scanned])
 
     if @watchers not in claimed,
       do: :ets.new(@watchers, [:named_table, :protected, :set] ++ HalC2.Heir.option(@heir))
+
+    for name <- @scanned, name not in claimed, do: new_scanned(name)
 
     # A topic's last value has no watcher (`nil` filters it out) and stays as it was.
     for {key, entry} <- :ets.tab2list(@watchers),
@@ -1757,20 +1775,25 @@ defmodule HalC2.Plugins do
 
   def handle_info(_other, state), do: {:noreply, state}
 
+  defp new_scanned(name),
+    do:
+      :ets.new(
+        name,
+        [:named_table, :protected, :set, read_concurrency: true] ++ HalC2.Heir.option(@heir)
+      )
+
   # A host updated in place by a release upgrade from before crashes were charged to the
   # supervisor that reported them: its workers are the running supervisors'. One from
   # before `threadsStay` has no table of declarations (`init/1` does not run again), and
-  # `sync/1` would crash on it: it is made and filled from the versions loaded.
+  # `sync/1` would crash on it: it is made and filled from the versions loaded. One from
+  # before its tables had an heir hands them to it now.
   @impl true
   def code_change(_old, state, _extra) do
-    if :ets.whereis(@stays) == :undefined,
-      do: :ets.new(@stays, [:named_table, :protected, :set, read_concurrency: true])
-
-    if :ets.whereis(@node_types) == :undefined,
-      do: :ets.new(@node_types, [:named_table, :protected, :set, read_concurrency: true])
-
-    if :ets.whereis(@flows) == :undefined,
-      do: :ets.new(@flows, [:named_table, :protected, :set, read_concurrency: true])
+    for name <- @scanned do
+      if :ets.whereis(name) == :undefined,
+        do: new_scanned(name),
+        else: :ets.setopts(name, HalC2.Heir.option(@heir))
+    end
 
     plugins =
       Map.new(state.plugins, fn {id, plugin} ->

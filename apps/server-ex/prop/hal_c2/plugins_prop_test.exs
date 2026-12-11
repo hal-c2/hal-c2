@@ -28,8 +28,9 @@ defmodule HalC2.PluginsPropTest do
   (it starts again with the settings saved last), install and turn on a package that hears Slack, hand the running plugins Slack events (`slack_event/2`, in one series, as the Slack
   courier does) that each plugin holds until the test releases it, check that a
   package's code compiles without enabling it (`plugins.compile`: what runs and is
-  loaded must be as it was, whatever the code does as it compiles), and kill the host
-  itself, break settings.json and mend it (a document the MC cannot read refuses every
+  loaded must be as it was, whatever the code does as it compiles), kill the host
+  itself (what its last scan found must still read while it is down), restart Settings
+  and edit the document by hand (the host is still its watcher, so it hears the edit), break settings.json and mend it (a document the MC cannot read refuses every
   save: enabling, disabling and saving settings answer `ServerSettingsError` and change
   nothing, and a new version's dropped permissions stay granted), and write the settings
   document as a client does, with `plugins.<id>` changed or dropped (the host's part is
@@ -179,6 +180,8 @@ defmodule HalC2.PluginsPropTest do
         {6, let(id <- held, do: {:call, __MODULE__, :enable, [id, consent(state, id)]})},
         {2, {:call, __MODULE__, :disable, [held]}},
         {1, {:call, __MODULE__, :disable_without_settings, [held]}},
+        {1, {:call, __MODULE__, :restart_settings, []}},
+        {2, {:call, __MODULE__, :hand_disable, [held]}},
         {1, {:call, __MODULE__, :restart, [held]}},
         {3, {:call, __MODULE__, :save_settings, [held, settings_input()]}},
         {1, {:call, __MODULE__, :fill_settings, [held, settings_input()]}},
@@ -369,8 +372,15 @@ defmodule HalC2.PluginsPropTest do
   # Restarting Settings under a broken or removed file would lose the document it
   # holds (a missing file is a machine starting over), which is not what this command
   # is about.
-  def precondition(state, {:call, _, :disable_without_settings, [_]}),
-    do: not state.broken and not state.gone
+  def precondition(state, {:call, _, op, _})
+      when op in [:disable_without_settings, :restart_settings],
+      do: not state.broken and not state.gone
+
+  # Of a plugin turned on in a document the MC reads, so the edit turns it off.
+  def precondition(state, {:call, _, :hand_disable, [id]}),
+    do:
+      not state.broken and not state.gone and state.held[id] != nil and
+        conf(state, id).enabled == true
 
   def precondition(state, {:call, _, :break_settings, []}), do: not state.broken
   def precondition(state, {:call, _, :mend_settings, []}), do: state.broken
@@ -550,8 +560,19 @@ defmodule HalC2.PluginsPropTest do
   defp act(s, {:call, _, :install_busy, [id, desc]}),
     do: act(s, {:call, nil, :install, [id, desc]})
 
-  # A restarted host remembers nothing it held, only the document and the disk.
-  defp act(s, {:call, _, :kill_plugins, []}), do: {scan(%{s | held: %{}}), :ok}
+  # A restarted host remembers nothing it held, only the document and the disk. What
+  # its last scan found (stays, node types, flows) is still read while it is down.
+  defp act(s, {:call, _, :kill_plugins, []}),
+    do: {scan(%{s | held: %{}}), {:exactly, {:scanned_kept, true}}}
+
+  # Settings starts again with its watchers, so nothing changes, and the host hears the
+  # next edit (`hand_disable`).
+  defp act(s, {:call, _, :restart_settings, []}), do: {s, :ok}
+
+  # The document edited by hand (`HalC2.Settings.update/1`), with no call to the host:
+  # it hears the change as a watcher and stops the plugin.
+  defp act(s, {:call, _, :hand_disable, [id]}),
+    do: {s |> put_conf(id, &%{&1 | enabled: false}) |> reconcile(), :ok}
 
   defp act(s, {:call, _, :enable, [id, accepted]}) do
     cond do
@@ -1172,13 +1193,28 @@ defmodule HalC2.PluginsPropTest do
 
   def disable(id), do: {Plugins.handle("disable", %{"id" => id}), observe()}
 
+  # Settings' server stops and starts again under its supervisor, its heir left running
+  # with the watchers, the host among them.
   def disable_without_settings(id) do
-    :ok = Supervisor.terminate_child(HalC2.Prop.Services, HalC2.Settings)
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
     reply = Plugins.handle("disable", %{"id" => id})
-    {:ok, _} = Supervisor.restart_child(HalC2.Prop.Services, HalC2.Settings)
-    # A restarted Settings has forgotten its watchers; the host is one.
-    :ok = HalC2.Settings.watch(Process.whereis(Plugins))
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
     {reply, observe()}
+  end
+
+  def restart_settings do
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    {:ok, observe()}
+  end
+
+  def hand_disable(id) do
+    {:ok, _} =
+      HalC2.Settings.update(fn settings ->
+        update_in(settings, ["plugins", id], &Map.put(&1, "enabled", false))
+      end)
+
+    {:ok, observe()}
   end
 
   # What a client does: reads the document, changes `plugins.<id>` and writes it back.
@@ -1448,19 +1484,20 @@ defmodule HalC2.PluginsPropTest do
 
   # The host stops and starts again under its supervisor, its heir left running. A
   # stop, not a kill: kills would count toward the supervisor's restart limit. The
-  # plugins' runs stop with the host; this returns once they have.
+  # plugins' runs outlive the host, and the new one stops them as it starts. The reply
+  # says whether what the scan found read the same while the host was down.
   def kill_plugins do
-    runs = :sys.get_state(Plugins).supervisor
-    ref = Process.monitor(runs)
+    before = scanned()
     :ok = Supervisor.terminate_child(HalC2.Plugins.Supervisor, Plugins)
-
-    receive do
-      {:DOWN, ^ref, _, _, _} -> :ok
-    end
-
+    down = scanned()
     {:ok, _} = Supervisor.restart_child(HalC2.Plugins.Supervisor, Plugins)
-    {:ok, observe()}
+    {{:scanned_kept, down == before}, observe()}
   end
+
+  defp scanned,
+    do:
+      {Map.new(@ids, &{&1, Plugins.threads_stay?(&1)}), Plugins.node_types(),
+       Plugins.shipped_flows()}
 
   def listen(id, version) do
     put_package(id, {:ok, version, ["slack:read"]})
