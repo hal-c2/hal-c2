@@ -149,7 +149,7 @@ Rectangle {
                                 Accessible.role: Accessible.Button
                                 Accessible.name: qsTr("Open %1").arg(backRow.sourceTitle)
                                 Accessible.onPressAction: clicked(null)
-                                onClicked: Shell.dispatch("space.selectPage", { pageId: backRow.sourcePageId })
+                                onClicked: Shell.dispatch("space.openLink", { targetPageId: backRow.sourcePageId, targetTitle: backRow.sourceTitle })
                             }
 
                             ColumnLayout {
@@ -250,14 +250,14 @@ Rectangle {
 
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                cursorShape: outRow.dead ? Qt.ArrowCursor : Qt.PointingHandCursor
+                                cursorShape: Qt.PointingHandCursor
                                 Accessible.role: Accessible.Button
                                 Accessible.name: outRow.dead ? qsTr("Dead link %1").arg(outRow.raw) : qsTr("Open %1").arg(outRow.targetTitle)
                                 Accessible.onPressAction: clicked(null)
-                                onClicked: {
-                                    if (!outRow.dead && outRow.targetPageId !== "")
-                                        Shell.dispatch("space.selectPage", { pageId: outRow.targetPageId });
-                                }
+                                onClicked: Shell.dispatch("space.openLink", {
+                                    targetPageId: outRow.targetPageId,
+                                    targetTitle: outRow.targetTitle !== "" ? outRow.targetTitle : outRow.label
+                                })
                             }
 
                             ColumnLayout {
@@ -349,7 +349,7 @@ Rectangle {
                                 Accessible.role: Accessible.Button
                                 Accessible.name: qsTr("Open %1, which links to %2").arg(deadRow.sourceTitle, deadRow.raw)
                                 Accessible.onPressAction: clicked(null)
-                                onClicked: Shell.dispatch("space.selectPage", { pageId: deadRow.sourcePageId })
+                                onClicked: Shell.dispatch("space.openLink", { targetPageId: deadRow.sourcePageId, targetTitle: deadRow.sourceTitle })
                             }
 
                             ColumnLayout {

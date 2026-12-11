@@ -95,9 +95,7 @@ Feature: Searching a Space and following its links
       When the user opens the page "Hub"
       Then only the wikilink outside the code is drawn as a link
 
-  # The clients have these; their feature runners' fake MCs do not answer the three
-  # methods yet, so no runner proves them.
-  @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  @desktop @mobile @tui
   Rule: The user searches and follows links in the client
 
     Scenario: The user opens a page from the Space's search
@@ -112,9 +110,26 @@ Feature: Searching a Space and following its links
       When the user follows the link "Roadmap" on "Hub"
       Then the page "Roadmap" is open
 
+    Scenario: A link to a page under a trashed parent does not open as live
+      Given the page "Archive"
+      And the page "Spec" inside "Archive"
+      And the page "Hub" reads "Read [[Spec]] first."
+      And the page "Archive" is in the trash
+      When the user follows the link "Spec" on "Hub"
+      Then the page "Spec" does not open
+      And the client says the linked page is in the trash
+
     Scenario: The links of the open page list its backlinks and the Space's dead links
       Given the page "Roadmap"
       And the page "Hub" reads "Read [[Roadmap]] and [[Upcoming Spec]]."
       When the user opens the links of "Roadmap"
+      Then the links show a backlink from "Hub"
+      And the links show 1 dead link in the Space
+
+    Scenario: The open links view refreshes when the Space changes elsewhere
+      Given the page "Roadmap"
+      And the page "Hub" reads "Notes."
+      When the user opens the links of "Roadmap"
+      And elsewhere the page "Hub" reads "Read [[Roadmap]] and [[Upcoming Spec]]."
       Then the links show a backlink from "Hub"
       And the links show 1 dead link in the Space

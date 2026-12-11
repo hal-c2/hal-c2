@@ -110,15 +110,10 @@ ColumnLayout {
             rightPadding: 16
             topPadding: 8
             bottomPadding: 8
-            onClicked: {
-                if (!outRow.dead && outRow.targetPageId !== "")
-                    view.screen.openPage(outRow.targetPageId);
-                else
-                    Shell.dispatch("space.openLink", {
-                        targetPageId: outRow.targetPageId,
-                        targetTitle: outRow.targetTitle || outRow.label
-                    });
-            }
+            onClicked: view.screen.openLink(
+                outRow.targetPageId,
+                outRow.targetTitle !== "" ? outRow.targetTitle : outRow.label
+            )
 
             contentItem: ColumnLayout {
                 id: outCol
@@ -177,7 +172,7 @@ ColumnLayout {
             bottomPadding: 8
             onClicked: {
                 if (backRow.sourcePageId !== "")
-                    view.screen.openPage(backRow.sourcePageId);
+                    view.screen.openLink(backRow.sourcePageId, backRow.sourceTitle);
             }
 
             contentItem: ColumnLayout {
@@ -236,7 +231,7 @@ ColumnLayout {
             bottomPadding: 8
             onClicked: {
                 if (deadRow.sourcePageId !== "")
-                    view.screen.openPage(deadRow.sourcePageId);
+                    view.screen.openLink(deadRow.sourcePageId, deadRow.sourceTitle);
             }
 
             contentItem: ColumnLayout {

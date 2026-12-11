@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/spaceLinks.js" as SpaceLinks
 
 // One block of a page (a row of Spaces.blocks): its text drawn as Markdown (the
 // chat's Markdown brick, untrusted) until the user clicks or tabs into it, then
@@ -153,78 +154,31 @@ Item {
         Shell.dispatch("space.block.update", edit);
     }
 
-    // `source` with its fenced code, inline code spans and escaped brackets
-    // blanked, everything else where it was, as the MC's HalC2.Space.Links reads
-    // it: a span opens and closes on whole runs of backticks of one length, may
-    // run over lines, and a `[` after an odd run of backslashes is text.
-    function withoutCode(source) {
-        let fence = "";
-        const lines = source.split("\n").map(line => {
-            if (fence === "") {
-                const opened = /^[\t\v\f\r ]{0,3}(`{3,}|~{3,})/.exec(line);
-                if (opened === null)
-                    return line;
-                fence = opened[1];
-            } else if (new RegExp("^[\\t\\v\\f\\r ]{0,3}" + fence[0] + "{" + fence.length + ",}[\\t\\v\\f\\r ]*$").test(line)) {
-                fence = "";
-            }
-            return " ".repeat(line.length);
-        });
-        return lines.join("\n")
-            .replace(/(^|[^`])(`+)(?!`)[\s\S]*?[^`]\2(?!`)/g, (code, before) => before + " ".repeat(code.length - before.length))
-            .replace(/\\+\[/g, run => run.length % 2 === 0 ? "\\".repeat(run.length - 2) + "  " : run);
-    }
-
-    // Draws [[Title]] and [[Title|label]] outside code as links that open the
-    // page of that title.
     function renderWikilinks(source) {
-        if (!source || source.indexOf("[[") < 0)
-            return source;
-        const wikilink = /\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]*))?\]\]/g;
-        const masked = withoutCode(source);
-        let drawn = "";
-        let from = 0;
-        for (let found = wikilink.exec(masked); found !== null; found = wikilink.exec(masked)) {
-            const title = found[1].trim();
-            if (title.length === 0)
-                continue;
-            const label = (found[2] ?? "").trim() || title;
-            drawn += source.slice(from, found.index) + "[" + label + "](hal-c2-space-wiki://" + encodeURIComponent(title) + ")";
-            from = found.index + found[0].length;
-        }
-        return drawn + source.slice(from);
+        return SpaceLinks.renderWikilinks(source);
     }
 
-    // The link a drawn block opens: a wikilink, a `#pageId` page link, the web,
-    // mail and the app's own, which Shell.openExternal opens. A path or an
-    // in-page anchor (`#setup`, not a page id's shape) is text to edit.
     function openable(link) {
-        if (!link)
-            return "";
-        if (/^hal-c2-space-wiki:\/\//i.test(link))
-            return link;
-        if (/^#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(link))
-            return link;
-        return /^(https?|mailto|hal-c2):/i.test(link) ? link : "";
+        return SpaceLinks.openable(link);
     }
 
     function openTarget(target) {
-        if (target.startsWith("hal-c2-space-wiki://")) {
-            const title = decodeURIComponent(target.slice("hal-c2-space-wiki://".length));
-            Shell.dispatch("space.openLink", { targetTitle: title });
-        } else if (target.startsWith("#")) {
-            Shell.dispatch("space.openLink", { targetPageId: target.slice(1) });
-        } else if (target.length > 0) {
-            Shell.openExternal(target);
-        }
+        const parsed = SpaceLinks.parseTarget(target);
+        if (parsed === null)
+            return;
+        if (parsed.kind === "page")
+            Shell.dispatch("space.openLink", { targetPageId: parsed.targetPageId, targetTitle: parsed.targetTitle });
+        else
+            Shell.openExternal(parsed.url);
     }
 
     function linkTip(target) {
-        if (target.startsWith("hal-c2-space-wiki://"))
-            return qsTr("Open page: %1").arg(decodeURIComponent(target.slice("hal-c2-space-wiki://".length)));
-        if (target.startsWith("#"))
-            return qsTr("Open the linked page");
-        return target;
+        const parsed = SpaceLinks.parseTarget(target);
+        if (parsed === null)
+            return "";
+        if (parsed.kind === "page")
+            return parsed.targetTitle !== "" ? qsTr("Open page: %1").arg(parsed.targetTitle) : qsTr("Open the linked page");
+        return parsed.url;
     }
 
     // Whether an item's text, after its marker, is Markdown that is no list
@@ -363,7 +317,7 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: Shell.dispatch("space.selectPage", { pageId: block.linkedPageId })
+                onClicked: Shell.dispatch("space.openLink", { targetPageId: block.linkedPageId, targetTitle: block.linkedTitle })
             }
         }
 

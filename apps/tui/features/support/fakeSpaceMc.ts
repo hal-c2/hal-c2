@@ -1630,6 +1630,310 @@ export function fakeSpaceMc(options: {
     },
     "space.comment.resolve": (input) => resolve(input, now()),
     "space.comment.reopen": (input) => resolve(input, null),
+    "space.search": (input) => {
+      const spaceId = String(input.spaceId);
+      const query = typeof input.query === "string" ? input.query.trim().toLowerCase() : "";
+      if (!query) return { results: [] };
+      const limit = typeof input.limit === "number" ? input.limit : 50;
+      const allPages = pages(spaceId)
+        .filter((entry) => isLive(spaceId, entry))
+        .sort((a, b) =>
+          a.createdAt < b.createdAt
+            ? -1
+            : a.createdAt > b.createdAt
+              ? 1
+              : a.id < b.id
+                ? -1
+                : a.id > b.id
+                  ? 1
+                  : 0,
+        );
+      const hits: Array<{ rank: number; createdAt: string; id: string; hit: Entity }> = [];
+      for (const entry of allPages) {
+        const title = String(entry.title ?? "");
+        const titleHit = title.toLowerCase().includes(query);
+        const blocks = blocksOf(spaceId, entry.id);
+        const bodyBlock = blocks.find((b) =>
+          String(b.text ?? "")
+            .toLowerCase()
+            .includes(query),
+        );
+        if (!titleHit && !bodyBlock) continue;
+        const matchedIn = titleHit && bodyBlock ? "both" : titleHit ? "title" : "body";
+        const rank = titleHit ? 0 : 1;
+        const snippet = bodyBlock ? String(bodyBlock.text ?? "") : String(blocks[0]?.text ?? "");
+        hits.push({
+          rank,
+          createdAt: String(entry.createdAt ?? ""),
+          id: String(entry.id),
+          hit: {
+            pageId: entry.id,
+            title,
+            snippet,
+            matchedIn,
+            blockId: bodyBlock ? bodyBlock.id : null,
+          },
+        });
+      }
+      hits.sort(
+        (a, b) =>
+          a.rank - b.rank ||
+          (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0) ||
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      );
+      return { results: hits.slice(0, limit).map((entry) => entry.hit) };
+    },
+    "space.page.links": (input) => {
+      const spaceId = String(input.spaceId);
+      const pageId = String(input.pageId);
+      const allPages = pages(spaceId).sort((a, b) =>
+        a.createdAt < b.createdAt
+          ? -1
+          : a.createdAt > b.createdAt
+            ? 1
+            : a.id < b.id
+              ? -1
+              : a.id > b.id
+                ? 1
+                : 0,
+      );
+      const outgoing: Entity[] = [];
+      for (const entry of blocksOf(spaceId, pageId)) {
+        for (const link of extractBlockLinks(entry)) {
+          const resolved = resolveFakeLink(spaceId, allPages, link);
+          outgoing.push({
+            blockId: entry.id,
+            kind: link.kind,
+            raw: link.raw,
+            label: link.label || resolved.targetTitle || link.raw,
+            targetPageId: resolved.targetPageId,
+            targetTitle: resolved.targetTitle,
+            dead: resolved.dead,
+            reason: resolved.reason,
+          });
+        }
+      }
+      const backlinks: Entity[] = [];
+      for (const source of allPages) {
+        if (source.id === pageId || !isLive(spaceId, source)) continue;
+        for (const entry of blocksOf(spaceId, source.id)) {
+          for (const link of extractBlockLinks(entry)) {
+            const resolved = resolveFakeLink(spaceId, allPages, link);
+            if (!resolved.dead && resolved.targetPageId === pageId) {
+              backlinks.push({
+                sourcePageId: source.id,
+                sourceTitle: source.title,
+                blockId: entry.id,
+                kind: link.kind,
+                label: link.label || link.raw,
+                snippet: String(entry.text ?? ""),
+              });
+            }
+          }
+        }
+      }
+      return { pageId, outgoing, backlinks };
+    },
+    "space.links.dead": (input) => {
+      const spaceId = String(input.spaceId);
+      const allPages = pages(spaceId).sort((a, b) =>
+        a.createdAt < b.createdAt
+          ? -1
+          : a.createdAt > b.createdAt
+            ? 1
+            : a.id < b.id
+              ? -1
+              : a.id > b.id
+                ? 1
+                : 0,
+      );
+      const deadLinks: Entity[] = [];
+      for (const source of allPages) {
+        if (!isLive(spaceId, source)) continue;
+        for (const entry of blocksOf(spaceId, source.id)) {
+          for (const link of extractBlockLinks(entry)) {
+            const resolved = resolveFakeLink(spaceId, allPages, link);
+            if (resolved.dead) {
+              deadLinks.push({
+                sourcePageId: source.id,
+                sourceTitle: source.title,
+                blockId: entry.id,
+                kind: link.kind,
+                raw: link.raw,
+                label: link.label || resolved.targetTitle || link.raw,
+                targetPageId: resolved.targetPageId,
+                targetTitle: resolved.targetTitle,
+                reason: resolved.reason ?? "missing",
+              });
+            }
+          }
+        }
+      }
+      return { deadLinks };
+    },
+  };
+
+  interface RawFakeLink {
+    kind: "subpage_link" | "wikilink" | "page_link";
+    raw: string;
+    label: string;
+    targetPageId: string;
+    targetTitle: string;
+  }
+
+  const normTitle = (title: unknown): string => {
+    const t = typeof title === "string" ? title.trim().toLowerCase() : "";
+    return t === "" ? "untitled" : t;
+  };
+
+  const stripInlineCode = (src: string): string => {
+    let out = "";
+    let i = 0;
+    while (i < src.length) {
+      if (src[i] === "\\" && i + 1 < src.length) {
+        out += "  ";
+        i += 2;
+        continue;
+      }
+      if (src[i] === "`") {
+        let j = i;
+        while (j < src.length && src[j] === "`") j += 1;
+        const run = j - i;
+        let k = j;
+        let closed = -1;
+        while (k < src.length) {
+          if (src[k] === "`") {
+            let m = k;
+            while (m < src.length && src[m] === "`") m += 1;
+            if (m - k === run) {
+              closed = m;
+              break;
+            }
+            k = m;
+          } else {
+            k += 1;
+          }
+        }
+        if (closed >= 0) {
+          out += " ".repeat(closed - i);
+          i = closed;
+        } else {
+          out += src.slice(i, j);
+          i = j;
+        }
+        continue;
+      }
+      out += src[i]!;
+      i += 1;
+    }
+    return out;
+  };
+
+  const extractBlockLinks = (entry: Entity): RawFakeLink[] => {
+    if (entry.kind === "code") return [];
+    if (entry.kind === "subpage_link") {
+      const targetPageId = typeof entry.linkedPageId === "string" ? entry.linkedPageId : "";
+      if (!targetPageId) return [];
+      return [
+        {
+          kind: "subpage_link",
+          raw: targetPageId,
+          label: typeof entry.text === "string" ? entry.text : "",
+          targetPageId,
+          targetTitle: "",
+        },
+      ];
+    }
+    const clean = stripInlineCode(typeof entry.text === "string" ? entry.text : "");
+    const links: RawFakeLink[] = [];
+    let i = 0;
+    while (i < clean.length) {
+      if (clean[i] === "[" && clean[i + 1] === "[") {
+        const end = clean.indexOf("]]", i + 2);
+        if (end >= 0) {
+          const inner = clean.slice(i + 2, end);
+          if (!inner.includes("[") && !inner.includes("]") && !inner.includes("\n")) {
+            const raw = clean.slice(i, end + 2);
+            const bar = inner.indexOf("|");
+            const target = (bar >= 0 ? inner.slice(0, bar) : inner).trim();
+            const label = (bar >= 0 ? inner.slice(bar + 1) : inner).trim() || target;
+            if (target) {
+              links.push({
+                kind: "wikilink",
+                raw,
+                label,
+                targetPageId: "",
+                targetTitle: target,
+              });
+            }
+            i = end + 2;
+            continue;
+          }
+        }
+      }
+      if (clean[i] === "[" && (i === 0 || clean[i - 1] !== "!")) {
+        const mid = clean.indexOf("](#", i + 1);
+        if (mid >= 0) {
+          const label = clean.slice(i + 1, mid);
+          const after = mid + 3;
+          const end = clean.indexOf(")", after);
+          if (end >= 0) {
+            const pageId = clean.slice(after, end);
+            if (!label.includes("\n") && pageId && !/\s/.test(pageId)) {
+              links.push({
+                kind: "page_link",
+                raw: clean.slice(i, end + 1),
+                label: label.trim(),
+                targetPageId: pageId,
+                targetTitle: "",
+              });
+              i = end + 1;
+              continue;
+            }
+          }
+        }
+      }
+      i += 1;
+    }
+    return links;
+  };
+
+  const resolveFakeLink = (
+    spaceId: string,
+    allPages: Entity[],
+    link: RawFakeLink,
+  ): {
+    targetPageId: string | null;
+    targetTitle: string | null;
+    dead: boolean;
+    reason: "missing" | "trashed" | null;
+  } => {
+    if (link.targetPageId) {
+      const hit = allPages.find((entry) => entry.id === link.targetPageId);
+      if (hit) {
+        if (isLive(spaceId, hit)) {
+          return { targetPageId: hit.id, targetTitle: hit.title, dead: false, reason: null };
+        }
+        return { targetPageId: hit.id, targetTitle: hit.title, dead: true, reason: "trashed" };
+      }
+      return { targetPageId: null, targetTitle: null, dead: true, reason: "missing" };
+    }
+    const wanted = normTitle(link.targetTitle);
+    const matches = allPages.filter((entry) => normTitle(entry.title) === wanted);
+    const liveHit = matches.find((entry) => isLive(spaceId, entry));
+    if (liveHit) {
+      return { targetPageId: liveHit.id, targetTitle: liveHit.title, dead: false, reason: null };
+    }
+    const trashedHit = matches[0];
+    if (trashedHit) {
+      return {
+        targetPageId: trashedHit.id,
+        targetTitle: trashedHit.title,
+        dead: true,
+        reason: "trashed",
+      };
+    }
+    return { targetPageId: null, targetTitle: link.targetTitle, dead: true, reason: "missing" };
   };
 
   const resolve = (input: Entity, resolvedAt: string | null) => {

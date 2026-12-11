@@ -564,6 +564,37 @@ mod tests {
     }
 
     #[test]
+    fn a_page_under_a_trashed_ancestor_resolves_as_trashed_by_title_and_id() {
+        let page = |title: &str, created: &str, parent: &str, trashed: &str| {
+            json!({ "title": title, "createdAt": created, "parentPageId": parent, "trashedAt": trashed })
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        let pages = HashMap::from([
+            (
+                "root".to_owned(),
+                page("Root", "2026-01-01", "", "2026-02-01"),
+            ),
+            ("mid".to_owned(), page("Mid", "2026-01-02", "root", "")),
+            ("leaf".to_owned(), page("Leaf", "2026-01-03", "mid", "")),
+            (
+                "cyc-a".to_owned(),
+                page("CycleA", "2026-01-04", "cyc-b", ""),
+            ),
+            (
+                "cyc-b".to_owned(),
+                page("CycleB", "2026-01-05", "cyc-a", ""),
+            ),
+        ]);
+
+        assert_eq!(resolve(&pages, "leaf", ""), Target::Trashed);
+        assert_eq!(resolve(&pages, "", "Leaf"), Target::Trashed);
+        assert_eq!(resolve(&pages, "mid", "Mid"), Target::Trashed);
+        assert_eq!(resolve(&pages, "", "CycleA"), Target::Live("cyc-a".into()));
+    }
+
+    #[test]
     fn opening_another_page_drops_the_last_pages_rows() {
         let mut l = Links::new();
         let r = l.open("p1").0.expect("page request");

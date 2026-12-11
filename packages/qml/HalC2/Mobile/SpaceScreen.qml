@@ -90,6 +90,24 @@ Item {
         view = "page";
     }
 
+    function openLink(targetPageId, targetTitle) {
+        forceActiveFocus();
+        const id = targetPageId ?? "";
+        pageExpected = true;
+        Shell.dispatch("space.openLink", {
+            targetPageId: id,
+            targetTitle: targetTitle ?? ""
+        });
+        pageExpected = false;
+        // A live link to the page already selected leaves `pageId` unchanged, so
+        // `onPageIdChanged` does not run; leave the links sheet for the page.
+        if (id !== "" && id === Spaces.pageId && Spaces.page.trashed !== true && view !== "page") {
+            openedSpaceId = Spaces.spaceId;
+            openedPageId = Spaces.pageId;
+            view = "page";
+        }
+    }
+
     function showImages() {
         forceActiveFocus();
         view = "images";

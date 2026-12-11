@@ -362,7 +362,7 @@ ColumnLayout {
                 }
             }
             onMenuRequested: view.screen.blockMenu(blockRow.index, blockRow.blockId, blockRow.text, blockRow.kind === "chart" ? blockRow.chart.request : undefined)
-            onLinkOpened: view.screen.openPage(blockRow.linkedPageId)
+            onLinkOpened: (targetPageId, targetTitle) => view.screen.openLink(targetPageId, targetTitle)
             onCommentsRequested: view.screen.showComments(blockRow.blockId)
         }
 

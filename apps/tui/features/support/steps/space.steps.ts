@@ -3742,3 +3742,128 @@ step("the page {string} shows {string}", async (ctx: SpaceWorld, title: string, 
   const rows = await blockRows(ctx, title);
   expect(rows.map(blockText)).toContain(text);
 });
+
+// --- search and links (features/space/search-and-links.feature) ---
+
+async function waitForSpace(
+  ctx: SpaceWorld,
+  predicate: () => boolean,
+  label: string,
+  timeoutMs = 4000,
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await settle(ctx);
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  await settle(ctx);
+  if (!predicate()) {
+    throw new Error(
+      `Timed out waiting for ${label}; view=${pane(ctx).view} title=${JSON.stringify(pane(ctx).title)} rows=${JSON.stringify(pane(ctx).rows.map((r) => ({ key: r.key, kind: r.kind, text: r.text })))}`,
+    );
+  }
+}
+
+step("the user searches the Space for {string}", async (ctx: SpaceWorld, query: string) => {
+  await openSpace(ctx);
+  await press(ctx, "/");
+  await answer(ctx, query);
+  await waitForSpace(ctx, () => pane(ctx).view === "search", "Space search results");
+});
+
+step("the user opens the search result {string}", async (ctx: SpaceWorld, title: string) => {
+  const row = pane(ctx).rows.find(
+    (entry) => entry.kind === "searchHit" && entry.text.includes(title),
+  );
+  expect(row).toBeDefined();
+  await selectRow(ctx, row!.key);
+  await press(ctx, "Enter");
+  await settle(ctx);
+});
+
+step(
+  "the user follows the link {string} on {string}",
+  async (ctx: SpaceWorld, target: string, page: string) => {
+    await openPage(ctx, page);
+    const subpageRow = pane(ctx).rows.find(
+      (entry) => entry.kind === "block" && entry.text.includes(target) && entry.text.includes("->"),
+    );
+    if (subpageRow) {
+      await selectRow(ctx, subpageRow.key);
+      await press(ctx, "Enter");
+      await settle(ctx);
+      return;
+    }
+    await press(ctx, "b");
+    await waitForSpace(
+      ctx,
+      () =>
+        pane(ctx).view === "links" &&
+        pane(ctx).rows.some((entry) => entry.kind === "link" && entry.text.includes(target)),
+      `outgoing link ${JSON.stringify(target)}`,
+    );
+    const linkRow = pane(ctx).rows.find(
+      (entry) => entry.kind === "link" && entry.text.includes(target),
+    );
+    expect(linkRow).toBeDefined();
+    await selectRow(ctx, linkRow!.key);
+    await press(ctx, "Enter");
+    await settle(ctx);
+  },
+);
+
+step("the page {string} is open", async (ctx: SpaceWorld, title: string) => {
+  await waitForSpace(
+    ctx,
+    () => pane(ctx).view === "page" && pane(ctx).title.endsWith(title),
+    `page ${JSON.stringify(title)} to be open`,
+  );
+});
+
+step("the page {string} does not open", async (ctx: SpaceWorld, title: string) => {
+  await settle(ctx);
+  expect(pane(ctx).view === "page" && pane(ctx).title.endsWith(title)).toBe(false);
+});
+
+step("the client says the linked page is in the trash", async (ctx: SpaceWorld) => {
+  await settle(ctx);
+  expect(status(ctx).text.toLowerCase()).toContain("trash");
+});
+
+step("the user opens the links of {string}", async (ctx: SpaceWorld, title: string) => {
+  await openPage(ctx, title);
+  await press(ctx, "b");
+  await waitForSpace(ctx, () => pane(ctx).view === "links", `links of ${JSON.stringify(title)}`);
+});
+
+step(
+  "elsewhere the page {string} reads {string}",
+  async (ctx: SpaceWorld, title: string, text: string) => {
+    const spaceId = currentSpaceId(ctx);
+    const pid = pageId(ctx, title);
+    const existing = mc(ctx).blocksOf(pid)[0];
+    if (existing) {
+      mc(ctx).run("space.block.update", { spaceId, blockId: existing.id, text });
+    } else {
+      mc(ctx).run("space.block.insert", { spaceId, pageId: pid, kind: "paragraph", text });
+    }
+    await settle(ctx);
+  },
+);
+
+step("the links show a backlink from {string}", async (ctx: SpaceWorld, source: string) => {
+  await waitForSpace(
+    ctx,
+    () => pane(ctx).rows.some((entry) => entry.kind === "backlink" && entry.text.includes(source)),
+    `backlink from ${JSON.stringify(source)}`,
+  );
+});
+
+step("the links show {int} dead link in the Space", async (ctx: SpaceWorld, count: number) => {
+  await waitForSpace(
+    ctx,
+    () => pane(ctx).rows.filter((entry) => entry.kind === "deadLink").length === count,
+    `${count} dead link(s) in the Space`,
+  );
+});

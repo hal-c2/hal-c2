@@ -1524,4 +1524,171 @@ describe("Space search and links", () => {
     expect(t.calls.length).toBe(searching);
     expect(t.controller.commands().map((command) => command.action)).not.toContain("space.edit");
   });
+
+  test("a link to a page under a trashed parent never opens as live", async () => {
+    const t = inResearch([
+      page("p1", "Hub"),
+      page("parent", "Archive", { trashedAt: at }),
+      page("child", "Spec", { parentPageId: "parent" }),
+    ]);
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    t.controller.dispatch("space.links", {});
+    // Even if the link list is stale and still shows `child` as live, opening it refuses.
+    t.reply("space.page.links", {
+      outgoing: [outgoing("b1", "child", "Spec")],
+      backlinks: [
+        {
+          sourcePageId: "child",
+          sourceTitle: "Spec",
+          blockId: "b2",
+          kind: "wikilink",
+          label: "Hub",
+          snippet: "See [[Hub]]",
+        },
+      ],
+    });
+    t.reply("space.links.dead", { deadLinks: [] });
+    await t.controller.settled();
+
+    t.select("link:0");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().view).toBe("links");
+    expect(t.statuses.at(-1)).toContain("in the trash");
+
+    t.select("backlink:child|0");
+    t.controller.dispatch("space.activate", {});
+    expect(t.view().view).toBe("links");
+    expect(t.statuses.at(-1)).toContain("in the trash");
+  });
+
+  test("the open links view refreshes live on Space stream changes and keeps selection", async () => {
+    const t = inResearch(
+      [page("p1", "Roadmap"), page("p2", "Architecture"), page("p3", "Ops")],
+      undefined,
+      { linksRefreshMs: 20 },
+    );
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    t.controller.dispatch("space.links", {});
+    t.reply("space.page.links", {
+      outgoing: [outgoing("b1", "p2", "Architecture"), outgoing("b2", "p3", "Ops")],
+      backlinks: [],
+    });
+    t.reply("space.links.dead", { deadLinks: [] });
+    await t.controller.settled();
+
+    t.select("link:1");
+    // Two quick stream edits coalesce into one refresh after the debounce window.
+    t.send(
+      "space:s1",
+      events([11, "block", "b3", { s: block("b3", "p2", "See [[Roadmap]]", "a")[2] }]),
+    );
+    t.send(
+      "space:s1",
+      events([12, "block", "b4", { s: block("b4", "p3", "See [[Missing]]", "a")[2] }]),
+    );
+    expect(t.calls.filter((call) => call.method === "space.page.links")).toHaveLength(1);
+    await Bun.sleep(45);
+    expect(t.calls.filter((call) => call.method === "space.page.links")).toHaveLength(2);
+    expect(t.calls.filter((call) => call.method === "space.links.dead")).toHaveLength(2);
+    // Existing rows stay visible while refreshing in place.
+    expect(t.texts("link")).toEqual(["Architecture", "Ops"]);
+
+    // Another stream change while the refresh is in flight queues one follow-up refresh.
+    t.send("space:s1", events([13, "block", "b5", { s: block("b5", "p3", "More text", "b")[2] }]));
+    t.reply("space.page.links", {
+      outgoing: [outgoing("b1", "p2", "Architecture"), outgoing("b2", "p3", "Ops")],
+      backlinks: [
+        {
+          sourcePageId: "p2",
+          sourceTitle: "Architecture",
+          blockId: "b3",
+          kind: "wikilink",
+          label: "Roadmap",
+          snippet: "See [[Roadmap]]",
+        },
+      ],
+    });
+    t.reply("space.links.dead", {
+      deadLinks: [
+        {
+          sourcePageId: "p3",
+          sourceTitle: "Ops",
+          blockId: "b4",
+          kind: "wikilink",
+          raw: "[[Missing]]",
+          label: "Missing",
+          targetPageId: null,
+          targetTitle: "Missing",
+          reason: "missing",
+        },
+      ],
+    });
+    await Bun.sleep(0);
+    expect(t.calls.filter((call) => call.method === "space.page.links")).toHaveLength(3);
+    t.reply("space.page.links", {
+      outgoing: [outgoing("b1", "p2", "Architecture"), outgoing("b2", "p3", "Ops")],
+      backlinks: [
+        {
+          sourcePageId: "p2",
+          sourceTitle: "Architecture",
+          blockId: "b3",
+          kind: "wikilink",
+          label: "Roadmap",
+          snippet: "See [[Roadmap]]",
+        },
+      ],
+    });
+    t.reply("space.links.dead", {
+      deadLinks: [
+        {
+          sourcePageId: "p3",
+          sourceTitle: "Ops",
+          blockId: "b4",
+          kind: "wikilink",
+          raw: "[[Missing]]",
+          label: "Missing",
+          targetPageId: null,
+          targetTitle: "Missing",
+          reason: "missing",
+        },
+      ],
+    });
+    await t.controller.settled();
+
+    expect(t.texts("backlink")).toEqual(["Architecture — See [[Roadmap]]"]);
+    expect(t.texts("deadLink")).toEqual(["Ops → Missing (missing)"]);
+    // Selection stayed on the second outgoing link across the live refresh.
+    const marked = t
+      .view()
+      .rows.filter((row) => row.kind === "link" && row.text.startsWith("▸"))
+      .map((row) => row.key);
+    expect(marked).toEqual(["link:1"]);
+    t.controller.dispose();
+  });
+
+  test("leaving the links view cancels a pending live refresh and drops late replies", async () => {
+    const t = inResearch([page("p1", "Roadmap")], undefined, { linksRefreshMs: 20 });
+    t.select("page:p1");
+    t.controller.dispatch("space.activate", {});
+    t.controller.dispatch("space.links", {});
+    t.reply("space.page.links", { outgoing: [], backlinks: [] });
+    t.reply("space.links.dead", { deadLinks: [] });
+    await t.controller.settled();
+
+    t.send("space:s1", events([11, "block", "b1", { s: block("b1", "p1", "Hi", "a")[2] }]));
+    t.controller.dispatch("space.back", {});
+    expect(t.view().view).toBe("page");
+    await Bun.sleep(45);
+    expect(t.calls.filter((call) => call.method === "space.page.links")).toHaveLength(1);
+    t.controller.dispose();
+  });
+
+  test("deleting the shown page for good leaves the links view for the pages tree", async () => {
+    const t = await roadmapLinks([]);
+    t.send("space:s1", events([11, "page", "p1", { d: true }]));
+    expect(t.view().view).toBe("pages");
+    t.controller.dispose();
+  });
 });

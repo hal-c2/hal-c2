@@ -2067,6 +2067,129 @@ fn register_rest(steps: &mut Steps) {
             )
         },
     );
+    // Search and links (features/space/search-and-links.feature).
+    steps.step(
+        &format!("the user searches the Space for {Q}"),
+        |world, c, _| {
+            let id = current(world)?;
+            look(world, &id)?;
+            act(world, "space.search", json!({"query": c[0]}))?;
+            expect_shown(world, "the search to finish", |w| {
+                with_space(w, |s, _| s.search().active() && !s.search().loading()).unwrap_or(false)
+            })
+        },
+    );
+    steps.step(
+        &format!("the user follows the link {Q} on {Q}"),
+        |world, c, _| {
+            let source = id_of_page(world, &c[1])?;
+            look_at_page(world, &source)?;
+            act(
+                world,
+                "space.openLink",
+                json!({"targetPageId": "", "targetTitle": c[0]}),
+            )
+        },
+    );
+    steps.step(&format!("the page {Q} is open"), |world, c, _| {
+        let wanted = id_of_page(world, &c[0])?;
+        expect_shown(world, &format!("the page {} to be open", c[0]), move |w| {
+            with_space(w, |s, _| s.page_id() == wanted && s.deck_id().is_empty()).unwrap_or(false)
+        })
+    });
+    steps.step(&format!("the page {Q} does not open"), |world, c, _| {
+        world.sync()?;
+        let forbidden = id_of_page(world, &c[0])?;
+        let open = with_space(world, |s, _| s.page_id().to_owned()).unwrap_or_default();
+        expect!(
+            open != forbidden,
+            "the page {} opened as live (open page id: {open})",
+            c[0]
+        );
+        Ok(())
+    });
+    steps.step(
+        "the client says the linked page is in the trash",
+        |world, _, _| {
+            expect_shown(
+                world,
+                "a toast saying the linked page is in the trash",
+                |w| {
+                    w.state("toasts")["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|toast| {
+                            let title = text(&toast["title"]).to_lowercase();
+                            let desc = text(&toast["description"]).to_lowercase();
+                            title.contains("trash") || desc.contains("trash")
+                        })
+                },
+            )
+        },
+    );
+    steps.step(
+        &format!("the user opens the links of {Q}"),
+        |world, c, _| {
+            let page = id_of_page(world, &c[0])?;
+            look_at_page(world, &page)?;
+            act_on_page(world, &page, "space.links.open", json!({}))?;
+            expect_shown(world, "the links to load", |w| {
+                with_space(w, |s, _| s.links().shown() && !s.links().loading()).unwrap_or(false)
+            })
+        },
+    );
+    steps.step(
+        &format!("elsewhere the page {Q} reads {Q}"),
+        |world, c, _| {
+            let page = id_of_page(world, &c[0])?;
+            let space = current(world)?;
+            let stream = fake::stream_of(&space);
+            let existing = fake::all(&mut world.mc, &stream, "block")
+                .into_iter()
+                .find(|b| text(&b["pageId"]) == page);
+            if let Some(block) = existing {
+                given(
+                    world,
+                    "block.update",
+                    json!({"blockId": text(&block["id"]), "text": c[1]}),
+                )?;
+            } else {
+                given(
+                    world,
+                    "block.insert",
+                    json!({"pageId": page, "kind": "paragraph", "text": c[1], "checked": false}),
+                )?;
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the links show a backlink from {Q}"),
+        |world, c, _| {
+            let wanted = c[0].clone();
+            expect_shown(world, &format!("a backlink from {wanted:?}"), move |w| {
+                with_space(w, |s, _| {
+                    s.rows("linksBacklinks")
+                        .iter()
+                        .any(|row| row_text(row, "sourceTitle") == wanted)
+                })
+                .unwrap_or(false)
+            })
+        },
+    );
+    steps.step(
+        r"the links show (\d+) dead links? in the Space",
+        |world, c, _| {
+            let wanted: usize = c[0].parse().unwrap_or(0);
+            expect_shown(
+                world,
+                &format!("{wanted} dead link(s) in the Space"),
+                move |w| with_space(w, |s, _| s.rows("deadLinks").len() == wanted).unwrap_or(false),
+            )
+        },
+    );
+
     steps.step(
         &format!("the second client sees the block {Q}"),
         |world, c, _| {
@@ -2109,6 +2232,32 @@ pub fn space_tick(world: &mut World, said: &str, checked: bool) -> Outcome<bool>
         said,
         "space.block.setChecked",
         json!({"checked": checked}),
+    )?;
+    Ok(true)
+}
+
+/// The Space side of "the user opens the search result": opens a page from an
+/// active Space search, or returns false when Space search is not active.
+pub fn space_opens_search_result(world: &mut World, wanted: &str) -> Outcome<bool> {
+    if fake::fake(&mut world.mc).current.is_empty() {
+        return Ok(false);
+    }
+    let active = with_space(world, |s, _| s.search().active()).unwrap_or(false);
+    if !active {
+        return Ok(false);
+    }
+    let hit = with_space(world, |s, _| {
+        s.rows("searchResults")
+            .into_iter()
+            .find(|row| row_text(row, "title") == wanted)
+            .map(|row| row_text(&row, "pageId"))
+    })?
+    .unwrap_or_default();
+    expect!(!hit.is_empty(), "no search result titled {wanted:?}");
+    act(
+        world,
+        "space.openLink",
+        json!({"targetPageId": hit, "targetTitle": wanted}),
     )?;
     Ok(true)
 }
