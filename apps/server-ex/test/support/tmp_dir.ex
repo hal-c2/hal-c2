@@ -11,16 +11,41 @@ defmodule HalC2.Test.TmpDir do
   @doc "Points `TMPDIR` at a short directory for this run when the current one is too long."
   def ensure_short! do
     if byte_size(System.tmp_dir!()) > @max_bytes do
-      runtime = System.get_env("XDG_RUNTIME_DIR", "")
-      base = if runtime != "" and File.dir?(runtime), do: runtime, else: "/tmp"
-      dir = Path.join(base, "hal-c2-test-#{System.pid()}")
-      File.mkdir_p!(dir)
-      # Only this user's: a run's scratch can hold copies of real data.
-      File.chmod!(dir, 0o700)
+      dir = create!(base())
       System.put_env("TMPDIR", dir)
       System.at_exit(fn _ -> File.rm_rf(dir) end)
     end
 
     :ok
+  end
+
+  # The user's runtime directory when it leaves room for the run's own, else /tmp.
+  defp base do
+    runtime = System.get_env("XDG_RUNTIME_DIR", "")
+
+    if runtime != "" and File.dir?(runtime) and
+         byte_size(Path.join(runtime, name())) <= @max_bytes,
+       do: runtime,
+       else: "/tmp"
+  end
+
+  defp name, do: "hal-c2-test-#{System.pid()}-#{System.unique_integer([:positive])}"
+
+  # A directory this run made itself: one already there, or a link to one, is never
+  # taken over. Only this user's, as a run's scratch can hold copies of real data.
+  defp create!(base) do
+    dir = Path.join(base, name())
+
+    case File.mkdir(dir) do
+      :ok ->
+        File.chmod!(dir, 0o700)
+        dir
+
+      {:error, :eexist} ->
+        create!(base)
+
+      {:error, reason} ->
+        raise File.Error, reason: reason, action: "make directory", path: dir
+    end
   end
 end
