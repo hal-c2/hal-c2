@@ -1159,6 +1159,12 @@ defmodule HalC2.CodeReviewTest do
     assert {:ok, _} = apply(checkout, :prepare, [clone, active, remote, 1, "main", :any])
     :ok = apply(checkout, :release, [])
 
+    # A checkpoint the active review is writing: its object is in the shared store,
+    # and the ref that will keep it is not written yet.
+    blob = Path.join(context.dir, "prune-budget/checkpoint")
+    File.write!(blob, "checkpoint in flight")
+    pending = git!(active, ["hash-object", "-w", blob])
+
     objects = Path.join(clone, "objects")
     before_bytes = HalC2.Git.tree_bytes(objects)
     before_loose = loose_count(clone)
@@ -1195,6 +1201,7 @@ defmodule HalC2.CodeReviewTest do
 
     # The active review's worktree and objects remain completely intact.
     assert git!(active, ["show", "HEAD:README.md"]) != ""
+    assert git!(clone, ["cat-file", "-t", pending]) == "blob"
 
     assert {_, 0} =
              System.cmd("git", ["fsck", "--no-dangling"], cd: active, stderr_to_stdout: true)

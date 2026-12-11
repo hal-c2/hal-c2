@@ -155,8 +155,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   end
 
   # Serialises fetches into one clone's object store so concurrent reviews neither
-  # inflate each other's write-bound measurements nor run `git fetch` while a failed
-  # fetch is pruning unreachable objects. If the fetch fails past its write bound (or
+  # inflate each other's write-bound measurements nor run `git fetch` while a
+  # failed fetch is removing its packs. If the fetch fails past its write bound (or
   # after writing objects into the clone), its attempt refs are dropped and what it
   # wrote is removed while still holding the fetch lock (`prune_clone/2`).
   defp fetch_attempt(clone, credentials, env, url, number, base, attempt) do
@@ -182,6 +182,10 @@ defmodule HalC2Plugins.CodeReview.Checkout do
                  "gc.auto=0",
                  "-c",
                  "maintenance.auto=false",
+                 # The fetch keeps what it receives as one pack, never loose objects,
+                 # so a failed one is removed by its pack files alone.
+                 "-c",
+                 "fetch.unpackLimit=1",
                  "fetch",
                  "-q",
                  "--no-tags",
@@ -212,12 +216,13 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # Removes what a failed fetch wrote into `clone`, writing nothing itself (a repack
   # would need room for another copy of the clone): the pack files that were not in
   # `packs` before it (a whole pack, or the `tmp_pack_*` of one cut short) are
-  # deleted, and its loose objects pruned. Called under `fetching/2` and `alone/2`,
-  # and that fetch ran with automatic gc off, so no other writer made those packs.
+  # deleted. Called under `fetching/2` and `alone/2`, and that fetch ran with
+  # automatic gc off, so no other writer made those packs. Loose objects are left
+  # alone: the fetch wrote none, and the ones there may be a review worktree's
+  # checkpoint, written before the ref that keeps it.
   defp prune_clone(clone, packs) do
     dir = Path.join([clone, "objects", "pack"])
     for file <- pack_files(clone), file not in packs, do: File.rm(Path.join(dir, file))
-    git(clone, ["prune", "--expire=now"], [], timeout: @checkout_ms)
     :ok
   end
 
