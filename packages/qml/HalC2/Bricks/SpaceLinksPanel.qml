@@ -254,10 +254,9 @@ Rectangle {
                                 Accessible.role: Accessible.Button
                                 Accessible.name: outRow.dead ? qsTr("Dead link %1").arg(outRow.raw) : qsTr("Open %1").arg(outRow.targetTitle)
                                 Accessible.onPressAction: clicked(null)
-                                onClicked: Shell.dispatch("space.openLink", {
-                                    targetPageId: outRow.targetPageId,
-                                    targetTitle: outRow.targetTitle !== "" ? outRow.targetTitle : outRow.label
-                                })
+                                // By the title the MC resolved, never the label: a dead page
+                                // link's label may be another page's title.
+                                onClicked: Shell.dispatch("space.openLink", { targetPageId: outRow.targetPageId, targetTitle: outRow.targetTitle })
                             }
 
                             ColumnLayout {

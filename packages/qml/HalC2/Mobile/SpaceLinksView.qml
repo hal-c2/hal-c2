@@ -110,10 +110,9 @@ ColumnLayout {
             rightPadding: 16
             topPadding: 8
             bottomPadding: 8
-            onClicked: view.screen.openLink(
-                outRow.targetPageId,
-                outRow.targetTitle !== "" ? outRow.targetTitle : outRow.label
-            )
+            // By the title the MC resolved, never the label: a dead page link's
+            // label may be another page's title.
+            onClicked: view.screen.openLink(outRow.targetPageId, outRow.targetTitle)
 
             contentItem: ColumnLayout {
                 id: outCol

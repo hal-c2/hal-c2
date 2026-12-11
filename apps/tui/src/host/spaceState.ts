@@ -2269,11 +2269,10 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       openPage(targetPage, selected.pages ?? `page:${targetPage}`);
     }
     cancelLinksTimer();
+    // What an earlier ask answers is dropped; this view asks afresh.
     linksAsked += 1;
-    const asked = linksAsked;
-    linksRefreshing = true;
-    linksRefreshAgain = false;
-    const current: SpaceLinksState = {
+    linksRefreshing = false;
+    linksState = {
       pageId: targetPage,
       deadOnly,
       outgoing: [],
@@ -2283,47 +2282,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       failed: false,
       from: !deadOnly ? "page" : from,
     };
-    linksState = current;
     selected.links = null;
     selectedIndex.links = 0;
     view = "links";
     top = 0;
     publish();
-
-    const pageReq =
-      !deadOnly && targetPage
-        ? call<SpacePageLinksResult>(WS_METHODS.spacePageLinks, {
-            spaceId: id,
-            pageId: targetPage,
-          })
-        : Promise.resolve<SpacePageLinksResult | null>(null);
-    const deadReq = call<SpaceDeadLinksResult>(WS_METHODS.spaceLinksDead, { spaceId: id });
-    void track(
-      Promise.all([pageReq, deadReq]).then(
-        ([pageRes, deadRes]) => {
-          if (asked !== linksAsked || linksState !== current || spaceId !== id) return;
-          linksRefreshing = false;
-          current.outgoing = pageRes?.outgoing ?? [];
-          current.backlinks = pageRes?.backlinks ?? [];
-          current.deadLinks = deadRes.deadLinks;
-          current.loading = false;
-          current.failed = false;
-          publish();
-          if (linksRefreshAgain) {
-            linksRefreshAgain = false;
-            refreshLinks();
-          }
-        },
-        () => {
-          if (asked !== linksAsked || linksState !== current || spaceId !== id) return;
-          linksRefreshing = false;
-          linksRefreshAgain = false;
-          current.loading = false;
-          current.failed = true;
-          publish();
-        },
-      ),
-    );
+    refreshLinks();
   };
 
   /** Refreshes an open links view in place, keeping its rows and selection until new data arrives. */
