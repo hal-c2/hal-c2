@@ -36,7 +36,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @diff_ms 60_000
   @diff_bytes 8 * 1024 * 1024
   # The git commands that start programs of their own, which a deadline kills with them.
-  @starting ~w(fetch prune submodule worktree)
+  @starting ~w(fetch submodule worktree)
   # `same_patch?/4` reads the whole change as one diff, bigger than `@git_bytes` covers.
   @patch_bytes 50_000_000
 
