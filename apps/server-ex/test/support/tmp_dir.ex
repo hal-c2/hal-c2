@@ -11,9 +11,12 @@ defmodule HalC2.Test.TmpDir do
   @doc "Points `TMPDIR` at a short directory for this run when the current one is too long."
   def ensure_short! do
     if byte_size(System.tmp_dir!()) > @max_bytes do
-      base = with "" <- System.get_env("XDG_RUNTIME_DIR", ""), do: "/tmp"
+      runtime = System.get_env("XDG_RUNTIME_DIR", "")
+      base = if runtime != "" and File.dir?(runtime), do: runtime, else: "/tmp"
       dir = Path.join(base, "hal-c2-test-#{System.pid()}")
       File.mkdir_p!(dir)
+      # Only this user's: a run's scratch can hold copies of real data.
+      File.chmod!(dir, 0o700)
       System.put_env("TMPDIR", dir)
       System.at_exit(fn _ -> File.rm_rf(dir) end)
     end
