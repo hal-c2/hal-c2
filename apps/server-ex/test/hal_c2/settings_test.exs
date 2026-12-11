@@ -42,6 +42,58 @@ defmodule HalC2.SettingsTest do
 
     assert_receive {:hal_c2_settings, _, %{}}
     assert_receive {:hal_c2_keybindings, _, [%{"key" => "mod+k"}]}
+
+    doc = %{"enableAssistantStreaming" => false}
+    assert {:ok, 1} = Settings.put(doc, 0)
+    assert_receive {:hal_c2_settings, _, ^doc}
+  end
+
+  test "watching and unwatching while Settings is down takes effect when it is back" do
+    dropped = make_ref()
+    kept = make_ref()
+    added = make_ref()
+
+    :ok = Settings.watch(self(), dropped)
+    :ok = Settings.watch(self(), kept)
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+
+    :ok = Settings.unwatch(self(), dropped)
+    :ok = Settings.watch(self(), added)
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
+
+    assert_receive {:hal_c2_watched, refs, {:hal_c2_settings, _, %{}}}
+    assert Enum.sort(refs) == Enum.sort([kept, added])
+    assert_receive {:hal_c2_watched, kb_refs, {:hal_c2_keybindings, _, []}}
+    assert Enum.sort(kb_refs) == Enum.sort([kept, added])
+
+    doc = %{"enableAssistantStreaming" => false}
+    assert {:ok, 1} = Settings.put(doc, 0)
+    assert_receive {:hal_c2_watched, next_refs, {:hal_c2_settings, _, ^doc}}
+    assert Enum.sort(next_refs) == Enum.sort([kept, added])
+  end
+
+  test "a watcher that dies while Settings is down is cleaned up once it is back" do
+    parent = self()
+
+    watcher =
+      spawn(fn ->
+        :ok = Settings.watch(self())
+        send(parent, :watching)
+        receive do: (:stop -> :ok)
+      end)
+
+    assert_receive :watching
+    mon = Process.monitor(watcher)
+
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+    send(watcher, :stop)
+    assert_receive {:DOWN, ^mon, :process, ^watcher, :normal}
+
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
+    # Drain so the immediate `:DOWN` from re-monitoring the dead pid is handled.
+    state = :sys.get_state(Settings)
+    refute Map.has_key?(state.watchers, watcher)
+    assert :ets.match_object(HalC2.Settings.Watchers, {{:sub, watcher, :_}, :_}) == []
   end
 
   test "a leftover legacy hub key in plain text is sealed, never what a client reads", %{

@@ -1,11 +1,10 @@
 defmodule HalC2.PullRequests.WakesSettingsRestartTest do
   @moduledoc """
-  The wakes' settings watch across a restart of `HalC2.Settings`: the MC's
-  supervisor is `one_for_one`, so the wakes process survives while the
-  restarted settings process holds no watchers. The wakes watch again on
-  their own — and sweep for an enable they missed meanwhile — so turning
-  `pullRequestWakesEnabled` back on still tells what changed while off,
-  without any check or sweep being asked for.
+  The wakes' settings watch across a crash and restart of `HalC2.Settings`:
+  `HalC2.Settings` keeps its watchers in an heir-held table and pushes the
+  document it reads when it starts again, so the wakes keep hearing settings
+  changes — and sweep for an enable or rows held while Settings was down —
+  without carrying a monitor of their own.
   """
 
   use ExUnit.Case, async: false
@@ -23,17 +22,8 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
     start_supervised!(HalC2.Shell)
-
-    # Settings and the wakes under one supervisor, as the MC keeps them, so
-    # Settings can be taken down and restarted under the surviving wakes.
-    supervisor =
-      start_supervised!(%{
-        id: :settings_and_wakes,
-        start:
-          {Supervisor, :start_link,
-           [[HalC2.Settings, HalC2.PullRequests.Wakes], [strategy: :one_for_one]]}
-      })
-
+    start_supervised!(HalC2.Settings)
+    start_supervised!(HalC2.PullRequests.Wakes)
     start_supervised!(HalC2.Orchestration.TurnWatch)
 
     {:ok, _} =
@@ -69,16 +59,15 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     :ok = HalC2.Streams.flush_shell("t1")
     :ok = GenServer.call(HalC2.Shell, :sync)
 
-    %{supervisor: supervisor}
+    %{path: Path.join(dir, "settings.json")}
   end
 
-  test "watching again after Settings restarts, re-enabling wakes on its own",
-       %{supervisor: supervisor} do
-    # Held while Settings goes down and comes back, so the drain after
-    # resuming is the wakes having watched again, not a race with it.
+  test "after Settings restarts, re-enabling wakes on its own" do
+    # Held while Settings goes down and comes back, so Settings' heir kept the
+    # watch across the restart without Wakes needing to re-register.
     wakes_pid = Process.whereis(Wakes)
     :ok = :sys.suspend(wakes_pid)
-    restart_settings(supervisor)
+    restart_settings()
     :ok = :sys.resume(wakes_pid)
     drain_wakes()
 
@@ -91,17 +80,28 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     assert [%{"heard" => %{"checksState" => "failing"}}] = pull_requests()
   end
 
-  test "an enable missed while re-watching is swept for anyway", %{supervisor: supervisor} do
+  test "an enable right after Settings restarts is swept for once Wakes handles it" do
     wakes_pid = Process.whereis(Wakes)
     :ok = :sys.suspend(wakes_pid)
 
-    restart_settings(supervisor)
-    # Told to a settings process whose watchers are still empty, while the
-    # wakes have yet to hear theirs went down.
+    restart_settings()
     {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", true))
     assert wakes() == []
 
     :ok = :sys.resume(wakes_pid)
+    drain_wakes()
+
+    assert [wake] = wakes()
+    assert wake["text"] =~ "Checks are failing."
+  end
+
+  test "an enable written on disk while Settings is down is swept once Settings is back", %{
+    path: path
+  } do
+    drain_wakes()
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    File.write!(path, JSON.encode!(%{"pullRequestWakesEnabled" => true}))
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
     drain_wakes()
 
     assert [wake] = wakes()
@@ -126,7 +126,7 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     :ok = :sys.suspend(wakes_pid)
     {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", true))
 
-    on = %{settings: nil, wakes_enabled: true}
+    on = %{wakes_enabled: true}
     unrelated = %{"pullRequestWakesEnabled" => true, "someOtherSetting" => "changed"}
 
     assert {:noreply, %{wakes_enabled: true}, :hibernate} =
@@ -136,7 +136,7 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
 
     # The same change heard as an off-to-on turn does sweep.
-    off = %{settings: nil, wakes_enabled: false}
+    off = %{wakes_enabled: false}
 
     assert {:noreply, %{wakes_enabled: true}, :hibernate} =
              Wakes.handle_info({:hal_c2_settings, node(), unrelated}, off)
@@ -146,9 +146,8 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     :ok = :sys.resume(wakes_pid)
   end
 
-  test "while Settings is down, rows wake nothing and hear nothing",
-       %{supervisor: supervisor} do
-    # The turns off in the setup is the last word the wakes heard.
+  test "while Settings is down, rows wake nothing and hear nothing" do
+    # The turn off in the setup is the last word the wakes heard.
     drain_wakes()
 
     # Rows for the wakes to handle once resumed, as the shell would send.
@@ -165,7 +164,7 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     wakes_pid = Process.whereis(Wakes)
     :ok = :sys.suspend(wakes_pid)
     send(wakes_pid, {:hal_c2_shell, {:rows, node(), rows}})
-    :ok = Supervisor.terminate_child(supervisor, HalC2.Settings)
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
     assert :ets.whereis(HalC2.Settings) == :undefined
 
     :ok = :sys.resume(wakes_pid)
@@ -175,10 +174,36 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
   end
 
-  test "while Settings is down, a sweep wakes nothing and hears nothing",
-       %{supervisor: supervisor} do
+  test "a row arriving while Settings is down with wakes on waits and wakes once Settings is back" do
+    # Re-enable wakes and settle back to a clean baseline with wakes on.
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", true))
     drain_wakes()
-    :ok = Supervisor.terminate_child(supervisor, HalC2.Settings)
+    assert [_first_wake] = wakes()
+
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    assert :ets.whereis(HalC2.Settings) == :undefined
+
+    # New news arrives while Settings is down: Wakes must fail closed and mark
+    # nothing heard, then sweep once Settings restarts and pushes its settings.
+    sync("passing")
+    :ok = HalC2.Streams.flush_shell("t1")
+    :ok = GenServer.call(HalC2.Shell, :sync)
+    drain_wakes()
+
+    assert length(wakes()) == 1
+    assert [%{"heard" => %{"checksState" => "failing"}}] = pull_requests()
+
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    drain_wakes()
+
+    assert [_, second_wake] = wakes()
+    assert second_wake["text"] =~ "Checks pass again."
+    assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
+  end
+
+  test "while Settings is down, a sweep wakes nothing and hears nothing" do
+    drain_wakes()
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
     assert :ets.whereis(HalC2.Settings) == :undefined
 
     :ok = Wakes.sweep()
@@ -187,19 +212,19 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
   end
 
-  test "while wakes stay off, the restart sweep wakes nothing", %{supervisor: supervisor} do
-    restart_settings(supervisor)
+  test "while wakes stay off, the restart push wakes nothing" do
+    restart_settings()
     drain_wakes()
 
     assert wakes() == []
     assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
   end
 
-  # Settings taken down and brought back under the surviving wakes, as the
-  # supervisor does after a crash; both calls return once it is done.
-  defp restart_settings(supervisor) do
-    :ok = Supervisor.terminate_child(supervisor, HalC2.Settings)
-    {:ok, _} = Supervisor.restart_child(supervisor, HalC2.Settings)
+  # Settings taken down and brought back under its heir's supervisor, as happens
+  # after a crash; both calls return once it is done.
+  defp restart_settings do
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
     :ok
   end
 
