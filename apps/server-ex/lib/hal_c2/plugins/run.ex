@@ -40,7 +40,8 @@ defmodule HalC2.Plugins.Run do
     case :erlang.process_info(pid, {:dictionary, @key}) do
       {{:dictionary, @key}, :undefined} -> nil
       {{:dictionary, @key}, mark} -> mark
-      nil -> nil
+      # An ancestor that has exited, as a Task's parent may have.
+      :undefined -> nil
     end
   end
 

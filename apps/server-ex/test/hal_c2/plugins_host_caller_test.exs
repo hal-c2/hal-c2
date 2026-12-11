@@ -90,6 +90,32 @@ defmodule HalC2.PluginsHostCallerTest do
     Supervisor.stop(run)
   end
 
+  test "a process whose parent has exited still belongs to the run above it" do
+    {:ok, run} = Run.start_link("adapter", [], strategy: :one_for_one)
+    test = self()
+
+    parent = fn ->
+      {:ok, orphan} =
+        Task.start(fn ->
+          receive do
+            :go -> send(test, {:orphan, Run.plugin_of()})
+          end
+        end)
+
+      send(test, {:orphan_pid, orphan})
+    end
+
+    {:ok, pid} =
+      Supervisor.start_child(run, Supervisor.child_spec({Task, parent}, restart: :temporary))
+
+    ref = Process.monitor(pid)
+    assert_receive {:orphan_pid, orphan}
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    send(orphan, :go)
+    assert_receive {:orphan, "adapter"}
+    Supervisor.stop(run)
+  end
+
   defp ask(id, request), do: GenServer.call(module(id), request)
 
   defp denied(id) do
