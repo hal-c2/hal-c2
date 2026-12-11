@@ -36,7 +36,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @diff_ms 60_000
   @diff_bytes 8 * 1024 * 1024
   # The git commands that start programs of their own, which a deadline kills with them.
-  @starting ~w(fetch prune repack submodule worktree)
+  @starting ~w(fetch prune submodule worktree)
   # `same_patch?/4` reads the whole change as one diff, bigger than `@git_bytes` covers.
   @patch_bytes 50_000_000
 
@@ -157,13 +157,14 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # Serialises fetches into one clone's object store so concurrent reviews neither
   # inflate each other's write-bound measurements nor run `git fetch` while a failed
   # fetch is pruning unreachable objects. If the fetch fails past its write bound (or
-  # after writing objects into the clone), its attempt refs are dropped and unreachable
-  # objects and partial packs are pruned while still holding the fetch lock.
+  # after writing objects into the clone), its attempt refs are dropped and what it
+  # wrote is removed while still holding the fetch lock (`prune_clone/2`).
   defp fetch_attempt(clone, credentials, env, url, number, base, attempt) do
     fetching(clone, fn ->
       sweep(clone, number)
       objects = Path.join(clone, "objects")
       before = HalC2.Git.tree_bytes(objects)
+      packs = pack_files(clone)
       max_write = Application.get_env(:hal_c2, :code_review_fetch_bytes, @fetch_bytes)
 
       case git(
@@ -175,6 +176,12 @@ defmodule HalC2Plugins.CodeReview.Checkout do
                  "http.lowSpeedLimit=1000",
                  "-c",
                  "http.lowSpeedTime=60",
+                 # No repack behind the fetch: it would write past the bound, and
+                 # `prune_clone/2` takes every new pack file to be the fetch's.
+                 "-c",
+                 "gc.auto=0",
+                 "-c",
+                 "maintenance.auto=false",
                  "fetch",
                  "-q",
                  "--no-tags",
@@ -194,7 +201,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
         {:error, reason} = error ->
           if write_bound_error?(reason) or HalC2.Git.tree_bytes(objects) > before do
             drop(clone, attempt)
-            alone(clone, fn -> prune_clone(clone) end)
+            alone(clone, fn -> prune_clone(clone, packs) end)
           end
 
           error
@@ -202,13 +209,23 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     end)
   end
 
-  # Prunes unreachable objects and partial packs from `clone` without touching
-  # `packed-refs` or active reviews' refs and worktrees. Called under `fetching/2`
-  # and `alone/2`, so no fetch or worktree mutation runs alongside it.
-  defp prune_clone(clone) do
-    git(clone, ["repack", "-a", "-d", "-q"], [], timeout: @checkout_ms)
+  # Removes what a failed fetch wrote into `clone`, writing nothing itself (a repack
+  # would need room for another copy of the clone): the pack files that were not in
+  # `packs` before it (a whole pack, or the `tmp_pack_*` of one cut short) are
+  # deleted, and its loose objects pruned. Called under `fetching/2` and `alone/2`,
+  # and that fetch ran with automatic gc off, so no other writer made those packs.
+  defp prune_clone(clone, packs) do
+    dir = Path.join([clone, "objects", "pack"])
+    for file <- pack_files(clone), file not in packs, do: File.rm(Path.join(dir, file))
     git(clone, ["prune", "--expire=now"], [], timeout: @checkout_ms)
     :ok
+  end
+
+  defp pack_files(clone) do
+    case File.ls(Path.join([clone, "objects", "pack"])) do
+      {:ok, files} -> MapSet.new(files)
+      {:error, _} -> MapSet.new()
+    end
   end
 
   # The merge-base of `base` and `head` in `clone`, read before anything is

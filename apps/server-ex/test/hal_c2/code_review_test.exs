@@ -1161,6 +1161,8 @@ defmodule HalC2.CodeReviewTest do
 
     objects = Path.join(clone, "objects")
     before_bytes = HalC2.Git.tree_bytes(objects)
+    before_loose = loose_count(clone)
+    before_packs = packs(clone)
 
     # Push an oversized PR #5 (~200 KB incompressible) and bound fetches to 50 KB.
     seed = Path.join(context.dir, "seed")
@@ -1184,8 +1186,10 @@ defmodule HalC2.CodeReviewTest do
 
       assert HalC2.Git.tree_bytes(objects) < before_bytes + 10_000
       counts = git!(clone, ["count-objects", "-v"])
-      assert counts =~ ~r/^count: 0$/m
       assert counts =~ ~r/^garbage: 0$/m
+      # Only what the fetch wrote is gone: the clone's own objects are not rewritten.
+      assert loose_count(clone) == before_loose
+      assert packs(clone) == before_packs
       assert git!(clone, ["for-each-ref", "refs/hal-c2/code-review/5/"]) == ""
     end
 
@@ -1196,6 +1200,18 @@ defmodule HalC2.CodeReviewTest do
              System.cmd("git", ["fsck", "--no-dangling"], cd: active, stderr_to_stdout: true)
 
     :ok = apply(checkout, :remove, [clone, active])
+  end
+
+  defp loose_count(clone) do
+    [_, count] = Regex.run(~r/^count: (\d+)$/m, git!(clone, ["count-objects", "-v"]))
+    String.to_integer(count)
+  end
+
+  # The clone's pack files, each with the inode it is stored at.
+  defp packs(clone) do
+    dir = Path.join([clone, "objects", "pack"])
+
+    for file <- File.ls!(dir), into: %{}, do: {file, File.stat!(Path.join(dir, file)).inode}
   end
 
   test "a checkout git could not add leaves nothing behind", context do
@@ -5420,7 +5436,10 @@ defmodule HalC2.CodeReviewTest do
 
     case Enum.filter(links, &(is_pid(&1) and &1 != parent and &1 not in held)) do
       [] ->
-        :ok
+        # A link drops as its exit signal arrives, before the plugin handles the
+        # `{:EXIT, ...}` that signal queued, so one still queued is waited out too.
+        {:messages, messages} = Process.info(pid, :messages)
+        if Enum.any?(messages, &match?({:EXIT, _, _}, &1)), do: settle(held), else: :ok
 
       kids ->
         refs = Enum.map(kids, &Process.monitor/1)
