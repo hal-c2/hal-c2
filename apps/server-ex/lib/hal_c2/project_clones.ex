@@ -544,7 +544,7 @@ defmodule HalC2.ProjectClones do
     result =
       case Exile.Process.start_link(command,
              cd: Path.dirname(dest),
-             env: @git_env,
+             env: HalC2.Subprocess.Env.for_exile(@git_env),
              stderr: :consume
            ) do
         {:ok, git} ->

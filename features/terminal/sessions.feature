@@ -125,6 +125,11 @@ Feature: Terminal sessions
         | PORT                                |
         | ELECTRON_RENDERER_PORT              |
         | ELECTRON_RUN_AS_NODE                |
+        | ELIXIR_ERL_OPTIONS                  |
+        | ROOTDIR                             |
+        | BINDIR                              |
+        | EMU                                 |
+        | PROGNAME                            |
         | any variable starting with HAL_C2_  |
         | any variable starting with VITE_    |
         | any variable starting with RELEASE_ |
@@ -182,6 +187,14 @@ Feature: Terminal sessions
       And a variable named "OWD" is set
       When a terminal opens
       Then the shell sees "OWD" unchanged
+
+    @mc
+    Scenario: A shell started from an OTP release does not see the release's ERTS or bin on PATH
+      Given the MC runs from an OTP release at "/opt/hal-c2" with ERTS "erts-17.1.1"
+      And PATH holds "/opt/hal-c2/erts-17.1.1/bin:/opt/hal-c2/bin" and "/home/me/.local/share/mise/shims:/usr/bin"
+      When a terminal opens
+      Then the shell sees none of RELEASE_ROOT, ROOTDIR, BINDIR, EMU, PROGNAME or ELIXIR_ERL_OPTIONS
+      And the shell sees PATH as "/home/me/.local/share/mise/shims:/usr/bin"
 
     @mc
     Scenario: A client adds its own variables to a new shell

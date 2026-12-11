@@ -733,7 +733,12 @@ defmodule HalC2.Workspace do
 
   defp run(cmd, cd) do
     {out, err, status} =
-      Exile.stream(cmd, cd: cd, stderr: :consume, ignore_epipe: true)
+      Exile.stream(cmd,
+        cd: cd,
+        env: HalC2.Subprocess.Env.for_exile(),
+        stderr: :consume,
+        ignore_epipe: true
+      )
       |> Enum.reduce_while({[], [], nil}, fn
         {:stdout, data}, {out, err, status} ->
           # Enough for the limit many times over; the rest is dropped.

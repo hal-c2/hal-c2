@@ -41,7 +41,11 @@ defmodule HalC2.SourceControl.Cli do
     max = opts[:max_bytes] || @max_bytes
 
     exile =
-      [stderr: :consume, ignore_epipe: true, env: opts[:env] || []] ++
+      [
+        stderr: :consume,
+        ignore_epipe: true,
+        env: HalC2.Subprocess.Env.for_exile(opts[:env] || [])
+      ] ++
         if(opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: []) ++
         if(opts[:input], do: [input: [opts[:input]]], else: [])
 

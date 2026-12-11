@@ -504,7 +504,7 @@ defmodule HalC2.OpenShell.Service do
             {name,
              HalC2.Paths.absolute(System.get_env(name), :unix) || Path.join([home | default])}
 
-    [{"PATH", System.get_env("PATH", "")} | Service.chosen_home()] ++ xdg ++ mix_env()
+    [{"PATH", HalC2.Subprocess.Env.clean_path()} | Service.chosen_home()] ++ xdg ++ mix_env()
   end
 
   # A checkout's reaper runs `mix`, which finds Hex and its other archives through

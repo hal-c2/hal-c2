@@ -402,7 +402,11 @@ defmodule HalC2.ProviderUpdates do
       Task.async(fn ->
         try do
           argv
-          |> Exile.stream(stderr: :consume, ignore_epipe: true, env: env)
+          |> Exile.stream(
+            stderr: :consume,
+            ignore_epipe: true,
+            env: HalC2.Subprocess.Env.for_exile(env)
+          )
           |> Enum.reduce({nil, "", ""}, fn
             {:stdout, data}, {status, out, err} -> {status, cap(out, data), err}
             {:stderr, data}, {status, out, err} -> {status, out, cap(err, data)}

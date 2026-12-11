@@ -254,7 +254,7 @@ defmodule HalC2.GitActions do
       ["sh", "-c", ~s(exec git "$@" 3>&2), "git" | args]
       |> Exile.stream(
         cd: cwd,
-        env: [{"GIT_TRACE2_EVENT", "3"}],
+        env: HalC2.Subprocess.Env.for_exile([{"GIT_TRACE2_EVENT", "3"}]),
         stderr: :consume,
         ignore_epipe: true
       )

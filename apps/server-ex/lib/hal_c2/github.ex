@@ -351,7 +351,11 @@ defmodule HalC2.GitHub do
       if is_binary(opts[:etag]), do: args ++ ["-H", "If-None-Match: " <> opts[:etag]], else: args
 
     exile =
-      [stderr: :consume, ignore_epipe: true, env: [{"GH_PROMPT_DISABLED", "1"}]] ++
+      [
+        stderr: :consume,
+        ignore_epipe: true,
+        env: HalC2.Subprocess.Env.for_exile([{"GH_PROMPT_DISABLED", "1"}])
+      ] ++
         if(cwd && File.dir?(cwd), do: [cd: cwd], else: []) ++
         if(opts[:input], do: [input: [opts[:input]]], else: [])
 

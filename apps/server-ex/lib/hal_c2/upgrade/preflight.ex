@@ -21,10 +21,7 @@ defmodule HalC2.Upgrade.Preflight do
     if File.regular?(launcher) do
       # The launcher finds its release from where it lies; what the running MC's own
       # launcher exported would point it at the running release instead.
-      env =
-        for {name, _} <- System.get_env(),
-            String.starts_with?(name, "RELEASE_") or name == "ELIXIR_ERL_OPTIONS",
-            do: {String.to_charlist(name), false}
+      env = HalC2.Subprocess.Env.for_port([{"RELEASE_VSN", version}])
 
       port =
         Port.open({:spawn_executable, String.to_charlist(launcher)}, [
@@ -32,7 +29,7 @@ defmodule HalC2.Upgrade.Preflight do
           :exit_status,
           :stderr_to_stdout,
           args: ["eval", @eval],
-          env: env ++ [{~c"RELEASE_VSN", String.to_charlist(version)}]
+          env: env
         ])
 
       # A launcher that already exited has closed its port, and has nothing to kill.

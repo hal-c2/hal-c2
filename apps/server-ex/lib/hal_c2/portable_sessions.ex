@@ -231,7 +231,11 @@ defmodule HalC2.PortableSessions do
     {pid, monitor} =
       spawn_monitor(fn ->
         argv = ["-c", ~s(exec "$@" </dev/null), "sh", program | rest ++ args]
-        send(parent, {ref, System.cmd("sh", argv, cd: cwd, env: env)})
+
+        send(
+          parent,
+          {ref, System.cmd("sh", argv, cd: cwd, env: HalC2.Subprocess.Env.for_system_cmd(env))}
+        )
       end)
 
     receive do

@@ -42,11 +42,9 @@ defmodule HalC2.Terminal do
   @call_timeout 15_000
   @default_terminal_id "term-1"
   @fallback_shells ~w(/bin/zsh /bin/bash /bin/sh)
-  @excluded_env ~w(PORT ELECTRON_RENDERER_PORT ELECTRON_RUN_AS_NODE BINDIR ROOTDIR EMU PROGNAME
+  @excluded_env ~w(PORT ELECTRON_RENDERER_PORT ELECTRON_RUN_AS_NODE
                    TMUX TMUX_PANE STY WINDOW ZELLIJ ZELLIJ_SESSION_NAME ZELLIJ_PANE_ID)
-  @excluded_env_prefixes ~w(HAL_C2_ VITE_ RELEASE_ ERL_)
-  @appimage_env ~w(APPIMAGE APPDIR ARGV0 OWD)
-  @appimage_search_paths ~w(PATH LD_LIBRARY_PATH XDG_DATA_DIRS GSETTINGS_SCHEMA_DIR)
+  @excluded_env_prefixes ~w(VITE_)
   @max_file_name 255
   @hashed_prefix "terminal-hashed_"
 
@@ -950,49 +948,18 @@ defmodule HalC2.Terminal do
   end
 
   defp spawn_env(runtime_env) do
-    base =
-      for {key, value} <- System.get_env(),
-          upper = String.upcase(key),
-          upper not in @excluded_env,
-          not String.starts_with?(upper, @excluded_env_prefixes),
-          into: %{},
-          do: {key, value}
-
     env =
-      base
-      |> without_appimage()
+      System.get_env()
+      |> HalC2.Subprocess.Env.clean_map(
+        exclude: @excluded_env,
+        exclude_prefixes: @excluded_env_prefixes
+      )
       |> Map.merge(runtime_env || %{})
       |> Map.put("TERM", "xterm-256color")
       |> Map.put_new("COLORTERM", "truecolor")
 
     for {key, value} <- env, value != "" or key == "COLORTERM", do: {key, value}
   end
-
-  # Started from an AppImage, the MC's environment describes the AppImage: its markers,
-  # and search paths into its temporary mount. A shell resolving tools there would run
-  # the bundle's, so only the user's entries are left, and a search path with none goes,
-  # for its consumers to use their defaults.
-  defp without_appimage(env) when is_map_key(env, "APPIMAGE") or is_map_key(env, "APPDIR") do
-    mount = env |> Map.get("APPDIR", "") |> String.trim_trailing("/")
-    env = Map.drop(env, @appimage_env)
-
-    if mount == "",
-      do: env,
-      else: Enum.reduce(@appimage_search_paths, env, &drop_mount(&2, &1, mount))
-  end
-
-  defp without_appimage(env), do: env
-
-  defp drop_mount(env, key, mount) when is_map_key(env, key) do
-    kept =
-      env[key]
-      |> String.split(":", trim: true)
-      |> Enum.reject(&(&1 == mount or String.starts_with?(&1, mount <> "/")))
-
-    if kept == [], do: Map.delete(env, key), else: Map.put(env, key, Enum.join(kept, ":"))
-  end
-
-  defp drop_mount(env, _key, _mount), do: env
 
   # --- history on disk ------------------------------------------------------------
 

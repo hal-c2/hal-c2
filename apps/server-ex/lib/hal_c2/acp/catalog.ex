@@ -150,7 +150,7 @@ defmodule HalC2.Acp.Catalog do
          {:ok, exe} <- executable(agent, dist, config["commandPath"]) do
       # The installed command's own folder leads its PATH, so helpers the
       # package installed beside it win over same-named commands elsewhere.
-      rest = dist.env["PATH"] || System.get_env("PATH") || ""
+      rest = dist.env["PATH"] || HalC2.Subprocess.Env.clean_path()
 
       env =
         Map.put(
@@ -1034,7 +1034,11 @@ defmodule HalC2.Acp.Catalog do
       spawn_monitor(fn ->
         result =
           try do
-            Exile.stream(cmd, env: env, stderr: :redirect_to_stdout, ignore_epipe: true)
+            Exile.stream(cmd,
+              env: HalC2.Subprocess.Env.for_exile(env),
+              stderr: :redirect_to_stdout,
+              ignore_epipe: true
+            )
             |> Enum.reduce({[], nil}, fn
               {:exit, status}, {out, _} -> {out, status}
               data, {out, status} when is_binary(data) -> {[out, data], status}

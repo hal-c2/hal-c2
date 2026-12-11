@@ -516,6 +516,32 @@ defmodule HalC2.Steps.Terminal.Sessions do
     context
   end
 
+  step "the MC runs from an OTP release at {string} with ERTS {string}",
+       %{args: [root, erts]} = context do
+    context = Terminal.ensure(context)
+    Terminal.put_env("RELEASE_ROOT", root)
+    Terminal.put_env("RELEASE_NAME", "hal_c2")
+    Terminal.put_env("ROOTDIR", root)
+    Terminal.put_env("BINDIR", Path.join([root, erts, "bin"]))
+    Terminal.put_env("EMU", "beam")
+    Terminal.put_env("PROGNAME", "erl")
+    Terminal.put_env("ELIXIR_ERL_OPTIONS", "-proto_dist inet_tls")
+    context
+  end
+
+  step "the shell sees none of RELEASE_ROOT, ROOTDIR, BINDIR, EMU, PROGNAME or ELIXIR_ERL_OPTIONS",
+       context do
+    {output, context} =
+      Terminal.run(
+        context,
+        "default",
+        ~s(echo "<${RELEASE_ROOT+set}${ROOTDIR+set}${BINDIR+set}${EMU+set}${PROGNAME+set}${ELIXIR_ERL_OPTIONS+set}>")
+      )
+
+    assert output =~ "<>"
+    context
+  end
+
   # --- provider instances ---------------------------------------------------------------------
 
   step "the Codex instance {string} sets the variable {string} to {string}",

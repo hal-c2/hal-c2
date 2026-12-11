@@ -334,7 +334,12 @@ defmodule HalC2.ProjectEnvironment do
 
   defp collect(argv, cwd, env) do
     argv
-    |> Exile.stream(cd: cwd, env: env, stderr: :consume, ignore_epipe: true)
+    |> Exile.stream(
+      cd: cwd,
+      env: HalC2.Subprocess.Env.for_exile(env),
+      stderr: :consume,
+      ignore_epipe: true
+    )
     |> Enum.reduce_while({[], 0, [], nil}, fn
       {:stdout, data}, {out, size, err, status} ->
         size = size + byte_size(data)
