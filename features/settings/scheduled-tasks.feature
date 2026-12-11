@@ -437,13 +437,8 @@ Feature: Scheduled tasks
         | every 15 minutes               | Every 15 min      |
         | every 90 seconds               | Every 90 sec      |
         | at 09:00 on every day          | Daily at 09:00    |
-        | at 09:00 from Monday to Friday | Weekdays at 09:00 |
-
-      # The MC keeps weekdays sorted from Sunday, so the desktop says "Sun, Sat", as the web did.
-      @backlog
-      Examples:
-        | schedule                        | label             |
-        | at 18:30 on Saturday and Sunday | Sat, Sun at 18:30 |
+        | at 09:00 from Monday to Friday  | Weekdays at 09:00 |
+        | at 18:30 on Saturday and Sunday | Sun, Sat at 18:30 |
 
     # Upstream #28104: a Once mode takes a date and a time in the user's own time zone.
     @backlog @desktop @mobile
