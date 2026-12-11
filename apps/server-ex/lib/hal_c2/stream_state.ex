@@ -34,6 +34,8 @@ defmodule HalC2.StreamState do
   rows are, and is not part of a snapshot.
   """
 
+  require Logger
+
   alias HalC2.{Patch, Store}
 
   @version 4
@@ -753,9 +755,14 @@ defmodule HalC2.StreamState do
 
         folded = if store, do: compact(folded, store), else: folded
 
-        if store && not hot? && folded.seq > 0,
-          do: write(folded, store, [], folded.floor == nil),
-          else: folded
+        if store && not hot? && folded.seq > 0 do
+          case write(folded, store, [], folded.floor == nil) do
+            {:ok, written} -> written
+            {:error, _reason} -> folded
+          end
+        else
+          folded
+        end
     end
   end
 
@@ -831,25 +838,50 @@ defmodule HalC2.StreamState do
   @doc """
   Demotes what has gone cold, when there is enough of it, and writes the cold rows
   and a hot snapshot to `store`: they must be on disk before memory lets them go.
+  If the store refuses the write (for example, a write lock that outlasted its
+  retries), returns `state` unchanged so nothing is dropped from memory.
   """
   @spec compact(t, GenServer.server()) :: t
-  # A migrating stream's cold rows are being written: nothing moves until they are.
-  def compact(%{src: {:migrating, _path, _id, _pid, _plan}} = state, _store), do: state
-
   def compact(state, store) do
+    case try_compact(state, store) do
+      {:ok, compacted} -> compacted
+      {:error, _reason} -> state
+    end
+  end
+
+  @doc """
+  Like `compact/2`, returning `{:error, reason}` when the store refuses the
+  snapshot write so callers can tell a refused write from a stream with nothing
+  eligible to demote.
+  """
+  @spec try_compact(t, GenServer.server()) :: {:ok, t} | {:error, term}
+  # A migrating stream's cold rows are being written: nothing moves until they are.
+  def try_compact(%{src: {:migrating, _path, _id, _pid, _plan}} = state, _store), do: {:ok, state}
+
+  def try_compact(state, store) do
     with true <- demote?(state, hot_items()),
          {demoted, rows} <- demote(state, hot_items()) do
       # Whatever the table held while nothing was cold is stale.
       write(demoted, store, rows, state.floor == nil)
     else
-      _ -> state
+      _ -> {:ok, state}
     end
   end
 
   defp write(%{src: {_path, id}} = state, store, rows, reset?) do
     {snapshot, cold} = snapshot(state, rows, reset?)
-    :ok = Store.put_snapshot(store, id, state.seq, snapshot, cold)
-    written(state)
+
+    case Store.put_snapshot(store, id, state.seq, snapshot, cold) do
+      :ok ->
+        {:ok, written(state)}
+
+      {:error, reason} ->
+        Logger.warning(
+          "HalC2.StreamState skipped snapshot for #{id} at seq #{state.seq}: #{inspect(reason)}"
+        )
+
+        {:error, reason}
+    end
   end
 
   @doc "Brings a snapshot written by an older version up to the current shape."

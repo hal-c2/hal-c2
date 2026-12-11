@@ -54,6 +54,8 @@ defmodule HalC2.Streams.Server do
   # intensity, so a burst of failing streams took every stream down.
   use GenServer, restart: :temporary
 
+  require Logger
+
   alias HalC2.{Store, StreamState}
   alias HalC2.Streams.{Relay, View}
 
@@ -251,13 +253,31 @@ defmodule HalC2.Streams.Server do
   """
   @spec await_cold(pid) :: :ok
   def await_cold(pid) when pid == self() do
-    migration = Process.get(:hal_c2_migration)
+    migration =
+      case Process.get(:hal_c2_migration) do
+        migrator when is_pid(migrator) ->
+          migrator
+
+        nil ->
+          {path, id, plan} = Process.get(:hal_c2_migration_plan)
+          migrator = migrate(path, id, plan)
+          Process.put(:hal_c2_migration, migrator)
+          migrator
+      end
 
     receive do
       {:hal_c2_cold_migrated, ^migration} = done ->
         # Still the stream's to handle, once the caller is done with this message.
         send(self(), done)
         :ok
+
+      {:hal_c2_cold_migration_failed, ^migration, "database is locked"} ->
+        Process.delete(:hal_c2_migration)
+        await_cold(pid)
+
+      {:hal_c2_cold_migration_failed, ^migration, reason} ->
+        Process.delete(:hal_c2_migration)
+        exit({:migration_failed, reason})
 
       {:EXIT, ^migration, reason} when reason != :normal ->
         exit({:migration_failed, reason})
@@ -278,38 +298,33 @@ defmodule HalC2.Streams.Server do
     path = Store.path()
     state = StreamState.load(path, stream_id, store: Store)
 
-    migration =
-      if plan = StreamState.migration(state) do
-        pid = migrate(path, stream_id, plan)
-        Process.put(:hal_c2_migration, pid)
-        pid
-      end
+    state =
+      ensure_migrating(%{
+        v: @state_version,
+        id: stream_id,
+        path: path,
+        stream: state,
+        snapshot_seq: state.seq,
+        # The process writing an older MC's cold rows (`migrate/3`), and who waits on it.
+        migration: nil,
+        cold_waiters: [],
+        # Readers of the migrating state, sent its pin once the migration is done.
+        pins: [],
+        # Memory holds this many turn items before the stream tries to demote some.
+        demote_at: 2 * StreamState.hot_items(),
+        # Heap words the state itself needed at the last release (`timeout/1`).
+        gc_floor: 0,
+        shell_scheduled: false,
+        # pid => %{ref: monitor, view: View.t() | :plain | :watch}
+        subscribers: %{},
+        # pid => the relay of a subscriber on another MC
+        relays: %{}
+        # Folding the snapshot and the log is the heaviest burst of all: what it
+        # churned goes before the first message is served, and the continue
+        # leaves the idle timeout armed behind it.
+      })
 
-    {:ok,
-     %{
-       v: @state_version,
-       id: stream_id,
-       path: path,
-       stream: state,
-       snapshot_seq: state.seq,
-       # The process writing an older MC's cold rows (`migrate/3`), and who waits on it.
-       migration: migration,
-       cold_waiters: [],
-       # Readers of the migrating state, sent its pin once the migration is done.
-       pins: [],
-       # Memory holds this many turn items before the stream tries to demote some.
-       demote_at: 2 * StreamState.hot_items(),
-       # Heap words the state itself needed at the last release (`timeout/1`).
-       gc_floor: 0,
-       shell_scheduled: false,
-       # pid => %{ref: monitor, view: View.t() | :plain | :watch}
-       subscribers: %{},
-       # pid => the relay of a subscriber on another MC
-       relays: %{}
-       # Folding the snapshot and the log is the heaviest burst of all: what it
-       # churned goes before the first message is served, and the continue
-       # leaves the idle timeout armed behind it.
-     }, {:continue, :release_memory}}
+    {:ok, state, {:continue, :release_memory}}
   end
 
   @impl true
@@ -317,7 +332,7 @@ defmodule HalC2.Streams.Server do
     # One this replaces may be what its subscriber follows now: a follow that gave up
     # can be taken after the next one.
     resync(state, pid)
-    state = drop(state, pid)
+    state = state |> drop(pid) |> ensure_migrating()
     {view, initial} = initial(state, pid, offset, client)
 
     state =
@@ -361,6 +376,8 @@ defmodule HalC2.Streams.Server do
 
   # A `fun` that fails fails its caller, not the stream and everyone subscribed to it.
   def handle_call({:transact, stream_kind, fun}, from, state) do
+    state = ensure_migrating(state)
+
     case run(fun, state.stream) do
       {[], reply} ->
         {:reply, {:transacted, reply}, state, timeout(state)}
@@ -393,21 +410,29 @@ defmodule HalC2.Streams.Server do
   def handle_call(:state, _from, state), do: {:reply, state.stream, state, timeout(state)}
 
   def handle_call(:read, {pid, _}, state) do
+    state = ensure_migrating(state)
     stream = StreamState.pin(state.stream)
     state = pinned(state, stream, pid)
     {:reply, stream, state, timeout(state)}
   end
 
-  def handle_call(:await_cold, from, %{migration: pid} = state) when is_pid(pid),
-    do: {:noreply, %{state | cold_waiters: [from | state.cold_waiters]}, timeout(state)}
+  def handle_call(:await_cold, from, state) do
+    case ensure_migrating(state) do
+      %{migration: pid} = state when is_pid(pid) ->
+        {:noreply, %{state | cold_waiters: [from | state.cold_waiters]}, timeout(state)}
 
-  def handle_call(:await_cold, _from, state), do: {:reply, :ok, state, timeout(state)}
+      state ->
+        {:reply, :ok, state, timeout(state)}
+    end
+  end
 
   def handle_call(:sequence, _from, state),
     do: {:reply, state.stream.seq, state, timeout(state)}
 
-  def handle_call({:get, kind, id}, _from, state),
-    do: {:reply, StreamState.fetch(state.stream, kind, id), state, timeout(state)}
+  def handle_call({:get, kind, id}, _from, state) do
+    state = ensure_migrating(state)
+    {:reply, StreamState.fetch(state.stream, kind, id), state, timeout(state)}
+  end
 
   def handle_call(:flush_shell, _from, state) do
     {:noreply, state, _} =
@@ -451,6 +476,8 @@ defmodule HalC2.Streams.Server do
         %{seq: seq, kind: kind, entity: entity, patch: patch, at: change_at}
       end)
 
+    state = ensure_migrating(state)
+
     # The cold entities the commit touches come back to memory first, so every
     # event applies to what its entity is, and `before` says what each was.
     before = StreamState.promote(state.stream, for(e <- events, do: {e.kind, e.entity}))
@@ -471,20 +498,27 @@ defmodule HalC2.Streams.Server do
     held = map_size(StreamState.get(stream, "turn-item"))
 
     if held > state.demote_at and not match?({:migrating, _, _, _, _}, stream.src) do
-      compacted = StreamState.compact(stream, Store)
-      now = map_size(StreamState.get(compacted, "turn-item"))
-      demote_at = max(2 * StreamState.hot_items(), if(now == held, do: 2 * held, else: 0))
+      case StreamState.try_compact(stream, Store) do
+        {:ok, compacted} ->
+          now = map_size(StreamState.get(compacted, "turn-item"))
+          demote_at = max(2 * StreamState.hot_items(), if(now == held, do: 2 * held, else: 0))
 
-      demoted? = compacted.floor != stream.floor or now != held
-      snapshot_seq = if demoted?, do: compacted.seq, else: state.snapshot_seq
+          demoted? = compacted.floor != stream.floor or now != held
+          snapshot_seq = if demoted?, do: compacted.seq, else: state.snapshot_seq
 
-      state = %{state | stream: compacted, demote_at: demote_at, snapshot_seq: snapshot_seq}
+          state = %{state | stream: compacted, demote_at: demote_at, snapshot_seq: snapshot_seq}
 
-      # The floor was the heap of a state that held what just went cold: left
-      # standing, it would hold the release off until the heap grows half as
-      # much again. Zero makes this commit's `timeout/1` schedule the release,
-      # which records the floor of what remains.
-      if demoted?, do: Map.put(state, :gc_floor, 0), else: state
+          # The floor was the heap of a state that held what just went cold: left
+          # standing, it would hold the release off until the heap grows half as
+          # much again. Zero makes this commit's `timeout/1` schedule the release,
+          # which records the floor of what remains.
+          if demoted?, do: Map.put(state, :gc_floor, 0), else: state
+
+        {:error, _reason} ->
+          # A refused snapshot leaves memory as it was, and `demote_at` stays so
+          # the next commit (whose append already proved the lock cleared) tries again.
+          state
+      end
     else
       state
     end
@@ -540,6 +574,7 @@ defmodule HalC2.Streams.Server do
     state =
       case state.subscribers do
         %{^pid => %{view: %{window: %{floor: floor}} = view} = sub} when floor != nil ->
+          state = ensure_migrating(state)
           {runs, floor} = View.take_runs(state.stream, floor, items)
 
           # By the way its events go, so it arrives after the ones it follows.
@@ -573,8 +608,15 @@ defmodule HalC2.Streams.Server do
 
   def handle_info(:shell, state) do
     with {_kind, _row} = kind_row <- HalC2.Projection.row(state.path, state.id, state.stream) do
-      :ok = Store.put_shell(state.id, state.stream.seq, kind_row)
-      HalC2.Shell.put_row(state.id, kind_row)
+      case Store.put_shell(state.id, state.stream.seq, kind_row) do
+        :ok ->
+          HalC2.Shell.put_row(state.id, kind_row)
+
+        {:error, reason} ->
+          Logger.warning(
+            "HalC2.Streams.Server skipped shell row for #{state.id} at seq #{state.stream.seq}: #{inspect(reason)}"
+          )
+      end
     end
 
     state = %{state | shell_scheduled: false}
@@ -585,31 +627,70 @@ defmodule HalC2.Streams.Server do
 
   # The cold rows are on disk: the hot snapshot written with them makes them the
   # stream's, and the older MC's snapshot goes.
-  def handle_info({:hal_c2_cold_migrated, pid}, %{migration: pid} = state) do
-    # Its readers' pins, before the snapshot changes what they read.
-    for reader <- state.pins, do: send(reader, {:hal_c2_pin, self(), Store.pin(state.path)})
-    stream = StreamState.migrated(state.stream)
-    {snapshot, cold} = StreamState.snapshot(stream, [], false)
-    :ok = Store.put_snapshot(Store, state.id, stream.seq, snapshot, cold)
-    Process.delete(:hal_c2_migration)
-    for from <- state.cold_waiters, do: GenServer.reply(from, :ok)
+  def handle_info({:hal_c2_cold_migrated, pid}, state) do
+    if pid != nil and (pid == state.migration or pid == Process.get(:hal_c2_migration)) do
+      # Its readers' pins, before the snapshot changes what they read.
+      for reader <- state.pins, do: send(reader, {:hal_c2_pin, self(), Store.pin(state.path)})
+      stream = StreamState.migrated(state.stream)
+      {snapshot, cold} = StreamState.snapshot(stream, [], false)
 
-    state = %{
-      state
-      | stream: StreamState.written(stream),
-        snapshot_seq: stream.seq,
-        migration: nil,
-        cold_waiters: [],
-        pins: []
-    }
+      {stream, snapshot_seq, wrote?} =
+        case Store.put_snapshot(Store, state.id, stream.seq, snapshot, cold) do
+          :ok ->
+            {StreamState.written(stream), stream.seq, true}
 
-    # Demoting resets the release floor, which the timeout reads.
-    state = compact(state)
-    {:noreply, state, timeout(state)}
+          {:error, reason} ->
+            Logger.warning(
+              "HalC2.Streams.Server skipped migration snapshot for #{state.id} at seq #{stream.seq}: #{inspect(reason)}"
+            )
+
+            {stream, state.snapshot_seq, false}
+        end
+
+      Process.delete(:hal_c2_migration)
+      Process.delete(:hal_c2_migration_plan)
+      for from <- state.cold_waiters, do: GenServer.reply(from, :ok)
+
+      state = %{
+        state
+        | stream: stream,
+          snapshot_seq: snapshot_seq,
+          migration: nil,
+          cold_waiters: [],
+          pins: []
+      }
+
+      # Demoting resets the release floor, which the timeout reads.
+      state = if wrote?, do: compact(state), else: state
+      {:noreply, state, timeout(state)}
+    else
+      {:noreply, state, timeout(state)}
+    end
   end
 
-  # One the stream's own read already waited for.
-  def handle_info({:hal_c2_cold_migrated, _pid}, state), do: {:noreply, state, timeout(state)}
+  # A cold migration whose `Store.put_cold/4` was refused (e.g. a lock that
+  # outlasted its retries): the stream stays up with its older MC's snapshot
+  # intact, retries at once if anyone is waiting on cold rows, and otherwise
+  # waits for the next trigger.
+  def handle_info({:hal_c2_cold_migration_failed, pid, reason}, state) do
+    if pid != nil and (pid == state.migration or pid == Process.get(:hal_c2_migration)) do
+      Process.delete(:hal_c2_migration)
+      state = %{state | migration: nil}
+
+      cond do
+        state.cold_waiters == [] and state.pins == [] ->
+          {:noreply, state, timeout(state)}
+
+        reason == "database is locked" ->
+          {:noreply, ensure_migrating(state), timeout(state)}
+
+        true ->
+          {:stop, {:migration_failed, reason}, state}
+      end
+    else
+      {:noreply, state, timeout(state)}
+    end
+  end
 
   # Linked processes still take the stream down with them, as before it trapped exits,
   # except a relay: a failed one costs its subscriber alone, as when it was unlinked.
@@ -635,12 +716,22 @@ defmodule HalC2.Streams.Server do
     if state.shell_scheduled, do: handle_info(:shell, state)
 
     # A migration not finished leaves the older MC's snapshot to the next start.
-    if migration = Map.get(state, :migration), do: Process.exit(migration, :kill)
+    if migration = Process.get(:hal_c2_migration) || Map.get(state, :migration),
+      do: Process.exit(migration, :kill)
 
-    if Map.get(state, :migration) == nil and
+    if Map.get(state, :migration) == nil and StreamState.migration(state.stream) == nil and
          (state.stream.seq - state.snapshot_seq >= @snapshot_every or state.stream.dirty != %{}) do
       {snapshot, cold} = StreamState.snapshot(state.stream)
-      Store.put_snapshot(Store, state.id, state.stream.seq, snapshot, cold)
+
+      case Store.put_snapshot(Store, state.id, state.stream.seq, snapshot, cold) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning(
+            "HalC2.Streams.Server skipped final snapshot for #{state.id} at seq #{state.stream.seq}: #{inspect(reason)}"
+          )
+      end
     end
   end
 
@@ -962,10 +1053,26 @@ defmodule HalC2.Streams.Server do
   defp idle_timeout(%{subscribers: subs}) when map_size(subs) == 0, do: @idle_stop
   defp idle_timeout(_state), do: :infinity
 
+  defp ensure_migrating(%{migration: nil} = state) do
+    case StreamState.migration(state.stream) do
+      nil ->
+        state
+
+      plan ->
+        pid = migrate(state.path, state.id, plan)
+        Process.put(:hal_c2_migration, pid)
+        Process.put(:hal_c2_migration_plan, {state.path, state.id, plan})
+        %{state | migration: pid}
+    end
+  end
+
+  defp ensure_migrating(state), do: state
+
   # Writes the cold rows of an older MC's snapshot that `StreamState.load/3` left to
   # it, at low priority and one stream at a time (`HalC2.Streams.Migrations`), so
   # migrations at boot neither hold up the streams serving clients nor pile up in
-  # memory. Linked: a failed one takes the stream down, and the next start tries again.
+  # memory. A refused `Store.put_cold/4` reports back and exits normally so the
+  # stream stays up and tries again; any other crash takes the stream down.
   defp migrate(path, stream_id, plan) do
     stream = self()
 
@@ -977,12 +1084,25 @@ defmodule HalC2.Streams.Server do
       # The first batch clears what an earlier, interrupted migration left.
       put = fn rows ->
         reset? = Process.put(:hal_c2_cold_written, true) == nil
-        :ok = Store.put_cold(Store, stream_id, rows, reset?)
+
+        case Store.put_cold(Store, stream_id, rows, reset?) do
+          :ok -> :ok
+          {:error, reason} -> throw({:hal_c2_put_cold_error, reason})
+        end
       end
 
-      :ok = HalC2.StreamState.Legacy.cold(blob, plan, 500, put)
-      if Process.get(:hal_c2_cold_written) == nil, do: put.([])
-      send(stream, {:hal_c2_cold_migrated, self()})
+      try do
+        :ok = HalC2.StreamState.Legacy.cold(blob, plan, 500, put)
+        if Process.get(:hal_c2_cold_written) == nil, do: put.([])
+        send(stream, {:hal_c2_cold_migrated, self()})
+      catch
+        {:hal_c2_put_cold_error, reason} ->
+          Logger.warning(
+            "HalC2.Streams.Server skipped cold migration for #{stream_id}: #{inspect(reason)}"
+          )
+
+          send(stream, {:hal_c2_cold_migration_failed, self(), reason})
+      end
     end)
   end
 

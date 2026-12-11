@@ -174,6 +174,8 @@ defmodule HalC2.StreamsPropTest do
       {1, {:call, __MODULE__, :idle_stop, [stream()]}},
       {1, {:call, __MODULE__, :crash_stream, [stream(), oneof([:kill, :boom])]}},
       {3, {:call, __MODULE__, :to_legacy, [stream(), integer(0, 3)]}},
+      {1, {:call, __MODULE__, :locked_load, [stream(), oneof([:current, 0, 1, 2])]}},
+      {1, {:call, __MODULE__, :locked_write, [stream()]}},
       {1, {:call, __MODULE__, :restart_streams, []}},
       {1, {:call, __MODULE__, :restart_store, []}},
       {2, {:call, __MODULE__, :bulk, [stream(), oneof([600, @max_replay + 1])]}},
@@ -528,6 +530,9 @@ defmodule HalC2.StreamsPropTest do
     do: stop_subs(state, fn {_, s} -> s == id end)
 
   def next_state(state, _result, {:call, _, :to_legacy, [id, _]}),
+    do: stop_subs(state, fn {_, s} -> s == id end)
+
+  def next_state(state, _result, {:call, _, :locked_load, [id, _]}),
     do: stop_subs(state, fn {_, s} -> s == id end)
 
   def next_state(state, _result, {:call, _, :restart_streams, []}),
@@ -1085,6 +1090,124 @@ defmodule HalC2.StreamsPropTest do
     :ok = Exqlite.Sqlite3.bind(stmt, args)
     :done = Exqlite.Sqlite3.step(db, stmt)
     :ok = Exqlite.Sqlite3.release(db, stmt)
+  end
+
+  # Loads a stream (either from its current storage or from a legacy snapshot)
+  # while a second connection holds the write lock past the store's retries,
+  # exercising `StreamState.load/3` (`put_snapshot`) and legacy `migrate/3`
+  # (`put_cold`) without crashing the stream or losing any entities.
+  def locked_load(id, mode) do
+    if mode == :current, do: crash_stream(id, :kill), else: to_legacy(id, mode)
+    store = Process.whereis(Store)
+    turn = hold_migration_turn()
+
+    under_lock(store, fn ->
+      pid = Streams.ensure(id)
+      migration = :sys.get_state(pid).migration
+
+      if is_pid(migration) do
+        ref = Process.monitor(migration)
+        release_migration_turn(turn)
+        receive do: ({:DOWN, ^ref, :process, ^migration, :normal} -> :ok)
+      else
+        release_migration_turn(turn)
+      end
+
+      state = :sys.get_state(pid)
+
+      if state.migration == nil and Process.alive?(pid) and Streams.ensure(id) == pid and
+           Process.whereis(Store) == store,
+         do: :ok,
+         else: {:unexpected_state, state.migration, Process.alive?(pid)}
+    end)
+  end
+
+  # Exercises shell projection (`put_shell`), compaction (`put_snapshot`), and
+  # commit (`append`) against a live stream while a second connection holds the
+  # write lock past the store's retries: none of them crash the stream or store,
+  # and memory keeps every entity unchanged.
+  def locked_write(id) do
+    store = Process.whereis(Store)
+    pid = Streams.ensure(id)
+
+    under_lock(store, fn ->
+      send(pid, :shell)
+      state = :sys.get_state(pid)
+      compacted = StreamState.compact(state.stream, Store)
+
+      commit_res =
+        try do
+          Streams.commit(id, :thread, [{"note", "locked", %{"s" => %{"v" => 1}}}])
+        rescue
+          e in HalC2.Streams.Unrecorded -> {:unrecorded, e.error}
+        end
+
+      if state.shell_scheduled == false and compacted == state.stream and
+           commit_res == {:unrecorded, "database is locked"} and Process.alive?(pid) and
+           Streams.ensure(id) == pid and Process.whereis(Store) == store,
+         do: :ok,
+         else: {:unexpected, commit_res, compacted == state.stream, Process.alive?(pid)}
+    end)
+  end
+
+  defp under_lock(store, fun) do
+    set_busy_timeout(store, 10)
+    parent = self()
+
+    locker =
+      spawn_link(fn ->
+        {:ok, db} = Exqlite.Sqlite3.open(Store.home_path())
+        :ok = Exqlite.Sqlite3.execute(db, "BEGIN IMMEDIATE")
+        send(parent, {:locked, self()})
+
+        receive do
+          {:release, from} ->
+            :ok = Exqlite.Sqlite3.execute(db, "ROLLBACK")
+            Exqlite.Sqlite3.close(db)
+            send(from, {:released, self()})
+        end
+      end)
+
+    receive do: ({:locked, ^locker} -> :ok)
+
+    try do
+      fun.()
+    after
+      send(locker, {:release, self()})
+      receive do: ({:released, ^locker} -> :ok)
+      if Process.alive?(store), do: set_busy_timeout(store, 5000)
+    end
+  end
+
+  defp set_busy_timeout(store, ms) do
+    :sys.replace_state(store, fn state ->
+      :ok = Exqlite.Sqlite3.execute(state.db, "PRAGMA busy_timeout = #{ms}")
+      state
+    end)
+  end
+
+  defp hold_migration_turn do
+    parent = self()
+
+    pid =
+      spawn_link(fn ->
+        :ok = HalC2.Streams.Migrations.turn()
+        send(parent, {:turn_held, self()})
+
+        receive do
+          {:release_turn, from} -> send(from, {:turn_released, self()})
+        end
+      end)
+
+    receive do: ({:turn_held, ^pid} -> :ok)
+    pid
+  end
+
+  defp release_migration_turn(pid) do
+    ref = Process.monitor(pid)
+    send(pid, {:release_turn, self()})
+    receive do: ({:turn_released, ^pid} -> :ok)
+    receive do: ({:DOWN, ^ref, :process, ^pid, :normal} -> :ok)
   end
 
   def restart_streams, do: HalC2.Prop.restart_service(Streams)

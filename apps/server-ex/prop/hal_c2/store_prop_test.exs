@@ -113,6 +113,13 @@ defmodule HalC2.StorePropTest do
             {1, {:call, __MODULE__, :stalled_append, [batches(state), at()]}},
             {1, {:call, __MODULE__, :locked_append, [batches(state), at()]}},
             {1,
+             {:call, __MODULE__, :locked_put_snapshot,
+              [stream_id(), integer(0, max(state.seq, 1)), json_value()]}},
+            {1, {:call, __MODULE__, :locked_put_cold, [stream_id(), boolean()]}},
+            {1,
+             {:call, __MODULE__, :locked_put_shell,
+              [stream_id(), integer(0, max(state.seq, 1)), oneof(["thread", "project"]), entity()]}},
+            {1,
              {:call, __MODULE__, :older_mc_indexes,
               [indexed_id(), oneof(["m1", "m2", "m3"]), text(), state.clock]}},
             {1, {:call, __MODULE__, :forget_untyped_messages, []}},
@@ -338,6 +345,14 @@ defmodule HalC2.StorePropTest do
   def postcondition(_state, {:call, _, :locked_append, _}, result),
     do: result == {:error, "database is locked"}
 
+  def postcondition(state, {:call, _, call, [id | _]}, result)
+      when call in [:locked_put_snapshot, :locked_put_cold, :locked_put_shell] do
+    expected =
+      if known?(state, id), do: {:error, "database is locked"}, else: {:error, :unknown_stream}
+
+    result == expected
+  end
+
   def postcondition(state, {:call, _, :reduce_stream, [id, after_seq, opts]}, result) do
     kinds = opts[:kinds]
 
@@ -523,20 +538,47 @@ defmodule HalC2.StorePropTest do
     Application.delete_env(:hal_c2, :store_slow_write_ms)
   end
 
-  # An append while another connection holds the write lock. The store's
-  # wait inside SQLite is cut to 50 ms a try, so its bounded retries give up
-  # at once instead of after the production 5 s each (hal-c2/hal-c2#1047).
-  def locked_append(batches, at) do
+  # Writes while another connection holds the write lock past the store's
+  # bounded retries. The wait inside SQLite is cut to 10 ms a try so retries
+  # exhaust promptly instead of after the production 5 s each (hal-c2/hal-c2#1047).
+  def locked_append(batches, at), do: under_lock(fn -> append(batches, at) end)
+
+  def locked_put_snapshot(id, seq, value), do: under_lock(fn -> put_snapshot(id, seq, value) end)
+
+  def locked_put_cold(id, reset?) do
+    rows = [{"turn-item", "locked-i", "r0", 0, 1, %{"id" => "locked-i"}}]
+    under_lock(fn -> Store.put_cold(Store, id, rows, reset?) end)
+  end
+
+  def locked_put_shell(id, seq, kind, row),
+    do: under_lock(fn -> put_shell(id, seq, kind, row) end)
+
+  defp under_lock(fun) do
     store = Process.whereis(Store)
-    busy_timeout(store, 50)
-    {:ok, db} = Exqlite.Sqlite3.open(Store.home_path())
-    :ok = Exqlite.Sqlite3.execute(db, "BEGIN IMMEDIATE")
+    busy_timeout(store, 10)
+    parent = self()
+
+    locker =
+      spawn_link(fn ->
+        {:ok, db} = Exqlite.Sqlite3.open(Store.home_path())
+        :ok = Exqlite.Sqlite3.execute(db, "BEGIN IMMEDIATE")
+        send(parent, {:locked, self()})
+
+        receive do
+          {:release, from} ->
+            :ok = Exqlite.Sqlite3.execute(db, "ROLLBACK")
+            Exqlite.Sqlite3.close(db)
+            send(from, {:released, self()})
+        end
+      end)
+
+    receive do: ({:locked, ^locker} -> :ok)
 
     try do
-      append(batches, at)
+      fun.()
     after
-      :ok = Exqlite.Sqlite3.execute(db, "ROLLBACK")
-      Exqlite.Sqlite3.close(db)
+      send(locker, {:release, self()})
+      receive do: ({:released, ^locker} -> :ok)
       busy_timeout(store, 5000)
     end
   end
