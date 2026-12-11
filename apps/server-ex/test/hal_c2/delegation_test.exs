@@ -509,6 +509,8 @@ defmodule HalC2.Orchestration.DelegationTest do
 
       assert Delegation.hand_over_pull_requests("c") == :ok
       assert Enum.map(links("c"), & &1["number"]) == [2099, 2100, 2107]
+      assert links("p") == []
+      assert raw_links("p") == []
 
       me = %{row: %{"id" => "c", "projectId" => "proj"}}
 
@@ -523,6 +525,179 @@ defmodule HalC2.Orchestration.DelegationTest do
                HalC2.Mcp.Tools.PullRequests.run("list_thread_pull_requests", %{}, me)
 
       assert Enum.map(listed, & &1["number"]) == [2099, 2100, 2107]
+    end
+
+    test "rolls back a newly added parent link without tombstoning it when the child wakes (hal-c2#2194)" do
+      :ok = delegate("completed")
+
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.pull-request.link",
+          "commandId" => "cmd:link:created",
+          "threadId" => "c",
+          "host" => "github.com",
+          "repository" => "acme/app",
+          "number" => 2099,
+          "url" => "https://github.com/acme/app/pull/2099",
+          "source" => "created",
+          "stack" => %{"layers" => [%{"number" => 2099}]}
+        })
+
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.pull-request.link",
+          "commandId" => "cmd:link:agent",
+          "threadId" => "c",
+          "host" => "github.com",
+          "repository" => "acme/app",
+          "number" => 2100,
+          "url" => "https://github.com/acme/app/pull/2100",
+          "source" => "agent"
+        })
+
+      hook_with(fn
+        :hand_over_unlink, "c" -> start_child_run("cr-2")
+        _stage, _id -> :ok
+      end)
+
+      assert Delegation.hand_over_pull_requests("c") == :ok
+      assert Enum.map(links("c"), & &1["number"]) == [2099, 2100]
+      assert links("p") == []
+      assert raw_links("p") == []
+
+      # Once the child finishes its new turn, a later handover still links onto the parent.
+      Application.delete_env(:hal_c2, :delegation_hook)
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr-2", 2, "completed", %{"completedAt" => @at})
+        ])
+
+      assert Delegation.hand_over_pull_requests("c") == :ok
+      assert links("c") == []
+      assert Enum.map(links("p"), & &1["number"]) == [2099, 2100]
+    end
+
+    test "does not remove a link the caller already held when the child wakes before unlink (hal-c2#2194)" do
+      :ok = delegate("completed")
+
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.pull-request.link",
+          "commandId" => "cmd:parent:2099",
+          "threadId" => "p",
+          "host" => "github.com",
+          "repository" => "acme/app",
+          "number" => 2099,
+          "url" => "https://github.com/acme/app/pull/2099",
+          "source" => "manual"
+        })
+
+      for number <- [2099, 2100] do
+        {:ok, _} =
+          HalC2.Orchestration.dispatch(%{
+            "type" => "thread.pull-request.link",
+            "commandId" => "cmd:child:#{number}",
+            "threadId" => "c",
+            "host" => "github.com",
+            "repository" => "acme/app",
+            "number" => number,
+            "url" => "https://github.com/acme/app/pull/#{number}",
+            "source" => "agent"
+          })
+      end
+
+      hook_with(fn
+        :hand_over_unlink, "c" -> start_child_run("cr-2")
+        _stage, _id -> :ok
+      end)
+
+      assert Delegation.hand_over_pull_requests("c") == :ok
+      assert Enum.map(links("c"), & &1["number"]) == [2099, 2100]
+      assert Enum.map(links("p"), & &1["number"]) == [2099]
+    end
+
+    test "preserves a caller tombstone when the child wakes before unlink (hal-c2#2194)" do
+      :ok = delegate("completed")
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          thread("p", %{
+            "runtimeMode" => "full-access",
+            "interactionMode" => "default",
+            "pullRequests" => [
+              %{
+                "host" => "github.com",
+                "repository" => "acme/app",
+                "number" => 2099,
+                "url" => "https://github.com/acme/app/pull/2099",
+                "source" => "stack-dismissed",
+                "linkedAt" => @at
+              }
+            ]
+          })
+        ])
+
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.pull-request.link",
+          "commandId" => "cmd:child:2099",
+          "threadId" => "c",
+          "host" => "github.com",
+          "repository" => "acme/app",
+          "number" => 2099,
+          "url" => "https://github.com/acme/app/pull/2099",
+          "source" => "agent"
+        })
+
+      hook_with(fn
+        :hand_over_unlink, "c" -> start_child_run("cr-2")
+        _stage, _id -> :ok
+      end)
+
+      assert Delegation.hand_over_pull_requests("c") == :ok
+      assert Enum.map(links("c"), & &1["number"]) == [2099]
+      assert [%{"number" => 2099, "source" => "stack-dismissed"}] = raw_links("p")
+    end
+
+    test "keeps the parent link when another handover tombstoned the child before it woke (hal-c2#2194)" do
+      :ok = delegate("completed")
+
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.pull-request.link",
+          "commandId" => "cmd:child:2099",
+          "threadId" => "c",
+          "host" => "github.com",
+          "repository" => "acme/app",
+          "number" => 2099,
+          "url" => "https://github.com/acme/app/pull/2099",
+          "source" => "agent"
+        })
+
+      hook_with(fn
+        :hand_over_unlink, "c" ->
+          {:ok, _} =
+            HalC2.Orchestration.dispatch(%{
+              "type" => "thread.pull-request.unlink",
+              "commandId" => "cmd:other-handover",
+              "threadId" => "c",
+              "host" => "github.com",
+              "repository" => "acme/app",
+              "number" => 2099,
+              "tombstone" => true,
+              "onlyWhenQuiet" => true
+            })
+
+          start_child_run("cr-2")
+
+        _stage, _id ->
+          :ok
+      end)
+
+      assert Delegation.hand_over_pull_requests("c") == :ok
+      assert links("c") == []
+      assert Enum.map(links("p"), & &1["number"]) == [2099]
     end
 
     # A tombstone the caller does not carry is a link the child dismissed, not
@@ -1933,6 +2108,223 @@ defmodule HalC2.Orchestration.DelegationTest do
 
       assert {:ok, %{"taskId" => _}} =
                Delegation.delegate(%{"id" => "p"}, "codex", %{"task" => "look"})
+    end
+  end
+
+  defp raw_links(thread_id) do
+    thread_id
+    |> HalC2.Streams.ensure()
+    |> HalC2.Streams.Server.state()
+    |> StreamState.get("thread")
+    |> Map.get(thread_id)
+    |> Links.of()
+  end
+
+  defp start_child_run(run_id) do
+    {:ok, _} =
+      HalC2.Streams.commit("c", :thread, [
+        {"run", run_id,
+         %{
+           "s" => %{
+             "id" => run_id,
+             "threadId" => "c",
+             "ordinal" => 2,
+             "status" => "running",
+             "createdAt" => @at,
+             "updatedAt" => @at
+           }
+         }}
+      ])
+
+    :ok
+  end
+
+  describe "a delegated worktree's base ref (hal-c2#2168)" do
+    setup %{tmp_dir: dir} do
+      prev_home = Application.get_env(:hal_c2, :home)
+      Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
+
+      on_exit(fn ->
+        if prev_home,
+          do: Application.put_env(:hal_c2, :home, prev_home),
+          else: Application.delete_env(:hal_c2, :home)
+      end)
+
+      start_supervised!(HalC2.Settings)
+      start_supervised!(HalC2.Workspace)
+      start_supervised!(HalC2.WorktreeSetup)
+
+      repo = Path.join(dir, "repo")
+      File.mkdir_p!(repo)
+      git = &System.cmd("git", &1, cd: &2, stderr_to_stdout: true)
+      commit = ~w(-c user.email=t@t -c user.name=t commit -q --allow-empty -m)
+
+      {_, 0} = git.(~w(init -q -b scaffold/m0), repo)
+      {_, 0} = git.(commit ++ ["stale"], repo)
+      {stale_sha, 0} = git.(~w(rev-parse HEAD), repo)
+      {_, 0} = git.(~w(checkout -q -b main), repo)
+      {_, 0} = git.(commit ++ ["current main"], repo)
+      {main_sha, 0} = git.(~w(rev-parse HEAD), repo)
+
+      :ok = HalC2.Shell.subscribe(self())
+
+      {:ok, _} =
+        HalC2.Projects.mutate(
+          %{"type" => "project.create", "projectId" => "proj", "workspaceRoot" => repo},
+          trusted: true
+        )
+
+      assert_receive {:hal_c2_shell, {:rows, _, [{"proj", _}]}}, 1_000
+
+      %{
+        repo: repo,
+        dir: dir,
+        git: git,
+        commit: commit,
+        stale_sha: String.trim(stale_sha),
+        main_sha: String.trim(main_sha)
+      }
+    end
+
+    defp commit_parent(extra) do
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          thread(
+            "p",
+            Map.merge(
+              %{
+                "projectId" => "proj",
+                "runtimeMode" => "full-access",
+                "interactionMode" => "default",
+                "modelSelection" => %{"instanceId" => "codex", "model" => "m"}
+              },
+              extra
+            )
+          ),
+          run("pr", 1, "running", %{"providerInstanceId" => "codex"})
+        ])
+    end
+
+    defp await_worktree(child_id, deadline \\ System.monotonic_time(:millisecond) + 10_000) do
+      thread =
+        child_id
+        |> HalC2.Streams.ensure()
+        |> HalC2.Streams.Server.state()
+        |> StreamState.get("thread")
+        |> Map.get(child_id)
+
+      cond do
+        is_binary(thread["worktreePath"]) and File.dir?(thread["worktreePath"]) ->
+          thread
+
+        System.monotonic_time(:millisecond) < deadline ->
+          Process.sleep(25)
+          await_worktree(child_id, deadline)
+
+        true ->
+          flunk("worktree was never created for #{child_id}: #{inspect(thread)}")
+      end
+    end
+
+    test "uses the checkout's live branch rather than stale thread.branch", %{
+      git: git,
+      main_sha: main_sha,
+      stale_sha: stale_sha
+    } do
+      commit_parent(%{"branch" => "scaffold/m0", "worktreePath" => nil})
+
+      assert {:ok, %{"childThreadId" => child_id}} =
+               Delegation.delegate(%{"id" => "p"}, "codex", %{
+                 "task" => "work",
+                 "workspace" => %{"type" => "worktree"}
+               })
+
+      child = await_worktree(child_id)
+      assert {head, 0} = git.(~w(rev-parse HEAD), child["worktreePath"])
+      assert String.trim(head) == main_sha
+      refute String.trim(head) == stale_sha
+
+      assert {merge_base, 0} =
+               git.(
+                 ["config", "--get", "branch.#{child["branch"]}.gh-merge-base"],
+                 child["worktreePath"]
+               )
+
+      assert String.trim(merge_base) == "main"
+    end
+
+    test "uses detached HEAD rather than stale thread.branch", %{
+      repo: repo,
+      git: git,
+      commit: commit,
+      stale_sha: stale_sha
+    } do
+      {_, 0} = git.(~w(checkout -q --detach HEAD), repo)
+      {_, 0} = git.(commit ++ ["detached tip"], repo)
+      {detached_sha, 0} = git.(~w(rev-parse HEAD), repo)
+      detached_sha = String.trim(detached_sha)
+
+      commit_parent(%{"branch" => "scaffold/m0", "worktreePath" => nil})
+
+      assert {:ok, %{"childThreadId" => child_id}} =
+               Delegation.delegate(%{"id" => "p"}, "codex", %{
+                 "task" => "work",
+                 "workspace" => %{"type" => "worktree"}
+               })
+
+      child = await_worktree(child_id)
+      assert {head, 0} = git.(~w(rev-parse HEAD), child["worktreePath"])
+      assert String.trim(head) == detached_sha
+      refute String.trim(head) == stale_sha
+    end
+
+    test "uses the live branch of a caller worktree whose branch switched", %{
+      repo: repo,
+      dir: dir,
+      git: git,
+      commit: commit
+    } do
+      wt = Path.join(dir, "caller-wt")
+      {_, 0} = git.(["worktree", "add", "-q", "-b", "live-branch", wt, "main"], repo)
+      {_, 0} = git.(commit ++ ["live worktree commit"], wt)
+      {live_sha, 0} = git.(~w(rev-parse HEAD), wt)
+      live_sha = String.trim(live_sha)
+
+      commit_parent(%{"branch" => "scaffold/m0", "worktreePath" => wt})
+
+      assert {:ok, %{"childThreadId" => child_id}} =
+               Delegation.delegate(%{"id" => "p"}, "codex", %{
+                 "task" => "work",
+                 "workspace" => %{"type" => "worktree"}
+               })
+
+      child = await_worktree(child_id)
+      assert {head, 0} = git.(~w(rev-parse HEAD), child["worktreePath"])
+      assert String.trim(head) == live_sha
+
+      assert {merge_base, 0} =
+               git.(
+                 ["config", "--get", "branch.#{child["branch"]}.gh-merge-base"],
+                 child["worktreePath"]
+               )
+
+      assert String.trim(merge_base) == "live-branch"
+
+      assert {:ok, %{"childThreadId" => inherited_id}} =
+               Delegation.delegate(%{"id" => "p"}, "codex", %{
+                 "task" => "inspect",
+                 "workspace" => %{"type" => "inherit"}
+               })
+
+      inherited =
+        inherited_id
+        |> HalC2.Streams.ensure()
+        |> HalC2.Streams.Server.state()
+        |> StreamState.get("thread")
+        |> Map.get(inherited_id)
+
+      assert inherited["worktreePath"] == wt
+      assert inherited["branch"] == "live-branch"
     end
   end
 end

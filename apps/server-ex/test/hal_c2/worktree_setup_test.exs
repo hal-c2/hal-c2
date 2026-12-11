@@ -136,6 +136,28 @@ defmodule HalC2.WorktreeSetupTest do
     assert {^newer, 0} = git.(~w(rev-parse HEAD), path)
   end
 
+  test "fetches origin when startFromOrigin is set on a remote-tracking baseRef (hal-c2#2168)",
+       %{repo: repo, tmp_dir: dir} do
+    upstream = Path.join(dir, "upstream")
+    git = &System.cmd("git", &1, cd: &2, stderr_to_stdout: true)
+    commit = ~w(-c user.email=t@t -c user.name=t commit -q --allow-empty -m)
+
+    {_, 0} = git.(["clone", "-q", repo, upstream], dir)
+    {_, 0} = git.(~w(remote add origin) ++ [upstream], repo)
+    {_, 0} = git.(~w(fetch -q origin), repo)
+    {_, 0} = git.(commit ++ ["newer upstream"], upstream)
+    {newer, 0} = git.(~w(rev-parse HEAD), upstream)
+
+    project(repo, [])
+
+    thread_id =
+      launch("list the files", %{"baseRef" => "origin/main", "startFromOrigin" => true})
+
+    snapshot = await_phase(thread_id, "done")
+    assert {"fetch", "done"} in Enum.map(snapshot["stages"], &{&1["id"], &1["status"]})
+    assert {^newer, 0} = git.(~w(rev-parse HEAD), snapshot["worktreePath"])
+  end
+
   test "a fetch whose git twice never reports its exit fails the setup",
        %{repo: repo, tmp_dir: dir} do
     %{fetched: fetched} = hanging_fetches(repo, dir, 2)
