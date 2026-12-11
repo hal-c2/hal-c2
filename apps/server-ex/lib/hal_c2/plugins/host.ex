@@ -2,7 +2,9 @@ defmodule HalC2.Plugins.Host do
   @moduledoc """
   What a plugin may ask of the MC, each call naming the plugin. A call that needs a
   permission the user did not grant the plugin is refused with
-  `{:error, message}` and recorded on the plugin (`denied` in its listing).
+  `{:error, message}` and recorded on the plugin (`denied` in its listing). A call
+  from a plugin's own processes must name that plugin: one naming another is refused
+  and recorded on the plugin that made it.
 
   The permissions gate this API, not the plugin's code: an MC part is Elixir in the
   MC's own VM, which is why the consent says so (`runsCode`).
@@ -1315,14 +1317,27 @@ defmodule HalC2.Plugins.Host do
   @doc "Whether plugin `id` was granted `permission`."
   def granted?(id, permission), do: permission in Plugins.granted(id)
 
+  # A plugin's own process (`HalC2.Plugins.Run.plugin_of/0`) acts only as that plugin:
+  # naming another is refused, and the denial is recorded on the plugin that called.
+  # The MC's own processes act for the plugin they name (an RPC, a flow, a relay).
   defp permit(id, permission) do
-    if granted?(id, permission) do
-      :ok
-    else
-      Plugins.denied(id, permission)
+    caller = HalC2.Plugins.Run.plugin_of()
 
-      {:error,
-       "#{id} was not granted the permission to #{String.downcase(HalC2.Plugins.Package.permission_label(permission))} (#{permission})."}
+    cond do
+      caller != nil and caller != id ->
+        Plugins.denied(caller, permission)
+
+        {:error,
+         "#{caller} cannot act as #{id}: a plugin's calls use its own permissions (#{permission})."}
+
+      granted?(id, permission) ->
+        :ok
+
+      true ->
+        Plugins.denied(id, permission)
+
+        {:error,
+         "#{id} was not granted the permission to #{String.downcase(HalC2.Plugins.Package.permission_label(permission))} (#{permission})."}
     end
   end
 

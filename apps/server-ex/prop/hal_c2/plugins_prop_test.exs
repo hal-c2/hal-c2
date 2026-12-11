@@ -202,6 +202,8 @@ defmodule HalC2.PluginsPropTest do
         {2, {:call, __MODULE__, :listen, [id(), oneof(["1", "2"])]}},
         {2, {:call, __MODULE__, :hook, [id(), oneof(["1", "2"])]}},
         {2, {:call, __MODULE__, :observe_turn, [integer(1, 9)]}},
+        # The MC acting for a plugin names it.
+        {1, {:call, __MODULE__, :host_call, [:mc, id(), :own]}},
         {if(hooked(state, :shape, "runs:shape") == [], do: 1, else: 6),
          {:call, __MODULE__, :shape, []}},
         {if(state.broken, do: 3, else: 1),
@@ -220,7 +222,9 @@ defmodule HalC2.PluginsPropTest do
             {3, {:call, __MODULE__, :save_settings, [oneof(workers), accepted_settings()]}},
             {1, {:call, __MODULE__, :fill_settings, [oneof(workers), accepted_settings()]}},
             {3, {:call, __MODULE__, :call_plugin, [oneof(workers)]}},
-            {2, {:call, __MODULE__, :kill_feed, [oneof(workers)]}}
+            {2, {:call, __MODULE__, :kill_feed, [oneof(workers)]}},
+            # A plugin's process, or a Task it starts, asks the host naming itself or another.
+            {3, {:call, __MODULE__, :host_call, [oneof(workers), id(), oneof([:own, :task])]}}
           ]
         end ++
         case hooked(state, :shape, "runs:shape") do
@@ -358,6 +362,16 @@ defmodule HalC2.PluginsPropTest do
         false
     end
   end
+
+  # A plugin asks the host from its process, so that process must run.
+  def precondition(_state, {:call, _, :host_call, [:mc, _, _]}), do: true
+
+  def precondition(state, {:call, _, :host_call, [id, _, _]}),
+    do:
+      match?(
+        %{running: true, st: :compiled, desc: {variant, _, _}} when variant in @working,
+        state.held[id]
+      )
 
   # The next event the plugin is to hear is the first of its queue.
   def precondition(state, {:call, _, :release, [id, n]}),
@@ -517,6 +531,21 @@ defmodule HalC2.PluginsPropTest do
         )}}
 
   defp act(s, {:call, _, :shape, []}), do: {s, shape_of(s, hooked(s, :shape, "runs:shape"))}
+
+  # A plugin's process acts only as that plugin (hal-c2/hal-c2#1904): naming another is
+  # refused, whatever either was granted, and the denial is the caller's. The MC names
+  # the plugin it acts for. A denial is recorded on a plugin the host holds, and on no
+  # other.
+  defp act(s, {:call, _, :host_call, [caller, named, _via]}) do
+    who = if caller == :mc, do: named, else: caller
+
+    expect =
+      if (caller == :mc or caller == named) and "projects:read" in conf(s, named).granted,
+        do: {:allowed, nil, [], nil},
+        else: {:refused, who, [], Map.has_key?(s.held, who)}
+
+    {s, {:exactly, expect}}
+  end
 
   # A plugin that fails as it is asked is left out, and the asker lives.
   defp act(s, {:call, _, :shape_failing, [id, _how]}),
@@ -1303,6 +1332,41 @@ defmodule HalC2.PluginsPropTest do
   def call_plugin(id),
     do: {Plugins.handle("call", %{"id" => id, "method" => "about"}), observe()}
 
+  # Asks `HalC2.Plugins.Host.projects/1` naming `named`, from the process of the plugin
+  # `caller` (`:own`) or a Task it starts (`:task`), or from this process as the MC.
+  # Answers whether it was refused, the plugin the refusal names, the plugins whose
+  # denials changed other than that one, and whether that one's denials hold the
+  # permission now.
+  def host_call(caller, named, via) do
+    before = denials()
+
+    reply =
+      if caller == :mc,
+        do: HalC2.Plugins.Host.projects(named),
+        else: GenServer.call(plugin_module(caller), {:host, named, via})
+
+    observed = observe()
+    now = denials()
+
+    outcome =
+      case reply do
+        {:ok, []} ->
+          {:allowed, nil, [], nil}
+
+        {:error, message} ->
+          [who | _] = String.split(message, " ", parts: 2)
+          others = for id <- @ids, id != who, before[id] != now[id], do: id
+          {:refused, who, others, Map.has_key?(now, who) and "projects:read" in now[who]}
+      end
+
+    {outcome, observed}
+  end
+
+  defp denials do
+    sync()
+    Map.new(GenServer.call(Plugins, :list), &{&1["id"], &1["denied"] || []})
+  end
+
   # A check runs the package's code in a VM of its own: the code loaded and the processes
   # running here are compared before and after. What the code appends to the marks file
   # as it compiles is not undone, and is not the host compiling it, so it is dropped.
@@ -1988,6 +2052,12 @@ defmodule HalC2.PluginsPropTest do
 
         def handle_call(:settings, _from, settings), do: {:reply, settings, settings}
         def handle_call({:settings, settings}, _from, _old), do: {:reply, :ok, settings}
+
+        def handle_call({:host, as, :own}, _from, settings),
+          do: {:reply, HalC2.Plugins.Host.projects(as), settings}
+
+        def handle_call({:host, as, :task}, _from, settings),
+          do: {:reply, Task.await(Task.async(fn -> HalC2.Plugins.Host.projects(as) end)), settings}
 
         #{if version == "2", do: "def settings_changed(pid, settings, _old), do: GenServer.call(pid, {:settings, settings})"}
 
