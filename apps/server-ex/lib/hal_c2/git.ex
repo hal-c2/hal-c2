@@ -107,7 +107,9 @@ defmodule HalC2.Git do
         end
       end
 
-    if is_integer(before) and watched_bytes(watch) - before > max_write do
+    # A caller-given baseline may already be spent by earlier steps of one budget.
+    if is_integer(opts[:write_baseline]) and is_integer(before) and
+         watched_bytes(watch) - before > max_write do
       {:error,
        "git #{command_name(args)} to #{Enum.join(List.wrap(watch), ", ")} wrote more than #{max_write} bytes"}
     else
