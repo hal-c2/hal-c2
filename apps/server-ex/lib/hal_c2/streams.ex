@@ -19,9 +19,9 @@ defmodule HalC2.Streams do
   def init(_opts) do
     Supervisor.init(
       [
+        HalC2.Streams.Tasks,
         {Registry, keys: :unique, name: HalC2.Streams.Registry},
-        {DynamicSupervisor, name: HalC2.Streams.Supervisor, strategy: :one_for_one},
-        HalC2.Streams.Tasks
+        {DynamicSupervisor, name: HalC2.Streams.Supervisor, strategy: :one_for_one}
       ],
       strategy: :rest_for_one
     )

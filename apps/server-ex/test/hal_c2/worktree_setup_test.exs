@@ -206,7 +206,7 @@ defmodule HalC2.WorktreeSetupTest do
 
   # What `:kill_timeout` does to the fetch: its Exile process stops.
   defp stop_hanging_fetch(dir) do
-    {_, 0} = System.cmd("cat", [Path.join(dir, "started")])
+    HalC2.Test.Fifo.read!(Path.join(dir, "started"))
 
     for pid <- Process.list(),
         match?({:dictionary, %{"$initial_call": {Exile.Process, _, _}}}, dictionary(pid)),
@@ -609,7 +609,7 @@ defmodule HalC2.WorktreeSetupTest do
     on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
 
     cancel = Task.async(fn -> HalC2.WorktreeSetup.cancel(%{"threadId" => thread_id}) end)
-    {_, 0} = System.cmd("cat", [started])
+    HalC2.Test.Fifo.read!(started)
     assert %{setups: _} = :sys.get_state(HalC2.WorktreeSetup, 2_000)
 
     # A second click while it goes ahead is not told the cancel failed.

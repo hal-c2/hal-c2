@@ -1,12 +1,12 @@
 defmodule HalC2.Streams.Tasks do
   @moduledoc """
-  Supervised fire-and-forget tasks that read or write streams (such as delegated
-  task and page-agent completion reports).
+  Runs the fire-and-forget work that writes to streams after the fact: delegated task
+  and page-agent reports, and what follows a turn's end (hal-c2/hal-c2#2123).
 
-  `HalC2.Streams` runs this `Task.Supervisor` after `HalC2.Streams.Registry` and
-  `HalC2.Streams.Supervisor`, so on shutdown these tasks stop before the stream
-  servers and registry go down and never outlive them into a later test
-  (hal-c2/hal-c2#2123).
+  It is the first child of `HalC2.Streams` (`:rest_for_one`), so a crash of the stream
+  registry or supervisor leaves it alone: a report retrying across that restart lands
+  once the streams are back. It still stops with `HalC2.Streams`, so no report outlives
+  it into a later test.
   """
 
   @doc "Child specification for `HalC2.Streams`."
@@ -16,10 +16,7 @@ defmodule HalC2.Streams.Tasks do
     |> Task.Supervisor.child_spec()
   end
 
-  @doc """
-  Starts `fun` under `HalC2.Streams.Tasks` when it is running, or returns `:stopped`
-  once the streams supervision tree is down.
-  """
+  @doc "Starts `fun` under `HalC2.Streams.Tasks`, or returns `:stopped` while it is down."
   @spec start((-> any)) :: {:ok, pid} | :stopped
   def start(fun) when is_function(fun, 0) do
     if Process.whereis(__MODULE__) do
@@ -29,15 +26,5 @@ defmodule HalC2.Streams.Tasks do
     end
   catch
     :exit, _ -> :stopped
-  end
-
-  @doc """
-  Whether `HalC2.Streams.Registry` and `HalC2.Streams.Supervisor` are both up.
-  Retry loops (`Delegation.report/5`, `PageAgent`) stop retrying once they are gone.
-  """
-  @spec streams_running?() :: boolean()
-  def streams_running? do
-    is_pid(Process.whereis(HalC2.Streams.Registry)) and
-      is_pid(Process.whereis(HalC2.Streams.Supervisor))
   end
 end

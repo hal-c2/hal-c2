@@ -3,7 +3,8 @@ defmodule HalC2.DelegationPropTest do
   A state machine over one delegated task: how its child thread's runs start, queue,
   end (with an answer or without a word) and are rolled back, the background commands
   a run leaves running and their end, how each end is reported to the caller (at once,
-  late, never, or again, and retried when a thread it reads fails), the checks for a quiet child (Grok's background work ending,
+  late, never, or again, and retried when a thread it reads fails or the stream
+  registry restarts under it), the checks for a quiet child (Grok's background work ending,
   the periodic check), and the MC restarting (`Delegation.reconcile/2` at boot), also
   when the restart interrupts the child's working run and nothing continues it
   (`Recovery`), or ends the background command the child's finished turn waited on, or
@@ -244,8 +245,16 @@ defmodule HalC2.DelegationPropTest do
     ])
   end
 
-  # The thread whose check fails once in a report, before or after the task settles.
-  defp busy, do: frequency([{3, nil}, {1, @child}, {1, @parent}])
+  # The thread whose check fails once in a report, before or after the task settles,
+  # alone or with the stream registry restarting under it.
+  defp busy,
+    do:
+      frequency([
+        {3, nil},
+        {1, @child},
+        {1, @parent},
+        {1, {:registry, oneof([@child, @parent])}}
+      ])
 
   defp next(state), do: "run-#{length(state.runs) + 1}"
 
@@ -909,20 +918,40 @@ defmodule HalC2.DelegationPropTest do
   # The end of run `id`, reported as it ended (`status`), whatever happened to it since.
   # With `busy`, the check of that thread exits the first time, as one restarting
   # under it would: the child's before its task can settle, the caller's (checked once the task ended)
-  # after (`Delegation.report/5` retries).
+  # after (`Delegation.report/5` retries). With `{:registry, thread}` the stream
+  # registry crashes and restarts first. The report runs under `HalC2.Streams.Tasks`,
+  # as the turn writer starts it, and its exit is the receipt that it is done.
   def report(id, status, busy) do
     observe(fn ->
-      Process.put(:busy, busy)
-      assert Delegation.report(@child, id, status, 1, 0) == :ok
-      Process.delete(:busy)
+      test = self()
+
+      {:ok, reporter} =
+        HalC2.Streams.Tasks.start(fn ->
+          Process.put(:busy, busy)
+          send(test, {:reported, self(), Delegation.report(@child, id, status, 1, 0)})
+        end)
+
+      ref = Process.monitor(reporter)
+      assert_receive {:DOWN, ^ref, :process, ^reporter, reason}, 30_000
+      assert reason == :normal
+      assert_received {:reported, ^reporter, :ok}
     end)
   end
 
   # `Delegation`'s test hook: the check of the thread `report/3` names exits, once.
   def hook(:settling, id) do
-    if Process.get(:busy) == id do
-      Process.delete(:busy)
-      exit(:busy)
+    case Process.get(:busy) do
+      ^id ->
+        Process.delete(:busy)
+        exit(:busy)
+
+      {:registry, ^id} ->
+        Process.delete(:busy)
+        HalC2.Test.StreamsRegistry.crash!()
+        exit(:busy)
+
+      _ ->
+        :ok
     end
   end
 

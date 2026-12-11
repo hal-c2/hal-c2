@@ -5,17 +5,11 @@ defmodule HalC2.Streams.TasksTest do
   """
   use ExUnit.Case, async: false
 
-  import ExUnit.CaptureLog
-
-  alias HalC2.Orchestration.Delegation
-  alias HalC2.Space.PageAgent
   alias HalC2.Streams.Tasks
 
   @moduletag :tmp_dir
 
-  test "stopping HalC2.Streams stops running report tasks before the registry goes down", %{
-    tmp_dir: dir
-  } do
+  test "stopping HalC2.Streams stops its report tasks with it", %{tmp_dir: dir} do
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
 
@@ -33,28 +27,6 @@ defmodule HalC2.Streams.TasksTest do
     assert :ok = stop_supervised(HalC2.Streams)
     assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
     assert Tasks.start(fn -> flunk("must not run after streams stopped") end) == :stopped
-  end
-
-  test "Delegation.report/5 stops immediately without warning when streams are down" do
-    refute Tasks.streams_running?()
-
-    log =
-      capture_log(fn ->
-        assert Delegation.report("thread-gone", "run-1", "completed", 3, 5_000) == false
-      end)
-
-    assert log == ""
-  end
-
-  test "PageAgent.report/1 stops immediately without warning when streams are down" do
-    refute Tasks.streams_running?()
-
-    log =
-      capture_log(fn ->
-        assert PageAgent.report("thread-gone") == :ok
-      end)
-
-    assert log == ""
   end
 
   # hal-c2/hal-c2#2113: a Codex thread runtime started under the codex provider
