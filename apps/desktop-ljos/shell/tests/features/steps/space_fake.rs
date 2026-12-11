@@ -2840,9 +2840,12 @@ fn strip_inline_code(src: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            out.push(' ');
-            out.push(' ');
-            i += 2;
+            // The escaped character may be multibyte; step over all of it.
+            let escaped = src[i + 1..].chars().next().unwrap().len_utf8();
+            for _ in 0..1 + escaped {
+                out.push(' ');
+            }
+            i += 1 + escaped;
             continue;
         }
         if bytes[i] == b'`' {
