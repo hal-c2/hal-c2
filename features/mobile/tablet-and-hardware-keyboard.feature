@@ -208,6 +208,19 @@ Feature: Tablet layout and hardware keyboards
       | a new task |
       | Settings   |
 
+  # The thread list stays beside Settings only while the Settings page keeps its rows whole: at
+  # 736 wide, list and Settings sections would leave the page too narrow for its controls.
+  @mobile
+  Scenario Outline: Settings keeps the split thread list beside it only when there is room
+    Given the app window is <width> wide and <height> tall
+    And Settings is open
+    Then the thread list is <list> beside Settings
+
+    Examples:
+      | width | height | list   |
+      | 736   | 480    | hidden |
+      | 960   | 600    | shown  |
+
   # Upstream #21071: sidebar taps did nothing until the app had navigated once.
   @backlog @mobile
   Scenario: The split sidebar opens threads straight after launch

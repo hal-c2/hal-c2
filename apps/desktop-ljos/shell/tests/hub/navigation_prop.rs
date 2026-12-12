@@ -381,24 +381,18 @@ proptest! {
         for op in ops {
             match op {
                 SplitOp::Open(t) => {
-                    let prev_thread = match model.at {
-                        At::Thread(prev) if model.replace_threads && prev != t => Some(prev),
-                        _ => None,
-                    };
-                    let back_len = model.back.len();
+                    let replacing =
+                        matches!(model.at, At::Thread(prev) if model.replace_threads && prev != t);
+                    // The stack may already hold the thread being left, from before replacing was on.
+                    let back_before = model.back.clone();
                     world
                         .hub()
                         .dispatch("thread.open", json!({"key": World::key(t)}));
                     model.go(At::Thread(t));
-                    if let Some(prev) = prev_thread {
+                    if replacing {
                         assert_eq!(
-                            model.back.len(),
-                            back_len,
-                            "switching threads in split layout must not push to back stack"
-                        );
-                        assert!(
-                            model.back.last() != Some(&At::Thread(prev)),
-                            "replaced thread must not sit on top of back stack"
+                            model.back, back_before,
+                            "switching threads in split layout must leave the back stack as it was"
                         );
                     }
                 }

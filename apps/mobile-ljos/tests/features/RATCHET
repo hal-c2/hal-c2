@@ -416,6 +416,8 @@ mobile/tablet-and-hardware-keyboard.feature: Cmd-K opens the command palette on 
 mobile/tablet-and-hardware-keyboard.feature: Cmd-K searches threads on a phone
 mobile/tablet-and-hardware-keyboard.feature: Resizing the window keeps the thread and what the user typed
 mobile/tablet-and-hardware-keyboard.feature: Rotating the tablet keeps the selected thread
+mobile/tablet-and-hardware-keyboard.feature: Settings keeps the split thread list beside it only when there is room [736, 480, hidden]
+mobile/tablet-and-hardware-keyboard.feature: Settings keeps the split thread list beside it only when there is room [960, 600, shown]
 mobile/tablet-and-hardware-keyboard.feature: The command palette is driven by arrows and closed with Escape
 mobile/tablet-and-hardware-keyboard.feature: The layout splits only when the screen is large enough [1024, 768, side by side]
 mobile/tablet-and-hardware-keyboard.feature: The layout splits only when the screen is large enough [390, 844, one at a time]

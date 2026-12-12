@@ -534,6 +534,32 @@ pub fn register(steps: &mut Steps) {
         )
     });
 
+    steps.step(
+        "the thread list is (shown|hidden) beside Settings",
+        |world, c, _| {
+            let shown = c[0] == "shown";
+            world.wait_until(
+                |w| {
+                    w.state("route")["kind"] == "settings"
+                        && if shown {
+                            listed_threads(w).iter().any(|t| t == "Tax line")
+                        } else {
+                            w.find("threadSidebar")
+                                .is_none_or(|s| !on_screen(w.engine(), s))
+                                && listed_threads(w).is_empty()
+                        }
+                },
+                |w| {
+                    format!(
+                        "the thread list to be {} beside Settings; the screen says: {}",
+                        c[0],
+                        screen_texts(w)
+                    )
+                },
+            )
+        },
+    );
+
     steps.step("Settings is open", |world, _, _| {
         world.dispatch("settings.open", json!({}))?;
         world.wait_until(

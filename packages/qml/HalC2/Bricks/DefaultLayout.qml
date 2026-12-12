@@ -26,8 +26,14 @@ Item {
     property bool connectionNotice: !window.connectionNotice
     // Whether the split thread list stays visible beside Settings (true on a
     // tablet so choosing a thread in the sidebar leaves Settings directly;
-    // false on desktop, where Settings takes the full window).
+    // false on desktop, where Settings takes the full window). It steps aside
+    // when the page would be narrower than `settingsPageMinWidth`.
     property bool keepSidebarInSettings: false
+    // The narrowest Settings page whose rows stay whole: a 220 px control, a
+    // readable label beside it, and the page's margins.
+    readonly property int settingsPageMinWidth: 440
+    readonly property bool sidebarInSettings: keepSidebarInSettings
+        && width - window.sidebarWidth - settingsNav.Layout.preferredWidth >= settingsPageMinWidth
     // A page an MC plugin added is showing: it takes the place of everything
     // right of the sidebar.
     readonly property bool pluginTab: (window.route?.tab ?? "threads") !== "threads" && !window.settingsActive
@@ -126,7 +132,7 @@ Item {
                 columns: sidebarExtension.active && layout.window.width >= 1100 ? 2 : 1
                 rowSpacing: 0
                 columnSpacing: 0
-                visible: (!layout.window.settingsActive || layout.keepSidebarInSettings) && !layout.window.sidebarCollapsed
+                visible: (!layout.window.settingsActive || layout.sidebarInSettings) && !layout.window.sidebarCollapsed
 
                 Sidebar {
                     id: sidebarView
@@ -222,6 +228,7 @@ Item {
             }
 
             SettingsNav {
+                id: settingsNav
                 objectName: "settingsNav"
                 Layout.fillHeight: true
                 Layout.preferredWidth: 256
