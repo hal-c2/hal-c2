@@ -490,7 +490,7 @@ defmodule HalC2.Steps.Plugins.NodePlugins do
     context
   end
 
-  step ~r/^"(?<id>[^"]+)" is off$/, %{args: [id]} = context do
+  step "the plugin {string} is off", %{args: [id]} = context do
     {_, context} = World.call!(context, "plugins.disable", %{"id" => id})
     assert %{"status" => "disabled"} = Fixtures.entry(id)
     context
@@ -545,7 +545,7 @@ defmodule HalC2.Steps.Plugins.NodePlugins do
     context
   end
 
-  step "the user turns it on", context do
+  step "the user turns the package on", context do
     {reply, context} = World.call(context, "plugins.enable", %{"id" => context.plugin})
     Map.put(context, :reply, reply)
   end

@@ -140,7 +140,7 @@ Feature: MC plugins
   @mc
   Scenario: Settings a plugin refuses are refused while it is off too
     Given the git host "gitea" asks for a base URL and a token
-    And "gitea" is off
+    And the plugin "gitea" is off
     When the user saves a base URL that is not a URL
     Then the save is refused with the plugin's message
     And the previous settings are kept
@@ -152,7 +152,7 @@ Feature: MC plugins
   Scenario: A package is not turned on with settings it refuses, saved while it was off
     Given a plugin package that is off and has never run
     And its settings hold a value its code refuses
-    When the user turns it on
+    When the user turns the package on
     Then it stays off, and the refusal names the setting and how to fix it
     And a save its code refuses is now refused while it is off
     And once the setting is fixed it turns on with it

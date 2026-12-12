@@ -627,6 +627,44 @@ defmodule HalC2.PluginsTest do
     assert error =~ "count: too many"
   end
 
+  # A `validate_settings/1` that answers neither `:ok` nor `{:error, _}` refuses the
+  # plugin, with the host still up, when it starts and when it is turned on.
+  test "a plugin whose validate_settings answers neither :ok nor an error is refused, the host stays up" do
+    Process.register(self(), :plugins_test)
+
+    code_package("odd", "1", [{"worker.ex", worker_source("odd", :odd)}], [
+      %{"key" => "count", "label" => "Count", "type" => "number", "default" => 1}
+    ])
+
+    Plugins.handle("rescan", %{})
+
+    assert {:error, %{"_tag" => "PluginSettingsInvalid", "message" => message}} =
+             Plugins.handle("enable", %{"id" => "odd", "acceptPermissions" => []})
+
+    assert message =~ "validate_settings/1 answered :error."
+    refute_received {:started, _, _}
+    assert %{sup: nil} = plugin("odd")
+    assert get_in(HalC2.Settings.settings(), ["plugins", "odd", "enabled"]) == false
+
+    # Written to the settings document by hand, it does not start either.
+    {settings, version} = HalC2.Settings.get()
+
+    plugins =
+      Map.put(settings["plugins"] || %{}, "odd", %{
+        "enabled" => true,
+        "granted" => [],
+        "settings" => %{}
+      })
+
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
+    Plugins.handle("rescan", %{})
+
+    refute_received {:started, _, _}
+    assert %{sup: nil, failed: true, last_error: error} = plugin("odd")
+    assert error =~ "validate_settings/1 answered :error."
+    assert Process.alive?(Process.whereis(HalC2.Plugins))
+  end
+
   test "a plugin restarted after a crash runs with the settings saved last" do
     pid = enable_worker("live", :live)
     assert {:ok, _} = save("live", %{"count" => 7})
@@ -1356,6 +1394,22 @@ defmodule HalC2.PluginsTest do
 
         :refuse ->
           "def settings_changed(pid, settings, old), do: GenServer.call(pid, {:refuse, settings, old})"
+
+        :odd ->
+          ""
+      end
+
+    # `:odd` answers `validate_settings/1` with neither `:ok` nor `{:error, _}`.
+    validate =
+      case live do
+        :odd ->
+          "def validate_settings(_settings), do: :error"
+
+        _ ->
+          """
+          def validate_settings(%{"count" => count}) when count > 100, do: {:error, "count: too many"}
+          def validate_settings(_settings), do: :ok
+          """
       end
 
     """
@@ -1364,8 +1418,7 @@ defmodule HalC2.PluginsTest do
       use GenServer
 
       def start_link(settings), do: GenServer.start_link(__MODULE__, settings)
-      def validate_settings(%{"count" => count}) when count > 100, do: {:error, "count: too many"}
-      def validate_settings(_settings), do: :ok
+      #{validate}
       #{changed}
       def call(method, _input, _context), do: {:error, "no method " <> method}
 
