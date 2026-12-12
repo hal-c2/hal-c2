@@ -414,6 +414,33 @@ defmodule HalC2.OrchestrationTest do
     _ = await_run(thread_id, "interrupted")
   end
 
+  # #2240: turning a provider plugin off stops the runtime driving its turn. The run
+  # fails naming the plugin instead of reading as running for good, the message queued
+  # behind it comes up and fails naming the missing provider, and once the plugin is
+  # back the thread runs again.
+  test "a turn whose provider plugin is turned off fails, and its queue drains" do
+    Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+    on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
+    start_supervised!(HalC2.Orchestration.TurnWatch)
+    start_supervised!(HalC2.Settings)
+    start_supervised!(HalC2.Plugins)
+    _ = :sys.get_state(HalC2.Plugins)
+
+    thread_id = launch("wait for me")
+    await_provider_turn(thread_id)
+    {:ok, _} = send_message(thread_id, "m2", "hello")
+    _ = await_statuses(thread_id, ["running", "queued"])
+
+    {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => "codex"})
+    [running, queued] = thread_id |> await_statuses(["failed", "failed"]) |> runs()
+    assert running["failure"] =~ ~s(provider plugin "Codex" stopped)
+    assert queued["failure"] =~ ~s(provider "codex" is not available)
+
+    {:ok, _} = HalC2.Plugins.handle("enable", %{"id" => "codex"})
+    {:ok, _} = send_message(thread_id, "m3", "hello")
+    _ = await_statuses(thread_id, ["failed", "failed", "completed"])
+  end
+
   # #1233: a run that starts a new conversation lets go of the runtime holding the old
   # one, which would otherwise go on in it, also when that runtime is a bundled plugin's.
   test "a bundled Codex plugin's run in a new conversation starts a new native thread",

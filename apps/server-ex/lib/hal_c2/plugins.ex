@@ -2844,6 +2844,18 @@ defmodule HalC2.Plugins do
           |> then(fn {mine, rest} -> {mine, %{state | refs: Map.new(rest)}} end)
 
         for {ref, _} <- refs, do: Process.demonitor(ref, [:flush])
+
+        # Its provider goes before its processes do, so the turn queued behind one
+        # they drive finds it gone instead of starting on what is stopping, and the
+        # turn they drive fails saying why (`TurnWatch.stopping/2`).
+        if :ets.whereis(@providers) != :undefined,
+          do: :ets.match_delete(@providers, {:_, %{id: id}})
+
+        HalC2.Orchestration.TurnWatch.stopping(
+          sup,
+          ~s(The provider plugin "#{name(plugin)}" stopped while this turn ran.)
+        )
+
         DynamicSupervisor.terminate_child(state.supervisor, sup)
         put_in(state.plugins[id], %{plugin | sup: nil, pure_specs: %{}})
 

@@ -64,6 +64,11 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Orchestration.TurnWatch handle_info {:DOWN, _, :process, _, _}" =>
         ~w(gone try crash),
       "HalC2.Orchestration.TurnWatch handle_info {:retry, _}" => "try",
+      # A runtime stopped with its plugin while the MC runs (HalC2.Plugins' stop/2) is
+      # marked first, and TurnWatch ends its turn as at [crash]: its :shutdown counts
+      # as a crash.
+      "HalC2.Orchestration.TurnWatch.stopping/2" => "crash",
+      "HalC2.Orchestration.TurnWatch handle_call {:stopping, _, _}" => "crash",
       # TurnWatch watches a left-over turn from the stop's deadline until its end
       # records, and tries again an end the store refused.
       "HalC2.Orchestration.TurnWatch.watch_leftover/2" => "deadline",
