@@ -220,7 +220,6 @@ Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/thread_ar
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/thread_archive.ex | path
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/upgrade.ex | path
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/upgrade/appup.ex | file
-Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/upgrade/code.ex | config
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/upgrade/source.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/upgrade/source.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity.ex | account_path
@@ -470,8 +469,6 @@ Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade.
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade.ex | path
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/appup.ex | path
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/code.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/code.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/code.ex | config
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/code.ex | path
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/release.ex | sys
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/upgrade/source.ex | archive
