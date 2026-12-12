@@ -55,38 +55,7 @@ defmodule HalC2.Upgrade.Code do
       consolidated = Path.join([bundle, "releases", to, "consolidated"])
       if File.dir?(consolidated), do: File.cp_r!(consolidated, Path.join(dir, "consolidated"))
 
-      for name <- ~w(start start_clean), File.exists?(Path.join(dir, name <> ".boot")) do
-        specs = Map.new(apps, fn {app, {_old, new}} -> {app, spec(root, app, new)} end)
-
-        script =
-          Path.join(dir, name <> ".boot")
-          |> File.read!()
-          |> :erlang.binary_to_term()
-          |> boot_script(from, to, apps, specs)
-
-        File.write!(Path.join(dir, name <> ".boot"), :erlang.term_to_binary(script))
-        write_term(Path.join(dir, name <> ".script"), script)
-      end
-
-      for rel <- Path.wildcard(Path.join(dir, "*.rel")) do
-        {:ok, [{:release, {name, _}, erts, list}]} = :file.consult(rel)
-
-        list =
-          for entry <- list do
-            case apps[elem(entry, 0)] do
-              {_old, new} -> put_elem(entry, 1, String.to_charlist(new))
-              nil -> entry
-            end
-          end
-
-        write_term(rel, {:release, {name, String.to_charlist(to)}, erts, list})
-      end
-
-      # It names the runtime configuration in its own release directory.
-      config = Path.join(dir, "sys.config")
-
-      if File.exists?(config),
-        do: File.write!(config, move(File.read!(config), from, to, apps))
+      repoint(dir, root, from, to, apps)
 
       manifest =
         running
@@ -102,6 +71,50 @@ defmodule HalC2.Upgrade.Code do
     :ok
   rescue
     error -> {:error, Exception.message(error)}
+  end
+
+  @doc """
+  Points the release in `dir`, a copy of release `from`'s directory, at release `to`
+  and at the directories under `root` its applications (`apps`, `%{app => {old
+  version, new version}}`) have now: its boot scripts, release file and
+  `sys.config`. `HalC2.Upgrade` uses it with `from == to` for a dependency rebuilt
+  at its version, which goes in at `<vsn>+<build>`.
+  """
+  def repoint(dir, root, from, to, apps) do
+    for name <- ~w(start start_clean), File.exists?(Path.join(dir, name <> ".boot")) do
+      specs = Map.new(apps, fn {app, {_old, new}} -> {app, spec(root, app, new)} end)
+
+      script =
+        Path.join(dir, name <> ".boot")
+        |> File.read!()
+        |> :erlang.binary_to_term()
+        |> boot_script(from, to, apps, specs)
+
+      File.write!(Path.join(dir, name <> ".boot"), :erlang.term_to_binary(script))
+      write_term(Path.join(dir, name <> ".script"), script)
+    end
+
+    for rel <- Path.wildcard(Path.join(dir, "*.rel")) do
+      {:ok, [{:release, {name, _}, erts, list}]} = :file.consult(rel)
+
+      list =
+        for entry <- list do
+          case apps[elem(entry, 0)] do
+            {_old, new} -> put_elem(entry, 1, String.to_charlist(new))
+            nil -> entry
+          end
+        end
+
+      write_term(rel, {:release, {name, String.to_charlist(to)}, erts, list})
+    end
+
+    # It names the runtime configuration in its own release directory.
+    config = Path.join(dir, "sys.config")
+
+    if File.exists?(config),
+      do: File.write!(config, move(File.read!(config), from, to, apps))
+
+    :ok
   end
 
   @doc """

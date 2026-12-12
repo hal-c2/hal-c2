@@ -5,7 +5,8 @@ defmodule HalC2.Upgrade do
   A version arrives as a bundle: a release's `lib/`, `releases/<vsn>/` and ERTS,
   with the `upgrade.json` manifest `mix release` writes (`HalC2.Upgrade.Source` finds
   one). Its directories join the running release's (versioned ones never change once
-  written), and the MC moves to it with an OTP release upgrade
+  written, so a dependency rebuilt at its version joins as `<vsn>+<build>`), and the
+  MC moves to it with an OTP release upgrade
   (`HalC2.Upgrade.Release`): `release_handler` installs a `relup` generated from what
   differs between the two releases, the processes running changed code migrate their
   state through `code_change/3`, the supervision tree takes in the services that
@@ -652,15 +653,17 @@ defmodule HalC2.Upgrade do
            File.dir?(Path.join([bundle, "releases", target])) ||
              {:error, "the bundle is not #{target}"},
          :ok <- copy_new(bundle, root, "lib"),
-         :ok <- copy_new(bundle, root, "releases"),
+         {:ok, rebuilt} <- rebuilt(bundle, root, target),
+         :ok <- copy_new(bundle, root, "releases", &repoint(&1, &2, root, target, rebuilt)),
          :ok <- copy_new(bundle, root, ".") do
       :ok
     end
   end
 
   # Versioned directories never change once written; only missing ones are copied, each
-  # whole or not at all (`.partial` until it is), so an install cut off is redone.
-  defp copy_new(bundle, root, dir) do
+  # whole or not at all (`.partial` until it is, and `fill`ed), so an install cut off is
+  # redone.
+  defp copy_new(bundle, root, dir, fill \\ fn _name, _staged -> :ok end) do
     sources =
       if dir == ".",
         do: Path.wildcard(Path.join(bundle, "erts-*")),
@@ -673,6 +676,7 @@ defmodule HalC2.Upgrade do
       staged = target <> ".partial"
       File.rm_rf!(staged)
       File.cp_r!(source, staged)
+      fill.(Path.basename(source), staged)
       File.rename!(staged, target)
     end
 
@@ -680,6 +684,74 @@ defmodule HalC2.Upgrade do
   rescue
     error -> {:error, Exception.message(error)}
   end
+
+  # A dependency (or HAL-C2's own code) the bundle has at a version `root` already
+  # has, but built anew, against another version of a library it compiled in say, goes
+  # in beside the one there as `<vsn>+<build>`, named by its beams: the release
+  # before keeps booting its own, and `HalC2.Upgrade.Release` sees a version change
+  # to load. `{:ok, %{app => {vsn, vsn+build}}}`.
+  defp rebuilt(bundle, root, target) do
+    manifest = manifest(bundle) || %{}
+    ours = Map.keys(manifest["dependencies"] || %{}) ++ (manifest["code"] || [])
+    rel = HalC2.Upgrade.Release.rel_file(Path.join(bundle, "releases"), target)
+    {:ok, [{:release, _name, _erts, apps}]} = :file.consult(String.to_charlist(rel))
+
+    rebuilt =
+      for entry <- apps,
+          app = elem(entry, 0),
+          to_string(app) in ours,
+          vsn = to_string(elem(entry, 1)),
+          new = Path.join([bundle, "lib", "#{app}-#{vsn}"]),
+          installed = Path.join([root, "lib", "#{app}-#{vsn}"]),
+          File.dir?(new) and File.dir?(installed),
+          (beams = beams(new)) != beams(installed),
+          into: %{} do
+        tagged = "#{vsn}+#{build(beams)}"
+        dir = Path.join([root, "lib", "#{app}-#{tagged}"])
+
+        unless File.exists?(dir) do
+          File.rm_rf!(dir <> ".partial")
+          File.cp_r!(new, dir <> ".partial")
+          spec = Path.join([dir <> ".partial", "ebin", "#{app}.app"])
+          {:ok, [{:application, ^app, properties}]} = :file.consult(String.to_charlist(spec))
+
+          HalC2.Upgrade.Appup.write_term!(
+            spec,
+            {:application, app, Keyword.put(properties, :vsn, String.to_charlist(tagged))}
+          )
+
+          File.rename!(dir <> ".partial", dir)
+        end
+
+        {app, {vsn, tagged}}
+      end
+
+    {:ok, rebuilt}
+  rescue
+    error -> {:error, Exception.message(error)}
+  end
+
+  defp beams(dir) do
+    for file <- Path.wildcard(Path.join([dir, "ebin", "*.beam"])), into: %{} do
+      {:ok, {mod, md5}} = :beam_lib.md5(String.to_charlist(file))
+      {mod, md5}
+    end
+  end
+
+  defp build(beams) do
+    text =
+      beams
+      |> Enum.sort()
+      |> Enum.map_join("\n", fn {mod, md5} -> "#{mod} #{Base.encode16(md5)}" end)
+
+    :crypto.hash(:sha256, text) |> Base.encode16(case: :lower) |> binary_part(0, 12)
+  end
+
+  # The bundle's release, pointed at the rebuilt applications' directories.
+  defp repoint(target, staged, root, target, rebuilt) when rebuilt != %{},
+    do: HalC2.Upgrade.Code.repoint(staged, root, target, target, rebuilt)
+
+  defp repoint(_name, _staged, _root, _target, _rebuilt), do: :ok
 
   # The launchers of a bundle this MC checked, into its own release root.
   # sobelow_skip ["Traversal.FileModule"]
