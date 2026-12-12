@@ -1058,7 +1058,12 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
              "curl -fsS --user … https://"},
             {"/usr/bin/curl -uuser:hunter2 https://x.example.com", "/usr/bin/curl -u… https://"},
             {"lftp -u user,hunter2 ftp.example.com", "lftp -u … ftp.example.com"},
-            {"sshpass -p hunter2 ssh host", "sshpass -p … ssh host"}
+            {"sshpass -p hunter2 ssh host", "sshpass -p … ssh host"},
+            {"mongosh -u admin -p hunter2 mongodb://db.example.com",
+             "mongosh -u admin -p … mongodb://db.example.com"},
+            {"mongo --password=hunter2 app", "mongo --password=… app"},
+            {"redis-cli -a hunter2 ping", "redis-cli -a … ping"},
+            {"redis-cli -h cache --pass hunter2 get k", "redis-cli -h cache --pass … get k"}
           ] do
         text = digest(cmd)
         refute text =~ "hunter2", "#{inspect(cmd)} showed #{inspect(text)}"
@@ -1073,7 +1078,9 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
             "docker run -u 1000:1000 image",
             "mysql -u alice app",
             "mysql -p app; ls -p2 x",
-            "psql -U alice -W app"
+            "psql -U alice -W app",
+            "mongosh -u alice app; nc -p 4000 host",
+            "redis-cli ping; grep -a x log"
           ] do
         assert digest(cmd) =~ cmd
       end

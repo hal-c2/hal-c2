@@ -106,10 +106,14 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
   # `-U`, `--user` or `--proxy-user`, attached or as the next word: `curl -u user:...`.
   # `sshpass -p ... ssh host`, attached or not. The mysql family's password, only ever
   # attached (`-p secret` asks, and `secret` is the database): `mysql -u root -p...`.
+  # mongosh's and the old mongo shell's `-p` or `--password`, and redis-cli's `-a` or
+  # `--pass`, attached or as the next word: `mongosh -u admin -p ...`, `redis-cli -a ...`.
   @credential_flags %{
     user: {~r/^(-[A-Za-z0-9]*?[uU]|--(?:proxy-)?user(?:=|$))(.*)$/s, :next_word},
     sshpass: {~r/^(-[A-Za-z0-9]*?p)(.*)$/s, :next_word},
-    mysql: {~r/^(-[A-Za-z0-9]*?p)(.*)$/s, :attached}
+    mysql: {~r/^(-[A-Za-z0-9]*?p)(.*)$/s, :attached},
+    mongo: {~r/^(-p|--password(?:=|$))(.*)$/s, :next_word},
+    redis: {~r/^(-a|--pass(?:=|$))(.*)$/s, :next_word}
   }
   @mysql ~r/^(?:mysql\w*|mariadb[\w-]*)$/
 
@@ -427,6 +431,8 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
     case word |> String.split("/") |> List.last() do
       name when name in ["curl", "lftp", "smbclient"] -> :user
       "sshpass" -> :sshpass
+      name when name in ["mongosh", "mongo"] -> :mongo
+      "redis-cli" -> :redis
       name -> if Regex.match?(@mysql, name), do: :mysql
     end
   end

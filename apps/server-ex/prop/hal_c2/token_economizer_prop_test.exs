@@ -788,6 +788,10 @@ defmodule HalC2.TokenEconomizerPropTest do
     {"sshpass -@Gp@W ssh -p 22 @T", ["", "e", "v"], true},
     {"mysql -u root -@Gp@W @T", ["", "B", "Bs"], true},
     {"docker exec db mariadb -u root -@Gp@W @T", ["", "B"], true},
+    {"mongosh -u admin -p @W mongodb://@T.example.com", [""], true},
+    {"mongo --password=@W @T", [""], true},
+    {"redis-cli -h cache -a @W get @T", [""], true},
+    {"redis-cli --pass @W get @T", [""], true},
     {"TOKEN=@W make @T", [""], true},
     {"env A=1 TOKEN=@W ./run '@T note'", [""], true},
     {"git commit -m 'set TOKEN=@W' -m '@T note'", [""], false},
@@ -830,7 +834,9 @@ defmodule HalC2.TokenEconomizerPropTest do
              "docker run -u @W:1000 image",
              "mysql -u @W app",
              "psql -U @W -W app",
-             "mysql -p app; ls -p@W x"
+             "mysql -p app; ls -p@W x",
+             "mongosh -u @W app",
+             "redis-cli ping; nc -p @W host"
            ])} do
       {String.replace(template, "@W", word), word}
     end
