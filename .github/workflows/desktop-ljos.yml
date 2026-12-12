@@ -3,6 +3,13 @@ name: desktop-ljos
 # The Ljós desktop (apps/desktop-ljos): a Rust shell that loads the shared
 # QML bricks (packages/qml) unchanged. It builds and tests from its own
 # Cargo workspace.
+#
+# On a pull request a newer push cancels the older run, and the first failure stops the run:
+# each job ends with a step that, after a failed step, cancels the whole run (`gh run
+# cancel`), and the shards fail fast. So no runner keeps working on a run already lost while
+# the organisation's 20 runners have hundreds of jobs queued. A push to main and a dispatch
+# run every job to its end, one run at a time; a newer one waits and replaces any already
+# waiting.
 
 on:
   push:
@@ -29,7 +36,7 @@ permissions:
 
 concurrency:
   group: desktop-ljos-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Debug info in every test binary fills a hosted runner's disk (the shell
@@ -50,6 +57,9 @@ jobs:
   fmt:
     name: Format
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -69,9 +79,23 @@ jobs:
 
       - run: cargo fmt --check
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   clippy:
     name: Clippy
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 60
     steps:
       - &checkout
@@ -170,9 +194,23 @@ jobs:
           path: ~/cef
           key: ${{ steps.cef.outputs.cache-primary-key }}
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   check:
     name: QML compile check
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 60
     steps:
       - *checkout
@@ -222,9 +260,23 @@ jobs:
       - *cef-strip
       - *cef-save
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   test:
     name: Unit and hub tests
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 60
     steps:
       - *checkout
@@ -258,17 +310,32 @@ jobs:
       - *cef-strip
       - *cef-save
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   features:
     name: Features (${{ matrix.shard.name }})
     # Two shards at a time, after the bricks compile: the shards are the
     # workflow's longest jobs and would otherwise hold every runner the
-    # repository has. One shard failing does not cancel the rest, so a
-    # stalled apt mirror in one costs a rerun of that shard, not of all five.
+    # repository has. On main one shard failing does not cancel the rest, so
+    # a stalled apt mirror in one costs a rerun of that shard, not of all
+    # five; on a pull request it stops the run (the header).
     needs: [check]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 60
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       max-parallel: 2
       matrix:
         # The desktop scenarios, by domain (features/), about 400 to 550
@@ -316,3 +383,14 @@ jobs:
 
       - *cef-strip
       - *cef-save
+
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
