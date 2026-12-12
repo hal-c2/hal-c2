@@ -3924,15 +3924,25 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
               do: author,
               else: account(pr, "User", login)
 
+          # A commit GitHub made for a bot, as it returns one (#2207): signed by
+          # `web-flow`, committed by `GitHub <noreply@github.com>`, which links no
+          # account, and authored by the bot's noreply email, which links a
+          # `User`-typed `<login>[bot]` with the bot's id.
           if actor["__typename"] == "Bot" do
             %{
               "commit" => %{
-                "committer" => %{"user" => account(pr, "User", "web-flow")},
-                "author" => %{"user" => actor},
+                "committer" => %{"user" => nil},
+                "author" => %{
+                  "user" => %{
+                    "__typename" => "User",
+                    "login" => actor["login"] <> "[bot]",
+                    "id" => actor["id"]
+                  }
+                },
                 "signature" => %{
                   "isValid" => true,
                   "wasSignedByGitHub" => true,
-                  "signer" => nil
+                  "signer" => account(pr, "User", "web-flow")
                 }
               }
             }
