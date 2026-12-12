@@ -496,7 +496,10 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   defp ensure_session(state, turn) do
     instance = Entities.instance(turn.ids)
-    host = {instance, turn.runtime_mode, turn.cwd, HalC2.Projects.trusted?(turn[:project_id])}
+    # A live host keeps the trust it started with while the project cannot be read (#1965).
+    launched = if state.conn, do: elem(state.host, 3)
+    trusted = HalC2.Projects.trusted?(turn[:project_id], launched)
+    host = {instance, turn.runtime_mode, turn.cwd, trusted}
 
     with {:ok, state} <- open_host(state, host, instance, turn),
          {:ok, state} <- open_session(state, turn) do

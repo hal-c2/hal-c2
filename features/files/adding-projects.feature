@@ -83,14 +83,14 @@ Feature: Adding projects
       Then the project "shop" is listed for "laptop"
       And a draft thread opens in "shop"
 
-    @desktop @mobile @priority-high @backlog-mobile
+    @desktop @mobile @priority-high
     Scenario: Adding a folder from the desktop and mobile apps registers it and starts a thread
       Given the folder "/home/sam/shop" exists on "laptop"
       When the user adds the local folder "/home/sam/shop"
       Then the project "shop" is listed for "laptop"
       And a draft thread opens in "shop"
 
-    @desktop @mobile @priority-high @backlog-mobile
+    @desktop @mobile @priority-high
     Scenario: A folder the environment refuses to add says why
       Given the folder "/home/sam/shop" exists on "laptop"
       And the environment refuses to change projects with "Disk is read-only"
@@ -253,7 +253,7 @@ Feature: Adding projects
       Then no second project is created
       And the thread "Fix checkout" opens
 
-    @desktop @mobile @priority-high @backlog-mobile
+    @desktop @mobile @priority-high
     Scenario: Adding an existing project from the desktop and mobile apps opens its latest thread
       Given "shop" is already a project on "laptop" with an unsettled thread "Fix checkout"
       When the user adds the local folder of "shop" again

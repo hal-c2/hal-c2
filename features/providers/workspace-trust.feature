@@ -12,6 +12,7 @@
 #   ~/.grok/docs/user-guide/22-permissions-and-safety.md, Grok 1.0.100 (folder trust: project
 #     hooks, MCP and rules need `--trust` or a prior grant; no flag forces a folder untrusted)
 #   `agy acp --help` 1.5.30 (no trust or project-configuration option); ACP has no trust field
+#   apps/server-ex/lib/hal_c2/projects.ex (a lookup of trust that fails, #1965)
 #   apps/server-ex/lib/hal_c2/claude/session.ex (HAL-C2's servers sent with mcp_set_servers,
 #     which `--strict-mcp-config` keeps: checked against Claude Code 2.1.333)
 #   features/mc/orchestration/mcp-connectors.feature (the user's connectors)
@@ -103,6 +104,39 @@ Feature: Provider workspace trust
   Scenario: Muse Code leaves the workspace untrusted
     When a Muse Code thread in "shop" runs a turn
     Then Muse Code starts with repository configuration deferred
+
+  # A lookup of trust that fails says nothing about it: a live session keeps the trust
+  # it launched with, rather than start again without the repository's configuration
+  # and again with it once the project reads (#1965).
+  Scenario Outline: A live <provider> session keeps its trust while the project cannot be read
+    Given "shop" is marked trusted
+    And a <provider> thread in "shop" runs a turn
+    When the MC cannot read the project's trust
+    And the thread in "shop" runs another turn
+    Then <provider> is not started again
+
+    Examples:
+      | provider  |
+      | Claude    |
+      | Codex     |
+      | OpenCode  |
+      | Pi        |
+      | Muse Code |
+
+  # A session that starts while trust cannot be read fails closed.
+  Scenario Outline: A new <provider> session starts untrusted while the project cannot be read
+    Given "shop" is marked trusted
+    And the MC cannot read the project's trust
+    When a <provider> thread in "shop" runs a turn
+    Then <provider> starts once with repository configuration deferred
+
+    Examples:
+      | provider  |
+      | Claude    |
+      | Codex     |
+      | OpenCode  |
+      | Pi        |
+      | Muse Code |
 
   # Not supported here: these providers have no per-session switch HAL-C2 can set to
   # skip a checkout's own hooks, MCP servers and rules, so the run says so. The MC's
