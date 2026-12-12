@@ -27,7 +27,9 @@
     "@xterm/headless": "^5.5.0",
     "effect": "catalog:",
     "opentui-qml": "github:hal-c2/opentui-qml",
-    "sharp": "0.35.5"
+    "sharp": "0.35.5",
+    "tree-sitter-elixir": "0.3.5",
+    "tree-sitter-python": "0.25.0"
   },
   "devDependencies": {
     "@cucumber/gherkin": "^42.0.1",

@@ -2,7 +2,13 @@ import { describe, expect, it } from "bun:test";
 import type { SimpleHighlight } from "@opentui/core";
 
 import { THEME, type Palette } from "../theme.ts";
-import { createCodeColours, fenceFiletype, MAX_CHARS, type ReadCode } from "./codeColours.ts";
+import {
+  createCodeColours,
+  fenceFiletype,
+  MAX_CHARS,
+  readWithTreeSitter,
+  type ReadCode,
+} from "./codeColours.ts";
 
 // A reader that colours every `const` as a keyword, for typescript only, and holds each
 // reading until the test lets it go.
@@ -190,5 +196,37 @@ describe("createCodeColours", () => {
         .filter((part) => part.text.includes("cart") || part.text.includes("max"))
         .every((part) => part.fg === undefined || part.fg.equals(THEME.text)),
     ).toBe(true);
+  });
+});
+
+// The real tree-sitter worker with the grammars this app registers: in each language a
+// keyword, a string and a comment come back as three different scopes.
+describe("readWithTreeSitter", () => {
+  const scopesOf = async (text: string, filetype: string) =>
+    ((await readWithTreeSitter(text, filetype)) ?? []).map(
+      ([start, end, scope]) => `${scope}:${text.slice(start, end)}`,
+    );
+
+  it("colours Python", async () => {
+    const scopes = await scopesOf('def f():\n    return "a"  # note\n', "python");
+    expect(scopes).toContain("keyword:def");
+    expect(scopes).toContain('string:"a"');
+    expect(scopes).toContain("comment:# note");
+  }, 20_000);
+
+  it("colours Elixir, a sigil too", async () => {
+    const scopes = await scopesOf("defmodule A do\n  # note\n  def f, do: ~s(a)\nend\n", "elixir");
+    expect(scopes).toContain("keyword:defmodule");
+    expect(scopes).toContain("comment:# note");
+    expect(scopes.some((scope) => scope.startsWith("string") && scope.includes("~s(a)"))).toBe(
+      true,
+    );
+  }, 20_000);
+
+  it("colours QML, which is scanned", async () => {
+    const scopes = await scopesOf('import QtQuick\n// note\nItem { text: "a" }\n', "qml");
+    expect(scopes).toContain("keyword:import");
+    expect(scopes).toContain("comment:// note");
+    expect(scopes).toContain('string:"a"');
   });
 });

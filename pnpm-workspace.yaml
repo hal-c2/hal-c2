@@ -14,6 +14,8 @@ allowBuilds:
   msgpackr-extract: true
   msw: false
   sharp: true
+  tree-sitter-elixir: false
+  tree-sitter-python: false
   utf-8-validate: false
   workerd: false
 

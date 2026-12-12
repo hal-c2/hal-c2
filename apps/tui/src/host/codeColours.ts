@@ -8,6 +8,7 @@ import {
 } from "@opentui/core";
 
 import type { Palette } from "../theme.ts";
+import { EXTRA_GRAMMARS } from "./codeGrammars.ts";
 import { scanCode, scansFiletype } from "./codeTokens.ts";
 
 // Code coloured by its fence's language with OpenTUI's tree-sitter, which reads it in a
@@ -47,9 +48,12 @@ export interface CodeColours {
   readonly settled: () => Promise<void>;
 }
 
+// The workers that have been given `EXTRA_GRAMMARS`; a new client starts without them.
+const withGrammars = new WeakSet<object>();
+
 /**
- * OpenTUI's tree-sitter worker, which knows the grammars OpenTUI ships; Python, Elixir and
- * QML, which it has none for, are read by `codeTokens`.
+ * OpenTUI's tree-sitter worker, which knows the grammars OpenTUI ships plus `EXTRA_GRAMMARS`
+ * (Python, Elixir); QML, which has no published wasm, is read by `codeTokens`.
  */
 export const readWithTreeSitter: ReadCode = async (text, filetype) => {
   if (scansFiletype(filetype)) return scanCode(text, filetype);
@@ -57,6 +61,10 @@ export const readWithTreeSitter: ReadCode = async (text, filetype) => {
   // Only `highlightOnce` starts the worker by itself; asking for a parser first needs it
   // started, or there is no grammar yet to find.
   await client.initialize();
+  if (!withGrammars.has(client)) {
+    withGrammars.add(client);
+    for (const grammar of EXTRA_GRAMMARS) client.addFiletypeParser(grammar);
+  }
   if (!(await client.preloadParser(filetype))) return null;
   const result = await client.highlightOnce(text, filetype);
   return result.highlights ?? null;

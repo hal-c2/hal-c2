@@ -1068,8 +1068,9 @@ Feature: Formatted messages
       |         | as plain text          |
       | klingon | as plain text          |
 
-    # OpenTUI's tree-sitter ships no Python, Elixir or QML grammar; the terminal client
-    # reads these with its own scanner (apps/tui/src/host/codeTokens.ts).
+    # OpenTUI's tree-sitter ships no Python, Elixir or QML grammar; the terminal client adds
+    # Python's and Elixir's from their packages (apps/tui/src/host/codeGrammars.ts) and
+    # scans QML, which has no published wasm (apps/tui/src/host/codeTokens.ts).
     Examples:
       | fence | colouring          |
       | py    | coloured as Python |
