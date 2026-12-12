@@ -1077,67 +1077,80 @@ defmodule HalC2.CodeReviewTest do
     :ok = apply(checkout, :release, [])
   end
 
-  # #2076: concurrent reviews sharing one bare clone serialise their fetches and watch
-  # their own checkout directories, so neither fails its write bound from the other's work.
-  test "concurrent reviews sharing one clone measure only their own writes", context do
+  # #2076: reviews sharing one bare clone are each charged only what they wrote. One
+  # review waits in its submodule update while another fetches a pull request whose
+  # history is larger than the checkout bound, into the clone they share: the first
+  # still gets its submodules, and the second, under its own fetch bound, its checkout.
+  test "a review is not charged for the fetch of another review sharing its clone",
+       context do
     checkout = HalC2Plugins.CodeReview.Checkout
     restore = app([:code_review_fetch_bytes, :code_review_checkout_bytes])
     on_exit(restore)
 
-    # Two PRs each adding 120 KB of incompressible data: one fits inside 180 KB,
-    # both together (~240 KB) would exceed it if they measured each other's writes.
+    inner = repo!(context.dir, "inner", "inner.txt")
+    pull!(context, 3, [{"lib", "https://github.com/acme/inner.git", inner}])
+
+    # Pull request #4 added 200 KB of incompressible data and took it out again: its
+    # fetch writes that much into the clone, its checkout next to nothing.
     seed = Path.join(context.dir, "seed")
     bare = Path.join(context.dir, "remotes/acme/api.git")
+    git!(seed, ["checkout", "-q", "--detach", "main"])
+    File.write!(Path.join(seed, "history.bin"), :crypto.strong_rand_bytes(200_000))
+    git!(seed, ["add", "history.bin"])
+    git!(seed, ["commit", "-q", "-m", "Large history"])
+    git!(seed, ["rm", "-q", "history.bin"])
+    git!(seed, ["commit", "-q", "-m", "Gone again"])
+    git!(seed, ["push", "-q", bare, "HEAD:refs/pull/4/head"])
 
-    for {number, file} <- [{3, "pr3.bin"}, {4, "pr4.bin"}] do
-      git!(seed, ["checkout", "-q", "--detach", "main"])
-      File.write!(Path.join(seed, file), :crypto.strong_rand_bytes(120_000))
-      git!(seed, ["add", file])
-      git!(seed, ["commit", "-q", "-m", "Payload #{number}"])
-      sha = git!(seed, ["rev-parse", "HEAD"])
-      git!(seed, ["push", "-q", bare, "#{sha}:refs/pull/#{number}/head"])
-    end
-
-    Application.put_env(:hal_c2, :code_review_fetch_bytes, 180_000)
-    Application.put_env(:hal_c2, :code_review_checkout_bytes, 180_000)
+    Application.put_env(:hal_c2, :code_review_fetch_bytes, 400_000)
+    Application.put_env(:hal_c2, :code_review_checkout_bytes, 150_000)
 
     remote = %{"url" => "https://github.com/acme/api.git"}
-    clone = Path.join(context.dir, "concurrent-budget/api.git")
-    first = Path.join(context.dir, "concurrent-budget/first")
-    second = Path.join(context.dir, "concurrent-budget/second")
+    clone = Path.join(context.dir, "shared/api.git")
+    first = Path.join(context.dir, "shared/first")
+    second = Path.join(context.dir, "shared/second")
 
-    # Slow fetch slightly so both tasks would overlap if fetches were not serialised.
+    # A git that says when a submodule update starts (only the first review's runs
+    # one), and waits there until let go.
+    hold = Path.join(context.dir, "update.hold")
+    held = Path.join(context.dir, "update.held")
     real = System.find_executable("git")
     fake = Path.join(context.dir, "bin/git")
 
     File.write!(fake, """
     #!/bin/sh
     case "$*" in
-      *" fetch "*) sleep 0.2 ;;
+      *" submodule update "*)
+        touch '#{held}'
+        while [ -e '#{hold}' ]; do sleep 0.05; done ;;
     esac
     exec '#{real}' "$@"
     """)
 
+    File.write!(hold, "")
     File.chmod!(fake, 0o755)
+    on_exit(fn -> File.rm(hold) end)
 
-    t1 =
+    reviewing =
       Task.async(fn ->
-        res = apply(checkout, :prepare, [clone, first, remote, 3, "main", :any])
-        :ok = apply(checkout, :release, [])
-        res
+        with {:ok, _} <- apply(checkout, :prepare, [clone, first, remote, 3, "main", :any]) do
+          result = apply(checkout, :submodules, [clone, first, remote])
+          :ok = apply(checkout, :release, [])
+          result
+        end
       end)
 
-    t2 =
-      Task.async(fn ->
-        res = apply(checkout, :prepare, [clone, second, remote, 4, "main", :any])
-        :ok = apply(checkout, :release, [])
-        res
-      end)
+    await_file(held)
+    objects = HalC2.Git.tree_bytes(Path.join(clone, "objects"))
+    assert {:ok, _} = apply(checkout, :prepare, [clone, second, remote, 4, "main", :any])
+    :ok = apply(checkout, :release, [])
+    # The second review's fetch did write past the checkout bound into the shared clone.
+    assert HalC2.Git.tree_bytes(Path.join(clone, "objects")) - objects > 150_000
+    File.rm!(hold)
 
-    assert {:ok, _} = Task.await(t1, :infinity)
-    assert {:ok, _} = Task.await(t2, :infinity)
-    assert File.regular?(Path.join(first, "pr3.bin"))
-    assert File.regular?(Path.join(second, "pr4.bin"))
+    assert :ok = Task.await(reviewing, :infinity)
+    assert File.read!(Path.join(first, "lib/inner.txt")) == "inner\n"
+    refute File.exists?(Path.join(second, "history.bin"))
     :ok = apply(checkout, :remove, [clone, first])
     :ok = apply(checkout, :remove, [clone, second])
   end

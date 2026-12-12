@@ -1870,6 +1870,123 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     context
   end
 
+  # A new VM: Auth makes its replay table afresh and notes the boot time, which
+  # `Mc.restart/3` keeps here (it backdates it otherwise). The clock is held on a
+  # whole second so the proofs below are dated exactly.
+  step "the MC starts again in a new process", context do
+    booted = System.os_time(:second)
+    Application.put_env(:hal_c2, :auth_now, booted * 1000)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :auth_now) end)
+    mc = Mc.restart(context.mc, fn -> :ok end, fresh_boot: true)
+    Map.merge(context, %{mc: mc, clients: %{}, booted: booted})
+  end
+
+  step "it presents its access token with a proof signed as the MC started", context do
+    proof =
+      dpop_proof(context.key, "POST", url(context, token_path()), context.access, context.booted)
+
+    headers = dpop_headers(context.access, proof)
+    Map.put(context, :response, Mc.request(context.mc, :post, token_path(), headers: headers))
+  end
+
+  step "a proof signed once the MC has been up for five seconds is accepted", context do
+    at = context.booted + 6
+    Application.put_env(:hal_c2, :auth_now, at * 1000)
+    proof = dpop_proof(context.key, "POST", url(context, token_path()), context.access, at)
+
+    assert {200, _, %{"ticket" => _}} =
+             Mc.request(context.mc, :post, token_path(),
+               headers: dpop_headers(context.access, proof)
+             )
+
+    context
+  end
+
+  # --- failed exchanges limited per client and per grant (#1037) ----------------
+
+  step "a client whose last 20 token exchanges failed", context do
+    for _ <- 1..20,
+        do: assert({400, %{"error" => "invalid_grant"}} = Mc.exchange(context.mc, "not-a-grant"))
+
+    context
+  end
+
+  step "it tries to pair with a grant the MC does not know", context do
+    Map.put(
+      context,
+      :response,
+      Mc.request(context.mc, :post, "/oauth/token", form: grant_form("not-a-grant"))
+    )
+  end
+
+  step "the MC answers that it is busy and says when to try again", context do
+    assert {429, headers, %{"error" => "temporarily_unavailable"}} = context.response
+    {_, retry_after} = List.keyfind(headers, "retry-after", 0)
+    assert String.to_integer(retry_after) in 1..60
+    context
+  end
+
+  step "a pairing token the MC minted still pairs the client", context do
+    standard!(context)
+    context
+  end
+
+  # Proofs made for another address: each is verified, and refused, so it is
+  # spent from the grant's budget rather than the address's.
+  step "it sent 10 bad proofs with a pairing token the MC minted", context do
+    token = HalC2.Auth.create_pairing_token(context.mc.store)
+    key = dpop_key()
+
+    for _ <- 1..10 do
+      proof = dpop_proof(key, "POST", url(context, "/elsewhere"))
+
+      assert {401, _, %{"dpopFailureReason" => "request_mismatch"}} =
+               Mc.request(context.mc, :post, "/oauth/token",
+                 form: grant_form(token),
+                 headers: [{"dpop", proof}]
+               )
+    end
+
+    assert {429, _, _} = Mc.request(context.mc, :post, "/oauth/token", form: grant_form(token))
+    Map.put(context, :grant, token)
+  end
+
+  # One test host sends from one address, so the flood is counted the way the
+  # token route counts each attempt (`ExchangeLimit.reserve/1` on its address).
+  # It overfills the table, which forgets the oldest windows, the client's own
+  # address among them.
+  step "attempts from more than a thousand other addresses arrive", context do
+    for i <- 0..1_099,
+        do: HalC2.Auth.ExchangeLimit.reserve({172, 16, div(i, 256), rem(i, 256)})
+
+    context
+  end
+
+  step "the client fails 20 more token exchanges", context do
+    for _ <- 1..20,
+        do: assert({400, %{"error" => "invalid_grant"}} = Mc.exchange(context.mc, "not-a-grant"))
+
+    context
+  end
+
+  step "pairing with that token from the client is still turned away until its minute is up",
+       context do
+    assert {429, headers, %{"error" => "temporarily_unavailable"}} =
+             Mc.request(context.mc, :post, "/oauth/token", form: grant_form(context.grant))
+
+    {_, retry_after} = List.keyfind(headers, "retry-after", 0)
+    assert String.to_integer(retry_after) in 1..60
+    context
+  end
+
+  defp grant_form(token) do
+    %{
+      "grant_type" => "urn:ietf:params:oauth:grant-type:token-exchange",
+      "subject_token" => token,
+      "subject_token_type" => "urn:hal-c2:params:oauth:token-type:environment-bootstrap"
+    }
+  end
+
   # --- the command line, lifetimes, labels, JSON ---------------------------------
 
   defp auth_cli(args), do: mix_output(Mix.Tasks.HalC2.Auth, args)
