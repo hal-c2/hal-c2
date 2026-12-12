@@ -320,8 +320,9 @@ defmodule HalC2.OpenShell.Client do
 
   defp resources(nil), do: nil
 
-  # Limits only: OpenShell's Docker driver refuses requests (FAILED_PRECONDITION), and
-  # its Podman driver ignores them.
+  # Limits only: OpenShell's Docker driver refuses requests (FAILED_PRECONDITION). The
+  # gateway hands `limits` to its driver as cgroup CPU and memory limits, which a
+  # runtime without the controllers drops, so a caller that needs them reads them back.
   defp resources(limits) do
     limits = for {k, v} when k in [:cpu, :memory] <- limits, into: %{}, do: {to_string(k), v}
     Google.Protobuf.from_map(%{"limits" => limits})

@@ -18,6 +18,8 @@ defmodule HalC2.OpenShellReviewPropTest do
       taken by that deletion (#2007);
     * a review whose opener goes on only after the review process restarted, which
       then watches no one, gets no token and makes nothing (#2139);
+    * a review whose sandbox came without its CPU and memory limits is refused, and
+      leaves no sandbox, provider, token or binding; its thread can open again (#1854);
     * a thread's sandbox is the first owner's to open or close it: another owner's
       open or close is refused and changes nothing, until a restart, or its end
       being forgotten, forgets owners;
@@ -88,7 +90,10 @@ defmodule HalC2.OpenShellReviewPropTest do
               root = Path.join(roots, start.sandbox)
               File.mkdir_p!(root)
               checkout_hold(command)
-              FakeSandbox.exec(root, sink).(command, io, start)
+
+              FakeSandbox.exec(root, sink, fn ->
+                :persistent_term.get({__MODULE__, :sandbox}, [])
+              end).(command, io, start)
             end
           )
 
@@ -159,6 +164,7 @@ defmodule HalC2.OpenShellReviewPropTest do
         {4, {:call, __MODULE__, :open, [oneof(@threads), oneof(@owners), oneof(@losses)]}},
         {1, {:call, __MODULE__, :open_ended, [oneof(@threads), oneof(@owners)]}},
         {1, {:call, __MODULE__, :open_restarted, [oneof(@threads), oneof(@owners)]}},
+        {1, {:call, __MODULE__, :open_unlimited, [oneof(@threads), oneof(@owners)]}},
         {3,
          {:call, __MODULE__, :close,
           [oneof(@threads), oneof(["stopped", "discarded"]), oneof(@owners)]}},
@@ -188,7 +194,7 @@ defmodule HalC2.OpenShellReviewPropTest do
 
   # A provider the gateway kept takes its name: a review of that thread cannot open
   # until it goes (`CreateProvider` refuses it).
-  def precondition(state, {:call, _, :open, [t, _owner, _lost]}),
+  def precondition(state, {:call, _, op, [t, _owner | _]}) when op in [:open, :open_unlimited],
     do: not open?(state, t) and Review.name(t) not in state.pending
 
   # Only an open that gets as far as the checkout can end there.
@@ -221,6 +227,16 @@ defmodule HalC2.OpenShellReviewPropTest do
       theirs?(state, t, owner) -> state
       Map.has_key?(state.threads, t) -> claimed(state, t, owner)
       true -> put_in(claimed(state, t, owner).threads[t], %{spent: %{}})
+    end
+  end
+
+  # Refused once its sandbox is made: the thread stays as it was, its owner claimed,
+  # and the provider it made is asked to go.
+  defp model(state, {:call, _, :open_unlimited, [t, owner]}) do
+    cond do
+      theirs?(state, t, owner) -> state
+      Map.has_key?(state.threads, t) -> claimed(state, t, owner)
+      true -> kept(claimed(state, t, owner), [Review.name(t)])
     end
   end
 
@@ -361,6 +377,19 @@ defmodule HalC2.OpenShellReviewPropTest do
     end
   end
 
+  defp result_ok(state, {:call, _, :open_unlimited, [t, owner]}, result) do
+    cond do
+      theirs?(state, t, owner) ->
+        result == {:error, theirs(t)}
+
+      state.threads[t] == nil ->
+        match?({:error, "The review sandbox's CPU and memory" <> _}, result)
+
+      true ->
+        result == {:error, "The review was stopped before its sandbox was made."}
+    end
+  end
+
   defp result_ok(state, {:call, _, :close, [t, _reason, owner]}, result),
     do: result == if(theirs?(state, t, owner), do: {:error, theirs(t)}, else: :ok)
 
@@ -420,6 +449,24 @@ defmodule HalC2.OpenShellReviewPropTest do
   end
 
   def close(t, reason, owner), do: ending(t, fn -> Review.close(t, reason, owner) end)
+
+  # An open whose runtime starts the sandbox without CPU and memory limits. A refusal
+  # that made the sandbox deletes it and its provider before it answers.
+  def open_unlimited(t, owner) do
+    :persistent_term.put({__MODULE__, :sandbox}, limits: :none)
+
+    observe(fn ->
+      result =
+        try do
+          Review.open(Map.put(spec(t), :owner, owner))
+        after
+          :persistent_term.erase({__MODULE__, :sandbox})
+        end
+
+      made = match?({:error, "The review sandbox's CPU and memory" <> _}, result)
+      {result, if(made, do: [Review.name(t)], else: [])}
+    end)
+  end
 
   # The caller of an open is killed once the gateway is taking its checkout, as a run
   # stopped at its deadline, or a plugin restarting, kills it. The held command is

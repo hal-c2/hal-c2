@@ -144,6 +144,9 @@ environment a gateway of its own with `install`, or run a second gateway for it.
 - A review sandbox has 2 GiB for the checkout (`/sandbox`) and 512 MiB for `/tmp`,
   held in memory. It needs OpenShell's Podman or Docker driver, the ones that can
   bound it, and a gateway that leaves its disk unbounded gets no review.
+- A review sandbox gets 2 CPUs and 4 GiB of memory. The review reads them back from
+  inside the sandbox before its agent starts, and a sandbox the runtime started
+  without them gets no review.
 - A review sandbox is deleted once its time limit has passed, even while the MC is
   not running: `install` adds a timer beside the gateway's service that runs
   `hal-c2-service openshell reap` every minute. When the MC starts, it deletes the

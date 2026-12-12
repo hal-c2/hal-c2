@@ -75,7 +75,9 @@ defmodule HalC2.OpenShell.Policy do
       version: 1,
       filesystem: %Sb.FilesystemPolicy{
         include_workdir: true,
-        read_only: ~w(/usr /lib /lib64 /bin /sbin /etc /opt),
+        # `/sys/fs/cgroup`: the review reads its sandbox's CPU and memory limits there
+        # before the agent starts (`HalC2.OpenShell.Review`).
+        read_only: ~w(/usr /lib /lib64 /bin /sbin /etc /opt /sys/fs/cgroup),
         read_write: Enum.map(@writable, &elem(&1, 0))
       },
       landlock: %Sb.LandlockPolicy{compatibility: "hard_requirement"},
