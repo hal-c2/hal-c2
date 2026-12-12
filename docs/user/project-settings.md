@@ -190,13 +190,18 @@ A contained agent:
 - writes only to the thread's checkout (its worktree, for a worktree thread, and the repository's
   git folder), its provider's own folders and a temporary folder. Your home folder is hidden apart
   from the tools on your `PATH`.
-- reaches only its provider's own hosts, GitHub, GitLab, Bitbucket and Codeberg over HTTPS, and the
-  hosts you add under **Allowed hosts**. Name a host as `example.com`, its subdomains as
+- reaches only its provider's own hosts, GitHub, GitLab, Bitbucket and Codeberg over HTTPS and SSH,
+  and the hosts you add under **Allowed hosts**. Name a host as `example.com`, its subdomains as
   `*.example.com` (which does not include `example.com` itself), or a port other than HTTPS as
   `host:8443`. Package registries and any other host stay blocked until you list them.
 
-Git over SSH is blocked: use HTTPS remotes in a contained project. A provider's own sandbox still
-runs inside this one.
+Git over SSH works in the OS sandbox, through the same allowed hosts: SSH uses port 22, so list your
+own forge as `git.example.com:22`. The agent signs with your running SSH agent (`SSH_AUTH_SOCK`),
+which is the only part of your SSH setup it can use: your private keys and SSH config stay hidden,
+and your `known_hosts` is read but never changed. A forge whose key differs from your `known_hosts`
+is refused, and one you have not connected to before is accepted for that session. Without an SSH
+agent, or in the microVM tier, use HTTPS remotes. A provider's own sandbox still runs inside this
+one.
 
 The OS sandbox needs Linux with `bubblewrap` and `socat` installed and unprivileged user namespaces
 allowed. macOS has a sandbox profile that has not been tested yet, and Windows has no OS sandbox.

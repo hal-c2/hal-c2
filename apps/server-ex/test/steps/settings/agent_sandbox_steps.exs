@@ -138,6 +138,134 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     context
   end
 
+  # --- git over SSH ---------------------------------------------------------------
+
+  step "{string} allows its agents to reach a test forge over SSH", %{args: [title]} = context do
+    context = test_forge(context)
+    choose(context, title, %{"agentSandboxAllowedHosts" => ["127.0.0.1:#{context.test_forge}"]})
+  end
+
+  # A fake SSH agent at SSH_AUTH_SOCK that records what it is sent, and a home whose
+  # .ssh holds a private key the sandbox must not show.
+  step "the user's SSH agent is running", context do
+    home = Mc.tmp_dir(context.mc, "home")
+    World.put_env("HOME", home)
+    File.mkdir_p!(Path.join(home, ".ssh"))
+    File.write!(Path.join(home, ".ssh/known_hosts"), "")
+    File.write!(Path.join(home, ".ssh/id_ed25519"), "the private key\n")
+
+    # A socket path must fit in 108 bytes, and the sandbox binds it where it is: not
+    # through a symlink.
+    sock =
+      Path.join(
+        System.get_env("XDG_RUNTIME_DIR") || "/tmp",
+        "hal-c2-agent-#{System.unique_integer([:positive])}"
+      )
+
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, {:ifaddr, {:local, sock}}, active: false])
+    me = self()
+
+    pid =
+      spawn(fn ->
+        with {:ok, socket} <- :gen_tcp.accept(listener),
+             {:ok, data} <- :gen_tcp.recv(socket, 0, 10_000) do
+          send(me, {:ssh_agent, data})
+        end
+      end)
+
+    :ok = :gen_tcp.controlling_process(listener, pid)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Process.exit(pid, :kill)
+      File.rm(sock)
+    end)
+
+    World.put_env("SSH_AUTH_SOCK", sock)
+    context
+  end
+
+  # The push runs git with the GIT_SSH_COMMAND the sandbox gives it, from a throwaway
+  # repository in the sandbox's own /tmp; it then knocks on the SSH agent and tries the key.
+  step "a sandboxed agent of {string} pushes over SSH to the test forge",
+       %{args: [title]} = context do
+    context = test_forge(context)
+    url = "ssh://git@127.0.0.1:#{context.test_forge}/shop.git"
+
+    run(context, title, """
+    git init -q /tmp/push && cd /tmp/push
+    git -c user.name=agent -c user.email=agent@example.test commit -q --allow-empty -m push
+    git push #{url} HEAD:refs/heads/main 2>&1 || echo "push: failed"
+    if [ -S "$SSH_AUTH_SOCK" ]; then printf 'hello agent' | socat - "UNIX-CONNECT:$SSH_AUTH_SOCK" && echo "agent: reached"; fi
+    cat "$HOME/.ssh/id_ed25519" 2>/dev/null || echo "key: unreadable"
+    """)
+  end
+
+  step "the test forge hears the push's SSH greeting", context do
+    assert_receive {:test_forge, "SSH-2.0-" <> _}, 10_000, context.output
+    context
+  end
+
+  step "the push could reach the user's SSH agent but not their SSH keys", context do
+    assert_receive {:ssh_agent, "hello agent"}, 5_000, context.output
+    assert context.output =~ "agent: reached"
+    assert context.output =~ "key: unreadable"
+    refute context.output =~ "the private key"
+    context
+  end
+
+  step "the proxy refuses the push", context do
+    # socat, ssh's ProxyCommand, names the proxy's 403 by its reason.
+    assert context.output =~ "Forbidden", context.output
+    assert context.output =~ "push: failed"
+    context
+  end
+
+  step "the test forge hears nothing", context do
+    refute_received {:test_forge, _}
+    context
+  end
+
+  # A forge on the MC's machine that greets in SSH and sends the scenario the greeting
+  # it hears back, then hangs up.
+  defp test_forge(%{test_forge: _} = context), do: context
+
+  defp test_forge(context) do
+    {:ok, listener} =
+      :gen_tcp.listen(0, [
+        :binary,
+        ip: {127, 0, 0, 1},
+        active: false,
+        reuseaddr: true,
+        packet: :line
+      ])
+
+    {:ok, port} = :inet.port(listener)
+    me = self()
+
+    serve = fn serve ->
+      case :gen_tcp.accept(listener) do
+        {:ok, socket} ->
+          :gen_tcp.send(socket, "SSH-2.0-HalC2TestForge\r\n")
+
+          case :gen_tcp.recv(socket, 0, 10_000) do
+            {:ok, line} -> send(me, {:test_forge, String.trim_trailing(line)})
+            _ -> :ok
+          end
+
+          :gen_tcp.close(socket)
+          serve.(serve)
+
+        _ ->
+          :ok
+      end
+    end
+
+    pid = spawn(fn -> serve.(serve) end)
+    :ok = :gen_tcp.controlling_process(listener, pid)
+    ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :kill) end)
+    Map.put(context, :test_forge, port)
+  end
+
   # A host on the MC's machine that greets whoever connects.
   defp test_host(%{test_host: _} = context), do: context
 

@@ -46,9 +46,21 @@ defmodule HalC2.AgentSandbox do
   """
   @callback wrap(argv :: [String.t()], env :: [{String.t(), String.t()}], spec) :: [String.t()]
 
-  # Hosts every sandboxed agent may reach: the git forges, over HTTPS.
+  @doc """
+  The `ProxyCommand` that carries ssh's connection to `%h:%p` through the egress proxy
+  inside the sandbox, or nil when the sandbox has no way to (git then needs HTTPS remotes).
+  """
+  @callback ssh_proxy(spec) :: String.t() | nil
+
+  # Hosts every sandboxed agent may reach: the git forges, over HTTPS and SSH. The
+  # forges' SSH-over-443 hosts (ssh.github.com, altssh.gitlab.com, altssh.bitbucket.org)
+  # are covered by their wildcards.
   @forges ~w(github.com *.github.com *.githubusercontent.com gitlab.com *.gitlab.com
-             bitbucket.org *.bitbucket.org codeberg.org)
+             bitbucket.org *.bitbucket.org codeberg.org
+             github.com:22 gitlab.com:22 bitbucket.org:22 codeberg.org:22)
+
+  # Where ssh in the sandbox keeps the host keys it learns: the sandbox's own temp folder.
+  @known_hosts "/tmp/hal-c2-ssh-known_hosts"
 
   # The hosts each provider signs in and talks to. A multi-provider agent (OpenCode, Pi)
   # gets the common model APIs; others it is set up for go in the project's list.
@@ -176,8 +188,8 @@ defmodule HalC2.AgentSandbox do
 
   @doc """
   The variables a contained program gets in place of `env`: the proxy's, through the
-  usual variables (Node reads them only when told to), and a private temp folder where
-  `env`'s is hidden.
+  usual variables (Node reads them only when told to), git's SSH command through the
+  same proxy, and a private temp folder where `env`'s is hidden.
   """
   @spec env([{String.t(), String.t()}], spec) :: [{String.t(), String.t()}]
   def env(env, spec) do
@@ -193,7 +205,7 @@ defmodule HalC2.AgentSandbox do
           {"NO_PROXY", "127.0.0.1,localhost"},
           {"no_proxy", "127.0.0.1,localhost"},
           {"NODE_USE_ENV_PROXY", "1"}
-        ]
+        ] ++ git_ssh(spec, lookup(env))
 
     names = MapSet.new(added, &elem(&1, 0))
 
@@ -202,6 +214,70 @@ defmodule HalC2.AgentSandbox do
     |> Enum.concat(added)
     |> private_tmp(spec)
   end
+
+  # git over SSH goes out through the proxy too, so it reaches the allowed hosts on
+  # their SSH ports and nothing else. ssh never asks (an agent has no terminal to
+  # answer on): a forge's key it has not seen is learned, one that differs from the
+  # user's own known_hosts is refused.
+  # No ssh config is read (`-F /dev/null`): the user's is hidden, and in bubblewrap's
+  # user namespace the system's files are owned by nobody, which ssh refuses outright.
+  defp git_ssh(spec, lookup) do
+    case spec.driver.ssh_proxy(spec) do
+      nil ->
+        []
+
+      proxy ->
+        known = Enum.join([@known_hosts | List.wrap(ssh(lookup).known_hosts)], " ")
+
+        command =
+          Enum.join(
+            [
+              "ssh",
+              "-F",
+              "/dev/null",
+              "-o",
+              shell_quote("ProxyCommand=" <> proxy),
+              "-o",
+              "BatchMode=yes",
+              "-o",
+              "StrictHostKeyChecking=accept-new",
+              "-o",
+              shell_quote("UserKnownHostsFile=" <> known)
+            ],
+            " "
+          )
+
+        [{"GIT_SSH_COMMAND", command}]
+    end
+  end
+
+  @doc """
+  What a sandbox shows of the user's SSH setup, from the launch's variables (`lookup`):
+  the SSH agent's socket (`SSH_AUTH_SOCK`), so a push can sign with the user's keys
+  without the sandbox seeing them, and the user's known_hosts, read-only. Never the
+  private keys or the ssh config. Each nil when missing.
+  """
+  @spec ssh((String.t() -> String.t() | nil)) :: %{
+          agent: String.t() | nil,
+          known_hosts: String.t() | nil
+        }
+  def ssh(lookup) do
+    agent = lookup.("SSH_AUTH_SOCK")
+    home = lookup.("HOME") || HalC2.Paths.user_home()
+    known = Path.join([home, ".ssh", "known_hosts"])
+
+    %{
+      agent: if(agent && socket?(agent), do: Path.expand(agent)),
+      # ssh splits the files it is given on whitespace.
+      known_hosts: if(File.regular?(known) and not (known =~ ~r/\s/), do: known)
+    }
+  end
+
+  defp socket?(path) do
+    match?({:ok, %File.Stat{type: :other}}, File.stat(path)) and String.starts_with?(path, "/")
+  end
+
+  defp shell_quote(text), do: "'" <> String.replace(text, "'", ~S('"'"')) <> "'"
 
   # A temp folder the sandbox hides (one under the home folder, say) would leave the
   # agent nowhere to write: the private /tmp takes its place.
