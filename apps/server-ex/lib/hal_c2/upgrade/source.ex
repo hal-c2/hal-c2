@@ -273,14 +273,12 @@ defmodule HalC2.Upgrade.Source do
 
     erts = if opts[:version], do: manifest["erts"] || start_erts, else: start_erts
 
-    lib =
-      case {opts[:lib], listed(root, version, manifest)} do
-        {:listed, apps} when apps != nil ->
-          for {name, vsn} <- apps, do: Path.join("lib", "#{name}-#{vsn}")
+    apps = if opts[:lib] == :listed, do: listed(root, version, manifest)
 
-        _ ->
-          ["lib"]
-      end
+    lib =
+      if apps,
+        do: for({name, vsn} <- apps, do: Path.join("lib", "#{name}-#{vsn}")),
+        else: ["lib"]
 
     files =
       for entry <- ["bin" | lib] ++ [Path.join("releases", version), "erts-#{erts}"],
