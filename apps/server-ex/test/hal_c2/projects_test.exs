@@ -256,6 +256,28 @@ defmodule HalC2.ProjectsTest do
     refute Projects.trusted?(trusted)
   end
 
+  # Regression (#1965): a lookup that fails is unknown, which a live session reads as
+  # the trust it launched with and anything starting now reads as untrusted.
+  test "a trust lookup that fails is unknown, not untrusted", %{tmp_dir: dir} do
+    {:ok, _} =
+      Projects.mutate(
+        %{"type" => "project.create", "projectId" => "p1", "workspaceRoot" => dir},
+        trusted: true
+      )
+
+    assert Projects.trust("p1") == true
+    assert Projects.trust("missing") == false
+    assert Projects.trusted?("p1", false)
+
+    stop_supervised!(HalC2.Store)
+    assert Projects.trust("p1") == :unknown
+    assert Projects.trust(%{"id" => "p1", "trusted" => true}) == :unknown
+    refute Projects.trusted?("p1")
+    assert Projects.trusted?("p1", true)
+    refute Projects.trusted?("p1", false)
+    refute Projects.trusted?("p1", nil)
+  end
+
   test "browse lists matching folders, hiding dot-folders unless asked", %{tmp_dir: dir} do
     for name <- ~w(alpha alps beta .hidden), do: File.mkdir_p!(Path.join(dir, name))
     File.write!(Path.join(dir, "alpine.txt"), "")

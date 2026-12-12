@@ -448,7 +448,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       |> then(&Map.put(&1, :workers_only, workers_only?(turn, &1.mcp)))
       |> then(&Map.put(&1, :disallowed_tools, disallowed_tools(&1.workers_only, turn)))
       |> Map.put(:instance, Entities.instance(ids))
-      |> Map.put(:trusted, HalC2.Projects.trusted?(turn.project_id))
+      |> Map.put(:trusted, trust(state, turn))
 
     # Where the turn resumes the conversation, until Claude writes (`kept_head/3`).
     turn =
@@ -1975,6 +1975,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp new_conversation(turn), do: %{turn | native_thread_id: nil} |> Map.delete(:head)
+
+  # The trust a turn's launch asks for: a live process keeps its own when the
+  # project's cannot be read (`HalC2.Projects.trusted?/2`); a new one, `start_session/2`,
+  # reads it again and fails closed.
+  defp trust(state, turn),
+    do: HalC2.Projects.trusted?(turn.project_id, if(state.session, do: state.launch[:trusted]))
 
   defp start_session(state, turn) do
     connectors = mcp_connectors(state, turn)
