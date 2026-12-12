@@ -2257,7 +2257,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       openPage(target.id, `page:${target.id}`, blockId ?? null);
       return;
     }
-    if (!space.ready && targetPageId) {
+    if (!target && !space.ready && targetPageId) {
       beforeOpen?.();
       openPage(targetPageId, `page:${targetPageId}`, blockId ?? null);
       return;
