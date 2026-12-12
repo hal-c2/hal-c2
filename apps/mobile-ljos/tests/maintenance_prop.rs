@@ -250,7 +250,6 @@ proptest! {
     }
 }
 
-
 #[test]
 fn server_update_scope_block_gates_server_updates_without_blocking_providers() {
     let mut core = Core::default();
@@ -270,13 +269,8 @@ fn server_update_scope_block_gates_server_updates_without_blocking_providers() {
     assert_eq!(state["updatable"].as_u64(), Some(0));
     assert!(core.updatable(&machines, "0.2.0", true).is_empty());
     assert!(
-        core.start_updates(
-            &machines,
-            &["env-a".into(), "env-b".into()],
-            "0.2.0",
-            true
-        )
-        .is_empty()
+        core.start_updates(&machines, &["env-a".into(), "env-b".into()], "0.2.0", true)
+            .is_empty()
     );
     assert!(core.confirming.is_empty());
     // Each machine reports serverUpdateBlocked while leaving `blocked` empty and providers updatable.

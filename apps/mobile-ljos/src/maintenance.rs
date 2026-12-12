@@ -902,7 +902,11 @@ impl Controller for Maintenance {
                     if let Some(machine) = machines
                         .iter()
                         .find(|m| m.environment_id == environment_id)
-                        .filter(|m| self.core.server_update_blocked(m, self.mc.is_ready()).is_empty())
+                        .filter(|m| {
+                            self.core
+                                .server_update_blocked(m, self.mc.is_ready())
+                                .is_empty()
+                        })
                         .cloned()
                     {
                         self.update_server(engine, &machine);
