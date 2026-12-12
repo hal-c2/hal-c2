@@ -258,4 +258,56 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.surface_step(
+        "only the wikilink outside the code is drawn as a link",
+        |world, _, _| {
+            let brick = crate::brick::Brick::new(
+                world,
+                "import QtQuick\nimport HalC2.Mobile\nSpaceScreen { width: 412; height: 915; view: \"page\" }\n",
+                412.0,
+                915.0,
+            )?;
+            let said = "``[[Roadmap]]`` is how [[Roadmap|the plan]] is linked.";
+            let text_name = format!("spaceBlockText:{said}");
+            let block_name = format!("spaceBlock:{said}");
+            world.wait_for_with(
+                {
+                    let name = text_name.clone();
+                    move |w| brick.find(w, &name).ok().flatten().is_some()
+                },
+                |w| format!("the phone page to show the block; {}", describe(w)),
+            )?;
+            let Some(drawn_item) = brick.find(world, &text_name)? else {
+                fail!("the phone page no longer shows {text_name}");
+            };
+            let Some(block) = brick.find(world, &block_name)? else {
+                fail!("the phone page no longer shows {block_name}");
+            };
+            let drawn = world
+                .engine()
+                .to_js_string(&world.engine().read_by_name(block, "drawnSource"))
+                .to_string();
+            expect!(
+                drawn
+                    == "``[[Roadmap]]`` is how [the plan](hal-c2-space-wiki://Roadmap) is linked.",
+                "the phone block draws {drawn:?}"
+            );
+            let Some(prose) = brick.find_under(world, drawn_item, "markdownProse")? else {
+                fail!("no markdownProse under {text_name}");
+            };
+            let html = world
+                .engine()
+                .to_js_string(&world.engine().read_by_name(prose, "text"))
+                .to_string();
+            expect!(
+                html.contains("href=\"hal-c2-space-wiki://Roadmap\">the plan</a>"),
+                "the wikilink outside code is not drawn as an anchor in {html}"
+            );
+            expect!(
+                !html.contains("href=\"hal-c2-space-wiki://Roadmap\">Roadmap</a>"),
+                "the wikilink inside code was drawn as an anchor in {html}"
+            );
+            Ok(())
+        },
+    );
 }

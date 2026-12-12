@@ -93,15 +93,20 @@ Item {
     function openLink(targetPageId, targetTitle) {
         forceActiveFocus();
         const id = targetPageId ?? "";
+        const title = (targetTitle ?? "").trim();
         pageExpected = true;
         Shell.dispatch("space.openLink", {
             targetPageId: id,
-            targetTitle: targetTitle ?? ""
+            targetTitle: title
         });
         pageExpected = false;
         // A live link to the page already selected leaves `pageId` unchanged, so
-        // `onPageIdChanged` does not run; leave the links sheet for the page.
-        if (id !== "" && id === Spaces.pageId && Spaces.page.trashed !== true && view !== "page") {
+        // `onPageIdChanged` does not run; leave the links or version view for the page.
+        const currentTitle = (Spaces.page.title ?? "").trim() || "Untitled";
+        const samePage = Spaces.pageId !== "" && Spaces.page.trashed !== true
+            && ((id !== "" && id === Spaces.pageId)
+                || (id === "" && title !== "" && title.toLowerCase() === currentTitle.toLowerCase()));
+        if (samePage && view !== "page") {
             openedSpaceId = Spaces.spaceId;
             openedPageId = Spaces.pageId;
             view = "page";
