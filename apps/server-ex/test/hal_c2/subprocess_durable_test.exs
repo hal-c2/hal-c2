@@ -600,6 +600,99 @@ defmodule HalC2.SubprocessDurableTest do
     assert HalC2.Mcp.credentials("t1") == []
   end
 
+  # A program checkpointed with "token", then its dir went read-only and the token was
+  # revoked: the dir took no record of it, and its save still holds the token
+  # (hal-c2/hal-c2#2111).
+  defp revoked_on_a_read_only_disk do
+    dir = program_dir("t1")
+    revoked = Path.join(dir, "revoked")
+
+    on_exit(fn ->
+      File.chmod(dir, 0o755)
+      File.chmod(revoked, 0o644)
+    end)
+
+    caller = %{thread_id: "t1", instance: "claudeAgent", capabilities: MapSet.new(), plugin: nil}
+    :ets.insert(HalC2.Mcp.Credentials, {"token", caller, 0})
+    state = %{thread_id: "t1", buffer: %{}}
+    point = %{dir: dir, offset: 1, channel: %{}, wrote: true}
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+
+    File.write!(revoked, "")
+    File.chmod!(revoked, 0o444)
+    File.chmod!(dir, 0o555)
+    :ok = HalC2.Mcp.revoke("t1")
+    assert [{"token", _, _}] = saved(dir).mcp
+    %{dir: dir, revoked: revoked, state: state, point: point}
+  end
+
+  # The MC stops before the disk is writable again: its stop's save is refused too, and
+  # the next MC remembers nothing of it but what it wrote to its own data.
+  test "a revocation the disk takes no part of is not restored by the next MC" do
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    %{dir: dir, revoked: revoked, state: state, point: point} = revoked_on_a_read_only_disk()
+
+    stop_supervised!(HalC2.Mcp)
+    HalC2.Orchestration.Recovery.leaving(true)
+    Durable.leaving(state, & &1)
+    HalC2.Orchestration.Recovery.leaving(false)
+    stop_supervised!(Durable)
+
+    File.chmod!(dir, 0o755)
+    File.chmod!(revoked, 0o644)
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    Task.await(Task.async(fn -> Durable.restored(state, :conn, nil, saved(dir)) end))
+    assert HalC2.Mcp.credentials("t1") == []
+
+    # Its next save records the revocation on the program's own disk.
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    assert File.read!(revoked) == "token\n"
+    assert saved(dir).mcp == []
+  end
+
+  # What it holds in memory goes with the process: a runtime that crashed and is
+  # restored after that restores no revoked credential either.
+  test "a revocation the disk takes no part of outlives a restart of what remembers it" do
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    %{dir: dir, state: state} = revoked_on_a_read_only_disk()
+
+    stop_supervised!(Durable)
+    start_supervised!(Durable)
+    Task.await(Task.async(fn -> Durable.restored(state, :conn, nil, saved(dir)) end))
+    assert HalC2.Mcp.credentials("t1") == []
+  end
+
+  # Nor can the MC's own data take it: the program ends, and with it what could restore it.
+  test "a revocation nothing can record ends its program" do
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    {:ok, sub} = Subprocess.start(@echo, durable: "t1")
+    dir = sub.durable.dir
+    revoked = Path.join(dir, "revoked")
+    ledger = Path.join(HalC2.Paths.data_dir(), "durable-revoked")
+
+    on_exit(fn ->
+      File.chmod(dir, 0o755)
+      File.chmod(revoked, 0o644)
+      File.chmod(ledger, 0o644)
+    end)
+
+    File.write!(revoked, "")
+    File.chmod!(revoked, 0o444)
+    File.chmod!(dir, 0o555)
+    File.write!(ledger, "")
+    File.chmod!(ledger, 0o444)
+
+    assert {:error, :eacces} = Durable.revoked("t1", ["token"])
+    assert_receive {:subprocess_eof, _}, 10_000
+    refute Durable.attachable?(dir)
+    File.chmod!(dir, 0o755)
+    Subprocess.stop(sub)
+  end
+
   # A runtime that relaunched its program saves for the new one: what the earlier one
   # held may have been rotated away, and is not kept for it.
   test "a program's last save keeps no credential an earlier program held", %{home: home} do

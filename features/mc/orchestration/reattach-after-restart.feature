@@ -7,6 +7,8 @@
 #   apps/server-ex/lib/hal_c2/codex/thread_runtime.ex, apps/server-ex/lib/hal_c2/acp/thread_runtime.ex
 #   apps/server-ex/lib/hal_c2/pi/thread_runtime.ex, apps/server-ex/lib/hal_c2/muse/thread_runtime.ex
 #   https://github.com/hal-c2/hal-c2/issues/254 (a resume beside a program still working)
+#   apps/server-ex/lib/hal_c2/subprocess/durable.ex, https://github.com/hal-c2/hal-c2/issues/2111
+#     (a revocation the program's files refused is kept in the MC's own data)
 #
 # A program started without durability, as every scenario of
 # recovery-and-idle-sessions.feature's is, still dies at the next boot.
@@ -366,6 +368,20 @@ Feature: Reattaching to provider programs after a restart
         | pi          |
         | muse        |
         | acpRegistry |
+
+    # A full or read-only disk refuses the program's record of the revocation; the MC
+    # keeps it in its own data until the program's next save can take it.
+    Scenario: A credential revoked while the program's files could not be written stays revoked
+      Given the MC offers its agents the HAL-C2 MCP server
+      And thread "t1" has a running turn on "codex"
+      And the program of "t1" has saved the credential of its agent
+      And the files of the program of "t1" cannot be written
+      When the credential of "t1" is revoked
+      And the MC dies
+      And the files of the program of "t1" can be written again
+      And the MC restarts
+      Then the provider process of "t1" is the one that was running
+      And a call with that credential is refused with "invalid_mcp_credential"
 
   Rule: Still to come
 
