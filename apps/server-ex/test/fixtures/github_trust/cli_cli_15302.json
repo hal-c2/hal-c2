@@ -1,0 +1,162 @@
+{
+  "data": {
+    "viewer": {
+      "login": "olafura",
+      "id": "MDQ6VXNlcjI5MjY2Mg=="
+    },
+    "repository": {
+      "pullRequest": {
+        "author": {
+          "__typename": "Bot",
+          "login": "dependabot",
+          "id": "MDM6Qm90NDk2OTkzMzM="
+        },
+        "authorAssociation": "CONTRIBUTOR",
+        "isCrossRepository": false,
+        "headRefOid": "157a837d8a92371710947e0d0127353e04c5b7a8",
+        "baseRefName": "trunk",
+        "baseRef": {
+          "target": {
+            "oid": "402901daf95f1035868ff9b3ca73ed4e5a9c9e5c"
+          }
+        },
+        "headRepositoryOwner": {
+          "__typename": "Organization",
+          "login": "cli",
+          "id": "MDEyOk9yZ2FuaXphdGlvbjU5NzA0NzEx"
+        },
+        "commits": {
+          "pageInfo": {
+            "hasNextPage": false
+          },
+          "nodes": [
+            {
+              "commit": {
+                "committer": {
+                  "user": null
+                },
+                "author": {
+                  "user": {
+                    "__typename": "User",
+                    "login": "dependabot[bot]",
+                    "id": "MDM6Qm90NDk2OTkzMzM="
+                  }
+                },
+                "signature": {
+                  "isValid": true,
+                  "wasSignedByGitHub": true,
+                  "signer": {
+                    "__typename": "User",
+                    "login": "web-flow",
+                    "id": "MDQ6VXNlcjE5ODY0NDQ3"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "cli-triage",
+                "id": "BOT_kgDOELvx6A"
+              },
+              "authorAssociation": "NONE",
+              "body": "**Recommendation: Review before merging, Confidence: Medium**",
+              "createdAt": "2026-12-09T14:25:25Z"
+            }
+          ]
+        },
+        "timelineItems": {
+          "pageInfo": {
+            "hasPreviousPage": false
+          },
+          "nodes": [
+            {
+              "__typename": "LabeledEvent",
+              "createdAt": "2026-12-09T14:02:34Z",
+              "actor": {
+                "__typename": "Bot",
+                "login": "dependabot",
+                "id": "MDM6Qm90NDk2OTkzMzM="
+              },
+              "label": {
+                "name": "dependencies"
+              }
+            },
+            {
+              "__typename": "LabeledEvent",
+              "createdAt": "2026-12-09T14:02:34Z",
+              "actor": {
+                "__typename": "Bot",
+                "login": "dependabot",
+                "id": "MDM6Qm90NDk2OTkzMzM="
+              },
+              "label": {
+                "name": "go"
+              }
+            },
+            {
+              "__typename": "ReviewRequestedEvent",
+              "createdAt": "2026-12-09T14:02:34Z",
+              "actor": {
+                "__typename": "Bot",
+                "login": "dependabot",
+                "id": "MDM6Qm90NDk2OTkzMzM="
+              },
+              "requestedReviewer": null
+            },
+            {
+              "__typename": "ReviewRequestedEvent",
+              "createdAt": "2026-12-09T14:02:35Z",
+              "actor": {
+                "__typename": "Bot",
+                "login": "dependabot",
+                "id": "MDM6Qm90NDk2OTkzMzM="
+              },
+              "requestedReviewer": {}
+            },
+            {
+              "__typename": "LabeledEvent",
+              "createdAt": "2026-12-09T14:02:35Z",
+              "actor": {
+                "__typename": "Bot",
+                "login": "dependabot",
+                "id": "MDM6Qm90NDk2OTkzMzM="
+              },
+              "label": {
+                "name": "dependencies"
+              }
+            },
+            {
+              "__typename": "ReviewRequestedEvent",
+              "createdAt": "2026-12-09T14:02:35Z",
+              "actor": {
+                "__typename": "Bot",
+                "login": "dependabot",
+                "id": "MDM6Qm90NDk2OTkzMzM="
+              },
+              "requestedReviewer": {
+                "login": "sergiou87"
+              }
+            },
+            {
+              "__typename": "LabeledEvent",
+              "createdAt": "2026-12-09T14:02:35Z",
+              "actor": {
+                "__typename": "Bot",
+                "login": "dependabot",
+                "id": "MDM6Qm90NDk2OTkzMzM="
+              },
+              "label": {
+                "name": "go"
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
