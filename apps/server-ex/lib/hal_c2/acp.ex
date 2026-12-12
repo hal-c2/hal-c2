@@ -680,10 +680,13 @@ defmodule HalC2.Acp do
     }
   end
 
-  @doc "Reads each enabled agent's version and models from a throwaway session."
-  def load do
+  @doc """
+  Reads each enabled agent's version and models from a throwaway session (all of
+  them by default), without forgetting what an earlier read found meanwhile.
+  """
+  def load(ids \\ instances()) do
     # Apart, so one agent waiting on a sign-in does not hold up the others.
-    instances()
+    ids
     |> Enum.filter(&(enabled?(&1) and ready?(&1)))
     |> Task.async_stream(
       fn id -> read(id, locked(id, fn -> start_read(id) end), :disk) end,
@@ -704,6 +707,16 @@ defmodule HalC2.Acp do
   end
 
   defp loading?(id), do: :persistent_term.get({__MODULE__, id, :loading}, false)
+
+  @doc """
+  Whether the last read of instance `id` failed, for a reason a read again may cure:
+  not a missing sign-in, which waits on the user. (`:loading` stays set once a read
+  is asked for, so it says nothing here; a read again takes a new generation.)
+  """
+  def failed?(id) do
+    :persistent_term.get({__MODULE__, id, :error}, nil) != nil and
+      not :persistent_term.get({__MODULE__, id, :unauthenticated}, false)
+  end
 
   # Starts a read: a new generation, taken under the lock when the read is asked for
   # (not when its task gets to run, so a read asked for earlier cannot overtake a

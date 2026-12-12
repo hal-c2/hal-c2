@@ -10,6 +10,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26358
 #   apps/server-ex/lib/hal_c2/codex/provider.ex (model/list, aliases), apps/server-ex/lib/hal_c2/claude/provider.ex (the models Claude Code lists, else the manifest's Claude catalog)
 #   apps/server-ex/lib/hal_c2/model_manifest.ex (bundled, fetched and cached manifest; policies)
+#   apps/server-ex/lib/hal_c2/model_refresh.ex (model lists read again while the MC runs)
 #   apps/server-ex/lib/hal_c2/acp.ex (models from the model config option, subProvider)
 #   apps/server-ex/lib/hal_c2/settings.ex (textGenerationModelSelection, defaultModelSelection dropped for disabled providers)
 #   apps/server-ex/lib/hal_c2/text_generation.ex (defaults and fallback)
@@ -81,6 +82,33 @@ Feature: Models
   Scenario: An invalid manifest download keeps the last usable manifest
     When the MC downloads a manifest that is not valid
     Then the last usable manifest is kept
+
+  # Boot reads each provider's models once; a model shipped later used to wait for a
+  # restart or a refresh by hand.
+  Scenario: A model a provider ships while the MC runs is offered without a refresh
+    Given Codex lists the model "gpt-6.2-astra"
+    And the MC has checked Codex's models
+    When Codex starts listing the model "gpt-6.3-astra"
+    And the MC's model refresh comes round
+    Then Codex offers the model "gpt-6.3-astra"
+
+  Scenario: A model list a check could not read is read again within minutes
+    Given Codex lists the model "gpt-6.3-astra"
+    And Codex did not answer its model list when the MC checked it
+    When Codex answers its model list again
+    And the MC retries the checks that failed
+    Then Codex offers the model "gpt-6.3-astra"
+
+  Scenario: An agent's model list a check could not read is read again within minutes
+    Given an installed and enabled OpenCode whose model list could not be read
+    When the MC retries the checks that failed
+    Then OpenCode's models are read again and listed
+
+  Scenario: An agent waiting on a sign-in is not read again until the user signs in
+    Given Grok is enabled but not signed in
+    And the MC checks its providers in the background
+    When the MC retries the checks that failed
+    Then Grok is not read again
 
   # Upstream #14152 adds Claude Sonnet 5.5. The bundled manifest does not list it yet.
   @backlog @priority-high

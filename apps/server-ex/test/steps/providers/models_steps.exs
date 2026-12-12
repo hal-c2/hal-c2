@@ -7,6 +7,7 @@ defmodule HalC2.Steps.Providers.Models do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Test.FakeAcp
   alias HalC2.Test.Mc.World
 
   # --- the TUI's pickers (they flatten the MC's provider list, `apps/tui/src/models.ts`) ---
@@ -432,5 +433,56 @@ defmodule HalC2.Steps.Providers.Models do
         provider_label: provider["displayName"] || provider["driver"] || provider["instanceId"]
       }
     end
+  end
+
+  # --- reading the lists again while the MC runs (`HalC2.ModelRefresh`) ------------------
+
+  step "the MC's model refresh comes round", context do
+    start_refresh(context, 200)
+  end
+
+  # The next full read is far off: only the retry can read the list.
+  step "the MC retries the checks that failed", context do
+    start_refresh(context, :timer.minutes(10))
+  end
+
+  step "OpenCode's models are read again and listed", context do
+    assert "opencode" in retried().acp
+    assert [_ | _] = FakeAcp.entry("opencode")["models"]
+    context
+  end
+
+  step "Grok is not read again", context do
+    refute "grok" in retried().acp
+    assert FakeAcp.entry("grok")["auth"]["status"] == "unauthenticated"
+    context
+  end
+
+  # Starts the refresh with a full read every `interval` and a retry 20 ms after,
+  # telling this process of each tick's reads (`:model_refresh_read`) and of each
+  # change to the provider list.
+  defp start_refresh(context, interval) do
+    HalC2.Settings.watch(self())
+    test = self()
+    handler = "model-refresh-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:hal_c2, :model_refresh, :read],
+      fn _event, _measurements, read, _ -> send(test, {:model_refresh_read, read}) end,
+      nil
+    )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    World.put_app_env(:model_refresh_ms, interval)
+    World.put_app_env(:model_refresh_retry_ms, 20)
+    ExUnit.Callbacks.start_supervised!(HalC2.ModelRefresh)
+    context
+  end
+
+  # The first retry tick's reads, once they are done.
+  defp retried do
+    assert_receive {:model_refresh_read, %{action: :retry} = read}, 15_000
+    read
   end
 end
