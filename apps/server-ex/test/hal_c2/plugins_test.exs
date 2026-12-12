@@ -574,6 +574,59 @@ defmodule HalC2.PluginsTest do
     refute_received {:started, _, _}
   end
 
+  # hal-c2/hal-c2#1674: an off package that never ran has no code to check a save with.
+  test "a package is not turned on with settings its code refuses, saved while it was off" do
+    Process.register(self(), :plugins_test)
+
+    code_package("off", "1", [{"worker.ex", worker_source("off", :live)}], [
+      %{"key" => "count", "label" => "Count", "type" => "number", "default" => 1}
+    ])
+
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = save("off", %{"count" => 500})
+
+    assert {:error, %{"_tag" => "PluginSettingsInvalid", "message" => message}} =
+             Plugins.handle("enable", %{"id" => "off", "acceptPermissions" => []})
+
+    assert message =~ "count: too many"
+    refute_received {:started, _, _}
+    assert %{sup: nil} = plugin("off")
+    assert get_in(HalC2.Settings.settings(), ["plugins", "off", "enabled"]) == false
+
+    # Its code now checks a save while it is off, as it does while it runs.
+    assert {:error, %{"_tag" => "PluginSettingsInvalid", "message" => "count: too many"}} =
+             save("off", %{"count" => 600})
+
+    assert stored("off") == %{"count" => 500}
+    assert {:ok, _} = save("off", %{"count" => 5})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "off", "acceptPermissions" => []})
+    assert_receive {:started, _, %{"count" => 5}}
+  end
+
+  test "a plugin does not start on settings its code refuses, written to the settings document" do
+    Process.register(self(), :plugins_test)
+
+    code_package("hand", "1", [{"worker.ex", worker_source("hand", :live)}], [
+      %{"key" => "count", "label" => "Count", "type" => "number", "default" => 1}
+    ])
+
+    {settings, version} = HalC2.Settings.get()
+
+    plugins =
+      Map.put(settings["plugins"] || %{}, "hand", %{
+        "enabled" => true,
+        "granted" => [],
+        "settings" => %{"count" => 500}
+      })
+
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
+    Plugins.handle("rescan", %{})
+
+    refute_received {:started, _, _}
+    assert %{sup: nil, failed: true, last_error: error} = plugin("hand")
+    assert error =~ "count: too many"
+  end
+
   test "a plugin restarted after a crash runs with the settings saved last" do
     pid = enable_worker("live", :live)
     assert {:ok, _} = save("live", %{"count" => 7})
