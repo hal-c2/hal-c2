@@ -110,7 +110,7 @@ defmodule HalC2.GitTest do
     File.write!(git, """
     #!/bin/sh
     touch #{sh(marker)}
-    head -c 600000 /dev/zero > "#{watched}/$PART"
+    head -c 600000 /dev/zero > #{sh(watched)}/"$PART"
     """)
 
     File.chmod!(git, 0o755)
