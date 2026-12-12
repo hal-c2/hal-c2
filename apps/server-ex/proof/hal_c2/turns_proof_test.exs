@@ -94,6 +94,11 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWatch handle_cast {:release, _}" => "release",
       "HalC2.Orchestration.TurnWatch handle_call {:driven?, _}" => "claimed?",
       "HalC2.Orchestration.TurnWatch handle_info {:DOWN, _, :process, _, _}" => ~w(gone abandon),
+      # A runtime stopped with its plugin while the MC runs (HalC2.Plugins' stop/2) is
+      # marked first, and TurnWatch ends its turn as at [crash]: its :shutdown counts
+      # as a crash.
+      "HalC2.Orchestration.TurnWatch.stopping/2" => "crash",
+      "HalC2.Orchestration.TurnWatch handle_call {:stopping, _, _}" => "crash",
       "HalC2.Orchestration.IdleSessions.check/0" => ~w(end-abandoned release-session),
       "HalC2.Orchestration.IdleSessions handle_call :check" => ~w(end-abandoned release-session),
       "HalC2.Orchestration.IdleSessions handle_info :check" => ~w(end-abandoned release-session),
@@ -158,6 +163,7 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
       "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
+      "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",
       "HalC2.Orchestration.TurnWriter.start_failure/2" => "the message a failed start ends with",
       "HalC2.Orchestration.TurnWriter.provider_turn_ended/3" => @unrecorded,
       "HalC2.Orchestration.TurnWatch.unrecorded/3" => @unrecorded,

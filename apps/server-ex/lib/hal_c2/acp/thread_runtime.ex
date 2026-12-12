@@ -1500,7 +1500,7 @@ defmodule HalC2.Acp.ThreadRuntime do
        when conn != nil and sid != nil and agent == turn.ids.driver and mode == turn.runtime_mode do
     if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
          agent_id(agent) == state.agent_id and
-         state.trusted == HalC2.Projects.trusted?(turn[:project_id]),
+         state.trusted == HalC2.Projects.trusted?(turn[:project_id], state.trusted),
        do: {:ok, state},
        else: ensure_session(%{state | session_id: nil}, turn)
   end

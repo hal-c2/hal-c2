@@ -613,11 +613,40 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     # A worker's request goes to the agent that delegated it too, which answers for it
     # (`Delegation.request_opened/2`), apart from this process so it cannot stall it.
+    # Questions nobody could answer are shown to no one, so nobody would close them:
+    # they are dismissed at once instead, which tells the provider no and settles the
+    # request, apart from this process, whose runtime takes the dismissal.
     thread_id = state.thread_id
-    Task.start(fn -> HalC2.Orchestration.Delegation.request_opened(thread_id, request_id) end)
+
+    if unanswerable?(what) do
+      Task.start(fn ->
+        Orchestration.dispatch(%{
+          "type" => "thread.user-input.dismiss",
+          "threadId" => thread_id,
+          "requestId" => request_id
+        })
+      end)
+    else
+      Task.start(fn -> HalC2.Orchestration.Delegation.request_opened(thread_id, request_id) end)
+    end
 
     {state, request_id}
   end
+
+  @doc """
+  Whether a user could answer a question: it offers options, or takes an answer of
+  the user's own (`allowCustomAnswer`, true unless the provider says otherwise). The
+  clients drop a question that is neither, and a request left with none.
+  """
+  def answerable_question?(question) when is_map(question),
+    do: match?([_ | _], question["options"]) or question["allowCustomAnswer"] != false
+
+  def answerable_question?(_question), do: false
+
+  defp unanswerable?({tag, questions}) when tag in [:questions, :async_questions],
+    do: not Enum.any?(List.wrap(questions), &answerable_question?/1)
+
+  defp unanswerable?(_what), do: false
 
   @doc "Records the decision on a prompt and closes its item and node."
   def resolve_request(state, request_id, decision, status \\ "resolved") do

@@ -74,4 +74,47 @@ defmodule HalC2.Flows.StateTest do
     assert byte_size(JSON.encode!(value)) <= 256 * 1024
     assert byte_size(JSON.encode!(value)) > 250 * 1024
   end
+
+  test "two runs of one flow writing different keys at once keep both" do
+    flow_id = HalC2.Environment.uuid4()
+    on_exit(fn -> State.remove(flow_id) end)
+    test = self()
+
+    # Run A reads the kept values and is held before it writes them back.
+    a =
+      spawn_link(fn ->
+        State.write(flow_id, "a", %HalC2.ParkedValue{test: test})
+        send(test, :a_done)
+      end)
+
+    receive do: ({:parked, ^a} -> :ok)
+
+    # Run B then writes its own key. Called into the lock `State.write/3` takes, it
+    # waits there for A, which holds it; with no lock it runs to the end beside A, having
+    # read what A read. Either way what arrives first says B has settled, so A goes on.
+    b =
+      spawn_link(fn ->
+        receive do: (:start -> :ok)
+        State.write(flow_id, "b", 2)
+        send(test, :b_done)
+      end)
+
+    :erlang.trace_pattern({:global, :trans, 3}, true, [:local])
+    on_exit(fn -> :erlang.trace_pattern({:global, :trans, 3}, false, [:local]) end)
+    :erlang.trace(b, true, [:call])
+    send(b, :start)
+
+    settled =
+      receive do
+        {:trace, ^b, :call, {:global, :trans, _}} -> :waiting
+        :b_done -> :done
+      end
+
+    send(a, :go)
+    # Plain receives: B's turn at the lock comes when :global retries it, however long.
+    receive do: (:a_done -> :ok)
+    if settled == :waiting, do: receive(do: (:b_done -> :ok))
+
+    assert State.read(flow_id) == %{"a" => 1, "b" => 2}
+  end
 end

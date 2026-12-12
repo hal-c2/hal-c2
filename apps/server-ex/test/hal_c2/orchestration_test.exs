@@ -414,6 +414,33 @@ defmodule HalC2.OrchestrationTest do
     _ = await_run(thread_id, "interrupted")
   end
 
+  # #2240: turning a provider plugin off stops the runtime driving its turn. The run
+  # fails naming the plugin instead of reading as running for good, the message queued
+  # behind it comes up and fails naming the missing provider, and once the plugin is
+  # back the thread runs again.
+  test "a turn whose provider plugin is turned off fails, and its queue drains" do
+    Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+    on_exit(fn -> Application.delete_env(:hal_c2, :bundled_plugins) end)
+    start_supervised!(HalC2.Orchestration.TurnWatch)
+    start_supervised!(HalC2.Settings)
+    start_supervised!(HalC2.Plugins)
+    _ = :sys.get_state(HalC2.Plugins)
+
+    thread_id = launch("wait for me")
+    await_provider_turn(thread_id)
+    {:ok, _} = send_message(thread_id, "m2", "hello")
+    _ = await_statuses(thread_id, ["running", "queued"])
+
+    {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => "codex"})
+    [running, queued] = thread_id |> await_statuses(["failed", "failed"]) |> runs()
+    assert running["failure"] =~ ~s(provider plugin "Codex" stopped)
+    assert queued["failure"] =~ ~s(provider "codex" is not available)
+
+    {:ok, _} = HalC2.Plugins.handle("enable", %{"id" => "codex"})
+    {:ok, _} = send_message(thread_id, "m3", "hello")
+    _ = await_statuses(thread_id, ["failed", "failed", "completed"])
+  end
+
   # #1233: a run that starts a new conversation lets go of the runtime holding the old
   # one, which would otherwise go on in it, also when that runtime is a bundled plugin's.
   test "a bundled Codex plugin's run in a new conversation starts a new native thread",
@@ -4610,6 +4637,43 @@ defmodule HalC2.OrchestrationTest do
       state = await_run(thread_id, "completed")
       assert [%{"status" => "cancelled"}] = StreamState.list(state, "runtime-request")
       assert Enum.any?(StreamState.list(state, "turn-item"), &(&1["text"] == "denied"))
+    end
+
+    # hal-c2/hal-c2#2264: no client shows a question nothing could answer, so nobody
+    # would close it; the MC does, the way a dismissal does, and the turn goes on.
+    for {instance, told} <- [{"codex", "answered {}"}, {"claudeAgent", "denied"}] do
+      test "#{instance}: a question nothing could answer is closed, and its turn goes on" do
+        thread_id = launch("ask nothing", unquote(instance))
+        state = await_run(thread_id, "completed")
+
+        assert [%{"status" => "cancelled", "kind" => "user_input"} = request] =
+                 StreamState.list(state, "runtime-request")
+
+        refute Map.has_key?(request, "answers")
+
+        assert [%{"status" => "cancelled", "questions" => []}] =
+                 state
+                 |> StreamState.list("turn-item")
+                 |> Enum.filter(&(&1["type"] == "user_input_request"))
+
+        assert StreamState.get(state, "node")[request["nodeId"]]["status"] == "completed"
+        assert Enum.any?(StreamState.list(state, "turn-item"), &(&1["text"] == unquote(told)))
+      end
+    end
+
+    test "a question is answerable with options or with an answer of the user's own" do
+      alias HalC2.Orchestration.TurnWriter
+
+      assert TurnWriter.answerable_question?(%{"options" => [%{"label" => "Red"}]})
+      assert TurnWriter.answerable_question?(%{"options" => []})
+
+      assert TurnWriter.answerable_question?(%{
+               "options" => [%{"label" => "Red"}],
+               "allowCustomAnswer" => false
+             })
+
+      refute TurnWriter.answerable_question?(%{"options" => [], "allowCustomAnswer" => false})
+      refute TurnWriter.answerable_question?(%{"allowCustomAnswer" => false})
     end
 
     test "dismissing Claude's question about compacting a resumed conversation cancels it" do

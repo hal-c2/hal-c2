@@ -859,6 +859,11 @@ for line in sys.stdin:
             {"question": "What should we add?", "header": "Scope", "multiSelect": True,
              "options": [{"label": "Unit tests", "description": ""}, {"label": "Docs", "description": ""}, {"label": "Benchmarks", "description": ""}]}]}}})
         continue
+    # "ask nothing": a question with no text and no options, which no client shows.
+    if text.startswith("ask nothing"):
+        send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
+            {"question": "", "header": "", "multiSelect": False, "options": []}]}}})
+        continue
     if "ask" in text:
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
             {"question": "Which color?", "header": "Color", "multiSelect": False,
