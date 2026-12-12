@@ -1106,8 +1106,9 @@ defmodule HalC2.OrchestrationPropTest do
 
   # --- the model's rules ------------------------------------------------------------
 
-  # The project turned the instance off: no new message names it, and no turn starts
-  # on it, whatever set the turn going (`:provider_off`).
+  # The provider plugin is gone (`plugin(:gone)`): nothing starts on any instance
+  # (`:provider_gone`). The project turned the instance off: no new message names it,
+  # and no turn starts on it, whatever set the turn going (`:provider_off`).
   defp off_refusal(%{gone: true}, _instance), do: {:error, :provider_gone}
   defp off_refusal(%{off: true}, "codex-work"), do: {:error, :provider_off}
   defp off_refusal(_thread, _instance), do: nil
