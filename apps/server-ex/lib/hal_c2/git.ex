@@ -263,17 +263,18 @@ defmodule HalC2.Git do
       catch
         # The caller is stopping (`within/2`): what git started goes first.
         :exit, reason ->
-          Process.exit(guard, :kill)
           stop_run(file)
+          Process.exit(guard, :kill)
           exit(reason)
       end
 
-    Process.exit(guard, :kill)
-
+    # The guard goes last, so a caller killed during the cleanup still has it; its stop
+    # on a run already cleaned up finds nothing to do.
     if match?({:ok, {:ok, _}}, result),
       do: Enum.each([file | claimed(file)], &File.rm/1),
       else: stop_run(file)
 
+    Process.exit(guard, :kill)
     result
   end
 
