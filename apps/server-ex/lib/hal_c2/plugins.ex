@@ -1231,6 +1231,14 @@ defmodule HalC2.Plugins do
     end
   end
 
+  @doc """
+  Tells every running extension granted `threads:create`, which runs agents on provider
+  instances, that another account signed in to provider instance `instance`
+  (`HalC2.ProviderUsageLimits` decides when): `%{"type" => "provider.account",
+  "instanceId"}`. The account itself stays out of it.
+  """
+  def provider_account(instance), do: GenServer.cast(__MODULE__, {:provider_account, instance})
+
   # Runs `fun` in a process under the plugin run `sup`, given the task supervisor the run
   # gains on its first delivery, so stopping or replacing the run ends it: what was
   # handed to a run that is gone, or still waits behind a slow handler, never reaches the
@@ -1688,6 +1696,28 @@ defmodule HalC2.Plugins do
 
   def handle_cast({:forget_flow, flow_id}, state) do
     forget_topics("flow:" <> flow_id)
+    {:noreply, state}
+  end
+
+  def handle_cast({:provider_account, instance}, state) do
+    event = %{"type" => "provider.account", "instanceId" => instance}
+
+    for {id, %{sup: sup, module: module} = plugin} <- state.plugins,
+        sup != nil and "extension" in plugin.kinds,
+        "threads:create" in granted(id),
+        function_exported?(module, :handle_event, 2) do
+      context = %{id: id, settings: settings(plugin)}
+
+      # Starting the delivery asks the run's supervisor, which this process does not wait on.
+      spawn(fn ->
+        deliver(sup, fn _tasks ->
+          with {:error, message} <- safely(fn -> module.handle_event(event, context) end),
+               do:
+                 Logger.warning("plugin #{id} failed handling provider.account: #{text(message)}")
+        end)
+      end)
+    end
+
     {:noreply, state}
   end
 

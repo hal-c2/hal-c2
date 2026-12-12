@@ -4067,6 +4067,46 @@ defmodule HalC2.CodeReviewTest do
     _ = context
   end
 
+  # The pause is the account's that hit the limit (#1686).
+  test "another account signing in to the instance reviews run on ends a usage-limit pause" do
+    review = start_review()
+    reset = DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.to_iso8601()
+
+    :ok =
+      apply(@server, :handle_event, [
+        %{
+          "type" => "turn.finished",
+          "threadId" => review["threadId"],
+          "status" => "failed",
+          "errorClass" => "usage_limit",
+          "error" => "Subscription quota exhausted.",
+          "resetAt" => reset
+        },
+        %{}
+      ])
+
+    settle()
+    assert %{"status" => "queued"} = review()
+    assert GenServer.call(@server, :snapshot)["pausedUntil"]
+
+    # Another instance's account is not the one that hit the limit.
+    apply(@server, :handle_event, [
+      %{"type" => "provider.account", "instanceId" => "claudeAgent"},
+      %{}
+    ])
+
+    settle()
+    assert %{"status" => "queued"} = review()
+    assert GenServer.call(@server, :snapshot)["problem"] =~ "usage limit"
+
+    apply(@server, :handle_event, [%{"type" => "provider.account", "instanceId" => "codex"}, %{}])
+    settle()
+    snapshot = GenServer.call(@server, :snapshot)
+    assert snapshot["pausedUntil"] == nil
+    refute (snapshot["problem"] || "") =~ "usage limit"
+    assert %{"status" => "running"} = review()
+  end
+
   test "a review under way keeps running through a settings save", context do
     review = start_review()
     pid = Process.whereis(@server)

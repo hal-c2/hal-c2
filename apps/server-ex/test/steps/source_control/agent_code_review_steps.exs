@@ -2141,6 +2141,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  # The account a probe of the instance reviews run on saw; plugins hear of another one
+  # through the host (`HalC2.Plugins.provider_account/1`).
+  step "the agent's provider is signed in as {string}", %{args: [email]} = context do
+    signed_in(context, email)
+  end
+
+  step "the agent's provider is signed in as {string} instead", %{args: [email]} = context do
+    signed_in(context, email)
+  end
+
   step "the review of \#{int} waits in the queue", %{args: [number]} = context do
     await_review!(context, number, &(&1["status"] == "queued"))
   end
@@ -3577,6 +3587,15 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   # Saves `patch` over the plugin's settings; the running plugin takes them.
+  defp signed_in(context, email) do
+    Mc.ensure(HalC2.ProviderUsageLimits)
+    # The boot probe, which records the fake CLI's own account, has finished.
+    :ok = HalC2.ProviderUsageLimits.refresh([])
+    HalC2.ProviderUsageLimits.remember_account("codex", %{"type" => "chatgpt", "email" => email})
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    context
+  end
+
   defp save(context, patch) do
     {_, context} =
       World.call!(context, "plugins.saveSettings", %{"id" => @id, "settings" => patch})
