@@ -592,6 +592,8 @@ Feature: Clustering one person's machines
     When the user removes the saved environment "Studio"
     Then both of Studio's threads are still listed
     And the open thread "t-plans" is followed through the app's MC
+    When a message arrives on the open thread "t-plans" through the app's MC
+    Then the open timeline shows the message
     When one of Studio's threads changes through the app's MC
     Then both of Studio's threads are still listed
 

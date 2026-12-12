@@ -328,6 +328,26 @@ pub fn register(steps: &mut Steps) {
             })
         },
     );
+    // The stream the app's MC answered after the removal carries the
+    // thread's next change to the open timeline.
+    steps.step(
+        &format!("a message arrives on the open thread {Q} through the app's MC"),
+        |world, c, _| {
+            world.mc.part::<crate::steps::stream::FakeStreams>().thread = c[0].clone();
+            crate::steps::stream::start_running(world).map(|_| ())
+        },
+    );
+    steps.step("the open timeline shows the message", |world, _, _| {
+        world.wait_for_with(
+            |w| crate::steps::stream::row_count(w).is_ok_and(|n| n > 0),
+            |w| {
+                format!(
+                    "the open timeline to show the message; {}",
+                    crate::steps::stream::describe(w)
+                )
+            },
+        )
+    });
     steps.step(
         "both of Studio's threads are still listed",
         |world, _, _| both_studio_threads_listed(world),

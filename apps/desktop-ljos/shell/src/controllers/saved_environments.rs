@@ -205,9 +205,12 @@ impl SavedEnvironments {
                 .map(|e| e.id.clone())
                 .collect();
             for id in ids {
-                self.connect_to(engine, &id);
+                self.connect(engine, &id);
             }
         }
+        // Once, after every link is as it will be: a subscription moves
+        // to the link that serves it now, not through the shell's own.
+        self.mc.reroute();
         self.publish(engine);
     }
 
@@ -258,8 +261,16 @@ impl SavedEnvironments {
         self.device = device;
     }
 
-    /// Connects to `id` anew, or says why it cannot.
+    /// Connects to `id` anew, or says why it cannot, and moves what the
+    /// shell held on the link it replaces.
     fn connect_to(&mut self, engine: &Engine, id: &str) {
+        self.connect(engine, id);
+        self.mc.reroute();
+    }
+
+    /// `connect_to` without the reroute: a loop over several reroutes once
+    /// at its end.
+    fn connect(&mut self, engine: &Engine, id: &str) {
         let Some(catalog) = &self.catalog else {
             return;
         };
@@ -300,13 +311,12 @@ impl SavedEnvironments {
             self.blocked.insert(id.to_owned(), error);
             self.disconnect(engine, id, false);
             store::reserve_link(engine, id);
-            return;
         }
-        // What the shell held on the link this one replaces moves to it.
-        self.mc.reroute();
     }
 
     /// Ends the connection to `id`; with `forget`, what it listed goes too.
+    /// What was held on its link moves on only when the caller reroutes
+    /// (once per operation, the store's borrow being over by then).
     fn disconnect(&mut self, engine: &Engine, id: &str, forget: bool) {
         let link = self.links.borrow_mut().remove(id);
         // A blocked one has no link, but the store holds its place.
@@ -314,10 +324,6 @@ impl SavedEnvironments {
         if let Some(link) = link {
             link.mc.close();
         }
-        // What was held on its link moves to the one that serves it now,
-        // or back to the shell's own client: the store's borrow is over,
-        // and the route reads it.
-        self.mc.reroute();
     }
 
     /// A status from the link `generation` of `id`: a renewed credential is
@@ -436,6 +442,7 @@ impl SavedEnvironments {
     /// catalog's copy under the same id cannot delete it.
     pub fn drop_duplicate(&mut self, engine: &Engine, id: &str) {
         self.disconnect(engine, id, false);
+        self.mc.reroute();
         self.blocked.remove(id);
         if let Some(catalog) = &mut self.catalog {
             catalog.forget(id);
@@ -453,8 +460,9 @@ impl SavedEnvironments {
             .map(|environment| environment.id.clone())
             .collect();
         for id in ids {
-            self.connect_to(engine, &id);
+            self.connect(engine, &id);
         }
+        self.mc.reroute();
         self.publish(engine);
     }
 
@@ -466,6 +474,7 @@ impl SavedEnvironments {
             return self.drop_duplicate(engine, id);
         }
         self.disconnect(engine, id, true);
+        self.mc.reroute();
         self.blocked.remove(id);
         if let Some(catalog) = &mut self.catalog {
             catalog.forget(id);
