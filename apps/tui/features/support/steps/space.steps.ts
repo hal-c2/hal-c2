@@ -3867,3 +3867,59 @@ step("the links show {int} dead link in the Space", async (ctx: SpaceWorld, coun
     `${count} dead link(s) in the Space`,
   );
 });
+
+step(
+  "the page {string} has {int} paragraphs and then reads {string}",
+  (ctx: SpaceWorld, title: string, count: number, text: string) => {
+    for (let i = 1; i <= count; i++) {
+      seedBlock(ctx, title, "paragraph", `Paragraph ${i}`);
+    }
+    seedBlock(ctx, title, "paragraph", text);
+  },
+);
+
+step(
+  "elsewhere the block {string} on {string} is deleted",
+  async (ctx: SpaceWorld, text: string, title: string) => {
+    const spaceId = currentSpaceId(ctx);
+    const pid = pageId(ctx, title);
+    const target = mc(ctx)
+      .blocksOf(pid)
+      .find((b) => b.text === text);
+    expect(target).toBeDefined();
+    mc(ctx).run("space.block.delete", { spaceId, blockId: target!.id });
+    await settle(ctx);
+  },
+);
+
+step("the block {string} is in view and marked", async (ctx: SpaceWorld, text: string) => {
+  await waitForSpace(
+    ctx,
+    () =>
+      pane(ctx).view === "page" &&
+      pane(ctx).rows.some(
+        (entry) =>
+          entry.kind === "block" && entry.text.includes(text) && entry.highlighted === true,
+      ),
+    `block ${JSON.stringify(text)} in view and marked`,
+  );
+  expect(
+    pane(ctx).rows.some(
+      (entry) => entry.kind === "block" && entry.text.trim().endsWith("Paragraph 1"),
+    ),
+  ).toBe(false);
+});
+
+step(
+  "the page {string} is open at the top without a marked block",
+  async (ctx: SpaceWorld, title: string) => {
+    await waitForSpace(
+      ctx,
+      () => pane(ctx).view === "page" && pane(ctx).title.endsWith(title),
+      `page ${JSON.stringify(title)} to be open at top`,
+    );
+    const firstBlock = pane(ctx).rows.find((entry) => entry.kind === "block");
+    expect(firstBlock?.text).toContain("Paragraph 1");
+    expect(pane(ctx).rows.some((entry) => entry.highlighted === true)).toBe(false);
+  },
+);

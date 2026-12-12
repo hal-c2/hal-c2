@@ -104,6 +104,20 @@ Feature: Searching a Space and following its links
       And the user opens the search result "Telemetry Overview"
       Then the page "Telemetry Overview" is open
 
+    Scenario: Opening a search hit shows its matching block
+      Given the page "Runbook" has 30 paragraphs and then reads "Unique sentinel block at the bottom."
+      When the user searches the Space for "sentinel"
+      And the user opens the search result "Runbook"
+      Then the page "Runbook" is open
+      And the block "Unique sentinel block at the bottom." is in view and marked
+
+    Scenario: Opening a search hit whose block is gone opens the page at the top
+      Given the page "Runbook" has 30 paragraphs and then reads "Ephemeral sentinel block."
+      When the user searches the Space for "Ephemeral"
+      And elsewhere the block "Ephemeral sentinel block." on "Runbook" is deleted
+      And the user opens the search result "Runbook"
+      Then the page "Runbook" is open at the top without a marked block
+
     Scenario: The user opens the page a wikilink names
       Given the page "Roadmap"
       And the page "Hub" reads "Read [[Roadmap]] first."

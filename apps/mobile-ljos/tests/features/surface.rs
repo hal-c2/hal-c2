@@ -118,3 +118,41 @@ pub fn files_panel(world: &mut World) -> crate::harness::Outcome<Option<crate::b
     }
     Ok(panel(world).map(crate::brick::Brick::over))
 }
+
+/// Opens a Space search hit on the phone: brings up `SpaceScreen` for the
+/// current Space and invokes `SpaceScreen.openPage(pageId, blockId)` (the
+/// exact function `SpacePagesView.qml` calls when a search hit is tapped).
+pub fn open_search_hit(
+    world: &mut World,
+    page_id: &str,
+    block_id: &str,
+) -> crate::harness::Outcome {
+    use crate::phone::PhoneWorld;
+    let space_id = crate::steps::space::with_space(world, |s, _| s.space_id().to_owned())?;
+    if !space_id.is_empty() {
+        phone::space::look(world, &space_id)?;
+    } else {
+        phone::space::open_spaces(world)?;
+    }
+    let screen = PhoneWorld::find(world, "spaceScreen")
+        .ok_or_else(|| crate::harness::Failure("the phone has no spaceScreen".into()))?;
+    let engine = world.engine().clone();
+    let args = if block_id.is_empty() {
+        vec![ljos::prelude::Value::from(page_id)]
+    } else {
+        vec![
+            ljos::prelude::Value::from(page_id),
+            ljos::prelude::Value::from(block_id),
+        ]
+    };
+    engine
+        .invoke_by_name(screen, "openPage", &args)
+        .map_err(|e| crate::harness::Failure(format!("openPage: {e:?}")))?;
+    world.sync()
+}
+
+/// The phone's own Space page view (`SpacePageView` inside `SpaceScreen`).
+pub fn space_page(world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    use crate::phone::PhoneWorld;
+    Ok(PhoneWorld::find(world, "spacePageView").map(crate::brick::Brick::over))
+}

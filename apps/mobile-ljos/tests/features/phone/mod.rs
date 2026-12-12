@@ -24,7 +24,7 @@ mod question;
 mod review;
 pub mod scan;
 mod scrolling;
-mod space;
+pub mod space;
 mod streaming;
 mod tablet;
 mod terminal;

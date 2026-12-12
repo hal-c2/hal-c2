@@ -59,3 +59,39 @@ pub fn show_page(_world: &mut World, _page_id: &str) -> crate::harness::Outcome 
 pub fn files_panel(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
     Ok(None)
 }
+
+/// Opens a Space search hit on the desktop: shows `SpacePage` at a bounded
+/// height so scrolling can be verified, then dispatches `space.selectPage`
+/// with the hit's `blockId` (matching `SpaceSidebar.qml`).
+pub fn open_search_hit(
+    world: &mut World,
+    page_id: &str,
+    block_id: &str,
+) -> crate::harness::Outcome {
+    let has_page = world
+        .part::<crate::brick::Shown>()
+        .0
+        .and_then(|b| b.root(world))
+        .map(|root| world.engine().read_by_name(root, "objectName"))
+        == Some(ljos::prelude::Value::from("spacePage"));
+    if !has_page {
+        crate::brick::Brick::show(
+            world,
+            "import QtQuick\nimport HalC2.Bricks\nSpacePage { width: 900; height: 360 }\n",
+            900.0,
+            360.0,
+        )?;
+    }
+    let mut payload = serde_json::json!({"pageId": page_id});
+    if !block_id.is_empty() {
+        payload["blockId"] = serde_json::json!(block_id);
+    }
+    world.dispatch("space.selectPage", payload)?;
+    world.sync()
+}
+
+/// The Space page view the surface's own screen shows; the desktop's steps
+/// show `SpacePage` as a brick instead.
+pub fn space_page(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    Ok(None)
+}

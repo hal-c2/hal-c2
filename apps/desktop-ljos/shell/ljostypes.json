@@ -3727,6 +3727,30 @@
               "constant": false,
               "group": false,
               "notify": "viewersChanged"
+            },
+            {
+              "name": "revealBlockId",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "revealBlockIdChanged"
+            },
+            {
+              "name": "revealSeq",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "revealSeqChanged"
             }
           ],
           "signals": [],

@@ -26,6 +26,42 @@ ColumnLayout {
     // The kind of block the prompt writes.
     property string newKind: "paragraph"
     readonly property string pageId: Spaces.pageId
+    property string highlightedBlockId: ""
+    property int lastRevealSeq: 0
+
+    Timer {
+        id: highlightTimer
+        interval: 1800
+        repeat: false
+        onTriggered: view.highlightedBlockId = ""
+    }
+
+    function applyReveal() {
+        if (!visible || blocks.height <= 0)
+            return;
+        const seq = Spaces.revealSeq;
+        const blockId = Spaces.revealBlockId;
+        if (seq === 0 || seq === lastRevealSeq || blockId === "")
+            return;
+        const row = Spaces.blocks.indexOf(blockId);
+        if (row < 0)
+            return;
+        lastRevealSeq = seq;
+        highlightedBlockId = blockId;
+        highlightTimer.restart();
+        Qt.callLater(() => {
+            if (Spaces.revealSeq !== seq || Spaces.revealBlockId !== blockId)
+                return;
+            const currentRow = Spaces.blocks.indexOf(blockId);
+            if (currentRow < 0)
+                return;
+            blocks.forceLayout();
+            blocks.positionViewAtIndex(currentRow, ListView.Center);
+        });
+    }
+
+    onVisibleChanged: if (visible) applyReveal()
+    Component.onCompleted: applyReveal()
 
     function keepEditingInView() {
         if (editing !== null)
@@ -95,7 +131,24 @@ ColumnLayout {
             slash.close();
         }
     }
-    onPageIdChanged: newKind = "paragraph"
+    onPageIdChanged: {
+        newKind = "paragraph";
+        highlightedBlockId = "";
+        highlightTimer.stop();
+        blocks.positionViewAtBeginning();
+        applyReveal();
+    }
+
+    Connections {
+        target: Spaces
+        function onRevealSeqChanged() { view.applyReveal(); }
+        function onRevealBlockIdChanged() { view.applyReveal(); }
+    }
+
+    Connections {
+        target: Spaces.blocks
+        function onCountChanged() { view.applyReveal(); }
+    }
 
     // The words the prompt does not send to an agent come back to be written.
     Connections {
@@ -164,7 +217,11 @@ ColumnLayout {
         // keep some around.
         cacheBuffer: 600
         model: Spaces.blocks
-        onHeightChanged: Qt.callLater(view.keepEditingInView)
+        onHeightChanged: {
+            Qt.callLater(view.keepEditingInView);
+            if (height > 0)
+                view.applyReveal();
+        }
 
         header: ColumnLayout {
             width: ListView.view.width
@@ -353,6 +410,7 @@ ColumnLayout {
             width: ListView.view.width
             readOnly: view.trashed
             onScreen: view.visible
+            highlighted: blockRow.blockId === view.highlightedBlockId
             onEditingChanged: {
                 if (editing) {
                     view.editing = blockRow;

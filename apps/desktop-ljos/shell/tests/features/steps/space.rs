@@ -6,7 +6,9 @@ use hal_c2_shell::controller;
 use hal_c2_shell::controllers::navigation::{Navigation, Route};
 use hal_c2_shell::controllers::space::Space;
 use hal_c2_shell::controllers::space::rows::Row;
-use ljos::prelude::Engine;
+use ljos::prelude::{Engine, ObjectId, Value as JsValue};
+
+use crate::brick::{Brick, Shown};
 use serde_json::{Map, Value, json};
 
 use crate::harness::{Failure, Outcome, Q, Steps, show, text};
@@ -2097,6 +2099,76 @@ fn register_rest(steps: &mut Steps) {
             with_space(w, |s, _| s.page_id() == wanted && s.deck_id().is_empty()).unwrap_or(false)
         })
     });
+    steps.step(
+        &format!("the page {Q} has (\\d+) paragraphs and then reads {Q}"),
+        |world, c, _| {
+            let count: usize = c[1]
+                .parse()
+                .map_err(|e| Failure(format!("paragraph count {}: {e}", c[1])))?;
+            for i in 1..=count {
+                given_block(world, &c[0], "paragraph", &format!("Paragraph {i}"), false)?;
+            }
+            given_block(world, &c[0], "paragraph", &c[2], false)
+        },
+    );
+    steps.step(
+        &format!("elsewhere the block {Q} on {Q} is deleted"),
+        |world, c, _| {
+            let page = id_of_page(world, &c[1])?;
+            let space = current(world)?;
+            let stream = fake::stream_of(&space);
+            let target = fake::all(&mut world.mc, &stream, "block")
+                .into_iter()
+                .find(|b| text(&b["pageId"]) == page && text(&b["text"]) == c[0]);
+            let Some(block) = target else {
+                fail!("no block {:?} on {:?}", c[0], c[1]);
+            };
+            given(
+                world,
+                "block.delete",
+                json!({"blockId": text(&block["id"])}),
+            )
+            .map(|_| ())
+        },
+    );
+    steps.step(
+        &format!("the block {Q} is in view and marked"),
+        |world, c, _| {
+            let wanted = c[0].clone();
+            let brick = active_space_page(world)?;
+            let name = format!("spaceBlock:{wanted}");
+            expect_shown(
+                world,
+                &format!("block {wanted:?} to be in view and marked"),
+                move |w| block_in_view_and_marked(w, brick, &name),
+            )
+        },
+    );
+    steps.step(
+        &format!("the page {Q} is open at the top without a marked block"),
+        |world, c, _| {
+            let wanted = id_of_page(world, &c[0])?;
+            expect_shown(world, &format!("the page {} to be open", c[0]), move |w| {
+                with_space(w, |s, _| s.page_id() == wanted && s.deck_id().is_empty())
+                    .unwrap_or(false)
+            })?;
+            let brick = active_space_page(world)?;
+            expect_shown(
+                world,
+                &format!("page {} to be open at top without a marked block", c[0]),
+                move |w| {
+                    let Some(list) = brick.find(w, "spaceBlocks").ok().flatten() else {
+                        return false;
+                    };
+                    let Some(root) = brick.root(w) else {
+                        return false;
+                    };
+                    number_of(w, list, "contentY") <= 1.0
+                        && brick.text_of(w, root, "highlightedBlockId").is_empty()
+                },
+            )
+        },
+    );
     steps.step(&format!("the page {Q} does not open"), |world, c, _| {
         world.sync()?;
         let forbidden = id_of_page(world, &c[0])?;
@@ -2238,6 +2310,59 @@ pub fn space_tick(world: &mut World, said: &str, checked: bool) -> Outcome<bool>
 
 /// The Space side of "the user opens the search result": opens a page from an
 /// active Space search, or returns false when Space search is not active.
+fn number_of(world: &World, item: ObjectId, name: &str) -> f64 {
+    match world.engine().read_by_name(item, name) {
+        JsValue::Real(n) => n,
+        JsValue::Int(n) => n as f64,
+        _ => 0.0,
+    }
+}
+
+fn active_space_page(world: &mut World) -> Outcome<Brick> {
+    if let Some(page) = crate::surface::space_page(world)? {
+        world.part::<Shown>().0 = Some(page);
+        return Ok(page);
+    }
+    if let Some(brick) = world.part::<Shown>().0 {
+        if brick.root(world).is_some() {
+            return Ok(brick);
+        }
+    }
+    Brick::show(
+        world,
+        "import QtQuick\nimport HalC2.Bricks\nSpacePage { width: 900; height: 360 }\n",
+        900.0,
+        360.0,
+    )?;
+    world
+        .part::<Shown>()
+        .0
+        .ok_or_else(|| Failure("no SpacePage brick is shown".into()))
+}
+
+fn block_in_view_and_marked(world: &World, brick: Brick, block_object_name: &str) -> bool {
+    let Some(list) = brick.find(world, "spaceBlocks").ok().flatten() else {
+        return false;
+    };
+    let Some(block) = brick.find(world, block_object_name).ok().flatten() else {
+        return false;
+    };
+    let content_y = number_of(world, list, "contentY");
+    if content_y <= 0.0 || !brick.flag(world, block, "highlighted") {
+        return false;
+    }
+    let Ok((_, list_top)) = brick.at(world, list, 0.5, 0.0) else {
+        return false;
+    };
+    let Ok((_, list_bottom)) = brick.at(world, list, 0.5, 1.0) else {
+        return false;
+    };
+    let Ok((_, block_mid)) = brick.at(world, block, 0.5, 0.5) else {
+        return false;
+    };
+    block_mid >= list_top && block_mid <= list_bottom
+}
+
 pub fn space_opens_search_result(world: &mut World, wanted: &str) -> Outcome<bool> {
     if fake::fake(&mut world.mc).current.is_empty() {
         return Ok(false);
@@ -2250,14 +2375,12 @@ pub fn space_opens_search_result(world: &mut World, wanted: &str) -> Outcome<boo
         s.rows("searchResults")
             .into_iter()
             .find(|row| row_text(row, "title") == wanted)
-            .map(|row| row_text(&row, "pageId"))
-    })?
-    .unwrap_or_default();
-    expect!(!hit.is_empty(), "no search result titled {wanted:?}");
-    act(
-        world,
-        "space.openLink",
-        json!({"targetPageId": hit, "targetTitle": wanted}),
-    )?;
+            .map(|row| (row_text(&row, "pageId"), row_text(&row, "blockId")))
+    })?;
+    let Some((page_id, block_id)) = hit else {
+        fail!("no search result titled {wanted:?}");
+    };
+    expect!(!page_id.is_empty(), "no search result titled {wanted:?}");
+    crate::surface::open_search_hit(world, &page_id, &block_id)?;
     Ok(true)
 }
