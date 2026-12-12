@@ -2433,9 +2433,10 @@ defmodule HalC2.Test.Mc.World do
   @doc """
   Sends `text` to the current thread's agent (stopping a turn it is still working on
   first) and waits for the prompt it raises, e.g. "approve run: npm test" with the fake
-  providers. Returns the context with `:request_id` set to that pending request.
+  providers. Returns the context with `:request_id` set to that pending request, or,
+  with `pending?` false, to the request it raised whatever became of it since.
   """
-  def request_from_agent(context, text) do
+  def request_from_agent(context, text, pending? \\ true) do
     title = current(context)
     running = Enum.find(runs(context, title), &(&1["status"] == "running"))
 
@@ -2459,7 +2460,7 @@ defmodule HalC2.Test.Mc.World do
 
     pending =
       &Enum.find(HalC2.StreamState.list(&1, "runtime-request"), fn r ->
-        r["status"] == "pending" and r["id"] not in known
+        (r["status"] == "pending" or not pending?) and r["id"] not in known
       end)
 
     state = await_thread(context, title, pending)
