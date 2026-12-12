@@ -4612,6 +4612,43 @@ defmodule HalC2.OrchestrationTest do
       assert Enum.any?(StreamState.list(state, "turn-item"), &(&1["text"] == "denied"))
     end
 
+    # hal-c2/hal-c2#2264: no client shows a question nothing could answer, so nobody
+    # would close it; the MC does, the way a dismissal does, and the turn goes on.
+    for {instance, told} <- [{"codex", "answered {}"}, {"claudeAgent", "denied"}] do
+      test "#{instance}: a question nothing could answer is closed, and its turn goes on" do
+        thread_id = launch("ask nothing", unquote(instance))
+        state = await_run(thread_id, "completed")
+
+        assert [%{"status" => "cancelled", "kind" => "user_input"} = request] =
+                 StreamState.list(state, "runtime-request")
+
+        refute Map.has_key?(request, "answers")
+
+        assert [%{"status" => "cancelled", "questions" => []}] =
+                 state
+                 |> StreamState.list("turn-item")
+                 |> Enum.filter(&(&1["type"] == "user_input_request"))
+
+        assert StreamState.get(state, "node")[request["nodeId"]]["status"] == "completed"
+        assert Enum.any?(StreamState.list(state, "turn-item"), &(&1["text"] == unquote(told)))
+      end
+    end
+
+    test "a question is answerable with options or with an answer of the user's own" do
+      alias HalC2.Orchestration.TurnWriter
+
+      assert TurnWriter.answerable_question?(%{"options" => [%{"label" => "Red"}]})
+      assert TurnWriter.answerable_question?(%{"options" => []})
+
+      assert TurnWriter.answerable_question?(%{
+               "options" => [%{"label" => "Red"}],
+               "allowCustomAnswer" => false
+             })
+
+      refute TurnWriter.answerable_question?(%{"options" => [], "allowCustomAnswer" => false})
+      refute TurnWriter.answerable_question?(%{"allowCustomAnswer" => false})
+    end
+
     test "dismissing Claude's question about compacting a resumed conversation cancels it" do
       thread_id = launch("hello", "claudeAgent")
       _ = await_run(thread_id, "completed")

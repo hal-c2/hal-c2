@@ -498,6 +498,31 @@ fn another_client_adding_the_same_id_first_is_told_the_name_is_taken() {
     assert_eq!(page(&hub)["wizard"], Json::Null);
 }
 
+#[test]
+fn opening_the_wizard_again_while_it_saves_keeps_that_save() {
+    let (hub, _dir) = codex_and_claude();
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    hub.dispatch("providerSettings.wizardLabel", json!({"label": "Personal"}));
+    hub.dispatch("providerSettings.wizardSubmit", json!({}));
+    let saving = page(&hub)["wizard"].clone();
+    assert_eq!(saving["saving"], true);
+    let reads = count(&hub, READ);
+    // The wizard in flight stays: no second one to add the same id again.
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    assert_eq!(page(&hub)["wizard"], saving);
+    assert_eq!(count(&hub, READ), reads);
+    accept_write(&hub, 2);
+    assert_eq!(page(&hub)["wizard"], Json::Null);
+    assert!(toasts(&hub).contains(&(
+        "Provider instance added".into(),
+        "Codex instance 'codex_personal' was added.".into()
+    )));
+    // Once it is done the wizard opens afresh.
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    assert_eq!(page(&hub)["wizard"]["saving"], false);
+    assert_eq!(page(&hub)["wizard"]["step"], 0);
+}
+
 // ---- The ACP Registry ------------------------------------------------------
 
 fn registry_agents() -> Json {
@@ -1706,7 +1731,7 @@ proptest! {
                 (_, _) => {
                     // A wizard that saves changes nothing until its write is answered.
                     // Its re-read after a stale write may find the id taken.
-                    if saving && !matches!(step, Step::Open | Step::Write(_) | Step::Read | Step::TheyAdd(_)) {
+                    if saving && !matches!(step, Step::Write(_) | Step::Read | Step::TheyAdd(_)) {
                         prop_assert_eq!(&before, &after, "{:?}", step);
                     }
                     if saving && after["saving"] != true && matches!(step, Step::Read | Step::TheyAdd(_)) {

@@ -907,6 +907,7 @@ impl Settings {
                 changes.push();
             }
         })
+        .inspect_err(|error| eprintln!("[settings] cannot watch {}: {error}", path.display()))
         .ok();
         let mut s = self.0.state.borrow_mut();
         s.device_watcher = watcher;
@@ -1385,11 +1386,14 @@ fn watch_paths(s: &mut State) {
     };
     if let Some(dir) = path.parent()
         && dir.is_dir()
+        && let Err(error) = watcher.watch(dir, RecursiveMode::NonRecursive)
     {
-        let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
+        eprintln!("[settings] cannot watch {}: {error}", dir.display());
     }
-    if path.exists() {
-        let _ = watcher.watch(&path, RecursiveMode::NonRecursive);
+    if path.exists()
+        && let Err(error) = watcher.watch(&path, RecursiveMode::NonRecursive)
+    {
+        eprintln!("[settings] cannot watch {}: {error}", path.display());
     }
 }
 
