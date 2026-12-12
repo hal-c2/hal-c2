@@ -205,10 +205,10 @@ pub fn close_terminal(mc: &mut FakeMc, thread_id: &str, terminal_id: &str) {
     send_terminal(mc, &key, &json!({"type": "closed"}));
     // A new process counts from nothing, and owes nothing.
     for id in mc.subscribers("terminal") {
-        if terminal_key(&mc.shape_of(id)["input"]) == key {
-            if let Some(window) = mc.part::<FakeTerminals>().windows.get_mut(&id) {
-                *window = Window::default();
-            }
+        if terminal_key(&mc.shape_of(id)["input"]) == key
+            && let Some(window) = mc.part::<FakeTerminals>().windows.get_mut(&id)
+        {
+            *window = Window::default();
         }
     }
     let remove = json!({"type": "remove", "threadId": thread_id, "terminalId": terminal_id});

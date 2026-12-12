@@ -192,10 +192,7 @@ fn at_minute(n: u32) -> String {
 fn visible_text_item(world: &World, wanted: &str) -> Option<ObjectId> {
     world.find_where(|engine, item| {
         matches!(engine.read_by_name(item, "visible"), Value::Bool(true))
-            && engine
-                .to_js_string(&engine.read_by_name(item, "text"))
-                .to_string()
-                == wanted
+            && engine.to_js_string(&engine.read_by_name(item, "text")) == wanted
     })
 }
 

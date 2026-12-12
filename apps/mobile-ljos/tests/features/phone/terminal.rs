@@ -194,10 +194,7 @@ fn ensure_thread(world: &mut World) -> Outcome {
 /// The terminal item the phone draws for the active terminal.
 fn terminal_item(world: &World) -> Option<ObjectId> {
     let is_terminal = |engine: &ljos::prelude::Engine, item: ObjectId| {
-        engine
-            .to_js_string(&engine.read_by_name(item, "objectName"))
-            .to_string()
-            == "HalC2Terminal"
+        engine.to_js_string(&engine.read_by_name(item, "objectName")) == "HalC2Terminal"
             && matches!(engine.read_by_name(item, "visible"), Value::Bool(true))
     };
     match world.find(&format!("terminalCell-{}", active_terminal(world))) {
@@ -2738,10 +2735,7 @@ fn register_selecting(steps: &mut Steps) {
         // The selection's own Copy, not the terminal menu's (closed) one.
         let menu = world.item("terminalSelectionMenu")?;
         let Some(copy) = world.find_under(menu, |engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "objectName"))
-                .to_string()
-                == "terminalCopy"
+            engine.to_js_string(&engine.read_by_name(item, "objectName")) == "terminalCopy"
         }) else {
             fail!(
                 "the selection menu has no Copy; the screen says: {}",

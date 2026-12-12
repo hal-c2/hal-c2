@@ -1037,7 +1037,7 @@ fn side_by_side(world: &mut World, left: &str, right: &str) -> Outcome {
             let stage = at(&panel, "stage");
             text(&stage["layout"]) == "columns" && stage["panes"] == json!([left_tab, right_tab])
         },
-        |w| show(&at(&w.state("panel"), "stage")),
+        |w| show(at(&w.state("panel"), "stage")),
     )
 }
 
@@ -4694,7 +4694,7 @@ fn register_tools(steps: &mut Steps) {
                     let stage = at(&state, "stage");
                     text(&stage["layout"]) == "columns" && stage["panes"] == wanted
                 },
-                |w| show(&at(&w.state("panel"), "stage")),
+                |w| show(at(&w.state("panel"), "stage")),
             )
         },
     );
@@ -4731,7 +4731,7 @@ fn register_tools(steps: &mut Steps) {
                         .as_array()
                         .is_some_and(|panes| panes.iter().any(|p| text(p) == tab))
                 },
-                |w| show(&at(&w.state("panel"), "stage")),
+                |w| show(at(&w.state("panel"), "stage")),
             )
         },
     );
@@ -5360,7 +5360,7 @@ fn register_tools(steps: &mut Steps) {
         .unwrap_or(0);
         let got = match rotation {
             QmlValue::Real(v) => v as i32,
-            QmlValue::Int(v) => v as i32,
+            QmlValue::Int(v) => v,
             _ => 0,
         };
         expect!(got == wanted, "{}", describe(world));
