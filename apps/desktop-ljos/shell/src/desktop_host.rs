@@ -9,6 +9,10 @@
 //!
 //! What the launch learns arrives on its worker thread; `events` is
 //! meant to post it to the shell's inbox, not to touch the engine.
+//! Each [`Told`] carries the run that told it, and the shell hands
+//! it to [`DesktopHost::heard`] on its own thread (the thread that
+//! calls `start` and `stop`), which drops one a later `start` or
+//! `stop` has superseded while it sat in the inbox.
 //!
 //! The lifecycle is one generation token under one lock
 //! ([`Lifecycle`]): `start` and `stop` each take a new generation,
@@ -42,7 +46,15 @@ pub enum Event {
     Failed(String),
 }
 
-type Events = Arc<dyn Fn(Event) + Send + Sync>;
+/// An [`Event`] as it travels to the shell: tagged with the run
+/// (generation) that told it, for [`DesktopHost::heard`] to check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    generation: u64,
+    event: Event,
+}
+
+type Events = Arc<dyn Fn(Told) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -250,13 +262,28 @@ pub struct DesktopHost {
 }
 
 impl DesktopHost {
-    pub fn new(options: Options, events: impl Fn(Event) + Send + Sync + 'static) -> DesktopHost {
+    pub fn new(options: Options, events: impl Fn(Told) + Send + Sync + 'static) -> DesktopHost {
         DesktopHost {
             options,
             events: Arc::new(events),
             shared: Arc::new((Mutex::new(Lifecycle::default()), Condvar::new())),
             started_pgid: Arc::default(),
         }
+    }
+
+    /// What the shell is to act on of what a run told it: the event,
+    /// if its run is still the current one. Called on the thread
+    /// that calls [`Self::start`] and [`Self::stop`], so no new run
+    /// can begin between this check and the shell acting on it; a
+    /// run superseded after the worker's own check (#1830) is
+    /// dropped here.
+    pub fn heard(&self, told: Told) -> Option<Event> {
+        self.shared
+            .0
+            .lock()
+            .unwrap()
+            .may_publish(told.generation)
+            .then_some(told.event)
     }
 
     /// Finds or starts the MC. A launch that cannot give the shell
@@ -388,13 +415,14 @@ impl DesktopHost {
 /// Tells the shell, if this generation may still speak: the check
 /// under the lock, the callback outside it, and a `Ready`
 /// recorded under the lock again (and only if still current).
-/// Whether the telling stands.
+/// Whether the telling stands. A run superseded between the check
+/// and the shell's receipt is dropped by [`DesktopHost::heard`].
 fn publish(shared: &Shared, events: &Events, generation: u64, event: Event) -> bool {
     if !shared.0.lock().unwrap().may_publish(generation) {
         return false;
     }
     let ready = matches!(event, Event::Ready { .. });
-    events(event);
+    events(Told { generation, event });
     if ready {
         shared.0.lock().unwrap().publish_ready(generation)
     } else {
@@ -506,14 +534,17 @@ fn watch_loop(generation: u64, shared: &Shared, events: &Events) {
         if !shared.0.lock().unwrap().watch_may_report(generation) {
             return;
         }
-        events(Event::Failed(format!(
-            "The MC exited (code {code}, {}). Restart HAL-C2 to reconnect.",
-            if status.code().is_some() {
-                "normal exit"
-            } else {
-                "crashed"
-            }
-        )));
+        events(Told {
+            generation,
+            event: Event::Failed(format!(
+                "The MC exited (code {code}, {}). Restart HAL-C2 to reconnect.",
+                if status.code().is_some() {
+                    "normal exit"
+                } else {
+                    "crashed"
+                }
+            )),
+        });
         return;
     }
 }
@@ -693,8 +724,8 @@ mod tests {
                 arguments,
                 live: Some(live),
             },
-            move |event| {
-                let _ = sent.send(event);
+            move |told: Told| {
+                let _ = sent.send(told.event);
             },
         );
         (host, heard)
@@ -765,6 +796,45 @@ mod tests {
         // nothing more.
         host.stop();
         assert!(heard.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn a_superseded_runs_event_is_not_heard() {
+        // #1830: run A's worker passes its check and is held right
+        // before its send; a new start begins run B; then A's
+        // event reaches the shell, which must drop it and act on
+        // B's alone.
+        let temp = tempfile::tempdir().unwrap();
+        let (at_send, held) = mpsc::channel::<()>();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(Some(released));
+        let (sent, inbox) = mpsc::channel::<Told>();
+        let host = DesktopHost::new(
+            Options {
+                arguments: vec!["--frobnicate".into()],
+                live: Some(live_in(&temp, vec![])),
+            },
+            move |told: Told| {
+                // Only the first telling (run A's) is held.
+                if let Some(released) = released.lock().unwrap().take() {
+                    at_send.send(()).unwrap();
+                    released.recv().unwrap();
+                }
+                let _ = sent.send(told);
+            },
+        );
+        host.start();
+        held.recv_timeout(Duration::from_secs(5)).unwrap();
+        host.start();
+        release.send(()).unwrap();
+        let failure = Event::Failed("Unknown desktop host argument: --frobnicate".into());
+        let mut tolds = vec![
+            inbox.recv_timeout(Duration::from_secs(5)).unwrap(),
+            inbox.recv_timeout(Duration::from_secs(5)).unwrap(),
+        ];
+        tolds.sort_by_key(|told| told.generation);
+        let heard: Vec<_> = tolds.into_iter().map(|told| host.heard(told)).collect();
+        assert_eq!(heard, vec![None, Some(failure)]);
     }
 
     #[cfg(unix)]
@@ -910,8 +980,8 @@ mod tests {
             state.owned.push(mc);
         }
         let (sent, heard) = mpsc::channel();
-        let events: Events = Arc::new(move |event| {
-            let _ = sent.send(event);
+        let events: Events = Arc::new(move |told: Told| {
+            let _ = sent.send(told.event);
         });
         let watching = shared.clone();
         let watch_events = events.clone();
@@ -1077,6 +1147,8 @@ mod tests {
             PublishCurrent,
             PublishStale,
             ExitOldest,
+            Tell,
+            HearOldest,
         }
 
         fn action() -> impl Strategy<Value = Action> {
@@ -1094,6 +1166,8 @@ mod tests {
                 Just(Action::PublishCurrent),
                 Just(Action::PublishStale),
                 Just(Action::ExitOldest),
+                Just(Action::Tell),
+                Just(Action::HearOldest),
             ]
         }
 
@@ -1130,6 +1204,12 @@ mod tests {
                 // after the stop finishes.
                 let mut queued_start = false;
                 let mut queued_stop = false;
+                // The run the shell may act on (the last started,
+                // until a stop), and the tellings sitting in its
+                // inbox: each passed its worker's check, then waits
+                // for the shell while starts and stops go on.
+                let mut run: Option<u64> = None;
+                let mut inbox: Vec<u64> = Vec::new();
                 for action in actions {
                     let current = life.generation;
                     match action {
@@ -1138,7 +1218,8 @@ mod tests {
                                 prop_assert!(life.begin_start().is_none());
                                 queued_start = true;
                             } else {
-                                prop_assert!(life.begin_start().is_some());
+                                run = life.begin_start();
+                                prop_assert!(run.is_some());
                             }
                         }
                         Action::StopBegin => {
@@ -1149,6 +1230,7 @@ mod tests {
                                 stopped_through = stopped_through.max(life.generation);
                                 let (owned, pending) = life.begin_stop().unwrap();
                                 stopping = Some((life.generation, owned, pending));
+                                run = None;
                             }
                         }
                         Action::StopFinish => {
@@ -1192,9 +1274,11 @@ mod tests {
                                         stopped_through.max(life.generation);
                                     let (owned, pending) = life.begin_stop().unwrap();
                                     stopping = Some((life.generation, owned, pending));
+                                    run = None;
                                 } else if queued_start {
                                     queued_start = false;
-                                    prop_assert!(life.begin_start().is_some());
+                                    run = life.begin_start();
+                                    prop_assert!(run.is_some());
                                 }
                             }
                         }
@@ -1292,6 +1376,30 @@ mod tests {
                                 let before = life.ready_generation;
                                 prop_assert!(!life.publish_ready(current - 1));
                                 prop_assert_eq!(life.ready_generation, before);
+                            }
+                        }
+                        Action::Tell => {
+                            // A worker's check, passed; its send to
+                            // the inbox lands later, unlocked.
+                            if life.may_publish(current) {
+                                inbox.push(current);
+                            }
+                        }
+                        Action::HearOldest => {
+                            // The shell's receipt, on the thread that
+                            // starts and stops: what it acts on is
+                            // only ever the current run's.
+                            if !inbox.is_empty() {
+                                let generation = inbox.remove(0);
+                                if life.may_publish(generation) {
+                                    prop_assert_eq!(
+                                        Some(generation),
+                                        run,
+                                        "heard generation {} while the run is {:?}",
+                                        generation,
+                                        run
+                                    );
+                                }
                             }
                         }
                         Action::ExitOldest => {
