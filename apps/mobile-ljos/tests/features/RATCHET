@@ -2,6 +2,10 @@
 # `cargo test -p hal_c2_mobile --test features` fails when one of them stops
 # passing; `-- --raise` adds the ones that newly pass. Never remove a line to
 # make a run pass: fix the regression.
+composer/model-and-mode.feature: A new thread says which permissions its first message uses
+composer/model-and-mode.feature: A started thread always names its permissions
+composer/model-and-mode.feature: The phone's back leaves the permissions menu before the model control
+composer/model-and-mode.feature: Typing after choosing a new thread's permissions writes the prompt
 composer/question-answers.feature: A failed answer keeps what the user wrote
 composer/question-answers.feature: A question already being answered cannot be submitted twice
 composer/question-answers.feature: A question can be dismissed without an answer

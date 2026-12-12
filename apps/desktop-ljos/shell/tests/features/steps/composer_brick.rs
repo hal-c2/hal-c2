@@ -1542,6 +1542,9 @@ pub fn register(steps: &mut Steps) {
 
 /// The composer brick, when a step put it on screen.
 fn composer_shown(world: &World) -> Option<Brick> {
+    if let Some(brick) = crate::surface::composer_now(world) {
+        return Some(brick);
+    }
     let brick = world.peek_part::<Shown>()?.0?;
     let root = brick.root(world)?;
     (brick.text_of(world, root, "objectName") == "composerBrick").then_some(brick)
@@ -1561,6 +1564,9 @@ pub fn composer_brick_shown(world: &World) -> bool {
 /// use.
 pub fn composer_brick(world: &mut World) -> Outcome<Brick> {
     if let Some(brick) = composer_shown(world) {
+        return Ok(brick);
+    }
+    if let Some(brick) = crate::surface::composer(world)? {
         return Ok(brick);
     }
     let composer = shown(world);
