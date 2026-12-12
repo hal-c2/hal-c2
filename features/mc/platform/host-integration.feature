@@ -643,6 +643,16 @@ Feature: The MC working with its host machine
     Then git fetches "git@github.com:acme/shop.git" over HTTPS
     And the GitHub CLI answers git's request for a GitHub credential
 
+  # git refuses every command-line config entry when one key has no value (#1814), and
+  # every program the MC starts inherits what the MC's environment holds.
+  @mc
+  Scenario: An MC started with a git config key but not its value still gives git a whole config
+    Given the GitHub CLI on the host is signed in to github.com
+    And the MC was started with a git config key in its environment but not its value
+    When the MC sets up the git it starts
+    Then git fetches "git@github.com:acme/shop.git" over HTTPS
+    And the GitHub CLI answers git's request for a GitHub credential
+
   @mc
   Scenario: Without the GitHub CLI's sign-in git reaches GitHub as configured
     Given the GitHub CLI on the host is not signed in

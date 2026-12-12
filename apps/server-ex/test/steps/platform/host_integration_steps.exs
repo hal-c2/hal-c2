@@ -1065,6 +1065,15 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     context
   end
 
+  # As an MC started from a shell that lost GIT_CONFIG_VALUE_0 but kept the rest (#1814).
+  step "the MC was started with a git config key in its environment but not its value",
+       context do
+    World.put_os_env("GIT_CONFIG_COUNT", "1")
+    World.put_os_env("GIT_CONFIG_KEY_0", "include.path")
+    World.put_os_env("GIT_CONFIG_VALUE_0", nil)
+    context
+  end
+
   # Without waiting for SSH, as the upgrader at boot.
   step "the MC begins setting up the git it starts", context do
     set_up_git(context)
