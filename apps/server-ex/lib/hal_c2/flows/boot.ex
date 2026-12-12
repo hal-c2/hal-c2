@@ -4,6 +4,9 @@ defmodule HalC2.Flows.Boot do
   and after every restart of them: `:settle` fails the runs nothing runs any more, before
   any `HalC2.Flows.Live` starts; `:start` starts the flows that are on. Each then stays,
   idle, so the supervisor takes it again when it restarts the rest.
+
+  The first `:settle` under a supervisor ends runs the MC's last stop cut off, and says
+  so; a later one, runs its restarted children cut off.
   """
 
   use GenServer
@@ -16,7 +19,15 @@ defmodule HalC2.Flows.Boot do
 
   @impl true
   def init(:settle) do
-    HalC2.Flows.fail_cut_off(@restarted)
+    started = {__MODULE__, :started, supervisor()}
+
+    if :persistent_term.get(started, false) do
+      HalC2.Flows.fail_cut_off(@restarted)
+    else
+      HalC2.Flows.fail_cut_off()
+      :persistent_term.put(started, true)
+    end
+
     {:ok, :settle, :hibernate}
   end
 
@@ -34,5 +45,14 @@ defmodule HalC2.Flows.Boot do
     end
 
     {:noreply, step, :hibernate}
+  end
+
+  # One key per run of the supervisor, put once: `$ancestors` names it first, by its
+  # registered name when it has one.
+  defp supervisor do
+    case hd(Process.get(:"$ancestors")) do
+      name when is_atom(name) -> Process.whereis(name)
+      pid -> pid
+    end
   end
 end

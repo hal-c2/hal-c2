@@ -179,6 +179,30 @@ defmodule HalC2.Flows.LiveTest do
     assert is_pid(live(flow_id))
   end
 
+  # Regression: the supervisor's init/1 ended cut-off runs itself. An upgrade in place
+  # calls it again from code_change/3 while the release handler holds the streams
+  # suspended, so the write waited on them until the upgrade timed out, and the MC hung.
+  test "an upgrade in place changes the supervisor's code while the flows' streams are suspended" do
+    {flow_id, a, _b} = two_sources()
+    {:ok, %{"runId" => first}} = Flows.run_now(%{"flowId" => flow_id, "nodeId" => a})
+    held(first)
+
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+    supervisor = Process.whereis(Flows.Supervisor)
+    :ok = :sys.suspend(stream)
+    :ok = :sys.suspend(supervisor)
+
+    try do
+      assert :ok = :sys.change_code(supervisor, Flows.Supervisor, :old, [], @wait)
+    after
+      :sys.resume(supervisor)
+      :sys.resume(stream)
+    end
+
+    assert %{"status" => status} = run(flow_id, first)
+    assert status in ~w(running waiting)
+  end
+
   # Regression (review): a trigger armed as the flow was turned off still started it.
   test "a trigger the flow armed is refused once the flow is off; a run by hand is not" do
     {flow_id, a, _b} = two_sources()
