@@ -202,6 +202,65 @@ defmodule HalC2.McpProjectConfigTest do
     assert sse =~ "sse"
   end
 
+  test "an HTTP server whose URL a session would drop is its error, never loaded",
+       %{root: root} do
+    project(root, true)
+
+    write(
+      root,
+      servers(%{
+        "github" => @github,
+        "typo" => %{"type" => "http", "url" => "mcp.example.test"},
+        "socket" => %{"type" => "http", "url" => "ws://mcp.example.test/mcp"},
+        "later" => %{"type" => "http", "url" => "${BASE:-mcp.example.test}/mcp"}
+      })
+    )
+
+    assert [%{"name" => "github"}] = ProjectConfig.connectors("p1", root)
+
+    assert [%{"state" => "error", "errors" => errors, "servers" => [%{"name" => "github"}]}] =
+             ProjectConfig.status()
+
+    url = "the \"url\" must start with http:// or https://"
+    assert errors == ["socket: #{url}", "typo: #{url}", "later: #{url}"]
+
+    # A variable that expands to a URL a session can take loads the server.
+    assert [%{"name" => "github"}, %{"name" => "later", "url" => "https://docs.test/mcp"}] =
+             ProjectConfig.connectors("p1", root, [{"BASE", "https://docs.test"}])
+             |> Enum.sort_by(& &1["name"])
+  end
+
+  test "a project environment that hangs is a project error, not a hung page",
+       %{root: root, tmp_dir: dir} do
+    project(root, true)
+    {doc, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        Map.put(doc, "projectSettingsOverrides", %{"p1" => %{"projectEnvironment" => "auto"}}),
+        version
+      )
+
+    File.write!(Path.join(root, "mise.toml"), "")
+    mise = Path.join(dir, "slow-mise")
+    File.write!(mise, "#!/bin/sh\nsleep 5\nprintf '{}'\n")
+    File.chmod!(mise, 0o755)
+    Application.put_env(:hal_c2, :project_environment_commands, %{"mise" => mise})
+    Application.put_env(:hal_c2, :mcp_project_status_timeout_ms, 200)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :project_environment_commands)
+      Application.delete_env(:hal_c2, :mcp_project_status_timeout_ms)
+    end)
+
+    write(root, servers(%{"docs" => %{"type" => "http", "url" => "${DOCS_URL}"}}))
+
+    assert [%{"projectId" => "p1", "state" => "error", "errors" => [message]}] =
+             ProjectConfig.status()
+
+    assert message =~ "took too long"
+  end
+
   test "a project without the file is not listed", %{root: root} do
     project(root, true)
     assert ProjectConfig.status() == []

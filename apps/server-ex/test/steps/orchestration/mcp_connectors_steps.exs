@@ -95,6 +95,11 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
     })
   end
 
+  step "project {string} has a .mcp.json with an HTTP server {string} at {string}",
+       %{args: [project, name, url]} = context do
+    project_server(context, project, name, %{"type" => "http", "url" => url})
+  end
+
   step "project {string} has a .mcp.json that is not valid JSON", %{args: [project]} = context do
     File.write!(mcp_json(context, project), "{\"mcpServers\": {")
     context

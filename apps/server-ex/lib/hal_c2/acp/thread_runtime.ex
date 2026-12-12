@@ -1523,7 +1523,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          %{
            state
            | session_id: session_id,
-             announce: mcp_servers(state, turn) != [],
+             announce: announce?(state, turn),
              announced: nil
          }}
       else
@@ -1891,6 +1891,19 @@ defmodule HalC2.Acp.ThreadRuntime do
         HalC2.Mcp.Connectors.for_thread(state.thread_id),
         state.capabilities
       )
+  end
+
+  # Whether `mcp_servers/2` gives the session any server. HAL-C2's own settles it,
+  # so the connectors, and the project environment a `.mcp.json` may load, are read
+  # again only when it is not there.
+  defp announce?(state, turn) do
+    server = HalC2.Mcp.for_agent(state.thread_id, Entities.instance(turn.ids))
+
+    HalC2.Mcp.AcpServers.build(state.capabilities, server).servers != [] or
+      HalC2.Mcp.Connectors.acp(
+        HalC2.Mcp.Connectors.for_thread(state.thread_id),
+        state.capabilities
+      ) != []
   end
 
   # Runs `answer` off the runtime and responds with its result; a dead

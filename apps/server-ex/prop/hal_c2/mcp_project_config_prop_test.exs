@@ -3,14 +3,17 @@ defmodule HalC2.McpProjectConfigPropTest do
   A project's `.mcp.json` (`HalC2.Mcp.ProjectConfig`) against a model of its
   trust, its file and the user's own connector, through the real project stream,
   `HalC2.Settings` and the secret store: trust or distrust the project, write the
-  file (a server, a server named like the user's connector, one asking for the
-  user's secret and the MC's environment, a malformed file) or remove it, add or
+  file (a server, a server named like the user's connector, an HTTP server whose URL
+  is good, has no scheme or is `ws://`, one asking for the user's secret and the MC's
+  environment, a malformed file) or remove it, add or
   remove the user's connector, restart Settings.
 
   Whatever happens: an untrusted project's file gives agents nothing and Settings
   says it is not loaded; the user's connector wins a name clash and Settings says
   so; a `${VAR}` never reads the user's secret or the MC's environment; a
-  malformed file is an error Settings shows, never a crash.
+  malformed file is an error Settings shows, never a crash; every server Settings
+  lists (as loaded or beside an error) is one the agent is given, so a URL a session
+  would drop is an error, never "loaded".
   """
 
   use ExUnit.Case, async: false
@@ -69,7 +72,16 @@ defmodule HalC2.McpProjectConfigPropTest do
   end
 
   defp file,
-    do: oneof([nil, {:server, "lint"}, {:server, "github"}, :asks_for_secrets, :malformed])
+    do:
+      oneof([
+        nil,
+        {:server, "lint"},
+        {:server, "github"},
+        {:http, "docs",
+         oneof(["https://docs.test/mcp", "mcp.example.test", "ws://docs.test/mcp"])},
+        :asks_for_secrets,
+        :malformed
+      ])
 
   def precondition(_state, _call), do: true
 
@@ -90,7 +102,7 @@ defmodule HalC2.McpProjectConfigPropTest do
       Enum.sort(Enum.map(given, &{&1.name, launched(&1)})) == expected_given(state)
 
     status = ProjectConfig.status(projects(), settings)
-    no_secret and given_ok and status_ok(state, status)
+    no_secret and given_ok and listed_given?(status, given) and status_ok(state, status)
   end
 
   def postcondition(_state, _call, _result), do: false
@@ -102,6 +114,7 @@ defmodule HalC2.McpProjectConfigPropTest do
     project =
       case {state.trusted, state.file} do
         {true, {:server, name}} -> [{name, "project-#{name}"}]
+        {true, {:http, name, "https://" <> _ = url}} -> [{name, url}]
         _ -> []
       end
 
@@ -119,6 +132,18 @@ defmodule HalC2.McpProjectConfigPropTest do
 
   defp status_ok(%{file: :asks_for_secrets}, [%{"state" => "error", "servers" => []} = row]),
     do: not (inspect(row) =~ @token)
+
+  # Settings lists a server only when the agent gets it (or the user's of its name).
+  defp listed_given?(status, given) do
+    names = MapSet.new(given, & &1.name)
+    Enum.all?(status, fn row -> Enum.all?(row["servers"], &MapSet.member?(names, &1["name"])) end)
+  end
+
+  defp status_ok(%{file: {:http, name, "https://" <> _}}, status),
+    do: match?([%{"state" => "loaded", "servers" => [%{"name" => ^name}]}], status)
+
+  defp status_ok(%{file: {:http, _name, _url}}, status),
+    do: match?([%{"state" => "error", "errors" => [_], "servers" => []}], status)
 
   defp status_ok(%{file: {:server, name}} = state, status) do
     overridden = if state.user and name == "github", do: "connector"
@@ -160,6 +185,12 @@ defmodule HalC2.McpProjectConfigPropTest do
       "leak" => %{"command" => "leak", "env" => %{"TOKEN" => "${TOKEN}", "HOME" => "${HOME}"}}
     }
 
+    File.write!(path(), JSON.encode!(%{"mcpServers" => servers}))
+    :ok
+  end
+
+  def write({:http, name, url}) do
+    servers = %{name => %{"type" => "http", "url" => url}}
     File.write!(path(), JSON.encode!(%{"mcpServers" => servers}))
     :ok
   end
