@@ -936,7 +936,7 @@ defmodule HalC2Plugins.CodeReview do
   # room. One may have counted a start of its own after a partition took this lock off
   # it. Otherwise the start stays counted here and its review waits: for a machine
   # that did not hear, until it is back, as it could not count the start apart.
-  def handle_call({:told, key, thread_id, told, answers}, _from, state) do
+  def handle_call({:told, key, thread_id, told, answers}, {pid, _tag}, state) do
     others = for %{"result" => rows} <- answers, is_list(rows), row <- rows, do: row
     heard = for %{"result" => rows, "node" => node} <- answers, is_list(rows), do: node
     state = %{state | starts: merge_starts(state.starts, others)}
@@ -956,7 +956,7 @@ defmodule HalC2Plugins.CodeReview do
         before = Enum.reject(state.starts, &(&1["id"] == thread_id))
 
         case over_budget(state.settings, before, review, {apart, map_size(state.machines) + 1}) do
-          nil -> {:reply, :ok, changed(state)}
+          nil -> {:reply, :ok, state |> checking_out(pid) |> changed()}
           {why, until} -> {:reply, :limited, held(state, review, why, until, apart)}
         end
 
@@ -1162,6 +1162,7 @@ defmodule HalC2Plugins.CodeReview do
         # By its thread, as the run may not have said yet whether it is sandboxed,
         # and before Stop returns: a sandbox closed before it is made is never made.
         if is_binary(thread_id), do: Host.close_sandbox(@id, thread_id)
+        stop_checkout(state, thread_id)
         settle(thread_id)
         {:reply, {:ok, review}, state |> put(review) |> pump() |> changed()}
 
@@ -2518,9 +2519,31 @@ defmodule HalC2Plugins.CodeReview do
       settings = state.settings
       pid = spawn_link(fn -> run(review, settings) end)
       timer = Process.send_after(self(), {:start_deadline, thread_id}, @start_ms)
-      state = %{state | runs: Map.put(state.runs, pid, %{review: review, timer: timer})}
+      run = %{review: review, timer: timer, checking_out: false}
+      state = %{state | runs: Map.put(state.runs, pid, run)}
       put(state, review)
     end)
+  end
+
+  # The run `pid` starts here, past its handoff and the review limits: from now it
+  # checks the pull request out on this machine, which Stop ends (`stop_checkout/2`).
+  defp checking_out(state, pid) do
+    case state.runs do
+      %{^pid => run} -> %{state | runs: Map.put(state.runs, pid, %{run | checking_out: true})}
+      _ -> state
+    end
+  end
+
+  # Ends the run of `thread_id` still checking out here, so a stopped review's fetch,
+  # worktree or bundle writes no more: git and what it started go with the run
+  # (`HalC2.Git.run/3`), and its exit clears up what it made (`abandon/1`). A run still
+  # offering its review to another machine is left to see it stopped (`handoff/2`), as
+  # is one that began, which Stop reaches through the server.
+  defp stop_checkout(state, thread_id) do
+    for {pid, %{checking_out: true, review: %{"threadId" => ^thread_id}}} <- state.runs,
+        do: Process.exit(pid, {:shutdown, :stopped})
+
+    :ok
   end
 
   # The run `pid` has begun: its deadline is over, and its exit no longer fails its

@@ -37,7 +37,8 @@ defmodule HalC2.CodeReviewPropTest do
   - a report with nothing to post goes back to the agent as an error, and one posted
     automatically is answered once GitHub has, with how the post went;
   - a review stopped while its checkout is fetched, or once claimed as it reads the
-    pull request, gets no thread and keeps no checkout, nor does one whose thread
+    pull request, gets no thread and keeps no checkout, and its fetch ends with the
+    Stop, nor does one whose thread
     Codex, turned off, refused, and one stopped later keeps
     its thread but not its checkout nor a turn running, and its agent's report is
     refused;
@@ -366,6 +367,11 @@ defmodule HalC2.CodeReviewPropTest do
   # the view was read while that git still showed as held, so the run counted as parked.
   test "a run held at its fetch that exits fails its review" do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :exit]}])
+  end
+
+  # hal-c2/hal-c2#1855: a run stopped at its fetch fetched on to its deadline.
+  test "a run held at its fetch that is stopped ends its fetch" do
+    replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:stop, ["acme/api#2"]}])
   end
 
   # hal-c2/hal-c2#2139: a run killed while the server held its claim was taken for one
@@ -2013,7 +2019,39 @@ defmodule HalC2.CodeReviewPropTest do
 
   def discard(key), do: observe(discarding(key))
 
-  def stop(key), do: observe(call("stop", %{"key" => key}))
+  # A run held at its fetch is ended by the Stop (#1855): it goes, and its held git
+  # with it, rather than fetching on to its deadline. Every run the server still tracks
+  # once the plugin settled is one held at its fetch.
+  def stop(key) do
+    server = Process.whereis(@server)
+
+    {fetching, refs} =
+      with true <- is_pid(server),
+           %{reviews: reviews, runs: runs} <- :sys.get_state(server),
+           thread when is_binary(thread) <- get_in(reviews, [key, "threadId"]) do
+        held = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
+        {held, for({pid, %{review: %{"threadId" => ^thread}}} <- runs, do: Process.monitor(pid))}
+      else
+        _ -> {[], []}
+      end
+
+    reply = call("stop", %{"key" => key})
+
+    for ref <- refs do
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        @settle_ms -> problem("the run of #{key} held at its fetch outlived its Stop")
+      end
+    end
+
+    left = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
+
+    if refs != [] and length(left) > length(fetching) - length(refs),
+      do: problem("the fetch of #{key} outlived its Stop: #{inspect(left)}")
+
+    observe(reply)
+  end
 
   # Starts `key` with its run held at the fetch, then at its read of the pull request
   # once it claimed the commit, stops the review there and lets the read go: Stop

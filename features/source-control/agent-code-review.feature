@@ -18,6 +18,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1774 (a sandboxed review is told it has no submodules)
 #   https://github.com/hal-c2/hal-c2/issues/1797 (an unsandboxed review fetches only the submodules its base branch already reaches)
 #   https://github.com/hal-c2/hal-c2/issues/1800 (the host-side git work around a review is bounded in time and in what it writes)
+#   https://github.com/hal-c2/hal-c2/issues/1855 (Stop ends a review's checkout still under way)
 #   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and trusted comments alone)
 #   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
 #   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
@@ -752,6 +753,17 @@ Feature: Agent code review
       Given a review's checkout here may write no bytes at all
       When the user starts a review of #12
       Then the review of #12 is failed saying "wrote more than 0 bytes"
+
+    # Stop ends a review's checkout still under way, so a stopped review writes no
+    # more of its fetch, worktree or bundle here (#1855).
+    @mc
+    Scenario: Stopping a review whose checkout is still being fetched ends the fetch
+      Given the fetches of a review's checkout wait until they are let go
+      And the user starts a review of #12
+      And the checkout of #12 is being fetched
+      When the user stops the review of #12
+      Then the review of #12 is failed saying "Stopped."
+      And nothing fetches #12 any more
 
   Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 
