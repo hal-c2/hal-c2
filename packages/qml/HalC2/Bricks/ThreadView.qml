@@ -65,25 +65,16 @@ Item {
             external: external === true
         })
 
-    // Web addresses leave the app; anything else is a path in the project.
+    // Web addresses leave the app; the panel reads any other link as the
+    // link's menu does (a file, a settings route, the app's own link).
     function openLink(link, external) {
         if (/^(https?|mailto):/i.test(link)) {
             view.openExternally(link, external);
             return;
         }
-        let path = link.replace(/^file:\/\//i, "");
-        // "src/cart.ts#L12" and "src/cart.ts:12:3" name the file and its line.
-        const line = /#L(\d+)/.exec(path) ?? /:(\d+)(:\d+)?$/.exec(path);
-        path = decodeURIComponent(path.replace(/#.*$/, "").replace(/(:\d+)+$/, ""));
-        if (path.length === 0)
-            return;
-        const options = {
-            tab: "files",
-            path: path
-        };
-        if (line)
-            options.line = Number(line[1]);
-        Shell.dispatch("panel.open", options);
+        Shell.dispatch("thread.followLink", {
+            url: link
+        });
     }
 
     // A reply's changed file opens alone on that reply's turn in the diff;

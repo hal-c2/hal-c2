@@ -370,11 +370,6 @@ Feature: Browsing a thread's files on a phone
     Examples:
       | what          |
       | contents      |
-
-    # The open file offers no way to copy its path.
-    @backlog
-    Examples:
-      | what          |
       | path          |
 
   @backlog @mobile

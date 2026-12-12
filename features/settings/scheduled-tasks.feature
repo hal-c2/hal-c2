@@ -433,10 +433,10 @@ Feature: Scheduled tasks
       Then the task says "<label>"
 
       Examples:
-        | schedule                       | label             |
-        | every 15 minutes               | Every 15 min      |
-        | every 90 seconds               | Every 90 sec      |
-        | at 09:00 on every day          | Daily at 09:00    |
+        | schedule                        | label             |
+        | every 15 minutes                | Every 15 min      |
+        | every 90 seconds                | Every 90 sec      |
+        | at 09:00 on every day           | Daily at 09:00    |
         | at 09:00 from Monday to Friday  | Weekdays at 09:00 |
         | at 18:30 on Saturday and Sunday | Sun, Sat at 18:30 |
 

@@ -212,6 +212,7 @@ mobile/files.feature: Media files open in a native preview [index.html, a web pa
 mobile/files.feature: Media files open in a native preview [shot.png, an image]
 mobile/files.feature: Media files open in a native preview [spec.pdf, a PDF]
 mobile/files.feature: The user copies from a file [contents]
+mobile/files.feature: The user copies from a file [path]
 mobile/files.feature: The user switches how a file is shown [README.md, preview]
 mobile/files.feature: The user switches how a file is shown [README.md, source]
 mobile/files.feature: The user switches how a file is shown [prices.csv, source]
@@ -403,9 +404,11 @@ mobile/tablet-and-hardware-keyboard.feature: A project action on a phone runs in
 mobile/tablet-and-hardware-keyboard.feature: A split tablet keeps the full thread list [1024, 768]
 mobile/tablet-and-hardware-keyboard.feature: A split tablet keeps the full thread list [736, 480]
 mobile/tablet-and-hardware-keyboard.feature: A tablet paired with an empty environment is walked through setting it up
+mobile/tablet-and-hardware-keyboard.feature: A thread chosen in the split sidebar opens over another screen [Settings]
 mobile/tablet-and-hardware-keyboard.feature: A thread chosen in the split sidebar opens over another screen [a new task]
 mobile/tablet-and-hardware-keyboard.feature: A thread's menu opens beside the thread for a finger and for a mouse [holds a finger on]
 mobile/tablet-and-hardware-keyboard.feature: A thread's menu opens beside the thread for a finger and for a mouse [right-clicks]
+mobile/tablet-and-hardware-keyboard.feature: Choosing another thread beside the list swaps the thread without stacking screens
 mobile/tablet-and-hardware-keyboard.feature: Choosing the thread already shown does nothing
 mobile/tablet-and-hardware-keyboard.feature: Cmd and a number jump to a thread in list order on a tablet [1, A]
 mobile/tablet-and-hardware-keyboard.feature: Cmd and a number jump to a thread in list order on a tablet [3, C]
@@ -413,6 +416,8 @@ mobile/tablet-and-hardware-keyboard.feature: Cmd-K opens the command palette on 
 mobile/tablet-and-hardware-keyboard.feature: Cmd-K searches threads on a phone
 mobile/tablet-and-hardware-keyboard.feature: Resizing the window keeps the thread and what the user typed
 mobile/tablet-and-hardware-keyboard.feature: Rotating the tablet keeps the selected thread
+mobile/tablet-and-hardware-keyboard.feature: Settings keeps the split thread list beside it only when there is room [736, 480, hidden]
+mobile/tablet-and-hardware-keyboard.feature: Settings keeps the split thread list beside it only when there is room [960, 600, shown]
 mobile/tablet-and-hardware-keyboard.feature: The command palette is driven by arrows and closed with Escape
 mobile/tablet-and-hardware-keyboard.feature: The layout splits only when the screen is large enough [1024, 768, side by side]
 mobile/tablet-and-hardware-keyboard.feature: The layout splits only when the screen is large enough [390, 844, one at a time]
@@ -846,6 +851,16 @@ timeline/approvals-and-questions.feature: The user answers an approval request [
 timeline/approvals-and-questions.feature: The user answers the agent's question [one answer, "SQLite", "SQLite"]
 timeline/approvals-and-questions.feature: The user answers the agent's question [several answers, "Postgres" and "MySQL", "Postgres" and "MySQL"]
 timeline/approvals-and-questions.feature: The user writes their own answer
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [#install, not a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [/Users/me/shop/src/cart.ts, a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [/etc/hosts, a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [/settings/profile, not a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [C:\work\shop\src\cart.ts, a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [Makefile, a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [file:///work/shop/src/cart.ts#L9, a file link to line 9]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [file://build-box/share/out.log, not a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [https://example.com/cart.ts, not a file link]
+timeline/markdown.feature: A link in a reply is a file only when its destination looks like one [mailto:dev@example.com, not a file link]
 timeline/plans-and-subagents.feature: A background tool with no title stays listed
 timeline/plans-and-subagents.feature: A delegated task's result shows as a notification, not a message of the user's
 timeline/plans-and-subagents.feature: A finished subagent shows its result, a working one its latest progress

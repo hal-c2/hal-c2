@@ -206,12 +206,20 @@ Feature: Tablet layout and hardware keyboards
     Examples:
       | screen     |
       | a new task |
-
-    # On a tablet Settings covers the whole window, thread list included.
-    @backlog
-    Examples:
-      | screen     |
       | Settings   |
+
+  # The thread list stays beside Settings only while the Settings page keeps its rows whole: at
+  # 736 wide, list and Settings sections would leave the page too narrow for its controls.
+  @mobile
+  Scenario Outline: Settings keeps the split thread list beside it only when there is room
+    Given the app window is <width> wide and <height> tall
+    And Settings is open
+    Then the thread list is <list> beside Settings
+
+    Examples:
+      | width | height | list   |
+      | 736   | 480    | hidden |
+      | 960   | 600    | shown  |
 
   # Upstream #21071: sidebar taps did nothing until the app had navigated once.
   @backlog @mobile
@@ -695,7 +703,7 @@ Feature: Tablet layout and hardware keyboards
     And the thread screen does not
 
   # Upstream #21071: in split view a thread or pull request replaces the detail pane with no slide-in.
-  @backlog @mobile
+  @mobile
   Scenario: Choosing another thread beside the list swaps the thread without stacking screens
     Given the layout is split
     And the user is reading "Fix checkout"

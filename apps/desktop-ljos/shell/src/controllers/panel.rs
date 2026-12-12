@@ -128,24 +128,70 @@ fn keep_untimed_pages(engine: &Engine, project: &str) {
     }
 }
 
-/// A conversation link that names a project file rather than an address:
-/// "src/cart.ts", "src/cart.ts#L12" or "src/cart.ts:12:3", as ThreadView's
-/// openLink reads it. None for web, mail and the app's own links.
+/// An in-app settings route written as a link destination: `/settings` or
+/// `/settings/...` (stripping any query or fragment).
+pub fn settings_link(link: &str) -> Option<&str> {
+    let trimmed = link.trim();
+    let path = trimmed.split(['?', '#']).next().unwrap_or("");
+    if path == "/settings" || path.starts_with("/settings/") {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// Whether what follows a `name:` prefix is only a line (and column), with
+/// any fragment after it: `12`, `12:3`, `12#L4`.
+fn position_only(rest: &str) -> bool {
+    static POSITION_ONLY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\d+(:\d+)?(#.*)?$").expect("a pattern"));
+    POSITION_ONLY.is_match(rest)
+}
+
+/// A conversation link that names a local/project file rather than an address:
+/// "src/cart.ts", "src/cart.ts#L12", "src/cart.ts:12:3", "file:///a/b.ts#L9",
+/// or "C:\\work\\a.ts", as ThreadView's openLink reads it. None for web, mail,
+/// app routes (`/settings/...`), non-local `file://host/...` URLs, bare
+/// `#fragment` anchors, and other URI schemes.
 pub fn file_link(link: &str) -> Option<(String, i32)> {
-    static ADDRESS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)^(https?|mailto|hal-c2):").expect("a pattern"));
+    static SCHEME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^([a-z][a-z0-9+.-]*):").expect("a pattern"));
     static ANCHOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#L(\d+)").expect("a pattern"));
     static POSITION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r":(\d+)(:\d+)?$").expect("a pattern"));
     static FRAGMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#.*$").expect("a pattern"));
     static POSITIONS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(:\d+)+$").expect("a pattern"));
-    if ADDRESS.is_match(link) {
+    let link = link.trim();
+    if link.is_empty() || link.starts_with('#') || settings_link(link).is_some() {
         return None;
     }
-    let path = match link.get(..7) {
-        Some(scheme) if scheme.eq_ignore_ascii_case("file://") => &link[7..],
-        _ => link,
+    let path = if let Some(caps) = SCHEME.captures(link) {
+        let scheme = &caps[1];
+        if scheme.eq_ignore_ascii_case("file") {
+            let rest = link
+                .get(..7)
+                .filter(|prefix| prefix.eq_ignore_ascii_case("file://"))
+                .map(|_| &link[7..])?;
+            if rest.starts_with('/') {
+                rest
+            } else if rest
+                .get(..10)
+                .is_some_and(|host| host.eq_ignore_ascii_case("localhost/"))
+            {
+                &rest[9..]
+            } else {
+                return None;
+            }
+        } else if scheme.len() == 1 || position_only(&link[scheme.len() + 1..]) {
+            // A single-letter prefix (`C:\work\cart.ts`) is a Windows drive, and
+            // `cart.ts:12` is a file and its line, not a scheme.
+            link
+        } else {
+            return None;
+        }
+    } else {
+        link
     };
     let line = ANCHOR
         .captures(path)
@@ -789,6 +835,8 @@ impl Controller for RightPanel {
             "panel.open" => self.open(engine, &field("tab"), payload),
             // A web address in the conversation (ThreadView's openLink).
             "thread.openAddress" => self.open_address(engine, &field("url")),
+            // Any other link clicked in the conversation (ThreadView's openLink).
+            "thread.followLink" => self.follow_link(engine, &field("url")),
             // A link clicked in the conversation: a pull request's opens its
             // review, `external` in the browser.
             "thread.openLink" => {
@@ -1874,10 +1922,33 @@ impl RightPanel {
         controller::with::<Navigation, _>(engine, |n, e| n.open(e, route));
     }
 
+    /// A conversation link that is not a web address, read as its menu reads
+    /// it: the app's own links and settings routes open in the app, a file in
+    /// the files, and anything else (`file://host/...`, other schemes) not at
+    /// all.
+    fn follow_link(&mut self, engine: &Engine, url: &str) {
+        let url = url.trim();
+        if let Some(section) = settings_link(url) {
+            let route = Route::Settings(section.to_owned());
+            controller::with::<Navigation, _>(engine, |n, e| n.open(e, route));
+        } else if url.starts_with("hal-c2:") {
+            controller::with::<Navigation, _>(engine, |n, e| {
+                n.open_link(e, url);
+            });
+        } else if let Some((path, line)) = file_link(url) {
+            self.open(engine, "files", &json!({"path": path, "line": line}));
+        }
+    }
+
     /// A dev server on the thread's machine opens through the connected
     /// MC's forward to it (`Previews::open_address`); anything else as it
     /// is.
     pub fn open_address(&mut self, engine: &Engine, url: &str) {
+        if let Some(section) = settings_link(url) {
+            let route = Route::Settings(section.to_owned());
+            controller::with::<Navigation, _>(engine, |n, e| n.open(e, route));
+            return;
+        }
         match self.previews.filter(|_| self.on_thread) {
             Some(previews) => {
                 ThreadPreviews::update(engine, previews, |p| p.open_address(url));
@@ -2563,9 +2634,48 @@ mod tests {
             Some(("src/cart.ts".into(), 12))
         );
         assert_eq!(file_link("FILE:///a%20b.ts:4"), Some(("/a b.ts".into(), 4)));
+        assert_eq!(
+            file_link("file:///work/shop/src/cart.ts#L9"),
+            Some(("/work/shop/src/cart.ts".into(), 9))
+        );
+        assert_eq!(
+            file_link("file://localhost/work/shop/src/cart.ts#L9"),
+            Some(("/work/shop/src/cart.ts".into(), 9))
+        );
+        assert_eq!(
+            file_link("/Users/me/shop/src/cart.ts"),
+            Some(("/Users/me/shop/src/cart.ts".into(), 0))
+        );
+        assert_eq!(file_link("/etc/hosts"), Some(("/etc/hosts".into(), 0)));
+        assert_eq!(file_link("Makefile"), Some(("Makefile".into(), 0)));
+        assert_eq!(file_link("cart.ts:12"), Some(("cart.ts".into(), 12)));
+        assert_eq!(file_link("Makefile:3:1"), Some(("Makefile".into(), 3)));
+        assert_eq!(file_link("cart.ts:x"), None);
+        assert_eq!(
+            file_link(r"C:\work\shop\src\cart.ts"),
+            Some((r"C:\work\shop\src\cart.ts".into(), 0))
+        );
+        assert_eq!(
+            file_link("/settings-extra/foo.ts"),
+            Some(("/settings-extra/foo.ts".into(), 0))
+        );
+        assert_eq!(file_link("file://build-box/share/out.log"), None);
+        assert_eq!(file_link("file://"), None);
+        assert_eq!(file_link("file:relative.ts"), None);
+        assert_eq!(file_link("/settings"), None);
+        assert_eq!(file_link("/settings/profile"), None);
+        assert_eq!(file_link("/settings/profile?tab=1#top"), None);
+        assert_eq!(file_link("#install"), None);
+        assert_eq!(file_link("ftp://example.com/a.ts"), None);
         assert_eq!(file_link("https://example.com/a.ts"), None);
         assert_eq!(file_link("Mailto:me@example.com"), None);
         assert_eq!(file_link("hal-c2://thread/x"), None);
+        assert_eq!(
+            settings_link("/settings/profile?tab=1#top"),
+            Some("/settings/profile")
+        );
+        assert_eq!(settings_link("/settings"), Some("/settings"));
+        assert_eq!(settings_link("/settings-extra/foo.ts"), None);
     }
 
     #[test]

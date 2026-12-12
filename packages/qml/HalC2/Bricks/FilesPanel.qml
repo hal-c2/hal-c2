@@ -27,7 +27,7 @@ Rectangle {
     property bool explorerOpen: true
     // What the file's header takes with all its buttons out: its margins, then each
     // button and the gap before it. The path gives way to them, so it counts for nothing.
-    readonly property real headerFullWidth: Theme.space.sm + Theme.space.xs + [renderButton, editButton, copyButton, openInEditorButton, openPreviewButton, editAsPageButton, wrapButton, fileExplorerToggleButton, closeButton].reduce((sum, button) => sum + (button.wanted ? button.implicitWidth + 4 : 0), 0)
+    readonly property real headerFullWidth: Theme.space.sm + Theme.space.xs + [renderButton, editButton, copyButton, copyPathButton, openInEditorButton, openPreviewButton, editAsPageButton, wrapButton, fileExplorerToggleButton, closeButton].reduce((sum, button) => sum + (button.wanted ? button.implicitWidth + 4 : 0), 0)
     // The text buttons grow with the user's font scale and can outgrow any tab, while
     // the icon buttons cannot, so the text buttons move into a menu when they would
     // not fit. The toggle and Close, the way out of the file, stay on the header.
@@ -39,7 +39,7 @@ Rectangle {
     // never so much that the file's header buttons are collapsed or pushed under it.
     // Reserving the full header keeps widening the tab from ever taking the tree away.
     // A row layout does not shrink a fixed-size column on its own.
-    readonly property real explorerShare: Math.max(0, Math.min(352, width * 0.46, width - 1 - headerFullWidth))
+    readonly property real explorerShare: Math.max(0, Math.min(352, width * 0.46, width - 1 - headerFullWidth - 80))
     // Below this width the tree has no room for a row to be read, so a file that
     // leaves it less is open without the tree rather than beside a sliver of it that
     // still takes focus. A row needs its indent, icon and gap (8 + 13 + 6), about ten
@@ -210,6 +210,23 @@ Rectangle {
                     implicitHeight: 26
                     Accessible.name: qsTr("Copy file contents")
                     onClicked: Shell.dispatch("files.copyContents", {})
+                }
+                ShellButton {
+                    id: copyPathButton
+
+                    readonly property bool wanted: root.fileOpen
+
+                    objectName: "fileCopyPath"
+                    subtle: true
+                    visible: wanted
+                    iconName: "link"
+                    iconSize: 13
+                    iconTint: root.muted
+                    implicitWidth: 26
+                    implicitHeight: 26
+                    toolTip: qsTr("Copy path")
+                    Accessible.name: qsTr("Copy file path")
+                    onClicked: Shell.dispatch("files.copyPath", {path: root.source.openPath})
                 }
                 ShellButton {
                     id: openInEditorButton
