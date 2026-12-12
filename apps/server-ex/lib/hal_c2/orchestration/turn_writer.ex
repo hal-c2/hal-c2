@@ -1185,7 +1185,7 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     observe_finished(state, status)
 
-    Task.start(fn ->
+    HalC2.Streams.Tasks.start(fn ->
       if queue?, do: Orchestration.start_next(thread_id)
       # Notification channels hear about turns nobody was watching end.
       HalC2.Plugins.turn_finished(thread_id, status, failure)
@@ -1195,9 +1195,12 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     # A delegated task reports back to the thread that asked for it, apart from the
     # rest so their failures cannot lose the report.
-    Task.start(fn -> HalC2.Orchestration.Delegation.report(thread_id, ids.run, status) end)
+    HalC2.Streams.Tasks.start(fn ->
+      HalC2.Orchestration.Delegation.report(thread_id, ids.run, status)
+    end)
+
     # So does an agent asked from a page, to the page.
-    Task.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+    HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
 
     :ok
   end

@@ -3,7 +3,8 @@ defmodule HalC2.DelegationPropTest do
   A state machine over one delegated task: how its child thread's runs start, queue,
   end (with an answer or without a word) and are rolled back, the background commands
   a run leaves running and their end, how each end is reported to the caller (at once,
-  late, never, or again, and retried when a thread it reads fails), the checks for a quiet child (Grok's background work ending,
+  late, never, or again, and retried when a thread it reads fails or the stream
+  registry restarts under it), the checks for a quiet child (Grok's background work ending,
   the periodic check), and the MC restarting (`Delegation.reconcile/2` at boot), also
   when the restart interrupts the child's working run and nothing continues it
   (`Recovery`), or ends the background command the child's finished turn waited on, or
@@ -76,6 +77,8 @@ defmodule HalC2.DelegationPropTest do
   @child "child"
   @task "node:subagent:task"
   @ended ~w(completed failed interrupted cancelled)
+  # `HalC2.Streams`'s default restart budget: three in five seconds.
+  @max_crashes 3
 
   property "a delegated task settles once, as and when its child's work ended",
     numtests: HalC2.Prop.numtests(100),
@@ -111,8 +114,10 @@ defmodule HalC2.DelegationPropTest do
   # resumed (`running`) or `discarded`; held: runs whose end is yet to be reported;
   # commands: background commands, %{id, run, open}; monitors: monitors left running
   # unmarked, which never owe; continuing: the run a restart interrupted and asked
-  # the child to continue, while that continuation is unsent.
-  def initial_state, do: %{runs: [], held: [], commands: [], monitors: [], continuing: nil}
+  # the child to continue, while that continuation is unsent; crashes: the stream
+  # registry crashes reports have injected.
+  def initial_state,
+    do: %{runs: [], held: [], commands: [], monitors: [], continuing: nil, crashes: 0}
 
   def command(state) do
     running = for %{status: "running"} = run <- state.runs, do: run.id
@@ -217,7 +222,7 @@ defmodule HalC2.DelegationPropTest do
             {3,
              let(
                [id, s] <- oneof(unreported),
-               do: {:call, __MODULE__, :report, [id, s, busy()]}
+               do: {:call, __MODULE__, :report, [id, s, busy(state)]}
              )}
           ]
         ) ++
@@ -225,7 +230,10 @@ defmodule HalC2.DelegationPropTest do
           do: [],
           else: [
             {1,
-             let([id, s] <- oneof(reported), do: {:call, __MODULE__, :report, [id, s, busy()]})}
+             let(
+               [id, s] <- oneof(reported),
+               do: {:call, __MODULE__, :report, [id, s, busy(state)]}
+             )}
           ]
         ) ++
         if(ended == [], do: [], else: [{2, {:call, __MODULE__, :roll_back, [oneof(ended)]}}])
@@ -244,8 +252,19 @@ defmodule HalC2.DelegationPropTest do
     ])
   end
 
-  # The thread whose check fails once in a report, before or after the task settles.
-  defp busy, do: frequency([{3, nil}, {1, @child}, {1, @parent}])
+  # The thread whose check fails once in a report, before or after the task settles,
+  # alone or with the stream registry restarting under it. `HalC2.Streams` gives up
+  # past `@max_crashes` restarts in five seconds, taking the case's services with it,
+  # so a case crashes the registry at most that often.
+  defp busy(state) do
+    frequency(
+      [{3, nil}, {1, @child}, {1, @parent}] ++
+        if(state.crashes < @max_crashes,
+          do: [{1, {:registry, oneof([@child, @parent])}}],
+          else: []
+        )
+    )
+  end
 
   defp next(state), do: "run-#{length(state.runs) + 1}"
 
@@ -345,8 +364,10 @@ defmodule HalC2.DelegationPropTest do
     if how == :late, do: %{state | held: [id | state.held]}, else: state
   end
 
-  def next_state(state, _result, {:call, _, :report, [id, _, _]}),
-    do: %{state | held: List.delete(state.held, id)}
+  def next_state(state, _result, {:call, _, :report, [id, _, busy]}) do
+    crashes = if match?({:registry, _}, busy), do: state.crashes + 1, else: state.crashes
+    %{state | held: List.delete(state.held, id), crashes: crashes}
+  end
 
   def next_state(state, _result, {:call, _, :roll_back, [id]}),
     do: update(state, id, &%{&1 | status: "rolled_back"})
@@ -909,20 +930,48 @@ defmodule HalC2.DelegationPropTest do
   # The end of run `id`, reported as it ended (`status`), whatever happened to it since.
   # With `busy`, the check of that thread exits the first time, as one restarting
   # under it would: the child's before its task can settle, the caller's (checked once the task ended)
-  # after (`Delegation.report/5` retries).
+  # after (`Delegation.report/5` retries). With `{:registry, thread}` the stream
+  # registry crashes and restarts first. The report runs under `HalC2.Streams.Tasks`,
+  # as the turn writer starts it, and its exit is the receipt that it is done.
   def report(id, status, busy) do
     observe(fn ->
-      Process.put(:busy, busy)
-      assert Delegation.report(@child, id, status, 1, 0) == :ok
-      Process.delete(:busy)
+      test = self()
+
+      # It waits to be watched, so its exit cannot come first and read as `:noproc`.
+      {:ok, reporter} =
+        HalC2.Streams.Tasks.start(fn ->
+          receive do
+            :go -> :ok
+          after
+            30_000 -> exit(:unwatched)
+          end
+
+          Process.put(:busy, busy)
+          send(test, {:reported, self(), Delegation.report(@child, id, status, 1, 0)})
+        end)
+
+      ref = Process.monitor(reporter)
+      send(reporter, :go)
+      assert_receive {:DOWN, ^ref, :process, ^reporter, reason}, 30_000
+      assert reason == :normal
+      assert_received {:reported, ^reporter, :ok}
     end)
   end
 
   # `Delegation`'s test hook: the check of the thread `report/3` names exits, once.
   def hook(:settling, id) do
-    if Process.get(:busy) == id do
-      Process.delete(:busy)
-      exit(:busy)
+    case Process.get(:busy) do
+      ^id ->
+        Process.delete(:busy)
+        exit(:busy)
+
+      {:registry, ^id} ->
+        Process.delete(:busy)
+        HalC2.Test.StreamsRegistry.crash!()
+        exit(:busy)
+
+      _ ->
+        :ok
     end
   end
 

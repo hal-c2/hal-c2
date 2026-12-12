@@ -3,6 +3,10 @@ HalC2.Test.StopSignal.fail_run()
 # A machine's own shell startup is not a test's: it may outlast a wait. A test that cares sets its own.
 System.put_env("SHELL", "/bin/sh")
 
+# Exile binds a Unix socket under `System.tmp_dir!()`. Fall back to a short per-run
+# directory when an inherited TMPDIR would push that path past `sockaddr_un` (hal-c2#2091).
+HalC2.Test.TmpDir.ensure_short!()
+
 # Tests tagged :codex or :claude drive the real provider CLIs; run them with
 # `mix test --include codex` / `--include claude`. Tests tagged :systemd_scope drive
 # the host's real `systemd --user` manager; run them with `mix test --include systemd_scope`.

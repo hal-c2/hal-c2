@@ -828,7 +828,7 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
       end)
 
     # Blocks until the hook runs, inside the handoff's `git worktree add`.
-    {"started\n", 0} = System.cmd("cat", [started])
+    "started\n" = HalC2.Test.Fifo.read!(started)
     path = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "worktrees"), "elsewhere")
     context = move(context, thread, path, "elsewhere")
     Map.merge(context, %{handoff: task, release: release, race_root: root})

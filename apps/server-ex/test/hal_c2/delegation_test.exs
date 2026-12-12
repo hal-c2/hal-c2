@@ -1326,6 +1326,38 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert Agent.get(counter, & &1) == 2
       assert task()["status"] == "completed"
     end
+
+    # hal-c2/hal-c2#2123: the reports run under `HalC2.Streams.Tasks`, which a restart
+    # of the stream registry must leave alone, or the retry dies with it.
+    test "is retried across a restart of the stream registry and settles the task" do
+      delegate("completed")
+      test = self()
+      {:ok, counter} = Agent.start_link(fn -> 0 end)
+
+      hook_with(fn
+        :reporting, _ ->
+          if Agent.get_and_update(counter, &{&1, &1 + 1}) == 0 do
+            send(test, {:reporting, self()})
+            # The registry restarts under the first attempt's check.
+            receive do: (:restarted -> exit(:registry_restarted))
+          end
+
+        _, _ ->
+          :ok
+      end)
+
+      {:ok, reporter} =
+        HalC2.Streams.Tasks.start(fn -> Delegation.report("c", "cr", "completed", 2, 0) end)
+
+      ref = Process.monitor(reporter)
+      assert_receive {:reporting, ^reporter}
+
+      HalC2.Test.StreamsRegistry.crash!()
+      send(reporter, :restarted)
+      assert_receive {:DOWN, ^ref, :process, ^reporter, :normal}, 5_000
+      assert Agent.get(counter, & &1) == 2
+      assert task()["status"] == "completed"
+    end
   end
 
   # `p`, itself working on `ptask` for `g`, with nothing left but the task in `c`: once

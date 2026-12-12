@@ -789,7 +789,7 @@ defmodule HalC2.Orchestration do
         HalC2.Orchestration.Effects.enqueue(thread_id, "terminal.cleanup", %{})
         HalC2.Orchestration.Effects.enqueue(thread_id, "attachment.cleanup", %{})
         # A page that asked this thread to work says it no longer is.
-        Task.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+        HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
       end
 
       # Archiving is a terminal detach: the thread's agent loses its tools at
@@ -2819,8 +2819,11 @@ defmodule HalC2.Orchestration do
     # A child that never starts has no turn to report; a task waiting on it ends here.
     # Apart, so that one failing cannot lose the other's report.
     if result == :ok do
-      Task.start(fn -> HalC2.Orchestration.Delegation.report(thread_id, run_id, status) end)
-      Task.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+      HalC2.Streams.Tasks.start(fn ->
+        HalC2.Orchestration.Delegation.report(thread_id, run_id, status)
+      end)
+
+      HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
     end
 
     result
