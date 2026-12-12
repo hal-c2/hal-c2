@@ -8,11 +8,15 @@ defmodule HalC2.Steps.Platform.AgentContainment do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
-  alias HalC2.Orchestration.Recovery
+  alias HalC2.Orchestration.{IdleSessions, Recovery}
+  alias HalC2.StreamState
   alias HalC2.Subprocess
   alias HalC2.Subprocess.{Durable, Orphans, Scopes}
-  alias HalC2.Test.{FakeSystemd, Mc}
+  alias HalC2.Test.{FakeAcp, FakeSystemd, Mc}
   alias HalC2.Test.Mc.World
+
+  @fake_claude Path.expand("../../support/fake_claude.py", __DIR__)
+  @thread "Work"
 
   # --- environment setup ---------------------------------------------------------------
 
@@ -397,41 +401,50 @@ defmodule HalC2.Steps.Platform.AgentContainment do
   # --- detached helpers end with the agent on Linux -----------------------------------
 
   step "a {word} agent started a browser that detached from it", %{args: [provider]} = context do
-    # For the ACP row ("the session ends while a helper still holds its pipe"), the
-    # detached helper intentionally keeps stdout open so stopping must not hang on pipe EOF.
-    program =
-      if provider == "ACP" do
-        [
-          "sh",
-          "-c",
-          """
-          setsid sleep 60 </dev/null 2>/dev/null &
-          echo $!
-          while IFS= read -r line; do
-            [ "$line" = "exit" ] && exit 0
-          done
-          """
-        ]
-      else
-        detached_agent_program()
-      end
+    case provider do
+      "Claude" ->
+        start_real_claude_with_detached_helper(context)
 
-    {:ok, sub} = Subprocess.start(program)
-    helper = read_helper_pid!(sub)
-    scope = Subprocess.scope(sub)
-    assert is_binary(scope)
-    refute Orphans.gone?(helper)
+      "Muse" ->
+        start_real_muse_with_detached_helper(context)
 
-    ExUnit.Callbacks.on_exit(fn ->
-      cleanup_subprocess(sub, scope)
-    end)
+      _ ->
+        # For the ACP row ("the session ends while a helper still holds its pipe"), the
+        # detached helper intentionally keeps stdout open so stopping must not hang on pipe EOF.
+        program =
+          if provider == "ACP" do
+            [
+              "sh",
+              "-c",
+              """
+              setsid sleep 60 </dev/null 2>/dev/null &
+              echo $!
+              while IFS= read -r line; do
+                [ "$line" = "exit" ] && exit 0
+              done
+              """
+            ]
+          else
+            detached_agent_program()
+          end
 
-    Map.put(context, :scoped_agent, %{
-      provider: provider,
-      sub: sub,
-      helper: helper,
-      scope: scope
-    })
+        {:ok, sub} = Subprocess.start(program)
+        helper = read_helper_pid!(sub)
+        scope = Subprocess.scope(sub)
+        assert is_binary(scope)
+        refute Orphans.gone?(helper)
+
+        ExUnit.Callbacks.on_exit(fn ->
+          cleanup_subprocess(sub, scope)
+        end)
+
+        Map.put(context, :scoped_agent, %{
+          provider: provider,
+          sub: sub,
+          helper: helper,
+          scope: scope
+        })
+    end
   end
 
   step "the agent exits on its own", context do
@@ -450,11 +463,66 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     context
   end
 
+  step "the user stops the session of the thread", context do
+    %{provider: provider, thread: thread} = context.scoped_agent
+    id = World.thread_id(context, thread)
+    instance = if provider == "Muse", do: "muse", else: "claudeAgent"
+
+    context =
+      World.command(context, %{
+        "type" => "provider-session.detach",
+        "threadId" => id,
+        "providerSessionId" => "provider-session:#{instance}:#{id}"
+      })
+
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  step "a model change restarts the agent", context do
+    %{thread: thread, scope: original_scope} = context.scoped_agent
+    id = World.thread_id(context, thread)
+
+    context =
+      World.command(context, %{
+        "type" => "thread.model-selection.set",
+        "threadId" => id,
+        "modelSelection" => %{
+          "instanceId" => "claudeAgent",
+          "model" => "claude-opus-4-6"
+        }
+      })
+
+    assert {:ok, _} = context.reply
+
+    context = World.dispatch_message(context, thread, "continue on opus")
+    assert {:ok, _} = context.reply
+
+    World.await_thread(context, thread, fn state ->
+      runs = StreamState.list(state, "run")
+      length(runs) == 2 and Enum.all?(runs, &(&1["status"] == "completed"))
+    end)
+
+    {:ok, scopes} = Scopes.list(context.mc.home)
+    assert Enum.any?(scopes, &(&1 != original_scope))
+    context
+  end
+
+  step "the agent is released after 30 minutes idle", context do
+    %{thread: thread} = context.scoped_agent
+    id = World.thread_id(context, thread)
+    backdate_activity(context, thread, 31)
+    Mc.ensure(IdleSessions)
+    released = IdleSessions.check()
+    assert id in released
+    context
+  end
+
   step "the browser ends with the agent's scope", context do
     %{helper: helper, scope: scope} = context.scoped_agent
     assert await_gone(helper, 200)
-    {:ok, scopes} = Scopes.list()
-    refute scope in scopes
+    assert await_scope_gone(scope, 200)
+    assert Enum.any?(FakeSystemd.events(), &(&1["event"] == "stop" and &1["unit"] == scope))
     context
   end
 
@@ -537,6 +605,170 @@ defmodule HalC2.Steps.Platform.AgentContainment do
       _ ->
         Process.sleep(10)
         await_pid_file!(path, tries - 1)
+    end
+  end
+
+  defp start_real_claude_with_detached_helper(context) do
+    dir = Mc.tmp_dir(context.mc, "claude-scope")
+    pid_file = Path.join(dir, "helper.pid")
+    wrapper = Path.join(dir, "claude")
+
+    write_detached_helper_wrapper!(
+      wrapper,
+      pid_file,
+      "exec python3 -u '#{@fake_claude}' \"$@\""
+    )
+
+    context =
+      context
+      |> World.create_project("Demo")
+      |> World.providers()
+
+    World.put_app_env(:claude_command, [wrapper])
+    World.reset_provider_caches()
+
+    context =
+      World.create_thread(context, @thread, "Demo", %{
+        "modelSelection" => %{
+          "instanceId" => "claudeAgent",
+          "model" => "claude-sonnet-4-6"
+        }
+      })
+
+    context = World.dispatch_message(context, @thread, "hello")
+    assert {:ok, _} = context.reply
+
+    World.await_thread(context, @thread, fn state ->
+      match?([%{"status" => "completed"}], StreamState.list(state, "run"))
+    end)
+
+    id = World.thread_id(context, @thread)
+    assert [{rt_pid, _}] = Registry.lookup(HalC2.Claude.Registry, id)
+    assert Process.alive?(rt_pid)
+
+    record_real_scoped_agent(context, "Claude", pid_file)
+  end
+
+  defp start_real_muse_with_detached_helper(context) do
+    dir = Mc.tmp_dir(context.mc, "muse-scope")
+    pid_file = Path.join(dir, "helper.pid")
+
+    context =
+      context
+      |> World.create_project("Demo")
+      |> FakeAcp.install_muse(%{}, enabled: true)
+
+    fake = FakeAcp.fake(context, "muse")
+
+    write_detached_helper_wrapper!(
+      fake.bin,
+      pid_file,
+      """
+      export FAKE_DIR='#{fake.dir}' FAKE_BIN="$0"
+      exec python3 -u '#{fake.script}' "$@"
+      """
+    )
+
+    context =
+      context
+      |> FakeAcp.thread(@thread)
+      |> FakeAcp.send_message("hello", @thread)
+
+    FakeAcp.await_run(context, "completed", @thread)
+
+    id = World.thread_id(context, @thread)
+    assert [{rt_pid, _}] = Registry.lookup(HalC2.Muse.Registry, id)
+    assert Process.alive?(rt_pid)
+
+    record_real_scoped_agent(context, "Muse", pid_file)
+  end
+
+  defp record_real_scoped_agent(context, provider, pid_file) do
+    helper = await_pid_file!(pid_file, 200)
+    refute Orphans.gone?(helper)
+
+    {:ok, scopes} = Scopes.list(context.mc.home)
+    scope = Enum.find(scopes, &(helper in FakeSystemd.tagged_pids(&1)))
+
+    assert is_binary(scope),
+           "expected detached helper #{helper} in an active scope, got scopes=#{inspect(scopes)}"
+
+    ExUnit.Callbacks.on_exit(fn ->
+      FakeSystemd.stop_scope(scope, :kill)
+    end)
+
+    context
+    |> Map.put(:thread, @thread)
+    |> Map.put(:scoped_agent, %{
+      provider: provider,
+      helper: helper,
+      scope: scope,
+      thread: @thread
+    })
+  end
+
+  # Wraps a fake provider binary so its first real session launch (not `--version` probes
+  # and not a subsequent restart) spawns a `setsid` detached helper inside the agent's
+  # transient scope before `exec`ing the fake provider CLI.
+  defp write_detached_helper_wrapper!(path, pid_file, exec_body) do
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(path, """
+    #!/bin/sh
+    case " $* " in
+      *" --version "*) ;;
+      *)
+        if [ ! -f '#{pid_file}' ]; then
+          setsid sh -c 'echo $$ > "$1.tmp"; mv "$1.tmp" "$1"; exec sleep 60' _ '#{pid_file}' </dev/null >/dev/null 2>&1 &
+          while [ ! -s '#{pid_file}' ]; do sleep 0.05; done
+        fi
+        ;;
+    esac
+    #{String.trim(exec_body)}
+    """)
+
+    File.chmod!(path, 0o755)
+  end
+
+  defp backdate_activity(context, thread, minutes) do
+    at = World.iso_from_now(-minutes * 60_000)
+    id = World.thread_id(context, thread)
+    state = World.stream(context, thread)
+
+    runs =
+      for run <- StreamState.list(state, "run"),
+          fields =
+            for(key <- ~w(requestedAt startedAt completedAt), run[key], into: %{}, do: {key, at}),
+          do: {"run", run["id"], %{"s" => fields}}
+
+    messages =
+      for message <- StreamState.list(state, "message"),
+          do: {"message", message["id"], %{"s" => %{"createdAt" => at, "updatedAt" => at}}}
+
+    {:ok, _} =
+      HalC2.Streams.commit(
+        id,
+        :thread,
+        [{"thread", id, %{"s" => %{"createdAt" => at}}}] ++ runs ++ messages
+      )
+
+    World.await_row(id, &(&1["createdAt"] == at))
+    context
+  end
+
+  defp await_scope_gone(scope, 0) do
+    {:ok, scopes} = Scopes.list()
+    scope not in scopes
+  end
+
+  defp await_scope_gone(scope, tries) do
+    {:ok, scopes} = Scopes.list()
+
+    if scope in scopes do
+      Process.sleep(10)
+      await_scope_gone(scope, tries - 1)
+    else
+      true
     end
   end
 
