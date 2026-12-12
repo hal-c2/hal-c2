@@ -5,7 +5,9 @@ defmodule HalC2.GitChildrenPropTest do
   it. A run that finishes leaves nothing behind and answers; a caller that exits mid-run
   for any reason (killed outright, stopped by its supervisor, taken down by a linked
   process's crash) never answers, and what its git started is gone with it
-  (hal-c2/hal-c2#1714).
+  (hal-c2/hal-c2#1714). `stop_children/1` stops a run's git, or nothing when no run
+  has the key. Throughout, `state/git` holds one file for each run in progress and
+  nothing for a run that has ended and whose caller is gone.
   """
 
   use ExUnit.Case, async: false
@@ -44,13 +46,14 @@ defmodule HalC2.GitChildrenPropTest do
 
         {history, state, result} = run_commands(__MODULE__, cmds)
         survivors = cleanup(state)
+        left = files()
         HalC2.Prop.restore_env()
 
-        (result == :ok and survivors == [])
+        (result == :ok and survivors == [] and left == 0)
         |> when_fail(
           IO.puts([
             HalC2.Prop.report(cmds, history, state, result),
-            "\nsurvivors: #{inspect(survivors)}"
+            "\nsurvivors: #{inspect(survivors)}, files left: #{left}"
           ])
         )
         |> aggregate(command_names(cmds))
@@ -75,25 +78,42 @@ defmodule HalC2.GitChildrenPropTest do
         ids ->
           [
             {2, {:call, __MODULE__, :finish, [oneof(ids)]}},
-            {3, {:call, __MODULE__, :exit_caller, [oneof(ids), oneof([:kill, :shutdown, :boom])]}}
+            {3,
+             {:call, __MODULE__, :exit_caller, [oneof(ids), oneof([:kill, :shutdown, :boom])]}},
+            {1, {:call, __MODULE__, :stop, [oneof(ids)]}}
           ]
       end
 
-    frequency(starts ++ ends)
+    frequency([{1, {:call, __MODULE__, :stop_idle, []}} | starts ++ ends])
   end
 
   def precondition(state, {:call, _, :start, [id]}), do: id == state.next
+  def precondition(_state, {:call, _, :stop_idle, []}), do: true
   def precondition(state, {:call, _, _, [id | _]}), do: id in state.running
 
   def next_state(state, _result, {:call, _, :start, [id]}),
     do: %{state | next: id + 1, running: [id | state.running]}
 
+  def next_state(state, _result, {:call, _, :stop_idle, []}), do: state
+
   def next_state(state, _result, {:call, _, _, [id | _]}),
     do: %{state | running: List.delete(state.running, id)}
 
-  def postcondition(_state, {:call, _, :start, _}, result), do: result == :running
-  def postcondition(_state, {:call, _, :finish, _}, result), do: result == {:answered, 0, :gone}
-  def postcondition(_state, {:call, _, :exit_caller, _}, result), do: result == {:silent, :gone}
+  def postcondition(state, {:call, _, :start, _}, result),
+    do: result == {:running, length(state.running) + 1}
+
+  def postcondition(state, {:call, _, :finish, _}, result),
+    do: result == {:answered, 0, :gone, length(state.running) - 1}
+
+  def postcondition(state, {:call, _, :exit_caller, _}, result),
+    do: result == {:silent, :gone, length(state.running) - 1}
+
+  # Git killed mid-run answers, with whatever its status was.
+  def postcondition(state, {:call, _, :stop, _}, result),
+    do: match?({:answered, :gone, n} when n == length(state.running) - 1, result)
+
+  def postcondition(state, {:call, _, :stop_idle, []}, result),
+    do: result == length(state.running)
 
   # A caller running git in a directory of its own, back once git said it is running.
   def start(id) do
@@ -102,6 +122,8 @@ defmodule HalC2.GitChildrenPropTest do
     File.mkdir_p!(dir)
     {_, 0} = System.cmd("mkfifo", [Path.join(dir, "go")])
 
+    key = {__MODULE__, id, System.unique_integer()}
+
     {caller, ref} =
       spawn_monitor(fn ->
         result =
@@ -109,18 +131,54 @@ defmodule HalC2.GitChildrenPropTest do
             env: [{"RUN_DIR", dir}],
             on_stderr: fn _chunk -> send(test, {:ready, id}) end,
             timeout: 60_000,
-            stop_children: {__MODULE__, id, System.unique_integer()}
+            stop_children: key
           )
 
         send(test, {:answered, id, result})
       end)
 
     Process.put({__MODULE__, id}, {caller, ref, dir})
+    Process.put({__MODULE__, :key, id}, key)
 
     receive do
-      {:ready, ^id} -> :running
+      {:ready, ^id} -> {:running, files()}
     after
       10_000 -> :never_ready
+    end
+  end
+
+  # What a cancel does (code review's, a worktree setup's): `stop_children/1` from
+  # another process while the run is in progress.
+  def stop(id) do
+    {caller, ref, dir} = Process.get({__MODULE__, id})
+    :ok = Git.stop_children(Process.get({__MODULE__, :key, id}))
+    gone = gone(dir)
+
+    answered =
+      receive do
+        {:answered, ^id, _} -> :answered
+      after
+        10_000 -> :no_answer
+      end
+
+    receive do
+      {:DOWN, ^ref, :process, ^caller, _} -> :ok
+    end
+
+    {answered, gone, files()}
+  end
+
+  # A stop under a key no run has, as a cancel that came after its run ended.
+  def stop_idle do
+    :ok = Git.stop_children({__MODULE__, :idle, make_ref()})
+    files()
+  end
+
+  # The files under `state/git`: one per run in progress.
+  defp files do
+    case File.ls(Path.join(HalC2.Paths.state_dir(), "git")) do
+      {:ok, names} -> length(names)
+      {:error, :enoent} -> 0
     end
   end
 
@@ -141,22 +199,32 @@ defmodule HalC2.GitChildrenPropTest do
       {:DOWN, ^ref, :process, ^caller, _} -> :ok
     end
 
-    {:answered, answer, gone(dir)}
+    {:answered, answer, gone(dir), files()}
   end
 
   # `:boom` is what a linked process's crash sends a caller that does not trap exits.
+  # A killed caller's guard stops what it left after the caller is gone; the files are
+  # counted once the processes watching the caller (the guard) are done.
   def exit_caller(id, reason) do
     {caller, ref, dir} = Process.get({__MODULE__, id})
+    {:monitored_by, watchers} = Process.info(caller, :monitored_by)
+    watching = for pid <- watchers, is_pid(pid), pid != self(), do: Process.monitor(pid)
     Process.exit(caller, reason)
 
     receive do
       {:DOWN, ^ref, :process, ^caller, _} -> :ok
     end
 
+    for watch <- watching do
+      receive do
+        {:DOWN, ^watch, :process, _, _} -> :ok
+      end
+    end
+
     receive do
-      {:answered, ^id, _} -> {:answered, gone(dir)}
+      {:answered, ^id, _} -> {:answered, gone(dir), files()}
     after
-      0 -> {:silent, gone(dir)}
+      0 -> {:silent, gone(dir), files()}
     end
   end
 
@@ -174,7 +242,7 @@ defmodule HalC2.GitChildrenPropTest do
   defp cleanup(state) do
     survivors =
       for id <- state.running,
-          match?({:silent, :gone}, exit_caller(id, :kill)) == false,
+          not match?({:silent, :gone, _}, exit_caller(id, :kill)),
           do: id
 
     flush()

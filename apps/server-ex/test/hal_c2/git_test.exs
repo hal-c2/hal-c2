@@ -205,6 +205,92 @@ defmodule HalC2.GitTest do
     assert {_, 1} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
   end
 
+  # Code review stops runs under `make_ref()` keys, which never come back: a stop that
+  # found no run once left a mark under `state/git` for good.
+  test "a stop with no run in progress leaves nothing behind", %{tmp_dir: dir} do
+    previous = Application.fetch_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, dir)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :home, value)
+        :error -> Application.delete_env(:hal_c2, :home)
+      end
+    end)
+
+    # As any earlier run under a key leaves it.
+    git_dir = Path.join(HalC2.Paths.state_dir(), "git")
+    File.mkdir_p!(git_dir)
+
+    assert :ok = HalC2.Git.stop_children(make_ref())
+    assert File.ls(git_dir) == {:ok, []}
+  end
+
+  # A stop that lands before the program has claimed its run's file (a caller killed
+  # while Exile is still starting it) must keep it from becoming git at all. A `mv`
+  # first on the program's `PATH` holds the claim until the stop is done.
+  test "a run stopped before git starts never starts git", %{tmp_dir: dir} do
+    previous = Application.fetch_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
+    previous_git = Application.fetch_env(:hal_c2, :git_command)
+
+    on_exit(fn ->
+      for {name, value} <- [home: previous, git_command: previous_git] do
+        case value do
+          {:ok, value} -> Application.put_env(:hal_c2, name, value)
+          :error -> Application.delete_env(:hal_c2, name)
+        end
+      end
+    end)
+
+    git = Path.join(dir, "git")
+    File.write!(git, "#!/bin/sh\ntouch '#{dir}/git-ran'\n")
+    File.chmod!(git, 0o755)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    bin = Path.join(dir, "bin")
+    File.mkdir_p!(bin)
+    {_, 0} = System.cmd("mkfifo", [Path.join(dir, "go")])
+
+    File.write!(Path.join(bin, "mv"), """
+    #!/bin/sh
+    touch '#{dir}/claiming'
+    read l < '#{dir}/go'
+    exec '#{System.find_executable("mv")}' "$@"
+    """)
+
+    File.chmod!(Path.join(bin, "mv"), 0o755)
+    test = self()
+    key = {__MODULE__, make_ref()}
+
+    spawn_link(fn ->
+      result =
+        HalC2.Git.run(dir, ["fetch"],
+          env: [{"PATH", bin <> ":" <> System.get_env("PATH")}],
+          timeout: 30_000,
+          stop_children: key
+        )
+
+      send(test, {:result, result})
+    end)
+
+    {_, 0} =
+      System.cmd("timeout", [
+        "5",
+        "sh",
+        "-c",
+        "until [ -e '#{dir}/claiming' ]; do sleep 0.05; done"
+      ])
+
+    assert :ok = HalC2.Git.stop_children(key)
+    {_, 0} = System.cmd("sh", ["-c", ~s(echo > "$1"), "sh", Path.join(dir, "go")])
+
+    assert_receive {:result, {:ok, %{status: status}}}, 10_000
+    assert status != 0
+    refute File.exists?(Path.join(dir, "git-ran"))
+    assert File.ls(Path.join(HalC2.Paths.state_dir(), "git")) == {:ok, []}
+  end
+
   # A caller killed outright runs none of its own cleanup: what git started must not
   # outlive it all the same (hal-c2/hal-c2#1714).
   test "a caller killed while git runs takes what git started with it", %{tmp_dir: dir} do
