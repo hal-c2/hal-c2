@@ -11,6 +11,8 @@
 
 #![allow(dead_code)]
 
+pub mod live;
+
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -368,6 +370,14 @@ impl Phone {
             connection.clone() as Rc<dyn Mc>,
             hal_c2_mobile::registrations(),
         );
+        // An in-app pairing and a refused session name this device
+        // (start_shell does the same).
+        hal_c2_shell::controller::with::<
+            hal_c2_shell::controllers::connection_health::ConnectionHealth,
+            _,
+        >(&engine, |health, _| {
+            health.set_pairing_client(hal_c2_mobile::device())
+        });
         hal_c2_mobile::start(&engine);
         streams.pump(&engine);
         Platform::of(&engine).finish(&engine);
