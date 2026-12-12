@@ -87,7 +87,11 @@ defmodule HalC2.Subprocess do
         argv = if is_function(cmd, 1), do: cmd.(nil), else: cmd
         HalC2.Subprocess.Sandboxed.start(argv, sandbox, self())
 
+      # The program's record of the sandbox it runs in outlives the MC with it.
       durable && Durable.enabled?() ->
+        opts =
+          Keyword.put(opts, :agent_sandbox, if(contain, do: Map.get(contain, :key), else: "off"))
+
         start_durable(durable, cmd, with_scrubbed_env(opts))
 
       true ->

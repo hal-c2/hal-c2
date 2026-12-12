@@ -206,6 +206,54 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     |> World.run_turns(@thread, "codex", ["hello"])
   end
 
+  # The fake Codex under the durable shim, as on a Unix-like machine outside the tests:
+  # its program outlives the MC, and the next MC reattaches to it once it has saved the
+  # idle thread (`HalC2.Subprocess.Durable`).
+  step "a Codex thread in {string} has run a turn on a program that outlives the MC",
+       %{args: [_title]} = context do
+    Application.put_env(:hal_c2, :durable_programs, true)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Application.put_env(:hal_c2, :durable_programs, false)
+      HalC2.Orchestration.Recovery.leaving(false)
+    end)
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.run_turns(@thread, "codex", ["hello"])
+
+    await_idle_checkpoint(World.thread_id(context, @thread))
+    context
+  end
+
+  step "Codex started once", context do
+    assert length(starts()) == 1
+    context
+  end
+
+  step "Codex started twice", context do
+    assert length(starts()) == 2
+    context
+  end
+
+  defp await_idle_checkpoint(thread_id, tries \\ 500) do
+    saved? =
+      with %{dir: dir} <- HalC2.Subprocess.Durable.survivors_peek()[thread_id],
+           {:ok, binary} <- File.read(Path.join(dir, "snapshot")),
+           %{state: state} <- :erlang.binary_to_term(binary) do
+        state[:turn] == nil
+      else
+        _ -> false
+      end
+
+    cond do
+      saved? -> :ok
+      tries == 0 -> flunk("the idle Codex program never saved")
+      true -> Process.sleep(10) && await_idle_checkpoint(thread_id, tries - 1)
+    end
+  end
+
   step "the Codex thread runs another turn", context do
     count = length(World.runs(context, @thread))
     context = World.post_message(context, @thread, "again")
