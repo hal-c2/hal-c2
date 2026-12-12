@@ -407,6 +407,12 @@ pub struct SpaceSearchObject {
     loading: bool,
     #[qml(notify, readonly)]
     failed: bool,
+    /// The "Search Space" command and its key ask for the search field's keyboard. A
+    /// property, not a signal: run from a thread, the command opens the Space view, whose
+    /// sidebar is not loaded yet to hear one. The field takes the keyboard when it is shown
+    /// and says so with `space.search.focused`, which clears this.
+    #[qml(notify, readonly)]
+    focus_pending: bool,
     #[qml(constant, readonly)]
     results: Value,
 }
@@ -415,9 +421,6 @@ pub struct SpaceSearchObject {
 impl SpaceSearchObject {
     #[qml(signal)]
     fn changed();
-    /// The search field takes the keyboard: the "Search Space" command and its key.
-    #[qml(signal)]
-    fn focus_requested();
 }
 
 /// `Spaces.links` in QML.
@@ -4132,8 +4135,11 @@ impl Controller for Space {
                     if c.shown_space_id().is_empty() {
                         c.refuse(engine, "Open a Space to search it.");
                     } else {
-                        let _ =
-                            SpaceSearchObject::emit_focus_requested(&Cx::new(engine, c.search_obj));
+                        let _ = engine.set_internal(
+                            c.search_obj,
+                            SpaceSearchObject::FOCUS_PENDING,
+                            true,
+                        );
                     }
                 });
             }
@@ -4684,6 +4690,10 @@ impl Controller for Space {
             "space.search.clear" => {
                 self.search.clear();
                 self.sync_search(engine);
+            }
+            "space.search.focused" => {
+                let _ =
+                    engine.set_internal(self.search_obj, SpaceSearchObject::FOCUS_PENDING, false);
             }
             "space.links.open" => {
                 self.open_links(engine, &page_id.clone());

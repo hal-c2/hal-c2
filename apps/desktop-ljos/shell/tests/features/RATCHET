@@ -3262,6 +3262,8 @@ space/search-and-links.feature: The user opens a page from the Space's search
 space/search-and-links.feature: The user opens the open page's links from the command palette
 space/search-and-links.feature: The user opens the open page's links with its keybinding
 space/search-and-links.feature: The user opens the page a wikilink names
+space/search-and-links.feature: The user starts a search from a thread with its keybinding
+space/search-and-links.feature: The user starts a search from a thread with the command palette
 space/search-and-links.feature: The user starts a search from the command palette
 space/search-and-links.feature: The user starts a search with its keybinding
 space/self-updating-pages.feature: A failed run leaves the page as it was and says so

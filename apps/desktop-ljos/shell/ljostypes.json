@@ -3968,6 +3968,18 @@
               "notify": "failedChanged"
             },
             {
+              "name": "focusPending",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "focusPendingChanged"
+            },
+            {
               "name": "results",
               "type": "var",
               "kind": "value",
