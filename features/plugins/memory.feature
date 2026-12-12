@@ -189,6 +189,29 @@ Feature: Memory
       And the agent in "Helper" remembers that "auth-service" "Tokens last a day"
       Then the agent is told its change waits for the user because the thread that delegated it took in outside content
 
+
+    @mc
+    Scenario: A delegated thread keeps what reached it through a new conversation of its own
+      Given a Codex thread "Lead" in "api" whose agent called "WebFetch"
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      When the agent in "Lead" starts a new conversation
+      And the agent in "Helper" starts a new conversation
+      And the agent in "Helper" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the thread that delegated it took in outside content
+
+    @mc
+    Scenario: After a restart, a new conversation of the thread that delegated it judges the one before for a delegated thread
+      Given a Codex thread "Lead" in "api" whose earlier turn called "WebFetch" while the memory plugin was off
+      And the agent in "Lead" continues its conversation
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      When the memory plugin restarts
+      And the agent in "Helper" continues its conversation
+      And the agent in "Lead" starts a new conversation
+      And the agent in "Helper" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the thread that delegated it took in outside content
+      When the agent in "Lead" remembers that "auth-service" "Issues JWTs"
+      Then the agent in "Lead" finds "auth-service" in memory
+
   Rule: Memory never keeps a secret
 
     @mc

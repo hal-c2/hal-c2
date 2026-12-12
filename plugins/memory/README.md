@@ -102,4 +102,7 @@ Which threads took in outside content is not kept: after a restart, what a
 thread writes waits for review until its next turn starts, and the plugin then
 judges its conversation by its history. A delegated thread's writes also wait
 until the thread that delegated it, and each one above that, has been judged
-this way; a taint found then reaches the threads it delegated.
+this way, also when that thread's next turn starts a new conversation: its own
+writes then start afresh, but a taint found in what it ran before reaches the
+threads it delegated, those the plugin hears of only later included, since the
+plugin cannot tell when they were delegated.

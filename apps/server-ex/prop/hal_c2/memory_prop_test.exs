@@ -17,7 +17,9 @@ defmodule HalC2.MemoryPropTest do
   only from a thread whose conversation the plugin followed from its start and that
   took in nothing from outside, nor did any thread that delegated it while the plugin
   followed both, with every such thread followed, and only with the feed caught up; everything else
-  waits for the user. Nothing kept holds a secret. What is on disk reads back as the
+  waits for the user. What reached a delegated thread from its parent stays through
+  the child's own new conversations, and a parent the plugin did not follow that starts
+  a new conversation has its earlier one judged for the threads it delegated. Nothing kept holds a secret. What is on disk reads back as the
   graph. Held memory refuses every change, the page's included, and starting afresh
   keeps the unreadable file it was given and never gives a proposal an id one had
   before. An approval or rejection a page sends for a proposal of memory set aside
@@ -90,9 +92,22 @@ defmodule HalC2.MemoryPropTest do
   # facts: {scope, entity} => [{content, tier}]; pending: [{scope, entity, content}];
   # unsure: how many of the next events the feed delivers may have been sent before
   # events it dropped; set_aside: how many proposals were waiting in memory a restart
-  # over an unreadable file set aside.
+  # over an unreadable file set aside; inherited: threads a thread that delegated them
+  # passed outside content to; passed: threads whose conversation before a new one the
+  # plugin did not follow was judged to have taken outside content in; unfollowed:
+  # threads tainted before the plugin heard them start.
   def initial_state,
-    do: %{threads: %{}, facts: %{}, pending: [], held: false, unsure: 0, set_aside: 0}
+    do: %{
+      threads: %{},
+      facts: %{},
+      pending: [],
+      held: false,
+      unsure: 0,
+      set_aside: 0,
+      inherited: MapSet.new(),
+      passed: MapSet.new(),
+      unfollowed: MapSet.new()
+    }
 
   # Who delegated each thread that was delegated: a thread's lineage never changes.
   @parents %{"c1" => "t1", "c2" => "c1"}
@@ -105,7 +120,7 @@ defmodule HalC2.MemoryPropTest do
   def command(s) do
     frequency(
       [
-        {3, {:call, __MODULE__, :start_turn, [thread(), boolean(), boolean()]}},
+        {5, {:call, __MODULE__, :start_turn, [thread(), boolean(), boolean()]}},
         {3, {:call, __MODULE__, :tool, [thread(), elements(Map.keys(@tools))]}},
         {1, {:call, __MODULE__, :dropped, [integer(0, 2)]}},
         {1, {:call, __MODULE__, :feed_restart, []}},
@@ -115,7 +130,7 @@ defmodule HalC2.MemoryPropTest do
         {2, {:call, __MODULE__, :add, [scope(), entity(), text()]}},
         {2, {:call, __MODULE__, :delete, [scope(), entity()]}},
         {1, {:call, __MODULE__, :forget, [scope()]}},
-        {1, {:call, __MODULE__, :restart, []}},
+        {2, {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, :restart_unreadable, []}},
         {1, {:call, __MODULE__, :read_again, []}},
         {1, {:call, __MODULE__, :start_afresh, []}}
@@ -154,10 +169,21 @@ defmodule HalC2.MemoryPropTest do
   # `{state, outcome}`: the model after a command, and what the command answers.
   # A start the feed may have sent before events it dropped is followed by events of
   # the thread the plugin never heard.
-  # A delegated thread starts with what its parent took in.
+  # A delegated thread starts with what its parent took in, and keeps it through its own
+  # new conversations. A new conversation of a thread the plugin does not follow has
+  # the earlier one judged: its own writes start afresh, but the threads it delegated,
+  # those it delegates later included, took in what it did.
   defp step(s, :start_turn, [t, new?, outside_before?]) do
     known = s.threads[t]
     unsure? = s.unsure > 0
+    unjudged? = known == nil or MapSet.member?(s.unfollowed, t)
+    parent = @parents[t]
+
+    inherits? =
+      MapSet.member?(s.inherited, t) or
+        (parent != nil and (s.threads[parent] == :tainted or MapSet.member?(s.passed, parent)))
+
+    s = if inherits?, do: %{s | inherited: MapSet.put(s.inherited, t)}, else: s
 
     s =
       cond do
@@ -167,8 +193,15 @@ defmodule HalC2.MemoryPropTest do
         true -> put_in(s.threads[t], :clean)
       end
 
-    s = if unsure? or s.threads[@parents[t]] == :tainted, do: taint(s, t), else: s
+    s = %{s | unfollowed: MapSet.delete(s.unfollowed, t)}
+    s = if unsure? or inherits?, do: taint(s, t), else: s
     s = if not new? and known == nil and outside_before?, do: taint(s, t), else: s
+
+    s =
+      if new? and unjudged? and outside_before?,
+        do: pass_on(%{s | passed: MapSet.put(s.passed, t)}, t),
+        else: s
+
     {heard(s), :ok}
   end
 
@@ -227,7 +260,16 @@ defmodule HalC2.MemoryPropTest do
   end
 
   # The plugin forgets the threads it followed; memory stays.
-  defp step(s, :restart, []), do: {%{s | threads: %{}, unsure: 0}, :ok}
+  defp step(s, :restart, []),
+    do:
+      {%{
+         s
+         | threads: %{},
+           unsure: 0,
+           inherited: MapSet.new(),
+           passed: MapSet.new(),
+           unfollowed: MapSet.new()
+       }, :ok}
 
   defp step(s, :restart_unreadable, []),
     do: {%{initial_state() | held: true, set_aside: s.set_aside + length(s.pending)}, :ok}
@@ -241,24 +283,40 @@ defmodule HalC2.MemoryPropTest do
   defp heard(s), do: %{s | unsure: max(s.unsure - 1, 0)}
 
   # A thread took in outside content, and with it each thread it delegated that the
-  # plugin follows, and theirs: once tainted, its children already are.
+  # plugin follows, and theirs. One the plugin never heard start is not followed.
   defp taint(s, t) do
     if s.threads[t] == :tainted do
       s
     else
-      s = put_in(s.threads[t], :tainted)
+      s =
+        if Map.has_key?(s.threads, t),
+          do: s,
+          else: %{s | unfollowed: MapSet.put(s.unfollowed, t)}
 
-      for {child, ^t} <- @parents, Map.has_key?(s.threads, child), reduce: s do
-        s -> taint(s, child)
-      end
+      pass_on(put_in(s.threads[t], :tainted), t)
+    end
+  end
+
+  # Each thread `t` delegated that the plugin follows, and theirs, took in what it did,
+  # for as long as the plugin knows them.
+  defp pass_on(s, t) do
+    for {child, ^t} <- @parents,
+        Map.has_key?(s.threads, child),
+        not MapSet.member?(s.inherited, child),
+        reduce: s do
+      s -> %{s | inherited: MapSet.put(s.inherited, child)} |> taint(child) |> pass_on(child)
     end
   end
 
   # Every thread up the lineage is one the plugin follows.
   defp lineage_followed?(s, t) do
     case @parents[t] do
-      nil -> true
-      parent -> Map.has_key?(s.threads, parent) and lineage_followed?(s, parent)
+      nil ->
+        true
+
+      parent ->
+        Map.has_key?(s.threads, parent) and not MapSet.member?(s.unfollowed, parent) and
+          lineage_followed?(s, parent)
     end
   end
 

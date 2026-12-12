@@ -35,6 +35,8 @@ defmodule HalC2Plugins.Memory do
   @id "memory"
   @file_name "memory.json"
   @topic "memory"
+  # Why a thread waits for what a thread that delegated it took in.
+  @delegated "the thread that delegated it took in outside content"
   # How long a project's memory key is trusted before its remote is read again.
   @project_ttl_ms 10 * 60_000
 
@@ -562,13 +564,24 @@ defmodule HalC2Plugins.Memory do
     end
   end
 
+  # A thread that started a new conversation was judged for its children only: its own
+  # writes start afresh, but what it took in before reached the threads it delegated,
+  # those the plugin hears of later too, as it cannot tell when they were delegated.
   def handle_call({:judged, thread_id, judged}, _from, state) do
-    thread = Map.delete(state.threads[thread_id] || %{}, "status")
-    state = put_thread(state, thread_id, thread)
+    thread = state.threads[thread_id] || %{}
+    earlier? = thread["history"] == "judging"
+    state = put_thread(state, thread_id, Map.drop(thread, ["status", "history"]))
 
     case judged do
-      {:tainted, reason} -> {:reply, :ok, taint(state, thread_id, reason)}
-      :clean -> {:reply, :ok, state}
+      {:tainted, _reason} when earlier? ->
+        state = update_in(state.threads[thread_id], &Map.put(&1, "passed", @delegated))
+        {:reply, :ok, pass_on(state, thread_id)}
+
+      {:tainted, reason} ->
+        {:reply, :ok, taint(state, thread_id, reason)}
+
+      :clean ->
+        {:reply, :ok, state}
     end
   end
 
@@ -591,10 +604,10 @@ defmodule HalC2Plugins.Memory do
   end
 
   # The feed went down with whatever events it still held, and those sent until the next
-  # one starts are lost.
+  # one starts are lost. The next feed hears only what was sent after it started.
   @impl GenServer
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{feed: {_, ref}} = state),
-    do: {:noreply, %{missed(state) | feed: nil}}
+    do: {:noreply, %{missed(state) | feed: nil, unsure: 0}}
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -623,16 +636,27 @@ defmodule HalC2Plugins.Memory do
     known = state.threads[thread_id]
     # A start that may have been sent before events the feed missed is followed by
     # events the plugin never heard, of this thread too. A thread delegated by one that
-    # took in outside content was asked to work on it.
+    # took in outside content was asked to work on it, whichever conversation it is in.
     unsure = if state.unsure > 0, do: @missed
-    taint = unsure || inherited(state, by["parent"])
+    inherited = (known || %{})["inherited"] || inherited(state, by["parent"])
+    by = if inherited, do: Map.put(by, "inherited", inherited), else: by
+    taint = unsure || inherited
 
     cond do
-      event["newConversation"] == true ->
+      # Its earlier conversation, unknown to the plugin, may have reached the threads it
+      # delegated: they wait until it is judged.
+      event["newConversation"] == true and unjudged?(known) ->
         kept = if unsure, do: (known || %{})["taint"]
 
-        {:ok,
-         state |> put_thread(thread_id, Map.put(by, "taint", kept)) |> taint(thread_id, taint)}
+        thread =
+          by |> Map.put("taint", kept) |> Map.put("history", "judging") |> put_passed(known)
+
+        {{:judge, thread_id}, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
+
+      event["newConversation"] == true ->
+        kept = if unsure, do: known["taint"]
+        thread = by |> Map.put("taint", kept) |> put_passed(known)
+        {:ok, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
 
       known != nil and known["status"] != "judging" ->
         thread = known |> Map.merge(by) |> Map.delete("status")
@@ -661,35 +685,58 @@ defmodule HalC2Plugins.Memory do
   defp called(%{"itemType" => "web_search"}), do: "web_search"
   defp called(_item), do: nil
 
-  @delegated "the thread that delegated it took in outside content"
-
   # Marks a thread as having taken in outside content for `reason`, unless it already
-  # has, and with it every thread it delegated that the plugin follows, theirs too: a
-  # child still running works on what its parent now asks of it, and a child that ended
-  # writes nothing more.
+  # has, and with it every thread it delegated that the plugin follows (`pass_on/2`).
   defp taint(state, _thread_id, nil), do: state
 
   defp taint(state, thread_id, reason) do
     thread = state.threads[thread_id] || %{"status" => "unfollowed"}
 
-    if is_binary(thread["taint"]) do
-      state
-    else
-      state = put_thread(state, thread_id, Map.put(thread, "taint", reason))
+    if is_binary(thread["taint"]),
+      do: state,
+      else: state |> put_thread(thread_id, Map.put(thread, "taint", reason)) |> pass_on(thread_id)
+  end
 
-      Enum.reduce(state.threads, state, fn
-        {child, %{"parent" => ^thread_id}}, state -> taint(state, child, @delegated)
-        _, state -> state
-      end)
+  # Every thread `thread_id` delegated that the plugin follows, and theirs, took in what
+  # it did: a child still running works on what its parent now asks of it, and a child
+  # that ended writes nothing more. A new conversation of the child's does not undo
+  # what it was asked to work on, so it keeps it while the plugin knows the thread.
+  defp pass_on(state, thread_id) do
+    for {child, %{"parent" => ^thread_id}} <- state.threads, reduce: state do
+      state ->
+        case state.threads[child] do
+          %{"inherited" => _} ->
+            state
+
+          thread ->
+            state
+            |> put_thread(child, Map.put(thread, "inherited", @delegated))
+            |> taint(child, @delegated)
+            |> pass_on(child)
+        end
     end
   end
 
-  # What a thread delegated by `parent` starts with: tainted if its parent is.
+  # What a thread delegated by `parent` starts with: tainted if its parent is, or was
+  # judged to have taken in outside content before a new conversation the plugin
+  # followed only from its start.
   defp inherited(state, parent) when is_binary(parent) do
-    if is_binary((state.threads[parent] || %{})["taint"]), do: @delegated
+    parent = state.threads[parent] || %{}
+    if is_binary(parent["taint"]) or is_binary(parent["passed"]), do: @delegated
   end
 
   defp inherited(_state, _parent), do: nil
+
+  # What a thread's earlier conversation passed to the threads it delegated stays, its
+  # later new conversations notwithstanding.
+  defp put_passed(thread, %{"passed" => passed}), do: Map.put(thread, "passed", passed)
+  defp put_passed(thread, _known), do: thread
+
+  # Whether what a thread took in before its new conversation is unknown to the plugin.
+  defp unjudged?(nil), do: true
+  defp unjudged?(%{"status" => status}) when status in ["judging", "unfollowed"], do: true
+  defp unjudged?(%{"history" => "judging"}), do: true
+  defp unjudged?(_thread), do: false
 
   # Whether a thread was delegated, directly or further up, by one the plugin does not
   # follow (it was off or restarted since, or has not judged it yet): what that thread
@@ -701,6 +748,7 @@ defmodule HalC2Plugins.Memory do
     case state.threads[parent] do
       nil -> true
       %{"status" => status} when status in ["judging", "unfollowed"] -> true
+      %{"history" => "judging"} -> true
       thread -> unfollowed_parent?(state, thread, depth - 1)
     end
   end
@@ -742,7 +790,7 @@ defmodule HalC2Plugins.Memory do
       state
     else
       Process.demonitor(ref, [:flush])
-      %{missed(state) | feed: nil}
+      %{missed(state) | feed: nil, unsure: 0}
     end
   end
 

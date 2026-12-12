@@ -513,14 +513,20 @@ defmodule HalC2.MemoryServerTest do
 
   defp heard(event), do: GenServer.call(Memory, {:heard, event})
 
-  defp new_conversation(thread_id, extra \\ %{}),
-    do:
-      heard(
-        Map.merge(
-          %{"type" => "turn.started", "threadId" => thread_id, "newConversation" => true},
-          extra
-        )
+  # A turn starting a new conversation; a thread the plugin does not follow has its
+  # earlier turns judged as `judged`.
+  defp new_conversation(thread_id, extra \\ %{}, judged \\ :clean) do
+    event =
+      Map.merge(
+        %{"type" => "turn.started", "threadId" => thread_id, "newConversation" => true},
+        extra
       )
+
+    case heard(event) do
+      {:judge, ^thread_id} -> GenServer.call(Memory, {:judged, thread_id, judged})
+      reply -> reply
+    end
+  end
 
   # Runs `fun` in a process that is a feed of its own, gone when `fun` returns.
   defp from_another_feed(fun), do: Task.async(fun) |> Task.await()
@@ -545,6 +551,20 @@ defmodule HalC2.MemoryServerTest do
     assert {:ok, %{"pending" => _}} = write("t1")
 
     # A thread a new feed heard start since is followed again.
+    :ok = new_conversation("t1")
+    assert {:ok, %{"created" => ["auth"]}} = write("t1")
+  end
+
+  test "events a feed that went down held do not leave what the next feed delivers in doubt" do
+    start_supervised!({Memory, %{}})
+
+    # The feed dropped events, then went down before delivering those it held behind,
+    # and the plugin heard it go before the next feed delivered anything.
+    from_another_feed(fn ->
+      new_conversation("t0", %{"dropped" => 1, "waiting" => 2})
+    end)
+
+    :sys.get_state(Memory)
     :ok = new_conversation("t1")
     assert {:ok, %{"created" => ["auth"]}} = write("t1")
   end
@@ -715,6 +735,71 @@ defmodule HalC2.MemoryServerTest do
     :ok = continued("child", :clean, %{"parent" => "parent"})
     assert {:ok, %{"pending" => _}} = write("child")
     :ok = continued("parent", :clean)
+    assert {:ok, %{"created" => ["auth"]}} = write("child")
+  end
+
+  test "a delegated thread keeps what reached it through its own new conversations" do
+    start_supervised!({Memory, %{}})
+    :ok = new_conversation("parent")
+    :ok = new_conversation("child", %{"parent" => "parent"})
+    :ok = called("parent", "WebFetch")
+
+    # The parent starts afresh, then the child does: what its parent asked of it still
+    # came from outside.
+    :ok = new_conversation("parent")
+    :ok = new_conversation("child", %{"parent" => "parent"})
+    assert {:ok, %{"pending" => _, "message" => message}} = write("child")
+    assert message =~ "the thread that delegated it took in outside content"
+
+    # So does its own child, even when it had taken in outside content itself first.
+    :ok = new_conversation("grandchild", %{"parent" => "child"})
+    :ok = new_conversation("grandchild", %{"parent" => "child"})
+    assert {:ok, %{"pending" => _}} = write("grandchild")
+    assert {:ok, %{"created" => ["auth"]}} = write("parent")
+  end
+
+  test "a delegated thread that took in outside content itself keeps its parent's after a new conversation" do
+    start_supervised!({Memory, %{}})
+    :ok = new_conversation("parent")
+    :ok = new_conversation("child", %{"parent" => "parent"})
+    :ok = called("child", "WebFetch")
+    :ok = called("parent", "WebFetch")
+
+    :ok = new_conversation("parent")
+    :ok = new_conversation("child", %{"parent" => "parent"})
+    assert {:ok, %{"pending" => _}} = write("child")
+  end
+
+  test "after a restart a parent's new conversation judges its earlier one for its children" do
+    start_supervised!({Memory, %{}})
+    :ok = new_conversation("parent")
+    :ok = called("parent", "WebFetch")
+    :ok = new_conversation("child", %{"parent" => "parent"})
+
+    stop_supervised!(Memory)
+    start_supervised!({Memory, %{}})
+
+    :ok = continued("child", :clean, %{"parent" => "parent"})
+    assert {:ok, %{"pending" => _}} = write("child")
+
+    # The parent starts afresh: its own writes go through, but what it took in before
+    # reached the child.
+    :ok = new_conversation("parent", %{}, {:tainted, "it called WebFetch"})
+    assert {:ok, %{"created" => ["auth"]}} = write("parent")
+    assert {:ok, %{"pending" => _, "message" => message}} = write("child")
+    assert message =~ "the thread that delegated it took in outside content"
+
+    # A child the plugin hears of only now was delegated before, too.
+    :ok = continued("other", :clean, %{"parent" => "parent"})
+    assert {:ok, %{"pending" => _}} = write("other")
+  end
+
+  test "after a restart a parent's new conversation judged clean releases its children" do
+    start_supervised!({Memory, %{}})
+    :ok = continued("child", :clean, %{"parent" => "parent"})
+    assert {:ok, %{"pending" => _}} = write("child")
+
+    :ok = new_conversation("parent", %{}, :clean)
     assert {:ok, %{"created" => ["auth"]}} = write("child")
   end
 
