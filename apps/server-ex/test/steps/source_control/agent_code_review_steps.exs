@@ -1399,6 +1399,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     put_in(context, [:heads, number], push_head(context, number, files))
   end
 
+  step "OpenShell's runtime leaves the review's sandbox without CPU and memory limits",
+       context do
+    sandbox(context, limits: :none)
+  end
+
   step "OpenShell refuses the input that puts the review's checkout in its sandbox", context do
     sandbox(context, refuse_input: true)
   end

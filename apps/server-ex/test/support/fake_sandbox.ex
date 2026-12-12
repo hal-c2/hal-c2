@@ -30,7 +30,9 @@ defmodule HalC2.Test.FakeSandbox do
   MCP-Protocol-Version header, and Claude sends `HalC2.OpenShell.Policy.mcp_version/0`.
 
   `stat -f` of the review's writable paths answers the tmpfs mounts it asked for,
-  or an overlay with `disk: :unbounded`.
+  or an overlay with `disk: :unbounded`. `cat` of the sandbox's `cpu.max` and
+  `memory.max` answers the 2 CPUs and 4 GiB it asked for, or no limits with
+  `limits: :none`.
 
   `opts` may be a function giving them, asked again for each command. `test` hears
   `{:sandbox_exec, argv, %{workdir, environment}}` for every command, and
@@ -121,6 +123,18 @@ defmodule HalC2.Test.FakeSandbox do
 
       io.stdout.(line <> "\n")
     end
+
+    io.exit.(0)
+  end
+
+  # The cgroup limits the review asked for, unless `limits: :none`: a rootless
+  # runtime without the controllers delegated starts the sandbox with none.
+  defp run(["cat", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.max"], io, s) do
+    io.stdout.(
+      if s.opts[:limits] == :none,
+        do: "max 100000\nmax\n",
+        else: "200000 100000\n#{4 * 1024 * 1024 * 1024}\n"
+    )
 
     io.exit.(0)
   end

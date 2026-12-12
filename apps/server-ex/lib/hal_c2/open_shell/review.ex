@@ -43,6 +43,10 @@ defmodule HalC2.OpenShell.Review do
   # sandbox whose tmpfs would not hold it either; tests name their own through
   # the `:code_review_bundle_bytes` application setting.
   @bundle_bytes 10 * 1024 * 1024 * 1024
+  # What the review's sandbox may use, asked of the driver and read back before the
+  # agent starts (`limited/2`).
+  @cpus 2
+  @memory_bytes 4 * 1024 * 1024 * 1024
   @limits %{cpu: "2", memory: "4Gi"}
   @ready_ms 300_000
   # How often a setup call is tried while the gateway is too busy to answer it.
@@ -397,6 +401,7 @@ defmodule HalC2.OpenShell.Review do
              :ok <- ready(conn, name, System.monotonic_time(:millisecond) + @ready_ms),
              :ok <- composed(conn, name, policy),
              :ok <- bounded(conn, name),
+             :ok <- limited(conn, name),
              :ok <- checkout(conn, name, spec, deadline),
              :ok <- sign_in(conn, name, model) do
           binding = %{
@@ -978,6 +983,34 @@ defmodule HalC2.OpenShell.Review do
             "The review sandbox's disk is not bounded: its driver did not mount the tmpfs asked for."}
     end
   end
+
+  # The sandbox's cgroup holds it to the CPU and memory asked for, read from inside it
+  # before anything runs there: a runtime that dropped them (a rootless one without
+  # the controllers delegated, say) would give the review this machine's CPU and
+  # memory. Its cgroup namespace's root is the sandbox's own cgroup.
+  defp limited(conn, name) do
+    with {:ok, out} <-
+           run(conn, name, ["cat", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.max"]) do
+      if limits?(String.split(out, "\n", trim: true)),
+        do: :ok,
+        else:
+          {:error,
+           "The review sandbox's CPU and memory are not limited: its runtime did not apply the #{@cpus} CPUs and #{div(@memory_bytes, 1024 * 1024 * 1024)} GiB asked for."}
+    end
+  end
+
+  defp limits?([cpu, memory]) do
+    with [quota, period] <- String.split(cpu),
+         {quota, ""} <- Integer.parse(quota),
+         {period, ""} when period > 0 <- Integer.parse(period),
+         {memory, ""} <- Integer.parse(String.trim(memory)) do
+      quota <= @cpus * period and memory <= @memory_bytes
+    else
+      _ -> false
+    end
+  end
+
+  defp limits?(_lines), do: false
 
   defp tmpfs?(line, bytes) do
     with ["tmpfs", blocks, size] <- String.split(line),

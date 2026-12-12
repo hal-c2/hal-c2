@@ -249,6 +249,32 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert_gone(g)
   end
 
+  test "a review reads its sandbox's CPU and memory limits before the agent starts", %{
+    repo: repo
+  } do
+    assert {:ok, _} = Review.open(spec(repo))
+    assert_received {:openshell_request, "CreateSandbox", %{spec: spec}}
+
+    assert Google.Protobuf.to_map(spec.template.resources) ==
+             %{"limits" => %{"cpu" => "2", "memory" => "4Gi"}}
+
+    assert_received {:sandbox_exec,
+                     ["cat", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.max"], _}
+
+    assert "/sys/fs/cgroup" in spec.policy.filesystem.read_only
+  end
+
+  @tag sandbox: [limits: :none]
+  test "a sandbox whose runtime left its CPU and memory unlimited gets no review", %{
+    gateway: g,
+    repo: repo
+  } do
+    assert {:error, message} = Review.open(spec(repo))
+    assert message =~ "CPU and memory are not limited"
+    assert Review.binding(@thread) == nil
+    assert_gone(g)
+  end
+
   test "a gateway on a driver that cannot bound a review's disk opens no sandbox", %{
     gateway: g,
     repo: repo

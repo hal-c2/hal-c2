@@ -18,6 +18,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1774 (a sandboxed review is told it has no submodules)
 #   https://github.com/hal-c2/hal-c2/issues/1797 (an unsandboxed review fetches only the submodules its base branch already reaches)
 #   https://github.com/hal-c2/hal-c2/issues/1800 (the host-side git work around a review is bounded in time and in what it writes)
+#   https://github.com/hal-c2/hal-c2/issues/1854 (a review sandbox's CPU and memory limits are read back before its agent starts)
 #   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and trusted comments alone)
 #   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
 #   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
@@ -807,6 +808,17 @@ Feature: Agent code review
       And OpenShell refuses the input that puts the review's checkout in its sandbox
       When the user starts a review of #12
       Then the review of #12 is failed saying "OpenShell refused to take the review's checkout into its sandbox. Starting the review again may get through."
+
+    # A rootless runtime without the cpu and memory controllers delegated starts the
+    # sandbox without the 2 CPUs and 4 GiB it asks for, and says so only in a warning,
+    # so the review reads its sandbox's limits back before its agent starts (#1854).
+    @mc
+    Scenario: A review whose sandbox has no CPU or memory limit is failed saying so
+      Given pull requests are not trusted and OpenShell is installed
+      And OpenShell's runtime leaves the review's sandbox without CPU and memory limits
+      When the user starts a review of #12
+      Then the review of #12 is failed saying "The review sandbox's CPU and memory are not limited: its runtime did not apply the 2 CPUs and 4 GiB asked for."
+      And its sandbox and the sandbox's provider are deleted
 
     # A review whose start stalled before its agent ran stayed running for good, and
     # kept its place among the reviews that run at once (#2007).
