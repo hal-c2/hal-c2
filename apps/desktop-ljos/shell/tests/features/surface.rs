@@ -59,3 +59,15 @@ pub fn show_page(_world: &mut World, _page_id: &str) -> crate::harness::Outcome 
 pub fn files_panel(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
     Ok(None)
 }
+
+/// The Scheduled Tasks page on screen, for what it tells the user: the
+/// desktop shows the brick on its own; the phone's surface.rs finds it in
+/// its Settings.
+pub fn scheduled_tasks_page(world: &mut World) -> crate::harness::Outcome {
+    crate::brick::Brick::show(
+        world,
+        "import QtQuick\nimport HalC2.Bricks\nScheduledTasksSettings {}\n",
+        800.0,
+        1200.0,
+    )
+}

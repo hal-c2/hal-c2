@@ -118,3 +118,22 @@ pub fn files_panel(world: &mut World) -> crate::harness::Outcome<Option<crate::b
     }
     Ok(panel(world).map(crate::brick::Brick::over))
 }
+
+/// The Scheduled Tasks page, as the phone shows it: the settings route the
+/// scenario opened, in the phone's Settings screen at its size.
+pub fn scheduled_tasks_page(world: &mut World) -> crate::harness::Outcome {
+    use crate::phone::PhoneWorld;
+    world.open()?;
+    world.wait_until(
+        |w| PhoneWorld::find(w, "scheduledTasksSettings").is_some(),
+        |w| {
+            format!(
+                "the phone's Scheduled Tasks; the screen says: {}",
+                w.texts().join(" | ")
+            )
+        },
+    )?;
+    let page = PhoneWorld::item(world, "scheduledTasksSettings")?;
+    world.part::<crate::brick::Shown>().0 = Some(crate::brick::Brick::over(page));
+    Ok(())
+}
