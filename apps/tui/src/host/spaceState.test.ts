@@ -1704,10 +1704,9 @@ describe("Space search hit scroll and highlight", () => {
       ),
     );
 
-  test("opening a search hit scrolls to its block, marks it, and clears the highlight after one shot", async () => {
+  test("opening a search hit scrolls to its block, marks it, and keeps the mark until the selection moves", async () => {
     const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
       height: () => 12,
-      highlightMs: 30,
     });
     t.controller.dispatch("space.search", {});
     t.asks.at(-1)!.onSubmit("Paragraph 28");
@@ -1735,18 +1734,17 @@ describe("Space search hit scroll and highlight", () => {
     expect(target?.selected).toBe(true);
     expect(target?.highlighted).toBe(true);
 
-    // One-shot highlight clears on its own without continuous repainting.
+    // With no input the mark stays; the first selection move clears it.
     await Bun.sleep(55);
-    const after = t.view().rows.find((row) => row.key === "block:b28");
-    expect(after?.selected).toBe(true);
-    expect(after?.highlighted).toBeUndefined();
+    expect(t.view().rows.find((row) => row.key === "block:b28")?.highlighted).toBe(true);
+    t.controller.dispatch("space.previous", {});
+    expect(t.view().rows.some((row) => row.highlighted)).toBe(false);
     t.controller.dispose();
   });
 
   test("opening a search hit whose block was deleted opens at the top without a highlight", async () => {
     const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
       height: () => 12,
-      highlightMs: 30,
     });
     t.controller.dispatch("space.search", {});
     t.asks.at(-1)!.onSubmit("Paragraph 28");
@@ -1775,7 +1773,6 @@ describe("Space search hit scroll and highlight", () => {
   test("opening a title-only search hit (blockId null) opens at the top without a highlight", async () => {
     const t = inResearch([page("p1", "Runbook"), ...manyBlocks("p1", 30)], undefined, {
       height: () => 12,
-      highlightMs: 30,
     });
     t.controller.dispatch("space.search", {});
     t.asks.at(-1)!.onSubmit("Runbook");
@@ -1802,7 +1799,7 @@ describe("Space search hit scroll and highlight", () => {
   });
 
   test("waits on the page's blocks loading rather than a timer before scrolling to the hit", async () => {
-    const t = setup(undefined, { height: () => 12, highlightMs: 60 });
+    const t = setup(undefined, { height: () => 12 });
     t.controller.dispatch("space.open", {});
     t.send("spaces", snapshot(1, [space("s1", "Research")]));
     t.select("space:s1");
@@ -1835,7 +1832,7 @@ describe("Space search hit scroll and highlight", () => {
     expect(t.view().view).toBe("page");
     expect(t.view().status).toBe("loading");
 
-    // Wait longer than highlightMs before delivering blocks — reveal must still be waiting on the load.
+    // Reveal waits on the load, not on a timer.
     await Bun.sleep(90);
     t.send("space:s1", {
       type: "snapshot",

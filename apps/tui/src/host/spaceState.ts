@@ -190,8 +190,6 @@ export interface SpaceControllerOptions {
   readonly copy?: (text: string) => boolean;
   /** The address this client reached the MC at; a site link is made on it. */
   readonly origin?: string;
-  /** How long (ms) a search-hit jump marks its block before clearing (default 1800). */
-  readonly highlightMs?: number;
   /** Read a Markdown file on this machine to import it. */
   readonly readLocalText?: (path: string) => Promise<string>;
   /** Read an image file on this machine to add it; rejects saying why when over `maxBytes`. */
@@ -465,9 +463,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   let pageId: string | null = null;
   let pendingReveal: { readonly pageId: string; readonly blockId: string } | null = null;
   let highlightedBlockId: string | null = null;
-  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
   let centerReveal = false;
-  const highlightMs = options.highlightMs ?? 1800;
   let viewersPage: string | null = null;
   let viewers = "";
   let unsubscribeViewers: (() => void) | null = null;
@@ -1511,23 +1507,14 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
     return { status: "ready", message: "" };
   };
 
+  // A search hit's mark stays until the reader moves the selection (which also covers paging) or
+  // another page or view opens; the reveal that sets it never clears it.
   const clearHighlight = () => {
-    if (highlightTimer !== null) clearTimeout(highlightTimer);
-    highlightTimer = null;
     highlightedBlockId = null;
   };
 
   const markHighlighted = (blockId: string) => {
-    clearHighlight();
     highlightedBlockId = blockId;
-    if (highlightMs > 0) {
-      highlightTimer = setTimeout(() => {
-        highlightTimer = null;
-        if (highlightedBlockId !== blockId) return;
-        highlightedBlockId = null;
-        if (open) publish();
-      }, highlightMs);
-    }
   };
 
   const settlePendingReveal = () => {
@@ -2039,6 +2026,7 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
   };
 
   const move = (delta: number) => {
+    clearHighlight();
     const rows = allRows();
     const keys = entryKeys(rows);
     if (keys.length === 0) return;
