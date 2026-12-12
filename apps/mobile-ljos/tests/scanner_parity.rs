@@ -6,10 +6,10 @@
 //! model of its camera.
 //!
 //! One difference is by design: the C++ scanner also waited for the
-//! preview's sink before it started the camera; `scanner.preview`
-//! here only says the screen is there (scanner.rs, `preview`), so the
-//! sink's coming and going is no input and a camera runs from the
-//! open.
+//! preview's sink before it started the camera; here a camera runs
+//! from the open, and the sink the screen makes after it
+//! (`scanner.preview`, scanner.rs) is handed to the running camera
+//! (`ScanCamera::set_sink`).
 //!
 //! What a pairing code asks the app to do is read at the bridge: the
 //! action is taken before Pairing sees it, as the C++ interceptor

@@ -101,6 +101,14 @@ impl ShellBridge {
         Bridge(cx.this).dispatch(cx.engine, &action, payload);
     }
 
+    /// `dispatch` with a QML object beside the payload, which JSON cannot
+    /// carry: the controller that handles `action` takes it with
+    /// [`Bridge::take_offered`].
+    #[qml(invokable)]
+    fn dispatch_object(cx: &Cx, action: Atom, payload: Json, object: Value) {
+        Bridge(cx.this).dispatch_object(cx.engine, &action, payload, object.as_object());
+    }
+
     #[qml(invokable)]
     fn publish(cx: &Cx, key: Atom, value: Json) {
         Bridge(cx.this).publish(cx.engine, &key, value);
@@ -420,6 +428,9 @@ struct BridgeState {
     /// The queued actions are running, one after another.
     draining: Cell<bool>,
     queued: RefCell<VecDeque<Queued>>,
+    /// The QML object each action was dispatched with
+    /// ([`Bridge::dispatch_object`]), until its controller takes it.
+    offered: RefCell<HashMap<String, ObjectId>>,
     clipboard_writer: RefCell<Option<ClipboardWriter>>,
     mc_origin: RefCell<String>,
 }
@@ -890,6 +901,31 @@ impl Bridge {
             Atom::new(action),
             payload,
         );
+    }
+
+    /// [`Bridge::dispatch`] with a QML object the payload cannot carry (a
+    /// `VideoOutput`'s sink): the controller handling `action` takes it
+    /// with [`Bridge::take_offered`]. The newest offer for an action wins;
+    /// `None` (a value that is no object) is dispatched with nothing.
+    pub fn dispatch_object(
+        self,
+        engine: &Engine,
+        action: &str,
+        payload: Json,
+        object: Option<ObjectId>,
+    ) {
+        let state = BridgeState::of(engine);
+        match object {
+            Some(object) => state.offered.borrow_mut().insert(action.to_owned(), object),
+            None => state.offered.borrow_mut().remove(action),
+        };
+        self.dispatch(engine, action, payload);
+    }
+
+    /// The object `action` was dispatched with, once: for the controller
+    /// handling it.
+    pub fn take_offered(engine: &Engine, action: &str) -> Option<ObjectId> {
+        BridgeState::of(engine).offered.borrow_mut().remove(action)
     }
 
     /// Runs `f` as a controller: actions dispatched meanwhile wait until the

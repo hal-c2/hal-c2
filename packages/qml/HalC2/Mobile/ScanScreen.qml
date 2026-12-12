@@ -10,8 +10,9 @@ import HalC2.Bricks
 // pairing screen, and below it what to point it at or why a code it read was
 // not taken. A device that keeps the camera from the app is told so instead,
 // with the way to the system's settings, and so is one whose camera gives no
-// picture (`failed`), with a way to try it again. The scanner reads the
-// frames at this screen's own sink, and stops the camera when the screen goes.
+// picture (`failed`), with a way to try it again. The camera feeds this
+// screen's own sink, which `scanner.preview` hands the scanner, and the scanner
+// stops the camera when the screen goes.
 Rectangle {
     id: screen
 
@@ -53,7 +54,7 @@ Rectangle {
                 anchors.fill: parent
                 visible: screen.looking
                 fillMode: VideoOutput.PreserveAspectCrop
-                Component.onCompleted: Shell.dispatch("scanner.preview", { sink: preview.videoSink })
+                Component.onCompleted: Shell.dispatchObject("scanner.preview", {}, preview.videoSink)
             }
 
             ColumnLayout {
