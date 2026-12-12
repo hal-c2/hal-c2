@@ -190,7 +190,7 @@ Feature: Approvals and agent questions
     Then the approval is not offered to the user
 
   # Legacy: packages/client-runtime/src/pendingRequests.ts (parseQuestions)
-  @desktop @mobile @backlog-desktop @priority-high @backlog-mobile
+  @desktop @mobile @priority-high
   Scenario: A question with nothing the user could answer is not shown
     Given the agent asked a question that has no options and allows no custom answer
     Then the user is not asked it
@@ -205,7 +205,7 @@ Feature: Approvals and agent questions
     And the agent is not given an answer
 
   # Legacy: packages/client-runtime/src/pendingRequests.ts (requestKindFromRequestType)
-  @desktop @mobile @backlog-desktop @priority-low @backlog-mobile
+  @desktop @mobile @priority-low
   Scenario Outline: An approval recorded by an older version is shown as the kind of request it was
     Given a thread recorded an approval of the native type "<type>"
     When the user opens the thread

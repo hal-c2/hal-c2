@@ -836,6 +836,7 @@ threads/sidebar-list.feature: The user can list settled plugin threads in the se
 threads/sidebar-list.feature: Very long settled shelves are shown a page at a time
 timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to
 timeline/approvals-and-questions.feature: A question stays answerable after its turn ends
+timeline/approvals-and-questions.feature: A question with nothing the user could answer is not shown
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [a permission for an app, App permission approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [access for an app, App access approval]
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to change a file, File change approval]
@@ -843,6 +844,10 @@ timeline/approvals-and-questions.feature: A request says what kind of permission
 timeline/approvals-and-questions.feature: A request says what kind of permission it wants [to run a command, Command approval]
 timeline/approvals-and-questions.feature: A request that was settled stays settled whatever order the news arrived in
 timeline/approvals-and-questions.feature: A request whose agent is gone cannot be answered
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [apply_patch_approval, change files]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [exec_command_approval, run a command]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [file_read_approval, read a file]
+timeline/approvals-and-questions.feature: An approval recorded by an older version is shown as the kind of request it was [mcp_elicitation_approval, answer an MCP request]
 timeline/approvals-and-questions.feature: Several pending approvals are answered one at a time
 timeline/approvals-and-questions.feature: The user answers an approval request [always allow it this session, the command runs and matching requests stop asking this session]
 timeline/approvals-and-questions.feature: The user answers an approval request [approve it, the command runs and the agent continues]
