@@ -126,11 +126,11 @@ step(
 );
 
 step("the user opens the flows from the command palette", async (ctx: FlowsWorld) => {
-  await runPaletteCommand(ctx, "Flows");
+  await runPaletteCommand(ctx, "Open flows");
 });
 
 step("the user opens the flow {string}", async (ctx: FlowsWorld, name: string) => {
-  await runPaletteCommand(ctx, "Flows");
+  await runPaletteCommand(ctx, "Open flows");
   await chooseRow(ctx, name);
   expect(sectionState(ctx).title).toBe(name);
 });
@@ -199,7 +199,7 @@ step("the MC is slow to list its node types", (ctx: FlowsWorld) => {
 // Leaving and coming back asks for the node types afresh.
 step("the user opens the flow {string} again", async (ctx: FlowsWorld, name: string) => {
   ctx.host!.dispatch("section.close", {});
-  await runPaletteCommand(ctx, "Flows");
+  await runPaletteCommand(ctx, "Open flows");
   await chooseRow(ctx, name);
   expect(sectionState(ctx).title).toBe(name);
 });

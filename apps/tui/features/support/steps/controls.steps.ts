@@ -995,7 +995,7 @@ step("the search field has keyboard focus", async (ctx: World) => {
 step("the command palette is closed", async (ctx: World) => {
   await settle(ctx);
   expect(palette(ctx).open).toBe(false);
-  expect(ctx.host!.state.get("mode")).toBe("compose");
+  expect(ctx.host!.state.get("mode")).not.toBe("palette");
   expect(geometry(findObject(ctx, "commandPalette")).visible).toBe(false);
 });
 

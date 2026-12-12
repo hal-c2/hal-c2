@@ -1074,6 +1074,9 @@ export function createHost(options: HostOptions): Host {
       // An action offered several times (one per editor) is told apart by its title.
       id: "payload" in command ? `${command.action}:${command.title}` : command.action,
       title: command.title,
+      ...("keywords" in command && typeof command.keywords === "string" && command.keywords
+        ? { keywords: command.keywords }
+        : {}),
       action: command.action,
       ...("payload" in command ? { payload: command.payload } : {}),
     }));

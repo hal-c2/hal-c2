@@ -671,8 +671,8 @@ export function projectsSection(
     if (!current) return list;
     list.push({
       id: "section.projects.current",
-      title: `Project actions: ${current.title}`,
-      keywords: "project settings scripts commands hal-c2.json import",
+      title: "Project settings",
+      keywords: `${current.title} actions scripts commands hal-c2.json import`,
       action: "section.open",
       payload: { id: "projects", projectId: current.id },
     });

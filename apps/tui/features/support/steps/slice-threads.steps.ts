@@ -23,7 +23,7 @@ function archived(ctx: World, title: string, days: number, project = "shop") {
 
 async function openArchive(ctx: World) {
   await ui(ctx);
-  await chooseCommand(ctx, "Archived threads");
+  await chooseCommand(ctx, "Open archived threads");
   expect(select(ctx)).toMatchObject({ open: true, title: "archive", searchable: true });
 }
 

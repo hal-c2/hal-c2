@@ -444,8 +444,8 @@ export function createThreadActions(ctx: ThreadActionsContext) {
       if (ctx.canMove()) {
         list.push({
           id: "action:move-thread",
-          title: "Move thread to another machine",
-          keywords: "cluster machine transfer",
+          title: "Move to another machine",
+          keywords: "thread cluster machine transfer",
           action: "thread.move",
           payload,
         });

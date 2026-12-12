@@ -3414,7 +3414,7 @@ step(
   "the user asks the command palette to edit {string} of {string} as a page",
   async (ctx: SpaceWorld, path: string, project: string) => {
     await startWithFiles(ctx);
-    await chooseCommand(ctx, "Edit a project file as a page…");
+    await chooseCommand(ctx, "Edit a project file as a page");
     await settle(ctx);
     await chooseIfAsked(ctx, "Edit a file of which project as a page?", project);
     await choose(ctx, path);
@@ -3425,7 +3425,7 @@ step(
   "the user asks the command palette to scan {string} for Space files",
   async (ctx: SpaceWorld, project: string) => {
     await startWithFiles(ctx);
-    await chooseCommand(ctx, "Scan a project for Space files…");
+    await chooseCommand(ctx, "Scan project for Space files");
     await settle(ctx);
     await chooseIfAsked(ctx, "Scan which project for Space files?", project);
   },

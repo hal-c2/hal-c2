@@ -24,7 +24,7 @@ const words = (text: string) => text.replace(/\s+/g, " ");
 async function openStorage(ctx: SettingsWorld): Promise<void> {
   fixture(ctx);
   await connected(ctx);
-  await runPaletteCommand(ctx, "Storage settings");
+  await runPaletteCommand(ctx, "Storage");
   expect(sectionState(ctx).id).toBe("storage");
 }
 

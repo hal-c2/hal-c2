@@ -96,7 +96,7 @@ step("turning the option off returns to the single-column fallbacks", async (ctx
 
 step("the user chooses a colour theme in the terminal client", async (ctx: LookWorld) => {
   await openWorkedThread(ctx);
-  await chooseCommand(ctx, "Change colour theme…");
+  await chooseCommand(ctx, "Change theme");
   expect(select(ctx).options.map((option) => option.label)).toEqual([
     "Terminal default",
     "Solarized dark",
@@ -131,7 +131,7 @@ step("the client redraws in that theme", async (ctx: World) => {
 });
 
 step("choosing the terminal default again borrows the terminal's colours", async (ctx: World) => {
-  await chooseCommand(ctx, "Change colour theme…");
+  await chooseCommand(ctx, "Change theme");
   expect(select(ctx).index).toBe(1);
   await pressKey(ctx, "Up");
   await pressKey(ctx, "Enter");
