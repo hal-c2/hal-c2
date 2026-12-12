@@ -146,6 +146,13 @@ Feature: Memory
       And the agent in "Auth" remembers that "auth-service" "Issues JWTs"
       Then the agent is told its change waits for the user because it called "WebFetch"
 
+    @mc
+    Scenario: A conversation that ran more turns than the plugin reads back proposes
+      Given a Codex thread "Auth" in "api" that ran 501 turns while the memory plugin was off, none taking in outside content
+      When the agent in "Auth" continues its conversation
+      And the agent in "Auth" remembers that "auth-service" "Issues JWTs"
+      Then the agent is told its change waits for the user because it ran more turns than the memory plugin reads back
+
   Rule: Memory never keeps a secret
 
     @mc
