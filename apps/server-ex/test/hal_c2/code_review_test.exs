@@ -8,6 +8,9 @@ defmodule HalC2.CodeReviewTest do
   """
   use ExUnit.Case, async: false
 
+  # The plugin is compiled when it loads at runtime, after this file.
+  @compile {:no_warn_undefined, HalC2Plugins.CodeReview}
+
   alias HalC2.Test.{FakeOpenShell, FakeSandbox, Wait}
 
   @moduletag :tmp_dir
