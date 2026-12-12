@@ -22,17 +22,16 @@
 
 ; Literals
 
-[
-  (boolean)
-  (nil)
-] @constant
+(boolean) @boolean
+
+(nil) @constant.builtin
 
 [
   (integer)
   (float)
 ] @number
 
-(char) @constant
+(char) @character
 
 ; Identifiers
 
