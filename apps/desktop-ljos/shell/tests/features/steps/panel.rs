@@ -1985,7 +1985,7 @@ pub fn register(steps: &mut Steps) {
             let stage = at(&state, "stage");
             let panes: Vec<String> = at(&state, "stage.panes")
                 .as_array()
-                .map(|p| p.iter().map(|v| text(v)).collect())
+                .map(|p| p.iter().map(text).collect())
                 .unwrap_or_default();
             expect!(
                 text(&stage["layout"]) == "columns"

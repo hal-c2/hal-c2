@@ -649,12 +649,9 @@ pub fn register(steps: &mut Steps) {
                 &format!("At commit abc{} into main", c[0]),
             )?;
             let number = c[0].parse::<i64>().unwrap_or(0);
-            state(&mut world.mc)
-                .reviews
-                .get_mut(&key(number))
-                .map(|review| {
-                    review["headSha"] = json!(format!("def{number}"));
-                });
+            if let Some(review) = state(&mut world.mc).reviews.get_mut(&key(number)) {
+                review["headSha"] = json!(format!("def{number}"));
+            }
             publish(&mut world.mc)
         },
     );

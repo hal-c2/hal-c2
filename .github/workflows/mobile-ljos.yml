@@ -74,7 +74,7 @@ jobs:
         name: Setup Rust
         run: |
           version="$(sed -n 's/^rust = .*version = "\([0-9.]*\)".*/\1/p' mise.toml)"
-          rustup toolchain install "$version" --profile minimal --component rustfmt
+          rustup toolchain install "$version" --profile minimal --component rustfmt,clippy
           rustup default "$version"
 
       - name: Format
@@ -164,6 +164,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.run_id }}
           REPO: ${{ github.repository }}
+          
+      # The features runner is `test = false` (opt-in), so `cargo test` and a
+      # plain clippy skip it.
+      - name: Clippy (features runner)
+        working-directory: apps/mobile-ljos
+        run: cargo clippy -q --target-dir ../desktop-ljos/target --test features -- -D warnings
 
   features:
     name: Features (${{ matrix.shard }}/3)
