@@ -414,3 +414,574 @@ proptest! {
         }
     }
 }
+
+/// A phone-like hub: local folder import is off, MC is elsewhere, and `env-1`
+/// starts connected and online.
+fn phone_hub() -> (Hub, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("a cache directory");
+    let hub = Hub::with(Launch {
+        mc_origin: Some("http://build-box:1".into()),
+        cache_dir: Some(dir.path().to_owned()),
+        allow_local_folder_import: false,
+        ..Launch::default()
+    });
+    Bridge::of(&hub.engine).set_local_folder_import_enabled(&hub.engine, false);
+    hal_c2_shell::controller::with::<hal_c2_shell::controllers::drafts::DraftController, _>(
+        &hub.engine,
+        |d, _| d.set_lands_on_draft(false),
+    );
+    hub.mc.set_ready(&hub.engine, true);
+    shell(&hub, &[]);
+    (hub, dir)
+}
+
+#[test]
+fn phone_adds_folder_on_environment_without_local_folders_and_opens_draft() {
+    let (hub, _dir) = phone_hub();
+    assert_eq!(hub.published("sidebar")["localFolders"], false);
+    // A path that lives only on the environment's machine, not on the phone.
+    let path = "/remote/only/shop";
+    hub.dispatch("project.add", json!({"path": path, "onEnvironment": true}));
+    let index = hub.mc.pending(MUTATE).expect("the project is created");
+    let call = hub.mc.calls.borrow()[index].clone();
+    assert_eq!(call.0, "env-1");
+    assert_eq!(call.2["type"], "project.create");
+    assert_eq!(call.2["workspaceRoot"], path);
+    let id = call.2["projectId"].as_str().unwrap().to_owned();
+    hub.mc.reply(&hub.engine, index, Ok(json!({})));
+    assert_ne!(hub.published("route")["kind"], "draft");
+    shell(&hub, &[(&id, path)]);
+    assert_eq!(hub.published("route")["kind"], "draft");
+    assert!(titles(&hub).is_empty());
+}
+
+#[test]
+fn phone_refusal_and_disconnected_mc_toast_and_keep_no_drafts() {
+    let (hub, _dir) = phone_hub();
+    hub.dispatch(
+        "project.add",
+        json!({"path": "/remote/only/shop", "onEnvironment": true}),
+    );
+    hub.mc
+        .answer(&hub.engine, MUTATE, Err(McError::new("Disk is read-only")));
+    assert_eq!(titles(&hub), ["Could not open folder"]);
+    assert_eq!(
+        hub.published("toasts")["items"][0]["description"],
+        "Disk is read-only"
+    );
+    assert_ne!(hub.published("route")["kind"], "draft");
+    assert!(hal_c2_shell::controllers::drafts::all(&hub.engine).is_empty());
+
+    let (hub, _dir) = phone_hub();
+    hub.mc.set_ready(&hub.engine, false);
+    hub.dispatch(
+        "project.add",
+        json!({"path": "/remote/only/shop", "onEnvironment": true}),
+    );
+    assert!(hub.mc.pending(MUTATE).is_none());
+    assert_eq!(titles(&hub), ["Could not open folder"]);
+    assert_eq!(
+        hub.published("toasts")["items"][0]["description"],
+        "The environment is not connected."
+    );
+}
+
+#[test]
+fn phone_adding_existing_project_opens_latest_thread_and_owner_refusal_opens_it() {
+    let (hub, _dir) = phone_hub();
+    shell_with(&hub, &[("p1", "/remote/shop")], &[("t1", "p1")]);
+    hub.dispatch(
+        "project.add",
+        json!({"path": "/remote/shop", "onEnvironment": true}),
+    );
+    assert!(hub.mc.pending(MUTATE).is_none());
+    assert_eq!(hub.published("route")["kind"], "thread");
+    assert_eq!(hub.published("route")["threadKey"], "env-1:t1");
+
+    // Typed another way (detour/tilde): the MC refuses naming `projectId`,
+    // and the shell opens that project instead of toasting.
+    let (hub, _dir) = phone_hub();
+    shell_with(&hub, &[("p1", "/remote/shop")], &[("t1", "p1")]);
+    hub.dispatch(
+        "project.add",
+        json!({"path": "/remote/old/../shop", "onEnvironment": true}),
+    );
+    let index = hub.mc.pending(MUTATE).expect("sent to MC");
+    hub.mc.reply(
+        &hub.engine,
+        index,
+        Err(McError {
+            message: "Project already exists".into(),
+            detail: json!({"projectId": "p1"}),
+        }),
+    );
+    assert!(titles(&hub).is_empty());
+    assert_eq!(hub.published("route")["kind"], "thread");
+    assert_eq!(hub.published("route")["threadKey"], "env-1:t1");
+}
+
+#[test]
+fn on_environment_targets_named_environment_and_plain_add_stays_disabled_on_phone() {
+    let (hub, _dir) = phone_hub();
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({
+            "t": "shell",
+            "mcs": [
+                {"mc": "a", "online": true, "epoch": "e", "rev": 1,
+                    "environment": {"environmentId": "env-1", "label": "Laptop"}},
+                {"mc": "b", "online": true, "epoch": "e", "rev": 1,
+                    "environment": {"environmentId": "env-2", "label": "Server"}},
+            ],
+            "rows": [],
+        }),
+    );
+    // Without `onEnvironment`, local_folders is false so nothing happens.
+    hub.dispatch("project.add", json!({"path": "/remote/ignored"}));
+    hub.dispatch("project.folder.open", json!({"path": "/remote/ignored"}));
+    assert!(hub.mc.pending(MUTATE).is_none());
+    assert!(titles(&hub).is_empty());
+
+    // Named environment as string value.
+    hub.dispatch(
+        "project.add",
+        json!({"path": "/srv/app", "onEnvironment": "env-2"}),
+    );
+    let index = hub.mc.pending(MUTATE).expect("create sent to env-2");
+    let call = hub.mc.calls.borrow()[index].clone();
+    assert_eq!(call.0, "env-2");
+    assert_eq!(call.2["workspaceRoot"], "/srv/app");
+
+    // Offline peer environment toasts Environment unavailable and sends no RPC.
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({
+            "t": "shell",
+            "mcs": [
+                {"mc": "a", "online": true, "epoch": "e", "rev": 2,
+                    "environment": {"environmentId": "env-1", "label": "Laptop"}},
+                {"mc": "b", "online": false, "epoch": "e", "rev": 2,
+                    "environment": {"environmentId": "env-2", "label": "Server"}},
+            ],
+            "rows": [],
+        }),
+    );
+    hub.dispatch(
+        "project.add",
+        json!({"path": "/srv/other", "onEnvironment": true, "environmentId": "env-2"}),
+    );
+    let creates = hub
+        .mc
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(_, m, p)| m == MUTATE && p["type"] == "project.create")
+        .count();
+    assert_eq!(creates, 1);
+    assert_eq!(titles(&hub), ["Environment unavailable"]);
+}
+
+#[derive(Clone, Debug)]
+enum EnvTarget {
+    Default,
+    Named(usize),
+    FlagWithId(usize),
+}
+
+#[derive(Clone, Debug)]
+enum CreateOutcome {
+    Ok,
+    ErrPlain,
+    ErrOwner,
+    ErrUnknownOwner,
+}
+
+#[derive(Clone, Debug)]
+enum AddOp {
+    AddOnEnv { target: EnvTarget, path: usize },
+    AddPlain { path: usize },
+    FolderOpen { path: usize },
+    SetLocalFolders(bool),
+    SetReady(bool),
+    SetEnvOnline(usize, bool),
+    DeliverRow(usize),
+    ReplyCreate { pick: usize, outcome: CreateOutcome },
+}
+
+fn env_target() -> impl Strategy<Value = EnvTarget> {
+    prop_oneof![
+        3 => Just(EnvTarget::Default),
+        2 => (0usize..2).prop_map(EnvTarget::Named),
+        2 => (0usize..2).prop_map(EnvTarget::FlagWithId),
+    ]
+}
+
+fn create_outcome() -> impl Strategy<Value = CreateOutcome> {
+    prop_oneof![
+        4 => Just(CreateOutcome::Ok),
+        2 => Just(CreateOutcome::ErrPlain),
+        2 => Just(CreateOutcome::ErrOwner),
+        1 => Just(CreateOutcome::ErrUnknownOwner),
+    ]
+}
+
+fn add_op() -> impl Strategy<Value = AddOp> {
+    prop_oneof![
+        6 => (env_target(), 0usize..3).prop_map(|(target, path)| AddOp::AddOnEnv { target, path }),
+        2 => (0usize..3).prop_map(|path| AddOp::AddPlain { path }),
+        2 => (0usize..3).prop_map(|path| AddOp::FolderOpen { path }),
+        2 => any::<bool>().prop_map(AddOp::SetLocalFolders),
+        2 => any::<bool>().prop_map(AddOp::SetReady),
+        2 => (0usize..2, any::<bool>()).prop_map(|(e, on)| AddOp::SetEnvOnline(e, on)),
+        4 => (0usize..8).prop_map(AddOp::DeliverRow),
+        5 => (0usize..8, create_outcome()).prop_map(|(pick, outcome)| AddOp::ReplyCreate { pick, outcome }),
+    ]
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExpectedRoute {
+    Home,
+    Thread(String),
+    Draft(String, String),
+}
+
+#[derive(Clone, Debug)]
+struct PendingCreate {
+    call_idx: usize,
+    env: usize,
+    path: usize,
+    project_id: String,
+    replied: bool,
+    row_arrived: bool,
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    /// `project.add` with `onEnvironment` routes to the target environment's MC
+    /// regardless of `local_folders`, opens existing projects without creating a
+    /// duplicate, waits for the project row if the create reply arrives first
+    /// (and opens immediately when the row arrived first), and leaves local
+    /// folder actions ignored whenever `local_folders` is false.
+    #[test]
+    fn on_environment_add_respects_call_order_replies_and_local_folder_gating(
+        ops in proptest::collection::vec(add_op(), 1..45),
+    ) {
+        let dir = tempfile::tempdir().expect("a cache directory");
+        let hub = Hub::with(Launch {
+            mc_origin: Some("http://127.0.0.1:1".into()),
+            cache_dir: Some(dir.path().to_owned()),
+            allow_local_folder_import: false,
+            ..Launch::default()
+        });
+        Bridge::of(&hub.engine).set_local_folder_import_enabled(&hub.engine, false);
+        hal_c2_shell::controller::with::<hal_c2_shell::controllers::drafts::DraftController, _>(
+            &hub.engine,
+            |d, _| d.set_lands_on_draft(false),
+        );
+        hub.mc.set_ready(&hub.engine, true);
+
+        let envs = ["env-1", "env-2"];
+        let mcs = ["a", "b"];
+        let labels = ["Laptop", "Server"];
+        let paths = ["/remote/existing", "/remote/alpha", "/remote/beta"];
+
+        let mut local_folders = false;
+        let mut ready = true;
+        let mut env_online = [true, true];
+        let mut rev = 0u64;
+        // (env_idx, project_id, root)
+        let mut store_projects: Vec<(usize, String, String)> = vec![
+            (0, "p0".into(), paths[0].into()),
+        ];
+        // (env_idx, thread_id, project_id)
+        let store_threads: Vec<(usize, String, String)> = vec![
+            (0, "t0".into(), "p0".into()),
+        ];
+        let mut in_flight: Vec<PendingCreate> = Vec::new();
+        let mut pending_created: Option<(String, String)> = None;
+        let mut expected_calls: Vec<(String, String)> = Vec::new();
+        let mut expected_toasts: Vec<String> = Vec::new();
+        let mut expected_route = ExpectedRoute::Home;
+
+        let send_shell = |hub: &Hub,
+                          rev: &mut u64,
+                          env_online: &[bool; 2],
+                          projects: &[(usize, String, String)]| {
+            *rev += 1;
+            let mut rows: Vec<Json> = projects
+                .iter()
+                .map(|(e, id, root)| {
+                    json!([mcs[*e], id, "project", {
+                        "id": id,
+                        "title": id,
+                        "workspaceRoot": root,
+                        "createdAt": AT,
+                        "updatedAt": AT,
+                    }])
+                })
+                .collect();
+            for (e, tid, pid) in &store_threads {
+                rows.push(json!([mcs[*e], tid, "thread", {
+                    "id": tid,
+                    "projectId": pid,
+                    "title": tid,
+                    "createdAt": AT,
+                    "updatedAt": AT,
+                    "modelSelection": {"instanceId": "claude", "model": "m"},
+                }]));
+            }
+            hub.mc.frame(
+                &hub.engine,
+                "shell",
+                "",
+                json!({
+                    "t": "shell",
+                    "mcs": [
+                        {"mc": mcs[0], "online": env_online[0], "epoch": "e", "rev": *rev,
+                            "environment": {"environmentId": envs[0], "label": labels[0]}},
+                        {"mc": mcs[1], "online": env_online[1], "epoch": "e", "rev": *rev,
+                            "environment": {"environmentId": envs[1], "label": labels[1]}},
+                    ],
+                    "rows": rows,
+                }),
+            );
+        };
+
+        let open_existing = |env: usize,
+                             pid: &str,
+                             expected_route: &mut ExpectedRoute| {
+            if let Some((_, tid, _)) = store_threads
+                .iter()
+                .find(|(e, _, p)| *e == env && p == pid)
+            {
+                *expected_route = ExpectedRoute::Thread(format!("{}:{tid}", envs[env]));
+            } else {
+                *expected_route = ExpectedRoute::Draft(envs[env].into(), pid.into());
+            }
+        };
+
+        send_shell(&hub, &mut rev, &env_online, &store_projects);
+
+        for op in ops {
+            match op {
+                AddOp::AddOnEnv { target, path } => {
+                    let payload = match &target {
+                        EnvTarget::Default => json!({"path": paths[path], "onEnvironment": true}),
+                        EnvTarget::Named(e) => {
+                            json!({"path": paths[path], "onEnvironment": envs[*e]})
+                        }
+                        EnvTarget::FlagWithId(e) => {
+                            json!({"path": paths[path], "onEnvironment": true, "environmentId": envs[*e]})
+                        }
+                    };
+                    hub.dispatch("project.add", payload);
+
+                    let resolved = match target {
+                        EnvTarget::Default => {
+                            if !ready {
+                                expected_toasts.insert(0, "Could not open folder".into());
+                                None
+                            } else {
+                                Some(0)
+                            }
+                        }
+                        EnvTarget::Named(e) | EnvTarget::FlagWithId(e) => {
+                            if e == 0 && !ready {
+                                expected_toasts.insert(0, "Could not open folder".into());
+                                None
+                            } else {
+                                Some(e)
+                            }
+                        }
+                    };
+                    if let Some(e) = resolved {
+                        if !env_online[e] {
+                            expected_toasts.insert(0, "Environment unavailable".into());
+                        } else if let Some((_, pid, _)) = store_projects
+                            .iter()
+                            .find(|(pe, _, root)| *pe == e && root == paths[path])
+                            .cloned()
+                        {
+                            open_existing(e, &pid, &mut expected_route);
+                        } else {
+                            let call_idx = hub.mc.calls.borrow().len() - 1;
+                            let pid = hub.mc.calls.borrow()[call_idx].2["projectId"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned();
+                            expected_calls.push((envs[e].into(), paths[path].into()));
+                            in_flight.push(PendingCreate {
+                                call_idx,
+                                env: e,
+                                path,
+                                project_id: pid,
+                                replied: false,
+                                row_arrived: false,
+                            });
+                        }
+                    }
+                }
+                AddOp::AddPlain { path } => {
+                    hub.dispatch("project.add", json!({"path": paths[path]}));
+                    if local_folders {
+                        expected_toasts.insert(0, "Could not open folder".into());
+                    }
+                }
+                AddOp::FolderOpen { path } => {
+                    hub.dispatch("project.folder.open", json!({"path": paths[path]}));
+                    if local_folders {
+                        expected_toasts.insert(0, "Could not open folder".into());
+                    }
+                }
+                AddOp::SetLocalFolders(on) => {
+                    Bridge::of(&hub.engine).set_local_folder_import_enabled(&hub.engine, on);
+                    local_folders = on;
+                }
+                AddOp::SetReady(on) => {
+                    hub.mc.set_ready(&hub.engine, on);
+                    ready = on;
+                }
+                AddOp::SetEnvOnline(e, on) => {
+                    env_online[e] = on;
+                    send_shell(&hub, &mut rev, &env_online, &store_projects);
+                }
+                AddOp::DeliverRow(pick) => {
+                    let candidates: Vec<usize> = in_flight
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| {
+                            !p.row_arrived
+                                && !store_projects
+                                    .iter()
+                                    .any(|(pe, _, root)| *pe == p.env && root == paths[p.path])
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    if candidates.is_empty() {
+                        continue;
+                    }
+                    let idx = candidates[pick % candidates.len()];
+                    in_flight[idx].row_arrived = true;
+                    let env = in_flight[idx].env;
+                    let path = in_flight[idx].path;
+                    let pid = in_flight[idx].project_id.clone();
+                    store_projects.push((env, pid.clone(), paths[path].into()));
+                    send_shell(&hub, &mut rev, &env_online, &store_projects);
+                    if pending_created.as_ref() == Some(&(envs[env].into(), pid.clone())) {
+                        pending_created = None;
+                        expected_route = ExpectedRoute::Draft(envs[env].into(), pid);
+                    }
+                }
+                AddOp::ReplyCreate { pick, outcome } => {
+                    let unanswered: Vec<usize> = in_flight
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| !p.replied)
+                        .map(|(i, _)| i)
+                        .collect();
+                    if unanswered.is_empty() {
+                        continue;
+                    }
+                    let idx = unanswered[pick % unanswered.len()];
+                    in_flight[idx].replied = true;
+                    let call_idx = in_flight[idx].call_idx;
+                    let env = in_flight[idx].env;
+                    let pid = in_flight[idx].project_id.clone();
+                    let row_here = store_projects
+                        .iter()
+                        .any(|(e, id, _)| *e == env && id == &pid);
+                    match outcome {
+                        CreateOutcome::Ok => {
+                            hub.mc.reply(&hub.engine, call_idx, Ok(json!({})));
+                            if row_here {
+                                expected_route = ExpectedRoute::Draft(envs[env].into(), pid);
+                            } else {
+                                pending_created = Some((envs[env].into(), pid));
+                            }
+                        }
+                        CreateOutcome::ErrPlain => {
+                            hub.mc.reply(
+                                &hub.engine,
+                                call_idx,
+                                Err(McError::new("Disk is read-only")),
+                            );
+                            expected_toasts.insert(0, "Could not open folder".into());
+                        }
+                        CreateOutcome::ErrOwner => {
+                            if let Some((_, owner_id, _)) = store_projects
+                                .iter()
+                                .find(|(e, _, _)| *e == env)
+                                .cloned()
+                            {
+                                hub.mc.reply(
+                                    &hub.engine,
+                                    call_idx,
+                                    Err(McError {
+                                        message: "already exists".into(),
+                                        detail: json!({"projectId": owner_id}),
+                                    }),
+                                );
+                                open_existing(env, &owner_id, &mut expected_route);
+                            } else {
+                                hub.mc.reply(
+                                    &hub.engine,
+                                    call_idx,
+                                    Err(McError::new("Disk is read-only")),
+                                );
+                                expected_toasts.insert(0, "Could not open folder".into());
+                            }
+                        }
+                        CreateOutcome::ErrUnknownOwner => {
+                            hub.mc.reply(
+                                &hub.engine,
+                                call_idx,
+                                Err(McError {
+                                    message: "already exists".into(),
+                                    detail: json!({"projectId": "no-such-project"}),
+                                }),
+                            );
+                            expected_toasts.insert(0, "Could not open folder".into());
+                        }
+                    }
+                }
+            }
+
+            // 1. Every `project.create` call matches the model in exact order and target env.
+            let sent: Vec<(String, String)> = hub
+                .mc
+                .calls
+                .borrow()
+                .iter()
+                .filter(|(_, m, p)| m == MUTATE && p["type"] == "project.create")
+                .map(|(e, _, p)| (e.clone(), p["workspaceRoot"].as_str().unwrap().to_owned()))
+                .collect();
+            prop_assert_eq!(sent, expected_calls.clone());
+
+            // 2. Toasts match the model (newest first).
+            prop_assert_eq!(titles(&hub), expected_toasts.clone());
+
+            // 3. Active route matches the model.
+            let route = hub.published("route");
+            match &expected_route {
+                ExpectedRoute::Home => prop_assert_eq!(&route["kind"], &json!("home")),
+                ExpectedRoute::Thread(key) => {
+                    prop_assert_eq!(&route["kind"], &json!("thread"));
+                    prop_assert_eq!(&route["threadKey"], &json!(key));
+                }
+                ExpectedRoute::Draft(env, pid) => {
+                    prop_assert_eq!(&route["kind"], &json!("draft"));
+                    let draft_id = route["draftId"].as_str().unwrap();
+                    let draft = hal_c2_shell::controllers::drafts::draft(&hub.engine, draft_id)
+                        .expect("shown draft exists");
+                    prop_assert_eq!(&draft.environment_id, env);
+                    prop_assert_eq!(&draft.project_id, pid);
+                }
+            }
+        }
+    }
+}

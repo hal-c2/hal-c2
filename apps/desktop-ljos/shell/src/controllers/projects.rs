@@ -182,6 +182,21 @@ impl Controller for Projects {
                 if path.is_empty() {
                     return Commands::of(engine).run(engine, ADD);
                 }
+                // A path typed for the environment's own machine (the phone's
+                // Add project): the MC checks it, not this device.
+                if action == "project.add" {
+                    let on_environment = match payload.get("onEnvironment") {
+                        Some(Json::Bool(true)) => {
+                            Some(payload.get("environmentId").and_then(Json::as_str))
+                        }
+                        Some(Json::String(env)) if !env.is_empty() => Some(Some(env.as_str())),
+                        _ => None,
+                    };
+                    if let Some(environment) = on_environment {
+                        add_on_environment(engine, &path, environment);
+                        return true;
+                    }
+                }
                 // Where this machine's folders are not the MC's (an MC
                 // elsewhere), nothing opens.
                 if !self.bridge.local_folders(engine) {
@@ -565,6 +580,33 @@ fn open_folder(engine: &Engine, path: &str, new_thread: bool) {
     add_folder(engine, &own, &root, TITLE, new_thread);
 }
 
+/// Adds the folder at `path` on the environment's machine (the phone's Add
+/// project): the MC checks the path rather than this device. Without a named
+/// environment, uses the shell's own MC.
+fn add_on_environment(engine: &Engine, path: &str, environment: Option<&str>) {
+    const TITLE: &str = "Could not open folder";
+    let mc = controller::mc(engine);
+    let ready = mc.as_ref().is_some_and(|mc| mc.is_ready());
+    let own = mc.as_ref().map(|mc| mc.environment()).unwrap_or_default();
+    let target = match environment.filter(|e| !e.is_empty()) {
+        Some(id) => {
+            if id == own && !ready {
+                toast_error(engine, TITLE, "The environment is not connected.");
+                return;
+            }
+            id.to_owned()
+        }
+        None => {
+            if !ready || own.is_empty() {
+                toast_error(engine, TITLE, "The environment is not connected.");
+                return;
+            }
+            own
+        }
+    };
+    add_folder(engine, &target, path, TITLE, false);
+}
+
 /// A scoped list follows the project the user just added or opened, so its
 /// threads show and the next "New thread in" names it. An unscoped list
 /// stays.
@@ -636,6 +678,22 @@ pub fn add_folder(
         command,
         Box::new(move |engine, result| {
             if let Err(error) = result {
+                // The folder, written another way than the project's own, is
+                // that project's: the MC names it, and it opens like the
+                // folder typed the same way would have.
+                if let Some(owner) = error.detail.get("projectId").and_then(Json::as_str)
+                    && !owner.is_empty()
+                    && store::with(engine, |s| s.project(&format!("{environment}:{owner}")))
+                        .is_some()
+                {
+                    if new_thread {
+                        follow_in_sidebar(engine, &environment, owner);
+                        drafts::start(engine, &environment, owner);
+                    } else {
+                        open_project(engine, &environment, owner);
+                    }
+                    return;
+                }
                 toast_error(engine, &failure_title, &error.message);
                 return;
             }
