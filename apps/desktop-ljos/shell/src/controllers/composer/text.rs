@@ -54,17 +54,14 @@ pub fn simplified(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The title of an approval whose request names none. Accepts both canonical
-/// kinds (`requestKind`) and legacy native request types (`requestType`).
+/// The title of an approval whose request names none, from its canonical
+/// kind (`approval_kind` maps legacy request types to one).
 pub fn approval_title(kind: &str) -> &'static str {
     match kind {
-        "mcp-elicitation" | "mcp_elicitation_approval" => "App access approval",
-        "command"
-        | "command_execution_approval"
-        | "exec_command_approval"
-        | "dynamic_tool_call" => "Command approval",
-        "file-read" | "file_read_approval" => "File read approval",
-        "permission" | "permission_approval" => "App permission approval",
+        "mcp-elicitation" => "App access approval",
+        "command" => "Command approval",
+        "file-read" => "File read approval",
+        "permission" => "App permission approval",
         _ => "File change approval",
     }
 }
@@ -437,6 +434,7 @@ pub fn preview_of(text: &str, carried: usize) -> Option<String> {
 mod tests {
     use super::*;
     use crate::controllers::composer::kept::Attachment;
+    use crate::thread_view::summary::approval_kind;
 
     fn obj(value: Json) -> Obj {
         value.as_object().cloned().unwrap()
@@ -449,29 +447,23 @@ mod tests {
         assert_eq!(approval_title("file-read"), "File read approval");
         assert_eq!(approval_title("permission"), "App permission approval");
         assert_eq!(approval_title("file-change"), "File change approval");
-        assert_eq!(approval_title("exec_command_approval"), "Command approval");
-        assert_eq!(
-            approval_title("command_execution_approval"),
-            "Command approval"
-        );
-        assert_eq!(approval_title("dynamic_tool_call"), "Command approval");
-        assert_eq!(
-            approval_title("apply_patch_approval"),
-            "File change approval"
-        );
-        assert_eq!(
-            approval_title("file_change_approval"),
-            "File change approval"
-        );
-        assert_eq!(approval_title("file_read_approval"), "File read approval");
-        assert_eq!(
-            approval_title("mcp_elicitation_approval"),
-            "App access approval"
-        );
-        assert_eq!(
-            approval_title("permission_approval"),
-            "App permission approval"
-        );
+        for (request_type, title) in [
+            ("exec_command_approval", "Command approval"),
+            ("command_execution_approval", "Command approval"),
+            ("dynamic_tool_call", "Command approval"),
+            ("apply_patch_approval", "File change approval"),
+            ("file_change_approval", "File change approval"),
+            ("file_read_approval", "File read approval"),
+            ("mcp_elicitation_approval", "App access approval"),
+            ("permission_approval", "App permission approval"),
+        ] {
+            let item = obj(json!({"type": "approval_request", "requestType": request_type}));
+            assert_eq!(
+                approval_title(approval_kind(&item)),
+                title,
+                "{request_type}"
+            );
+        }
         assert_eq!(default_approval_options()[0]["decision"], "accept");
         assert_eq!(default_approval_options().as_array().unwrap().len(), 4);
     }
