@@ -123,6 +123,7 @@ defmodule HalC2.AuthLifetimeTest do
       end)
 
     assert_receive :connected
+    closed = Process.monitor(socket)
     {:ok, revision, _} = Auth.subscribe(self())
     assert [%{"connected" => true}] = Auth.clients()
 
@@ -138,7 +139,8 @@ defmodule HalC2.AuthLifetimeTest do
     assert_receive {:hal_c2_auth_access, %{"revision" => next, "type" => "clientRemoved"}}
     assert next > revision
     assert_receive {:socket, {:hal_c2_session_revoked, ^id}}
-    refute Process.alive?(socket)
+    # It sends that just before it ends, so wait for the end rather than look at once.
+    assert_receive {:DOWN, ^closed, :process, ^socket, :normal}
   end
 
   defp crash_server do

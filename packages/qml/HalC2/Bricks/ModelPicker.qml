@@ -1127,7 +1127,9 @@ AbstractButton {
                     y: 1 + Theme.space.xs
                     iconName: current >= 0 ? (control.runtimeModes[current].icon ?? "") : ""
                     model: control.runtimeModes.map(mode => mode.label)
-                    currentIndex: current
+                    // Re-bind directly on runtimeModes so a fresh model array does not leave currentIndex reset to 0 when `current` is unchanged.
+                    currentIndex: control.runtimeModes.findIndex(mode => mode.value === control.runtimeMode)
+                    displayText: current >= 0 ? (control.runtimeModes[current].label ?? "") : ""
                     Accessible.name: qsTr("Permissions")
                     ToolTip.visible: hovered && !popup.visible && current >= 0
                     ToolTip.delay: 500

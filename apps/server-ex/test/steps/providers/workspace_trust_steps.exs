@@ -97,6 +97,26 @@ defmodule HalC2.Steps.Providers.WorkspaceTrust do
     context
   end
 
+  # Trust is read from a store that is not running (`HalC2.Projects.trust/1`); every
+  # other read and write of the MC's goes on.
+  step "the MC cannot read the project's trust", context do
+    World.put_app_env(:trust_store, :"unreadable-trust-store")
+    context
+  end
+
+  step ~r/^(?<provider>Claude|Codex|OpenCode|Pi) is not started again$/,
+       %{args: [provider]} = context do
+    assert [_] = launches(context, provider)
+    context
+  end
+
+  step ~r/^(?<provider>Claude|Codex|OpenCode|Pi) starts once with repository configuration deferred$/,
+       %{args: [provider]} = context do
+    assert [launch] = launches(context, provider)
+    assert deferred?(provider, launch)
+    context
+  end
+
   # Each launch of the provider's session, oldest first: a process for Claude, OpenCode
   # and Pi, and an opened native thread for Codex, which resumes one with new config.
   defp launches(context, "Claude"),

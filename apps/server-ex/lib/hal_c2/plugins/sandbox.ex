@@ -52,6 +52,7 @@ defmodule HalC2.Plugins.Sandbox do
   # Below what `HalC2.Plugins.Sandbox.Runner` and `HalC2.Subprocess` take.
   @max_request 8 * 1024 * 1024
   @apps [:kernel, :stdlib, :compiler, :elixir, :logger]
+  @purpose "Sandboxed plugin code"
   @namespaces ~w(--unshare-all --unshare-user --disable-userns)
   @purpose "Sandboxed plugin code"
 
@@ -171,6 +172,8 @@ defmodule HalC2.Plugins.Sandbox do
     with {:ok, _tools} <- tools([]), do: :ok
   end
 
+  # The tools, once bubblewrap has shown it can make the sandbox's namespaces
+  # (`HalC2.Bwrap`, shared with the agent sandbox).
   defp tools(opts) do
     with {:ok, bwrap} <- HalC2.Bwrap.executable(@purpose),
          {:ok, prlimit} <- prlimit(),

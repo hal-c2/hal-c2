@@ -1697,6 +1697,7 @@ Rectangle {
                                     iconName: composer.ready ? composer.runtimeIcon(composer.model.runtimeMode) : "lock"
                                     model: composer.ready ? composer.model.runtimeModes.map(mode => mode.label) : []
                                     currentIndex: composer.ready ? composer.model.runtimeModes.findIndex(mode => mode.value === composer.model.runtimeMode) : -1
+                                    displayText: composer.ready ? (composer.model.runtimeModes.find(mode => mode.value === composer.model.runtimeMode)?.label ?? "") : ""
                                     Accessible.name: qsTr("Permissions")
                                     onActivated: index => {
                                         Shell.dispatch("composer.runtimeMode.set", {
@@ -2443,7 +2444,9 @@ Rectangle {
                             hoverFill: composer.chipFill
                             iconName: current >= 0 ? composer.permissionModes[current].icon : "lock"
                             model: composer.permissionModes.map(mode => mode.label)
-                            currentIndex: current
+                            // Re-bind directly on permissionModes so a fresh model array does not leave currentIndex reset to 0 when `current` is unchanged.
+                            currentIndex: composer.permissionModes.findIndex(mode => mode.value === composer.model.runtimeMode)
+                            displayText: current >= 0 ? composer.permissionModes[current].label : ""
                             Accessible.name: qsTr("Permissions")
                             onActivated: index => {
                                 Shell.dispatch("composer.runtimeMode.set", {
