@@ -67,15 +67,6 @@ defmodule HalC2.Steps.Providers.CodexModels do
   end
 
   # A full read comes after the first tick, which only retries what failed.
-  step "the MC's model refresh comes round", context do
-    start_refresh(context, 200)
-  end
-
-  # The next full read is far off: only the retry can read the list.
-  step "the MC retries the checks that failed", context do
-    start_refresh(context, :timer.minutes(10))
-  end
-
   step "Codex offers the model {string}", %{args: [slug]} = context do
     await_codex_model(slug)
     {providers, context} = World.provider_list(context)
@@ -86,14 +77,6 @@ defmodule HalC2.Steps.Providers.CodexModels do
   defp list_models(slugs) do
     models = for slug <- slugs, do: %{"id" => slug, "model" => slug, "displayName" => slug}
     World.put_os_env("FAKE_CODEX_MODELS", JSON.encode!(models))
-  end
-
-  defp start_refresh(context, interval) do
-    HalC2.Settings.watch(self())
-    World.put_app_env(:model_refresh_ms, interval)
-    World.put_app_env(:model_refresh_retry_ms, 20)
-    ExUnit.Callbacks.start_supervised!(HalC2.ModelRefresh)
-    context
   end
 
   # Each change to the provider list is told to watchers; the one that adds the

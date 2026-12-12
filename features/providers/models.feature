@@ -99,6 +99,17 @@ Feature: Models
     And the MC retries the checks that failed
     Then Codex offers the model "gpt-6.3-astra"
 
+  Scenario: An agent's model list a check could not read is read again within minutes
+    Given an installed and enabled OpenCode whose model list could not be read
+    When the MC retries the checks that failed
+    Then OpenCode's models are read again and listed
+
+  Scenario: An agent waiting on a sign-in is not read again until the user signs in
+    Given Grok is enabled but not signed in
+    And the MC checks its providers in the background
+    When the MC retries the checks that failed
+    Then Grok is not read again
+
   # Upstream #14152 adds Claude Sonnet 5.5. The bundled manifest does not list it yet.
   @backlog @priority-high
   Scenario: The Claude catalog lists Claude Sonnet 5.5

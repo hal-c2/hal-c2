@@ -710,10 +710,11 @@ defmodule HalC2.Acp do
 
   @doc """
   Whether the last read of instance `id` failed, for a reason a read again may cure:
-  not a missing sign-in, which waits on the user.
+  not a missing sign-in, which waits on the user. (`:loading` stays set once a read
+  is asked for, so it says nothing here; a read again takes a new generation.)
   """
   def failed?(id) do
-    not loading?(id) and :persistent_term.get({__MODULE__, id, :error}, nil) != nil and
+    :persistent_term.get({__MODULE__, id, :error}, nil) != nil and
       not :persistent_term.get({__MODULE__, id, :unauthenticated}, false)
   end
 

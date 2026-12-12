@@ -7,11 +7,17 @@ defmodule HalC2.ModelRefresh do
   Every `:model_refresh_ms` (15 minutes) Codex's and Claude's lists are read again
   and every ACP agent gets the status read it gets at boot (`HalC2.Acp.load/1`,
   which launches no Antigravity runtime). Each keeps what it had when a read
-  fails, so a refresh never loses a model, and clients hear only of a change. A
-  Codex check or ACP read that failed is retried sooner, a minute after, then
-  backing off to the interval. `config :hal_c2, model_refresh_ms: false` turns it off.
+  fails, so a refresh never loses a model. Codex and Claude tell clients only of
+  a change; each ACP read tells them as boot's does. A Codex check or ACP read
+  that failed is retried sooner, a minute after, then backing off to the
+  interval; an agent waiting on a sign-in is not, as that waits on the user.
+  `config :hal_c2, model_refresh_ms: false` turns it off.
 
-  The reads run in a task, so this process stays free for an upgrade to suspend.
+  The reads run in an unlinked task, so this process stays free for an upgrade to
+  suspend, and a read that crashes is retried rather than taking it down. Each
+  tick's receipt is the telemetry event `[:hal_c2, :model_refresh, :read]`, with
+  `%{action: :full | :retry, acp: ACP ids asked to read again, failing: boolean}`
+  (`HalC2.Acp.load/1` skips disabled ones).
   """
 
   use GenServer
@@ -31,7 +37,9 @@ defmodule HalC2.ModelRefresh do
         # Boot reads the lists itself; the first tick only retries what it failed.
         state = %{interval: interval, retry: retry, full_at: now + interval, backoff: retry}
         Process.send_after(self(), :tick, retry)
-        {:ok, Map.put(state, :task, nil)}
+        # Linked, so its reads end with this process.
+        {:ok, tasks} = Task.Supervisor.start_link()
+        {:ok, Map.merge(state, %{task: nil, tasks: tasks})}
 
       _off ->
         :ignore
@@ -42,26 +50,29 @@ defmodule HalC2.ModelRefresh do
   def handle_info(:tick, %{task: nil} = state) do
     now = System.monotonic_time(:millisecond)
     action = if now >= state.full_at, do: :full, else: :retry
-    task = Task.async(fn -> run(action) end)
+    task = Task.Supervisor.async_nolink(state.tasks, fn -> run(action) end)
     {:noreply, %{state | task: {task.ref, action}}}
   end
 
-  def handle_info({ref, failing?}, %{task: {ref, action}} = state) do
+  def handle_info({ref, read}, %{task: {ref, action}} = state) do
     Process.demonitor(ref, [:flush])
-    {delay, next} = schedule(state, System.monotonic_time(:millisecond), action, failing?)
-    Process.send_after(self(), :tick, delay)
-    {:noreply, %{next | task: nil}}
+    done(state, action, read)
   end
 
   # A read that crashed counts as failing: it is retried on the short clock.
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: {ref, action}} = state) do
     Logger.warning("refreshing provider models failed: #{inspect(reason)}")
-    {delay, next} = schedule(state, System.monotonic_time(:millisecond), action, true)
-    Process.send_after(self(), :tick, delay)
-    {:noreply, %{next | task: nil}}
+    done(state, action, %{acp: [], failing: true})
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp done(state, action, read) do
+    :telemetry.execute([:hal_c2, :model_refresh, :read], %{}, Map.put(read, :action, action))
+    {delay, next} = schedule(state, System.monotonic_time(:millisecond), action, read.failing)
+    Process.send_after(self(), :tick, delay)
+    {:noreply, %{next | task: nil}}
+  end
 
   @doc """
   When the next tick comes after a `:full` or `:retry` tick at `now`, and the state
@@ -82,23 +93,21 @@ defmodule HalC2.ModelRefresh do
     end
   end
 
-  # Whether a check still fails once this tick's reads are done.
+  # The ACP agents this tick read again, and whether a check still fails once
+  # its reads are done.
   defp run(:full) do
     codex_load()
     HalC2.Claude.Provider.load()
-    HalC2.Acp.load()
-    failing?()
+    ids = HalC2.Acp.instances()
+    HalC2.Acp.load(ids)
+    %{acp: ids, failing: failing?()}
   end
 
   defp run(:retry) do
     if codex_failing?(), do: codex_load()
-
-    case acp_failing() do
-      [] -> :ok
-      ids -> HalC2.Acp.load(ids)
-    end
-
-    failing?()
+    ids = acp_failing()
+    if ids != [], do: HalC2.Acp.load(ids)
+    %{acp: ids, failing: failing?()}
   end
 
   # Codex's check tells no one itself (a refresh tells clients once all are read).
