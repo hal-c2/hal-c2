@@ -54,7 +54,8 @@ pub fn simplified(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The title of an approval whose request names none.
+/// The title of an approval whose request names none, from its canonical
+/// kind (`approval_kind` maps legacy request types to one).
 pub fn approval_title(kind: &str) -> &'static str {
     match kind {
         "mcp-elicitation" => "App access approval",
@@ -63,6 +64,20 @@ pub fn approval_title(kind: &str) -> &'static str {
         "permission" => "App permission approval",
         _ => "File change approval",
     }
+}
+
+/// Whether the user could answer a question: either it offers options, or it
+/// allows a custom answer (`allowCustomAnswer` defaults to `true`).
+pub fn question_answerable(question: &Obj) -> bool {
+    let has_options = question
+        .get("options")
+        .and_then(Json::as_array)
+        .is_some_and(|options| !options.is_empty());
+    let allows_custom = question
+        .get("allowCustomAnswer")
+        .and_then(Json::as_bool)
+        .unwrap_or(true);
+    has_options || allows_custom
 }
 
 /// What is offered when the provider names no options, the primary one first.
@@ -419,6 +434,7 @@ pub fn preview_of(text: &str, carried: usize) -> Option<String> {
 mod tests {
     use super::*;
     use crate::controllers::composer::kept::Attachment;
+    use crate::thread_view::summary::approval_kind;
 
     fn obj(value: Json) -> Obj {
         value.as_object().cloned().unwrap()
@@ -431,8 +447,57 @@ mod tests {
         assert_eq!(approval_title("file-read"), "File read approval");
         assert_eq!(approval_title("permission"), "App permission approval");
         assert_eq!(approval_title("file-change"), "File change approval");
+        for (request_type, title) in [
+            ("exec_command_approval", "Command approval"),
+            ("command_execution_approval", "Command approval"),
+            ("dynamic_tool_call", "Command approval"),
+            ("apply_patch_approval", "File change approval"),
+            ("file_change_approval", "File change approval"),
+            ("file_read_approval", "File read approval"),
+            ("mcp_elicitation_approval", "App access approval"),
+            ("permission_approval", "App permission approval"),
+        ] {
+            let item = obj(json!({"type": "approval_request", "requestType": request_type}));
+            assert_eq!(
+                approval_title(approval_kind(&item)),
+                title,
+                "{request_type}"
+            );
+        }
         assert_eq!(default_approval_options()[0]["decision"], "accept");
         assert_eq!(default_approval_options().as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn question_without_options_or_custom_answer_is_not_answerable() {
+        assert!(!question_answerable(&obj(json!({
+            "id": "database",
+            "question": "Which database?",
+            "options": [],
+            "allowCustomAnswer": false,
+        }))));
+        assert!(!question_answerable(&obj(json!({
+            "id": "database",
+            "question": "Which database?",
+            "allowCustomAnswer": false,
+        }))));
+        assert!(question_answerable(&obj(json!({
+            "id": "database",
+            "question": "Which database?",
+            "options": [],
+            "allowCustomAnswer": true,
+        }))));
+        assert!(question_answerable(&obj(json!({
+            "id": "database",
+            "question": "Which database?",
+            "options": [],
+        }))));
+        assert!(question_answerable(&obj(json!({
+            "id": "database",
+            "question": "Which database?",
+            "options": [{"label": "SQLite"}],
+            "allowCustomAnswer": false,
+        }))));
     }
 
     #[test]
