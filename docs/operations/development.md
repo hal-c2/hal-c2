@@ -110,7 +110,12 @@ vp run --filter <package> typecheck
 
 Behaviour scenarios run per surface with `mise run features:mc <globs>`, `features:tui` and
 `features:desktop`; see [running features](../../features/README.md#running).
-CI covers the MC, the TUI and the desktops ([ci.yml](../../.github/workflows/ci.yml), [desktop-ljos.yml](../../.github/workflows/desktop-ljos.yml)).
+CI covers the MC, the TUI and the Ljós clients ([ci.yml](../../.github/workflows/ci.yml),
+[desktop-ljos.yml](../../.github/workflows/desktop-ljos.yml), [mobile-ljos.yml](../../.github/workflows/mobile-ljos.yml)).
+A pull request runs the Ljós scenario shards only when it changes the clients' code (or, for the
+desktop, a `features/` directory a shard holds), and a push to main never does: `ci.yml`'s main check
+runs them all. To run them on a branch, `gh workflow run desktop-ljos.yml --ref <branch>` (or
+`mobile-ljos.yml`).
 
 ### Unused code
 

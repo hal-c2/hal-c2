@@ -3,6 +3,13 @@ name: desktop-ljos
 # The Ljós desktop (apps/desktop-ljos): a Rust shell that loads the shared
 # QML bricks (packages/qml) unchanged. It builds and tests from its own
 # Cargo workspace.
+#
+# Its scenario shards (`features`) are the longest jobs any workflow has. A
+# pull request runs them only when it changes the code they test, or the
+# shard of a features/ directory it changes (`changes`); a push never does.
+# ci.yml's main check runs all of them, calling this workflow with
+# `features_only`. To run them all on a pull request:
+# `gh workflow run desktop-ljos.yml --ref <its branch>`.
 
 on:
   push:
@@ -20,15 +27,25 @@ on:
       - "native/syntax/**"
       - "mise-tasks/desktop-ljos/audit"
       - ".github/workflows/desktop-ljos.yml"
+      - ".github/scripts/ljos-shards.sh"
   pull_request:
     paths: *paths
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      # The scenario shards and the compile check they wait for, nothing else.
+      features_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# A call from ci.yml's main check takes a group of its own: ci-main-check
+# already runs those one at a time, and sharing main's push group would let a
+# push cancel the main check's shards.
 concurrency:
-  group: desktop-ljos-${{ github.event.pull_request.number || github.ref }}
+  group: desktop-ljos-${{ inputs.features_only && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -49,6 +66,7 @@ defaults:
 jobs:
   fmt:
     name: Format
+    if: ${{ !inputs.features_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -71,6 +89,7 @@ jobs:
 
   clippy:
     name: Clippy
+    if: ${{ !inputs.features_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -224,6 +243,7 @@ jobs:
 
   test:
     name: Unit and hub tests
+    if: ${{ !inputs.features_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -258,34 +278,60 @@ jobs:
       - *cef-strip
       - *cef-save
 
+  # The scenario shards this run needs (ljos-shards.sh). Only the code the
+  # shards test starts all of them on a pull request: a change to features/
+  # starts the shards of its directories, and plugins/ or the MC's version
+  # none, the main check runs them.
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.shards.outputs.shards }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - id: shards
+        working-directory: .
+        # Naming the shell turns on pipefail, so a failed script fails the step.
+        shell: bash
+        run: .github/scripts/ljos-shards.sh | tee -a "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          CLIENT: '^(apps/desktop-ljos/|packages/qml/|native/syntax/|\.github/(workflows/desktop-ljos\.yml|scripts/ljos-shards\.sh)$)'
+          # The desktop scenarios, by domain (features/), about 400 to 550
+          # scenarios a shard. Each shard runs its globs and fails when a
+          # scenario RATCHET holds in them stops passing. A domain in none of
+          # them is never run: add it here when features/ gains one.
+          SHARDS: |
+            [
+              {"name": "navigation", "globs": "navigation/* desktop/*"},
+              {"name": "settings", "globs": "settings/* connections/*"},
+              {"name": "threads", "globs": "threads/* preview/* providers/* space/*"},
+              {"name": "composer", "globs": "composer/* files/* mc/* plugins/* flows/*"},
+              {"name": "timeline", "globs": "timeline/* source-control/* terminal/* planning/*"}
+            ]
+
   features:
     name: Features (${{ matrix.shard.name }})
     # Two shards at a time, after the bricks compile: the shards are the
     # workflow's longest jobs and would otherwise hold every runner the
     # repository has. One shard failing does not cancel the rest, so a
     # stalled apt mirror in one costs a rerun of that shard, not of all five.
-    needs: [check]
+    needs: [changes, check]
+    if: needs.changes.outputs.shards != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        # The desktop scenarios, by domain (features/), about 400 to 550
-        # scenarios a shard. Each shard runs its globs and fails when a
-        # scenario RATCHET holds in them stops passing. A domain in none of
-        # them is never run: add it here when features/ gains one.
-        shard:
-          - name: navigation
-            globs: "navigation/* desktop/*"
-          - name: settings
-            globs: "settings/* connections/*"
-          - name: threads
-            globs: "threads/* preview/* providers/* space/*"
-          - name: composer
-            globs: "composer/* files/* mc/* plugins/* flows/*"
-          - name: timeline
-            globs: "timeline/* source-control/* terminal/* planning/*"
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
     steps:
       - *checkout
       - *rust

@@ -9,7 +9,9 @@
 #   proof-coverage check among them whenever the MC changed;
 # - every desktop-ljos.yml job, its scenario shards included. A shard added
 #   there must be added here, or a release never sees it; one removed there
-#   fails here as never run.
+#   fails here as never run. The shards run in ci.yml's main check (named
+#   `desktop-ljos / Features (…)` there) or in a dispatch of desktop-ljos.yml,
+#   never on a push; either run counts, and the newest wins.
 # A workflow that never ran on the commit (desktop-ljos runs only on its
 # paths, so dispatch it on the release commit first) counts as missing, not
 # as passed.
@@ -30,11 +32,10 @@ required=(
   "Features (timeline)"
 )
 
-# The newest run of each name on the commit (a re-run supersedes the old one).
+# Every run on the commit but the skipped ones: ci.yml's call of desktop-ljos.yml
+# skips all but the compile check and the shards.
 runs="$(gh api --paginate "repos/$repo/commits/$sha/check-runs?per_page=100" \
-  --jq '.check_runs[] | [.id, .name, .status, (.conclusion // "")] | @tsv' |
-  sort -k2,2 -k1,1n |
-  awk -F '\t' '{ line[$2] = $0 } END { for (name in line) print line[name] }')"
+  --jq '.check_runs[] | select(.conclusion != "skipped") | [.id, .name, .status, (.conclusion // "")] | @tsv')"
 
 status=0
 
@@ -50,7 +51,10 @@ elif printf '%s\n' "$main_checks" | awk -F '\t' '$2 != "completed" || $3 != "suc
 fi
 
 for name in "${required[@]}"; do
-  row="$(printf '%s\n' "$runs" | awk -F '\t' -v name="$name" '$2 == name')"
+  # The newest run of the name, alone or as a called job's (a re-run supersedes the old one).
+  row="$(printf '%s\n' "$runs" |
+    awk -F '\t' -v name="$name" '$2 == name || substr($2, length($2) - length(name) - 2) == " / " name' |
+    sort -k1,1n | tail -n 1)"
   if [[ -z "$row" ]]; then
     echo "release-required-checks: '$name' never ran on $sha" >&2
     status=1
