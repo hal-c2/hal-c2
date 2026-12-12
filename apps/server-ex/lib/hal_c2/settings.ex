@@ -560,7 +560,7 @@ defmodule HalC2.Settings do
     :exit, {:noproc, _} ->
       # Between restarts while the heir still holds `@watchers`: record the
       # subscription so the next run claims and monitors it. If the server
-      # registered its name right before the insert, its `claim_watchers/0` may
+      # registered its name right before the insert, its `init/1` may
       # have run already, so call it once to ensure `pid` is monitored.
       put_watcher(pid, ref)
 
