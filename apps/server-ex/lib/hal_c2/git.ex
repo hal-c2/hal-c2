@@ -180,8 +180,12 @@ defmodule HalC2.Git do
   @doc false
   # `HalC2.Pump`'s step for `stopping_children/3`'s guard: it watches the caller and,
   # when the caller ends before the run does, stops what git started.
-  def step(%{guard: _file, caller: caller} = guard, :start),
-    do: {:receive, %{DOWN: true}, :infinity, %{guard | ref: Process.monitor(caller)}}
+  # It tells the caller once it watches, so no part of the run goes unwatched.
+  def step(%{guard: _file, caller: caller} = guard, :start) do
+    ref = Process.monitor(caller)
+    send(caller, {__MODULE__, :guarding, self()})
+    {:receive, %{DOWN: true}, :infinity, %{guard | ref: ref}}
+  end
 
   def step(%{guard: file, ref: ref}, {:message, {:DOWN, ref, :process, _pid, _reason}}) do
     stop_run(file)
@@ -248,9 +252,14 @@ defmodule HalC2.Git do
   # it ends (the guard's stop does when the caller is gone).
   defp stopping_children(key, argv, run) do
     file = run_file(key)
+    guard = HalC2.Pump.spawn(__MODULE__, %{guard: file, caller: self(), ref: nil})
+
+    receive do
+      {__MODULE__, :guarding, ^guard} -> :ok
+    end
+
     File.mkdir_p!(Path.dirname(file))
     File.touch!(file)
-    guard = HalC2.Pump.spawn(__MODULE__, %{guard: file, caller: self(), ref: nil})
 
     result =
       try do

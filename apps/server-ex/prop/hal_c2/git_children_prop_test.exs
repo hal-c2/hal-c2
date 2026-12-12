@@ -45,9 +45,13 @@ defmodule HalC2.GitChildrenPropTest do
         Process.put({__MODULE__, :home}, home)
 
         {history, state, result} = run_commands(__MODULE__, cmds)
-        survivors = cleanup(state)
-        left = files()
-        HalC2.Prop.restore_env()
+
+        {survivors, left} =
+          try do
+            {cleanup(state), files()}
+          after
+            HalC2.Prop.restore_env()
+          end
 
         (result == :ok and survivors == [] and left == 0)
         |> when_fail(
@@ -238,11 +242,15 @@ defmodule HalC2.GitChildrenPropTest do
     end
   end
 
-  # Kills what a case left running and says which programs outlived their caller.
+  # Kills what a case left running and says which programs outlived their caller. A
+  # failed postcondition leaves the state from before its command, so a caller that
+  # command already ended is still listed: its program only has to be gone.
   defp cleanup(state) do
     survivors =
       for id <- state.running,
-          not match?({:silent, :gone, _}, exit_caller(id, :kill)),
+          {caller, _ref, dir} = Process.get({__MODULE__, id}),
+          ended = if(Process.alive?(caller), do: exit_caller(id, :kill), else: gone(dir)),
+          not match?({:silent, :gone, _}, ended) and ended != :gone,
           do: id
 
     flush()
