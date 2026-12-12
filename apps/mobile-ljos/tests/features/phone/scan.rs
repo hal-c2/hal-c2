@@ -4,7 +4,9 @@
 //! the scenario owns ([`FakeCamera`], which surface::start puts behind
 //! `scan_camera`'s seam). A code is held up to it as a camera's frame of
 //! the picture the desktop draws for the link, turned and small on a desk
-//! full of other things.
+//! full of other things. The frame goes to the preview's sink the scanner
+//! handed the camera, as a device's would, and the scenario sees it there
+//! before the scanner reads the code.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -15,6 +17,7 @@ use hal_c2_mobile::scan_camera::{
     Access, Answered, Failure as CameraFailure, OnFailed, OnFrame, ScanCamera, set_camera,
 };
 use hal_c2_shell::schedule::{self, Held};
+use ljos::media::{VideoFrame, VideoFrameInput, YuvColour};
 use ljos::prelude::{Engine, ObjectId, Value};
 use qrcodegen::{QrCode, QrCodeEcc};
 
@@ -45,6 +48,9 @@ pub struct FakeCamera {
     failed: Cell<bool>,
     on_frame: RefCell<Option<OnFrame>>,
     on_failed: RefCell<Option<OnFailed>>,
+    /// The preview's sink the scanner handed the camera, and what feeds it.
+    sink: Cell<Option<ObjectId>>,
+    input: RefCell<Option<VideoFrameInput>>,
     failing: Held,
     /// Each start and stop begins a new run: a failure scheduled for an
     /// older one is dropped, as ScanCamera::start promises.
@@ -78,6 +84,46 @@ impl FakeCamera {
         }
     }
 
+    /// The frame on the preview's sink, as a camera's pictures are shown
+    /// there beside what the decoder gets ([`FakeCamera::show`]).
+    fn feed_sink(&self, frame: &Frame) -> Outcome {
+        let Some(input) = self.input.borrow().clone() else {
+            fail!("the scanner handed the camera no preview sink");
+        };
+        let (width, height) = (frame.width, frame.height);
+        expect!(
+            frame.format == FrameFormat::Nv12 && frame.planes.len() == 2,
+            "a camera frame of {:?}",
+            frame.format
+        );
+        let ((luma, luma_stride), (chroma, chroma_stride)) = (&frame.planes[0], &frame.planes[1]);
+        let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
+        let mut y = Vec::with_capacity(width * height);
+        for row in 0..height {
+            y.extend_from_slice(&luma[row * luma_stride..][..width]);
+        }
+        let (mut u, mut v) = (Vec::new(), Vec::new());
+        for row in 0..half_height {
+            let pairs = &chroma[row * chroma_stride..][..half_width * 2];
+            u.extend(pairs.iter().step_by(2));
+            v.extend(pairs.iter().skip(1).step_by(2));
+        }
+        let picture = match VideoFrame::yuv420(
+            width as u32,
+            height as u32,
+            [y, u, v],
+            YuvColour::default(),
+        ) {
+            Ok(picture) => picture,
+            Err(e) => fail!("the camera's frame is no picture: {e}"),
+        };
+        if let Err(e) = input.send(picture) {
+            fail!("the preview's sink takes no frame: {e}");
+        }
+        Ok(())
+    }
+
+    /// The frame to the scanner's decoder.
     fn show(&self, engine: &Engine, frame: Frame) {
         let on_frame = self.on_frame.borrow().clone();
         if let Some(on_frame) = on_frame {
@@ -102,7 +148,8 @@ impl ScanCamera for FakeCamera {
         *self.asking.borrow_mut() = Some(answered);
     }
 
-    fn start(&self, engine: &Engine, _sink: Option<ObjectId>, on_frame: OnFrame, failed: OnFailed) {
+    fn start(&self, engine: &Engine, sink: Option<ObjectId>, on_frame: OnFrame, failed: OnFailed) {
+        self.set_sink(engine, sink);
         self.in_use.set(true);
         self.failed.set(false);
         *self.on_frame.borrow_mut() = Some(on_frame);
@@ -123,8 +170,15 @@ impl ScanCamera for FakeCamera {
         }
     }
 
+    fn set_sink(&self, engine: &Engine, sink: Option<ObjectId>) {
+        self.sink.set(sink);
+        *self.input.borrow_mut() = sink.and_then(|sink| VideoFrameInput::new(engine, sink).ok());
+    }
+
     fn stop(&self) {
         self.run.set(self.run.get() + 1);
+        self.sink.set(None);
+        *self.input.borrow_mut() = None;
         self.in_use.set(false);
         self.failed.set(false);
         *self.on_frame.borrow_mut() = None;
@@ -322,6 +376,42 @@ fn sees(text: &str, (width, height): (usize, usize), side: usize, degrees: f32) 
     }
 }
 
+/// What the scanner's camera sees, held up to it: the frame shows on the
+/// preview's sink (`scanPreview`'s own, the one the scanner handed the
+/// camera), and only once it does is it given to the decoder.
+fn hold_up(world: &mut World, frame: Frame) -> Outcome {
+    let camera = camera(world);
+    // The screen makes its preview after the camera has started.
+    let handed = camera.clone();
+    world.wait_until(
+        move |_| handed.sink.get().is_some(),
+        |_| "the scanner to hand the camera the preview's sink".into(),
+    )?;
+    camera.feed_sink(&frame)?;
+    let Some(sink) = camera.sink.get() else {
+        fail!("the scanner handed the camera no preview sink");
+    };
+    let preview = world.item("scanPreview")?;
+    let previewed = world.engine().read_by_name(preview, "videoSink");
+    expect!(
+        previewed.as_object() == Some(sink),
+        "the camera's sink is not scanPreview's own"
+    );
+    let size = format!("QSizeF({}, {})", frame.width, frame.height);
+    let engine = world.engine().clone();
+    world.wait_until(
+        move |_| {
+            engine
+                .to_js_string(&engine.read_by_name(sink, "videoSize"))
+                .to_string()
+                == size
+        },
+        |_| "the frame to show on scanPreview's sink".into(),
+    )?;
+    camera.show(&world.engine().clone(), frame);
+    Ok(())
+}
+
 fn link(world: &World) -> String {
     world
         .peek_part::<crate::phone::Phone>()
@@ -373,7 +463,7 @@ pub fn register(steps: &mut Steps) {
         scan(world)?;
         let link = link(world);
         let camera = camera(world);
-        camera.show(&world.engine().clone(), sees(&link, (1280, 720), 250, 97.0));
+        hold_up(world, sees(&link, (1280, 720), 250, 97.0))?;
         world.wait_until(
             |world| !scanner_open(world),
             |world| {
@@ -485,11 +575,10 @@ pub fn register(steps: &mut Steps) {
         "the user scans a code that does not contain a pairing link",
         |world, _, _| {
             scan(world)?;
-            let camera = camera(world);
-            camera.show(
-                &world.engine().clone(),
+            hold_up(
+                world,
                 sees("https://example.com/menu?table=12", (1280, 720), 250, 20.0),
-            );
+            )?;
             world.wait_until(
                 |world| {
                     scanner(world)["message"]
