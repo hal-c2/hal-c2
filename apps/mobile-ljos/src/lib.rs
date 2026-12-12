@@ -154,6 +154,7 @@ pub fn device() -> hal_c2_mc::pairing::Client {
 /// MobileApp keeps it in the shell's config). Before
 /// [`hal_c2_shell::start_with`].
 pub fn install(engine: &Engine, data: Option<PathBuf>, config: Option<PathBuf>) {
+    hal_c2_shell::controllers::threads::set_phone(engine, true);
     notifications::set_data_dir(engine, data.clone());
     pairing::set_path(engine, data.map(|dir| dir.join("pairing.json")));
     mobile_terminal::set_store_path(engine, config.map(|dir| dir.join("terminal.json")));

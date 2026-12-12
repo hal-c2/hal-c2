@@ -1689,3 +1689,360 @@ fn stream_kinds_name_the_folded_entities() {
     assert_eq!(kinds["turn-item"], json!({}));
     assert_eq!(kinds.as_object().unwrap().len(), KINDS.len());
 }
+
+#[test]
+fn call_entries_expose_website_themed_logo_and_native_app_icons() {
+    let mut w = World::new();
+    w.open();
+    w.start_run(Some(30), "running");
+
+    // Website without explicit favicon falls back to origin/favicon.ico.
+    let site_id = w.add_item(
+        "dynamic_tool",
+        json!({
+            "toolName": "mcp__chrome__navigate",
+            "toolIcon": {"_tag": "website", "pageUrl": "https://shop.example/cart"},
+        }),
+    );
+    // GitHub uses themed dark/light favicons unless overridden.
+    let gh_id = w.add_item(
+        "dynamic_tool",
+        json!({
+            "toolName": "mcp__chrome__navigate",
+            "toolIcon": {"_tag": "website", "pageUrl": "https://github.com/hal-c2/hal-c2"},
+        }),
+    );
+    // Explicit faviconUrl with unsafe scheme is ignored; safe dark/light are kept.
+    let unsafe_id = w.add_item(
+        "dynamic_tool",
+        json!({
+            "toolName": "mcp__chrome__navigate",
+            "toolIcon": {
+                "_tag": "website",
+                "pageUrl": "https://docs.example/a",
+                "faviconUrl": "javascript:alert(1)",
+            },
+        }),
+    );
+    // Integration themed-logo (and light fallback when dark omitted).
+    let logo_id = w.add_item(
+        "dynamic_tool",
+        json!({
+            "toolName": "mcp__linear__list",
+            "toolSource": {
+                "key": "linear",
+                "name": "Linear",
+                "kind": "integration",
+                "icon": {
+                    "_tag": "themed-logo",
+                    "logoUrl": "https://cdn.example/light.png",
+                    "logoUrlDark": "https://cdn.example/dark.png",
+                },
+            },
+        }),
+    );
+    let single_logo_id = w.add_item(
+        "dynamic_tool",
+        json!({
+            "toolName": "mcp__slack__post",
+            "toolSource": {
+                "key": "slack",
+                "name": "Slack",
+                "kind": "integration",
+                "icon": {
+                    "_tag": "themed-logo",
+                    "logoUrl": "https://cdn.example/slack.png",
+                },
+            },
+        }),
+    );
+    // Native app icon starts unsigned with iconId, then populates when signed.
+    let app_id = w.add_item(
+        "dynamic_tool",
+        json!({
+            "toolName": "mcp__computer-use__click",
+            "toolIcon": {
+                "_tag": "native-app",
+                "app": {"_tag": "display-name", "displayName": "Calculator"},
+            },
+        }),
+    );
+
+    let work_row = w.row(&format!("work:{site_id}"));
+    w.tl.toggle(&format!("work:{site_id}"));
+    w.drain();
+    let entries_by_id = |w: &World| -> std::collections::HashMap<String, Json> {
+        w.role(work_row, Role::Entries)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["id"].as_str().unwrap().to_owned(), e.clone()))
+            .collect()
+    };
+
+    let map = entries_by_id(&w);
+    assert_eq!(map[&site_id]["iconUrl"], "https://shop.example/favicon.ico");
+    assert_eq!(
+        map[&site_id]["iconUrlDark"],
+        "https://shop.example/favicon.ico"
+    );
+    assert_eq!(map[&site_id]["iconId"], "");
+
+    assert_eq!(
+        map[&gh_id]["iconUrl"],
+        "https://github.githubassets.com/favicons/favicon.svg"
+    );
+    assert_eq!(
+        map[&gh_id]["iconUrlDark"],
+        "https://github.githubassets.com/favicons/favicon-dark.svg"
+    );
+
+    assert_eq!(
+        map[&unsafe_id]["iconUrl"],
+        "https://docs.example/favicon.ico"
+    );
+    assert_eq!(map[&logo_id]["iconUrl"], "https://cdn.example/light.png");
+    assert_eq!(map[&logo_id]["iconUrlDark"], "https://cdn.example/dark.png");
+    assert_eq!(
+        map[&single_logo_id]["iconUrl"],
+        "https://cdn.example/slack.png"
+    );
+    assert_eq!(
+        map[&single_logo_id]["iconUrlDark"],
+        "https://cdn.example/slack.png"
+    );
+
+    let icon_id = map[&app_id]["iconId"].as_str().unwrap().to_owned();
+    assert!(icon_id.starts_with("native-app-icon:"), "{icon_id}");
+    assert_eq!(map[&app_id]["iconUrl"], "");
+
+    w.view.redrawn.clear();
+    let expires = w.now.get() + Duration::hours(1);
+    w.tl.set_attachment_url(&icon_id, "https://mc/api/assets/calc", Some(expires));
+    w.drain();
+    assert!(
+        w.view
+            .redrawn
+            .iter()
+            .any(|(id, roles)| id == &format!("work:{site_id}") && roles.contains(&Role::Entries)),
+        "signing a native-app icon redraws its work row's Entries"
+    );
+    let map = entries_by_id(&w);
+    assert_eq!(map[&app_id]["iconUrl"], "https://mc/api/assets/calc");
+    assert_eq!(map[&app_id]["iconUrlDark"], "https://mc/api/assets/calc");
+}
+
+#[test]
+fn phone_thinking_row_tracks_live_turn_state() {
+    let mut w = World::new();
+    w.tl.set_phone(true);
+    w.drain();
+    w.open();
+    let run = w.start_run(Some(10), "running");
+    let thinking = format!("thinking:{run}");
+
+    // Running turn with no calls yet shows Thinking.
+    assert_eq!(
+        w.view.ids.last().map(String::as_str),
+        Some(thinking.as_str())
+    );
+    let row = w.row(&thinking);
+    assert_eq!(w.role(row, Role::Kind), "thinking");
+    assert_eq!(w.role(row, Role::Title), "Thinking");
+    assert_eq!(w.role(row, Role::Icon), "brain");
+
+    // A running tool call replaces Thinking.
+    let cmd = w.add_item(
+        "command_execution",
+        json!({"input": "bun test", "status": "running"}),
+    );
+    assert!(!w.view.ids.contains(&thinking));
+
+    // When the tool call succeeds, Thinking stays away.
+    w.set(
+        "turn-item",
+        &cmd,
+        json!({"status": "completed", "exitCode": 0}),
+    );
+    assert!(!w.view.ids.contains(&thinking));
+
+    // When the latest tool call fails, Thinking returns.
+    w.set(
+        "turn-item",
+        &cmd,
+        json!({"status": "failed", "exitCode": 1}),
+    );
+    assert_eq!(
+        w.view.ids.last().map(String::as_str),
+        Some(thinking.as_str())
+    );
+
+    // When the latest tool call was stopped, Thinking stays shown.
+    w.set("turn-item", &cmd, json!({"status": "interrupted"}));
+    assert_eq!(
+        w.view.ids.last().map(String::as_str),
+        Some(thinking.as_str())
+    );
+
+    // A streaming reply replaces Thinking.
+    let reply = w.add_item(
+        "assistant_message",
+        json!({"text": "Working on it", "streaming": true}),
+    );
+    assert!(!w.view.ids.contains(&thinking));
+
+    // Stopping streaming while the turn still runs brings Thinking back.
+    w.set("turn-item", &reply, json!({"streaming": false}));
+    assert_eq!(
+        w.view.ids.last().map(String::as_str),
+        Some(thinking.as_str())
+    );
+
+    // Settling the turn removes Thinking.
+    w.set("run", &run, json!({"status": "completed"}));
+    assert!(!w.view.ids.contains(&thinking));
+
+    // Desktop mode never shows Thinking.
+    let mut desktop = World::new();
+    desktop.open();
+    desktop.start_run(Some(10), "running");
+    assert!(
+        desktop
+            .view
+            .ids
+            .iter()
+            .all(|id| !id.starts_with("thinking:"))
+    );
+}
+
+#[test]
+fn phone_hides_unended_settled_calls_unless_listed_as_background_work() {
+    let tasks = Rc::new(RefCell::new(vec!["cmd:bg".to_owned()]));
+    let tasks_reader = tasks.clone();
+
+    let mut w = World::new();
+    w.tl.set_phone(true);
+    w.tl.set_thread_rows(Some(Rc::new(move |_| {
+        let pending: Vec<Json> = tasks_reader
+            .borrow()
+            .iter()
+            .map(|id| json!({"taskId": id}))
+            .collect();
+        obj(json!({"pendingBackgroundTasks": pending}))
+    })));
+    w.drain();
+    w.open();
+    let run = w.start_run(Some(30), "running");
+    w.add_item(
+        "command_execution",
+        json!({"id": "cmd:done", "input": "bun test", "status": "completed", "exitCode": 0}),
+    );
+    w.add_item(
+        "command_execution",
+        json!({"id": "cmd:bg", "input": "bun run dev", "status": "running"}),
+    );
+    w.add_item(
+        "command_execution",
+        json!({"id": "cmd:lost", "input": "bun run watch", "status": "running"}),
+    );
+    w.add_item(
+        "command_execution",
+        json!({
+            "id": "cmd:native",
+            "input": "bun run worker",
+            "status": "running",
+            "nativeItemRef": {"nativeId": "native-42"},
+        }),
+    );
+    w.set("run", &run, json!({"status": "completed"}));
+    w.tl.toggle(&format!("fold:{run}"));
+    w.drain();
+
+    let listed = |w: &World| -> Vec<String> {
+        let work = w.row("work:cmd:done");
+        w.role(work, Role::Entries)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    w.tl.toggle("work:cmd:done");
+    w.drain();
+    assert_eq!(listed(&w), vec!["cmd:done", "cmd:bg"]);
+
+    // Updating pendingBackgroundTasks to track native-42 instead of cmd:bg updates the work row.
+    *tasks.borrow_mut() = vec!["native-42".to_owned()];
+    w.tl.thread_rows_changed();
+    w.drain();
+    assert_eq!(listed(&w), vec!["cmd:done", "cmd:native"]);
+}
+
+#[test]
+fn phone_hides_workspace_preparation_and_carded_delegations() {
+    let mut w = World::new();
+    w.tl.set_phone(true);
+    w.drain();
+    w.open();
+    w.start_run(Some(30), "running");
+    w.add_item(
+        "command_execution",
+        json!({"id": "cmd:prep", "input": "Preparing workspace", "status": "completed", "exitCode": 0}),
+    );
+    w.add_item(
+        "command_execution",
+        json!({"id": "cmd:real", "input": "bun test", "status": "completed", "exitCode": 0}),
+    );
+    w.add_item(
+        "dynamic_tool",
+        json!({
+            "id": "call:del-carded",
+            "toolName": "mcp__hal-c2__delegate_task",
+            "status": "completed",
+            "output": {"structuredContent": {"taskId": "task-1"}},
+        }),
+    );
+    w.add_item(
+        "dynamic_tool",
+        json!({
+            "id": "call:del-failed",
+            "toolName": "mcp__hal-c2__delegate_task",
+            "status": "failed",
+            "output": {"isError": true, "structuredContent": {"taskId": "task-1"}},
+        }),
+    );
+    w.add_item(
+        "subagent",
+        json!({
+            "id": "sub:1",
+            "subagentId": "task-1",
+            "origin": "app_owned",
+            "status": "running",
+        }),
+    );
+
+    let work = w.row("work:cmd:real");
+    w.tl.toggle("work:cmd:real");
+    w.drain();
+    let ids: Vec<String> = w
+        .role(work, Role::Entries)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_owned())
+        .collect();
+    // Workspace preparation and the succeeded carded delegation are hidden;
+    // the real command and failed delegation remain.
+    assert_eq!(ids, vec!["cmd:real", "call:del-failed"]);
+    assert!(w.view.ids.contains(&"sub:1".to_owned()));
+
+    // On desktop, Preparing workspace and the delegation are not filtered out.
+    let mut desktop = World::new();
+    desktop.open();
+    desktop.start_run(Some(30), "running");
+    desktop.add_item(
+        "command_execution",
+        json!({"id": "cmd:prep", "input": "Preparing workspace", "status": "completed", "exitCode": 0}),
+    );
+    assert!(desktop.view.ids.contains(&"work:cmd:prep".to_owned()));
+}

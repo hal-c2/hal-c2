@@ -713,7 +713,7 @@ Feature: Tool calls and file changes
       | called an MCP tool | wrench         |
       | asked for approval | message-circle |
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario Outline: A tool call made through a website, an integration or an app shows that one's own icon
     Given the agent's tool call <call>
     Then the call is shown with <icon>
@@ -725,7 +725,7 @@ Feature: Tool calls and file changes
       | drove an app on the environment's machine  | that app's icon, fetched from the environment                |
       | used a website whose icon cannot be loaded | the generic icon for that kind of work, without a gap        |
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario: Long pressing a tool call or a failure copies what it says
     Given the activity log shows a tool call and a failed turn
     When the user long presses the tool call
@@ -973,15 +973,11 @@ Feature: Tool calls and file changes
 
     Examples:
       | state                                            | row                     |
+      | it has not made a tool call yet                  | Thinking                |
       | its latest tool call is still running            | what that call is doing |
       | its latest tool call succeeded and none followed | what that call did      |
-
-    @backlog-mobile
-    Examples: the phone has no Thinking row yet
-      | state                            | row      |
-      | it has not made a tool call yet  | Thinking |
-      | its latest tool call failed      | Thinking |
-      | its latest tool call was stopped | Thinking |
+      | its latest tool call failed                      | Thinking                |
+      | its latest tool call was stopped                 | Thinking                |
 
   # Legacy: packages/client-runtime/src/work-log/commandLabel.ts (commandProgramName)
   @desktop @mobile
@@ -1145,7 +1141,7 @@ Feature: Tool calls and file changes
       | a notification              |
       | a provider error that failed the turn |
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario: A call that never reported an end in a settled turn is not listed
     Given a tool call in a turn that has settled never reported that it ended
     Then the call is not listed among the turn's tool calls
@@ -1155,7 +1151,7 @@ Feature: Tool calls and file changes
     Given a settled turn has a tool call that was interrupted and one that the user declined
     Then both are listed with "Stopped" and "Declined"
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario: A delegation is not repeated as a tool call once its subagent has a card
     Given the agent delegated "write the tax tests" and the subagent's card is in the timeline
     Then the delegating call is not also listed among the tool calls
@@ -1171,7 +1167,7 @@ Feature: Tool calls and file changes
       | the delegation is still being started            |
       | no subagent card matches the delegation          |
 
-  @mobile @backlog-mobile
+  @mobile
   Scenario: The step that prepares the workspace is not listed as a tool call
     Given the MC prepared the thread's workspace before the first turn
     Then the activity log does not show a command for preparing the workspace

@@ -896,6 +896,7 @@ timeline/plans-and-subagents.feature: A subagent's title is shown without its pr
 timeline/plans-and-subagents.feature: A thread's subagents are listed for the latest turn only
 timeline/plans-and-subagents.feature: A wake-up a thread stored as a user message is not from another agent either
 timeline/plans-and-subagents.feature: A working subagent shows its latest progress
+timeline/plans-and-subagents.feature: Background work does not bring back other calls that never ended
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the agent creates a thread, Created thread]
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the context is compacted, Context compacted]
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the context is handed to another agent, Context handoff]
@@ -992,6 +993,7 @@ timeline/streaming.feature: The user copies an assistant reply
 timeline/streaming.feature: The working time counts from the message while the agent is still starting up
 timeline/tool-calls.feature: A HAL-C2 tool call that answered with an error counts as failed though the provider finished it
 timeline/tool-calls.feature: A call is labelled by what it did
+timeline/tool-calls.feature: A call that never reported an end in a settled turn is not listed
 timeline/tool-calls.feature: A call that was stopped or declined stays listed
 timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [delegate_task, Delegate a child task]
 timeline/tool-calls.feature: A call to one of HAL-C2's own tools is named for what it does [device_screenshot, Take a screenshot of the device]
@@ -1029,6 +1031,7 @@ timeline/tool-calls.feature: A command with no program to name is called "comman
 timeline/tool-calls.feature: A command with no program to name is called "command" ["if test -f package.json; then vp test; fi"]
 timeline/tool-calls.feature: A command with no program to name is called "command" ["zsh -lc 'git status"]
 timeline/tool-calls.feature: A command's own text is not shown again as its output
+timeline/tool-calls.feature: A delegation is not repeated as a tool call once its subagent has a card
 timeline/tool-calls.feature: A delegation without a card stays visible as a tool call [no subagent card matches the delegation]
 timeline/tool-calls.feature: A delegation without a card stays visible as a tool call [the delegation failed]
 timeline/tool-calls.feature: A delegation without a card stays visible as a tool call [the delegation is still being started]
@@ -1042,8 +1045,11 @@ timeline/tool-calls.feature: A question the user answered is previewed in the to
 timeline/tool-calls.feature: A question the user answered is previewed in the tool call by what they said [nothing but the question "Which database?", "Which database?"]
 timeline/tool-calls.feature: A question the user answered is previewed in the tool call by what they said [only the files "schema.sql" and "seed.sql", "schema.sql, seed.sql"]
 timeline/tool-calls.feature: A running command's progress does not split the agent's message in two
+timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [it has not made a tool call yet, Thinking]
+timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call failed, Thinking]
 timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call is still running, what that call is doing]
 timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call succeeded and none followed, what that call did]
+timeline/tool-calls.feature: A running turn always has one live row saying what the agent is doing [its latest tool call was stopped, Thinking]
 timeline/tool-calls.feature: A summary names at most two kinds of work
 timeline/tool-calls.feature: A summary of calls that all failed says what the agent tried
 timeline/tool-calls.feature: A summary says what kind of work the calls were [edits to three different files, Changed 3 files]
@@ -1071,6 +1077,10 @@ timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's 
 timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [the same task cancelled twice, Requested cancellation of 1 task]
 timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [two attachments sent to one thread, Sent 2 attachments to 1 thread]
 timeline/tool-calls.feature: A summary says what the agent did through HAL-C2's own tools [two tasks delegated to subagents, Delegated 2 tasks]
+timeline/tool-calls.feature: A tool call made through a website, an integration or an app shows that one's own icon [drove an app on the environment's machine, that app's icon, fetched from the environment]
+timeline/tool-calls.feature: A tool call made through a website, an integration or an app shows that one's own icon [used a website whose icon cannot be loaded, the generic icon for that kind of work, without a gap]
+timeline/tool-calls.feature: A tool call made through a website, an integration or an app shows that one's own icon [used a website, that website's own icon]
+timeline/tool-calls.feature: A tool call made through a website, an integration or an app shows that one's own icon [used an integration that has its own logo, the logo made for the phone's light or dark appearance]
 timeline/tool-calls.feature: A tool call shows how it ended [failed, Failed]
 timeline/tool-calls.feature: A tool call shows how it ended [is still running, Running]
 timeline/tool-calls.feature: A tool call shows how it ended [was declined by the user, Declined]
@@ -1105,6 +1115,7 @@ timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provi
 timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [hal_c2_thread_read]
 timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [mcp__hal-c2__hal_c2_thread_read]
 timeline/tool-calls.feature: HAL-C2's own tools are recognised however the provider writes their names [mcp__hal_c2__hal_c2_thread_read]
+timeline/tool-calls.feature: Long pressing a tool call or a failure copies what it says
 timeline/tool-calls.feature: Reasoning is left out of a group's counts
 timeline/tool-calls.feature: Several integrations are named in a list [the "Chrome" and "Slack" integrations, Used Chrome and Slack integrations]
 timeline/tool-calls.feature: Several integrations are named in a list [the "Chrome", "Slack" and "Linear" integrations, Used Chrome, Slack, and Linear integrations]
@@ -1120,5 +1131,6 @@ timeline/tool-calls.feature: The live row's verb follows how the command ended [
 timeline/tool-calls.feature: The live row's verb follows how the command ended [is stopped, Stopped npm]
 timeline/tool-calls.feature: The live row's verb follows how the command ended [succeeds, Ran npm]
 timeline/tool-calls.feature: The previous tool calls can be shown and hidden again
+timeline/tool-calls.feature: The step that prepares the workspace is not listed as a tool call
 timeline/tool-calls.feature: The user opens the diff of a single changed file
 timeline/tool-calls.feature: The user opens the diff of one turn
