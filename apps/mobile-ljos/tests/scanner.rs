@@ -52,6 +52,8 @@ struct FakeCamera {
     on_frame: RefCell<Option<OnFrame>>,
     failed: RefCell<Option<OnFailed>>,
     fail_with: Cell<Option<Failure>>,
+    /// The preview's sink the scanner last handed the camera.
+    sink: Cell<Option<ObjectId>>,
 }
 
 impl FakeCamera {
@@ -84,13 +86,8 @@ impl ScanCamera for FakeCamera {
         answered(engine, self.access.get());
     }
 
-    fn start(
-        &self,
-        _engine: &Engine,
-        _sink: Option<ObjectId>,
-        on_frame: OnFrame,
-        failed: OnFailed,
-    ) {
+    fn start(&self, _engine: &Engine, sink: Option<ObjectId>, on_frame: OnFrame, failed: OnFailed) {
+        self.sink.set(sink);
         *self.on_frame.borrow_mut() = Some(on_frame);
         *self.failed.borrow_mut() = Some(failed);
         self.started.set(true);
@@ -99,9 +96,14 @@ impl ScanCamera for FakeCamera {
         // the test delivers it with fail().
     }
 
+    fn set_sink(&self, _engine: &Engine, sink: Option<ObjectId>) {
+        self.sink.set(sink);
+    }
+
     fn stop(&self) {
         self.started.set(false);
         self.held.set(false);
+        self.sink.set(None);
         *self.on_frame.borrow_mut() = None;
         *self.failed.borrow_mut() = None;
     }
@@ -255,6 +257,12 @@ impl Phone {
         assert!(condition(self), "wait_for timed out");
     }
 
+    /// The `VideoOutput`'s sink the scan screen shows, once it is up.
+    fn preview_sink(&self) -> Option<ObjectId> {
+        let preview = self.find("scanPreview")?;
+        self.engine.read_by_name(preview, "videoSink").as_object()
+    }
+
     fn published(&self, key: &str) -> Json {
         Bridge::of(&self.engine)
             .published(&self.engine, key)
@@ -374,6 +382,10 @@ fn the_scan_screen_the_phone_loads_shows() {
     phone.camera.access.set(Access::Granted);
     phone.dispatch("scanner.requestAccess", json!(null));
     phone.wait_for(|phone| phone.camera.held.get());
+    // The camera feeds what the screen shows: the sink its preview made
+    // (after the camera started, so it was told), and none once stopped.
+    phone.wait_for(|phone| phone.camera.sink.get().is_some());
+    assert_eq!(phone.camera.sink.get(), phone.preview_sink());
     let failed_at = phone.engine.read_by_name(screen, "failed");
     assert!(matches!(failed_at, Value::Bool(false)));
     phone.camera.fail_with.set(Some(Failure::Stopped));
@@ -462,6 +474,13 @@ proptest! {
             if !open {
                 prop_assert_eq!(&shown["open"], &json!(false));
                 prop_assert!(!phone.camera.held.get(), "closed holds no camera");
+            }
+            // The camera feeds the sink of the preview on the screen, and
+            // none when it is not held.
+            if phone.camera.held.get() {
+                prop_assert_eq!(phone.camera.sink.get(), phone.preview_sink(), "the sink fed");
+            } else {
+                prop_assert_eq!(phone.camera.sink.get(), None, "a stopped camera feeds nothing");
             }
             if phone.camera.held.get() {
                 prop_assert_eq!(&shown["open"], &json!(true), "held is open");

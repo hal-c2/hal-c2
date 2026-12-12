@@ -106,6 +106,24 @@
               "returnType": "void"
             },
             {
+              "name": "dispatchObject",
+              "parameters": [
+                {
+                  "name": "action",
+                  "type": "string"
+                },
+                {
+                  "name": "payload",
+                  "type": "var"
+                },
+                {
+                  "name": "object",
+                  "type": "var"
+                }
+              ],
+              "returnType": "void"
+            },
+            {
               "name": "publish",
               "parameters": [
                 {

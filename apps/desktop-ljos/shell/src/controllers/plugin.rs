@@ -278,10 +278,13 @@ impl Plugin {
                         changed.give();
                     }
                 })
+                .inspect_err(|error| eprintln!("[plugin] cannot watch {}: {error}", dir.display()))
                 .ok()
             });
-            if let Some(watcher) = self.watcher.as_mut() {
-                let _ = watcher.watch(&dir, RecursiveMode::NonRecursive);
+            if let Some(watcher) = self.watcher.as_mut()
+                && let Err(error) = watcher.watch(&dir, RecursiveMode::NonRecursive)
+            {
+                eprintln!("[plugin] cannot watch {}: {error}", dir.display());
             }
         }
         self.load_records();

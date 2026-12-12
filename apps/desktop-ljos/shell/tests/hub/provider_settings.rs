@@ -422,6 +422,31 @@ fn a_wizard_that_cannot_save_stays_open() {
     assert!(toasts(&hub).contains(&("Could not add provider instance".into(), "Refused".into())));
 }
 
+#[test]
+fn opening_the_wizard_again_while_it_saves_keeps_that_save() {
+    let (hub, _dir) = codex_and_claude();
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    hub.dispatch("providerSettings.wizardLabel", json!({"label": "Personal"}));
+    hub.dispatch("providerSettings.wizardSubmit", json!({}));
+    let saving = page(&hub)["wizard"].clone();
+    assert_eq!(saving["saving"], true);
+    let reads = count(&hub, READ);
+    // The wizard in flight stays: no second one to add the same id again.
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    assert_eq!(page(&hub)["wizard"], saving);
+    assert_eq!(count(&hub, READ), reads);
+    accept_write(&hub, 2);
+    assert_eq!(page(&hub)["wizard"], Json::Null);
+    assert!(toasts(&hub).contains(&(
+        "Provider instance added".into(),
+        "Codex instance 'codex_personal' was added.".into()
+    )));
+    // Once it is done the wizard opens afresh.
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    assert_eq!(page(&hub)["wizard"]["saving"], false);
+    assert_eq!(page(&hub)["wizard"]["step"], 0);
+}
+
 // ---- The ACP Registry ------------------------------------------------------
 
 fn registry_agents() -> Json {
@@ -1587,7 +1612,7 @@ proptest! {
                 ),
                 (_, _) => {
                     // A wizard that saves changes nothing until its write is answered.
-                    if saving && !matches!(step, Step::Open | Step::Write(_)) {
+                    if saving && !matches!(step, Step::Write(_)) {
                         prop_assert_eq!(&before, &after, "{:?}", step);
                     }
                     let steps = after["steps"].as_array().unwrap().len() as i64;
