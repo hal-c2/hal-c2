@@ -23,6 +23,7 @@ defmodule HalC2.Mcp.Tools.Threads do
       project_row: 1,
       project_thread: 2,
       stream: 1,
+      text_page: 3,
       thread: 1,
       unrestricted: 2,
       writable: 2
@@ -51,14 +52,20 @@ defmodule HalC2.Mcp.Tools.Threads do
                {:error, "invalid_request",
                 "A new thread accepts only pending attachment uploads."}
            ),
-         %{} <-
-           project_row(project_id) || {:error, "invalid_request", "The project was not found."} do
-      # A request key names the thread, so a retry after a lost reply finds it.
-      id =
-        if key = args["clientRequestId"],
-          do: "thread:mcp:#{me["id"]}:launch:#{key}",
-          else: command_id()
-
+         %{} = project <-
+           project_row(project_id) || {:error, "invalid_request", "The project was not found."},
+         # A request key names the thread, so a retry after a lost reply finds it, and is
+         # answered with it without the checks only a new launch needs.
+         id =
+           if(key = args["clientRequestId"],
+             do: "thread:mcp:#{me["id"]}:launch:#{key}",
+             else: command_id()
+           ),
+         :ok <-
+           if(args["clientRequestId"] && thread(id),
+             do: :ok,
+             else: base_ref(project, args["workspaceStrategy"])
+           ) do
       input = %{
         "commandId" => id,
         "threadId" => id,
@@ -418,11 +425,22 @@ defmodule HalC2.Mcp.Tools.Threads do
   defp move_result({:ok, result}), do: {:ok, result}
   defp move_result({:error, %{"code" => code, "message" => message}}), do: {:error, code, message}
 
+  # A thread the batch's request key already made answers a repeat of the batch as it is,
+  # whatever the project allows now (Upstream #18360); a new one is judged by today's
+  # settings.
   defp create_thread(parent, providers, key, request, index) do
+    thread_id = "thread:mcp:#{parent["id"]}:#{key}:#{index}"
+
+    case thread(thread_id) do
+      %{} = existing -> {:ok, created(thread_id, existing["modelSelection"] || %{})}
+      nil -> new_thread(parent, providers, thread_id, key, request, index)
+    end
+  end
+
+  defp new_thread(parent, providers, thread_id, key, request, index) do
     with {:ok, selection} <- target(parent, providers, request["target"]),
          {:ok, runtime_mode} <- mode(:runtime, parent, request["runtimeMode"]),
          {:ok, interaction_mode} <- mode(:interaction, parent, request["interactionMode"]) do
-      thread_id = "thread:mcp:#{parent["id"]}:#{key}:#{index}"
       prompt = request["prompt"]
 
       created =
@@ -463,20 +481,7 @@ defmodule HalC2.Mcp.Tools.Threads do
 
       case started do
         {:ok, _} ->
-          thread = thread(thread_id)
-          run = stream(thread_id) |> StreamState.list("run") |> List.last()
-
-          {:ok,
-           %{
-             "threadId" => thread_id,
-             "runId" => run && run["id"],
-             "status" => (run && run["status"]) || "idle",
-             "title" => thread["title"],
-             "createdBy" => thread["createdBy"],
-             "creationSource" => thread["creationSource"],
-             "providerInstanceId" => selection["instanceId"],
-             "model" => selection["model"]
-           }}
+          {:ok, created(thread_id, selection)}
 
         {:error, message} ->
           {:error, "orchestration_error",
@@ -485,15 +490,71 @@ defmodule HalC2.Mcp.Tools.Threads do
     end
   end
 
+  defp created(thread_id, selection) do
+    thread = thread(thread_id)
+    run = stream(thread_id) |> StreamState.list("run") |> List.last()
+
+    %{
+      "threadId" => thread_id,
+      "runId" => run && run["id"],
+      "status" => (run && run["status"]) || "idle",
+      "title" => thread["title"],
+      "createdBy" => thread["createdBy"],
+      "creationSource" => thread["creationSource"],
+      "providerInstanceId" => selection["instanceId"],
+      "model" => selection["model"]
+    }
+  end
+
+  # Cut as clients count characters, never through an emoji (Upstream #29163).
   defp title(parent_title, prompt, title, index) do
     detail = [title, prompt] |> Enum.map(&String.trim(&1 || "")) |> Enum.find(&(&1 != ""))
 
     cond do
       detail == nil -> "#{parent_title} thread #{index + 1}"
-      String.length(detail) > 80 -> String.slice(detail, 0, 77) <> "..."
+      elem(text_page(detail, 0, 80), 1) -> elem(text_page(detail, 0, 77), 0) <> "..."
       true -> detail
     end
   end
+
+  # A new worktree's base must be something the project's repository has: a launch onto
+  # a name nothing resolves is refused before a thread is made (Upstream #22732). A
+  # launch goes ahead whenever the MC cannot rule its base out: a remote has a branch of
+  # that name, a fetch from a remote comes first, or there is no commit or no repository
+  # to look in.
+  defp base_ref(project, %{"type" => "worktree", "baseRef" => base} = strategy)
+       when is_binary(base) and base != "" do
+    root = project["workspaceRoot"]
+    found? = &match?({:ok, _}, HalC2.Git.ok(root, &1))
+
+    cond do
+      not found?.(~w(rev-parse --verify --quiet HEAD^{commit})) ->
+        :ok
+
+      strategy["startFromOrigin"] == true and HalC2.Git.remotes(root) != [] ->
+        :ok
+
+      found?.(["rev-parse", "--verify", "--quiet", "--end-of-options", base <> "^{commit}"]) ->
+        :ok
+
+      match?(
+        {:ok, "refs/" <> _},
+        HalC2.Git.ok(root, [
+          "for-each-ref",
+          "--count=1",
+          "--format=%(refname)",
+          "refs/remotes/*/" <> base
+        ])
+      ) ->
+        :ok
+
+      true ->
+        {:error, "invalid_request",
+         "The base ref \"#{base}\" does not exist in project \"#{project["title"]}\" (#{root})."}
+    end
+  end
+
+  defp base_ref(_project, _strategy), do: :ok
 
   # The provider and model a new thread runs on: the caller's unless the target
   # names another, which must be one this MC can run.

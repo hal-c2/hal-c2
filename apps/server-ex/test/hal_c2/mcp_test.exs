@@ -848,6 +848,106 @@ defmodule HalC2.McpTest do
     assert [%{"text" => "hello again"}] = messages
   end
 
+  test "a page of a long item ends before an emoji, not through it" do
+    pages = fn text, max ->
+      Stream.unfold(0, fn
+        nil ->
+          nil
+
+        offset ->
+          {page, more?} = HalC2.Mcp.Tools.text_page(text, offset, max)
+          units = div(byte_size(:unicode.characters_to_binary(page, :utf8, {:utf16, :big})), 2)
+          {page, if(more?, do: offset + units)}
+      end)
+      |> Enum.to_list()
+    end
+
+    # Characters count as JSON clients count them: the emoji is two.
+    assert pages.("a😀bc", 2) == ["a", "😀", "bc"]
+    assert pages.("a😀bc", 1) == ["a", "😀", "b", "c"]
+    assert pages.("abc", 20) == ["abc"]
+    # An offset inside the emoji starts the page at it.
+    assert HalC2.Mcp.Tools.text_page("a😀bc", 2, 2) == {"😀", true}
+  end
+
+  test "a refusal's reason is cut to 1000 characters, never through an emoji" do
+    long = String.duplicate("x", 999) <> "😀 and the rest"
+
+    assert HalC2.Mcp.Tools.orchestration({:error, long}) ==
+             {:error, "orchestration_error", String.duplicate("x", 999)}
+
+    assert HalC2.Mcp.Tools.orchestration({:error, %{"message" => "short"}}) ==
+             {:error, "orchestration_error", "short"}
+  end
+
+  test "a batch title cut from its prompt ends before an emoji, not through it" do
+    {_caller, tool} = caller("wait for it")
+    prompt = String.duplicate("a", 76) <> "😀 and more work."
+
+    assert {:ok, %{"threads" => [%{"title" => title}]}} =
+             tool.("create_threads", %{
+               "threads" => [%{"prompt" => prompt}],
+               "clientRequestId" => "emoji-title"
+             })
+
+    assert title == String.duplicate("a", 76) <> "..."
+  end
+
+  test "a repeated batch is answered with the threads it created" do
+    {_caller, tool} = caller("wait for it")
+    args = %{"threads" => [%{"title" => "One"}, %{"title" => "Two"}], "clientRequestId" => "k1"}
+
+    assert {:ok, %{"threads" => first}} = tool.("create_threads", args)
+    assert {:ok, %{"threads" => again}} = tool.("create_threads", args)
+    assert Enum.map(again, & &1["threadId"]) == Enum.map(first, & &1["threadId"])
+    assert Enum.map(again, & &1["title"]) == ["One", "Two"]
+  end
+
+  test "a launch onto a base the repository lacks is refused before a thread is made",
+       %{work: work} do
+    {_caller, tool} = caller("wait for it")
+    git = &System.cmd("git", &1, cd: work, stderr_to_stdout: true)
+
+    launch = fn base, extra ->
+      tool.(
+        "hal_c2_thread_launch",
+        Map.merge(
+          %{
+            "title" => "Worktree",
+            "workspaceStrategy" => %{
+              "type" => "worktree",
+              "baseRef" => base,
+              "startFromOrigin" => extra["startFromOrigin"] == true
+            }
+          },
+          Map.delete(extra, "startFromOrigin")
+        )
+      )
+    end
+
+    threads = fn -> for {_, {"thread", _}} <- HalC2.Shell.rows(), do: :thread end
+    before = length(threads.())
+
+    assert {:error, text} = launch.("no-such-branch", %{})
+    assert %{"code" => "invalid_request", "message" => message} = JSON.decode!(text)
+    assert message =~ ~s("no-such-branch") and message =~ ~s("Work") and message =~ work
+    assert length(threads.()) == before
+
+    # A branch only a remote has, or a fetch from a remote first, lets it through.
+    {_, 0} = git.(~w(update-ref refs/remotes/origin/feature/base HEAD))
+    assert {:ok, _} = launch.("feature/base", %{})
+    assert {:error, _} = launch.("feature/fetched", %{})
+    {_, 0} = git.(["remote", "add", "origin", Path.join(work, "none")])
+    assert {:ok, _} = launch.("feature/fetched", %{"startFromOrigin" => true})
+
+    # A repeat of a launch is answered with its thread though its base is gone now.
+    {_, 0} = git.(~w(branch feature/gone))
+    assert {:ok, %{"threadId" => id}} = launch.("feature/gone", %{"clientRequestId" => "k1"})
+    {_, 0} = git.(~w(branch -D feature/gone))
+    assert {:error, _} = launch.("feature/gone", %{})
+    assert {:ok, %{"threadId" => ^id}} = launch.("feature/gone", %{"clientRequestId" => "k1"})
+  end
+
   # A running thread of the project and a function calling tools as its agent.
   defp caller(text, overrides \\ %{}) do
     thread_id = launch(text, overrides)

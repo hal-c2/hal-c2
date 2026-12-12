@@ -101,11 +101,11 @@ Feature: Agents working with threads through MCP tools
     Then the text is cut to 20,000 characters and can be read on from an offset
 
   # Upstream #27273: a page could end in half of an emoji and the next start with the other half.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A page of a long item ends before an emoji, not through it
     Given a message of "t2" reads "a😀bc"
     When the agent of "caller" reads it with a limit of 2 characters
-    Then the pages read "a", "😀b" and "c"
+    Then the pages read "a", "😀" and "bc"
 
   # Upstream #22901: limits above their maximum failed the read.
   @mc
@@ -303,7 +303,7 @@ Feature: Agents working with threads through MCP tools
       | waits for the user's answer | that it needs an answer | 2      |
 
   # Upstream #22732: a launch onto a base ref that does not exist made a thread in the project folder.
-  @backlog @mc
+  @mc
   Scenario: A launch onto a base ref that does not exist is refused before anything is made
     When the agent of "caller" launches a thread in a new worktree from the base ref "no-such-branch"
     Then the launch is refused naming the ref
@@ -360,14 +360,14 @@ Feature: Agents working with threads through MCP tools
     Then it fails with code "invalid_request" and "The project was not found."
 
   # Upstream #17791: the launch said it succeeded and the new thread failed a moment later.
-  @backlog @mc
+  @mc
   Scenario: A launch in a new worktree on a base that does not exist is refused
     Given "demo" has no branch, tag or commit named "hal-c2/b1ffc1cb" in any namespace
     When the agent of "caller" launches a thread in "demo" in a new worktree based on "hal-c2/b1ffc1cb" without starting from origin
     Then it fails with code "invalid_request" naming "hal-c2/b1ffc1cb", the project and its folder
     And no thread or run is created
 
-  @backlog @mc
+  @mc
   Scenario Outline: A launch on a base the MC cannot rule out goes ahead
     Given <situation>
     When the agent of "caller" launches a thread in "demo" in a new worktree based on "feature/base"
@@ -392,7 +392,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #16654: a replayed launch keeps its first model and skips the checks only a new
   # launch needs, which the project may no longer pass.
-  @backlog @mc
+  @mc
   Scenario Outline: A repeated launch is answered even when a new one would now be refused
     Given the agent of "caller" launched a thread in "demo" with request key "k1"
     And <change>
@@ -411,17 +411,9 @@ Feature: Agents working with threads through MCP tools
     And each starts its prompt immediately
     And their ids are derived from the caller, the request key and their position
 
-  @mc
-  Scenario: Repeating a batch with the same request key does not duplicate threads
-    Given the agent of "caller" created threads with request key "k1"
-    When it repeats the request with request key "k1"
-    Then it fails because the threads already exist
-    And no extra threads are created
-
   # Upstream #18360: a repeat of an accepted batch is answered with the threads it created, even
   # once the project has turned its provider off; a new batch is judged by today's settings.
-  # Replaces the scenario above once the MC carries it.
-  @mc @backlog
+  @mc
   Scenario: Repeating a batch with the same request key answers with the threads it created
     Given the agent of "caller" created threads on "codex-work" with request key "k1"
     And the project then turned "codex-work" off
@@ -442,7 +434,7 @@ Feature: Agents working with threads through MCP tools
       | no title and no prompt, 2nd in batch | the caller's title followed by " thread 2" |
 
   # Upstream #29163: a default title cut at 77 characters could end in half of an emoji.
-  @mc @backlog
+  @mc
   Scenario: A batch-created title cut from its prompt does not end in a broken character
     When the agent of "caller" creates a thread with no title and a prompt whose 77th character is an emoji
     Then its title is cut before the emoji, not through it, and followed by "..."
@@ -767,7 +759,7 @@ Feature: Agents working with threads through MCP tools
     Then the tool call is marked as an error
     And it carries the failure code "thread_not_found"
 
-  @backlog @mc
+  @mc
   Scenario: A refused thread command says why
     Given a thread has an active run
     When an agent asks to settle the thread
