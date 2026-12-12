@@ -14,7 +14,11 @@ defmodule HalC2.Flows.NodeType do
   node calls when it starts waiting on something outside the MC (an agent's turn, a
   person), so the run shows it waiting rather than working. `propose.(text)` shows the
   node waiting on a person's decision about `text` and answers it, `{:ok, "approved"}`
-  or `{:ok, "rejected"}`, once they decided (`HalC2.Flows.Nodes.Proposal`). `allowed?.(permission,
+  or `{:ok, "rejected"}`, once they decided (`HalC2.Flows.Nodes.Proposal`); the run's
+  process does not wait in the node's code meanwhile, but parks, and calls `run/3`
+  again once decided, which answers the decision at once. `park` (nil in a for each's
+  items) parks the run's process the same way on a lock's wait (`HalC2.Flows.Nodes.Lock`).
+  `allowed?.(permission,
   name, value)` reads the node's grant as it stands now, so a revoke stops the node at
   its next check, and `counts.(%{what => n})` puts on the run what the node asked of a
   service that bills by the request.

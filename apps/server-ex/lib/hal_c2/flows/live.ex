@@ -341,7 +341,10 @@ defmodule HalC2.Flows.Live do
   # but for a run waiting on a proposal (`Run.proposal_waits?/1`), which this one takes
   # up again. Answers those runs, oldest first.
   defp take_over(flow_id) do
-    for {pid, _} <- Registry.lookup(HalC2.Flows.Registry, {:run, flow_id}) do
+    # Each of its runs' tasks, the one going and those waiting beside it.
+    runs = [{{{:run, flow_id, :_}, :"$1", :_}, [], [:"$1"]}]
+
+    for pid <- Registry.select(HalC2.Flows.Registry, runs) do
       ref = Process.monitor(pid)
       Process.exit(pid, :kill)
 
@@ -460,8 +463,8 @@ defmodule HalC2.Flows.Live do
   end
 
   def handle_info({:DOWN, ref, :process, _, reason}, %{running: %{ref: ref} = running} = state) do
-    run = Run.crashed(state.flow_id, running.run_id, reason)
-    answer_waiters(running.waiters, {:ok, run, nil})
+    {run, answer} = ended(state.flow_id, running.run_id, reason)
+    answer_waiters(running.waiters, {:ok, run, answer})
     prune(state.flow_id)
     {:noreply, next(%{state | running: nil})} |> idle()
   end
@@ -494,14 +497,19 @@ defmodule HalC2.Flows.Live do
         {:noreply, state}
 
       parked ->
-        run = Run.crashed(state.flow_id, parked.run_id, reason)
-        answer_waiters(parked.waiters, {:ok, run, nil})
+        {run, answer} = ended(state.flow_id, parked.run_id, reason)
+        answer_waiters(parked.waiters, {:ok, run, answer})
         prune(state.flow_id)
         {:noreply, %{state | parked: Map.delete(state.parked, parked.run_id)}} |> idle()
     end
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  # A run that parked (`Run.parked/3`) walks on with no task frames left to answer, and
+  # ends its process with what it came to; any other end is a crash.
+  defp ended(_flow_id, _run_id, {:shutdown, {:ran, {run, answer}}}), do: {run, answer}
+  defp ended(flow_id, run_id, reason), do: {Run.crashed(flow_id, run_id, reason), nil}
 
   # A Live from before runs waiting on a proposal gave up their turn has none parked.
   @impl true

@@ -31,8 +31,11 @@ defmodule HalC2.FlowsPropTest do
 
   The fifth is the one wait a restart keeps: a run waiting on a proposal, through the
   flows' processes restarting, its Live crashing or killed, and the proposal edited to
-  apply without asking, waits on until a person decides; then it goes on exactly once,
-  down the branch they chose, with the value it was given whole, and a second decision
+  apply without asking, waits on until a person decides, and holds no process on the
+  flows' code as it waits: its process, if it has one, is parked with no frame of
+  `HalC2.Flows.Run` or the proposal's node on its stack, which is what lets a release
+  upgrade purge them. Then it goes on exactly once, decided as the processes run or as
+  they restart, the decision racing the take-over for the run, down the branch they chose, with the value it was given whole, and a second decision
   is refused. A run cancelled while it waits, with its Live there or gone, stays
   cancelled: no restart or decision takes it up again. Beside the proposal, two
   locks in a line let a template through to a probe that waits below it; a resume that
@@ -45,8 +48,9 @@ defmodule HalC2.FlowsPropTest do
   Beside it, runs of one flow each waiting on a proposal, fired, decided, restarted,
   crashed and killed around in any order: a run waiting on a person does not hold back
   the flow's next one, so every run fired and not yet decided waits on its proposal at
-  once, after each step and across every restart; and each goes on exactly once, down
-  the branch decided for it.
+  once, holding no process on the flows' code, after each step and across every
+  restart; and each goes on exactly once, down the branch decided for it, decided as
+  the processes run or as they restart.
 
   The sixth is a for each (`HalC2.Flows.Nodes.ForEach`) whose items are let go in any
   order: no more than its limit are ever going at once, and as many as it allows are;
@@ -659,6 +663,7 @@ defmodule HalC2.FlowsPropTest do
                list(
                  frequency([
                    {3, {:decide, oneof(~w(approved rejected))}},
+                   {1, {:decide_racing, oneof(~w(approved rejected))}},
                    {2, :restart},
                    {2, :crash},
                    {2, :kill},
@@ -735,7 +740,7 @@ defmodule HalC2.FlowsPropTest do
 
           (broke == [])
           |> when_fail(IO.inspect(%{steps: steps, broke: broke, run: Map.drop(run, ["trigger"])}))
-          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :decide, else: &1)))
+          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
         after
           HalC2.Prop.stop_services()
         end
@@ -804,9 +809,12 @@ defmodule HalC2.FlowsPropTest do
     {flow, await_receipt(flow_id, run_id, &Flows.Run.proposal_waits?/1) && run_id}
   end
 
-  defp proposal_step({:decide, choice}, decision, flow, run_id) do
+  # `:decide_racing` decides as the flows' processes restart, so the decision's nudge
+  # and the take-over's resume race for the run.
+  defp proposal_step({how, choice}, decision, flow, run_id)
+       when how in [:decide, :decide_racing] do
     answer =
-      Flows.decide_run(%{
+      decide(how, %{
         "flowId" => flow.id,
         "runId" => run_id,
         "nodeId" => flow.proposal,
@@ -964,6 +972,42 @@ defmodule HalC2.FlowsPropTest do
     pid
   end
 
+  defp decide(:decide, input), do: Flows.decide_run(input)
+
+  defp decide(:decide_racing, input) do
+    task = Task.async(fn -> Flows.decide_run(input) end)
+    :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+    Task.await(task, @wait)
+  end
+
+  # Runs waiting on their proposals hold no process on the flows' code: no process has
+  # a frame of `HalC2.Flows.Run` or the proposal's node on its stack, which is what lets
+  # a release upgrade purge them. A parked run's process has none; one on its way to
+  # parking, or a decided run on its way out, has until the case's wait to get there.
+  defp holds_nothing do
+    deadline = System.monotonic_time(:millisecond) + @wait
+
+    for pid <- Process.list(),
+        pid != self(),
+        frames = frames(pid, deadline),
+        frames != [],
+        do: {:holds, pid, frames}
+  end
+
+  @frame ~r/\('Elixir\.HalC2\.Flows\.(?:Run|Nodes\.Proposal)':[^)]*\)/
+
+  defp frames(pid, deadline) do
+    frames =
+      case Process.info(pid, :backtrace) do
+        {:backtrace, trace} -> @frame |> Regex.scan(trace) |> Enum.map(&hd/1) |> Enum.uniq()
+        nil -> []
+      end
+
+    if frames == [] or System.monotonic_time(:millisecond) > deadline,
+      do: frames,
+      else: :erlang.yield() && frames(pid, deadline)
+  end
+
   defp receive_within(message) do
     receive do
       ^message -> true
@@ -972,7 +1016,8 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
-  # Undecided, the run still waits on its proposal; decided, it ended and stays so.
+  # Undecided, the run still waits on its proposal, holding no process; decided, it
+  # ended and stays so.
   defp still_waits(decision, flow, run_id) do
     run = receipt(flow.id, run_id)
 
@@ -984,7 +1029,9 @@ defmodule HalC2.FlowsPropTest do
         _ -> run["status"] in ~w(completed failed)
       end
 
-    {decision, if(ok?, do: [], else: [{:receipt, Map.take(run, ~w(status error))}])}
+    {decision,
+     if(ok?, do: [], else: [{:receipt, Map.take(run, ~w(status error))}]) ++
+       if(decision == nil, do: holds_nothing(), else: [])}
   end
 
   defp receipt(flow_id, run_id),
@@ -1033,6 +1080,7 @@ defmodule HalC2.FlowsPropTest do
                  frequency([
                    {3, :fire},
                    {3, {:decide, non_neg_integer(), oneof(~w(approved rejected))}},
+                   {1, {:decide_racing, non_neg_integer(), oneof(~w(approved rejected))}},
                    {2, :restart},
                    {1, :crash},
                    {1, :kill}
@@ -1088,7 +1136,7 @@ defmodule HalC2.FlowsPropTest do
 
           (broke == [])
           |> when_fail(IO.inspect(%{steps: steps, broke: broke}))
-          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :decide, else: &1)))
+          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
         after
           HalC2.Prop.stop_services()
         end
@@ -1144,13 +1192,13 @@ defmodule HalC2.FlowsPropTest do
     {model, if(ok?, do: [], else: [{:not_waiting, n}])}
   end
 
-  defp waiting_step({:decide, _, _}, %{waiting: []} = model, _flow), do: {model, []}
+  defp waiting_step({_, _, _}, %{waiting: []} = model, _flow), do: {model, []}
 
-  defp waiting_step({:decide, pick, decision}, model, flow) do
+  defp waiting_step({how, pick, decision}, model, flow) do
     run_id = Enum.at(model.waiting, rem(pick, length(model.waiting)))
 
     answer =
-      Flows.decide_run(%{
+      decide(how, %{
         "flowId" => flow.id,
         "runId" => run_id,
         "nodeId" => flow.proposal,
@@ -1198,9 +1246,11 @@ defmodule HalC2.FlowsPropTest do
   defp all_wait(model, flow) do
     runs = Streams.state(Flows.stream_id(flow.id)) |> HalC2.StreamState.get("flowRun")
 
-    for run_id <- model.waiting,
-        not Flows.Run.proposal_waits?(runs[run_id] || %{}),
-        do: {:not_waiting, model.ns[run_id], Map.take(runs[run_id] || %{}, ~w(status))}
+    for(
+      run_id <- model.waiting,
+      not Flows.Run.proposal_waits?(runs[run_id] || %{}),
+      do: {:not_waiting, model.ns[run_id], Map.take(runs[run_id] || %{}, ~w(status))}
+    ) ++ holds_nothing()
   end
 
   # --- for each and lock ---------------------------------------------------------------

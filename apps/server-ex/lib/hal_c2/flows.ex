@@ -688,6 +688,9 @@ defmodule HalC2.Flows do
          %{} <- Streams.get(stream_id(flow_id), "flowRun", run_id) || run_not_found(run_id) do
       case Run.decide(flow_id, run_id, node_id, decision) do
         {:ok, _} ->
+          # A run parked on the proposal wakes to read it; one with no process waits
+          # for the flow's Live to take it up again.
+          Run.nudge(flow_id, run_id)
           require Logger
 
           try do

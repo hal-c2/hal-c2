@@ -33,7 +33,11 @@ defmodule HalC2.Flows.Run do
   run keeps the graph it started with and its outputs whole
   (`HalC2.Flows.State.put_checkpoint/3`), so the resumed walk is the one it would have
   been: an edit to the flow meanwhile, a proposal set to apply among them, changes
-  nothing, and no value comes back cut as `flow.run.value` shows it.
+  nothing, and no value comes back cut as `flow.run.value` shows it. The same resume
+  is how the run goes on when it is decided without a restart: while it waits, its
+  process parks with an empty stack (`parked/3`), so it holds nothing back of a
+  release upgrade, and wakes to walk on from that checkpoint. A run waiting on
+  another's lock parks the same way.
   """
 
   alias HalC2.Flows
@@ -43,7 +47,6 @@ defmodule HalC2.Flows.Run do
 
   @preview_bytes 2 * 1024
   @restarted "The MC restarted during this run."
-  @recheck :timer.seconds(5)
   @ended ~w(completed failed cancelled)
 
   @doc "A new run's receipt, queued until the flow's run before it ends."
@@ -66,7 +69,7 @@ defmodule HalC2.Flows.Run do
   """
   def execute(flow_id, run_id, node_id, payload) do
     # The flow's Live waits for this task to be gone before it takes over the flow's runs.
-    Registry.register(HalC2.Flows.Registry, {:run, flow_id}, run_id)
+    Registry.register(HalC2.Flows.Registry, {:run, flow_id, run_id}, nil)
     graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
 
     if graph.nodes[node_id],
@@ -133,8 +136,11 @@ defmodule HalC2.Flows.Run do
   Answers as `execute/4` does.
   """
   def resume(flow_id, run_id) do
-    Registry.register(HalC2.Flows.Registry, {:run, flow_id}, run_id)
+    Registry.register(HalC2.Flows.Registry, {:run, flow_id, run_id}, nil)
+    walk_again(flow_id, run_id)
+  end
 
+  defp walk_again(flow_id, run_id) do
     case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
       %{"trigger" => %{"nodeId" => fired}} = run ->
         {graph, walk, outputs} = restore(flow_id, run_id)
@@ -360,6 +366,7 @@ defmodule HalC2.Flows.Run do
       owner: acc.owner,
       trigger: if(spec["role"] == "source", do: payload),
       waiting: waiting(flow_id, run_id, id),
+      park: fn ref -> park(flow_id, run_id, {:lock, ref}, checkpoint(graph, acc)) end,
       propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
       thread: fn thread_id -> put_thread(flow_id, run_id, id, thread_id) end,
       item_thread: fn n, thread_id -> item_thread(flow_id, run_id, id, n, thread_id) end,
@@ -403,22 +410,106 @@ defmodule HalC2.Flows.Run do
   end
 
   # Shows the node waiting on its proposal, and waits for the person's decision on it
-  # (`decide/4`), which a decision made before a restart already is. The run gives up
-  # its flow's turn as it starts to wait (`Live.waits/2`), so the flow's next run goes,
-  # and walks on once decided without taking it back. The wait runs in its own
-  # process, so the flow's stream messages never reach the run's mailbox; it ends with
-  # the decision, or with the run, which cancelling kills.
+  # (`decide/4`), which a decision made before a restart, or the one that woke the run
+  # (`parked/3`), already is. The run gives up its flow's turn as it starts to wait
+  # (`Live.waits/2`), so the flow's next run goes, and walks on once decided without
+  # taking it back.
   defp propose(flow_id, run_id, id, text, checkpoint) do
-    with :ok <- State.put_checkpoint(flow_id, run_id, checkpoint) do
-      set_node(flow_id, run_id, id, %{"status" => "waiting", "proposal" => text}, "waiting")
-      Flows.Live.waits(flow_id, run_id)
+    case decision(flow_id, run_id, id) do
+      :waits ->
+        with :ok <- State.put_checkpoint(flow_id, run_id, checkpoint) do
+          set_node(flow_id, run_id, id, %{"status" => "waiting", "proposal" => text}, "waiting")
+          Flows.Live.waits(flow_id, run_id)
+          park(flow_id, run_id, {:proposal, id})
+        end
 
-      Task.async(fn ->
-        Streams.watch(Flows.stream_id(flow_id), self())
-        __MODULE__.decided(flow_id, run_id, id, @recheck)
-      end)
-      |> Task.await(:infinity)
+      decided ->
+        decided
     end
+  end
+
+  # The decision on the proposal node `id`, `:waits` while there is none.
+  defp decision(flow_id, run_id, id) do
+    case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
+      %{"nodes" => %{^id => %{"decision" => decision}}} -> {:ok, decision}
+      %{"status" => status} when status not in @ended -> :waits
+      _ -> {:error, "The run ended before the proposal was decided."}
+    end
+  end
+
+  # A run waits on a proposal for days, or on another run's lock, with nothing of this
+  # module's or its node's code on its stack: a release upgrade that changes either
+  # twice would otherwise refuse while it waits (`{:old_processes, M}`). The run's
+  # process stays, with its lock keys, its place among its flow's runs and its Live's
+  # watch on it, and hibernates, which empties its stack, into `parked/3`. That walks
+  # on, on the module's newest code, from the checkpoint (`checkpoint/2`), the way a
+  # restart's resume does, and ends the process with what the run came to.
+  defp park(flow_id, run_id, {:lock, _} = wait, checkpoint) do
+    case State.put_checkpoint(flow_id, run_id, checkpoint) do
+      :ok -> park(flow_id, run_id, wait)
+      # With nothing to walk on from, it waits where it is.
+      {:error, _} -> :wait_here
+    end
+  end
+
+  defp park(flow_id, run_id, wait),
+    do: :proc_lib.hibernate(__MODULE__, :parked, [flow_id, run_id, wait])
+
+  @doc false
+  # Where a parked run wakes, on any message. Whatever woke it is read and let go
+  # before it looks, so word that comes as it looks wakes it again: a decision on its
+  # proposal (`nudge/2`), or the `:DOWN` of the lock's holder it waits for. It walks on
+  # once that came, ending its process with `{:shutdown, {:ran, run, answer}}` for its
+  # Live, and parks again otherwise. A run that ended meanwhile (cancelled) just ends.
+  def parked(flow_id, run_id, wait) do
+    woken = drain(wait, false)
+
+    case wait do
+      {:proposal, id} ->
+        case decision(flow_id, run_id, id) do
+          :waits -> park(flow_id, run_id, wait)
+          {:ok, _} -> exit({:shutdown, {:ran, walk_again(flow_id, run_id)}})
+          {:error, _} -> exit(:normal)
+        end
+
+      {:lock, _} when woken ->
+        exit({:shutdown, {:ran, walk_again(flow_id, run_id)}})
+
+      {:lock, _} ->
+        park(flow_id, run_id, wait)
+    end
+  end
+
+  defp drain({:lock, ref} = wait, woken) do
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> drain(wait, true)
+      _ -> drain(wait, woken)
+    after
+      0 -> woken
+    end
+  end
+
+  defp drain(wait, woken) do
+    receive do
+      _ -> drain(wait, woken)
+    after
+      0 -> woken
+    end
+  end
+
+  @doc """
+  Wakes the run `run_id`, parked on a proposal, to read the decision just made on it.
+  A run with no process waits for its flow's next `Live` to take it up again.
+  """
+  def nudge(flow_id, run_id) do
+    for {pid, _} <- Registry.lookup(HalC2.Flows.Registry, {:run, flow_id, run_id}),
+        do: send(pid, {:flow_decided, run_id})
+
+    :ok
+  rescue
+    # The flows' processes are restarting, the registry with them: the take-over that
+    # follows resumes the run, and reads the decision as it does.
+    ArgumentError -> :ok
   end
 
   # What a resumed run walks on with (`restore/2`): the graph this run walks, whose
@@ -429,31 +520,6 @@ defmodule HalC2.Flows.Run do
       "owner" => acc.owner,
       "outputs" => acc.outputs
     }
-
-  @doc false
-  # The decision on the proposal node `id`, read again on each patch of the flow's
-  # stream, which the caller watches, and every `recheck` ms. A proposal can wait for
-  # days, so each look calls in again by name and the waiting process moves to the
-  # module's newest code. (The run's own process, waiting on this one from deeper in
-  # the module, does not.)
-  def decided(flow_id, run_id, id, recheck) do
-    stream = Flows.stream_id(flow_id)
-
-    case Streams.get(stream, "flowRun", run_id) do
-      %{"nodes" => %{^id => %{"decision" => decision}}} ->
-        {:ok, decision}
-
-      %{"status" => status} when status not in @ended ->
-        receive do
-          {:hal_c2_stream, ^stream, _} -> __MODULE__.decided(flow_id, run_id, id, recheck)
-        after
-          recheck -> __MODULE__.decided(flow_id, run_id, id, recheck)
-        end
-
-      _ ->
-        {:error, "The run ended before the proposal was decided."}
-    end
-  end
 
   defp keep(_flow_id, _run_id, _id, typed) when typed == %{}, do: :ok
   defp keep(flow_id, run_id, id, typed), do: State.put_outputs(flow_id, run_id, id, typed)
