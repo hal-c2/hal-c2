@@ -27,6 +27,10 @@ defmodule HalC2.AgentSandbox.Seatbelt do
   @doc "The proxy's loopback port."
   def proxy_port(%{endpoint: %{port: port}}), do: port
 
+  @doc "ssh's way out: macOS's netcat speaks CONNECT to the proxy's loopback port."
+  @impl true
+  def ssh_proxy(spec), do: "/usr/bin/nc -X connect -x 127.0.0.1:#{proxy_port(spec)} %h %p"
+
   @impl true
   def wrap(argv, env, spec), do: [@sandbox_exec, "-p", profile(argv, env, spec) | argv]
 
@@ -41,7 +45,8 @@ defmodule HalC2.AgentSandbox.Seatbelt do
         [spec.workspace | spec.writable] ++ AgentSandbox.provider_dirs(spec.provider, lookup)
       )
 
-    ro = Enum.uniq(spec.readable ++ Paths.for_launch(argv, lookup))
+    ssh = AgentSandbox.ssh(lookup)
+    ro = Enum.uniq(spec.readable ++ Paths.for_launch(argv, lookup) ++ List.wrap(ssh.known_hosts))
 
     """
     (version 1)
@@ -52,8 +57,15 @@ defmodule HalC2.AgentSandbox.Seatbelt do
     (allow file-write* #{subpaths(rw)} (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
     #{protect(spec.protected)}(deny network*)
     (allow network* (remote ip "localhost:#{spec.endpoint.port}") (remote ip "localhost:#{spec.mc_port}"))
+    #{agent(ssh.agent)}
     """
   end
+
+  # The user's SSH agent, which git's SSH signs with; its keys stay outside.
+  defp agent(nil), do: ""
+
+  defp agent(socket),
+    do: "(allow network-outbound (remote unix-socket (path-literal #{string(socket)})))"
 
   # A rule with no filter would cover every path, so none is written for no paths.
   defp protect([]), do: ""

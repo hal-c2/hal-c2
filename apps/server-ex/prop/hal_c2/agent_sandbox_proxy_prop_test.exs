@@ -16,8 +16,11 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   - an acceptor failing leaves the proxy, its sessions and the other listeners as
     they were, and its own listener lets connections through again;
   - a connection is let through to a host only when its listener's allowlist names it
-    (`"*.b.test"` covers `x.b.test`, not `b.test`), and is refused with a 403
+    on that port (`"*.b.test"` covers `x.b.test`, not `b.test`; `"a.test"` covers port
+    443, not SSH's 22, which `"a.test:22"` names), and is refused with a 403
     otherwise; a host let through that cannot be reached is a 502;
+  - an SSH connection (git's, through `ssh -o ProxyCommand`) let through is relayed both
+    ways, the client's greeting sent along with its CONNECT included (#1995);
   - a thread's session sandbox is the last one recorded, and none after a restart.
 
   Linux only: the listeners are Unix sockets there.
@@ -31,9 +34,11 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   @moduletag timeout: :infinity
   @moduletag capture_log: true
 
-  @patterns [:a, :wild, :local]
-  @targets [:a, :sub, :bare, :local]
+  @patterns [:a, :wild, :local, :ssh, :ssh_local]
+  @targets [:a, :sub, :bare, :local, :ssh, :ssh_local]
   @threads ["t1", "t2"]
+  @forge_greeting "SSH-2.0-HalC2TestForge\r\n"
+  @client_greeting "SSH-2.0-OpenSSH_test\r\n"
 
   property "the egress proxy lets through only what each listener's allowlist names",
     numtests: HalC2.Prop.numtests(20) do
@@ -135,6 +140,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     cond do
       not allowed? -> status == 403
       target == :local -> status == {200, "hello from the test host\n"}
+      target == :ssh_local -> status == {200, @forge_greeting <> "heard " <> @client_greeting}
       true -> status == 502
     end and listening?(state)
   end
@@ -161,6 +167,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   defp allowed?(allowlist, :sub), do: :wild in allowlist
   defp allowed?(_allowlist, :bare), do: false
   defp allowed?(allowlist, :local), do: :local in allowlist
+  defp allowed?(allowlist, :ssh), do: :ssh in allowlist
+  defp allowed?(allowlist, :ssh_local), do: :ssh_local in allowlist
 
   defp used(state), do: state.durables |> Map.values() |> Enum.uniq()
 
@@ -218,7 +226,12 @@ defmodule HalC2.AgentSandboxProxyPropTest do
       :gen_tcp.connect({:local, path}, 0, [:binary, active: false, packet: :raw], 5_000)
 
     try do
-      :ok = :gen_tcp.send(socket, "CONNECT #{host(target)} HTTP/1.1\r\nHost: x\r\n\r\n")
+      # An SSH client may send its greeting at once, behind the CONNECT.
+      greeting = if target in [:ssh, :ssh_local], do: @client_greeting, else: ""
+
+      :ok =
+        :gen_tcp.send(socket, "CONNECT #{host(target)} HTTP/1.1\r\nHost: x\r\n\r\n" <> greeting)
+
       {:ok, reply} = read_head(socket, "")
       [status_line | _] = String.split(reply.head, "\r\n")
       [_, code | _] = String.split(status_line, " ")
@@ -253,6 +266,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   defp pattern(:a), do: "a.test"
   defp pattern(:wild), do: "*.b.test"
   defp pattern(:local), do: "127.0.0.1:#{Process.get({__MODULE__, :port})}"
+  defp pattern(:ssh), do: "a.test:22"
+  defp pattern(:ssh_local), do: "127.0.0.1:#{Process.get({__MODULE__, :ssh_port})}"
 
   # `.test` never resolves (RFC 6761), so a host let through there is a 502. The names
   # are fully qualified (the trailing dot, which the allowlist ignores) or a resolver's
@@ -261,6 +276,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   defp host(:sub), do: "x.b.test.:443"
   defp host(:bare), do: "b.test.:443"
   defp host(:local), do: "127.0.0.1:#{Process.get({__MODULE__, :port})}"
+  defp host(:ssh), do: "a.test.:22"
+  defp host(:ssh_local), do: "127.0.0.1:#{Process.get({__MODULE__, :ssh_port})}"
 
   # -- One case ---------------------------------------------------------------------
 
@@ -283,13 +300,48 @@ defmodule HalC2.AgentSandboxProxyPropTest do
       spawn(fn -> greet(listener) end) |> tap(&:gen_tcp.controlling_process(listener, &1))
     )
 
+    {:ok, forge} =
+      :gen_tcp.listen(0, [
+        :binary,
+        ip: {127, 0, 0, 1},
+        active: false,
+        reuseaddr: true,
+        packet: :line
+      ])
+
+    {:ok, ssh_port} = :inet.port(forge)
+    Process.put({__MODULE__, :ssh_port}, ssh_port)
+
+    Process.put(
+      {__MODULE__, :forge},
+      spawn(fn -> forge(forge) end) |> tap(&:gen_tcp.controlling_process(forge, &1))
+    )
+
     HalC2.Prop.start_services([Proxy])
   end
 
   defp end_case do
     HalC2.Prop.stop_services()
     if pid = Process.delete({__MODULE__, :host}), do: Process.exit(pid, :kill)
+    if pid = Process.delete({__MODULE__, :forge}), do: Process.exit(pid, :kill)
     if dir = Process.delete({__MODULE__, :dir}), do: File.rm_rf!(dir)
+  end
+
+  # An SSH forge: it greets, and answers the client's greeting with what it heard.
+  defp forge(listener) do
+    case :gen_tcp.accept(listener) do
+      {:ok, socket} ->
+        :gen_tcp.send(socket, @forge_greeting)
+
+        with {:ok, line} <- :gen_tcp.recv(socket, 0, 10_000),
+             do: :gen_tcp.send(socket, "heard " <> line)
+
+        :gen_tcp.close(socket)
+        forge(listener)
+
+      _ ->
+        :ok
+    end
   end
 
   defp greet(listener) do

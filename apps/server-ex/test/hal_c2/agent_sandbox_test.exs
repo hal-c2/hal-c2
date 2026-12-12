@@ -54,6 +54,7 @@ defmodule HalC2.AgentSandboxTest do
 
     assert "api.openai.com" in hosts
     assert "github.com" in hosts
+    assert "github.com:22" in hosts
     assert "127.0.0.1:#{HalC2.Web.port()}" in hosts
     assert ["*.example.org", "example.com", "host:8443"] -- hosts == []
     refute "api.anthropic.com" in hosts
@@ -320,6 +321,114 @@ defmodule HalC2.AgentSandboxTest do
       binds = Bubblewrap.arguments(["/usr/bin/true"], [{"HOME", home}], spec) |> pairs()
       assert {"--bind-try", Path.join(real, "bin")} in binds
       refute {"--bind-try", Path.join([tools, "latest", "bin"])} in binds
+    end
+  end
+
+  describe "git over SSH" do
+    # A home with an SSH agent's socket, known_hosts and a private key beside it.
+    setup %{tmp_dir: dir} do
+      home = Path.join(dir, "home")
+      File.mkdir_p!(Path.join(home, ".ssh"))
+      File.write!(Path.join(home, ".ssh/known_hosts"), "")
+      File.write!(Path.join(home, ".ssh/id_ed25519"), "secret")
+      # A socket path must fit in 108 bytes, even with a long external TMPDIR.
+      sock =
+        Path.join(
+          System.get_env("XDG_RUNTIME_DIR") || "/tmp",
+          "a#{System.unique_integer([:positive])}"
+        )
+
+      {:ok, agent} = :gen_tcp.listen(0, [{:ifaddr, {:local, sock}}])
+
+      on_exit(fn ->
+        :gen_tcp.close(agent)
+        File.rm(sock)
+      end)
+
+      %{env: [{"HOME", home}, {"SSH_AUTH_SOCK", sock}], home: home, sock: sock}
+    end
+
+    test "goes through the proxy, never asking, with the known hosts of the user", %{
+      env: env,
+      home: home
+    } do
+      {"GIT_SSH_COMMAND", command} =
+        List.keyfind(AgentSandbox.env(env, spec(:bubblewrap)), "GIT_SSH_COMMAND", 0)
+
+      assert command =~ ~r{ProxyCommand=\S*socat - PROXY:127\.0\.0\.1:%h:%p,proxyport=39281'}
+      assert command =~ "ssh -F /dev/null "
+      assert command =~ "BatchMode=yes"
+      assert command =~ "StrictHostKeyChecking=accept-new"
+
+      assert command =~
+               ~r|UserKnownHostsFile="/tmp/hal-c2-ssh-known_hosts-[0-9a-f]{16}" "#{Regex.escape(home)}/\.ssh/known_hosts"'|
+
+      {"GIT_SSH_COMMAND", mac} =
+        List.keyfind(AgentSandbox.env(env, spec(:seatbelt)), "GIT_SSH_COMMAND", 0)
+
+      assert mac =~ "ProxyCommand=/usr/bin/nc -X connect -x 127.0.0.1:51000 %h %p'"
+    end
+
+    test "keeps a home with a space in it, and learns keys apart from other sandboxes", %{
+      tmp_dir: dir
+    } do
+      home = Path.join(dir, "my home")
+      File.mkdir_p!(Path.join(home, ".ssh"))
+      File.write!(Path.join(home, ".ssh/known_hosts"), "")
+
+      learned = fn ->
+        {"GIT_SSH_COMMAND", command} =
+          List.keyfind(AgentSandbox.env([{"HOME", home}], spec(:seatbelt)), "GIT_SSH_COMMAND", 0)
+
+        assert command =~ ~s("#{home}/.ssh/known_hosts"')
+        [file] = Regex.run(~r{/tmp/hal-c2-ssh-known_hosts-\w+}, command)
+        file
+      end
+
+      refute learned.() == learned.()
+    end
+
+    test "is not offered where the sandbox has no SSH bridge" do
+      spec = %{spec(:bubblewrap) | driver: HalC2.AgentSandbox.MicroVM}
+      refute List.keyfind(AgentSandbox.env([], spec), "GIT_SSH_COMMAND", 0)
+    end
+
+    test "bubblewrap shows the SSH agent's socket and known_hosts, never the keys", %{
+      env: env,
+      home: home,
+      sock: sock
+    } do
+      binds = Bubblewrap.arguments(["/usr/bin/true"], env, spec(:bubblewrap)) |> pairs()
+      assert {"--bind-try", sock} in binds
+      assert {"--ro-bind-try", Path.join(home, ".ssh/known_hosts")} in binds
+
+      refute Enum.any?(binds, fn {_, path} ->
+               path =~ "id_ed25519" or path == Path.join(home, ".ssh")
+             end)
+    end
+
+    test "the Seatbelt profile reaches the SSH agent's socket and reads only known_hosts", %{
+      env: env,
+      home: home,
+      sock: sock
+    } do
+      profile = Seatbelt.profile(["/usr/bin/true"], env, spec(:seatbelt))
+      assert profile =~ ~s{(allow network-outbound (remote unix-socket (path-literal "#{sock}")))}
+      assert profile =~ ~s{(subpath "#{home}/.ssh/known_hosts")}
+      refute profile =~ "id_ed25519"
+      refute profile =~ ~s{(subpath "#{home}/.ssh")}
+    end
+
+    test "without an SSH agent nothing more is bound", %{home: home} do
+      binds =
+        Bubblewrap.arguments(
+          ["/usr/bin/true"],
+          [{"HOME", home}, {"SSH_AUTH_SOCK", ""}],
+          spec(:bubblewrap)
+        )
+        |> pairs()
+
+      assert Enum.all?(binds, fn {_, path} -> not String.starts_with?(path, "/run/user") end)
     end
   end
 
