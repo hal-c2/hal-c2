@@ -152,7 +152,8 @@ defmodule HalC2.ProviderLog do
 
   # A bearer token anywhere else in a string, such as a command line or tool output.
   defp redact_value(value) when is_binary(value) do
-    Regex.replace(@bearer, redact_text(value), "Bearer [REDACTED]")
+    value = value |> redact_text() |> HalC2.Redact.text()
+    Regex.replace(@bearer, value, "Bearer [REDACTED]")
   end
 
   defp redact_value(value), do: value

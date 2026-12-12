@@ -1084,4 +1084,190 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     assert context.provider_log_warning =~ "Failed to log a provider event:"
     context
   end
+
+  # --- credentials in a request's address -------------------------------------------
+
+  # Where each credential rides, as `{path, [parameter names]}`.
+  @credentials %{
+    "the ticket that opens a connection" => {"/ws", ["wsTicket"]},
+    "the proof that binds a request to a device" => {"/ws", ["dpop"]},
+    "a pairing token or pairing link" => {"/pair", ["token", "invite"]},
+    "an OAuth code, state or challenge" => {"/oauth/callback", ~w(code state code_challenge)}
+  }
+
+  defmodule LogCapture do
+    @moduledoc "A logger handler that hands every event, after the primary filters, to a test."
+    def log(event, %{config: %{pid: pid}}), do: send(pid, {:logged, event})
+  end
+
+  # A plugin that exports client spans to the scenario, as the observability plugin
+  # exports them to a collector.
+  defp span_exporter(context) do
+    dir = Path.join([context.mc.home, "plugins", "span-sink"])
+    File.mkdir_p!(Path.join(dir, "mc"))
+
+    File.write!(
+      Path.join(dir, "plugin.json"),
+      JSON.encode!(%{
+        "id" => "span-sink",
+        "name" => "Span sink",
+        "version" => "0.1.0",
+        "apiVersion" => 1,
+        "description" => "Hands the spans it is given to the scenario.",
+        "permissions" => [%{"id" => "observability:export", "reason" => "To see the spans."}]
+      })
+    )
+
+    File.write!(Path.join([dir, "mc", "span_sink.ex"]), """
+    defmodule HalC2Plugins.SpanSink do
+      @behaviour HalC2.Plugins.Extension
+      use GenServer
+
+      def start_link(settings), do: GenServer.start_link(__MODULE__, settings, name: __MODULE__)
+      def init(settings), do: {:ok, settings}
+
+      def export_traces(payload, _context) do
+        send(Application.fetch_env!(:hal_c2, :span_sink), {:exported, payload})
+        :ok
+      end
+    end
+    """)
+
+    put_env(:span_sink, self())
+
+    context
+    |> HalC2.Steps.Plugins.Fixtures.ensure()
+    |> HalC2.Steps.Plugins.Fixtures.rescan()
+    |> then(fn context ->
+      {_, context} =
+        World.call!(context, "plugins.enable", %{
+          "id" => "span-sink",
+          "acceptPermissions" => ["observability:export"]
+        })
+
+      assert %{"status" => "running"} = HalC2.Steps.Plugins.Fixtures.entry("span-sink")
+      context
+    end)
+  end
+
+  step ~r/^a request arrives whose address carries (?<credential>.+)$/,
+       %{args: [credential]} = context do
+    {path, names} = Map.fetch!(@credentials, credential)
+    secret = "s3cr3t" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    query = Enum.map_join(names, "&", &"#{&1}=#{secret}") <> "&keep=visible"
+    context = context |> paired() |> span_exporter()
+
+    :ok = :logger.add_handler(:diagnostics_capture, LogCapture, %{config: %{pid: self()}})
+    ExUnit.Callbacks.on_exit(fn -> :logger.remove_handler(:diagnostics_capture) end)
+    :ok = HalC2.Traces.subscribe("http.server GET")
+
+    # One request answered, and one that fails as it is read: its query is not valid.
+    Mc.request(context.mc, :get, "#{path}?#{query}")
+    assert_receive {:hal_c2_span, "http.server GET", %{"url.path" => ^path}}, 5_000
+
+    Mc.request(context.mc, :get, "#{path}?#{query}&broken=%E9")
+    assert_receive {:hal_c2_span, "http.server GET", %{"url.path" => ^path}}, 5_000
+    failure = logged_about(path)
+
+    # A client's own span of the same address, which the MC keeps and exports.
+    response =
+      Mc.request(context.mc, :post, "/api/observability/v1/traces",
+        bearer: context.access_token,
+        json: otlp_url_span("http://mc.example#{path}?#{query}")
+      )
+
+    assert {204, _, _} = response
+    assert_receive {:exported, exported}, 5_000
+
+    Map.merge(context, %{
+      secret: secret,
+      request_path: path,
+      logged_failure: failure,
+      exported: exported
+    })
+  end
+
+  step "its traces, exported spans and logged failures show the value replaced by a redaction marker",
+       context do
+    records =
+      HalC2.Traces.path()
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&JSON.decode!/1)
+
+    {traces, _context} = rpc!(context, "server.getTraceDiagnostics")
+    logged = :logger_formatter.format(context.logged_failure, %{single_line: true})
+
+    for {sink, text} <- [
+          trace_file: JSON.encode!(records),
+          diagnostics: JSON.encode!(traces),
+          exported: JSON.encode!(context.exported),
+          log: IO.chardata_to_string(logged),
+          log_metadata: inspect(context.logged_failure.meta, limit: :infinity)
+        ] do
+      refute text =~ context.secret, "#{sink} holds the credential"
+    end
+
+    assert JSON.encode!(records) =~ "=[REDACTED]"
+    assert JSON.encode!(context.exported) =~ "=[REDACTED]"
+    assert IO.chardata_to_string(logged) =~ "=[REDACTED]"
+    context
+  end
+
+  step "the rest of the request is still traced", context do
+    path = context.request_path
+
+    requests =
+      HalC2.Traces.path()
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&JSON.decode!/1)
+      |> Enum.filter(&(&1["attributes"]["url.path"] == path))
+
+    assert [answered, failed] = requests
+    assert answered["name"] == "http.server GET"
+    assert answered["attributes"]["url.query"] =~ "keep=visible"
+    assert answered["attributes"]["url.full"] =~ path
+    assert is_integer(answered["attributes"]["http.response.status_code"])
+    assert failed["name"] == "http.server GET"
+    assert failed["exit"]["_tag"] == "Failure"
+    assert failed["attributes"]["url.query"] =~ "keep=visible"
+
+    [client] = for %{"type" => "otlp-span"} = record <- read_records(), do: record
+    assert client["attributes"]["url.full"] =~ "keep=visible"
+    context
+  end
+
+  # The next log event that names `path`, as the handlers see it.
+  defp logged_about(path) do
+    receive do
+      {:logged, event} ->
+        text = IO.chardata_to_string(:logger_formatter.format(event, %{single_line: true}))
+        if text =~ path, do: event, else: logged_about(path)
+    after
+      5_000 -> flunk("nothing was logged about #{path}")
+    end
+  end
+
+  defp read_records do
+    HalC2.Traces.path()
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&JSON.decode!/1)
+  end
+
+  defp otlp_url_span(url) do
+    spans = otlp_spans("fetch")
+    [resource] = spans["resourceSpans"]
+    [scope] = resource["scopeSpans"]
+    [span] = scope["spans"]
+    attribute = %{"key" => "url.full", "value" => %{"stringValue" => url}}
+    span = Map.put(span, "attributes", [attribute | span["attributes"]])
+
+    %{
+      "resourceSpans" => [
+        %{resource | "scopeSpans" => [%{scope | "spans" => [span]}]}
+      ]
+    }
+  end
 end

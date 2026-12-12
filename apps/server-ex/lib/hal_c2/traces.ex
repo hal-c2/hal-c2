@@ -140,12 +140,87 @@ defmodule HalC2.Traces do
     })
   end
 
+  # --- HTTP requests -------------------------------------------------------------------
+
+  @request_events [
+    [:bandit, :request, :start],
+    [:bandit, :request, :stop],
+    [:bandit, :request, :exception]
+  ]
+
+  @doc """
+  Records each HTTP request the listener serves as an `http.server <method>` span while
+  tracing is on, from Bandit's telemetry, and logs a request that raised with its address.
+  Credentials in the address are redacted where the record is written. Idempotent.
+  """
+  def attach do
+    case :telemetry.attach_many(__MODULE__, @request_events, &__MODULE__.handle_request/4, nil) do
+      :ok -> :ok
+      {:error, :already_exists} -> :ok
+    end
+  end
+
+  @doc false
+  def handle_request([:bandit, :request, :start], _measurements, %{telemetry_span_context: ctx}, _) do
+    if enabled?(), do: Process.put({__MODULE__, ctx}, System.system_time(:nanosecond))
+    :ok
+  end
+
+  def handle_request([:bandit, :request, event], _measurements, metadata, _) do
+    case Process.delete({__MODULE__, metadata[:telemetry_span_context]}) do
+      nil -> :ok
+      started -> request_span(event, metadata, started)
+    end
+
+    :ok
+  rescue
+    # A handler that raises is detached, and no later request would be traced.
+    error -> Logger.warning("Failed to trace a request: #{Exception.message(error)}")
+  end
+
+  defp request_span(event, metadata, started) do
+    conn = metadata[:conn]
+    method = if conn, do: conn.method, else: "UNKNOWN"
+    url = if conn, do: Plug.Conn.request_url(conn), else: nil
+
+    attributes =
+      if conn,
+        do: %{
+          "http.request.method" => method,
+          "url.full" => url,
+          "url.path" => conn.request_path,
+          "url.query" => conn.query_string,
+          "http.response.status_code" => conn.status
+        },
+        else: %{"http.request.method" => method}
+
+    failure =
+      case {event, metadata} do
+        {:exception, %{exception: exception}} -> failure_message(exception)
+        {:stop, %{error: error}} -> to_string(error)
+        {:stop, _} when is_integer(conn.status) and conn.status >= 500 -> "HTTP #{conn.status}"
+        _ -> nil
+      end
+
+    exit = if failure, do: %{"_tag" => "Failure", "cause" => failure}, else: %{"_tag" => "Success"}
+    record_span("http.server #{method}", attributes, started, System.system_time(:nanosecond), exit)
+
+    # Bandit logs a crash without the address it was for.
+    if event == :exception, do: Logger.warning("#{method} #{url} failed: #{failure}")
+  end
+
+  defp failure_message(exception) when is_exception(exception), do: Exception.message(exception)
+  defp failure_message(reason), do: inspect(reason, limit: 20)
+
   @doc """
   Client spans (an OTLP JSON `TraceData` payload): kept in the trace file while tracing
   is on, and handed to the running trace exporters (`HalC2.Plugins.export_traces/1`).
   `:ok`, or `{:error, :export}` when an exporter refused them.
   """
   def accept(payload) do
+    # A client's spans name the addresses it reached, credentials and all.
+    payload = HalC2.Redact.term(payload)
+
     if enabled?() do
       try do
         payload |> decode_otlp() |> Enum.each(&append/1)
@@ -250,7 +325,8 @@ defmodule HalC2.Traces do
     # owner's alone (a rotated log keeps the mode it was created with).
     HalC2.Paths.create_private!(path)
 
-    line = [JSON.encode!(record), ?\n]
+    # Every record passes here: none keeps a credential from an address (`HalC2.Redact`).
+    line = [record |> HalC2.Redact.term() |> JSON.encode!(), ?\n]
 
     HalC2.Diagnostics.Attribution.write("server-trace", "append", IO.iodata_length(line), fn ->
       File.write!(path, line, [:append])

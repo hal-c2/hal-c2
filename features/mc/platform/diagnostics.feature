@@ -123,7 +123,7 @@ Feature: MC diagnostics
   # Upstream #27904: traces and logged failures kept the connection ticket and proof in request URLs,
   # and the state folder was readable by everyone.
   # Upstream #27986: pairing tokens and OAuth codes, states and challenges are redacted the same way.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: Credentials in a request's address never reach a trace or a log
     Given tracing is enabled on the MC
     When a request arrives whose address carries <credential>
