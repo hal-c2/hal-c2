@@ -44,6 +44,7 @@ Item {
     property string beforePreviousId: ""
     property string nextId: ""
     property bool readOnly: false
+    property bool highlighted: false
     // A heading's level, 1 to 6 (0 or none counts as 2).
     property int level: 0
     // A code block's language ("" for none).
@@ -221,6 +222,18 @@ Item {
 
     HoverHandler {
         id: hover
+    }
+
+    // Brief highlight when jumped to from Space search.
+    Rectangle {
+        objectName: "spaceBlockHighlight"
+        anchors.fill: parent
+        anchors.topMargin: 1
+        anchors.bottomMargin: 1
+        radius: Theme.radiusMd
+        visible: block.highlighted
+        color: Qt.alpha(Theme.palette.color("accent", "#3b82f6"), Theme.appearance === "dark" ? 0.22 : 0.14)
+        border.color: Qt.alpha(Theme.palette.color("accent", "#3b82f6"), 0.55)
     }
 
     Rectangle {

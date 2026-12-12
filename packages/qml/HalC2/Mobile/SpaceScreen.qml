@@ -82,11 +82,14 @@ Item {
         view = "pages";
     }
 
-    function openPage(id) {
+    function openPage(id, blockId) {
         forceActiveFocus();
         openedSpaceId = Spaces.spaceId;
         openedPageId = id;
-        Shell.dispatch("space.selectPage", { pageId: id });
+        const payload = { pageId: id };
+        if (blockId)
+            payload.blockId = blockId;
+        Shell.dispatch("space.selectPage", payload);
         view = "page";
     }
 

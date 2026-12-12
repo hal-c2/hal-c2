@@ -18,6 +18,7 @@ pub mod history;
 pub mod links;
 pub mod markdown;
 pub mod projects;
+pub mod reveal;
 pub mod rows;
 pub mod search;
 pub mod stream;
@@ -48,6 +49,7 @@ use history::{History, Next, Request};
 use links::{Links, Target};
 use markdown::{list_items, markdown_frame};
 use projects::Projects;
+use reveal::Reveal;
 use rows::{Row, Rows};
 use search::Search;
 use stream::{Entity, SpaceStream, sorted, text};
@@ -326,6 +328,10 @@ pub struct SpacesObject {
     status: Atom,
     #[qml(notify, readonly)]
     viewers: Value,
+    #[qml(notify, readonly)]
+    reveal_block_id: Atom,
+    #[qml(notify, readonly)]
+    reveal_seq: i32,
 }
 
 impl Default for SpacesObject {
@@ -359,6 +365,8 @@ impl Default for SpacesObject {
             slide_count: 0,
             status: Atom::new("loading"),
             viewers: Value::Null,
+            reveal_block_id: Atom::new(""),
+            reveal_seq: 0,
         }
     }
 }
@@ -549,6 +557,7 @@ pub struct Space {
     search_results: Rows,
     search: Search,
     search_obj: ObjectId,
+    reveal: Reveal,
     links_outgoing: Rows,
     links_backlinks: Rows,
     links_dead: Rows,
@@ -1060,6 +1069,7 @@ impl Space {
         }
         self.addresses.clear();
         self.signing.clear();
+        self.reveal.clear();
         self.search.clear();
         self.sync_search(engine);
         self.links.clear();
@@ -1093,22 +1103,54 @@ impl Space {
     }
 
     pub fn select_page(&mut self, engine: &Engine, id: &str) {
-        if self.file_shown && self.file_stream.borrow().has("page", id) {
-            if id == self.page_id && self.deck_id.is_empty() && self.awaited_file_page.is_empty() {
-                return;
+        self.select_page_at(engine, id, "");
+    }
+
+    pub fn select_page_at(&mut self, engine: &Engine, id: &str, block_id: &str) {
+        let same_page = if self.file_shown && self.file_stream.borrow().has("page", id) {
+            let same = id == self.page_id
+                && self.deck_id.is_empty()
+                && self.awaited_file_page.is_empty();
+            if !same {
+                self.awaited_file_page.clear();
             }
-            self.awaited_file_page.clear();
+            same
         } else if self.space_stream.borrow().has("page", id) {
-            if id == self.page_id && self.deck_id.is_empty() && self.file_space_id.is_empty() {
+            let same = id == self.page_id
+                && self.deck_id.is_empty()
+                && self.file_space_id.is_empty();
+            if !same {
+                self.leave_file(engine);
+            }
+            same
+        } else if !id.is_empty() && !self.space_stream.borrow().has_copy() {
+            self.awaited_page = id.to_owned();
+            self.reveal.request(id, block_id);
+            self.sync_singleton(engine);
+            return;
+        } else {
+            return;
+        };
+        if same_page {
+            if block_id.is_empty() {
+                if !self.reveal.block_id().is_empty() || self.reveal.pending() {
+                    self.reveal.clear();
+                    self.sync_singleton(engine);
+                }
                 return;
             }
-            self.leave_file(engine);
-        } else {
+            self.reveal.request(id, block_id);
+            let shown_has_copy = self.shown_stream().borrow().has_copy();
+            let blocks = &self.blocks;
+            self.reveal
+                .settle(&self.page_id, false, shown_has_copy, |b| blocks.index_of(b) >= 0);
+            self.sync_singleton(engine);
             return;
         }
         self.page_id = id.to_owned();
         self.deck_id.clear();
         self.presenting = false;
+        self.reveal.request(id, block_id);
         self.rebuild(engine);
     }
 
@@ -1119,6 +1161,7 @@ impl Space {
             return;
         }
         self.leave_file(engine);
+        self.reveal.clear();
         self.deck_id = id.to_owned();
         self.presenting = false;
         self.rebuild(engine);
@@ -1128,6 +1171,7 @@ impl Space {
         if space_id.is_empty() || page_id.is_empty() {
             return;
         }
+        self.reveal.clear();
         self.awaited_space.clear();
         self.awaited_page.clear();
         self.awaited_deck.clear();
@@ -1763,6 +1807,12 @@ impl Space {
             blocks.push(row);
         }
         self.blocks.set(engine, blocks);
+        let shown_has_copy = self.shown_stream().borrow().has_copy();
+        let waiting_for_page = !self.awaited_page.is_empty() || !self.awaited_file_page.is_empty();
+        self.reveal
+            .settle(&self.page_id, waiting_for_page, shown_has_copy, |id| {
+                on_page.contains(id)
+            });
         for image_id in self.history.images_read() {
             if self
                 .image_fields(&image_id)
@@ -2034,6 +2084,12 @@ impl Space {
             SpacesObject::VIEWERS,
             Json::Object(self.viewers.clone()).to_value(),
         );
+        let _ = engine.set_internal(
+            obj,
+            SpacesObject::REVEAL_BLOCK_ID,
+            Atom::new(self.reveal.block_id()),
+        );
+        let _ = engine.set_internal(obj, SpacesObject::REVEAL_SEQ, self.reveal.seq());
     }
 
     // --- Following the MC -------------------------------------------------
@@ -2060,6 +2116,8 @@ impl Space {
             self.history.close();
             self.sync_history(engine, false);
             self.history_refresh.cancel(engine);
+            self.reveal.clear();
+            self.sync_singleton(engine);
             self.search.clear();
             self.sync_search(engine);
             self.links.close();
@@ -2567,7 +2625,13 @@ impl Space {
         );
     }
 
-    fn open_link(&mut self, engine: &Engine, target_page_id: &str, target_title: &str) {
+    fn open_link(
+        &mut self,
+        engine: &Engine,
+        target_page_id: &str,
+        target_title: &str,
+        block_id: &str,
+    ) {
         let (target, fallback_title) = {
             let stream = self.shown_stream();
             let borrowed = stream.borrow();
@@ -2584,7 +2648,7 @@ impl Space {
             (target, title)
         };
         match target {
-            Target::Live(id) => self.select_page(engine, &id),
+            Target::Live(id) => self.select_page_at(engine, &id, block_id),
             Target::Trashed => toast(
                 engine,
                 "info",
@@ -3988,6 +4052,7 @@ impl Controller for Space {
             search_results,
             search: Search::new(),
             search_obj,
+            reveal: Reveal::new(),
             links_outgoing,
             links_backlinks,
             links_dead,
@@ -4357,7 +4422,8 @@ impl Controller for Space {
             "space.page.showFile" => self.show_file(engine, &page_id),
             "space.selectPage" => {
                 self.opening = 0;
-                self.select_page(engine, &page_id);
+                let block_id = field("blockId");
+                self.select_page_at(engine, &page_id, &block_id);
             }
             "space.create" => {
                 self.call(
@@ -4660,7 +4726,8 @@ impl Controller for Space {
             "space.openLink" => {
                 let target_id = field("targetPageId");
                 let target_title = field("targetTitle");
-                self.open_link(engine, &target_id, &target_title);
+                let block_id = field("blockId");
+                self.open_link(engine, &target_id, &target_title, &block_id);
             }
             "space.agent.ask" => {
                 let mut ask = Entity::new();

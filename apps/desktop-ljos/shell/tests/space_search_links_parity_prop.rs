@@ -13,6 +13,7 @@
 
 use hal_c2_shell::controllers::space::history::Request;
 use hal_c2_shell::controllers::space::links::Links;
+use hal_c2_shell::controllers::space::reveal::Reveal;
 use hal_c2_shell::controllers::space::search::Search;
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -392,4 +393,114 @@ fn a_page_read_that_failed_is_not_failed_while_it_is_asked_again() {
     assert!(links.loading());
     assert!(links.receive_page_failed(again.token));
     assert!(links.failed());
+}
+
+#[derive(Clone, Debug)]
+enum RevealOp {
+    Request { page: usize, block: usize },
+    Settle {
+        page: usize,
+        waiting_for_page: bool,
+        present: Vec<usize>,
+        loaded: bool,
+    },
+    Clear,
+}
+
+fn reveal_op() -> impl Strategy<Value = RevealOp> {
+    prop_oneof![
+        3 => (0usize..3, 0usize..4).prop_map(|(page, block)| RevealOp::Request { page, block }),
+        4 => (
+            0usize..3,
+            any::<bool>(),
+            proptest::collection::vec(1usize..4, 0..3),
+            any::<bool>(),
+        )
+            .prop_map(|(page, waiting_for_page, present, loaded)| RevealOp::Settle {
+                page,
+                waiting_for_page,
+                present,
+                loaded,
+            }),
+        1 => Just(RevealOp::Clear),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    #[test]
+    fn reveal_settles_without_stale_blocks_and_with_monotonic_seq(
+        ops in proptest::collection::vec(reveal_op(), 1..60)
+    ) {
+        let pages = ["", "p1", "p2"];
+        let blocks = ["", "b1", "b2", "b3"];
+
+        let mut reveal = Reveal::default();
+        let mut last_seq = 0i32;
+        let mut model_pending: Option<(&str, &str)> = None;
+        let mut model_shown: Option<(&str, &str)> = None;
+
+        for op in ops {
+            match op {
+                RevealOp::Request { page, block } => {
+                    let p = pages[page];
+                    let b = blocks[block];
+                    reveal.request(p, b);
+                    model_shown = None;
+                    model_pending = if !p.is_empty() && !b.is_empty() {
+                        Some((p, b))
+                    } else {
+                        None
+                    };
+                }
+                RevealOp::Clear => {
+                    reveal.clear();
+                    model_pending = None;
+                    model_shown = None;
+                }
+                RevealOp::Settle {
+                    page,
+                    waiting_for_page,
+                    present,
+                    loaded,
+                } => {
+                    let p = pages[page];
+                    let has_block = |id: &str| present.iter().any(|&i| blocks[i] == id);
+                    let resolved_now = reveal.settle(p, waiting_for_page, loaded, has_block);
+
+                    // Update reference model.
+                    let mut expected_resolved = false;
+                    if let Some((pend_p, pend_b)) = model_pending {
+                        if pend_p == p {
+                            if has_block(pend_b) {
+                                model_pending = None;
+                                model_shown = Some((pend_p, pend_b));
+                                last_seq += 1;
+                                expected_resolved = true;
+                            } else if loaded {
+                                model_pending = None;
+                                model_shown = None;
+                            }
+                        } else if !waiting_for_page && loaded {
+                            model_pending = None;
+                            model_shown = None;
+                        }
+                    } else if let Some((shown_p, _)) = model_shown {
+                        if shown_p != p {
+                            model_shown = None;
+                        }
+                    }
+                    prop_assert_eq!(resolved_now, expected_resolved);
+                }
+            }
+
+            prop_assert_eq!(reveal.seq(), last_seq);
+            prop_assert_eq!(reveal.pending(), model_pending.is_some());
+            prop_assert_eq!(
+                reveal.block_id(),
+                model_shown.map(|(_, b)| b).unwrap_or("")
+            );
+        }
+    }
 }

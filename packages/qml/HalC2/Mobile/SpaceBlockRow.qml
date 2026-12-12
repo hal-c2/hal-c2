@@ -44,6 +44,7 @@ Rectangle {
     property bool onScreen: true
     // A page in the trash is only read.
     property bool readOnly: false
+    property bool highlighted: false
     readonly property string blockId: model.id
     // What a chart block draws; empty on the others.
     readonly property var chart: model.chart ?? ({})
@@ -178,7 +179,15 @@ Rectangle {
     Component.onDestruction: commit()
 
     implicitHeight: Math.max(52, content.implicitHeight + 8)
-    color: kind === "callout" ? Qt.alpha(Theme.palette.color("info", "#3b82f6"), Theme.appearance === "dark" ? 0.14 : 0.08) : "transparent"
+    color: highlighted
+        ? Qt.alpha(Theme.palette.color("accent", "#3b82f6"), Theme.appearance === "dark" ? 0.22 : 0.14)
+        : kind === "callout"
+            ? Qt.alpha(Theme.palette.color("info", "#3b82f6"), Theme.appearance === "dark" ? 0.14 : 0.08)
+            : "transparent"
+    border.width: highlighted ? 1 : 0
+    border.color: highlighted
+        ? Qt.alpha(Theme.palette.color("accent", "#3b82f6"), 0.55)
+        : "transparent"
     objectName: "spaceBlock:" + text
 
     RowLayout {

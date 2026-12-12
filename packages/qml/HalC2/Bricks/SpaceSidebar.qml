@@ -279,6 +279,7 @@ Rectangle {
                 required property string title
                 required property string snippet
                 required property string matchedIn
+                required property string blockId
                 readonly property bool selected: pageId === Spaces.pageId && Spaces.deckId === ""
 
                 objectName: "spaceSearchHit:" + title
@@ -301,7 +302,10 @@ Rectangle {
                     Accessible.name: qsTr("Open %1").arg(hitRow.title)
                     Accessible.onPressAction: clicked(null)
                     onClicked: {
-                        Shell.dispatch("space.selectPage", { pageId: hitRow.pageId });
+                        const payload = { pageId: hitRow.pageId };
+                        if (hitRow.blockId !== "")
+                            payload.blockId = hitRow.blockId;
+                        Shell.dispatch("space.selectPage", payload);
                         sidebar.pageChosen();
                     }
                 }

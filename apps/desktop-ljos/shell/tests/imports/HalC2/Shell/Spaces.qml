@@ -20,6 +20,8 @@ QtObject {
     property int slideCount: 0
     property string status: "live"
     property var viewers: ({})
+    property string revealBlockId: ""
+    property int revealSeq: 0
     readonly property SpaceRows spaces: SpaceRows {}
     readonly property SpaceRows pages: SpaceRows {}
     readonly property SpaceRows trash: SpaceRows {}
@@ -125,6 +127,8 @@ QtObject {
         slideNumber = state.slideNumber ?? 0;
         slideCount = state.slideCount ?? 0;
         presenting = state.presenting ?? false;
+        revealBlockId = state.revealBlockId ?? "";
+        revealSeq = state.revealSeq ?? 0;
     }
 
     function reset() {

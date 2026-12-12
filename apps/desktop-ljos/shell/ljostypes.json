@@ -3,7 +3,9 @@
   "modules": [
     {
       "uri": "HalC2.Shell",
-      "versions": ["1.0"],
+      "versions": [
+        "1.0"
+      ],
       "types": [
         {
           "name": "Shell",
@@ -3727,6 +3729,30 @@
               "constant": false,
               "group": false,
               "notify": "viewersChanged"
+            },
+            {
+              "name": "revealBlockId",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "revealBlockIdChanged"
+            },
+            {
+              "name": "revealSeq",
+              "type": "int",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "revealSeqChanged"
             }
           ],
           "signals": [],
@@ -8413,7 +8439,9 @@
     },
     {
       "uri": "QtWebEngine",
-      "versions": ["6.0"],
+      "versions": [
+        "6.0"
+      ],
       "types": [
         {
           "name": "WebEngineView",
@@ -8425,60 +8453,147 @@
             {
               "name": "LoadStatus",
               "keys": [
-                ["LoadStartedStatus", 0],
-                ["LoadStoppedStatus", 1],
-                ["LoadSucceededStatus", 2],
-                ["LoadFailedStatus", 3]
+                [
+                  "LoadStartedStatus",
+                  0
+                ],
+                [
+                  "LoadStoppedStatus",
+                  1
+                ],
+                [
+                  "LoadSucceededStatus",
+                  2
+                ],
+                [
+                  "LoadFailedStatus",
+                  3
+                ]
               ]
             },
             {
               "name": "ErrorDomain",
               "keys": [
-                ["NoErrorDomain", 0],
-                ["InternalErrorDomain", 1],
-                ["ConnectionErrorDomain", 2],
-                ["CertificateErrorDomain", 3],
-                ["HttpErrorDomain", 4],
-                ["FtpErrorDomain", 5],
-                ["DnsErrorDomain", 6],
-                ["HttpStatusCodeDomain", 7]
+                [
+                  "NoErrorDomain",
+                  0
+                ],
+                [
+                  "InternalErrorDomain",
+                  1
+                ],
+                [
+                  "ConnectionErrorDomain",
+                  2
+                ],
+                [
+                  "CertificateErrorDomain",
+                  3
+                ],
+                [
+                  "HttpErrorDomain",
+                  4
+                ],
+                [
+                  "FtpErrorDomain",
+                  5
+                ],
+                [
+                  "DnsErrorDomain",
+                  6
+                ],
+                [
+                  "HttpStatusCodeDomain",
+                  7
+                ]
               ]
             },
             {
               "name": "JavaScriptConsoleMessageLevel",
               "keys": [
-                ["InfoMessageLevel", 0],
-                ["WarningMessageLevel", 1],
-                ["ErrorMessageLevel", 2]
+                [
+                  "InfoMessageLevel",
+                  0
+                ],
+                [
+                  "WarningMessageLevel",
+                  1
+                ],
+                [
+                  "ErrorMessageLevel",
+                  2
+                ]
               ]
             },
             {
               "name": "RenderProcessTerminationStatus",
               "keys": [
-                ["NormalTerminationStatus", 0],
-                ["AbnormalTerminationStatus", 1],
-                ["CrashedTerminationStatus", 2],
-                ["KilledTerminationStatus", 3]
+                [
+                  "NormalTerminationStatus",
+                  0
+                ],
+                [
+                  "AbnormalTerminationStatus",
+                  1
+                ],
+                [
+                  "CrashedTerminationStatus",
+                  2
+                ],
+                [
+                  "KilledTerminationStatus",
+                  3
+                ]
               ]
             },
             {
               "name": "NewViewDestination",
               "keys": [
-                ["NewViewInWindow", 0],
-                ["NewViewInTab", 1],
-                ["NewViewInDialog", 2],
-                ["NewViewInBackgroundTab", 3]
+                [
+                  "NewViewInWindow",
+                  0
+                ],
+                [
+                  "NewViewInTab",
+                  1
+                ],
+                [
+                  "NewViewInDialog",
+                  2
+                ],
+                [
+                  "NewViewInBackgroundTab",
+                  3
+                ]
               ]
             },
             {
               "name": "WebAction",
               "keys": [
-                ["NoWebAction", -1],
-                ["Back", 0],
-                ["Forward", 1],
-                ["Stop", 2],
-                ["Reload", 3],
-                ["ViewSource", 32]
+                [
+                  "NoWebAction",
+                  -1
+                ],
+                [
+                  "Back",
+                  0
+                ],
+                [
+                  "Forward",
+                  1
+                ],
+                [
+                  "Stop",
+                  2
+                ],
+                [
+                  "Reload",
+                  3
+                ],
+                [
+                  "ViewSource",
+                  32
+                ]
               ]
             }
           ],
@@ -8863,25 +8978,52 @@
             {
               "name": "HttpCacheType",
               "keys": [
-                ["MemoryHttpCache", 0],
-                ["DiskHttpCache", 1],
-                ["NoCache", 2]
+                [
+                  "MemoryHttpCache",
+                  0
+                ],
+                [
+                  "DiskHttpCache",
+                  1
+                ],
+                [
+                  "NoCache",
+                  2
+                ]
               ]
             },
             {
               "name": "PersistentCookiesPolicy",
               "keys": [
-                ["NoPersistentCookies", 0],
-                ["AllowPersistentCookies", 1],
-                ["ForcePersistentCookies", 2]
+                [
+                  "NoPersistentCookies",
+                  0
+                ],
+                [
+                  "AllowPersistentCookies",
+                  1
+                ],
+                [
+                  "ForcePersistentCookies",
+                  2
+                ]
               ]
             },
             {
               "name": "PersistentPermissionsPolicy",
               "keys": [
-                ["AskEveryTime", 0],
-                ["StoreInMemory", 1],
-                ["StoreOnDisk", 2]
+                [
+                  "AskEveryTime",
+                  0
+                ],
+                [
+                  "StoreInMemory",
+                  1
+                ],
+                [
+                  "StoreOnDisk",
+                  2
+                ]
               ]
             }
           ],
@@ -9058,17 +9200,35 @@
             {
               "name": "InjectionPoint",
               "keys": [
-                ["Deferred", 0],
-                ["DocumentReady", 1],
-                ["DocumentCreation", 2]
+                [
+                  "Deferred",
+                  0
+                ],
+                [
+                  "DocumentReady",
+                  1
+                ],
+                [
+                  "DocumentCreation",
+                  2
+                ]
               ]
             },
             {
               "name": "ScriptWorldId",
               "keys": [
-                ["MainWorld", 0],
-                ["ApplicationWorld", 1],
-                ["UserWorld", 2]
+                [
+                  "MainWorld",
+                  0
+                ],
+                [
+                  "ApplicationWorld",
+                  1
+                ],
+                [
+                  "UserWorld",
+                  2
+                ]
               ]
             }
           ],
@@ -9550,23 +9710,59 @@
             {
               "name": "LoadStatus",
               "keys": [
-                ["LoadStartedStatus", 0],
-                ["LoadStoppedStatus", 1],
-                ["LoadSucceededStatus", 2],
-                ["LoadFailedStatus", 3]
+                [
+                  "LoadStartedStatus",
+                  0
+                ],
+                [
+                  "LoadStoppedStatus",
+                  1
+                ],
+                [
+                  "LoadSucceededStatus",
+                  2
+                ],
+                [
+                  "LoadFailedStatus",
+                  3
+                ]
               ]
             },
             {
               "name": "ErrorDomain",
               "keys": [
-                ["NoErrorDomain", 0],
-                ["InternalErrorDomain", 1],
-                ["ConnectionErrorDomain", 2],
-                ["CertificateErrorDomain", 3],
-                ["HttpErrorDomain", 4],
-                ["FtpErrorDomain", 5],
-                ["DnsErrorDomain", 6],
-                ["HttpStatusCodeDomain", 7]
+                [
+                  "NoErrorDomain",
+                  0
+                ],
+                [
+                  "InternalErrorDomain",
+                  1
+                ],
+                [
+                  "ConnectionErrorDomain",
+                  2
+                ],
+                [
+                  "CertificateErrorDomain",
+                  3
+                ],
+                [
+                  "HttpErrorDomain",
+                  4
+                ],
+                [
+                  "FtpErrorDomain",
+                  5
+                ],
+                [
+                  "DnsErrorDomain",
+                  6
+                ],
+                [
+                  "HttpStatusCodeDomain",
+                  7
+                ]
               ]
             }
           ],
@@ -9672,10 +9868,22 @@
             {
               "name": "DestinationType",
               "keys": [
-                ["InNewWindow", 0],
-                ["InNewTab", 1],
-                ["InNewDialog", 2],
-                ["InNewBackgroundTab", 3]
+                [
+                  "InNewWindow",
+                  0
+                ],
+                [
+                  "InNewTab",
+                  1
+                ],
+                [
+                  "InNewDialog",
+                  2
+                ],
+                [
+                  "InNewBackgroundTab",
+                  3
+                ]
               ]
             }
           ],
@@ -9756,20 +9964,47 @@
             {
               "name": "NavigationType",
               "keys": [
-                ["LinkClickedNavigation", 0],
-                ["TypedNavigation", 1],
-                ["FormSubmittedNavigation", 2],
-                ["BackForwardNavigation", 3],
-                ["ReloadNavigation", 4],
-                ["OtherNavigation", 5],
-                ["RedirectNavigation", 6]
+                [
+                  "LinkClickedNavigation",
+                  0
+                ],
+                [
+                  "TypedNavigation",
+                  1
+                ],
+                [
+                  "FormSubmittedNavigation",
+                  2
+                ],
+                [
+                  "BackForwardNavigation",
+                  3
+                ],
+                [
+                  "ReloadNavigation",
+                  4
+                ],
+                [
+                  "OtherNavigation",
+                  5
+                ],
+                [
+                  "RedirectNavigation",
+                  6
+                ]
               ]
             },
             {
               "name": "NavigationRequestAction",
               "keys": [
-                ["AcceptRequest", 0],
-                ["IgnoreRequest", 255]
+                [
+                  "AcceptRequest",
+                  0
+                ],
+                [
+                  "IgnoreRequest",
+                  255
+                ]
               ]
             }
           ],
@@ -9862,26 +10097,71 @@
             {
               "name": "PermissionType",
               "keys": [
-                ["Unsupported", 0],
-                ["MediaAudioCapture", 1],
-                ["MediaVideoCapture", 2],
-                ["MediaAudioVideoCapture", 3],
-                ["DesktopVideoCapture", 4],
-                ["DesktopAudioVideoCapture", 5],
-                ["MouseLock", 6],
-                ["Notifications", 7],
-                ["Geolocation", 8],
-                ["ClipboardReadWrite", 9],
-                ["LocalFontsAccess", 10]
+                [
+                  "Unsupported",
+                  0
+                ],
+                [
+                  "MediaAudioCapture",
+                  1
+                ],
+                [
+                  "MediaVideoCapture",
+                  2
+                ],
+                [
+                  "MediaAudioVideoCapture",
+                  3
+                ],
+                [
+                  "DesktopVideoCapture",
+                  4
+                ],
+                [
+                  "DesktopAudioVideoCapture",
+                  5
+                ],
+                [
+                  "MouseLock",
+                  6
+                ],
+                [
+                  "Notifications",
+                  7
+                ],
+                [
+                  "Geolocation",
+                  8
+                ],
+                [
+                  "ClipboardReadWrite",
+                  9
+                ],
+                [
+                  "LocalFontsAccess",
+                  10
+                ]
               ]
             },
             {
               "name": "State",
               "keys": [
-                ["Invalid", 0],
-                ["Ask", 1],
-                ["Granted", 2],
-                ["Denied", 3]
+                [
+                  "Invalid",
+                  0
+                ],
+                [
+                  "Ask",
+                  1
+                ],
+                [
+                  "Granted",
+                  2
+                ],
+                [
+                  "Denied",
+                  3
+                ]
               ]
             }
           ],
@@ -10059,7 +10339,9 @@
     },
     {
       "uri": "Qt.labs.lottieqt",
-      "versions": ["1.0"],
+      "versions": [
+        "1.0"
+      ],
       "types": [
         {
           "name": "LottieAnimation",
@@ -10071,30 +10353,62 @@
             {
               "name": "Status",
               "keys": [
-                ["Null", 0],
-                ["Loading", 1],
-                ["Ready", 2],
-                ["Error", 3]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Loading",
+                  1
+                ],
+                [
+                  "Ready",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
               ]
             },
             {
               "name": "Quality",
               "keys": [
-                ["LowQuality", 0],
-                ["MediumQuality", 1],
-                ["HighQuality", 2]
+                [
+                  "LowQuality",
+                  0
+                ],
+                [
+                  "MediumQuality",
+                  1
+                ],
+                [
+                  "HighQuality",
+                  2
+                ]
               ]
             },
             {
               "name": "Direction",
               "keys": [
-                ["Forward", 1],
-                ["Reverse", -1]
+                [
+                  "Forward",
+                  1
+                ],
+                [
+                  "Reverse",
+                  -1
+                ]
               ]
             },
             {
               "name": "LoopCount",
-              "keys": [["Infinite", -1]]
+              "keys": [
+                [
+                  "Infinite",
+                  -1
+                ]
+              ]
             }
           ],
           "creatable": true,
@@ -10278,7 +10592,9 @@
     },
     {
       "uri": "QtQuick3D",
-      "versions": ["6.0"],
+      "versions": [
+        "6.0"
+      ],
       "types": [
         {
           "name": "Quaternion",
@@ -10472,9 +10788,18 @@
             {
               "name": "TransformSpace",
               "keys": [
-                ["LocalSpace", 0],
-                ["ParentSpace", 1],
-                ["SceneSpace", 2]
+                [
+                  "LocalSpace",
+                  0
+                ],
+                [
+                  "ParentSpace",
+                  1
+                ],
+                [
+                  "SceneSpace",
+                  2
+                ]
               ]
             }
           ],
@@ -11034,36 +11359,96 @@
             {
               "name": "PrimitiveType",
               "keys": [
-                ["Points", 0],
-                ["LineStrip", 1],
-                ["Lines", 2],
-                ["TriangleStrip", 3],
-                ["TriangleFan", 4],
-                ["Triangles", 5]
+                [
+                  "Points",
+                  0
+                ],
+                [
+                  "LineStrip",
+                  1
+                ],
+                [
+                  "Lines",
+                  2
+                ],
+                [
+                  "TriangleStrip",
+                  3
+                ],
+                [
+                  "TriangleFan",
+                  4
+                ],
+                [
+                  "Triangles",
+                  5
+                ]
               ]
             },
             {
               "name": "Semantic",
               "keys": [
-                ["IndexSemantic", 0],
-                ["PositionSemantic", 1],
-                ["NormalSemantic", 2],
-                ["TexCoord0Semantic", 3],
-                ["TexCoordSemantic", 3],
-                ["TexCoord1Semantic", 4],
-                ["TangentSemantic", 5],
-                ["BinormalSemantic", 6],
-                ["ColorSemantic", 7],
-                ["JointSemantic", 8],
-                ["WeightSemantic", 9]
+                [
+                  "IndexSemantic",
+                  0
+                ],
+                [
+                  "PositionSemantic",
+                  1
+                ],
+                [
+                  "NormalSemantic",
+                  2
+                ],
+                [
+                  "TexCoord0Semantic",
+                  3
+                ],
+                [
+                  "TexCoordSemantic",
+                  3
+                ],
+                [
+                  "TexCoord1Semantic",
+                  4
+                ],
+                [
+                  "TangentSemantic",
+                  5
+                ],
+                [
+                  "BinormalSemantic",
+                  6
+                ],
+                [
+                  "ColorSemantic",
+                  7
+                ],
+                [
+                  "JointSemantic",
+                  8
+                ],
+                [
+                  "WeightSemantic",
+                  9
+                ]
               ]
             },
             {
               "name": "ComponentType",
               "keys": [
-                ["U16Type", 0],
-                ["U32Type", 1],
-                ["F32Type", 2]
+                [
+                  "U16Type",
+                  0
+                ],
+                [
+                  "U32Type",
+                  1
+                ],
+                [
+                  "F32Type",
+                  2
+                ]
               ]
             }
           ],
@@ -11180,43 +11565,154 @@
             {
               "name": "Format",
               "keys": [
-                ["None", 0],
-                ["RGBA8", 1],
-                ["RGBA16F", 2],
-                ["RGBA32F", 3],
-                ["RGBE8", 4],
-                ["R8", 5],
-                ["R16", 6],
-                ["R16F", 7],
-                ["R32F", 8],
-                ["BC1", 9],
-                ["BC2", 10],
-                ["BC3", 11],
-                ["BC4", 12],
-                ["BC5", 13],
-                ["BC6H", 14],
-                ["BC7", 15],
-                ["DXT1_RGBA", 16],
-                ["DXT1_RGB", 17],
-                ["DXT3_RGBA", 18],
-                ["DXT5_RGBA", 19],
-                ["ETC2_RGB8", 20],
-                ["ETC2_RGB8A1", 21],
-                ["ETC2_RGBA8", 22],
-                ["ASTC_4x4", 23],
-                ["ASTC_5x4", 24],
-                ["ASTC_5x5", 25],
-                ["ASTC_6x5", 26],
-                ["ASTC_6x6", 27],
-                ["ASTC_8x5", 28],
-                ["ASTC_8x6", 29],
-                ["ASTC_8x8", 30],
-                ["ASTC_10x5", 31],
-                ["ASTC_10x6", 32],
-                ["ASTC_10x8", 33],
-                ["ASTC_10x10", 34],
-                ["ASTC_12x10", 35],
-                ["ASTC_12x12", 36]
+                [
+                  "None",
+                  0
+                ],
+                [
+                  "RGBA8",
+                  1
+                ],
+                [
+                  "RGBA16F",
+                  2
+                ],
+                [
+                  "RGBA32F",
+                  3
+                ],
+                [
+                  "RGBE8",
+                  4
+                ],
+                [
+                  "R8",
+                  5
+                ],
+                [
+                  "R16",
+                  6
+                ],
+                [
+                  "R16F",
+                  7
+                ],
+                [
+                  "R32F",
+                  8
+                ],
+                [
+                  "BC1",
+                  9
+                ],
+                [
+                  "BC2",
+                  10
+                ],
+                [
+                  "BC3",
+                  11
+                ],
+                [
+                  "BC4",
+                  12
+                ],
+                [
+                  "BC5",
+                  13
+                ],
+                [
+                  "BC6H",
+                  14
+                ],
+                [
+                  "BC7",
+                  15
+                ],
+                [
+                  "DXT1_RGBA",
+                  16
+                ],
+                [
+                  "DXT1_RGB",
+                  17
+                ],
+                [
+                  "DXT3_RGBA",
+                  18
+                ],
+                [
+                  "DXT5_RGBA",
+                  19
+                ],
+                [
+                  "ETC2_RGB8",
+                  20
+                ],
+                [
+                  "ETC2_RGB8A1",
+                  21
+                ],
+                [
+                  "ETC2_RGBA8",
+                  22
+                ],
+                [
+                  "ASTC_4x4",
+                  23
+                ],
+                [
+                  "ASTC_5x4",
+                  24
+                ],
+                [
+                  "ASTC_5x5",
+                  25
+                ],
+                [
+                  "ASTC_6x5",
+                  26
+                ],
+                [
+                  "ASTC_6x6",
+                  27
+                ],
+                [
+                  "ASTC_8x5",
+                  28
+                ],
+                [
+                  "ASTC_8x6",
+                  29
+                ],
+                [
+                  "ASTC_8x8",
+                  30
+                ],
+                [
+                  "ASTC_10x5",
+                  31
+                ],
+                [
+                  "ASTC_10x6",
+                  32
+                ],
+                [
+                  "ASTC_10x8",
+                  33
+                ],
+                [
+                  "ASTC_10x10",
+                  34
+                ],
+                [
+                  "ASTC_12x10",
+                  35
+                ],
+                [
+                  "ASTC_12x12",
+                  36
+                ]
               ]
             }
           ],
@@ -11374,8 +11870,14 @@
             {
               "name": "FieldOfViewOrientation",
               "keys": [
-                ["Vertical", 0],
-                ["Horizontal", 1]
+                [
+                  "Vertical",
+                  0
+                ],
+                [
+                  "Horizontal",
+                  1
+                ]
               ]
             }
           ],
@@ -11508,22 +12010,55 @@
             {
               "name": "ShadowMapQuality",
               "keys": [
-                ["ShadowMapQualityLow", 0],
-                ["ShadowMapQualityMedium", 1],
-                ["ShadowMapQualityHigh", 2],
-                ["ShadowMapQualityVeryHigh", 3],
-                ["ShadowMapQualityUltra", 4]
+                [
+                  "ShadowMapQualityLow",
+                  0
+                ],
+                [
+                  "ShadowMapQualityMedium",
+                  1
+                ],
+                [
+                  "ShadowMapQualityHigh",
+                  2
+                ],
+                [
+                  "ShadowMapQualityVeryHigh",
+                  3
+                ],
+                [
+                  "ShadowMapQualityUltra",
+                  4
+                ]
               ]
             },
             {
               "name": "SoftShadowQuality",
               "keys": [
-                ["Hard", 0],
-                ["PCF4", 1],
-                ["PCF8", 2],
-                ["PCF16", 3],
-                ["PCF32", 4],
-                ["PCF64", 5]
+                [
+                  "Hard",
+                  0
+                ],
+                [
+                  "PCF4",
+                  1
+                ],
+                [
+                  "PCF8",
+                  2
+                ],
+                [
+                  "PCF16",
+                  3
+                ],
+                [
+                  "PCF32",
+                  4
+                ],
+                [
+                  "PCF64",
+                  5
+                ]
               ]
             }
           ],
@@ -12085,13 +12620,34 @@
             {
               "name": "Attributes",
               "keys": [
-                ["Position", 1],
-                ["Normal", 2],
-                ["Tangent", 4],
-                ["Binormal", 8],
-                ["TexCoord0", 16],
-                ["TexCoord1", 32],
-                ["Color", 64]
+                [
+                  "Position",
+                  1
+                ],
+                [
+                  "Normal",
+                  2
+                ],
+                [
+                  "Tangent",
+                  4
+                ],
+                [
+                  "Binormal",
+                  8
+                ],
+                [
+                  "TexCoord0",
+                  16
+                ],
+                [
+                  "TexCoord1",
+                  32
+                ],
+                [
+                  "Color",
+                  64
+                ]
               ]
             }
           ],
@@ -12137,26 +12693,56 @@
             {
               "name": "ReflectionQuality",
               "keys": [
-                ["VeryLow", 0],
-                ["Low", 1],
-                ["Medium", 2],
-                ["High", 3],
-                ["VeryHigh", 4]
+                [
+                  "VeryLow",
+                  0
+                ],
+                [
+                  "Low",
+                  1
+                ],
+                [
+                  "Medium",
+                  2
+                ],
+                [
+                  "High",
+                  3
+                ],
+                [
+                  "VeryHigh",
+                  4
+                ]
               ]
             },
             {
               "name": "ReflectionRefreshMode",
               "keys": [
-                ["FirstFrame", 0],
-                ["EveryFrame", 1]
+                [
+                  "FirstFrame",
+                  0
+                ],
+                [
+                  "EveryFrame",
+                  1
+                ]
               ]
             },
             {
               "name": "ReflectionTimeSlicing",
               "keys": [
-                ["None", 0],
-                ["AllFacesAtOnce", 1],
-                ["IndividualFaces", 2]
+                [
+                  "None",
+                  0
+                ],
+                [
+                  "AllFacesAtOnce",
+                  1
+                ],
+                [
+                  "IndividualFaces",
+                  2
+                ]
               ]
             }
           ],
@@ -12286,27 +12872,60 @@
             {
               "name": "CullMode",
               "keys": [
-                ["BackFaceCulling", 0],
-                ["FrontFaceCulling", 1],
-                ["NoCulling", 2]
+                [
+                  "BackFaceCulling",
+                  0
+                ],
+                [
+                  "FrontFaceCulling",
+                  1
+                ],
+                [
+                  "NoCulling",
+                  2
+                ]
               ]
             },
             {
               "name": "DepthDrawMode",
               "keys": [
-                ["OpaqueOnlyDepthDraw", 0],
-                ["AlwaysDepthDraw", 1],
-                ["NeverDepthDraw", 2],
-                ["OpaquePrePassDepthDraw", 3]
+                [
+                  "OpaqueOnlyDepthDraw",
+                  0
+                ],
+                [
+                  "AlwaysDepthDraw",
+                  1
+                ],
+                [
+                  "NeverDepthDraw",
+                  2
+                ],
+                [
+                  "OpaquePrePassDepthDraw",
+                  3
+                ]
               ]
             },
             {
               "name": "TextureChannelMapping",
               "keys": [
-                ["R", 0],
-                ["G", 1],
-                ["B", 2],
-                ["A", 3]
+                [
+                  "R",
+                  0
+                ],
+                [
+                  "G",
+                  1
+                ],
+                [
+                  "B",
+                  2
+                ],
+                [
+                  "A",
+                  3
+                ]
               ]
             }
           ],
@@ -12352,23 +12971,44 @@
             {
               "name": "Lighting",
               "keys": [
-                ["NoLighting", 0],
-                ["FragmentLighting", 1]
+                [
+                  "NoLighting",
+                  0
+                ],
+                [
+                  "FragmentLighting",
+                  1
+                ]
               ]
             },
             {
               "name": "BlendMode",
               "keys": [
-                ["SourceOver", 0],
-                ["Screen", 1],
-                ["Multiply", 2]
+                [
+                  "SourceOver",
+                  0
+                ],
+                [
+                  "Screen",
+                  1
+                ],
+                [
+                  "Multiply",
+                  2
+                ]
               ]
             },
             {
               "name": "SpecularModel",
               "keys": [
-                ["Default", 0],
-                ["KGGX", 1]
+                [
+                  "Default",
+                  0
+                ],
+                [
+                  "KGGX",
+                  1
+                ]
               ]
             }
           ],
@@ -12726,25 +13366,52 @@
             {
               "name": "Lighting",
               "keys": [
-                ["NoLighting", 0],
-                ["FragmentLighting", 1]
+                [
+                  "NoLighting",
+                  0
+                ],
+                [
+                  "FragmentLighting",
+                  1
+                ]
               ]
             },
             {
               "name": "AlphaMode",
               "keys": [
-                ["Default", 0],
-                ["Blend", 1],
-                ["Opaque", 2],
-                ["Mask", 3]
+                [
+                  "Default",
+                  0
+                ],
+                [
+                  "Blend",
+                  1
+                ],
+                [
+                  "Opaque",
+                  2
+                ],
+                [
+                  "Mask",
+                  3
+                ]
               ]
             },
             {
               "name": "BlendMode",
               "keys": [
-                ["SourceOver", 0],
-                ["Screen", 1],
-                ["Multiply", 2]
+                [
+                  "SourceOver",
+                  0
+                ],
+                [
+                  "Screen",
+                  1
+                ],
+                [
+                  "Multiply",
+                  2
+                ]
               ]
             }
           ],
@@ -13498,29 +14165,83 @@
             {
               "name": "ShadingMode",
               "keys": [
-                ["Unshaded", 0],
-                ["Shaded", 1]
+                [
+                  "Unshaded",
+                  0
+                ],
+                [
+                  "Shaded",
+                  1
+                ]
               ]
             },
             {
               "name": "BlendMode",
               "keys": [
-                ["NoBlend", 0],
-                ["Zero", 1],
-                ["One", 2],
-                ["SrcColor", 3],
-                ["OneMinusSrcColor", 4],
-                ["DstColor", 5],
-                ["OneMinusDstColor", 6],
-                ["SrcAlpha", 7],
-                ["OneMinusSrcAlpha", 8],
-                ["DstAlpha", 9],
-                ["OneMinusDstAlpha", 10],
-                ["ConstantColor", 11],
-                ["OneMinusConstantColor", 12],
-                ["ConstantAlpha", 13],
-                ["OneMinusConstantAlpha", 14],
-                ["SrcAlphaSaturate", 15]
+                [
+                  "NoBlend",
+                  0
+                ],
+                [
+                  "Zero",
+                  1
+                ],
+                [
+                  "One",
+                  2
+                ],
+                [
+                  "SrcColor",
+                  3
+                ],
+                [
+                  "OneMinusSrcColor",
+                  4
+                ],
+                [
+                  "DstColor",
+                  5
+                ],
+                [
+                  "OneMinusDstColor",
+                  6
+                ],
+                [
+                  "SrcAlpha",
+                  7
+                ],
+                [
+                  "OneMinusSrcAlpha",
+                  8
+                ],
+                [
+                  "DstAlpha",
+                  9
+                ],
+                [
+                  "OneMinusDstAlpha",
+                  10
+                ],
+                [
+                  "ConstantColor",
+                  11
+                ],
+                [
+                  "OneMinusConstantColor",
+                  12
+                ],
+                [
+                  "ConstantAlpha",
+                  13
+                ],
+                [
+                  "OneMinusConstantAlpha",
+                  14
+                ],
+                [
+                  "SrcAlphaSaturate",
+                  15
+                ]
               ]
             }
           ],
@@ -13713,39 +14434,93 @@
             {
               "name": "BackgroundMode",
               "keys": [
-                ["Transparent", 0],
-                ["Color", 1],
-                ["SkyBox", 2],
-                ["SkyBoxCubeMap", 3],
-                ["SkyMaterial", 4]
+                [
+                  "Transparent",
+                  0
+                ],
+                [
+                  "Color",
+                  1
+                ],
+                [
+                  "SkyBox",
+                  2
+                ],
+                [
+                  "SkyBoxCubeMap",
+                  3
+                ],
+                [
+                  "SkyMaterial",
+                  4
+                ]
               ]
             },
             {
               "name": "TonemapMode",
               "keys": [
-                ["TonemapModeNone", 0],
-                ["TonemapModeLinear", 1],
-                ["TonemapModeAces", 2],
-                ["TonemapModeHejlDawson", 3],
-                ["TonemapModeFilmic", 4],
-                ["TonemapModeCustom", 5]
+                [
+                  "TonemapModeNone",
+                  0
+                ],
+                [
+                  "TonemapModeLinear",
+                  1
+                ],
+                [
+                  "TonemapModeAces",
+                  2
+                ],
+                [
+                  "TonemapModeHejlDawson",
+                  3
+                ],
+                [
+                  "TonemapModeFilmic",
+                  4
+                ],
+                [
+                  "TonemapModeCustom",
+                  5
+                ]
               ]
             },
             {
               "name": "AntialiasingMode",
               "keys": [
-                ["NoAA", 0],
-                ["SSAA", 1],
-                ["MSAA", 2],
-                ["ProgressiveAA", 3]
+                [
+                  "NoAA",
+                  0
+                ],
+                [
+                  "SSAA",
+                  1
+                ],
+                [
+                  "MSAA",
+                  2
+                ],
+                [
+                  "ProgressiveAA",
+                  3
+                ]
               ]
             },
             {
               "name": "AntialiasingQuality",
               "keys": [
-                ["Medium", 0],
-                ["High", 1],
-                ["VeryHigh", 2]
+                [
+                  "Medium",
+                  0
+                ],
+                [
+                  "High",
+                  1
+                ],
+                [
+                  "VeryHigh",
+                  2
+                ]
               ]
             }
           ],
@@ -14133,8 +14908,14 @@
             {
               "name": "Stage",
               "keys": [
-                ["Vertex", 0],
-                ["Fragment", 1]
+                [
+                  "Vertex",
+                  0
+                ],
+                [
+                  "Fragment",
+                  1
+                ]
               ]
             }
           ],
@@ -14180,35 +14961,77 @@
             {
               "name": "TextureFormat",
               "keys": [
-                ["RGBA8", 0],
-                ["RGBA16F", 1],
-                ["RGBA32F", 2],
-                ["R8", 3],
-                ["R16", 4],
-                ["R16F", 5],
-                ["R32F", 6]
+                [
+                  "RGBA8",
+                  0
+                ],
+                [
+                  "RGBA16F",
+                  1
+                ],
+                [
+                  "RGBA32F",
+                  2
+                ],
+                [
+                  "R8",
+                  3
+                ],
+                [
+                  "R16",
+                  4
+                ],
+                [
+                  "R16F",
+                  5
+                ],
+                [
+                  "R32F",
+                  6
+                ]
               ]
             },
             {
               "name": "TextureFilterOperation",
               "keys": [
-                ["Nearest", 0],
-                ["Linear", 1]
+                [
+                  "Nearest",
+                  0
+                ],
+                [
+                  "Linear",
+                  1
+                ]
               ]
             },
             {
               "name": "TextureCoordOperation",
               "keys": [
-                ["ClampToEdge", 0],
-                ["Repeat", 1],
-                ["MirroredRepeat", 2]
+                [
+                  "ClampToEdge",
+                  0
+                ],
+                [
+                  "Repeat",
+                  1
+                ],
+                [
+                  "MirroredRepeat",
+                  2
+                ]
               ]
             },
             {
               "name": "AllocateBufferFlagValues",
               "keys": [
-                ["None", 0],
-                ["SceneLifetime", 1]
+                [
+                  "None",
+                  0
+                ],
+                [
+                  "SceneLifetime",
+                  1
+                ]
               ]
             }
           ],
@@ -14394,25 +15217,52 @@
             {
               "name": "MappingMode",
               "keys": [
-                ["UV", 0],
-                ["Environment", 1],
-                ["LightProbe", 2]
+                [
+                  "UV",
+                  0
+                ],
+                [
+                  "Environment",
+                  1
+                ],
+                [
+                  "LightProbe",
+                  2
+                ]
               ]
             },
             {
               "name": "TilingMode",
               "keys": [
-                ["ClampToEdge", 0],
-                ["MirroredRepeat", 1],
-                ["Repeat", 2]
+                [
+                  "ClampToEdge",
+                  0
+                ],
+                [
+                  "MirroredRepeat",
+                  1
+                ],
+                [
+                  "Repeat",
+                  2
+                ]
               ]
             },
             {
               "name": "Filter",
               "keys": [
-                ["None", 0],
-                ["Nearest", 1],
-                ["Linear", 2]
+                [
+                  "None",
+                  0
+                ],
+                [
+                  "Nearest",
+                  1
+                ],
+                [
+                  "Linear",
+                  2
+                ]
               ]
             }
           ],
@@ -14698,10 +15548,22 @@
             {
               "name": "RenderMode",
               "keys": [
-                ["Offscreen", 0],
-                ["Underlay", 1],
-                ["Overlay", 2],
-                ["Inline", 3]
+                [
+                  "Offscreen",
+                  0
+                ],
+                [
+                  "Underlay",
+                  1
+                ],
+                [
+                  "Overlay",
+                  2
+                ],
+                [
+                  "Inline",
+                  3
+                ]
               ]
             }
           ],
@@ -15019,9 +15881,18 @@
             {
               "name": "HitType",
               "keys": [
-                ["Null", 0],
-                ["Model", 1],
-                ["Item", 2]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Model",
+                  1
+                ],
+                [
+                  "Item",
+                  2
+                ]
               ]
             }
           ],
@@ -15131,9 +16002,18 @@
             {
               "name": "Status",
               "keys": [
-                ["Empty", 0],
-                ["Success", 1],
-                ["Error", 2]
+                [
+                  "Empty",
+                  0
+                ],
+                [
+                  "Success",
+                  1
+                ],
+                [
+                  "Error",
+                  2
+                ]
               ]
             }
           ],
@@ -15574,8 +16454,14 @@
             {
               "name": "Type",
               "keys": [
-                ["Slerp", 0],
-                ["Nlerp", 1]
+                [
+                  "Slerp",
+                  0
+                ],
+                [
+                  "Nlerp",
+                  1
+                ]
               ]
             }
           ],
@@ -15675,7 +16561,9 @@
     },
     {
       "uri": "QtQuick3D.Helpers",
-      "versions": ["6.0"],
+      "versions": [
+        "6.0"
+      ],
       "types": [
         {
           "name": "CuboidGeometry",
@@ -15687,10 +16575,22 @@
             {
               "name": "Status",
               "keys": [
-                ["Null", 0],
-                ["Loading", 1],
-                ["Ready", 2],
-                ["Error", 3]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Loading",
+                  1
+                ],
+                [
+                  "Ready",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
               ]
             }
           ],
@@ -15808,10 +16708,22 @@
             {
               "name": "Status",
               "keys": [
-                ["Null", 0],
-                ["Loading", 1],
-                ["Ready", 2],
-                ["Error", 3]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Loading",
+                  1
+                ],
+                [
+                  "Ready",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
               ]
             }
           ],
@@ -15893,10 +16805,22 @@
             {
               "name": "Status",
               "keys": [
-                ["Null", 0],
-                ["Loading", 1],
-                ["Ready", 2],
-                ["Error", 3]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Loading",
+                  1
+                ],
+                [
+                  "Ready",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
               ]
             }
           ],
@@ -15990,10 +16914,22 @@
             {
               "name": "Status",
               "keys": [
-                ["Null", 0],
-                ["Loading", 1],
-                ["Ready", 2],
-                ["Error", 3]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Loading",
+                  1
+                ],
+                [
+                  "Ready",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
               ]
             }
           ],
@@ -16099,18 +17035,39 @@
             {
               "name": "Status",
               "keys": [
-                ["Null", 0],
-                ["Loading", 1],
-                ["Ready", 2],
-                ["Error", 3]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Loading",
+                  1
+                ],
+                [
+                  "Ready",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
               ]
             },
             {
               "name": "Plane",
               "keys": [
-                ["XY", 0],
-                ["XZ", 1],
-                ["ZY", 2]
+                [
+                  "XY",
+                  0
+                ],
+                [
+                  "XZ",
+                  1
+                ],
+                [
+                  "ZY",
+                  2
+                ]
               ]
             }
           ],
@@ -16228,10 +17185,22 @@
             {
               "name": "Status",
               "keys": [
-                ["Null", 0],
-                ["Loading", 1],
-                ["Ready", 2],
-                ["Error", 3]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Loading",
+                  1
+                ],
+                [
+                  "Ready",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
               ]
             }
           ],
@@ -16325,18 +17294,39 @@
             {
               "name": "Status",
               "keys": [
-                ["Null", 0],
-                ["Loading", 1],
-                ["Ready", 2],
-                ["Error", 3]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Loading",
+                  1
+                ],
+                [
+                  "Ready",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
               ]
             },
             {
               "name": "UVProfile",
               "keys": [
-                ["Fixed", 0],
-                ["Aspect", 1],
-                ["Uniform", 2]
+                [
+                  "Fixed",
+                  0
+                ],
+                [
+                  "Aspect",
+                  1
+                ],
+                [
+                  "Uniform",
+                  2
+                ]
               ]
             }
           ],
@@ -16541,22 +17531,55 @@
             {
               "name": "GlowBlendMode",
               "keys": [
-                ["Additive", 0],
-                ["Screen", 1],
-                ["SoftLight", 2],
-                ["Replace", 3]
+                [
+                  "Additive",
+                  0
+                ],
+                [
+                  "Screen",
+                  1
+                ],
+                [
+                  "SoftLight",
+                  2
+                ],
+                [
+                  "Replace",
+                  3
+                ]
               ]
             },
             {
               "name": "GlowLevel",
               "keys": [
-                ["One", 1],
-                ["Two", 2],
-                ["Three", 4],
-                ["Four", 8],
-                ["Five", 16],
-                ["Six", 32],
-                ["Seven", 64]
+                [
+                  "One",
+                  1
+                ],
+                [
+                  "Two",
+                  2
+                ],
+                [
+                  "Three",
+                  4
+                ],
+                [
+                  "Four",
+                  8
+                ],
+                [
+                  "Five",
+                  16
+                ],
+                [
+                  "Six",
+                  32
+                ],
+                [
+                  "Seven",
+                  64
+                ]
               ]
             }
           ],
@@ -17349,9 +18372,18 @@
             {
               "name": "ColorModel",
               "keys": [
-                ["RGB", 0],
-                ["HSV", 1],
-                ["HSL", 2]
+                [
+                  "RGB",
+                  0
+                ],
+                [
+                  "HSV",
+                  1
+                ],
+                [
+                  "HSL",
+                  2
+                ]
               ]
             }
           ],
@@ -17469,10 +18501,22 @@
             {
               "name": "Status",
               "keys": [
-                ["Null", 0],
-                ["Loading", 1],
-                ["Ready", 2],
-                ["Error", 3]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Loading",
+                  1
+                ],
+                [
+                  "Ready",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
               ]
             }
           ],
@@ -17593,12 +18637,30 @@
             {
               "name": "PrimitiveMode",
               "keys": [
-                ["Points", 0],
-                ["LineStrip", 1],
-                ["Lines", 2],
-                ["TriangleStrip", 3],
-                ["TriangleFan", 4],
-                ["Triangles", 5]
+                [
+                  "Points",
+                  0
+                ],
+                [
+                  "LineStrip",
+                  1
+                ],
+                [
+                  "Lines",
+                  2
+                ],
+                [
+                  "TriangleStrip",
+                  3
+                ],
+                [
+                  "TriangleFan",
+                  4
+                ],
+                [
+                  "Triangles",
+                  5
+                ]
               ]
             }
           ],
@@ -18331,10 +19393,22 @@
             {
               "name": "SkyTextureQuality",
               "keys": [
-                ["SkyTextureQualityLow", 512],
-                ["SkyTextureQualityMedium", 1024],
-                ["SkyTextureQualityHigh", 2048],
-                ["SkyTextureQualityVeryHigh", 4096]
+                [
+                  "SkyTextureQualityLow",
+                  512
+                ],
+                [
+                  "SkyTextureQualityMedium",
+                  1024
+                ],
+                [
+                  "SkyTextureQualityHigh",
+                  2048
+                ],
+                [
+                  "SkyTextureQualityVeryHigh",
+                  4096
+                ]
               ]
             }
           ],
@@ -18548,10 +19622,22 @@
             {
               "name": "Status",
               "keys": [
-                ["Null", 0],
-                ["Loading", 1],
-                ["Ready", 2],
-                ["Error", 3]
+                [
+                  "Null",
+                  0
+                ],
+                [
+                  "Loading",
+                  1
+                ],
+                [
+                  "Ready",
+                  2
+                ],
+                [
+                  "Error",
+                  3
+                ]
               ]
             }
           ],
@@ -19199,7 +20285,9 @@
     },
     {
       "uri": "QtQuick3D.Effects",
-      "versions": ["6.0"],
+      "versions": [
+        "6.0"
+      ],
       "types": [
         {
           "name": "ColorMaster",
@@ -19355,7 +20443,9 @@
     },
     {
       "uri": "QtQuick3D.Particles3D.impl",
-      "versions": ["6.0"],
+      "versions": [
+        "6.0"
+      ],
       "types": [
         {
           "name": "SpriteDraw",
@@ -19484,7 +20574,9 @@
     },
     {
       "uri": "QtQuick3D.Particles3D",
-      "versions": ["6.0"],
+      "versions": [
+        "6.0"
+      ],
       "types": [
         {
           "name": "ParticleSystem3D",
@@ -19712,26 +20804,56 @@
             {
               "name": "FadeType",
               "keys": [
-                ["FadeNone", 0],
-                ["FadeOpacity", 1],
-                ["FadeScale", 2]
+                [
+                  "FadeNone",
+                  0
+                ],
+                [
+                  "FadeOpacity",
+                  1
+                ],
+                [
+                  "FadeScale",
+                  2
+                ]
               ]
             },
             {
               "name": "AlignMode",
               "keys": [
-                ["AlignNone", 0],
-                ["AlignTowardsTarget", 1],
-                ["AlignTowardsStartVelocity", 2]
+                [
+                  "AlignNone",
+                  0
+                ],
+                [
+                  "AlignTowardsTarget",
+                  1
+                ],
+                [
+                  "AlignTowardsStartVelocity",
+                  2
+                ]
               ]
             },
             {
               "name": "SortMode",
               "keys": [
-                ["SortNone", 0],
-                ["SortNewest", 1],
-                ["SortOldest", 2],
-                ["SortDistance", 3]
+                [
+                  "SortNone",
+                  0
+                ],
+                [
+                  "SortNewest",
+                  1
+                ],
+                [
+                  "SortOldest",
+                  2
+                ],
+                [
+                  "SortDistance",
+                  3
+                ]
               ]
             }
           ],
@@ -19936,9 +21058,18 @@
             {
               "name": "BlendMode",
               "keys": [
-                ["SourceOver", 0],
-                ["Screen", 1],
-                ["Multiply", 2]
+                [
+                  "SourceOver",
+                  0
+                ],
+                [
+                  "Screen",
+                  1
+                ],
+                [
+                  "Multiply",
+                  2
+                ]
               ]
             }
           ],
@@ -20080,9 +21211,18 @@
             {
               "name": "TexcoordMode",
               "keys": [
-                ["Absolute", 0],
-                ["Relative", 1],
-                ["Fill", 2]
+                [
+                  "Absolute",
+                  0
+                ],
+                [
+                  "Relative",
+                  1
+                ],
+                [
+                  "Fill",
+                  2
+                ]
               ]
             }
           ],
@@ -20212,17 +21352,35 @@
             {
               "name": "ModelBlendMode",
               "keys": [
-                ["Explode", 0],
-                ["Construct", 1],
-                ["Transfer", 2]
+                [
+                  "Explode",
+                  0
+                ],
+                [
+                  "Construct",
+                  1
+                ],
+                [
+                  "Transfer",
+                  2
+                ]
               ]
             },
             {
               "name": "ModelBlendEmitMode",
               "keys": [
-                ["Sequential", 0],
-                ["Random", 1],
-                ["Activation", 2]
+                [
+                  "Sequential",
+                  0
+                ],
+                [
+                  "Random",
+                  1
+                ],
+                [
+                  "Activation",
+                  2
+                ]
               ]
             }
           ],
@@ -20316,11 +21474,26 @@
             {
               "name": "AnimationDirection",
               "keys": [
-                ["Normal", 0],
-                ["Reverse", 1],
-                ["Alternate", 2],
-                ["AlternateReverse", 3],
-                ["SingleFrame", 4]
+                [
+                  "Normal",
+                  0
+                ],
+                [
+                  "Reverse",
+                  1
+                ],
+                [
+                  "Alternate",
+                  2
+                ],
+                [
+                  "AlternateReverse",
+                  3
+                ],
+                [
+                  "SingleFrame",
+                  4
+                ]
               ]
             }
           ],
@@ -20504,9 +21677,18 @@
             {
               "name": "TriggerMode",
               "keys": [
-                ["TriggerTime", 0],
-                ["TriggerStart", 1],
-                ["TriggerEnd", 2]
+                [
+                  "TriggerTime",
+                  0
+                ],
+                [
+                  "TriggerStart",
+                  1
+                ],
+                [
+                  "TriggerEnd",
+                  2
+                ]
               ]
             }
           ],
@@ -20564,9 +21746,18 @@
             {
               "name": "EmitMode",
               "keys": [
-                ["Default", 0],
-                ["SurfaceNormal", 1],
-                ["SurfaceReflected", 2]
+                [
+                  "Default",
+                  0
+                ],
+                [
+                  "SurfaceNormal",
+                  1
+                ],
+                [
+                  "SurfaceReflected",
+                  2
+                ]
               ]
             }
           ],
@@ -21039,9 +22230,18 @@
             {
               "name": "ShapeType",
               "keys": [
-                ["Cube", 0],
-                ["Sphere", 1],
-                ["Cylinder", 2]
+                [
+                  "Cube",
+                  0
+                ],
+                [
+                  "Sphere",
+                  1
+                ],
+                [
+                  "Cylinder",
+                  2
+                ]
               ]
             }
           ],
@@ -21678,12 +22878,30 @@
             {
               "name": "ScalingType",
               "keys": [
-                ["Linear", 0],
-                ["SewSaw", 1],
-                ["SineWave", 2],
-                ["AbsSineWave", 3],
-                ["Step", 4],
-                ["SmoothStep", 5]
+                [
+                  "Linear",
+                  0
+                ],
+                [
+                  "SewSaw",
+                  1
+                ],
+                [
+                  "SineWave",
+                  2
+                ],
+                [
+                  "AbsSineWave",
+                  3
+                ],
+                [
+                  "Step",
+                  4
+                ],
+                [
+                  "SmoothStep",
+                  5
+                ]
               ]
             }
           ],
@@ -21759,7 +22977,9 @@
     },
     {
       "uri": "Ghostty",
-      "versions": ["1.0"],
+      "versions": [
+        "1.0"
+      ],
       "types": [
         {
           "name": "Terminal",
