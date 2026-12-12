@@ -5,7 +5,7 @@ defmodule HalC2.MemoryPropTest do
   @moduledoc """
   The memory plugin's process (`plugins/memory/mc/memory.ex`) as a state machine:
   turns starting (a new conversation or not, with earlier turns that took in outside
-  content or not), agents calling tools that bring outside content in or do not, turn
+  content or not), threads delegated by other threads and by those in turn, agents calling tools that bring outside content in or do not, turn
   events dropped (with events the feed still held that may have been sent before
   them), the feed going down and a new one taking its place, agents writing (with the turn feed caught up or not), the user
   approving, rejecting, editing, adding, deleting and forgetting on the page, the
@@ -15,7 +15,8 @@ defmodule HalC2.MemoryPropTest do
   After every step the graph holds exactly the model's facts, each with its trust
   tier, and the review queue exactly the model's proposals, in order: a write is kept
   only from a thread whose conversation the plugin followed from its start and that
-  took in nothing from outside, and only with the feed caught up; everything else
+  took in nothing from outside, nor did any thread that delegated it while the plugin
+  followed both, with every such thread followed, and only with the feed caught up; everything else
   waits for the user. Nothing kept holds a secret. What is on disk reads back as the
   graph. Held memory refuses every change, the page's included, and starting afresh
   keeps the unreadable file it was given and never gives a proposal an id one had
@@ -50,7 +51,9 @@ defmodule HalC2.MemoryPropTest do
     "mcp__github__get_issue" => true,
     "hal-c2.preview_navigate" => true,
     "Bash" => false,
-    "mcp__hal-c2__memory_search" => false
+    "mcp__hal-c2__memory_search" => false,
+    # A provider's own web search, whose item names no tool (`item/1`).
+    :web_search_item => true
   }
 
   property "memory keeps what the model says, and only from threads it may trust",
@@ -91,7 +94,10 @@ defmodule HalC2.MemoryPropTest do
   def initial_state,
     do: %{threads: %{}, facts: %{}, pending: [], held: false, unsure: 0, set_aside: 0}
 
-  defp thread, do: elements(~w(t1 t2))
+  # Who delegated each thread that was delegated: a thread's lineage never changes.
+  @parents %{"c1" => "t1", "c2" => "c1"}
+
+  defp thread, do: elements(~w(t1 t2 c1 c2))
   defp scope, do: elements(["user", @api])
   defp entity, do: elements(~w(auth billing))
   defp text, do: elements(Map.keys(@kept))
@@ -148,21 +154,26 @@ defmodule HalC2.MemoryPropTest do
   # `{state, outcome}`: the model after a command, and what the command answers.
   # A start the feed may have sent before events it dropped is followed by events of
   # the thread the plugin never heard.
+  # A delegated thread starts with what its parent took in.
   defp step(s, :start_turn, [t, new?, outside_before?]) do
-    taint =
+    known = s.threads[t]
+    unsure? = s.unsure > 0
+
+    s =
       cond do
-        s.unsure > 0 -> :tainted
-        new? -> :clean
-        Map.has_key?(s.threads, t) -> s.threads[t]
-        outside_before? -> :tainted
-        true -> :clean
+        new? and unsure? and known == :tainted -> s
+        new? -> put_in(s.threads[t], :clean)
+        known != nil -> s
+        true -> put_in(s.threads[t], :clean)
       end
 
-    {heard(put_in(s.threads[t], taint)), :ok}
+    s = if unsure? or s.threads[@parents[t]] == :tainted, do: taint(s, t), else: s
+    s = if not new? and known == nil and outside_before?, do: taint(s, t), else: s
+    {heard(s), :ok}
   end
 
   defp step(s, :tool, [t, tool]) do
-    if @tools[tool], do: {heard(put_in(s.threads[t], :tainted)), :ok}, else: {heard(s), :ok}
+    if @tools[tool], do: {heard(taint(s, t)), :ok}, else: {heard(s), :ok}
   end
 
   # The event carrying the drop, and the `waiting` behind it, may have been sent first.
@@ -177,7 +188,7 @@ defmodule HalC2.MemoryPropTest do
        do: {s, :error}
 
   defp step(s, :write, [t, scope, entity, text, fed]) do
-    if fed == :ok and s.threads[t] == :clean,
+    if fed == :ok and s.threads[t] == :clean and lineage_followed?(s, t),
       do: {remember(s, {scope, entity}, @kept[text], "agent"), :kept},
       else: {%{s | pending: s.pending ++ [{scope, entity, @kept[text]}]}, :pending}
   end
@@ -228,6 +239,29 @@ defmodule HalC2.MemoryPropTest do
   defp step(s, :start_afresh, []), do: {%{s | held: false}, :ok}
 
   defp heard(s), do: %{s | unsure: max(s.unsure - 1, 0)}
+
+  # A thread took in outside content, and with it each thread it delegated that the
+  # plugin follows, and theirs: once tainted, its children already are.
+  defp taint(s, t) do
+    if s.threads[t] == :tainted do
+      s
+    else
+      s = put_in(s.threads[t], :tainted)
+
+      for {child, ^t} <- @parents, Map.has_key?(s.threads, child), reduce: s do
+        s -> taint(s, child)
+      end
+    end
+  end
+
+  # Every thread up the lineage is one the plugin follows.
+  defp lineage_followed?(s, t) do
+    case @parents[t] do
+      nil -> true
+      parent -> Map.has_key?(s.threads, parent) and lineage_followed?(s, parent)
+    end
+  end
+
   defp missed(s), do: %{s | threads: Map.new(s.threads, &{elem(&1, 0), :tainted})}
 
   # A fact the entity holds word for word is not added again.
@@ -331,6 +365,9 @@ defmodule HalC2.MemoryPropTest do
       "newConversation" => new?
     }
 
+    # As `Memory.observe/2` adds it from the host.
+    event = if @parents[t], do: Map.put(event, "parent", @parents[t]), else: event
+
     judged = if outside_before?, do: {:tainted, "it called WebFetch"}, else: :clean
 
     fed(fn ->
@@ -346,9 +383,12 @@ defmodule HalC2.MemoryPropTest do
       fed(fn ->
         GenServer.call(
           Memory,
-          {:heard, %{"type" => "turn.item", "threadId" => t, "tool" => tool}}
+          {:heard, Map.merge(%{"type" => "turn.item", "threadId" => t}, item(tool))}
         )
       end)
+
+  defp item(:web_search_item), do: %{"itemType" => "web_search"}
+  defp item(tool), do: %{"tool" => tool}
 
   def dropped(waiting) do
     event = %{

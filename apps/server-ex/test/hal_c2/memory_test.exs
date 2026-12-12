@@ -639,6 +639,85 @@ defmodule HalC2.MemoryServerTest do
              Memory.call("startAfresh", %{}, %{})
   end
 
+  defp called(thread_id, tool),
+    do: heard(%{"type" => "turn.item", "threadId" => thread_id, "tool" => tool})
+
+  # A turn that continues a conversation the plugin may not know, judged as `judged`.
+  defp continued(thread_id, judged, extra \\ %{}) do
+    event = Map.merge(%{"type" => "turn.started", "threadId" => thread_id}, extra)
+
+    case heard(event) do
+      :ok -> :ok
+      {:judge, ^thread_id} -> GenServer.call(Memory, {:judged, thread_id, judged})
+    end
+  end
+
+  test "a provider's own web search, whose item names no tool, brings outside content in" do
+    start_supervised!({Memory, %{}})
+    :ok = new_conversation("t1")
+    :ok = heard(%{"type" => "turn.item", "threadId" => "t1", "itemType" => "web_search"})
+
+    assert {:ok, %{"pending" => _, "message" => message}} = write("t1")
+    assert message =~ "(it called web_search)"
+  end
+
+  test "a thread delegated from a tainted thread starts tainted, whatever its conversation" do
+    start_supervised!({Memory, %{}})
+    :ok = new_conversation("parent")
+    :ok = called("parent", "WebFetch")
+    :ok = new_conversation("child", %{"parent" => "parent"})
+
+    assert {:ok, %{"pending" => _, "message" => message}} = write("child")
+    assert message =~ "the thread that delegated it took in outside content"
+
+    # The parent starting afresh does not take back what it gave the child.
+    :ok = new_conversation("parent")
+    assert {:ok, %{"pending" => _}} = write("child")
+    assert {:ok, %{"created" => ["auth"]}} = write("parent")
+  end
+
+  test "a running child, and its own child, are tainted when the thread that delegated it is" do
+    start_supervised!({Memory, %{}})
+    :ok = new_conversation("parent")
+    :ok = new_conversation("child", %{"parent" => "parent"})
+    :ok = new_conversation("grandchild", %{"parent" => "child"})
+    assert {:ok, %{"created" => ["auth"]}} = write("grandchild")
+
+    :ok = called("parent", "mcp__github__get_issue")
+    assert {:ok, %{"pending" => _}} = write("child")
+    assert {:ok, %{"pending" => _}} = write("grandchild")
+  end
+
+  test "after a restart a child's writes wait until the thread that delegated it is judged again" do
+    start_supervised!({Memory, %{}})
+    :ok = new_conversation("parent")
+    :ok = called("parent", "WebFetch")
+    :ok = new_conversation("child", %{"parent" => "parent"})
+
+    stop_supervised!(Memory)
+    start_supervised!({Memory, %{}})
+
+    # The child's own history brought nothing in; its parent is not followed yet.
+    :ok = continued("child", :clean, %{"parent" => "parent"})
+    assert {:ok, %{"pending" => _}} = write("child")
+
+    # Its parent's history says what the plugin forgot.
+    :ok = continued("parent", {:tainted, "it called WebFetch"})
+    assert {:ok, %{"pending" => _, "message" => message}} = write("child")
+    assert message =~ "the thread that delegated it"
+  end
+
+  test "after a restart a child writes once the thread that delegated it is judged clean" do
+    start_supervised!({Memory, %{}})
+    stop_supervised!(Memory)
+    start_supervised!({Memory, %{}})
+
+    :ok = continued("child", :clean, %{"parent" => "parent"})
+    assert {:ok, %{"pending" => _}} = write("child")
+    :ok = continued("parent", :clean)
+    assert {:ok, %{"created" => ["auth"]}} = write("child")
+  end
+
   test "forgetting a scope drops the proposals waiting for it" do
     start_supervised!({Memory, %{}})
     {:ok, %{"pending" => _}} = write("t1", "git:github.com/acme/api")

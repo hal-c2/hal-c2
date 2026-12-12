@@ -92,7 +92,7 @@ defmodule HalC2Plugins.Memory do
   # --- turns ----------------------------------------------------------------------------
 
   # What of a turn event the server looks at.
-  @heard ~w(type threadId provider model newConversation tool dropped waiting)
+  @heard ~w(type threadId provider model newConversation tool itemType dropped waiting)
 
   # Runs in the plugin's feed, one event at a time; each call into the server is
   # synchronous, so `Host.await_feed/2` waiting on the feed has waited for the server too.
@@ -100,7 +100,7 @@ defmodule HalC2Plugins.Memory do
   # (`dropped/2`, and `follow/2` for a feed that went down or was replaced).
   @impl HalC2.Plugins.Extension
   def observe(event, _context) do
-    case GenServer.call(__MODULE__, {:heard, Map.take(event, @heard)}) do
+    case GenServer.call(__MODULE__, {:heard, event |> Map.take(@heard) |> delegated_by()}) do
       {:judge, thread_id} ->
         GenServer.call(__MODULE__, {:judged, thread_id, from_history(thread_id)})
 
@@ -108,6 +108,18 @@ defmodule HalC2Plugins.Memory do
         :ok
     end
   end
+
+  # A turn's start names the thread that delegated its thread, if one did: what that
+  # thread took in reaches this one through what it asked.
+  defp delegated_by(%{"type" => "turn.started", "threadId" => thread_id} = event)
+       when is_binary(thread_id) do
+    case Host.delegated_by(@id, thread_id) do
+      {:ok, parent} when is_binary(parent) -> Map.put(event, "parent", parent)
+      _ -> event
+    end
+  end
+
+  defp delegated_by(event), do: event
 
   # How many ended turns a history page holds, and how many pages back the plugin reads.
   @history_page 50
@@ -138,7 +150,7 @@ defmodule HalC2Plugins.Memory do
   end
 
   defp outside(turn) do
-    tool = Enum.find_value(turn["items"] || [], &(Guard.external?(&1["tool"]) && &1["tool"]))
+    tool = (turn["items"] || []) |> Enum.map(&called/1) |> Enum.find(&Guard.external?/1)
 
     cond do
       tool -> "it called #{tool}"
@@ -429,7 +441,7 @@ defmodule HalC2Plugins.Memory do
     by = Map.merge(by, Map.take(thread || %{}, ["provider", "model"]))
     at = now()
 
-    case review_reason(thread, fed) do
+    case review_reason(state, thread, fed) do
       nil ->
         by = Map.put(by, "tier", "agent")
 
@@ -552,15 +564,12 @@ defmodule HalC2Plugins.Memory do
 
   def handle_call({:judged, thread_id, judged}, _from, state) do
     thread = Map.delete(state.threads[thread_id] || %{}, "status")
+    state = put_thread(state, thread_id, thread)
 
-    taint =
-      case {thread["taint"], judged} do
-        {taint, _} when taint != nil -> taint
-        {nil, {:tainted, reason}} -> reason
-        {nil, :clean} -> nil
-      end
-
-    {:reply, :ok, put_thread(state, thread_id, Map.put(thread, "taint", taint))}
+    case judged do
+      {:tainted, reason} -> {:reply, :ok, taint(state, thread_id, reason)}
+      :clean -> {:reply, :ok, state}
+    end
   end
 
   # A turn event, from the feed that delivers it. `{:judge, thread_id}` asks the feed to
@@ -610,43 +619,93 @@ defmodule HalC2Plugins.Memory do
   defp heard(%{"type" => "turn.started", "threadId" => thread_id} = event, state)
        when is_binary(thread_id) do
     by = %{"provider" => event["provider"], "model" => event["model"]}
+    by = if is_binary(event["parent"]), do: Map.put(by, "parent", event["parent"]), else: by
     known = state.threads[thread_id]
     # A start that may have been sent before events the feed missed is followed by
-    # events the plugin never heard, of this thread too.
+    # events the plugin never heard, of this thread too. A thread delegated by one that
+    # took in outside content was asked to work on it.
     unsure = if state.unsure > 0, do: @missed
+    taint = unsure || inherited(state, by["parent"])
 
     cond do
       event["newConversation"] == true ->
-        taint = if unsure, do: (known || %{})["taint"] || unsure
-        {:ok, put_thread(state, thread_id, Map.put(by, "taint", taint))}
+        kept = if unsure, do: (known || %{})["taint"]
+
+        {:ok,
+         state |> put_thread(thread_id, Map.put(by, "taint", kept)) |> taint(thread_id, taint)}
 
       known != nil and known["status"] != "judging" ->
-        thread =
-          known
-          |> Map.merge(by)
-          |> Map.delete("status")
-          |> Map.update("taint", unsure, &(&1 || unsure))
-
-        {:ok, put_thread(state, thread_id, thread)}
+        thread = known |> Map.merge(by) |> Map.delete("status")
+        {:ok, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
 
       true ->
-        thread = by |> Map.put("status", "judging") |> Map.put("taint", unsure)
-        {{:judge, thread_id}, put_thread(state, thread_id, thread)}
+        thread = by |> Map.put("status", "judging") |> Map.put("taint", nil)
+        {{:judge, thread_id}, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
     end
   end
 
-  defp heard(%{"type" => "turn.item", "threadId" => thread_id, "tool" => tool}, state)
+  defp heard(%{"type" => "turn.item", "threadId" => thread_id} = item, state)
        when is_binary(thread_id) do
-    if Guard.external?(tool) do
-      thread = state.threads[thread_id] || %{"status" => "unfollowed"}
-      thread = Map.update(thread, "taint", "it called #{tool}", &(&1 || "it called #{tool}"))
-      {:ok, put_thread(state, thread_id, thread)}
-    else
-      {:ok, state}
-    end
+    tool = called(item)
+
+    if Guard.external?(tool),
+      do: {:ok, taint(state, thread_id, "it called #{tool}")},
+      else: {:ok, state}
   end
 
   defp heard(_event, state), do: {:ok, state}
+
+  # The tool an item called. A provider's own web search or fetch (Codex's `webSearch`,
+  # an ACP `fetch`) may come without a name; its item says what it is.
+  defp called(%{"tool" => tool}) when is_binary(tool), do: tool
+  defp called(%{"itemType" => "web_search"}), do: "web_search"
+  defp called(_item), do: nil
+
+  @delegated "the thread that delegated it took in outside content"
+
+  # Marks a thread as having taken in outside content for `reason`, unless it already
+  # has, and with it every thread it delegated that the plugin follows, theirs too: a
+  # child still running works on what its parent now asks of it, and a child that ended
+  # writes nothing more.
+  defp taint(state, _thread_id, nil), do: state
+
+  defp taint(state, thread_id, reason) do
+    thread = state.threads[thread_id] || %{"status" => "unfollowed"}
+
+    if is_binary(thread["taint"]) do
+      state
+    else
+      state = put_thread(state, thread_id, Map.put(thread, "taint", reason))
+
+      Enum.reduce(state.threads, state, fn
+        {child, %{"parent" => ^thread_id}}, state -> taint(state, child, @delegated)
+        _, state -> state
+      end)
+    end
+  end
+
+  # What a thread delegated by `parent` starts with: tainted if its parent is.
+  defp inherited(state, parent) when is_binary(parent) do
+    if is_binary((state.threads[parent] || %{})["taint"]), do: @delegated
+  end
+
+  defp inherited(_state, _parent), do: nil
+
+  # Whether a thread was delegated, directly or further up, by one the plugin does not
+  # follow (it was off or restarted since, or has not judged it yet): what that thread
+  # took in is unknown, so its children's writes wait until it is judged.
+  defp unfollowed_parent?(state, thread, depth \\ 32)
+  defp unfollowed_parent?(_state, _thread, 0), do: true
+
+  defp unfollowed_parent?(state, %{"parent" => parent}, depth) when is_binary(parent) do
+    case state.threads[parent] do
+      nil -> true
+      %{"status" => status} when status in ["judging", "unfollowed"] -> true
+      thread -> unfollowed_parent?(state, thread, depth - 1)
+    end
+  end
+
+  defp unfollowed_parent?(_state, _thread, _depth), do: false
 
   # The feed tells the next event it delivers how many it dropped, and how many were
   # still waiting behind that one (`HalC2.Plugins.Feed`): those, and it, may have been
@@ -700,18 +759,23 @@ defmodule HalC2Plugins.Memory do
   end
 
   # Why a write from a thread waits for the user, or nil when it need not.
-  defp review_reason(_thread, :busy),
+  defp review_reason(_state, _thread, :busy),
     do: "the memory plugin has not caught up with what agents did"
 
-  defp review_reason(nil, _fed), do: "the memory plugin has not followed this thread's turn"
-
-  defp review_reason(%{"status" => status}, _fed) when status in ["judging", "unfollowed"],
+  defp review_reason(_state, nil, _fed),
     do: "the memory plugin has not followed this thread's turn"
 
-  defp review_reason(%{"taint" => taint}, _fed) when is_binary(taint),
+  defp review_reason(_state, %{"status" => status}, _fed)
+       when status in ["judging", "unfollowed"],
+       do: "the memory plugin has not followed this thread's turn"
+
+  defp review_reason(_state, %{"taint" => taint}, _fed) when is_binary(taint),
     do: "this conversation took in outside content (#{taint})"
 
-  defp review_reason(_thread, _fed), do: nil
+  defp review_reason(state, thread, _fed) do
+    if unfollowed_parent?(state, thread),
+      do: "the memory plugin has not followed the thread that delegated this one"
+  end
 
   defp held_message(held),
     do: "Memory is held: #{held} The user can read it again or start afresh on the Memory page."

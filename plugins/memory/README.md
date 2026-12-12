@@ -56,9 +56,16 @@ reads. Nothing of a turn is kept.
 - A thread whose conversation called a tool that brings outside content in may
   still read memory, but what it writes waits for the user as a proposal. Outside
   content is a tool by name: web fetch and search under the names providers give
-  them, any MCP server's tool other than HAL-C2's, and HAL-C2's browser and device
-  tools (`preview_*`, `device_*`). The thread writes straight to memory again once
+  them (a provider's own search that names no tool by its item's kind), any MCP
+  server's tool other than HAL-C2's, and HAL-C2's browser and device tools
+  (`preview_*`, `device_*`). The thread writes straight to memory again once
   its agent starts a new conversation.
+- A thread another thread delegated (`delegate_task`, or a provider's own
+  subagent, as the thread's lineage records it) starts as tainted as the thread
+  that delegated it, and becomes tainted when that thread does, for as long as
+  the plugin knows it, whichever conversation it is in. The plugin asks the MC
+  for the thread's lineage when its turn starts (`Host.delegated_by/2`). A fork
+  is not delegated: it starts from its source's history, not on its behalf.
 - A tool is judged by its name only. A shell command that downloads a page
   (`curl` in `Bash`) is not seen as outside content, and neither is what a
   file in the repository says.
@@ -93,4 +100,6 @@ that parses but is not a graph this plugin wrote is held the same way. Proposals
 are kept with the graph; forgetting a scope drops the ones waiting for it.
 Which threads took in outside content is not kept: after a restart, what a
 thread writes waits for review until its next turn starts, and the plugin then
-judges its conversation by its history.
+judges its conversation by its history. A delegated thread's writes also wait
+until the thread that delegated it, and each one above that, has been judged
+this way; a taint found then reaches the threads it delegated.
