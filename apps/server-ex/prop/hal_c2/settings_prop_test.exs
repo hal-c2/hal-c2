@@ -8,10 +8,12 @@ defmodule HalC2.SettingsPropTest do
   read (the save keeps every setting the client left alone, nested ones too), save
   over a provider value its manifest now refuses (held values are kept, a changed
   one is refused), break it,
-  and restart the server, which must keep the
+  and restart the MC, which must keep the
   document but starts counting versions again. A crash of the server alone leaves its
-  heir holding the watchers, so a watcher stays one and is sent the document and the
-  keybinding rules the next run read. Some keys are shared with the cluster
+  heir holding the watchers and the settings last published, and so does a restart of
+  its supervisor (the root heir holds them then): readers in the gap read what was
+  published, and a watcher stays one, is sent the document and the keybinding rules
+  the next run read, and hears every later change. Some keys are shared with the cluster
   (`HalC2.Settings.Shared`), and so are the keybinding rules: every change to one is
   stamped, and members' records arrive in any order, from clocks behind or ahead of
   this one, and win only when newer; a keybinding edit queued behind them is made on
@@ -88,7 +90,7 @@ defmodule HalC2.SettingsPropTest do
   defp setup do
     Application.put_env(:hal_c2, :settings_check_ms, nil)
     HalC2.Prop.scratch_home("settings")
-    HalC2.Prop.start_services([Settings])
+    HalC2.Prop.start_services([HalC2.Heir, Settings])
   end
 
   # --- model ------------------------------------------------------------------
@@ -141,6 +143,7 @@ defmodule HalC2.SettingsPropTest do
             {4, {:call, __MODULE__, :drain, []}},
             {2, {:call, __MODULE__, :restart, []}},
             {2, {:call, __MODULE__, :crash, [oneof([:keep, :watch, :unwatch])]}},
+            {2, {:call, __MODULE__, :restart_supervisor, [oneof([:keep, :watch, :unwatch])]}},
             {1, {:call, __MODULE__, :restart_unreadable_then_removed, []}},
             {4, {:call, __MODULE__, :gossip, [incoming()]}},
             {2, {:call, __MODULE__, :gossip_unwritable, [unwritable(), incoming()]}},
@@ -351,8 +354,12 @@ defmodule HalC2.SettingsPropTest do
     }
   end
 
-  # The server alone, its heir kept: watchers stay kept across the restart, and a watch
-  # or unwatch in the gap takes effect before the next run pushes what it read.
+  # The server alone, or its supervisor with the root heir kept: watchers stay kept across
+  # the restart, and a watch or unwatch in the gap takes effect before the next run
+  # pushes what it read.
+  def next_state(state, result, {:call, _, :restart_supervisor, [mode]}),
+    do: next_state(state, result, {:call, __MODULE__, :crash, [mode]})
+
   def next_state(state, result, {:call, _, :crash, [mode]}) do
     restarted = next_state(state, result, {:call, __MODULE__, :restart, []})
     watching = watching_after_crash(state.watching, mode)
@@ -557,9 +564,13 @@ defmodule HalC2.SettingsPropTest do
       end)
   end
 
-  # The rules a crash sends: once to a watcher it kept (or added while down), nothing else.
-  def postcondition(state, {:call, _, :crash, [mode]}, rules),
-    do: rules == if(watching_after_crash(state.watching, mode), do: [state.rules], else: [])
+  # In the gap readers read the settings last published. The rules a restart sends: once
+  # to a watcher it kept (or added while down), nothing else.
+  def postcondition(state, {:call, _, restart, [mode]}, {gap, rules})
+      when restart in [:crash, :restart_supervisor] do
+    gap == {:ok, {state.doc, state.version}} and
+      rules == if(watching_after_crash(state.watching, mode), do: [state.rules], else: [])
+  end
 
   def postcondition(_state, _call, result), do: result in [:ok, true]
 
@@ -717,13 +728,36 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
-  def restart, do: HalC2.Prop.restart_service(Settings)
+  # The MC stopping and starting: the root heir goes too, and the tables with it.
+  def restart, do: HalC2.Prop.restart_service(Settings, &restart_root_heir/0)
+
+  defp restart_root_heir, do: HalC2.Prop.restart_service(HalC2.Heir)
 
   # Stops the server under its heir's supervisor, optionally watching or unwatching in
-  # the gap, and returns the keybinding rules a watcher was sent once the next run started.
+  # the gap, and returns what a reader read in the gap and the keybinding rules a watcher
+  # was sent once the next run started.
   def crash(mode) do
+    restart_settings(
+      fn -> :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings) end,
+      fn -> {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings) end,
+      mode
+    )
+  end
+
+  # The same for a restart of `HalC2.Settings.Supervisor` with its heir (Settings over its
+  # restart limit, or that heir exiting), as the application's supervisor restarts it.
+  def restart_supervisor(mode) do
+    restart_settings(
+      fn -> HalC2.Prop.stop_service(Settings) end,
+      fn -> HalC2.Prop.start_service(Settings) end,
+      mode
+    )
+  end
+
+  defp restart_settings(stop, start, mode) do
     rules_sent()
-    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+    stop.()
+    gap = Settings.try_get()
 
     case mode do
       :keep -> :ok
@@ -731,9 +765,9 @@ defmodule HalC2.SettingsPropTest do
       :unwatch -> :ok = Settings.unwatch(self())
     end
 
-    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
+    start.()
     :sys.get_state(Settings)
-    rules_sent()
+    {gap, rules_sent()}
   end
 
   defp rules_sent(acc \\ []) do
@@ -749,7 +783,7 @@ defmodule HalC2.SettingsPropTest do
     path = Path.join(HalC2.Paths.config_dir(), "settings.json")
     File.rm_rf!(path)
     File.mkdir_p!(path)
-    HalC2.Prop.restart_service(Settings)
+    restart()
     held? = Settings.unreadable?()
     File.rmdir!(path)
     check()

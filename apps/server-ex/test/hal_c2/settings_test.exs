@@ -48,6 +48,38 @@ defmodule HalC2.SettingsTest do
     assert_receive {:hal_c2_settings, _, ^doc}
   end
 
+  # Settings over its restart limit, or its heir exiting, restarts `HalC2.Settings.Supervisor`
+  # and the heir under it: the root heir keeps the watchers (remote sockets among them,
+  # which never watch again) through that too.
+  test "a watcher kept across a restart of Settings' supervisor hears every later change" do
+    :ok = stop_supervised(Settings)
+    start_supervised!(HalC2.Heir)
+    start_supervised!(Settings)
+    :ok = Settings.watch(self())
+
+    :ok = stop_supervised(Settings)
+    start_supervised!(Settings)
+    assert_receive {:hal_c2_settings, _, %{}}
+
+    for version <- 1..2 do
+      doc = %{"enableAssistantStreaming" => version == 1}
+      assert {:ok, ^version} = Settings.put(doc, version - 1)
+      assert_receive {:hal_c2_settings, _, ^doc}
+    end
+  end
+
+  test "the settings last published stay readable while Settings is down" do
+    doc = %{"enableAssistantStreaming" => false}
+    assert {:ok, 1} = Settings.put(doc, 0)
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+
+    assert Settings.try_get() == {:ok, {doc, 1}}
+    assert Settings.settings() == doc
+
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
+    assert Settings.get() == {doc, 0}
+  end
+
   test "watching and unwatching while Settings is down takes effect when it is back" do
     dropped = make_ref()
     kept = make_ref()

@@ -13,7 +13,8 @@ defmodule HalC2.CodeReviewPropTest do
   sandbox, which this MC with no OpenShell cannot open, fails the review once it is
   checked out and never runs it here), hold checkouts at the fetch and posts at
   GitHub, end a run held at its fetch (it exits, or runs past its start's deadline,
-  which a run that began already ignores), refuse posts, look
+  which a run that began already ignores, or is killed inside its claim's lock), refuse
+  posts, look
   for pull requests, start, retry, stop (once as a run reads the pull request), report,
   dismiss, discard and publish reviews, end turns (one of them stopped by the
   provider's usage limit, which parks its review in the queue and starts nothing else
@@ -367,6 +368,12 @@ defmodule HalC2.CodeReviewPropTest do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :exit]}])
   end
 
+  # hal-c2/hal-c2#2139: a run killed while the server held its claim was taken for one
+  # that began, and its review stayed running with no agent.
+  test "a run killed inside the lock of its claim fails its review" do
+    replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:end_start, ["acme/api#2", :claim]}])
+  end
+
   # From hal-c2/hal-c2#1423: the run of a pull request nobody trusted stops after its
   # commit was checked out; the user takes the approval back and gives it again, and
   # nothing has reviewed the commit yet. Its run stopped at a usage limit then; on this
@@ -389,6 +396,18 @@ defmodule HalC2.CodeReviewPropTest do
       {:supply, ["acme/api#1"]},
       {:refresh, []},
       {:approve, ["acme/api#1", true]}
+    ])
+  end
+
+  # #2207: two edits make GitHub show the head's commit signed by GitHub with no
+  # committer linked, as it shows a bot's, on a branch of the repository. Its writers
+  # supplied it, so the trusted author's pull request is reviewed on its own.
+  test "a GitHub-signed commit linking no committer is supplied by the head's writers" do
+    replay([
+      {:comment, ["acme/api#1"]},
+      {:comment, ["acme/api#1"]},
+      {:save, [{"activation", "automatic"}]},
+      {:refresh, []}
     ])
   end
 
@@ -650,7 +669,7 @@ defmodule HalC2.CodeReviewPropTest do
         {if(running == [], do: 1, else: 2), {:call, __MODULE__, :stop, [stopped]}},
         {1, {:call, __MODULE__, :start_stop, [key]}},
         {if(m.held_runs == [], do: 1, else: 2),
-         {:call, __MODULE__, :end_start, [stopped, oneof([:exit, :deadline])]}},
+         {:call, __MODULE__, :end_start, [stopped, oneof([:exit, :deadline, :claim])]}},
         {relists, {:call, __MODULE__, :relist_discard, [finished, relisted]}},
         {if(waiting == [], do: 2, else: 10),
          {:call, __MODULE__, :publish, [published, frequency([{6, true}, {1, false}])]}},
@@ -769,6 +788,19 @@ defmodule HalC2.CodeReviewPropTest do
   # Only a run held at its fetch has an exit to give; any run has a deadline.
   defp allowed?(m, {:call, _, :end_start, [key, :exit]}),
     do: m.enabled and held_start?(m, key)
+
+  # A run gets to its claim only when its fetch, the only one held, goes on and it would
+  # launch.
+  defp allowed?(m, {:call, _, :end_start, [key, :claim]}) do
+    with true <- m.enabled and held_start?(m, key),
+         %{run: k} <- m.reviews[key],
+         [{^key, ^k}] <- m.held_runs,
+         %{status: :running, run: ^k} <- resolve(m, key, k, true).reviews[key] do
+      Enum.at(resolve(m, key, k, true).runs[key], k - 1) == true
+    else
+      _ -> false
+    end
+  end
 
   # Shrinking can drop the save that made `heading` differ; saving the same one
   # leaves the preview current, so the command no longer tests staleness.
@@ -941,10 +973,12 @@ defmodule HalC2.CodeReviewPropTest do
 
   # A run held at its fetch that exits there, or runs past its start's deadline, fails
   # its review as a failed fetch does, and the next queued review starts; the deadline
-  # of a run that began already, or of none, changes nothing.
-  defp step(m, {:call, _, :end_start, [key, _how]}) do
+  # of a run that began already, or of none, changes nothing. One killed inside its
+  # claim's lock fails it too, the commit it claimed reviewed (#2139).
+  defp step(m, {:call, _, :end_start, [key, how]}) do
     if held_start?(m, key) do
       r = m.reviews[key]
+      r = if how == :claim, do: %{r | reviewed: m.prs[key].head}, else: r
       m = %{m | held_runs: List.delete(m.held_runs, {key, r.run})}
       {m |> put_review(key, %{r | status: :failed}) |> fail() |> pump(), nil}
     else
@@ -2007,6 +2041,31 @@ defmodule HalC2.CodeReviewPropTest do
     thread = get_in(reviews, [key, "threadId"])
 
     case how do
+      # Its fetch goes on with the server suspended, which holds its claim, as its lock
+      # would, until the run is killed (#2139).
+      :claim ->
+        for {pid, %{review: %{"threadId" => ^thread}}} <- runs do
+          ref = Process.monitor(pid)
+          :erlang.trace(server, true, [:receive])
+          :sys.suspend(server)
+          File.rm(fx_path("fetch.hold"))
+
+          receive do
+            {:trace, ^server, :receive, {:"$gen_call", {^pid, _}, call}}
+            when elem(call, 0) == :started ->
+              :ok
+          after
+            60_000 -> problem("the run of #{key} never claimed its review")
+          end
+
+          :erlang.trace(server, false, [:receive])
+          File.write!(fx_path("fetch.hold"), "")
+          Process.exit(pid, :kill)
+          receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+          :sys.resume(server)
+          untraced(server)
+        end
+
       :deadline ->
         if thread, do: send(server, {:start_deadline, thread})
 
@@ -2032,6 +2091,15 @@ defmodule HalC2.CodeReviewPropTest do
         do: File.rm(Path.join(holds, name))
 
     observed
+  end
+
+  # Drops what the trace of `server` left in the mailbox.
+  defp untraced(server) do
+    receive do
+      {:trace, ^server, _, _} -> untraced(server)
+    after
+      0 -> :ok
+    end
   end
 
   # The bound only ends a wait that went wrong: a busy machine can take seconds to
@@ -3315,9 +3383,11 @@ defmodule HalC2.CodeReviewPropTest do
       stranger = account("User", "stranger")
       supplied = world.prs[key].supplied
       # Who supplied its commits, as GitHub shows it, varies with each edit: signed by
-      # its supplier, or unsigned and on a branch only its writers can push to (the
-      # author's) or on the stranger's fork (the stranger's).
-      unsigned = rem(world.prs[key].edits, 2) == 1
+      # its supplier; or unsigned, or signed by GitHub for an account it links to no
+      # committer (as for a bot, #2207), and on a branch only its writers can push to
+      # (the author's) or on the stranger's fork (the stranger's).
+      shape = Enum.at([:signed, :unsigned, :github], rem(world.prs[key].edits, 3))
+      unsigned = shape != :signed
 
       [
         %{
@@ -3346,29 +3416,46 @@ defmodule HalC2.CodeReviewPropTest do
                   "commits" => %{
                     "pageInfo" => %{"hasNextPage" => false},
                     "nodes" => [
-                      if unsigned do
+                      case shape do
                         # No signature: its email links it to the author, which says
                         # nothing; whoever can push the head supplied it.
-                        %{
-                          "commit" => %{
-                            "committer" => %{"user" => author},
-                            "author" => %{"user" => author},
-                            "signature" => nil
-                          }
-                        }
-                      else
-                        signer = if supplied, do: author, else: stranger
-
-                        %{
-                          "commit" => %{
-                            "committer" => %{"user" => signer},
-                            "signature" => %{
-                              "isValid" => true,
-                              "wasSignedByGitHub" => false,
-                              "signer" => signer
+                        :unsigned ->
+                          %{
+                            "commit" => %{
+                              "committer" => %{"user" => author},
+                              "author" => %{"user" => author},
+                              "signature" => nil
                             }
                           }
-                        }
+
+                        # Signed by GitHub, committed by no linked account: its
+                        # author's email links the author, which says nothing either.
+                        :github ->
+                          %{
+                            "commit" => %{
+                              "committer" => %{"user" => nil},
+                              "author" => %{"user" => author},
+                              "signature" => %{
+                                "isValid" => true,
+                                "wasSignedByGitHub" => true,
+                                "signer" => account("User", "web-flow")
+                              }
+                            }
+                          }
+
+                        :signed ->
+                          signer = if supplied, do: author, else: stranger
+
+                          %{
+                            "commit" => %{
+                              "committer" => %{"user" => signer},
+                              "signature" => %{
+                                "isValid" => true,
+                                "wasSignedByGitHub" => false,
+                                "signer" => signer
+                              }
+                            }
+                          }
                       end
                     ]
                   },

@@ -350,19 +350,22 @@ defmodule HalC2.OpenShell.Review do
          {:ok, disk} <- disk(),
          :ok <- GenServer.call(__MODULE__, {:opening, thread_id, Map.get(spec, :owner)}),
          {:ok, conn} <- GenServer.call(__MODULE__, :conn, 30_000),
-         {:ok, broker} <- GenServer.call(__MODULE__, :broker, 30_000) do
+         {:ok, broker} <- GenServer.call(__MODULE__, :broker, 30_000),
+         deadline = now() + trunc(spec.minutes * 60),
+         {:ok, token} <-
+           GenServer.call(
+             __MODULE__,
+             {:issue,
+              %{
+                thread_id: thread_id,
+                tool: spec.tool,
+                review: spec.review,
+                commit: spec.head,
+                deadline: deadline
+              }}
+           ) do
       name = name(thread_id)
-      deadline = now() + trunc(spec.minutes * 60)
       labels = labels(thread_id, deadline)
-
-      token =
-        Broker.issue(%{
-          thread_id: thread_id,
-          tool: spec.tool,
-          review: spec.review,
-          commit: spec.head,
-          deadline: deadline
-        })
 
       {endpoint, agent} = endpoint(driver, model, broker)
 
@@ -590,6 +593,14 @@ defmodule HalC2.OpenShell.Review do
         ref = Process.monitor(pid)
         {:reply, :ok, put_in(state.openers[ref], {pid, thread_id})}
     end
+  end
+
+  # A caller this process does not watch called one that restarted since its opening:
+  # an end of its would go unseen and leave its token live, so it gets none (#2139).
+  def handle_call({:issue, grant}, {pid, _tag}, state) do
+    if {pid, grant.thread_id} in Map.values(state.openers),
+      do: {:reply, {:ok, Broker.issue(grant)}, state},
+      else: {:reply, {:error, "Review sandboxes restarted while this one was made."}, state}
   end
 
   def handle_call({:bind, binding}, _from, state) do

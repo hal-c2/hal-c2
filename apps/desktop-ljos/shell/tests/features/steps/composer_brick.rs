@@ -1425,6 +1425,82 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(
+        "nothing in the draft is (in italics|bold|struck through) and both code spans keep their text",
+        |world, c, _| {
+            let (_brick, input) = editor(world)?;
+            let typed = editor_text(world)?;
+            let spans = ljos::item::highlights(world.engine(), input).unwrap_or_default();
+            let styled = |span: &ljos::item::HighlightSpan| match c[0].as_str() {
+                "in italics" => span.italic,
+                "bold" => span.weight.is_some(),
+                _ => span.strikeout,
+            };
+            for span in spans.iter().filter(|span| styled(span)) {
+                fail!(
+                    "\"{}\" is {}",
+                    typed.get(span.range.clone()).unwrap_or_default(),
+                    c[0]
+                );
+            }
+            // The text between each pair of backticks is code, delimiters and all.
+            let mut at = 0;
+            for (i, part) in typed.split('`').enumerate() {
+                if i % 2 == 1 && !part.is_empty() {
+                    let code: usize = spans
+                        .iter()
+                        .filter(|span| span.family.is_some())
+                        .map(|span| {
+                            span.range
+                                .end
+                                .min(at + part.len())
+                                .saturating_sub(span.range.start.max(at))
+                        })
+                        .sum();
+                    expect!(code == part.len(), "\"{part}\" is not all code");
+                }
+                at += part.len() + 1;
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("{Q} is code and {Q} is in italics"),
+        |world, c, _| {
+            let (_brick, input) = editor(world)?;
+            let typed = editor_text(world)?;
+            let spans = ljos::item::highlights(world.engine(), input).unwrap_or_default();
+            // The text as the draft shows it, each byte with where it sits
+            // in what was typed: the markers (`*` and a backtick) are not it.
+            let shown: Vec<(usize, char)> = typed
+                .char_indices()
+                .filter(|(_, ch)| !matches!(ch, '*' | '`'))
+                .collect();
+            let visible: String = shown.iter().map(|&(_, ch)| ch).collect();
+            for (text, code) in [(&c[0], true), (&c[1], false)] {
+                let Some(from) = visible.find(text.as_str()) else {
+                    fail!("the draft shows \"{visible}\"");
+                };
+                let first = visible[..from].chars().count();
+                for &(at, ch) in &shown[first..first + text.chars().count()] {
+                    let styled = spans.iter().any(|span| {
+                        span.range.contains(&at)
+                            && if code {
+                                span.family.is_some()
+                            } else {
+                                span.italic
+                            }
+                    });
+                    expect!(
+                        styled,
+                        "\"{ch}\" of \"{text}\" is not {}",
+                        if code { "code" } else { "in italics" }
+                    );
+                }
+            }
+            Ok(())
+        },
+    );
+    steps.step(
         &format!("the draft reads {Q} with nothing styled"),
         |world, c, _| {
             let (_brick, input) = editor(world)?;

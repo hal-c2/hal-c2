@@ -300,6 +300,7 @@ Rectangle {
                                 objectName: "spaceBlockText:" + row.text
                                 width: parent.width
                                 selectable: false
+                                spaceLinks: true
                                 text: row.drawnSource
                                 bulletDepth: row.listBullets
                                 numberDepth: row.listNumbers
@@ -308,6 +309,11 @@ Rectangle {
                                 fontWeight: row.kind === "heading" ? Font.DemiBold : Font.Normal
                                 struck: row.kind === "checklist" && row.checked
                                 opacity: row.kind === "checklist" && row.checked ? 0.6 : 1
+                                onLinkActivated: link => {
+                                    const target = row.openable(link);
+                                    if (target.length > 0)
+                                        row.openTarget(target);
+                                }
                             }
 
                             TapHandler {
@@ -315,11 +321,11 @@ Rectangle {
                                     // The brick's own controls (a code block's copy, a table's) answer their tap.
                                     if (drawnText.controlAt(eventPoint.position.x, eventPoint.position.y))
                                         return;
+                                    // Links activate through drawnText.onLinkActivated; tapping one must not edit the block.
                                     const link = row.openable(drawnText.linkAt(eventPoint.position.x, eventPoint.position.y));
                                     if (link.length > 0)
-                                        row.openTarget(link);
-                                    else
-                                        row.edit(eventPoint.position.x, eventPoint.position.y);
+                                        return;
+                                    row.edit(eventPoint.position.x, eventPoint.position.y);
                                 }
                             }
                         }
@@ -433,7 +439,13 @@ Rectangle {
                     Markdown {
                         objectName: "spaceGenerated"
                         Layout.fillWidth: true
-                        text: row.text
+                        spaceLinks: true
+                        text: SpaceLinks.renderWikilinks(row.text)
+                        onLinkActivated: link => {
+                            const target = row.openable(link);
+                            if (target.length > 0)
+                                row.openTarget(target);
+                        }
                     }
 
                     Label {

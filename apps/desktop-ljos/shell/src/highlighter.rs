@@ -16,18 +16,18 @@ use ljos::prelude::{Atom, Color, Cx, Engine, EngineError, ObjectId, QmlObject, V
 /// What the text between a rule's markers reads as.
 #[derive(Clone, Copy)]
 enum Style {
-    Code,
     Bold,
     Strikeout,
     Italic,
 }
 
-/// The Qt highlighter's rules, in its order. Each: the pattern, how wide
-/// its marker is, and what the text between reads as. A marker escaped
-/// with a backslash (`\*`) is text, as Markdown reads it.
+/// The Qt highlighter's emphasis rules, in its order. Each: the pattern,
+/// how wide its marker is, and what the text between reads as. A marker
+/// escaped with a backslash (`\*`) is text, as Markdown reads it. Code is
+/// not here: `code_spans` finds it first, and these rules read the line
+/// with it masked out.
 static RULES: LazyLock<Vec<(Regex, usize, Style)>> = LazyLock::new(|| {
     [
-        (r"`[^`\n]+`", 1, Style::Code),
         (r"(?<!\\)(\*\*|__)(?=\S)(.+?)(?<=[^\s\\])\1", 2, Style::Bold),
         (r"~~(?=\S)(.+?)(?<=\S)~~", 2, Style::Strikeout),
         (
@@ -98,9 +98,69 @@ pub fn spans(text: &str, marker: Option<Color>, code_font: &str) -> Vec<Highligh
     spans
 }
 
+/// A code span of a line, as CommonMark reads it: a run of backticks, the
+/// text, and the next run of the same length. `tick` is that length, so
+/// the span's markers are `start..start + tick` and `end - tick..end`. A
+/// run with no partner is text.
+struct CodeSpan {
+    start: usize,
+    end: usize,
+    tick: usize,
+}
+
+/// The code spans of `line`, left to right, each from an opening run to
+/// the next run of the same length. One pass over the backticks.
+fn code_spans(line: &str) -> Vec<CodeSpan> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (at, c) in line.char_indices() {
+        if c != '`' {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((start, len)) if *start + *len == at => *len += 1,
+            _ => runs.push((at, 1)),
+        }
+    }
+    let mut spans = Vec::new();
+    let mut open = 0;
+    while open < runs.len() {
+        let (start, tick) = runs[open];
+        match runs[open + 1..].iter().position(|&(_, len)| len == tick) {
+            Some(gap) => {
+                let close = open + 1 + gap;
+                spans.push(CodeSpan {
+                    start,
+                    end: runs[close].0 + tick,
+                    tick,
+                });
+                open = close + 1;
+            }
+            None => open += 1,
+        }
+    }
+    spans
+}
+
+/// `line` with each code span's bytes (markers included) replaced by one
+/// byte that is neither space, word nor marker, so no emphasis rule pairs
+/// a delimiter inside code, and one that wraps code still sees text in
+/// there. The same byte length, so offsets carry over.
+fn mask_code(line: &str, code: &[CodeSpan]) -> String {
+    let mut masked = String::with_capacity(line.len());
+    let mut at = 0;
+    for span in code {
+        masked.push_str(&line[at..span.start]);
+        masked.extend(std::iter::repeat_n('\u{1}', span.end - span.start));
+        at = span.end;
+    }
+    masked.push_str(&line[at..]);
+    masked
+}
+
 /// The format of each byte of `line`, as the Qt highlighter's
 /// `highlightBlock` sets them: a later rule reads what an earlier one set,
-/// and a marker's format replaces what its bytes had.
+/// and a marker's format replaces what its bytes had. Code goes first,
+/// then the emphasis rules read the line with the code taken out.
 fn line_formats(line: &str, marker: &Format, code: &Arc<str>) -> Vec<Format> {
     let mut formats = vec![Format::default(); line.len()];
     let heading = HEADING
@@ -113,12 +173,20 @@ fn line_formats(line: &str, marker: &Format, code: &Arc<str>) -> Vec<Format> {
         let end = line[hash..].find(' ').map_or(line.len(), |at| hash + at);
         formats[..end].fill(marker.clone());
     }
+    let code_spans = code_spans(line);
+    for span in &code_spans {
+        for f in &mut formats[span.start + span.tick..span.end - span.tick] {
+            f.family = Some(code.clone());
+        }
+        formats[span.start..span.start + span.tick].fill(marker.clone());
+        formats[span.end - span.tick..span.end].fill(marker.clone());
+    }
+    let masked = mask_code(line, &code_spans);
     for (rule, width, style) in RULES.iter() {
-        for found in rule.find_iter(line).flatten() {
+        for found in rule.find_iter(&masked).flatten() {
             let (start, end) = (found.start(), found.end());
             for f in &mut formats[start + width..end - width] {
                 match style {
-                    Style::Code => f.family = Some(code.clone()),
                     Style::Bold => f.bold = true,
                     Style::Strikeout => f.strikeout = true,
                     Style::Italic => f.italic = true,

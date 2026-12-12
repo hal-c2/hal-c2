@@ -83,6 +83,10 @@ export const appendClientConnectionParams = (
   }
 };
 
+// The DPoP helpers here send a proof the caller signed. An MC refuses proofs dated
+// up to five seconds after it booted (`time_window`, so none the last run accepted
+// can be replayed), so in the first seconds after an MC restart a caller must sign
+// a new proof and send it again rather than give up.
 export const exchangeRemoteDpopAccessToken = Effect.fn(
   "clientRuntime.authorization.exchangeRemoteDpopAccessToken",
 )(function* (input: {

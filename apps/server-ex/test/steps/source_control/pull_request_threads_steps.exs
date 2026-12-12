@@ -1120,7 +1120,13 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
         "number" => number
       })
 
-    Map.put(context, :reply, reply)
+    listing =
+      case reply do
+        {:ok, %{"threads" => threads}} -> Enum.map(threads, & &1["title"])
+        _ -> []
+      end
+
+    context |> Map.put(:reply, reply) |> Map.put(:listing, listing)
   end
 
   step "both {string} and {string} are listed", %{args: [a, b]} = context do
@@ -1129,6 +1135,46 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
     archived = Enum.find(threads, &(&1["title"] == b))
     assert archived["archivedAt"] != nil
     assert Enum.find(threads, &(&1["title"] == a))["archivedAt"] == nil
+    context
+  end
+
+  # Each link arrives with its merged snapshot, as a handed-over link does, so no
+  # host is read; pull request 1 is linked and merged first.
+  step "{string} has linked {int} pull requests that have merged, pull request 1 first",
+       %{args: [title, count]} = context do
+    context = thread(context, title)
+    id = World.thread_id(context, title)
+
+    for number <- 1..count do
+      at = "2026-09-01T00:00:#{String.pad_leading("#{number}", 2, "0")}Z"
+
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.pull-request.link",
+          "commandId" => "command:merged-link:#{id}:#{number}",
+          "threadId" => id,
+          "host" => "github.com",
+          "repository" => @repository,
+          "number" => number,
+          "url" => "https://github.com/#{@repository}/pull/#{number}",
+          "source" => "manual",
+          "automatic" => true,
+          "snapshot" => %{"state" => "merged", "mergedAt" => at, "closedAt" => at}
+        })
+    end
+
+    World.await_row(id, &(&1["pullRequestsOmitted"] == count - 20))
+    Map.put(context, :merged_count, count)
+  end
+
+  step "the sidebar row of {string} carries the {int} latest of them",
+       %{args: [title, kept]} = context do
+    {"thread", row} = HalC2.Shell.row(node(), World.thread_id(context, title))
+    numbers = Enum.map(row["pullRequests"], & &1["number"])
+
+    assert Enum.sort(numbers) ==
+             Enum.to_list((context.merged_count - kept + 1)..context.merged_count)
+
     context
   end
 

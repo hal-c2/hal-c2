@@ -623,6 +623,13 @@ Feature: Threads that work on or link pull requests
     When the user asks which threads are linked to pull request 42
     Then both "Tax work" and "Old tax" are listed
 
+  @mc
+  Scenario: A thread with many finished pull requests keeps a short sidebar row and is still found by its oldest
+    Given "Tax work" has linked 25 pull requests that have merged, pull request 1 first
+    Then the sidebar row of "Tax work" carries the 20 latest of them
+    When the user asks which threads are linked to pull request 1
+    Then "Tax work" is listed
+
   @desktop @mobile
   Scenario: Linking from a pull request link in the conversation
     Given a message in "Tax work" mentions "https://github.com/acme/shop/pull/42"

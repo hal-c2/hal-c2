@@ -93,15 +93,24 @@ Item {
     function openLink(targetPageId, targetTitle) {
         forceActiveFocus();
         const id = targetPageId ?? "";
+        const title = (targetTitle ?? "").trim();
         pageExpected = true;
         Shell.dispatch("space.openLink", {
             targetPageId: id,
-            targetTitle: targetTitle ?? ""
+            targetTitle: title
         });
         pageExpected = false;
         // A live link to the page already selected leaves `pageId` unchanged, so
-        // `onPageIdChanged` does not run; leave the links sheet for the page.
-        if (id !== "" && id === Spaces.pageId && Spaces.page.trashed !== true && view !== "page") {
+        // `onPageIdChanged` does not run; leave the links or version view for the page.
+        // The title test folds case and reads an empty title as "Untitled", as the
+        // controller's resolve does, so a live page with this title always exists and
+        // the link opens a live page: this one, or an older namesake, whose `pageId`
+        // change `onPageIdChanged` then follows.
+        const currentTitle = (Spaces.page.title ?? "").trim() || "Untitled";
+        const samePage = Spaces.pageId !== "" && Spaces.page.trashed !== true
+            && ((id !== "" && id === Spaces.pageId)
+                || (id === "" && title !== "" && title.toLowerCase() === currentTitle.toLowerCase()));
+        if (samePage && view !== "page") {
             openedSpaceId = Spaces.spaceId;
             openedPageId = Spaces.pageId;
             view = "page";

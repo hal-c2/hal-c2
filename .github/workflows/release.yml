@@ -191,8 +191,8 @@ jobs:
         shell: bash
         run: .github/scripts/apt-install.sh pkg-config libfontconfig1-dev libasound2-dev fonts-dejavu-core
 
-      # The desktop's own mise.toml pins its Rust and Zig (newer than the
-      # root's); `mise exec` inside it does not install on its own.
+      # The desktop's own mise.toml pins its Rust and Zig (the root's match);
+      # `mise exec` inside it does not install on its own.
       - name: Install the desktop's tools
         if: matrix.desktop != 'none'
         shell: bash

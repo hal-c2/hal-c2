@@ -66,14 +66,15 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _, _}" => "start-failed",
       # A run that ended, or ran past its time to start, before it began (`begun/3`):
       # before its claim, at any step to it, the lock too, it fails as a failed checkout
-      # does; after it, as a sandbox that could not open, its claim standing. A run
-      # without a sandbox begins with its claim. The lister's exit, the same message, only
-      # changes what is shown.
-      "HalC2Plugins.CodeReview handle_info {:EXIT, _, _}" => ~w(start-failed sandbox-failed),
+      # does; after it, its claim standing. A live run without a sandbox begins with its
+      # claim; one that ended with its claim asked for has not. The lister's exit, the
+      # same message, only changes what is shown.
+      "HalC2Plugins.CodeReview handle_info {:EXIT, _, _}" =>
+        ~w(start-failed sandbox-failed start-ended),
       "HalC2Plugins.CodeReview handle_info {:EXIT, _, {:start_failed, _, _, _}}" =>
-        ~w(start-failed sandbox-failed),
+        ~w(start-failed sandbox-failed start-ended),
       "HalC2Plugins.CodeReview handle_info {:start_deadline, _}" =>
-        ~w(start-failed sandbox-failed),
+        ~w(start-failed sandbox-failed start-ended),
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
       "HalC2Plugins.CodeReview handle_call {:take, _, _}" => ~w(offer takes failedAt taken),
       "HalC2Plugins.CodeReview handle_info :poll" => ~w(look peers),
@@ -198,7 +199,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "a run past its claim, and its sandbox if it has one, ends its time to start and is told what {:run, _, _} tells it; " <>
           @agent,
       "HalC2Plugins.CodeReview state :runs" =>
-        "the runs not yet begun and the timers of their time to start; one that ends or runs out of time fails as start-failed or sandbox-failed, which the model has",
+        "the runs not yet begun and the timers of their time to start; one that ends or runs out of time fails as start-failed, sandbox-failed or start-ended, which the model has",
       "HalC2.Plugins.Host.launch_thread/4" => @agent,
       "HalC2.Plugins.Host.organize_thread/3" => @shown,
       "HalC2.Plugins.Host.granted?/2" => @host,
@@ -288,8 +289,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
     :ok
   end
 
-  # Looks, crashes, partitions, plugin restarts, failed checkouts and usage limits in two
-  # machines; looks in three.
+  # Looks, crashes, partitions, plugin restarts, failed checkouts or runs past their
+  # claims, and usage limits in two machines; looks in three.
   @safe ~w[two(2,0,0,0,0,0,0) two(1,0,1,0,0,0,0) two(1,0,0,1,0,0,0) two(1,0,0,0,1,0,0)
            two(1,0,0,0,0,1,1) three(1,0,0,0,0,0,0) both(2,1)]
 
