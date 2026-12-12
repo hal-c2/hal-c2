@@ -205,6 +205,48 @@ defmodule HalC2.GitTest do
     assert {_, 1} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
   end
 
+  # A caller killed outright runs none of its own cleanup: what git started must not
+  # outlive it all the same (hal-c2/hal-c2#1714).
+  test "a caller killed while git runs takes what git started with it", %{tmp_dir: dir} do
+    git = Path.join(dir, "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    sleep 60 &
+    echo $! > '#{dir}/child'
+    wait
+    """)
+
+    File.chmod!(git, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        HalC2.Git.run(dir, ["fetch"], timeout: 60_000, stop_children: {__MODULE__, dir})
+      end)
+
+    child = Path.join(dir, "child")
+
+    {_, 0} =
+      System.cmd("timeout", ["5", "sh", "-c", "until [ -s '#{child}' ]; do sleep 0.05; done"])
+
+    pid = child |> File.read!() |> String.trim()
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^caller, :killed}, 5_000
+
+    # Waits on the child's exit; `timeout` fails it (124) if it lives on.
+    assert {_, 0} =
+             System.cmd("timeout", ["10", "tail", "--pid=#{pid}", "-s", "0.05", "-f", "/dev/null"])
+  end
+
   # Exile stops its process with `:kill_timeout` when git is gone but its exit status
   # never arrives; a worktree setup's fetch took the setup down with it.
   test "git's Exile process stopping abnormally is an error, not the caller's exit",

@@ -131,7 +131,11 @@ defmodule HalC2.Git do
           result
 
         {watcher, flag, before} ->
-          Process.exit(watcher, :kill)
+          # A watcher stopping git's group finishes first, so what git started is gone
+          # once this returns.
+          ref = Process.monitor(watcher)
+          send(watcher, :stop)
+          receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
 
           if :atomics.get(flag, 1) == 1 or watched_bytes(watch) - before > max_write,
             do:
@@ -174,14 +178,27 @@ defmodule HalC2.Git do
   end
 
   @doc false
+  # `HalC2.Pump`'s step for `stopping_children/3`'s guard: it watches the caller and,
+  # when the caller ends before the run does, stops what git started.
+  def step(%{guard: _key, caller: caller} = guard, :start),
+    do: {:receive, %{DOWN: true}, :infinity, %{guard | ref: Process.monitor(caller)}}
+
+  def step(%{guard: key, ref: ref}, {:message, {:DOWN, ref, :process, _pid, _reason}}) do
+    stop_children(key)
+    {:done, :ok}
+  end
+
   # `HalC2.Pump`'s step for `watch_writes/3`'s watcher: it watches the caller first,
   # then looks at the growth once a second until the caller ends or the bound is passed.
   def step(%{caller: caller} = watcher, :start),
-    do: {:receive, %{DOWN: true}, 1_000, %{watcher | ref: Process.monitor(caller)}}
+    do: {:receive, %{DOWN: true, stop: true}, 1_000, %{watcher | ref: Process.monitor(caller)}}
 
   def step(%{ref: ref}, {:message, {:DOWN, ref, :process, _pid, _reason}}), do: {:done, :ok}
 
-  def step(watcher, {:message, _other}), do: {:receive, %{DOWN: true}, 1_000, watcher}
+  def step(_watcher, {:message, :stop}), do: {:done, :ok}
+
+  def step(watcher, {:message, _other}),
+    do: {:receive, %{DOWN: true, stop: true}, 1_000, watcher}
 
   def step(watcher, :timeout) do
     if watched_bytes(watcher.watch) - watcher.before > watcher.max_write do
@@ -189,7 +206,7 @@ defmodule HalC2.Git do
       stop_children(watcher.key)
       {:done, :ok}
     else
-      {:receive, %{DOWN: true}, 1_000, watcher}
+      {:receive, %{DOWN: true, stop: true}, 1_000, watcher}
     end
   end
 
@@ -220,21 +237,35 @@ defmodule HalC2.Git do
   # group its pid names; killing the task signals only the program, and only afterwards.
   # The program says its pid before it becomes git, as Exile's stream does not tell it,
   # and says it where `stop_children/1` can find it when the caller was killed instead.
+  # A caller that cannot run its own cleanup (killed, or a link's exit it does not
+  # trap) has a guard that watches it do so; the program gives up instead of becoming
+  # git when `stop_children/1` came first (its stop mark).
   defp stopping_children(key, argv, run) do
-    File.mkdir_p!(Path.dirname(children_file(key)))
+    file = children_file(key)
+    File.mkdir_p!(Path.dirname(file))
+    File.rm(file <> ".stop")
+    guard = HalC2.Pump.spawn(__MODULE__, %{guard: key, caller: self(), ref: nil})
 
     result =
       try do
-        run.(["sh", "-c", ~s(echo $$ > "$0"; exec "$@"), children_file(key) | argv])
+        run.([
+          "sh",
+          "-c",
+          ~s(echo $$ > "$0"; [ -e "$0.stop" ] && kill -KILL $$; exec "$@"),
+          file | argv
+        ])
       catch
         # The caller is stopping (`within/2`): what git started goes first.
         :exit, reason ->
+          Process.exit(guard, :kill)
           stop_children(key)
           exit(reason)
       end
 
+    Process.exit(guard, :kill)
+
     if match?({:ok, {:ok, _}}, result),
-      do: File.rm(children_file(key)),
+      do: File.rm(file),
       else: stop_children(key)
 
     result
@@ -246,9 +277,13 @@ defmodule HalC2.Git do
   """
   def stop_children(key) do
     file = children_file(key)
+    # A program yet to say its pid sees the mark once it has and stops there; one that
+    # already did is found below. The next run under `key` clears the mark.
+    File.touch(file <> ".stop")
 
     with {:ok, pid} <- File.read(file), {group, _} <- Integer.parse(pid) do
       stop_group(group)
+      File.rm(file <> ".stop")
     end
 
     File.rm(file)
