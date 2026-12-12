@@ -882,8 +882,8 @@ defmodule HalC2.Flows do
   how its prompt fared, not merely that its run queued). The timer only fires a
   schedule it armed, which arming only a flow that is on does; a timer run someone
   asked for by hand (a scheduled task's "run now") fires a paused flow too. The timer
-  starts before flows do, so a record overdue as the MC starts can fire first; that
-  run fails saying so, and the next goes on schedule.
+  starts before flows do and holds their records until they have; one fired by hand
+  before then fails saying so.
   """
   def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
     with :ok <- started(),
@@ -1173,12 +1173,29 @@ defmodule HalC2.Flows do
       "timeOfDay" => time,
       "weekdays" => List.wrap(schedule["weekdays"]),
       "everyMinutes" => nil,
-      "everyMs" => nil
+      "everyMs" => nil,
+      "runAt" => nil
     }
   end
 
   def schedule_config(%{"type" => "interval", "everyMs" => ms}) when is_integer(ms) do
-    %{"everyMs" => ms, "everyMinutes" => ms / 60_000, "timeOfDay" => nil, "weekdays" => nil}
+    %{
+      "everyMs" => ms,
+      "everyMinutes" => ms / 60_000,
+      "timeOfDay" => nil,
+      "weekdays" => nil,
+      "runAt" => nil
+    }
+  end
+
+  def schedule_config(%{"type" => "once", "runAt" => run_at}) do
+    %{
+      "runAt" => run_at,
+      "timeOfDay" => nil,
+      "weekdays" => nil,
+      "everyMinutes" => nil,
+      "everyMs" => nil
+    }
   end
 
   def schedule_config(_schedule), do: %{"everyMinutes" => 60}

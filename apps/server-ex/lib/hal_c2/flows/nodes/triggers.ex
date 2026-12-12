@@ -24,8 +24,8 @@ defmodule HalC2.Flows.Nodes.Schedule do
   Starts a run on a cadence while the flow is on: the flow's timer record
   (`HalC2.ScheduledTasks.put_flow_task/1`) fires it. The cadence is the one
   scheduled tasks have always had (`packages/contracts/src/scheduledTask.ts`):
-  an interval, or a local time of day on chosen weekdays. A `timeOfDay` in the
-  config picks the second; otherwise the interval is `everyMs` when a client
+  an interval, a local time of day on chosen weekdays, or one date and time. A
+  `runAt` in the config picks the last, then a `timeOfDay` the second; otherwise the interval is `everyMs` when a client
   that counts milliseconds set it (the scheduled tasks form does), else
   `everyMinutes`.
   """
@@ -38,7 +38,7 @@ defmodule HalC2.Flows.Nodes.Schedule do
       "type" => "trigger.schedule",
       "label" => "On a schedule",
       "description" =>
-        "Starts the flow every so many minutes, or at a local time of day, while it is on.",
+        "Starts the flow every so many minutes, at a local time of day, or once at a date and time, while it is on.",
       "category" => "trigger",
       "role" => "source",
       "outputs" => [output("event", "Event", "event")],
@@ -49,6 +49,10 @@ defmodule HalC2.Flows.Nodes.Schedule do
         }),
         setting("weekdays", "Weekdays", "list", %{
           "description" => "For a time of day: 0 is Sunday, 6 is Saturday. Empty is every day."
+        }),
+        setting("runAt", "Once at", "text", %{
+          "description" =>
+            "Run once at this date and time, with its offset, such as 2026-11-03T09:00Z."
         })
       ]
     })
@@ -67,6 +71,22 @@ defmodule HalC2.Flows.Nodes.Schedule do
 
   @impl true
   def validate(config) do
+    run_at = text(config, "runAt")
+
+    cond do
+      run_at != nil and run_at(run_at) == nil ->
+        {:error,
+         "The run time must be a date and time with an offset, such as 2026-11-03T09:00Z."}
+
+      run_at != nil ->
+        :ok
+
+      true ->
+        validate_time(config)
+    end
+  end
+
+  defp validate_time(config) do
     case text(config, "timeOfDay") do
       nil ->
         :ok
@@ -80,14 +100,36 @@ defmodule HalC2.Flows.Nodes.Schedule do
 
   @doc "The node's schedule, as a timer record and the scheduled tasks form hold it."
   def schedule(config) do
-    case text(config, "timeOfDay") do
-      nil ->
+    case {text(config, "runAt"), text(config, "timeOfDay")} do
+      {nil, nil} ->
         %{"type" => "interval", "everyMs" => interval_ms(config)}
 
-      time ->
+      {nil, time} ->
         %{"type" => "fixed_time", "timeOfDay" => time, "weekdays" => weekdays(config)}
+
+      {run_at, _time} ->
+        %{"type" => "once", "runAt" => run_at}
     end
   end
+
+  @doc """
+  The instant an ISO date and time with an offset names (`2026-11-03T09:00Z`,
+  seconds optional), or nil: a time without an offset, an impossible day, or
+  one outside the years 0000 to 9999 is no run time.
+  """
+  def run_at(value) when is_binary(value) do
+    value =
+      Regex.replace(~r/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(Z|[+-])/, String.trim(value), "\\1:00\\2")
+
+    with {:ok, at, _offset} <- DateTime.from_iso8601(value),
+         true <- at.year in 0..9999 do
+      at
+    else
+      _ -> nil
+    end
+  end
+
+  def run_at(_value), do: nil
 
   # A count an older MC saved under the minute floor still reads back as it
   # was (the read model keeps it; saving the task again refuses it), so only

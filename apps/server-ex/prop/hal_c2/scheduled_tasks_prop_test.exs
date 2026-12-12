@@ -38,6 +38,12 @@ defmodule HalC2.ScheduledTasksPropTest do
   is no task in the view is removed from it. A fresh snapshot that
   changes nothing tells nobody either.
 
+  A one-time task fires once, at its time, and then has no next run: an edit that
+  leaves it on and aimed where it was (a new prompt, after the run) never fires it
+  again, and a run missed while the MC was down fires as it starts. A save that turns
+  one on, or aims one anew, at a time already past is refused, and so is turning a
+  paused one back on once its time has passed.
+
   The clock stays inside June 2026 so the wall clock has no daylight-saving change, in
   whatever zone the machine is in.
   """
@@ -157,7 +163,8 @@ defmodule HalC2.ScheduledTasksPropTest do
     frequency(
       [
         {6,
-         {:call, __MODULE__, :upsert, [ids, schedule(), boolean_enabled(), prompt(), existing()]}},
+         {:call, __MODULE__, :upsert,
+          [ids, schedule(state), boolean_enabled(), prompt(), existing()]}},
         {3, {:call, __MODULE__, :partial_upsert, [ids]}},
         {3, {:call, __MODULE__, :set_enabled, [ids, boolean_enabled()]}},
         {2, {:call, __MODULE__, :delete, [ids]}},
@@ -189,8 +196,9 @@ defmodule HalC2.ScheduledTasksPropTest do
   defp prompt, do: frequency([{8, "ok"}, {2, "fail"}, {1, "crash"}, {1, "hang"}])
 
   # Valid schedules, and now and then one the service must refuse. A time of day may
-  # be written "9:05" or "09:05"; no weekdays and all seven both mean every day.
-  defp schedule do
+  # be written "9:05" or "09:05"; no weekdays and all seven both mean every day. A
+  # one-time run is an instant around now: past, now itself, or ahead.
+  defp schedule(state) do
     time = oneof(["0:00", "00:00", "7:30", "09:05", "9:05", "12:00", "23:59"])
 
     weekdays =
@@ -199,6 +207,9 @@ defmodule HalC2.ScheduledTasksPropTest do
     frequency([
       {3, {:interval, oneof([60_000, 90_000, 3_600_000])}},
       {4, {:fixed, time, weekdays}},
+      {3,
+       {:once,
+        oneof(for d <- [-3_600_000, 0, 60_000, 600_000, 3_600_000, @day], do: state.now + d)}},
       {1, oneof([{:interval, 59_999}, {:fixed, "24:00", []}, {:fixed, "9:5", []}])}
     ])
   end
@@ -246,6 +257,12 @@ defmodule HalC2.ScheduledTasksPropTest do
   def next_state(state, _result, {:call, _, :set_enabled, [id, enabled]}) do
     case state.tasks[id] do
       nil ->
+        state
+
+      # Turning a paused one-time task back on after its time is refused.
+      task
+      when enabled and not task.enabled and elem(task.schedule, 0) == :once and
+             elem(task.schedule, 1) <= state.now ->
         state
 
       task ->
@@ -322,7 +339,7 @@ defmodule HalC2.ScheduledTasksPropTest do
       require_existing and existing == nil ->
         state
 
-      not valid?(schedule) ->
+      not valid?(schedule) or past_save?(state, existing, schedule, enabled) ->
         state
 
       true ->
@@ -350,8 +367,23 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   defp valid?({:interval, ms}), do: ms >= @min_interval
   defp valid?({:fixed, time, _}), do: time_of_day(time) != nil
+  defp valid?({:once, _at}), do: true
+
+  # A one-time run whose time has passed never runs.
+  defp past?(state, {:once, _} = schedule), do: next_run(state, schedule, state.now) == nil
+  defp past?(_state, _schedule), do: false
+
+  # A save that turns a task on, or aims it anew, at a one-time run already past. One
+  # that leaves both as they were (a new prompt for a task that ran) is not refused.
+  defp past_save?(state, existing, schedule, enabled) do
+    unchanged =
+      existing != nil and existing.enabled == enabled and same?(existing.schedule, schedule)
+
+    enabled and not unchanged and past?(state, schedule)
+  end
 
   defp same?({:interval, a}, {:interval, b}), do: a == b
+  defp same?({:once, a}, {:once, b}), do: a == b
 
   defp same?({:fixed, t1, d1}, {:fixed, t2, d2}),
     do: time_of_day(t1) == time_of_day(t2) and day_set(d1) == day_set(d2)
@@ -382,6 +414,7 @@ defmodule HalC2.ScheduledTasksPropTest do
   # slot after it on a permitted weekday. Local days are counted from the epoch, a
   # Thursday, with Sunday as 0.
   defp next_run(_state, {:interval, ms}, from), do: from + ms
+  defp next_run(_state, {:once, at}, from), do: if(at > from, do: at)
 
   defp next_run(state, {:fixed, time, days}, from) do
     {h, m} = time_of_day(time)
@@ -427,10 +460,23 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   defp expected_fires(_state, _call), do: []
 
-  defp ok?(state, {:call, _, :upsert, [id, schedule, _, _, require_existing]}, result) do
-    if (require_existing and state.tasks[id] == nil) or not valid?(schedule),
+  defp ok?(state, {:call, _, :upsert, [id, schedule, enabled, _, require_existing]}, result) do
+    refused =
+      (require_existing and state.tasks[id] == nil) or not valid?(schedule) or
+        past_save?(state, state.tasks[id], schedule, enabled)
+
+    if refused,
       do: match?({:error, %{"_tag" => "ScheduledTaskError"}}, result),
       else: match?({:ok, %{"task" => %{"id" => ^id}}}, result)
+  end
+
+  defp ok?(state, {:call, _, :set_enabled, [id, true]}, result)
+       when is_map_key(state.tasks, id) do
+    task = state.tasks[id]
+
+    if not task.enabled and past?(state, task.schedule),
+      do: match?({:error, %{"_tag" => "ScheduledTaskError"}}, result),
+      else: match?({:ok, _}, result)
   end
 
   defp ok?(state, {:call, _, op, [id | _]}, result)
@@ -751,7 +797,7 @@ defmodule HalC2.ScheduledTasksPropTest do
           end
 
           {:refused, edit.(send, %{"prompt" => ""}), edit.(send, %{"projectId" => nil}),
-           edit.(schedule, %{"everyMs" => 30_000, "timeOfDay" => nil})}
+           edit.(schedule, %{"everyMs" => 30_000, "timeOfDay" => nil, "runAt" => nil})}
 
         _ ->
           :gone
@@ -899,6 +945,7 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   defp schedule_input({:interval, ms}), do: %{"type" => "interval", "everyMs" => ms}
+  defp schedule_input({:once, at}), do: %{"type" => "once", "runAt" => iso(at)}
 
   defp schedule_input({:fixed, time, weekdays}),
     do: %{"type" => "fixed_time", "timeOfDay" => time, "weekdays" => weekdays}

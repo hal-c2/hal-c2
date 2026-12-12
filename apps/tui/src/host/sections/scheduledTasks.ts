@@ -196,6 +196,7 @@ const sameDays = (days: ReadonlyArray<number>, other: ReadonlyArray<number>) =>
   days.length === other.length && other.every((day) => days.includes(day));
 
 export function scheduleLabel(schedule: ScheduledTask["schedule"]): string {
+  if (schedule.type === "once") return `Once, ${new Date(schedule.runAt).toLocaleString()}`;
   if (schedule.type === "interval") {
     const minutes = schedule.everyMs / 60_000;
     return Number.isInteger(minutes)
