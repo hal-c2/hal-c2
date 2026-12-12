@@ -283,8 +283,10 @@ defmodule HalC2.Subprocess do
   # Only the documented gone signals read as gone: Exile answering a bare
   # `:undefined` (not an error tuple) once the port is closed, which a
   # program that exits at once can reach before this call, and a `:noproc`
-  # exit once its Exile process has ended. Anything else — another return, a
-  # timeout exit — leaves the program possibly alive with no pid read.
+  # exit once its Exile process has ended, unless that process ended on a failed
+  # spawner handshake, which reads as a failed spawn (see `ended/2`). Anything
+  # else — another return, a timeout exit — leaves the program possibly alive
+  # with no pid read.
   defp os_pid_of(proc) do
     case Proc.os_pid(proc) do
       {:ok, os_pid} -> {:ok, os_pid}
