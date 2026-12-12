@@ -692,7 +692,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
     # What the script's terminal tells the tools in it comes back beside its folder.
     command =
-      ~s(pwd > #{sh(log)}; printf '%s|%s|%s' "$NO_COLOR" "$FORCE_COLOR" "$COLORTERM" > #{sh(log <> ".env")})
+      ~s(pwd -P > #{sh(log)}; printf '%s|%s|%s' "$NO_COLOR" "$FORCE_COLOR" "$COLORTERM" > #{sh(log <> ".env")})
 
     context |> put_setup(title, command, false) |> Map.put(:setup_log, log)
   end
@@ -704,7 +704,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     assert %{"terminalId" => ^terminal} = snapshot["setupScript"]
     assert World.setup_stage(snapshot, "setup-script") == "done"
     # The script succeeded, so its idle terminal is closed by now (upstream #13673).
-    assert String.trim(File.read!(context.setup_log)) == path
+    assert World.logical(String.trim(File.read!(context.setup_log))) == path
     context
   end
 
@@ -1341,7 +1341,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
 
     context
-    |> put_setup(title, "pwd > #{sh(log)}; echo \"setup done $((6*7))\"", false)
+    |> put_setup(title, "pwd -P > #{sh(log)}; echo \"setup done $((6*7))\"", false)
     |> World.create_thread("Work", title)
     |> agent_running()
     |> Map.put(:setup_log, log)
@@ -1352,7 +1352,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     World.worktree_services()
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
     root = World.project(context, title).root
-    commit_setup_file(root, "pwd > #{sh(log)}; echo \"setup done $((6*7))\"")
+    commit_setup_file(root, "pwd -P > #{sh(log)}; echo \"setup done $((6*7))\"")
 
     context
     |> World.create_thread("Work", title)
@@ -1418,7 +1418,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     # Only the shell running the line prints "setup done 42": the terminal's echo of it
     # has `$((6*7))`, and the log's path, which it also echoes, holds no space.
     await_output({key["threadId"], "setup"}, "setup done 42", terminal["history"] || "")
-    assert String.trim(File.read!(context.setup_log)) == path
+    assert World.logical(String.trim(File.read!(context.setup_log))) == path
     context
   end
 
