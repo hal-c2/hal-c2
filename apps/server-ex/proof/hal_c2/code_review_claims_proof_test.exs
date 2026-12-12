@@ -112,6 +112,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
     abstracts: %{
       "HalC2Plugins.CodeReview.prompt/3" => @agent,
       "HalC2Plugins.CodeReview handle_call :snapshot" => @reads,
+      "HalC2Plugins.CodeReview handle_call {:review, _}" => @reads,
       "HalC2Plugins.CodeReview handle_call :reviews" => @reads,
       "HalC2Plugins.CodeReview handle_call :settings" => @reads,
       "HalC2Plugins.CodeReview handle_call {:for_thread, _}" => @reads,

@@ -58,8 +58,12 @@ fn key(number: i64) -> String {
     format!("{REPOSITORY}#{number}")
 }
 
-/// What the MC part publishes: `reviews` for the page, and `threads`, each
-/// review thread's review, for the header and the row mark.
+/// What the `reviews` list leaves out of each review, as the MC part does: the
+/// page reads them by the `review` call for the review it opens.
+const DETAILS: [&str; 4] = ["summary", "comments", "general", "validation"];
+
+/// What the MC part publishes: `reviews` for the page, each without its findings,
+/// and `threads`, each review thread's review, for the header and the row mark.
 fn publish(mc: &mut FakeMc) -> Outcome {
     let fake = state(mc);
     let mut reviews = Vec::new();
@@ -89,7 +93,13 @@ fn publish(mc: &mut FakeMc) -> Outcome {
             }
             threads.insert(thread, Json::Object(fields));
         }
-        reviews.push(review);
+        let mut listed = review;
+        if let Some(fields) = listed.as_object_mut() {
+            for field in DETAILS {
+                fields.remove(field);
+            }
+        }
+        reviews.push(listed);
     }
     let paused = !fake.paused_until.is_empty();
     let reviews = json!({"reviews": reviews,
@@ -206,6 +216,11 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
         mc.refuse(rpc, &format!("no review {at}"));
         return Ok(());
     };
+    if method == "review" {
+        let review = review.clone();
+        mc.reply(rpc, review);
+        return Ok(());
+    }
     if method == "preview" {
         // What publishing would post: here the summary as the body, and the
         // comments kept.
@@ -229,6 +244,8 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
             }
         }
         review["comments"] = json!(comments);
+        // The findings changed, and their version with them, as the MC part's does.
+        review["version"] = json!(next_version(&review["version"]));
     } else if method == "retry" {
         review["status"] = json!(if now { "running" } else { "queued" });
         review["elsewhere"] = Json::Null;
@@ -258,6 +275,15 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
     }
     mc.reply(rpc, Json::Null);
     publish(mc)
+}
+
+/// The version after `version`: `v1` → `v2`.
+fn next_version(version: &Json) -> String {
+    let at = text(version)
+        .trim_start_matches('v')
+        .parse::<i64>()
+        .unwrap_or(0);
+    format!("v{}", at + 1)
 }
 
 /// The calls of `method` the UI made, with their input.
@@ -502,7 +528,7 @@ pub fn register(steps: &mut Steps) {
             )?;
             expect!(
                 asked(&world.mc, "publish")
-                    == [json!({"key": key(13), "version": "v1", "verdict": verdict})],
+                    == [json!({"key": key(13), "version": "v2", "verdict": verdict})],
                 "the review was not published once, as shown"
             );
             Ok(())

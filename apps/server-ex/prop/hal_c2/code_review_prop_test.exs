@@ -2607,8 +2607,17 @@ defmodule HalC2.CodeReviewPropTest do
         snapshot = GenServer.call(@server, :snapshot)
         if snapshot["problem"], do: problem("code-review reports: #{snapshot["problem"]}")
 
-        # No findings are shown as an agent wrote them, however old the draft they are in.
+        # The list every client follows leaves the findings out (#1687); the review a
+        # user opens is read whole by the `review` call.
         for r <- snapshot["reviews"],
+            field <- ~w(summary comments general validation report trust),
+            Map.has_key?(r, field),
+            do: problem("#{r["key"]} lists its #{field}")
+
+        opened = Enum.map(snapshot["reviews"], &opened/1)
+
+        # No findings are shown as an agent wrote them, however old the draft they are in.
+        for r <- opened,
             text <- [r["summary"] | Enum.map(r["comments"] || [], & &1["body"])],
             is_binary(text) and (text =~ ~r/(?<![\w@])@(?=[\w-])/u or text =~ ~r/!\[|<[A-Za-z]/),
             do: problem("#{r["key"]} shows findings not made safe: #{inspect(text)}")
@@ -2618,7 +2627,7 @@ defmodule HalC2.CodeReviewPropTest do
         if Process.get(:cr_topic) != published,
           do: problem("the reviews topic is behind: #{inspect(Process.get(:cr_topic))}")
 
-        {Enum.map(snapshot["reviews"], &review_view/1), listing(snapshot)}
+        {Enum.map(opened, &review_view/1), listing(snapshot)}
       else
         {:off, :off}
       end
@@ -2686,6 +2695,18 @@ defmodule HalC2.CodeReviewPropTest do
           &(&1["status"] in ~w(preparing starting running waiting))
         ),
         do: tid
+  end
+
+  # A listed review as the page reads it once opened: the `review` call's whole record,
+  # at the version the list shows.
+  defp opened(%{"key" => key} = listed) do
+    {:ok, review} = HalC2Plugins.CodeReview.call("review", %{"key" => key}, %{})
+    review = review |> JSON.encode!() |> JSON.decode!()
+
+    if review["version"] != listed["version"],
+      do: problem("#{key} opens at #{review["version"]}, listed at #{listed["version"]}")
+
+    review
   end
 
   defp review_view(r) do

@@ -495,6 +495,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
     found = fn value ->
       with %{"reviews" => reviews} <- value,
            %{} = review <- Enum.find(reviews, &(&1["number"] == number)),
+           review = opened(review),
            true <- !!done?.(review),
            do: review,
            else: (_ -> nil)
@@ -515,6 +516,19 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
         context |> World.put_client("reviews", client) |> Map.put(:reviews_last, frame["value"])
 
       {found.(frame["value"]), context}
+    end
+  end
+
+  # `review` from the `reviews` list with its findings, which the list leaves out, read
+  # by the `review` call as the Reviews page reads the review it opens.
+  defp opened(review) do
+    case HalC2Plugins.CodeReview.call("review", %{"key" => review["key"]}, %{}) do
+      {:ok, full} ->
+        full = full |> JSON.encode!() |> JSON.decode!()
+        Map.merge(review, Map.take(full, ~w(summary comments general validation report trust)))
+
+      _ ->
+        review
     end
   end
 
