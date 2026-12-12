@@ -46,21 +46,77 @@ defmodule HalC2.Steps.Flows.Pipeline do
     for {{HalC2.Flows.Boot, :start}, pid, _, _} <- Supervisor.which_children(Flows.Supervisor),
         do: :sys.get_state(pid)
 
+    # It waits there, having given up the flow's turn (`HalC2.Flows.Live.waits/2`).
     assert [{live, _}] = Registry.lookup(HalC2.Flows.Registry, context.flow)
-    assert :sys.get_state(live).running.run_id == context.run
+    live = :sys.get_state(live)
+
+    assert match?(%{run_id: run} when run == context.run, live.running) or
+             Map.has_key?(live.parked, context.run)
+
     context
   end
 
   step "a run waiting on the proposal {string}", %{args: [text]} = context do
     context
-    |> create("Proposals")
-    |> add("trigger", "trigger.manual")
-    |> add("template", "text.template", %{"template" => "{{text}}"})
-    |> add("proposal", "proposal")
-    |> connect!({"trigger", "event"}, {"template", "variables"})
-    |> connect!({"template", "text"}, {"proposal", "value"})
+    |> proposals()
     |> run_now(%{"text" => text})
     |> await_run(&Run.proposal_waits?/1)
+  end
+
+  step "a flow that proposes what it is given", context do
+    proposals(context)
+  end
+
+  step "it runs for {string} and for {string}", %{args: texts} = context do
+    runs = for text <- texts, do: run_now(context, %{"text" => text}).run
+    Map.put(context, :proposal_runs, runs)
+  end
+
+  # The second run is not queued behind the first: each reaches its proposal while the
+  # other still waits on its own.
+  step "both runs wait on their proposals at once", context do
+    [first, second] = context.proposal_runs
+    proposal = node_id(context, "proposal")
+
+    World.await_stream(Flows.stream_id(context.flow), fn state ->
+      runs = StreamState.get(state, "flowRun")
+      Enum.all?([first, second], &(runs[&1] && Run.proposal_waits?(runs[&1])))
+    end)
+
+    assert run(Map.put(context, :run, first))["nodes"][proposal]["proposal"] == "Close issue 12"
+    assert run(Map.put(context, :run, second))["nodes"][proposal]["proposal"] == "Close issue 13"
+    context
+  end
+
+  step "the person approves the first and rejects the second", context do
+    for {run, decision} <- Enum.zip(context.proposal_runs, ~w(approved rejected)),
+        reduce: context do
+      context ->
+        payload = %{
+          "flowId" => context.flow,
+          "runId" => run,
+          "nodeId" => node_id(context, "proposal"),
+          "decision" => decision
+        }
+
+        {_, context} = World.call!(context, "flow.run.decide", payload)
+        context
+    end
+  end
+
+  step "the first goes on approved and the second rejected", context do
+    for {run, decision} <- Enum.zip(context.proposal_runs, ~w(approved rejected)),
+        reduce: context do
+      context ->
+        context = await_run(Map.put(context, :run, run))
+        assert run(context)["status"] == "completed"
+        assert run(context)["nodes"][node_id(context, "proposal")]["decision"] == decision
+
+        assert %{"value" => %{"decision" => ^decision}} =
+                 value(context, "proposal", "decision")
+
+        context
+    end
   end
 
   step ~r/^the person (?<decides>approves|rejects) the proposal$/,
@@ -93,6 +149,17 @@ defmodule HalC2.Steps.Flows.Pipeline do
     refute Map.has_key?(run(context)["nodes"][node_id(context, "proposal")], "proposal")
     assert %{"value" => %{"decision" => ^decision}} = value(context, "proposal", "decision")
     context
+  end
+
+  # A manual trigger's `text` is what the proposal proposes.
+  defp proposals(context) do
+    context
+    |> create("Proposals")
+    |> add("trigger", "trigger.manual")
+    |> add("template", "text.template", %{"template" => "{{text}}"})
+    |> add("proposal", "proposal")
+    |> connect!({"trigger", "event"}, {"template", "variables"})
+    |> connect!({"template", "text"}, {"proposal", "value"})
   end
 
   # A manual trigger feeds the template `say {{text}}`, which prompts an agent whose

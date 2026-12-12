@@ -4,8 +4,9 @@ defmodule HalC2.Flows.State do
   `state.write` nodes keep between runs, and `runs/<runId>.json`, each kept run's node
   outputs whole (`flow.run.value`), every one cut to `FLOW_LIMITS.valueBytes`. A run
   waiting on a proposal also keeps `runs/<runId>.wait.json`, what it takes up again
-  after a restart (`put_checkpoint/3`). A flow runs one run at a time
-  (`HalC2.Flows.Live`), so nothing writes them at once.
+  after a restart (`put_checkpoint/3`). A run's files are its own; `state.json` is
+  shared by a flow's runs, and a run decided on a proposal walks on beside the flow's
+  next one (`HalC2.Flows.Live`), so its writes go one at a time (`write/3`).
 
   Only ids reach a path: a flow's and a run's, both the MC's own uuids, and each must
   still be one plain file name (`path/1`), so no id from a client or a plugin climbs
@@ -25,10 +26,18 @@ defmodule HalC2.Flows.State do
   def write(flow_id, key, value) when is_binary(key) do
     path = path([flow_id, "state.json"])
 
-    case read_kept(path) do
-      {:ok, kept} -> write_json(path, Map.put(kept, key, value))
-      {:error, _} = error -> error
-    end
+    # One write of the flow's values at a time on this MC, so two runs' writes keep
+    # both keys and never share the file beside it.
+    :global.trans(
+      {{__MODULE__, flow_id}, self()},
+      fn ->
+        case read_kept(path) do
+          {:ok, kept} -> write_json(path, Map.put(kept, key, value))
+          {:error, _} = error -> error
+        end
+      end,
+      [node()]
+    )
   end
 
   @doc "Keeps one node's outputs, by port, each with its port type."
@@ -67,7 +76,7 @@ defmodule HalC2.Flows.State do
   @doc """
   Keeps what a run waiting on a proposal walks on with after a restart: the graph it
   started with and its nodes' outputs, whole, as the run holds them. Only a waiting
-  run has one, a flow at most one at a time, and it goes as the run ends
+  run has one, and it goes as the run ends
   (`drop_checkpoint/2`) or is pruned.
   """
   def put_checkpoint(flow_id, run_id, checkpoint),
