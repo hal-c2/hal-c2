@@ -22,7 +22,10 @@ defmodule HalC2.Mcp.Connectors do
 
   A running plugin may contribute servers of its own beside them
   (`HalC2.Plugins.Extension`'s `mcp_servers/1`), with ids
-  `plugin:<pluginId>:<name>` a project turns off as it does a connector.
+  `plugin:<pluginId>:<name>` a project turns off as it does a connector. A
+  trusted project's own `.mcp.json` servers (`HalC2.Mcp.ProjectConfig`) come
+  last, with ids `project:<name>` and their `source`, so the user's connectors
+  and plugins' servers win a name.
   """
 
   @kinds ~w(env headers)
@@ -51,17 +54,28 @@ defmodule HalC2.Mcp.Connectors do
   def enabled(_settings), do: []
 
   @doc """
+  The user's connectors of `settings` followed by `project` (plugins' servers and
+  a trusted project's own, `HalC2.Mcp.ProjectConfig.connectors/3`), as
+  `enabled/1` gives a session them: the user's win a name, and a project server is
+  never marked sensitive, so it reads nothing from the secret store.
+  """
+  def with_project(settings, project) when is_map(settings) and is_list(project),
+    do: enabled(Map.put(settings, "mcpConnectors", connectors(settings) ++ project))
+
+  @doc """
   The connectors for the agent of `thread_id`: its project's view of the
   settings, then what running plugins contribute (`HalC2.Plugins.mcp_servers/3`),
-  and none for a thread kept to a plugin's tools, while the settings service is
+  then the trusted project's `.mcp.json` servers unless `project: false` (for a
+  provider that reads that file itself), and none for a thread kept to a
+  plugin's tools, while the settings service is
   not there to read, or when the thread itself cannot be read (its project's
   turned-off connectors must not leak through).
   """
-  def for_thread(thread_id) do
+  def for_thread(thread_id, opts \\ []) do
     cond do
       Process.whereis(HalC2.Settings) == nil -> []
       HalC2.Mcp.kept_to(thread_id) != nil -> []
-      true -> for_project(thread_id, project(thread_id))
+      true -> for_project(thread_id, project(thread_id), Keyword.get(opts, :project, true))
     end
   rescue
     _ -> []
@@ -72,13 +86,14 @@ defmodule HalC2.Mcp.Connectors do
   # The user's connectors first, then the servers running plugins contribute for
   # the thread (`HalC2.Plugins.mcp_servers/3`), so a user connector of a name wins
   # and a project's `disabledMcpConnectors` turns either off.
-  defp for_project(thread_id, {:ok, project_id, cwd}) do
+  defp for_project(thread_id, {:ok, project_id, cwd}, project?) do
     settings = HalC2.Settings.for_project(project_id)
     plugins = HalC2.Plugins.mcp_servers(thread_id, project_id, cwd)
-    enabled(Map.put(settings, "mcpConnectors", connectors(settings) ++ plugins))
+    own = if project?, do: HalC2.Mcp.ProjectConfig.connectors(project_id, cwd), else: []
+    with_project(settings, plugins ++ own)
   end
 
-  defp for_project(_thread_id, :unreadable), do: []
+  defp for_project(_thread_id, :unreadable, _project?), do: []
 
   # The thread's project and working directory (its worktree, else its project's
   # root) from its own stream. A thread whose stream cannot be read (streams down
@@ -130,12 +145,17 @@ defmodule HalC2.Mcp.Connectors do
         env: pairs(connector, id, "env"),
         headers: pairs(connector, id, "headers")
       }
+      |> source(connector["source"])
     else
       _ -> nil
     end
   end
 
   defp normalize(_connector), do: nil
+
+  # Where a connector came from when it is not the user's: a project's file.
+  defp source(connector, source) when is_binary(source), do: Map.put(connector, :source, source)
+  defp source(connector, _source), do: connector
 
   defp transport(%{"transport" => "http", "url" => url}) when is_binary(url) do
     if String.starts_with?(url, ["http://", "https://"]),

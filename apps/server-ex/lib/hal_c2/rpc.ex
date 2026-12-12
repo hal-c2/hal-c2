@@ -279,6 +279,11 @@ defmodule HalC2.Rpc do
   def handle("pullRequests." <> method, input), do: HalC2.PullRequests.handle(method, input)
   def handle("plugins." <> method, input), do: HalC2.Plugins.handle(method, input)
 
+  # Settings → MCP connectors: each project's own `.mcp.json`, read only for a
+  # trusted project (`HalC2.Mcp.ProjectConfig.status/2`), never with a value.
+  def handle("mcpConnectors.projectConfigs", _input),
+    do: {:ok, %{"projects" => HalC2.Mcp.ProjectConfig.status()}}
+
   # A speech backend is a plugin kind (`HalC2.Plugins.SpeechBackend`): the
   # composer lists this environment's running backends and sends a finished
   # recording to the one the user chose on that device. With none running the
@@ -500,7 +505,7 @@ defmodule HalC2.Rpc do
     assets.createUrl mcpApps.toolInfo mcpApps.readResource vcs.refreshStatus vcs.listRefs preview.list device.list device.detail
     slack.status slack.manifest integrations.aws.status space.list space.files.list space.page.exportMarkdown space.page.history
     space.page.version space.image.providers mermaid.render
-    flow.nodeTypes flow.run.value flow.mermaid speech.backends
+    flow.nodeTypes flow.run.value flow.mermaid speech.backends mcpConnectors.projectConfigs
   )
   @pull_request_writes ~w(
     runAction update comment updateComment submitReview replyToThread setThreadResolution
