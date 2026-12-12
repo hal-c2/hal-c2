@@ -1,0 +1,285 @@
+import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
+
+// Settings → Providers: each provider instance this MC offers, and the form its
+// plugin manifest declares for it (`instanceSettings` on the provider entry, the
+// same fields the desktop and the phone build their forms from). The MC checks a
+// save against that declaration; this page only reads it. A value is saved to
+// `providerInstances.<id>.config`, as the other clients do.
+
+interface WireField {
+  readonly key?: string;
+  readonly label?: string;
+  readonly description?: string;
+  readonly placeholder?: string;
+  readonly type?: string;
+  readonly secret?: boolean;
+  readonly hidden?: boolean;
+  readonly order?: number;
+  readonly clearWhenEmpty?: string;
+  readonly options?: ReadonlyArray<{
+    readonly value?: string;
+    readonly label?: string;
+    readonly disabled?: boolean;
+  }>;
+}
+
+interface WireProvider {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly displayName?: string;
+  readonly enabled?: boolean;
+  readonly instanceSettings?: ReadonlyArray<WireField>;
+}
+
+/** One row of an instance's form. */
+export interface ProviderField {
+  readonly key: string;
+  readonly label: string;
+  readonly description: string;
+  readonly kind: "text" | "secret" | "choice" | "boolean" | "number";
+  readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
+  /** A cleared value is saved as an empty string instead of being dropped. */
+  readonly keepEmpty: boolean;
+}
+
+/**
+ * The fields a provider entry's manifest declares, in the manifest's `order`
+ * (declaration order within a tie). Hidden fields are saved, never shown.
+ */
+export function manifestFields(provider: {
+  readonly instanceSettings?: ReadonlyArray<WireField>;
+}): ProviderField[] {
+  return (provider.instanceSettings ?? [])
+    .map((field, index) => ({ field, index }))
+    .filter(({ field }) => field.hidden !== true && (field.key ?? "") !== "")
+    .sort(
+      (a, b) =>
+        (a.field.order ?? 10_000 + a.index) - (b.field.order ?? 10_000 + b.index) ||
+        a.index - b.index,
+    )
+    .map(({ field }) => ({
+      key: field.key!,
+      label: field.label || field.key!,
+      description: field.description ?? "",
+      kind:
+        field.type === "secret" || field.secret === true
+          ? "secret"
+          : field.type === "choice"
+            ? "choice"
+            : field.type === "boolean"
+              ? "boolean"
+              : field.type === "number"
+                ? "number"
+                : "text",
+      // A disabled option is one the MC refuses, so it is not offered.
+      options: (field.options ?? [])
+        .filter((option) => option.disabled !== true)
+        .map((option) => ({
+          value: option.value ?? "",
+          label: option.label ?? option.value ?? "",
+        })),
+      keepEmpty: field.clearWhenEmpty === "persist",
+    }));
+}
+
+type Json = Record<string, unknown>;
+const object = (value: unknown): Json =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
+
+/** The instance as the MC reads it: its own entry, else a built-in's `providers.<driver>` slot. */
+function instanceOf(settings: Json, id: string, driver: string): Json {
+  const own = object(settings.providerInstances)[id];
+  if (own !== undefined) return { ...object(own) };
+  if (id !== driver) return { driver };
+  const { enabled, ...config } = object(object(settings.providers)[driver]);
+  return {
+    driver,
+    ...(enabled === undefined ? {} : { enabled }),
+    ...(Object.keys(config).length > 0 ? { config } : {}),
+  };
+}
+
+function withInstance(settings: Json, id: string, instance: Json): Json {
+  const instances = { ...object(settings.providerInstances) };
+  instances[id] = instance;
+  return { ...settings, providerInstances: instances };
+}
+
+/** What typed text saves as: a boolean or number for such a field, else the trimmed text. */
+export function fieldValue(field: ProviderField, text: string): unknown {
+  const trimmed = text.trim();
+  if (field.kind === "boolean" && /^(true|false)$/i.test(trimmed)) {
+    return trimmed.toLowerCase() === "true";
+  }
+  if (field.kind === "number" && trimmed !== "" && Number.isFinite(Number(trimmed))) {
+    return Number(trimmed);
+  }
+  return trimmed;
+}
+
+const LOCAL: Machine = {
+  id: "local",
+  label: "This machine",
+  local: true,
+  online: true,
+  version: null,
+  capabilities: null,
+  host: null,
+  scopes: null,
+};
+
+export function providersSection(host: SectionHost): SettingsSection {
+  const { client } = host;
+  let providers: WireProvider[] = [];
+  let settings: Json = {};
+  let loading = true;
+  let error: string | null = null;
+  let openId: string | null = null;
+  let generation = 0;
+
+  const load = () => {
+    const asked = ++generation;
+    loading = true;
+    void host.track(
+      Promise.all([client.getServerConfig(), readSettings(client, LOCAL)]).then(
+        ([config, document]) => {
+          if (asked !== generation) return;
+          providers = [...((config.providers as unknown as WireProvider[] | undefined) ?? [])];
+          settings = document.settings;
+          error = null;
+          loading = false;
+          host.refresh();
+        },
+        (cause) => {
+          if (asked !== generation) return;
+          error = errorText(cause);
+          loading = false;
+          host.refresh();
+        },
+      ),
+    );
+  };
+
+  const edit = (provider: WireProvider, change: (instance: Json) => Json) => {
+    void host.track(
+      changeSettings(client, LOCAL, (current) =>
+        withInstance(
+          current as Json,
+          provider.instanceId,
+          change(instanceOf(current as Json, provider.instanceId, provider.driver)),
+        ),
+      ).then(load, (cause) => {
+        host.status(`Could not save ${provider.instanceId}: ${errorText(cause)}`, "error");
+      }),
+    );
+  };
+
+  const save = (provider: WireProvider, field: ProviderField, text: string) =>
+    edit(provider, (instance) => {
+      const config = { ...object(instance.config) };
+      const value = fieldValue(field, text);
+      // Only text can be kept empty: the MC takes a boolean or number field
+      // as JSON of that type, so clearing one removes it.
+      const keepEmpty = field.keepEmpty && field.kind !== "boolean" && field.kind !== "number";
+      if (value === "" && !keepEmpty) delete config[field.key];
+      else config[field.key] = value;
+      const { config: _old, ...rest } = instance;
+      return Object.keys(config).length > 0 ? { ...rest, config } : rest;
+    });
+
+  const fieldRow = (provider: WireProvider, field: ProviderField, config: Json): SectionItem => {
+    const stored = config[field.key];
+    const text = stored === undefined || stored === null ? "" : String(stored);
+    const shown =
+      field.kind === "secret" ? (text === "" ? "not set" : "set") : text === "" ? "not set" : text;
+    const run = () => {
+      if (field.kind === "choice" && field.options.length > 0) {
+        const at = field.options.findIndex((option) => option.value === text);
+        save(provider, field, field.options[(at + 1) % field.options.length]!.value);
+      } else {
+        host.ask(
+          {
+            label: field.label,
+            value: field.kind === "secret" ? "" : text,
+            placeholder: field.description,
+          },
+          (typed) => save(provider, field, typed),
+        );
+      }
+    };
+    return { kind: "row", id: `field-${field.key}`, label: field.label, value: shown, run };
+  };
+
+  return {
+    id: "providers",
+    commands: () => [
+      {
+        id: "section.providers",
+        title: "Providers",
+        keywords: "provider codex claude cursor grok opencode agents binary path settings",
+        action: "section.open",
+        payload: { id: "providers" },
+      },
+    ],
+    open: () => {
+      openId = null;
+      load();
+    },
+    close: () => {
+      generation += 1;
+    },
+    back: () => {
+      if (openId === null) return false;
+      openId = null;
+      host.refresh();
+      return true;
+    },
+    page: () => {
+      const items: SectionItem[] = [];
+      if (error !== null) items.push({ kind: "note", text: error, tone: "error" });
+      const provider = providers.find((known) => known.instanceId === openId);
+      if (provider === undefined) {
+        if (loading) items.push({ kind: "note", text: "Reading providers…" });
+        else if (providers.length === 0) items.push({ kind: "note", text: "No providers." });
+        for (const entry of providers) {
+          items.push({
+            kind: "row",
+            id: `provider-${entry.instanceId}`,
+            label: entry.displayName ?? entry.instanceId,
+            value: entry.enabled === false ? "off" : "on",
+            tone: entry.enabled === false ? "dim" : "text",
+            run: () => {
+              openId = entry.instanceId;
+              host.refresh();
+              host.select("enabled");
+            },
+          });
+        }
+        return { title: "providers", items };
+      }
+      const instance = instanceOf(settings, provider.instanceId, provider.driver);
+      const config = object(instance.config);
+      const fields = manifestFields(provider);
+      items.push({ kind: "heading", text: provider.displayName ?? provider.instanceId });
+      items.push({
+        kind: "row",
+        id: "enabled",
+        label: "Enabled",
+        value: provider.enabled === false ? "off" : "on",
+        run: () =>
+          edit(provider, (current) => ({ ...current, enabled: provider.enabled === false })),
+      });
+      if (fields.length === 0) {
+        items.push({ kind: "note", text: "This provider declares no settings." });
+      }
+      for (const field of fields) {
+        items.push(fieldRow(provider, field, config));
+        if (field.description !== "") {
+          items.push({ kind: "note", indent: 2, text: field.description, tone: "dim" });
+        }
+      }
+      return { title: "providers", items };
+    },
+  };
+}
