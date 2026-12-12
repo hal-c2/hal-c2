@@ -359,12 +359,33 @@ defmodule HalC2.AgentSandboxTest do
       assert command =~ "ssh -F /dev/null "
       assert command =~ "BatchMode=yes"
       assert command =~ "StrictHostKeyChecking=accept-new"
-      assert command =~ "UserKnownHostsFile=/tmp/hal-c2-ssh-known_hosts #{home}/.ssh/known_hosts'"
+
+      assert command =~
+               ~r|UserKnownHostsFile="/tmp/hal-c2-ssh-known_hosts-[0-9a-f]{16}" "#{Regex.escape(home)}/\.ssh/known_hosts"'|
 
       {"GIT_SSH_COMMAND", mac} =
         List.keyfind(AgentSandbox.env(env, spec(:seatbelt)), "GIT_SSH_COMMAND", 0)
 
       assert mac =~ "ProxyCommand=/usr/bin/nc -X connect -x 127.0.0.1:51000 %h %p'"
+    end
+
+    test "keeps a home with a space in it, and learns keys apart from other sandboxes", %{
+      tmp_dir: dir
+    } do
+      home = Path.join(dir, "my home")
+      File.mkdir_p!(Path.join(home, ".ssh"))
+      File.write!(Path.join(home, ".ssh/known_hosts"), "")
+
+      learned = fn ->
+        {"GIT_SSH_COMMAND", command} =
+          List.keyfind(AgentSandbox.env([{"HOME", home}], spec(:seatbelt)), "GIT_SSH_COMMAND", 0)
+
+        assert command =~ ~s("#{home}/.ssh/known_hosts"')
+        [file] = Regex.run(~r{/tmp/hal-c2-ssh-known_hosts-\w+}, command)
+        file
+      end
+
+      refute learned.() == learned.()
     end
 
     test "is not offered where the sandbox has no SSH bridge" do
