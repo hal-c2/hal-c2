@@ -1108,17 +1108,15 @@ impl Space {
 
     pub fn select_page_at(&mut self, engine: &Engine, id: &str, block_id: &str) {
         let same_page = if self.file_shown && self.file_stream.borrow().has("page", id) {
-            let same = id == self.page_id
-                && self.deck_id.is_empty()
-                && self.awaited_file_page.is_empty();
+            let same =
+                id == self.page_id && self.deck_id.is_empty() && self.awaited_file_page.is_empty();
             if !same {
                 self.awaited_file_page.clear();
             }
             same
         } else if self.space_stream.borrow().has("page", id) {
-            let same = id == self.page_id
-                && self.deck_id.is_empty()
-                && self.file_space_id.is_empty();
+            let same =
+                id == self.page_id && self.deck_id.is_empty() && self.file_space_id.is_empty();
             if !same {
                 self.leave_file(engine);
             }
@@ -1143,7 +1141,9 @@ impl Space {
             let shown_has_copy = self.shown_stream().borrow().has_copy();
             let blocks = &self.blocks;
             self.reveal
-                .settle(&self.page_id, false, shown_has_copy, |b| blocks.index_of(b) >= 0);
+                .settle(&self.page_id, false, shown_has_copy, |b| {
+                    blocks.index_of(b) >= 0
+                });
             self.sync_singleton(engine);
             return;
         }

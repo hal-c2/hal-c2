@@ -2123,7 +2123,12 @@ fn register_rest(steps: &mut Steps) {
             let Some(block) = target else {
                 fail!("no block {:?} on {:?}", c[0], c[1]);
             };
-            given(world, "block.delete", json!({"blockId": text(&block["id"])})).map(|_| ())
+            given(
+                world,
+                "block.delete",
+                json!({"blockId": text(&block["id"])}),
+            )
+            .map(|_| ())
         },
     );
     steps.step(

@@ -397,7 +397,10 @@ fn a_page_read_that_failed_is_not_failed_while_it_is_asked_again() {
 
 #[derive(Clone, Debug)]
 enum RevealOp {
-    Request { page: usize, block: usize },
+    Request {
+        page: usize,
+        block: usize,
+    },
     Settle {
         page: usize,
         waiting_for_page: bool,
@@ -486,10 +489,10 @@ proptest! {
                             model_pending = None;
                             model_shown = None;
                         }
-                    } else if let Some((shown_p, _)) = model_shown {
-                        if shown_p != p {
-                            model_shown = None;
-                        }
+                    } else if let Some((shown_p, _)) = model_shown
+                        && shown_p != p
+                    {
+                        model_shown = None;
                     }
                     prop_assert_eq!(resolved_now, expected_resolved);
                 }
