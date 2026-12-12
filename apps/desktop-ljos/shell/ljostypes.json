@@ -7608,6 +7608,18 @@
               "constant": false,
               "group": false,
               "notify": "revertingChanged"
+            },
+            {
+              "name": "viewedPaths",
+              "type": "var",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "viewedPathsChanged"
             }
           ],
           "signals": [
@@ -7775,6 +7787,20 @@
                 }
               ],
               "returnType": "bool"
+            },
+            {
+              "name": "setViewed",
+              "parameters": [
+                {
+                  "name": "path",
+                  "type": "string"
+                },
+                {
+                  "name": "viewed",
+                  "type": "bool"
+                }
+              ],
+              "returnType": "void"
             },
             {
               "name": "requestRevert",
