@@ -76,9 +76,13 @@ const GONE: &str = "Diff no longer available. Refresh the comparison.";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Then {
     /// A turn's diff, or all changes: request `request`.
-    Turn { request: u64 },
+    Turn { request: u64, key: String },
     /// The checkout's diffs, `selection` the one shown.
-    Review { request: u64, selection: i32 },
+    Review {
+        request: u64,
+        selection: i32,
+        key: String,
+    },
     /// The revert to after `turn` of `thread`.
     Revert { turn: i32, thread: String },
     /// The checkout's refs, for the base picker.
@@ -133,6 +137,8 @@ pub enum Signal {
     Options,
     /// baseChoices, baseQuery, basesLoading.
     Bases,
+    /// viewedPaths.
+    Viewed,
 }
 
 /// What the properties show; [`Facts::signals`] compares two.
@@ -159,6 +165,7 @@ pub struct Facts {
     pub wrap: bool,
     /// The refs read, what is searched, whether they are being read.
     pub bases: (u64, String, bool),
+    pub viewed: Vec<String>,
 }
 
 impl Facts {
@@ -212,6 +219,7 @@ impl Facts {
             self.bases != before.bases || self.compared_head != before.compared_head,
             Signal::Bases,
         );
+        say(self.viewed != before.viewed, Signal::Viewed);
         signals
     }
 }
@@ -270,6 +278,9 @@ pub struct DiffTab {
     message: String,
     /// What `diff` shows (or is loading), so a repeat asks nothing.
     loaded: String,
+    /// The load key of what `diff` last showed whole: a failed reload of the
+    /// same selection keeps it on screen (a failed other selection does not).
+    shown_key: String,
     request: u64,
     pending_reveal: String,
     /// The selection's whole patch, and the one file of it shown.
@@ -278,6 +289,9 @@ pub struct DiffTab {
     file_total: usize,
     revert_turn: i32,
     reverting: bool,
+    /// Viewed files by [`DiffTab::viewed_key`], kept across threads and
+    /// selections.
+    viewed: HashMap<String, HashSet<String>>,
     effects: Vec<Effect>,
 }
 
@@ -318,6 +332,7 @@ impl Default for DiffTab {
             status: "idle",
             message: String::new(),
             loaded: String::new(),
+            shown_key: String::new(),
             request: 0,
             pending_reveal: String::new(),
             patch: String::new(),
@@ -325,6 +340,7 @@ impl Default for DiffTab {
             file_total: 0,
             revert_turn: 0,
             reverting: false,
+            viewed: HashMap::new(),
             effects: Vec::new(),
         }
     }
@@ -364,6 +380,7 @@ impl DiffTab {
             ignore_whitespace: self.ignore_whitespace(),
             wrap: self.wrap(),
             bases: (self.refs_read, self.base_query.clone(), self.bases_loading),
+            viewed: self.viewed_paths(),
         }
     }
 
@@ -399,6 +416,7 @@ impl DiffTab {
             self.focus.clear();
             self.file_total = 0;
             self.diff.clear();
+            self.shown_key.clear();
             self.compared_base.clear();
             self.compared_head.clear();
             self.truncated = false;
@@ -781,13 +799,14 @@ impl DiffTab {
             self.source_key.clear();
             self.file_total = 0;
             self.diff.clear();
+            self.shown_key.clear();
             return self.set_status("empty", "No completed turns yet.");
         }
         let key = self.load_key();
         if key == self.loaded {
             return;
         }
-        self.loaded = key;
+        self.loaded = key.clone();
         self.request += 1;
         let turn = self.shown_turn();
         let mut payload =
@@ -807,6 +826,7 @@ impl DiffTab {
             payload,
             then: Then::Turn {
                 request: self.request,
+                key,
             },
         });
     }
@@ -818,7 +838,7 @@ impl DiffTab {
         if key == self.loaded {
             return;
         }
-        self.loaded = key;
+        self.loaded = key.clone();
         self.request += 1;
         let mut payload = json!({"cwd": self.cwd, "ignoreWhitespace": self.ignore_whitespace()});
         if selection == BRANCH && !self.base_ref.is_empty() {
@@ -834,6 +854,7 @@ impl DiffTab {
             then: Then::Review {
                 request: self.request,
                 selection,
+                key,
             },
         });
     }
@@ -841,17 +862,18 @@ impl DiffTab {
     /// What the MC answered.
     pub fn answer(&mut self, then: Then, result: Result<Json, String>) {
         match then {
-            Then::Turn { request } | Then::Review { request, .. } if request != self.request => {}
-            Then::Turn { .. } | Then::Review { .. } => {
-                let result = match result {
-                    Ok(result) => result,
-                    Err(error) => return self.failed(&error),
-                };
+            Then::Turn { request, .. } | Then::Review { request, .. }
+                if request != self.request => {}
+            Then::Turn { ref key, .. } | Then::Review { ref key, .. } => {
                 let selection = match then {
                     Then::Review { selection, .. } => Some(selection),
                     _ => None,
                 };
-                self.listed(&result, selection);
+                let result = match result {
+                    Ok(result) => result,
+                    Err(error) => return self.failed(key, &error),
+                };
+                self.listed(key, &result, selection);
                 let reveal = std::mem::take(&mut self.pending_reveal);
                 if !reveal.is_empty() {
                     self.reveal_file(&reveal);
@@ -1117,24 +1139,31 @@ impl DiffTab {
         }
     }
 
-    fn failed(&mut self, error: &str) {
+    fn failed(&mut self, key: &str, error: &str) {
         // Asking again (reload, another turn) tries once more.
         self.loaded.clear();
+        let reason = if error.is_empty() {
+            COULD_NOT_LOAD
+        } else {
+            error
+        };
+        if self.diff.file_count() > 0 && key == self.shown_key {
+            // A diff seen before stays on screen, named as possibly out of date
+            // (the panel's stale banner reads `message` while ready).
+            self.set_status("ready", reason);
+            return;
+        }
         self.patch.clear();
         self.lazy = false;
         self.source_key.clear();
         self.file_total = 0;
         self.diff.clear();
-        let error = if error.is_empty() {
-            COULD_NOT_LOAD
-        } else {
-            error
-        };
-        self.set_status("error", error);
+        self.shown_key.clear();
+        self.set_status("error", reason);
     }
 
     /// A diff came: a turn's (`selection` none) or the checkout's.
-    fn listed(&mut self, result: &Json, selection: Option<i32>) {
+    fn listed(&mut self, load_key: &str, result: &Json, selection: Option<i32>) {
         let Some(selection) = selection else {
             let diff = result
                 .get("diff")
@@ -1149,10 +1178,18 @@ impl DiffTab {
             self.patch = diff.to_owned();
             self.lazy = false;
             self.source_key.clear();
+            if load_key != self.shown_key
+                && !self.patch.is_empty()
+                && self.patch == self.diff.patch()
+            {
+                self.diff.clear();
+            }
             self.present();
             if self.diff.file_count() == 0 {
+                self.shown_key.clear();
                 self.set_status("empty", why);
             } else {
+                load_key.clone_into(&mut self.shown_key);
                 self.set_status("ready", "");
             }
             return;
@@ -1182,8 +1219,13 @@ impl DiffTab {
             .unwrap_or_default();
         let diff = text(source, "diff");
         let hash = text(source, "diffHash");
+        let base = if selection == BRANCH {
+            self.base_ref.as_str()
+        } else {
+            ""
+        };
         let key = if found && !hash.is_empty() {
-            format!("{kind} {hash} {}", self.truncated)
+            format!("{kind} {base} {hash} {}", self.truncated)
         } else {
             String::new()
         };
@@ -1202,23 +1244,33 @@ impl DiffTab {
                 self.file_total = self.diff.file_count();
             } else {
                 self.patch = without_truncated_marker(diff);
+                if load_key != self.shown_key
+                    && !self.patch.is_empty()
+                    && self.patch == self.diff.patch()
+                {
+                    self.diff.clear();
+                }
             }
             self.present();
         }
         if self.diff.file_count() > 0 {
+            load_key.clone_into(&mut self.shown_key);
             self.set_status("ready", "");
-        } else if !found {
-            self.set_status("empty", NO_PATCH);
-        } else if selection == BRANCH && self.compared_base.is_empty() {
-            self.set_status("empty", "This branch has no base to compare against.");
-        } else if !diff.trim().is_empty() {
-            // Something came back, but no file of it can be shown.
-            self.set_status("empty", NO_PATCH);
-        } else if selection == BRANCH {
-            let why = format!("No changes against {}.", self.compared_base);
-            self.set_status("empty", &why);
         } else {
-            self.set_status("empty", "No uncommitted changes.");
+            self.shown_key.clear();
+            if !found {
+                self.set_status("empty", NO_PATCH);
+            } else if selection == BRANCH && self.compared_base.is_empty() {
+                self.set_status("empty", "This branch has no base to compare against.");
+            } else if !diff.trim().is_empty() {
+                // Something came back, but no file of it can be shown.
+                self.set_status("empty", NO_PATCH);
+            } else if selection == BRANCH {
+                let why = format!("No changes against {}.", self.compared_base);
+                self.set_status("empty", &why);
+            } else {
+                self.set_status("empty", "No uncommitted changes.");
+            }
         }
     }
 
@@ -1234,6 +1286,7 @@ impl DiffTab {
         self.file_total = self.diff.file_count();
         if self.focus.is_empty() {
             self.presented.clear();
+            self.apply_viewed();
             return;
         }
         // The focused file's part of the patch: from its header to the next
@@ -1252,6 +1305,69 @@ impl DiffTab {
             _ => self.focus.clear(),
         }
         self.presented.clone_from(&self.focus);
+        if self.focus.is_empty() {
+            self.apply_viewed();
+        }
+    }
+
+    /// The viewed files' key: the thread and the diff source shown (the
+    /// selection, and the branch's base), so each source remembers its own.
+    fn viewed_key(&self) -> String {
+        let selection = self.effective_selection();
+        let base = if selection == BRANCH {
+            self.base_ref.as_str()
+        } else {
+            ""
+        };
+        format!("{}:{} {selection} {base}", self.environment, self.thread)
+    }
+
+    /// The files of the selection shown that the user has marked viewed,
+    /// sorted by path.
+    pub fn viewed_paths(&self) -> Vec<String> {
+        let Some(viewed) = self.viewed.get(&self.viewed_key()) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<String> = viewed.iter().cloned().collect();
+        paths.sort();
+        paths
+    }
+
+    /// Collapses the shown selection's viewed files in the diff.
+    fn apply_viewed(&mut self) {
+        for path in self.viewed_paths() {
+            if let Some(file) = self.diff.file_of(&path) {
+                self.diff.set_expanded(file, false);
+            }
+        }
+    }
+
+    /// Marks `path` of the selection shown viewed or not: viewed collapses
+    /// it, not viewed expands it. A path the diff does not show changes
+    /// nothing.
+    pub fn set_viewed(&mut self, path: &str, viewed: bool) {
+        let Some(file) = self.diff.file_of(path) else {
+            return;
+        };
+        let key = self.viewed_key();
+        let already = self
+            .viewed
+            .get(&key)
+            .is_some_and(|paths| paths.contains(path));
+        if viewed == already {
+            // The mark is already so; its collapse follows it either way.
+            self.diff.set_expanded(file, !viewed);
+            return;
+        }
+        if viewed {
+            self.viewed.entry(key).or_default().insert(path.to_owned());
+        } else if let Some(paths) = self.viewed.get_mut(&key) {
+            paths.remove(path);
+            if paths.is_empty() {
+                self.viewed.remove(&key);
+            }
+        }
+        self.diff.set_expanded(file, !viewed);
     }
 
     /// Shows only `path`'s file of the selection; one the selection did not
@@ -1534,6 +1650,12 @@ pub struct ThreadDiff {
     revert_turn: i32,
     #[qml(readonly, notify)]
     reverting: bool,
+    /// The files of the selection shown the user has marked viewed,
+    /// remembered per thread and diff source for as long as the app runs. A
+    /// viewed file is collapsed; unmarking it expands it again (the panel's
+    /// Viewed box).
+    #[qml(readonly, notify)]
+    viewed_paths: Value,
     #[qml(skip)]
     inner: Rc<Inner>,
 }
@@ -1636,6 +1758,7 @@ impl ThreadDiff {
             can_revert: false,
             revert_turn: 0,
             reverting: false,
+            viewed_paths: Value::Undefined,
             inner: inner.clone(),
         };
         let obj = engine.create_native(tab, owner)?;
@@ -1645,6 +1768,7 @@ impl ThreadDiff {
         let facts = inner.rows.read(DiffTab::facts);
         write(engine, obj, &facts);
         write_bases(engine, obj, &inner);
+        write_viewed(engine, obj, &facts.viewed);
         // What QML writes goes through the tab, which may keep it as it
         // was (or trimmed).
         engine.connect_by_name(obj, "baseRefChanged", move |engine, _| {
@@ -1787,6 +1911,9 @@ impl ThreadDiff {
         if signals.contains(&Signal::Bases) {
             write_bases(engine, obj, &inner);
         }
+        if signals.contains(&Signal::Viewed) {
+            write_viewed(engine, obj, &after.viewed);
+        }
         let cx = Cx::new(engine, obj);
         let told = signals.iter().try_for_each(|signal| match signal {
             Signal::Turns => ThreadDiff::emit_turns_changed(&cx),
@@ -1796,7 +1923,7 @@ impl ThreadDiff {
             Signal::Focus => ThreadDiff::emit_focus_changed(&cx),
             Signal::Bases => ThreadDiff::emit_bases_changed(&cx),
             // The properties' own signals.
-            Signal::Selection | Signal::Status => Ok(()),
+            Signal::Selection | Signal::Status | Signal::Viewed => Ok(()),
         });
         warn(engine, told);
         for effect in effects {
@@ -1819,6 +1946,14 @@ fn warn(engine: &Engine, result: Result<(), EngineError>) {
             e.to_string(),
         );
     }
+}
+
+fn write_viewed(engine: &Engine, obj: ObjectId, viewed: &[String]) {
+    let paths: Vec<Json> = viewed.iter().map(|path| json!(path)).collect();
+    warn(
+        engine,
+        engine.set_internal(obj, ThreadDiff::VIEWED_PATHS, Json::Array(paths).to_value()),
+    );
 }
 
 /// Writes the base picker's properties.
@@ -2012,6 +2147,14 @@ impl ThreadDiff {
         let value = comment.to_value();
         warn(cx.engine, ThreadDiff::emit_comment_requested(cx, value));
         true
+    }
+
+    /// Marks `path` of the selection shown viewed or not: viewed collapses
+    /// it, not viewed expands it. A path the diff does not show changes
+    /// nothing.
+    #[qml(invokable)]
+    fn set_viewed(cx: &Cx, path: Atom, viewed: bool) {
+        ThreadDiff::update(cx.engine, cx.this, |t| t.set_viewed(&path, viewed));
     }
 
     /// Asks to revert to the checkpoint after `turn` (0: the turn shown, or

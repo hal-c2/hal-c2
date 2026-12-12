@@ -28,6 +28,7 @@ Item {
     property int focuses: 0
     property int reviews: 0
     property int reverts: 0
+    property int viewedChanges: 0
     property int revealed: -1
     property var comment: null
     readonly property string state: root.tab ? root.tab.status : "none"
@@ -35,6 +36,9 @@ Item {
     readonly property int shown: rows.count
     function choices() {
         return root.tab.choices.map(c => c.value + ":" + c.label).join("|");
+    }
+    function viewed() {
+        return (root.tab.viewedPaths || []).join("|");
     }
     function writeBase(base) {
         root.tab.baseRef = base;
@@ -62,6 +66,9 @@ Item {
         }
         function onRevertChanged() {
             root.reverts += 1;
+        }
+        function onViewedPathsChanged() {
+            root.viewedChanges += 1;
         }
         function onRevealRow(row) {
             root.revealed = row;
@@ -341,4 +348,63 @@ fn a_comment_a_reveal_and_a_revert() {
     assert!(uuid.is_match(id), "{id} is a v4 UUID");
     assert_eq!(read(&f.engine, f.tab, "reverting"), Value::Bool(false));
     assert_eq!(*f.toasts.borrow(), ["success: Reverted to turn 1.: "]);
+}
+
+#[test]
+fn viewed_paths_and_failed_reload_over_qml() {
+    let f = fixture();
+    f.show();
+    assert_eq!(
+        f.engine
+            .to_js_string(&call(&f.engine, f.root, "viewed", &[]))
+            .to_string(),
+        ""
+    );
+    let before_rows = f.count("shown");
+
+    // Marking a file viewed updates viewedPaths, fires viewedPathsChanged,
+    // and collapses the file (reducing visible rows).
+    call(
+        &f.engine,
+        f.tab,
+        "setViewed",
+        &[Value::from("a.txt"), Value::Bool(true)],
+    );
+    assert_eq!(f.count("viewedChanges"), 1.0);
+    assert_eq!(
+        f.engine
+            .to_js_string(&call(&f.engine, f.root, "viewed", &[]))
+            .to_string(),
+        "a.txt"
+    );
+    assert!(f.count("shown") < before_rows);
+
+    // Unmarking expands it back.
+    call(
+        &f.engine,
+        f.tab,
+        "setViewed",
+        &[Value::from("a.txt"), Value::Bool(false)],
+    );
+    assert_eq!(f.count("viewedChanges"), 2.0);
+    assert_eq!(
+        f.engine
+            .to_js_string(&call(&f.engine, f.root, "viewed", &[]))
+            .to_string(),
+        ""
+    );
+    assert_eq!(f.count("shown"), before_rows);
+
+    // Reloading and failing keeps the shown diff ready with the failure reason.
+    call(&f.engine, f.tab, "reload", &[]);
+    assert_eq!(text(&f.engine, f.root, "state"), "loading");
+    f.mc.answer(
+        &f.engine,
+        "orchestration.getTurnDiff",
+        Err("MC unreachable"),
+    );
+    assert_eq!(text(&f.engine, f.root, "state"), "ready");
+    assert_eq!(text(&f.engine, f.tab, "message"), "MC unreachable");
+    assert_eq!(f.count("files"), 2.0);
+    assert_eq!(f.count("shown"), before_rows);
 }
