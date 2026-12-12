@@ -10,7 +10,8 @@ defmodule HalC2.Settings do
   Watchers (client sockets) get `{:hal_c2_settings, mc, settings}` on every change,
   and `{:hal_c2_providers_changed, mc}` when something else changes the MC's
   provider list (`notify_providers/0`). The watchers outlive a crash of this server
-  (`HalC2.Heir`): the services watching watch once, in their own `init/1`.
+  and a restart of its supervisor (`HalC2.Heir`, the root heir first): the services
+  and sockets watching watch once, in their own `init/1`.
 
   Another process may edit the file too (`mix hal_c2.theme`), so it is checked every
   couple of seconds and a change is pushed to watchers like a `put/2`.
@@ -47,6 +48,10 @@ defmodule HalC2.Settings do
   # lands in the table the next run claims.
   @watchers __MODULE__.Watchers
   @heir __MODULE__.Heir
+  # The root heir first: it outlives a restart of `HalC2.Settings.Supervisor`, which
+  # takes `@heir`. Without it (tests, a run upgraded in place before its first restart)
+  # `@heir` holds the tables.
+  @heirs [HalC2.Heir, @heir]
 
   # The heir starts first, and a restart of it takes this server with it.
   def child_spec(_) do
@@ -70,7 +75,7 @@ defmodule HalC2.Settings do
   Whether a thread's agent is woken when a pull request it links has news
   (`pullRequestWakesEnabled`; on unless turned off). `HalC2.PullRequests.Wakes`
   reads it through `try_get/0` at every check, so a change applies at once and
-  the gap while this process restarts cannot read as on.
+  an MC without settings cannot read as on.
   """
   def pull_request_wakes?, do: settings()["pullRequestWakesEnabled"] != false
 
@@ -527,8 +532,9 @@ defmodule HalC2.Settings do
 
   @doc """
   `{:ok, {settings, version}}` as `get/0` gives, or `:unavailable` while the
-  settings cannot say: this process between restarts, its table gone with it.
-  One table read, so a caller that must not mistake that gap for the defaults
+  settings cannot say: no table, so no settings server and no heir holding the last
+  one's (between restarts the heir keeps the last settings published). One table
+  read, so a caller that must not mistake that for the defaults
   (`HalC2.PullRequests.Wakes`, whose switch defaults to on) fails closed
   instead of checking for the table and racing its going.
   """
@@ -574,9 +580,10 @@ defmodule HalC2.Settings do
     GenServer.cast(__MODULE__, {:unwatch, pid, ref})
   end
 
-  # Without `@watchers` (`Settings` and its heir both down, the supervisor
-  # restart of #2225) the subscription is dropped silently: `watch/2` still
-  # returns `:ok`, as every watcher's subscription is lost with the table.
+  # Without `@watchers` (no settings server and no heir: the MC stopping, or a test
+  # running Settings without the root heir and restarting its supervisor) the
+  # subscription is dropped silently: `watch/2` still returns `:ok`, as every
+  # watcher's subscription is lost with the table.
   defp put_watcher(pid, ref) do
     :ets.insert(@watchers, {{:sub, pid, ref}, true})
     :ok
@@ -703,14 +710,19 @@ defmodule HalC2.Settings do
 
     schedule_check()
 
-    :ets.new(__MODULE__, [:named_table, :protected, read_concurrency: true])
+    claimed = HalC2.Heir.claim(@heirs, [__MODULE__, @watchers])
+
+    # Readers kept the last run's settings through the gap; this run's replace them.
+    if __MODULE__ not in claimed,
+      do: :ets.new(__MODULE__, settings_table_options())
+
     publish(settings, 0, held)
 
     state = %{
       path: path,
       settings: settings,
       version: 0,
-      watchers: claim_watchers(),
+      watchers: claim_watchers(claimed),
       stamp: stamp(path),
       document_at: document_at,
       id: HalC2.Environment.id(),
@@ -737,9 +749,9 @@ defmodule HalC2.Settings do
   end
 
   # The watchers the last run kept (plus any added while it was down), each monitored
-  # by this one; none after a stop of the heir too.
-  defp claim_watchers do
-    case HalC2.Heir.claim(@heir, [@watchers]) do
+  # by this one; none when no heir held them (`claimed`, the tables `init/1` claimed).
+  defp claim_watchers(claimed) do
+    case claimed -- [__MODULE__] do
       [@watchers] ->
         rows = :ets.tab2list(@watchers)
 
@@ -781,7 +793,10 @@ defmodule HalC2.Settings do
   end
 
   defp new_watchers_table,
-    do: :ets.new(@watchers, [:named_table, :public] ++ HalC2.Heir.option(@heir))
+    do: :ets.new(@watchers, [:named_table, :public] ++ HalC2.Heir.option(@heirs))
+
+  defp settings_table_options,
+    do: [:named_table, :protected, read_concurrency: true] ++ HalC2.Heir.option(@heirs)
 
   # The records of what changed while this MC was not running, stamped at the time
   # their file changed. A document that cannot be read holds nothing to compare, and
@@ -1277,16 +1292,19 @@ defmodule HalC2.Settings do
   end
 
   # A settings process updated in place by a release upgrade does not run `init/1` again, so one
-  # from before shared settings takes up their records here, and one from before its
-  # watchers were kept in a table makes it.
+  # from before shared settings takes up their records here, one from before its
+  # watchers were kept in a table makes it, and one from before its settings were kept
+  # gives that table an heir.
   @impl true
   def code_change(_old, %{shared: _} = state, _extra) do
     :ets.insert(__MODULE__, {:held, state.held})
+    :ets.setopts(__MODULE__, HalC2.Heir.option(@heirs))
     {:ok, keep_watchers_table(state)}
   end
 
   def code_change(_old, state, _extra) do
     state = Map.merge(state, %{id: HalC2.Environment.id(), shared: read_shared(), held: false})
+    :ets.setopts(__MODULE__, HalC2.Heir.option(@heirs))
     {:ok, state |> keep_watchers_table() |> start_shared()}
   end
 
