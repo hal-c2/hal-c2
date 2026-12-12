@@ -868,6 +868,10 @@ defmodule HalC2.McpTest do
     assert pages.("abc", 20) == ["abc"]
     # An offset inside the emoji starts the page at it.
     assert HalC2.Mcp.Tools.text_page("a😀bc", 2, 2) == {"😀", true}
+    # A read's textOffset applies to every item, so it often lies past a short one.
+    assert HalC2.Mcp.Tools.text_page("hello", 5, 10) == {"", false}
+    assert HalC2.Mcp.Tools.text_page("hello", 99, 10) == {"", false}
+    assert HalC2.Mcp.Tools.text_page("hello", -3, 2) == {"he", true}
   end
 
   test "a refusal's reason is cut to 1000 characters, never through an emoji" do

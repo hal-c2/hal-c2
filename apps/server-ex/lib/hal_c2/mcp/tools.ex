@@ -1343,13 +1343,18 @@ defmodule HalC2.Mcp.Tools do
   text follows it. Characters, offsets included, count as JSON clients count them: in
   UTF-16 code units. A page never ends inside a surrogate pair: it ends before an emoji
   that would cross `max`, or holds that emoji whole when it would otherwise be empty
-  (Upstream #27273). An offset inside a pair starts the page at the pair.
+  (Upstream #27273). An offset inside a pair starts the page at the pair; one at or past
+  the end gives an empty last page, and a negative one starts at the beginning.
   """
   def text_page(text, offset, max) do
     units = :unicode.characters_to_binary(text, :utf8, {:utf16, :big})
     length = div(byte_size(units), 2)
-    start = min(offset, length)
-    start = if start > 0 and low_surrogate?(unit(units, start)), do: start - 1, else: start
+    start = offset |> max(0) |> min(length)
+
+    start =
+      if start > 0 and start < length and low_surrogate?(unit(units, start)),
+        do: start - 1,
+        else: start
 
     stop =
       cond do
