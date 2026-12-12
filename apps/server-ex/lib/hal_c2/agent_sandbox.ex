@@ -59,9 +59,6 @@ defmodule HalC2.AgentSandbox do
              bitbucket.org *.bitbucket.org codeberg.org
              github.com:22 gitlab.com:22 bitbucket.org:22 codeberg.org:22)
 
-  # Where ssh in the sandbox keeps the host keys it learns: the sandbox's own temp folder.
-  @known_hosts "/tmp/hal-c2-ssh-known_hosts"
-
   # The hosts each provider signs in and talks to. A multi-provider agent (OpenCode, Pi)
   # gets the common model APIs; others it is set up for go in the project's list.
   @common_apis ~w(api.openai.com api.anthropic.com generativelanguage.googleapis.com
@@ -218,7 +215,10 @@ defmodule HalC2.AgentSandbox do
   # git over SSH goes out through the proxy too, so it reaches the allowed hosts on
   # their SSH ports and nothing else. ssh never asks (an agent has no terminal to
   # answer on): a forge's key it has not seen is learned, one that differs from the
-  # user's own known_hosts is refused.
+  # user's own known_hosts is refused. The keys it learns go to a file of this launch's
+  # own: on bubblewrap /tmp is private anyway, but Seatbelt's is the machine's shared
+  # /private/tmp, where a fixed name would let one sandbox plant a forge's key for all.
+  # ssh splits UserKnownHostsFile on whitespace and honours double quotes.
   # No ssh config is read (`-F /dev/null`): the user's is hidden, and in bubblewrap's
   # user namespace the system's files are owned by nobody, which ssh refuses outright.
   defp git_ssh(spec, lookup) do
@@ -227,7 +227,13 @@ defmodule HalC2.AgentSandbox do
         []
 
       proxy ->
-        known = Enum.join([@known_hosts | List.wrap(ssh(lookup).known_hosts)], " ")
+        learned =
+          "/tmp/hal-c2-ssh-known_hosts-" <>
+            Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+        known =
+          [learned | List.wrap(ssh(lookup).known_hosts)]
+          |> Enum.map_join(" ", &~s("#{&1}"))
 
         command =
           Enum.join(
@@ -268,8 +274,8 @@ defmodule HalC2.AgentSandbox do
 
     %{
       agent: if(agent && socket?(agent), do: Path.expand(agent)),
-      # ssh splits the files it is given on whitespace.
-      known_hosts: if(File.regular?(known) and not (known =~ ~r/\s/), do: known)
+      # Quoted for ssh, which cannot take a double quote inside one.
+      known_hosts: if(File.regular?(known) and not String.contains?(known, ~s(")), do: known)
     }
   end
 
