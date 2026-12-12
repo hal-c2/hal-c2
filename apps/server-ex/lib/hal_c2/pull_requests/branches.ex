@@ -90,6 +90,11 @@ defmodule HalC2.PullRequests.Branches do
   With `fresh:` set, asks the branch alone rather than re-reading the repository's whole
   open list. Option `open_cwd:` lets the pooled read run from a different checkout (such
   as the project root) than the branch's own look-up.
+
+  Option `on_read:` is called with the whole open list when this call is the one that
+  read it, so a reader that acts on every pull request a read lists (rather than on the
+  branch's alone) does so once per read however many branches are polling. The match
+  then answers `read?` false: the caller's work on it is done.
   """
   def lookup_pooled(cwd, host, repository, branch, opts \\ []) do
     if opts[:fresh] in [nil, false] do
@@ -97,8 +102,11 @@ defmodule HalC2.PullRequests.Branches do
 
       case open_pull_requests(open_cwd, host, repository, opts) do
         {{:ok, %{pulls: pulls}}, read?} when is_list(pulls) ->
+          on_read = opts[:on_read]
+          if read? and on_read, do: on_read.(pulls)
+
           case open_pull(pulls, branch) do
-            %{} = pr -> {{:ok, pr}, read?}
+            %{} = pr -> {{:ok, pr}, read? and on_read == nil}
             nil -> lookup(cwd, branch, opts)
           end
 

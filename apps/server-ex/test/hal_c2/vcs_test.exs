@@ -515,6 +515,74 @@ defmodule HalC2.VcsTest do
     assert_receive {:sync_cast, {:request, _ref}}
   end
 
+  # The repository's open list is read once for every checkout polling it, so
+  # only one poll per cache window sees `read?`. That one revives every open
+  # pull request the list holds, whichever branch it heads.
+  test "a pooled read revives every linked pull request in the open list for all polling branches",
+       %{repo: repo, tmp_dir: dir} do
+    git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(HalC2.Shell)
+
+    test = self()
+    sync = spawn(fn -> sync_dummy(test) end)
+    Process.register(sync, HalC2.PullRequests.Sync)
+    on_exit(fn -> if Process.alive?(sync), do: Process.exit(sync, :kill) end)
+
+    open = fn number, branch ->
+      %{
+        "number" => number,
+        "state" => "open",
+        "headRef" => branch,
+        "crossRepository" => false,
+        "url" => "https://github.com/acme/app/pull/#{number}"
+      }
+    end
+
+    start_supervised!(
+      {HalC2.PullRequests.Branches,
+       fetch: fn _cwd, _branch -> {:ok, nil} end,
+       fetch_open: fn _cwd, _host, _repo ->
+         {:ok, %{pulls: [open.(12, "feature/y"), open.(13, "feature/z")], complete: true}}
+       end}
+    )
+
+    link = fn number, snapshot ->
+      %{
+        "host" => "github.com",
+        "repository" => "acme/app",
+        "number" => number,
+        "url" => "https://github.com/acme/app/pull/#{number}",
+        "source" => "manual",
+        "snapshot" => snapshot
+      }
+    end
+
+    HalC2.Shell.put_row(
+      "t1",
+      {"thread",
+       %{
+         "id" => "t1",
+         "pullRequests" => [
+           link.(12, %{"state" => "closed", "closedAt" => "2026-08-24T00:00:00Z"}),
+           link.(13, %{"state" => "open"})
+         ]
+       }}
+    )
+
+    :ok = HalC2.Shell.sync()
+
+    # The first poll reads the open list but heads none of its pull requests; it
+    # still revives the closed link the list shows open again.
+    assert Vcs.branch_pull_request(repo, "feature/x") == nil
+    assert_receive {:sync_cast, {:request, %{"number" => 12}}}
+    refute_receive {:sync_cast, _}, 100
+
+    # The next poll hits the held list and has nothing to add.
+    assert %{"number" => 12} = Vcs.branch_pull_request(repo, "feature/y")
+    refute_receive {:sync_cast, _}, 100
+  end
+
   test "branch status pools open pull requests across branches and falls back when absent",
        %{repo: repo, tmp_dir: dir} do
     git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))

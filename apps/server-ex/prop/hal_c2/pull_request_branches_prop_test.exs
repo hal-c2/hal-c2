@@ -133,7 +133,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def command(_state) do
     frequency([
       {4, {:call, __MODULE__, :lookup, [key(), fresh(), oneof([1, 1, 2, 3])]}},
-      {4, {:call, __MODULE__, :lookup_pooled, [oneof(@cwds), oneof(@branches), fresh()]}},
+      {4,
+       {:call, __MODULE__, :lookup_pooled, [oneof(@cwds), oneof(@branches), fresh(), boolean()]}},
       {2, {:call, __MODULE__, :answers, [branch_key(), oneof(@answers)]}},
       {2, {:call, __MODULE__, :answers, [@open, oneof(@open_answers)]}},
       {1, {:call, __MODULE__, :forget, [oneof([nil | @cwds])]}},
@@ -158,8 +159,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
     state
   end
 
-  def next_state(state, _result, {:call, _, :lookup_pooled, [cwd, branch, fresh?]}) do
-    {state, _, _} = step_pooled(state, cwd, branch, fresh?)
+  def next_state(state, _result, {:call, _, :lookup_pooled, [cwd, branch, fresh?, on_read?]}) do
+    {state, _, _, _} = step_pooled(state, cwd, branch, fresh?, on_read?)
     state
   end
 
@@ -196,28 +197,33 @@ defmodule HalC2.PullRequestBranchesPropTest do
     end
   end
 
-  defp step_pooled(state, cwd, branch, false) do
+  # `{state, answer, {open asked, branch asked}, pulls handed to on_read}`: the call
+  # that read the open list hands it whole to `on_read`, which then leaves the matched
+  # branch nothing to do (`read?` false); a branch that falls back keeps its own.
+  defp step_pooled(state, cwd, branch, false, on_read?) do
     {state, {open_answer, open_read?}, open_asked} = step_lookup(state, @open, false)
 
     case open_answer do
       {:ok, %{pulls: pulls}} when is_list(pulls) ->
+        notified = if on_read? and open_read?, do: pulls
+
         case Enum.find(pulls, &(&1["headRef"] == branch and &1["crossRepository"] != true)) do
           %{} = pr ->
-            {state, {{:ok, pr}, open_read?}, {open_asked, 0}}
+            {state, {{:ok, pr}, open_read? and not on_read?}, {open_asked, 0}, notified}
 
           nil ->
             {state, branch_result, branch_asked} = step_lookup(state, {cwd, branch}, false)
-            {state, branch_result, {open_asked, branch_asked}}
+            {state, branch_result, {open_asked, branch_asked}, notified}
         end
 
       error ->
-        {state, {error, open_read?}, {open_asked, 0}}
+        {state, {error, open_read?}, {open_asked, 0}, nil}
     end
   end
 
-  defp step_pooled(state, cwd, branch, fresh) do
+  defp step_pooled(state, cwd, branch, fresh, _on_read?) do
     {state, branch_result, branch_asked} = step_lookup(state, {cwd, branch}, fresh)
-    {state, branch_result, {0, branch_asked}}
+    {state, branch_result, {0, branch_asked}, nil}
   end
 
   defp held?(state, key, fresh) do
@@ -255,9 +261,15 @@ defmodule HalC2.PullRequestBranchesPropTest do
     asked == expected_asked and answers == List.duplicate(expected, n)
   end
 
-  def postcondition(state, {:call, _, :lookup_pooled, [cwd, branch, fresh?]}, {result, asked}) do
-    {_, expected, expected_asked} = step_pooled(state, cwd, branch, fresh?)
-    asked == expected_asked and result == expected
+  def postcondition(
+        state,
+        {:call, _, :lookup_pooled, [cwd, branch, fresh?, on_read?]},
+        {result, asked, notified}
+      ) do
+    {_, expected, expected_asked, expected_notified} =
+      step_pooled(state, cwd, branch, fresh?, on_read?)
+
+    asked == expected_asked and result == expected and notified == expected_notified
   end
 
   def postcondition(_state, {:call, _, :restart, []}, result), do: result == :ok
@@ -312,19 +324,31 @@ defmodule HalC2.PullRequestBranchesPropTest do
     {answers, asked}
   end
 
-  def lookup_pooled(cwd, branch, fresh) do
+  def lookup_pooled(cwd, branch, fresh, on_read?) do
     fresh =
       case fresh do
         {:since, ms} -> Branches.now() - ms
         fresh? -> fresh?
       end
 
-    task =
-      Task.async(fn -> Branches.lookup_pooled(cwd, "github.com", "o/r", branch, fresh: fresh) end)
+    test = self()
+
+    opts =
+      if on_read?, do: [fresh: fresh, on_read: &send(test, {:on_read, &1})], else: [fresh: fresh]
+
+    task = Task.async(fn -> Branches.lookup_pooled(cwd, "github.com", "o/r", branch, opts) end)
 
     {answer, asked} = collect_pooled(task, {0, 0})
     _ = :sys.get_state(Branches)
-    {answer, asked}
+
+    notified =
+      receive do
+        {:on_read, pulls} -> pulls
+      after
+        0 -> nil
+      end
+
+    {answer, asked, notified}
   end
 
   defp collect_pooled(%Task{ref: ref} = task, {open_asked, branch_asked}) do
