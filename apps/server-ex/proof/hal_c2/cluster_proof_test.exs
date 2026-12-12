@@ -156,7 +156,8 @@ defmodule HalC2.ClusterProofTest do
   end
 
   # One search per start refutes all five: a removal no admission came after is never
-  # undone, nor an admission after every removal; a change outranks everything its MC
+  # undone, nor an admission after every removal (an admission comes after a removal
+  # when it carries it; one stamped later that does not is concurrent, and loses); a change outranks everything its MC
   # had heard of; a non-member is never kept connected, nor sent the table.
   #
   # A version change keeps an MC connected, so every step after it interleaves with the
@@ -165,7 +166,16 @@ defmodule HalC2.ClusterProofTest do
   # MC says of itself, which the two-MC start and the agreement below cover. The
   # three-MC start's gossip timers fire in any order rather than in turn: every state
   # the turn reaches and more, in 596k states rather than 1.03M.
-  for init <- ["two(1, 1, 2, 1, 1, 1)", "three(1, 1, 1, 0, 0, 0)"] do
+  #
+  # Neither start has a stale admission outrank a removal: with one removal and one
+  # admission, the admitting MC heard of the only removal. The third start has two
+  # removals and two clock steps: b removes c and admits it again on its clock ahead of
+  # a's, while a, not having heard of either, removes c between the two. b's admission is
+  # stamped after a's removal but does not carry it, and a's removal wins (merge_entry/2
+  # counts only admissions carrying the newest removal). If merge kept the latest
+  # admission whatever removal it carried, a would hold c a member again. 14k states,
+  # under a second.
+  for init <- ["two(1, 1, 2, 1, 1, 1)", "three(1, 1, 1, 0, 0, 0)", "two(1, 2, 0, 0, 2, 0)"] do
     test "no change is undone or misordered, and no non-member kept or told, from #{init}",
          %{proof: proof} do
       refute_reachable(proof, unquote(init), "unsafe", [])
