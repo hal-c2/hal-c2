@@ -2251,6 +2251,7 @@ settings/providers-panel.feature: The registry step needs an agent or a manual s
 settings/providers-panel.feature: The signed-in account email stays hidden until asked
 settings/providers-panel.feature: This machine is listed first among environments
 settings/providers-panel.feature: Turning an instance off and on
+settings/providers-panel.feature: With nothing to show the panel says what is missing [no environment is connected, Connect an execution environment before configuring providers.]
 settings/resource-telemetry.feature: Processes are grouped by what they are for
 settings/saving-settings.feature: A change before the MC's settings are read is not saved
 settings/saving-settings.feature: A change is saved at the version the desktop read
