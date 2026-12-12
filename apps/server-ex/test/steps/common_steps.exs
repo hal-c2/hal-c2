@@ -102,8 +102,14 @@ defmodule HalC2.Steps.Common do
     %{context | mc: Mc.restart(context.mc), clients: %{}}
   end
 
+  # A scenario that gave the MC a launcher's environment (`HalC2.Test.Launch`) has it
+  # read the login shell as boot does; `context.booted` is what it then runs with.
   step "the MC starts", context do
-    %{context | mc: Mc.restart(context.mc), clients: %{}}
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+
+    if launch = context[:launch],
+      do: Map.put(context, :booted, HalC2.Test.Launch.boot(launch)),
+      else: context
   end
 
   # --- shared outcomes -----------------------------------------------------------------

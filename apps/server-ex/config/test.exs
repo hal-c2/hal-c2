@@ -3,6 +3,9 @@ import Config
 # Tests start the pieces they need under their own supervisors.
 config :hal_c2, start_mc: false, durable_programs: false
 
+# Tests never run the user's login shell (`HalC2.LoginShell`); steps start a fake one.
+config :hal_c2, login_shell: false
+
 # Tests never touch the host's real systemd user manager unless a test opts in
 # (with `@tag :systemd_scope`) or installs a fake runner (`HalC2.Test.FakeSystemd`).
 config :hal_c2, scope_runner: :disabled

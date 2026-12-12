@@ -493,9 +493,7 @@ defmodule HalC2.Mcp.Connectors do
   end
 
   defp load_key do
-    HalC2.Secrets.create(@key, :crypto.strong_rand_bytes(32))
-
-    case HalC2.Secrets.get(@key) do
+    case HalC2.Secrets.get_or_create(@key, fn -> :crypto.strong_rand_bytes(32) end) do
       <<_::binary-size(32)>> = key -> key
       _ -> :crypto.strong_rand_bytes(32)
     end

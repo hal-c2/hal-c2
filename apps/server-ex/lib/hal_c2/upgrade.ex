@@ -350,7 +350,7 @@ defmodule HalC2.Upgrade do
   @impl true
   def handle_continue(:outcome, state) do
     # A version installed while the service ran (`hal-c2 update`, answered no) runs now.
-    if System.get_env("HAL_C2_SERVICE") == "1", do: HalC2.Service.started(version())
+    if HalC2.Service.wrapped?(), do: HalC2.Service.started(version())
 
     with {:ok, text} <- File.read(outcome_path()),
          {:ok, %{"status" => "restarting"} = pending} <- JSON.decode(text) do
@@ -613,7 +613,7 @@ defmodule HalC2.Upgrade do
   # until it says yes nothing the next start reads has changed, so a refusal leaves
   # the MC as it was. Its launchers go in only then.
   defp restart({bundle, root}, target, outcome, result, why) do
-    with true <- System.get_env("HAL_C2_SERVICE") == "1" || :not_service,
+    with true <- HalC2.Service.wrapped?() || :not_service,
          :ok <- HalC2.Upgrade.Preflight.run(bundle, target),
          {:launchers, :ok} <- {:launchers, copy_bin(bundle, root)} do
       File.cp!(start_data(root), previous_start(root))

@@ -8,6 +8,8 @@ defmodule HalC2.Application do
     children =
       if Application.fetch_env!(:hal_c2, :start_mc) do
         :ok = HalC2.Desktop.configure()
+        # Before anything reads HOME or starts a program: what a launcher left out.
+        :ok = HalC2.LoginShell.install()
         :ok = lock_home()
         :ok = prepare_files()
         children()
@@ -182,12 +184,11 @@ defmodule HalC2.Application do
   @home_in_use 73
 
   # One MC per home (`HalC2.HomeLock`). A background service waits its turn, since
-  # its supervisor would only start it again; anything else stops at once. The release
-  # service's wrapper says so with HAL_C2_SERVICE, a unit run from a checkout with
-  # HAL_C2_WAIT_FOR_HOME (`HalC2.Service`).
+  # its supervisor would only start it again; anything else stops at once
+  # (`HalC2.Service.claim_launch/0`).
   defp lock_home do
+    wait = HalC2.Service.claim_launch().managed
     HalC2.Paths.mkdir_private!(HalC2.Paths.data_dir())
-    wait = "1" in [System.get_env("HAL_C2_SERVICE"), System.get_env("HAL_C2_WAIT_FOR_HOME")]
 
     case HalC2.HomeLock.acquire(wait: wait) do
       :ok ->
