@@ -533,7 +533,9 @@ defmodule HalC2.Subprocess.Durable do
 
   # A revocation a program dir refused, kept where the MC itself keeps its data: the MC
   # cannot run without writing there, so nothing short of that loses it. If even that
-  # fails, the program ends, so nothing is left to restore it to.
+  # fails, the program ends, so nothing is left to restore it to. Writes only the
+  # MC's fixed ledger file in its own data dir.
+  # sobelow_skip ["Traversal.FileModule"]
   defp unsaved(dir, tokens) do
     remember(dir, for(token <- tokens, do: {:unsaved, token}))
     # Led by a newline too, so a line a crash tore off mid-append ends there and takes
@@ -611,6 +613,8 @@ defmodule HalC2.Subprocess.Durable do
 
   # The ledger less `dir`'s lines for `tokens` (`:all` of them): they are on its own
   # disk now, or it is gone. A line that stays only keeps its token revoked.
+  # Reads only the MC's fixed ledger file in its own data dir.
+  # sobelow_skip ["Traversal.FileModule"]
   defp unledger(dir, tokens) do
     in_ledger(fn ->
       with {:ok, text} <- File.read(ledger()) do
@@ -628,9 +632,11 @@ defmodule HalC2.Subprocess.Durable do
     end)
   end
 
+  # Both clauses touch only the MC's fixed ledger file in its own data dir.
   # sobelow_skip ["Traversal.FileModule"]
   defp rewrite_ledger([]), do: File.rm(ledger())
 
+  # sobelow_skip ["Traversal.FileModule"]
   defp rewrite_ledger(entries) do
     tmp = ledger() <> ".tmp"
     lines = for {dir, token} <- entries, do: [Path.basename(dir), ?\s, token, ?\n]
