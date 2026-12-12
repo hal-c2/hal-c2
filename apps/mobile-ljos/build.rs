@@ -40,6 +40,7 @@ fn main() {
         eprintln!("{}\t{all}\t{}", f.compiled, f.key);
     }
     write_qml_files(&dirs, &out.join("qml_files.rs"));
+    embed_licenses(&out.join("third-party-licenses.json"));
     eprintln!("{compiled}\t{total}\tin {} files", files.len());
     for f in &files {
         for (expr, why) in &f.refused {
@@ -89,5 +90,18 @@ fn walk(root: &Path, dir: &Path, found: &mut Vec<(String, PathBuf)>) {
                 .collect::<Vec<_>>();
             found.push((key.join("/"), path));
         }
+    }
+}
+
+/// Copies the phone's third-party license manifest into `out`, for
+/// `include_str!` (`hal_c2_mobile::LICENSES`): the file
+/// `mise run mobile-ljos:licenses` writes, gitignored as desktop-ljos's is.
+/// Without it (a build that never ran the task) the copy is empty and the
+/// Licenses page says it could not load, rather than listing nothing.
+fn embed_licenses(out: &Path) {
+    let manifest = Path::new("licenses/third-party-licenses.json");
+    println!("cargo::rerun-if-changed={}", manifest.display());
+    if std::fs::copy(manifest, out).is_err() {
+        std::fs::write(out, "").unwrap_or_else(|e| panic!("{}: {e}", out.display()));
     }
 }

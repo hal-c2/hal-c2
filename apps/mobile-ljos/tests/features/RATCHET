@@ -520,6 +520,8 @@ mobile/terminal.feature: Too much terminal context is refused
 mobile/terminal.feature: Touching the terminal brings up the keyboard
 mobile/terminal.feature: Two quick pastes arrive one after the other
 providers/codex.feature: A plan Codex marked finished can still be implemented
+settings/licenses.feature: Each notice names its version, license and where it is used
+settings/licenses.feature: Opening an entry shows its full notice text
 settings/updates.feature: A desktop app's install that fails is shown and can be tried again
 settings/updates.feature: A dismissed update notice stays dismissed for that version
 settings/updates.feature: A machine that comes back after the wait ran out counts as updated
