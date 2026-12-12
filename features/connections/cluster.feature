@@ -588,8 +588,10 @@ Feature: Clustering one person's machines
   Scenario: Removing a saved environment keeps a cluster member the shell's own MC still lists
     Given the app's MC lists the cluster member "Studio" with two threads
     And "Studio" is also saved as an environment of its own, which spoke for it last
+    And the user has Studio's thread "t-plans" open
     When the user removes the saved environment "Studio"
     Then both of Studio's threads are still listed
+    And the open thread "t-plans" is followed through the app's MC
     When one of Studio's threads changes through the app's MC
     Then both of Studio's threads are still listed
 

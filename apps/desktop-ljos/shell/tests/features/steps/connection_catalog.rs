@@ -17,6 +17,7 @@ use std::sync::Arc;
 use hal_c2_mc::Phase;
 use hal_c2_mc::pairing::{Outcome as Paid, Pairing};
 use hal_c2_shell::controllers::saved_environments::SavedEnvironments;
+use hal_c2_shell::controllers::threads::ThreadStore;
 use hal_c2_shell::saved_environments::SavedEnvironment;
 use serde_json::{Map, Value, json};
 
@@ -302,6 +303,29 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| {
             world.with::<SavedEnvironments, _>(|c, engine| c.remove(engine, STUDIO))?;
             world.pump()
+        },
+    );
+    steps.step(
+        &format!("the user has Studio's thread {Q} open"),
+        |world, c, _| {
+            let key = format!("{STUDIO}:{}", c[0]);
+            world.with::<ThreadStore, _>(move |s, engine| s.open(engine, &key))?;
+            world.wait_for("the thread to be followed on Studio's link", |w| {
+                w.others.iter().any(|mc| {
+                    mc.name == "mc-studio" && !crate::steps::stream::followers(mc, &c[0]).is_empty()
+                })
+            })
+        },
+    );
+    // Its subscription was bound to the closed link: the timeline would go
+    // silent while the sidebar still lists the thread.
+    steps.step(
+        &format!("the open thread {Q} is followed through the app's MC"),
+        |world, c, _| {
+            let thread = c[0].clone();
+            world.wait_for("the app's MC to follow the open thread", |w| {
+                !crate::steps::stream::followers(&w.mc, &thread).is_empty()
+            })
         },
     );
     steps.step(

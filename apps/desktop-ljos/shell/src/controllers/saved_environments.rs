@@ -314,6 +314,10 @@ impl SavedEnvironments {
         if let Some(link) = link {
             link.mc.close();
         }
+        // What was held on its link moves to the one that serves it now,
+        // or back to the shell's own client: the store's borrow is over,
+        // and the route reads it.
+        self.mc.reroute();
     }
 
     /// A status from the link `generation` of `id`: a renewed credential is
@@ -432,8 +436,6 @@ impl SavedEnvironments {
     /// catalog's copy under the same id cannot delete it.
     pub fn drop_duplicate(&mut self, engine: &Engine, id: &str) {
         self.disconnect(engine, id, false);
-        // What was held on its link is the shell's own to hold now.
-        self.mc.reroute();
         self.blocked.remove(id);
         if let Some(catalog) = &mut self.catalog {
             catalog.forget(id);
