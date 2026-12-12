@@ -779,7 +779,7 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| {
             let last = world.part::<Automation>().last.clone();
             let waited = answer(world, &last)?;
-            let said = format!("did not match within {}ms", &c[0]);
+            let said = format!("did not match within {}ms", c[0]);
             expect!(
                 waited["ok"] == false && error_of(&waited).contains(&said),
                 "the wait was answered {waited}"
@@ -802,7 +802,7 @@ pub fn register(steps: &mut Steps) {
             let last = world.part::<Automation>().last.clone();
             let opened = answer(world, &last)?;
             let url = text(&opened["result"]["url"]);
-            let wanted = format!("http://localhost:{}/", &c[0]);
+            let wanted = format!("http://localhost:{}/", c[0]);
             expect!(
                 opened["ok"] == true && url == wanted,
                 "the open was answered {opened}"

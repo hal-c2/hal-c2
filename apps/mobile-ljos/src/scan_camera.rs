@@ -60,6 +60,11 @@ pub trait ScanCamera {
     /// the event loop, and never after stop. A camera that failed
     /// is still held until stop.
     fn start(&self, engine: &Engine, sink: Option<ObjectId>, on_frame: OnFrame, failed: OnFailed);
+    /// The preview's sink came (or went, `None`) while the camera runs:
+    /// the screen makes its preview after the camera has started,
+    /// so frames go to the new one from now on. A camera that feeds no
+    /// sink has nothing to do.
+    fn set_sink(&self, _engine: &Engine, _sink: Option<ObjectId>) {}
     /// Lets go of the camera; nothing when it was not started.
     fn stop(&self);
     /// The app's page in the system's settings, where access is

@@ -143,6 +143,15 @@ defmodule HalC2.Codex.Provider do
   defp check(id), do: :persistent_term.get(@status, %{})[id]
 
   @doc """
+  What the checks of every Codex instance last found: their results and model
+  lists. Two reads differ exactly when a check changed what clients are shown.
+  """
+  def checked do
+    ids = ["codex" | HalC2.Settings.instances_of("codex")]
+    {:persistent_term.get(@status, %{}), Map.new(ids, &{&1, listed_models(&1)})}
+  end
+
+  @doc """
   What instance `id`'s last check found, without starting a new one: `:ok`,
   `:failed`, or `:pending` when no check has finished this session. Text
   generation reads it so a writer that failed its check is not asked to write.

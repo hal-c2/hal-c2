@@ -183,7 +183,7 @@ pub(super) fn media_fixture(path: &str) -> Vec<u8> {
         // its name.
         const RATE: u32 = 8000;
         let mut wav = b"RIFF".to_vec();
-        let mut number = |wav: &mut Vec<u8>, value: u32, size: usize| {
+        let number = |wav: &mut Vec<u8>, value: u32, size: usize| {
             for byte in 0..size {
                 wav.push(((value >> (8 * byte)) & 0xFF) as u8);
             }

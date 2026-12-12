@@ -209,7 +209,7 @@ pub fn open_spaces(world: &mut World) -> Outcome {
     }
     expect_shown(world, "the Space view to follow the Spaces", |w| {
         with_space(w, |s, _| {
-            s.stream_live("index") && s.rows("spaces").len() > 0
+            s.stream_live("index") && !s.rows("spaces").is_empty()
         })
         .unwrap_or(false)
     })
