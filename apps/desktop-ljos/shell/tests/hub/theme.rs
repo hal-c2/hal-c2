@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use hal_c2_shell::Launch;
 use hal_c2_shell::commands::Commands;
@@ -1192,10 +1193,16 @@ fn the_themes_singleton_hides_the_editor_and_duplicates_the_standard_look() {
 // -- The shell theme file ------------------------------------------------------
 
 /// Waits for the watcher to see theme.json change, then reloads it as the
-/// shell's loop does.
+/// shell's loop does. One deadline bounds the wait, so a watcher that never
+/// wakes fails the test (the shell logs why it could not watch) instead of
+/// hanging it.
 fn delivered(hub: &Hub, woken: &mpsc::Receiver<()>, until: impl Fn(&Hub) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !until(hub) {
-        woken.recv().expect("the watcher wakes the shell");
+        let left = deadline.saturating_duration_since(Instant::now());
+        woken
+            .recv_timeout(left)
+            .expect("the watcher never woke the shell for theme.json changing");
         hal_c2_shell::theme::deliver(&hub.engine);
     }
 }

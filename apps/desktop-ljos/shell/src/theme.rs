@@ -325,7 +325,8 @@ pub fn install(engine: &Engine, config_dir: Option<PathBuf>) {
 
 /// Watches the directory theme.json is in (one level), so it is seen made,
 /// replaced (an editor's save), changed and removed. `None` when the
-/// directory cannot be watched, as when there is none yet.
+/// directory cannot be watched, as when there is none yet; the reason is
+/// logged, as a shell that never sees theme.json change is otherwise silent.
 fn watch(path: &std::path::Path, changes: &Arc<Changes>) -> Option<RecommendedWatcher> {
     let dir = path.parent()?;
     let name = path.file_name()?.to_owned();
@@ -338,8 +339,12 @@ fn watch(path: &std::path::Path, changes: &Arc<Changes>) -> Option<RecommendedWa
             changes.push();
         }
     })
+    .inspect_err(|error| eprintln!("[theme] cannot watch {}: {error}", dir.display()))
     .ok()?;
-    watcher.watch(dir, RecursiveMode::NonRecursive).ok()?;
+    watcher
+        .watch(dir, RecursiveMode::NonRecursive)
+        .inspect_err(|error| eprintln!("[theme] cannot watch {}: {error}", dir.display()))
+        .ok()?;
     Some(watcher)
 }
 
