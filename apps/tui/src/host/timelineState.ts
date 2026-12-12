@@ -639,7 +639,7 @@ function fileKind(file: Pick<FileAttachment, "name" | "mimeType">): string {
 
 const FILE_GLYPH = "▤";
 
-/** `▤ name · PDF · 2 MB`: what a sent file is called. */
+/** `▤ name · PDF · 2.0 MB`: what a sent file is called. */
 export function fileLabel(file: FileAttachment): string {
   return `${FILE_GLYPH} ${file.name} · ${fileKind(file)} · ${attachmentSize(file.sizeBytes)}`;
 }
