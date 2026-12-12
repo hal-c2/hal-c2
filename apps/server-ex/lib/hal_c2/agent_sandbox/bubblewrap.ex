@@ -10,7 +10,9 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   socat carries the proxy in: one listener on the sandbox's loopback forwards to the
   proxy's Unix socket, whose folder is bound in (so a durable agent finds the socket the
   next MC makes there), and another serves the MC's own port through the proxy, so the
-  agent's MCP connection to HAL-C2 works unchanged.
+  agent's MCP connection to HAL-C2 works unchanged. git's SSH goes out through the
+  first (`ssh_proxy/1`), signing with the user's SSH agent, whose socket alone is bound
+  in.
 
   No `--disable-userns`: Codex and Claude Code make their own sandboxes inside this one.
   """
@@ -42,6 +44,17 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   def proxy_port(%{mc_port: @proxy_port}), do: @proxy_port + 1
   def proxy_port(_spec), do: @proxy_port
 
+  @doc """
+  ssh's way out: socat speaks CONNECT to the proxy's bridge on the sandbox's loopback.
+  """
+  @impl true
+  def ssh_proxy(spec) do
+    case socat() do
+      {:ok, socat} -> "#{socat} - PROXY:127.0.0.1:%h:%p,proxyport=#{proxy_port(spec)}"
+      {:error, _} -> nil
+    end
+  end
+
   @impl true
   def wrap(argv, env, spec) do
     {:ok, bwrap} = HalC2.Bwrap.executable(@purpose)
@@ -56,16 +69,20 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   def arguments(argv, env, spec, socat \\ "socat") do
     lookup = AgentSandbox.lookup(env)
     home = HalC2.Paths.user_home()
+    ssh = AgentSandbox.ssh(lookup)
 
     rw =
       Enum.uniq(
-        [spec.workspace | spec.writable] ++ AgentSandbox.provider_dirs(spec.provider, lookup)
+        [spec.workspace | spec.writable] ++
+          AgentSandbox.provider_dirs(spec.provider, lookup) ++ List.wrap(ssh.agent)
       )
 
     # The rest of the system is already shown read-only, and binding over a path there
     # that is a symlink (`/bin` on a merged-usr system) fails.
     ro =
-      (spec.readable ++ Paths.for_launch(argv, lookup) ++ Paths.for_launch([socat], lookup))
+      (spec.readable ++
+         Paths.for_launch(argv, lookup) ++
+         Paths.for_launch([socat], lookup) ++ List.wrap(ssh.known_hosts))
       |> Enum.uniq()
       |> Enum.reject(&(&1 in rw))
       |> Enum.filter(fn path ->

@@ -45,6 +45,13 @@ defmodule HalC2.AgentSandbox.MicroVM do
   def proxy_port(%{mc_port: @proxy_port}), do: @proxy_port + 1
   def proxy_port(_spec), do: @proxy_port
 
+  @doc """
+  None yet: the guest has no SSH bridge to the proxy or the user's SSH agent, so git in
+  the microVM uses HTTPS remotes.
+  """
+  @impl true
+  def ssh_proxy(_spec), do: nil
+
   @impl true
   def wrap(argv, env, spec) do
     case request(argv, env, spec) do
