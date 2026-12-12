@@ -673,10 +673,10 @@ defmodule HalC2.Subprocess.Durable do
   # the ledger's included (unreadable, not yet loaded, or no memory running to hold
   # them), none now but the rest later, when they can.
   defp unrevoked(credentials, dir) do
-    gone = MapSet.new(remembered(dir, :unsaved) ++ remembered(dir, :revoked))
+    {state, gone} = revocations(dir)
     credentials = Enum.reject(credentials, &MapSet.member?(gone, elem(&1, 0)))
 
-    with :loaded <- ledger_state(),
+    with :loaded <- state,
          true <- File.exists?(Path.join(dir, "mcp")),
          {:ok, revoked} <- tombstones(dir) do
       {Enum.reject(credentials, &MapSet.member?(revoked, elem(&1, 0))), []}
@@ -691,9 +691,23 @@ defmodule HalC2.Subprocess.Durable do
   # Which start of this module's memory, if any, a runtime's last save was under.
   defp generation, do: :ets.whereis(@memory)
 
-  # `:loaded` once the memory holds every revocation the ledger does (`load_ledger/0`).
-  defp ledger_state do
-    if memory?() and :ets.member(@memory, :ledger), do: :loaded, else: :unknown
+  # The tokens revoked for `dir` that are not yet in its save, and `:loaded` when that is
+  # all of them (`load_ledger/0` marks the memory once it has read the ledger). Both come
+  # from one start of the memory, the mark first: a load finishing between the two reads
+  # cannot pass a partial set off as whole, and a memory gone meanwhile counts as unread.
+  defp revocations(dir) do
+    table = generation()
+    state = if :ets.member(table, :ledger), do: :loaded, else: :unknown
+
+    gone =
+      for {_dir, {kind, token}} <- :ets.lookup(table, dir),
+          kind in [:unsaved, :revoked],
+          into: MapSet.new(),
+          do: token
+
+    {state, gone}
+  rescue
+    ArgumentError -> {:unknown, MapSet.new()}
   end
 
   defp remembered(dir, kind) do
