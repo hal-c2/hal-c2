@@ -459,8 +459,8 @@ defmodule HalC2.Flows.Run do
   # Where a parked run wakes, on any message. Whatever woke it is read and let go
   # before it looks, so word that comes as it looks wakes it again: a decision on its
   # proposal (`nudge/2`), or the `:DOWN` of the lock's holder it waits for. It walks on
-  # once that came, ending its process with `{:shutdown, {:ran, run, answer}}` for its
-  # Live, and parks again otherwise. A run that ended meanwhile (cancelled) just ends.
+  # once that came, ending its process with `{:shutdown, {:ran, {run, answer}}}` for
+  # its Live, and parks again otherwise. A run that ended meanwhile (cancelled) just ends.
   def parked(flow_id, run_id, wait) do
     woken = drain(wait, false)
 
