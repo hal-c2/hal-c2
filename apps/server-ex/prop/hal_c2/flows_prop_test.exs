@@ -356,7 +356,8 @@ defmodule HalC2.FlowsPropTest do
                    {3, :let_go},
                    {1, :crash},
                    {1, :kill},
-                   {1, :restart}
+                   {1, :restart},
+                   {1, :upgrade}
                  ])
                )
              ) do
@@ -531,6 +532,27 @@ defmodule HalC2.FlowsPropTest do
       |> end_runs(going(model), :any)
 
     {model, broke ++ if(live(flow_id), do: [], else: [:flow_not_started_again])}
+  end
+
+  # An upgrade in place, as the release handler does it: the flow's stream and the
+  # supervisor suspended, the supervisor's code changed, and both resumed. Nothing ends.
+  defp crash_step(:upgrade, model, flow_id, _sources) do
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+    supervisor = Process.whereis(HalC2.Flows.Supervisor)
+    :ok = :sys.suspend(stream)
+    :ok = :sys.suspend(supervisor)
+
+    changed =
+      try do
+        :sys.change_code(supervisor, HalC2.Flows.Supervisor, :old, [], @wait)
+      catch
+        :exit, reason -> {:exit, reason}
+      after
+        :sys.resume(supervisor)
+        :sys.resume(stream)
+      end
+
+    {model, if(changed == :ok, do: [], else: [{:upgrade_failed, changed}])}
   end
 
   defp start_run(model, run_id, broke) do
