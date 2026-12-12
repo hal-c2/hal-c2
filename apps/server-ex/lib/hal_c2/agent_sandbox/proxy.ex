@@ -7,7 +7,9 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   On Linux a listener is a Unix socket `s` in a folder of its own, which the sandbox
   binds in (`HalC2.AgentSandbox.Bubblewrap`); on macOS a loopback TCP port. The folder
-  keeps the allowlist (`hosts`). A durable agent (`HalC2.Subprocess.Durable`) records
+  keeps the allowlist (`hosts`) and, for a thread's agents, the thread (`thread`): a
+  thread's agents go out through a listener of their own, so a connection the allowlist
+  turns away is told to that thread (`HalC2.AgentSandbox.Refusals`). A durable agent (`HalC2.Subprocess.Durable`) records
   the folder it goes out through in its own (`used_by/2`), and a new MC listens again
   on the folders those name, so an agent that outlived the MC keeps its way out, and
   removes the rest.
@@ -41,11 +43,12 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   @doc """
   The listener for `hosts` (patterns `host`, `*.domain`, each with an optional `:port`;
-  443 when none), opened if it is not yet.
+  443 when none), opened if it is not yet. With `thread_id` the listener is that
+  thread's own, and the hosts it refuses are shown in the thread.
   """
-  @spec listen([String.t()]) :: {:ok, endpoint} | {:error, String.t()}
-  def listen(hosts) do
-    GenServer.call(__MODULE__, {:listen, hosts |> Enum.uniq() |> Enum.sort()})
+  @spec listen([String.t()], String.t() | nil) :: {:ok, endpoint} | {:error, String.t()}
+  def listen(hosts, thread_id \\ nil) do
+    GenServer.call(__MODULE__, {:listen, hosts |> Enum.uniq() |> Enum.sort(), thread_id})
   catch
     :exit, reason ->
       {:error, "The agent sandbox's egress proxy is not running (#{inspect(reason)})."}
@@ -99,15 +102,20 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   @doc """
   Records in `durable_dir`, a durable program's folder, that it goes out through the
-  listener of `hosts`, so the next MC listens there again for it.
+  listener of `hosts` (`thread_id`'s own, when given), so the next MC listens there
+  again for it.
   """
-  @spec used_by(String.t(), [String.t()]) :: :ok | {:error, File.posix()}
+  @spec used_by(String.t(), [String.t()], String.t() | nil) :: :ok | {:error, File.posix()}
   # `durable_dir` is a durable program's own folder; the file name is fixed.
   # sobelow_skip ["Traversal.FileModule"]
-  def used_by(durable_dir, hosts), do: File.write(Path.join(durable_dir, @egress), folder(hosts))
+  def used_by(durable_dir, hosts, thread_id \\ nil),
+    do: File.write(Path.join(durable_dir, @egress), folder(hosts, thread_id))
 
-  # The name of the listener folder of `hosts`.
-  defp folder(hosts), do: hash(hosts |> Enum.uniq() |> Enum.sort() |> Enum.join("\n"), 12)
+  # The name of the listener folder of `hosts`, a thread's own apart from the shared one.
+  defp folder(hosts, thread_id) do
+    list = hosts |> Enum.uniq() |> Enum.sort() |> Enum.join("\n")
+    hash(if(thread_id, do: "thread " <> thread_id <> "\n" <> list, else: list), 12)
+  end
 
   @doc "The folder the listeners live in."
   @spec base_dir() :: String.t()
@@ -120,7 +128,7 @@ defmodule HalC2.AgentSandbox.Proxy do
   end
 
   @impl true
-  # Only folders under `base_dir/0`, and their fixed `hosts` file.
+  # Only folders under `base_dir/0`, and their fixed `hosts` and `thread` files.
   # sobelow_skip ["Traversal.FileModule"]
   def init(_opts) do
     Process.flag(:trap_exit, true)
@@ -141,9 +149,16 @@ defmodule HalC2.AgentSandbox.Proxy do
       |> Enum.reduce(state, fn dir, state ->
         file = Path.join(dir, "hosts")
 
+        thread_id =
+          case File.read(Path.join(dir, "thread")) do
+            {:ok, id} when id != "" -> String.trim(id)
+            _ -> nil
+          end
+
         with true <- MapSet.member?(used, Path.basename(dir)),
              {:ok, text} <- File.read(file),
-             {:ok, state, _endpoint} <- open(state, String.split(text, "\n", trim: true)) do
+             {:ok, state, _endpoint} <-
+               open(state, String.split(text, "\n", trim: true), thread_id) do
           state
         else
           false ->
@@ -176,8 +191,11 @@ defmodule HalC2.AgentSandbox.Proxy do
   end
 
   @impl true
-  def handle_call({:listen, hosts}, _from, state) do
-    case open(state, hosts) do
+  def handle_call({:listen, hosts}, from, state),
+    do: handle_call({:listen, hosts, nil}, from, state)
+
+  def handle_call({:listen, hosts, thread_id}, _from, state) do
+    case open(state, hosts, thread_id) do
       {:ok, state, endpoint} -> {:reply, {:ok, endpoint}, state}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -191,7 +209,7 @@ defmodule HalC2.AgentSandbox.Proxy do
         Logger.warning("agent sandbox: a proxy listener stopped (#{inspect(reason)}); again")
         state = %{state | listeners: Map.delete(state.listeners, key)}
 
-        case open(state, listener.hosts) do
+        case open(state, listener.hosts, Map.get(listener, :thread)) do
           {:ok, state, _endpoint} ->
             {:noreply, state}
 
@@ -209,25 +227,36 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   # The folder is `base_dir/0` joined with a hash of the allowlist.
   # sobelow_skip ["Traversal.FileModule"]
-  defp open(state, hosts) do
-    key = folder(hosts)
+  defp open(state, hosts, thread_id) do
+    key = folder(hosts, thread_id)
 
     case state.listeners do
       # Its acceptor may have ended with its exit not yet seen here.
       %{^key => %{endpoint: endpoint, acceptor: acceptor}} ->
         if Process.alive?(acceptor),
           do: {:ok, state, endpoint},
-          else: open(%{state | listeners: Map.delete(state.listeners, key)}, hosts)
+          else: open(%{state | listeners: Map.delete(state.listeners, key)}, hosts, thread_id)
 
       _ ->
         dir = Path.join(state.base, key)
 
         with :ok <- mkdir(dir),
              :ok <- File.write(Path.join(dir, "hosts"), Enum.join(hosts, "\n") <> "\n"),
+             :ok <- if(thread_id, do: File.write(Path.join(dir, "thread"), thread_id), else: :ok),
              {:ok, socket, endpoint} <- bind(dir) do
-          acceptor = HalC2.Pump.spawn_link(__MODULE__, {:accept, socket, hosts})
+          # A thread's listener refuses on its behalf (`through/4`).
+          policy = if thread_id, do: %{hosts: hosts, thread: thread_id}, else: hosts
+          acceptor = HalC2.Pump.spawn_link(__MODULE__, {:accept, socket, policy})
           :ok = :gen_tcp.controlling_process(socket, acceptor)
-          listener = %{endpoint: endpoint, socket: socket, acceptor: acceptor, hosts: hosts}
+
+          listener = %{
+            endpoint: endpoint,
+            socket: socket,
+            acceptor: acceptor,
+            hosts: hosts,
+            thread: thread_id
+          }
+
           {:ok, put_in(state.listeners[key], listener), endpoint}
         else
           {:error, reason} when is_binary(reason) ->
@@ -306,7 +335,8 @@ defmodule HalC2.AgentSandbox.Proxy do
   # acceptor (`{:accept, ...}`) hands each connection to a process of its own, which
   # reads the CONNECT head (`{:head, ...}`), connects (`{:connect, ...}`) and relays
   # (`{:relay, ...}`) until either side closes. A connection's socket closes with its
-  # process, whichever way that ends.
+  # process, whichever way that ends. What a listener lets through (`hosts` below) is its
+  # allowlist, or `%{hosts: allowlist, thread: thread_id}` for a thread's own listener.
   @doc false
   def step({:accept, listener, _hosts} = state, :start),
     do: {:call, {:gen_tcp, :accept, [listener]}, state}
@@ -344,6 +374,9 @@ defmodule HalC2.AgentSandbox.Proxy do
     do: head(client, hosts, acc <> data)
 
   def step({:head, client, _hosts, _acc}, {:called, _error}), do: close([client])
+
+  # A refusal told to its thread (`HalC2.AgentSandbox.Refusals.record/3`).
+  def step(:refused, {:called, _result}), do: {:done, :ok}
 
   def step({:connect, client, _host, _port, rest}, {:called, {:ok, upstream}}) do
     :ok = :gen_tcp.send(client, "HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -393,7 +426,13 @@ defmodule HalC2.AgentSandbox.Proxy do
     end
   end
 
-  defp through(client, hosts, head, rest) do
+  defp through(client, policy, head, rest) do
+    {hosts, thread_id} =
+      case policy do
+        %{hosts: hosts, thread: thread_id} -> {hosts, thread_id}
+        hosts -> {hosts, nil}
+      end
+
     case target(head) do
       {:ok, host, port} ->
         if allowed?(hosts, host, port) do
@@ -409,6 +448,13 @@ defmodule HalC2.AgentSandbox.Proxy do
           )
 
           close([client])
+
+          # Only a refusal by the allowlist is the thread's to see; one that could not be
+          # reached is the agent's own error.
+          if thread_id,
+            do:
+              {:call, {HalC2.AgentSandbox.Refusals, :record, [thread_id, host, port]}, :refused},
+            else: {:done, :ok}
         end
 
       {:error, :not_connect} ->

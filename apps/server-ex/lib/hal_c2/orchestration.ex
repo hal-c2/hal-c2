@@ -461,6 +461,15 @@ defmodule HalC2.Orchestration do
   # stops the subagents still working on what the thread delegated, from any turn, even
   # when nothing on the thread itself is left to stop. Any other interrupt (an agent's
   # `hal_c2_thread_interrupt`, a scheduled prompt's clean-up, a move) leaves them working.
+  # The Allow of a host the agent sandbox refused (`HalC2.AgentSandbox.Refusals`): the
+  # project's allowed hosts gain it, from the thread's next turn.
+  def dispatch(
+        %{"type" => "sandbox-host.allow", "threadId" => thread_id, "itemId" => item_id} = _command
+      ) do
+    with :ok <- HalC2.AgentSandbox.Refusals.allow(thread_id, item_id),
+         do: {:ok, %{"sequence" => sequence(thread_id)}}
+  end
+
   def dispatch(%{"type" => "run.interrupt", "threadId" => thread_id} = command) do
     with :ok <- interrupt_policy(thread_id, command["runId"]) do
       limited? =

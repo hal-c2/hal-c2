@@ -3571,6 +3571,15 @@ impl Timeline {
                 if self.offers_stop(item) {
                     entry.insert("interrupt".into(), Json::from(text(item, "runId")));
                 }
+                // A host the agent sandbox refused, until the user allows it
+                // (HalC2.AgentSandbox.Refusals).
+                let allows = item
+                    .get("actions")
+                    .and_then(Json::as_array)
+                    .is_some_and(|actions| actions.iter().any(|a| a == "allowHost"));
+                if allows && item.get("allowed").and_then(Json::as_bool) != Some(true) {
+                    entry.insert("allowHost".into(), Json::from(text(item, "sandboxHost")));
+                }
             }
             _ => label = kind.to_owned(),
         }

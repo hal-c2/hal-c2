@@ -225,6 +225,27 @@ impl Composer {
         true
     }
 
+    /// A refused-host notice's Allow (`item_id`): the thread's MC adds the
+    /// host to the project's allowed hosts, from the thread's next turn.
+    pub(super) fn allow_sandbox_host(&mut self, engine: &Engine, item_id: &str) -> bool {
+        let Some(thread) = thread_of(engine, &self.thread) else {
+            return false;
+        };
+        if item_id.is_empty() {
+            return true;
+        }
+        self.mc.dispatch_command(
+            &thread.environment_id,
+            json!({"type": "sandbox-host.allow", "threadId": thread.id, "itemId": item_id}),
+            back(&self.me, |_, engine, result| {
+                if let Err(error) = result {
+                    toast_error(engine, "Failed to allow the host.", &error.message);
+                }
+            }),
+        );
+        true
+    }
+
     /// A send from the composer: the brick's text (else the draft's), with
     /// the draft's images, model and modes. During a turn it follows the
     /// follow-up setting (`followUpBehavior`, steer by default), the

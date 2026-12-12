@@ -103,7 +103,9 @@ defmodule HalC2.Subprocess do
     env = HalC2.AgentSandbox.env(Enum.to_list(opts[:env] || []), spec)
 
     cmd = fn dir ->
-      if dir, do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts)
+      if dir,
+        do: :ok = HalC2.AgentSandbox.Proxy.used_by(dir, spec.hosts, Map.get(spec, :thread_id))
+
       spec.driver.wrap(if(is_function(cmd, 1), do: cmd.(dir), else: cmd), env, spec)
     end
 

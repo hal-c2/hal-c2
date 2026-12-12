@@ -1,16 +1,18 @@
 defmodule HalC2.AgentSandboxProxyPropTest do
   @moduledoc """
   The agent sandbox's egress proxy (`HalC2.AgentSandbox.Proxy`) as a state machine:
-  allowlists are listened on, connections come in through their listeners and ask to
-  reach hosts, the thread sessions' sandboxes are recorded, and the proxy restarts (as
+  allowlists are listened on, shared or for one thread (whose listener records the
+  hosts it refuses in that thread, #1997), connections come in through their listeners
+  and ask to reach hosts, the thread sessions' sandboxes are recorded, and the proxy restarts (as
   it does when the MC does, with the agents that outlived it still connected to its
   sockets). Durable agents start through a listener and end, and a listener's
   acceptor fails.
 
   After every step:
 
-  - one allowlist has one listener: listening again on it, before or after a restart,
-    gives the same endpoint, so a durable agent finds its way out where it left it;
+  - one allowlist has one listener per thread, and one shared: listening again on it,
+    before or after a restart, gives the same endpoint, so a durable agent finds its
+    way out where it left it, and no two of them share an endpoint;
   - every allowlist listened on is listened on still, until a restart: then those a
     durable agent goes out through still are, and the folders of the rest are gone;
   - an acceptor failing leaves the proxy, its sessions and the other listeners as
@@ -56,9 +58,9 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   # -- The model -----------------------------------------------------------------
   #
-  # `listeners`: allowlist (a sorted list of patterns) => the endpoint it was first
-  # given; `sessions`: thread => the key last recorded; `durables`: the durable
-  # agents' folders => the allowlist each goes out through.
+  # `listeners`: {allowlist (a sorted list of patterns), thread or nil} => the endpoint
+  # it was first given; `sessions`: thread => the key last recorded; `durables`: the
+  # durable agents' folders => the listener each goes out through.
 
   def initial_state, do: %{listeners: %{}, sessions: %{}, durables: %{}}
 
@@ -67,7 +69,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
     frequency(
       [
-        {4, {:call, __MODULE__, :listen, [allowlist()]}},
+        {4, {:call, __MODULE__, :listen, [{allowlist(), oneof([nil | @threads])}]}},
         {2, {:call, __MODULE__, :put_session, [oneof(@threads), oneof(["k1", "k2", :off])]}},
         {2, {:call, __MODULE__, :session, [oneof(@threads)]}},
         {1, {:call, __MODULE__, :restart, []}}
@@ -122,14 +124,14 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   def next_state(state, _result, _call), do: state
 
-  def postcondition(state, {:call, _, :listen, [allowlist]}, result) do
+  def postcondition(state, {:call, _, :listen, [key]}, result) do
     case state.listeners do
-      %{^allowlist => endpoint} -> result == endpoint
-      _ -> match?({:ok, %{socket: _}}, result)
+      %{^key => endpoint} -> result == endpoint
+      _ -> match?({:ok, %{socket: _}}, result) and result not in Map.values(state.listeners)
     end
   end
 
-  def postcondition(state, {:call, _, :connect, [allowlist, target]}, status) do
+  def postcondition(state, {:call, _, :connect, [{allowlist, _thread}, target]}, status) do
     allowed? = allowed?(allowlist, target)
 
     cond do
@@ -171,20 +173,22 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   # -- The commands -----------------------------------------------------------------
 
-  def listen(allowlist), do: Proxy.listen(Enum.map(allowlist, &pattern/1))
+  # A refusal on a thread's listener goes to `HalC2.AgentSandbox.Refusals`, which with no
+  # thread streams running here records nothing: what the listener answers is the same.
+  def listen({allowlist, thread}), do: Proxy.listen(Enum.map(allowlist, &pattern/1), thread)
 
   def put_session(thread, key), do: Proxy.put_session(thread, key)
   def session(thread), do: Proxy.session(thread)
   def restart, do: HalC2.Prop.restart_service(Proxy)
 
-  # A durable agent's folder, recording the listener of `allowlist` as a sandboxed
-  # launch does.
-  def launch_durable(allowlist) do
+  # A durable agent's folder, recording the listener of `allowlist` (and its thread) as
+  # a sandboxed launch does.
+  def launch_durable({allowlist, thread}) do
     dir =
       Path.join(HalC2.Subprocess.Durable.root(), "d#{System.unique_integer([:positive])}")
 
     File.mkdir_p!(dir)
-    :ok = Proxy.used_by(dir, Enum.map(allowlist, &pattern/1))
+    :ok = Proxy.used_by(dir, Enum.map(allowlist, &pattern/1), thread)
     dir
   end
 
@@ -195,8 +199,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   # Ends the acceptor of `allowlist`'s listener as an accept error would: whether the
   # proxy is the same process after.
-  def fail_acceptor(allowlist) do
-    {:ok, endpoint} = Proxy.listen(Enum.map(allowlist, &pattern/1))
+  def fail_acceptor(key) do
+    {:ok, endpoint} = listen(key)
     proxy = Process.whereis(Proxy)
 
     %{acceptor: acceptor} =
@@ -211,8 +215,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   # Asks the listener of `allowlist` for `target`: the status it answers, and with a
   # 200 what the host then says.
-  def connect(allowlist, target) do
-    {:ok, %{socket: path}} = Proxy.listen(Enum.map(allowlist, &pattern/1))
+  def connect(key, target) do
+    {:ok, %{socket: path}} = listen(key)
 
     {:ok, socket} =
       :gen_tcp.connect({:local, path}, 0, [:binary, active: false, packet: :raw], 5_000)
