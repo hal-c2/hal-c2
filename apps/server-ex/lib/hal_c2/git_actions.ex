@@ -746,18 +746,27 @@ defmodule HalC2.GitActions do
   # both finds its open pull request either way. Creating still uses
   # the push repository, as `fork_repository/4` tells it.
   defp published_repositories(cwd, branch, pushed?) do
-    case published_remote(cwd, branch, pushed?) do
-      remote when is_binary(remote) ->
-        push = repository_at(push_url(cwd, remote))
-        fetch = repository_at(remote_url(cwd, remote))
-
-        if !pushed? && push && fetch && !same_repository?(push, fetch),
-          do: [push, fetch],
-          else: Enum.reject([push], &is_nil/1)
-
-      _ ->
-        []
+    case published_urls(cwd, branch, pushed?) do
+      {push_url, fetch_url} -> repositories_at(push_url, fetch_url, pushed?)
+      nil -> []
     end
+  end
+
+  # The published remote's push and fetch URLs, or nil when the branch has none.
+  defp published_urls(cwd, branch, pushed?) do
+    case published_remote(cwd, branch, pushed?) do
+      remote when is_binary(remote) -> {push_url(cwd, remote), remote_url(cwd, remote)}
+      _ -> nil
+    end
+  end
+
+  defp repositories_at(push_url, fetch_url, pushed?) do
+    push = repository_at(push_url)
+    fetch = repository_at(fetch_url)
+
+    if !pushed? && push && fetch && !same_repository?(push, fetch),
+      do: [push, fetch],
+      else: Enum.reject([push], &is_nil/1)
   end
 
   # The owner a new pull request is opened from: `fork_owner` (where the
@@ -770,9 +779,9 @@ defmodule HalC2.GitActions do
   # does not, the fetch repository's (nil when that is the base). An
   # unanswered probe keeps `fork_owner`.
   defp created_from(cwd, branch, head_branch, base_repository, pushed?, fork_owner) do
-    with [_push, fetch] <- published_repositories(cwd, branch, pushed?),
-         remote when is_binary(remote) <- published_remote(cwd, branch, pushed?),
-         :absent <- remote_holds?(cwd, push_url(cwd, remote), head_branch) do
+    with {push_url, fetch_url} <- published_urls(cwd, branch, pushed?),
+         [_push, fetch] <- repositories_at(push_url, fetch_url, pushed?),
+         :absent <- remote_holds?(cwd, push_url, head_branch) do
       if same_repository?(fetch, base_repository),
         do: nil,
         else: fetch |> String.split("/") |> hd()
