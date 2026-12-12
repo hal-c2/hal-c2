@@ -2909,7 +2909,7 @@ defmodule HalC2.CodeReviewPropTest do
     Enum.filter(links, &(is_pid(&1) and &1 != parent))
   end
 
-  # What drain/2 waits on, taken before it reads the state: the processes code-review
+  # What drain/3 waits on, taken before it reads the state: the processes code-review
   # links and those it monitors. A look that ended is gone from its links before the
   # server hears it ended, and a state read meanwhile still shows it polling; while the
   # server has not heard, it still monitors the look, so waiting on that wakes on it.
