@@ -1,11 +1,11 @@
 //! The agent's requests on the phone, from timeline/approvals-and-questions.feature
-//! (mobile-qt's ApprovalSteps): news that arrives out of order, and a
-//! question nothing could answer.
+//! (mobile-qt's ApprovalSteps): news that arrives out of order, a question
+//! nothing could answer, and an older approval's title on the phone's card.
 
 use serde_json::{Value, json};
 
 use crate::expect;
-use crate::harness::{Outcome, Steps, show};
+use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::phone::PhoneWorld;
 use crate::steps::stream::{self, FakeStreams};
 use crate::world::World;
@@ -80,4 +80,41 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+    // The phone draws its own approval card (ThreadScreen), not the
+    // desktop's TurnRequests the shared steps look at: the card is
+    // checked on the phone's screen.
+    steps.surface_step(
+        &format!("a thread recorded an approval of the native type {Q}"),
+        |world, c, _| {
+            request(
+                world,
+                "approval_request",
+                "pending",
+                json!({"requestType": c[0], "prompt": "npm test"}),
+            )?;
+            // The Background connected the phone without its screen, which
+            // opens on the Background's thread.
+            world.open()
+        },
+    );
+    steps.surface_step(
+        "the approval is shown as a request to (run a command|change files|read a file|answer an MCP request)",
+        |world, c, _| {
+            let wanted = match c[0].as_str() {
+                "run a command" => "Command approval",
+                "change files" => "File change approval",
+                "read a file" => "File read approval",
+                _ => "App access approval",
+            };
+            let title = listed(world, "approvals")
+                .first()
+                .map(|a| text(&a["title"]))
+                .unwrap_or_default();
+            expect!(title == wanted, "the approval is titled \"{title}\"");
+            world.wait_until(
+                |w| w.texts().iter().any(|t| t == wanted),
+                |w| format!("\"{wanted}\" on the approval card; the screen says: {:?}", w.texts()),
+            )
+        },
+    );
 }

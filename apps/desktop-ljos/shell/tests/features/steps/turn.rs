@@ -1200,7 +1200,11 @@ pub fn register(steps: &mut Steps) {
             };
             let title = text(&first(world, "approvals")?["title"]);
             expect!(title == wanted, "the approval is titled \"{title}\"");
-            Ok(())
+            let brick = requests_brick(world)?;
+            world.wait_for_with(
+                |w| brick.shows(w, wanted).unwrap_or(false),
+                |_| format!("\"{wanted}\" on the approval card"),
+            )
         },
     );
 
