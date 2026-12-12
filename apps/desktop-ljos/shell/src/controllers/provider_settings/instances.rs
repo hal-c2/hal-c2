@@ -34,14 +34,16 @@
 //! driverLabel, label, accentColor, instanceId, instanceIdError ("" until
 //! moving on was tried), fields, saving, registry (see [`super::registry`])}.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
+use std::rc::Rc;
 
 use ljos::prelude::Engine;
 use serde_json::{Map, json};
 
 use super::{
     NULL, ProviderSettings, REGISTRY, Saved, Wizard, array_at, at, empty, has, input_bool,
-    input_int, input_string, object_at, str_at, toast,
+    input_int, input_string, object_at, str_at, toast, toast_error,
 };
 use crate::json::Json;
 use crate::mc::McError;
@@ -776,15 +778,37 @@ impl ProviderSettings {
         wizard.saving = true;
         let wizard_id = wizard.id;
         let saved_id = id.clone();
+        // The id was free in the document shown, but another save (an earlier
+        // wizard, another device) may have taken it since: the document read
+        // to write wins, and the wizard goes back to Identity rather than
+        // overwrite that instance or say it added one.
+        let taken = Rc::new(Cell::new(false));
+        let taken_on_read = taken.clone();
         self.save(
             engine,
-            move |settings, _| instances::with(settings, &saved_id, instance.clone()),
+            move |settings, _| {
+                let exists = at(at(&settings, "providerInstances"), &saved_id).is_object();
+                taken_on_read.set(exists);
+                if exists {
+                    settings
+                } else {
+                    instances::with(settings, &saved_id, instance.clone())
+                }
+            },
             Some(Box::new(
                 move |c: &mut ProviderSettings, engine: &Engine, saved| {
                     let Some(wizard) = c.wizard.as_mut().filter(|w| w.id == wizard_id) else {
                         return;
                     };
-                    if saved {
+                    if taken.get() {
+                        wizard.saving = false;
+                        wizard.step = 1;
+                        toast_error(
+                            engine,
+                            "Could not add provider instance",
+                            &format!("An instance named '{id}' was added meanwhile."),
+                        );
+                    } else if saved {
                         c.wizard = None;
                         toast(
                             engine,

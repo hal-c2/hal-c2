@@ -422,6 +422,48 @@ fn a_wizard_that_cannot_save_stays_open() {
     assert!(toasts(&hub).contains(&("Could not add provider instance".into(), "Refused".into())));
 }
 
+/// Found by the_wizard_and_instance_edits_keep_their_promises: a wizard
+/// opened while another still saved took the same id, and its save either
+/// overwrote that instance or, when it matched, closed saying it was added.
+#[test]
+fn a_wizard_whose_id_was_taken_while_it_saved_goes_back_to_identity() {
+    let (hub, _dir) = codex_and_claude();
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    hub.dispatch("providerSettings.wizardLabel", json!({"label": "Personal"}));
+    hub.dispatch("providerSettings.wizardSubmit", json!({}));
+    let first = written(&hub);
+    // A second wizard picks the same id before the first one's write lands.
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    hub.dispatch(
+        "providerSettings.wizardStep",
+        json!({"step": 2, "label": "Other", "instanceId": "codex_personal"}),
+    );
+    hub.dispatch("providerSettings.wizardSubmit", json!({}));
+    assert_eq!(page(&hub)["wizard"]["saving"], true);
+    // The first write lands, and the second wizard's read sees its instance.
+    answer(&hub, "env-1", WRITE, Ok(json!({"version": 2})));
+    send_config(&hub, json!({"settings": first, "providers": listed()}), 2);
+
+    assert_eq!(writes(&hub), 1, "the first instance is not overwritten");
+    let wizard = &page(&hub)["wizard"];
+    assert_eq!(wizard["saving"], false);
+    assert_eq!(wizard["step"], 1);
+    assert_eq!(
+        wizard["instanceIdError"],
+        "An instance named 'codex_personal' already exists."
+    );
+    assert!(
+        !toasts(&hub)
+            .iter()
+            .any(|(title, _)| title == "Provider instance added"),
+        "the second wizard added nothing"
+    );
+    assert!(toasts(&hub).contains(&(
+        "Could not add provider instance".into(),
+        "An instance named 'codex_personal' was added meanwhile.".into()
+    )));
+}
+
 // ---- The ACP Registry ------------------------------------------------------
 
 fn registry_agents() -> Json {
@@ -1586,8 +1628,16 @@ proptest! {
                     "{:?} closed {}", step, before
                 ),
                 (_, _) => {
-                    // A wizard that saves changes nothing until its write is answered.
-                    if saving && !matches!(step, Step::Open | Step::Write(_)) {
+                    // A wizard that saves changes nothing until its write is
+                    // answered, or until the document it read shows its id was
+                    // taken meanwhile: then it is back on Identity, saying so.
+                    if saving && matches!(step, Step::Read) && after["saving"] != true {
+                        prop_assert_eq!(after["step"].as_i64(), Some(1), "{}", after);
+                        // A typed id says it is taken; a derived one moves on to a free one.
+                        let taken = instances::taken(&document, listed().as_array().unwrap());
+                        let id = after["instanceId"].as_str().unwrap_or_default();
+                        prop_assert_eq!(&after["instanceIdError"], &json!(drivers::validate_id(id, &taken)), "{}", after);
+                    } else if saving && !matches!(step, Step::Open | Step::Write(_)) {
                         prop_assert_eq!(&before, &after, "{:?}", step);
                     }
                     let steps = after["steps"].as_array().unwrap().len() as i64;
