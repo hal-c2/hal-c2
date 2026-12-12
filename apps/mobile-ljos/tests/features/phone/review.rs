@@ -319,10 +319,7 @@ fn pick(world: &mut World, label: &str) -> Outcome {
     };
     let row = move |w: &World| match w.read(popup, "contentItem") {
         Js::Object(list) => w.find_under(list, |engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "text"))
-                .to_string()
-                == label
+            engine.to_js_string(&engine.read_by_name(item, "text")) == label
         }),
         _ => None,
     };
@@ -451,11 +448,7 @@ fn line_at(world: &mut World, path: &str, line: i32) -> Outcome<ObjectId> {
     let find = |w: &World| {
         let file = diff(w, |d| d.file_of(path)).flatten()? as i64;
         w.find_where(|engine, item| {
-            if engine
-                .to_js_string(&engine.read_by_name(item, "objectName"))
-                .to_string()
-                != "diffLine"
-            {
+            if engine.to_js_string(&engine.read_by_name(item, "objectName")) != "diffLine" {
                 return false;
             }
             let Js::Object(row) = engine.read_by_name(item, "row") else {
@@ -542,10 +535,7 @@ fn range_line(world: &World) -> i32 {
 fn range_mark_shown(world: &World) -> bool {
     world
         .find_where(|engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "objectName"))
-                .to_string()
-                == "diffRangeMark"
+            engine.to_js_string(&engine.read_by_name(item, "objectName")) == "diffRangeMark"
                 && matches!(engine.read_by_name(item, "visible"), Js::Bool(true))
         })
         .is_some()
@@ -1090,10 +1080,7 @@ pub fn register(steps: &mut Steps) {
             fail!("no comment box");
         };
         let cancel = world.find_under(popup, |engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "text"))
-                .to_string()
-                == "Cancel"
+            engine.to_js_string(&engine.read_by_name(item, "text")) == "Cancel"
         });
         let Some(cancel) = cancel else {
             fail!(

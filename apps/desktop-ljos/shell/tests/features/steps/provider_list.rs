@@ -469,9 +469,7 @@ pub fn register(steps: &mut Steps) {
                 panel(w)["providers"]
                     .as_array()
                     .into_iter()
-                    .flatten()
-                    .filter(|row| row["instanceId"] == json!(instance_id))
-                    .next_back()
+                    .flatten().rfind(|row| row["instanceId"] == json!(instance_id))
                     .cloned()
                     .unwrap_or_default()
             };

@@ -16,6 +16,14 @@ name: CI
 # everything. A pass moves `verified` to the commit it checked; a failure opens an issue
 # labelled `main-check` (or comments on the open one) naming the failed jobs and the
 # commits since `verified` (main-check.sh).
+#
+# On a pull request the first failure stops the run: each job ends with a step that, after a
+# failed step, cancels the whole run (`gh run cancel`), and a matrix fails fast. The failed job
+# keeps its conclusion, failure; the jobs it stops report cancelled, and `CI result` still
+# runs and fails on them. So no runner keeps working on a run already lost while the
+# organisation's 20 runners have hundreds of jobs queued. A push to main, the main check, the
+# nightly run and a dispatch run every job to its end, so the `main-check` issue lists every
+# break.
 
 on:
   pull_request:
@@ -35,10 +43,12 @@ permissions:
   contents: read
 
 concurrency:
-  # Main checks run one at a time, and a waiting one gives way to the next. Otherwise the
-  # event is in the group because main's push run has the commit of the pull request's run,
-  # which may not have ended yet.
-  group: ${{ contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && 'ci-main-check' || format('ci-{0}-{1}', github.event_name, github.event.pull_request.number || github.sha) }}
+  # Main checks run one at a time, and a waiting one gives way to the next; so do pushes to
+  # main (one per ref), which never cancel a running one: a burst of merges runs the first
+  # and the newest, not every commit, and the main check covers those between. A pull
+  # request's newer push cancels its older run. The event is in the group because main's
+  # push run has the commit of the pull request's run, which may not have ended yet.
+  group: ${{ contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && 'ci-main-check' || format('ci-{0}-{1}', github.event_name, github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -56,7 +66,7 @@ jobs:
       proofs: ${{ steps.changes.outputs.proofs }}
       skip: ${{ steps.since.outputs.mode == 'skip' }}
     permissions:
-      actions: read # whether a main check already ran on this commit
+      actions: write # whether a main check already ran on this commit; the fail-fast step cancels the run
       contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -79,9 +89,23 @@ jobs:
         shell: bash
         run: .github/scripts/ci-changes.sh ${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && 'merged' || steps.since.outputs.mode || 'all' }} | tee -a "$GITHUB_OUTPUT"
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   pr_assets:
     name: PR assets
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -97,6 +121,17 @@ jobs:
             exit 1
           fi
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   # The ledger claims only what a runner selects: every @desktop/@mobile
   # scenario without a backlog tag must be named by that surface's
   # kDefaultGlobs. Cheap enough to run on every change, including ones
@@ -104,6 +139,9 @@ jobs:
   ledger:
     name: Ledger check
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -117,12 +155,26 @@ jobs:
       - name: An interrupted desktop install keeps an installed desktop
         run: python3 scripts/lib/replace-install.test.py
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   # The one job that saves the build every other MC job restores.
   mc_check:
     name: MC check
     needs: changes
     if: needs.changes.outputs.mc == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 20
     env:
       MIX_ENV: test
@@ -173,6 +225,17 @@ jobs:
             apps/server-ex/_build
           key: ${{ steps.mc.outputs.cache-key }}
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   # Its own job, so an advisory published against a dep fails this, not the tests; the
   # nightly run is what catches one between changes. Not on a merge to main, which runs
   # only mc_check: its pull request ran this.
@@ -181,6 +244,9 @@ jobs:
     needs: [changes, mc_check]
     if: needs.changes.outputs.mc == 'true' && github.event_name != 'push'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 10
     env:
       MIX_ENV: test
@@ -205,11 +271,25 @@ jobs:
       - name: Sobelow against its baseline
         run: mix sobelow.check
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   mc:
     name: MC tests
     needs: [changes, mc_check]
     if: needs.changes.outputs.unit == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     # The slowest recent suite (892 s), about 200 s of setup and helper builds, and
     # both install steps' own 10-minute limits, with room to spare, so a stalled
     # download can't cancel a passing suite: at 15 one was cancelled as it finished
@@ -280,6 +360,17 @@ jobs:
         env:
           HAL_C2_TEST_SLOWEST: 25
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   # The matrix jobs' names leave the matrix out: GitHub appends its values to a running
   # job's name, and shows a skipped job's `${{ matrix.* }}` unexpanded.
   # GPL-3.0 (PropCheck), so in their own environment: apps/server-ex/prop/README.md.
@@ -293,9 +384,12 @@ jobs:
     needs: [changes, mc_check]
     if: needs.changes.outputs.props == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 20
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3, planner]
     env:
@@ -357,6 +451,17 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   # Maude is GPL and installed by `mix proof`, never shipped: apps/server-ex/proof/README.md.
   # Only the proofs whose model changed (ci-changes.sh); mc_check holds every model to the
   # code. One job per proof, as model checking peaks at several GB and a proof's checks
@@ -366,12 +471,15 @@ jobs:
     needs: [changes, mc_check]
     if: needs.changes.outputs.proofs != '[]'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     # code_review_claims has taken from 13 to over 37 minutes on the same model, and its
     # slowest search may use 30 of them (its proof's `timeout`). A proof that outruns this
     # tags some checks as a shard (ci-changes.sh), which runs in a job of its own.
     timeout-minutes: 60
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         proof: ${{ fromJSON(needs.changes.outputs.proofs) }}
     env:
@@ -399,6 +507,17 @@ jobs:
           # maude.install asks the GitHub API for releases; unauthenticated, runners hit its rate limit.
           GITHUB_TOKEN: ${{ github.token }}
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   # The @mc scenarios of features/, in the groups ci-changes.sh defines and selects.
   # HAL_C2_FEATURES without `--only cucumber` keeps @backlog out (test_helper.exs);
   # naming scenarios_test.exs keeps the unit suite, which the mc job runs, out.
@@ -407,10 +526,13 @@ jobs:
     needs: [changes, mc_check]
     if: needs.changes.outputs.scenarios != '[]'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     # The mc/orchestration shard runs about 1,650 scenarios in about 23 minutes; split it in .github/scripts/ci-changes.sh before this limit is reached.
     timeout-minutes: 40
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         dirs: ${{ fromJSON(needs.changes.outputs.scenarios) }}
     env:
@@ -554,11 +676,25 @@ jobs:
           # vite-plus's shim, which a scenario's $HOME must not cut off from its home (#1944).
           HAL_C2_FEATURES="$globs" mix test test/hal_c2/scenarios_test.exs test/hal_c2/scenario_home_test.exs
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   tui:
     name: TUI
     needs: changes
     if: needs.changes.outputs.tui == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write # the fail-fast step cancels the run
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -607,8 +743,21 @@ jobs:
           MISE_CONFIG_ROOT: ${{ github.workspace }}
         run: ../../mise-tasks/features/tui/all
 
+      # Fail fast (the header): on a pull request the run's other jobs stop and their
+      # runners go back to the queue. From the workspace, so it runs when checkout failed.
+      - name: Fail fast
+        if: failure() && github.event_name == 'pull_request'
+        working-directory: ${{ github.workspace }}
+        run: gh run cancel "$RUN" -R "$REPO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+
   # What the run says as one check: a skipped job passes; a failed or cancelled one does
-  # not, and the check's annotations name it. Main's ruleset requires it.
+  # not, and the check's annotations name it. Main's ruleset requires it. On a pull request
+  # it runs after a cancel too (the fail-fast step's, or a newer push's): a skipped `CI
+  # result` would report as passed.
   result:
     name: CI result
     needs:
@@ -624,7 +773,7 @@ jobs:
         mc_scenarios,
         tui,
       ]
-    if: ${{ !cancelled() }}
+    if: ${{ always() && (github.event_name == 'pull_request' || !cancelled()) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
