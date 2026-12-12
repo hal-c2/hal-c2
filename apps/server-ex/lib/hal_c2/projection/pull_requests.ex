@@ -41,8 +41,9 @@ defmodule HalC2.Projection.PullRequests do
   The links a sidebar row carries: every unfinished one, and the #{@finished_kept}
   finished (merged or closed) ones that most recently were linked or finished, but no
   finished tombstone. The thread itself keeps every link; a row is broadcast on every
-  change, so it stays bounded however many pull requests a thread gathers. Returns the
-  links in their order and how many were left out.
+  change, so it stays bounded however many pull requests a thread finishes. Unfinished
+  links stay unbounded: they are the ones a thread acts on, and stack syncing reads their
+  tombstones from the row. Returns the links in their order and how many were left out.
   """
   @spec for_row([map]) :: {[map], non_neg_integer}
   def for_row(links) do
@@ -53,7 +54,8 @@ defmodule HalC2.Projection.PullRequests do
       |> Enum.filter(fn {link, _} ->
         finished?(link) and get(link, "source") != "stack-dismissed"
       end)
-      |> Enum.sort_by(fn {link, _} -> recency(link) end, :desc)
+      # Links of the same moment: the one linked later counts as more recent.
+      |> Enum.sort_by(fn {link, index} -> {recency(link), index} end, :desc)
       |> Enum.take(@finished_kept)
       |> MapSet.new(fn {_, index} -> index end)
 
