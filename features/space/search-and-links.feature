@@ -133,3 +133,35 @@ Feature: Searching a Space and following its links
       And elsewhere the page "Hub" reads "Read [[Roadmap]] and [[Upcoming Spec]]."
       Then the links show a backlink from "Hub"
       And the links show 1 dead link in the Space
+
+  # The window's own palette and keys reach what the Space view's buttons do: the desktop
+  # lists "Search Space" and "Show page links" in the command palette and binds
+  # space.search.focus (mod+alt+shift+f) and space.links.open (mod+alt+shift+l). The terminal
+  # client has the same as palette entries and chords (apps/tui/src/keymap.ts); the phone has
+  # neither a palette nor keys.
+  @desktop
+  Rule: The user searches the Space and opens a page's links from the command palette and the keyboard
+
+    Scenario: The user opens the open page's links from the command palette
+      Given the page "Roadmap"
+      And the page "Hub" reads "Read [[Roadmap]] first."
+      When the user opens the page "Roadmap"
+      And the user runs "Show page links" from the command palette
+      Then the links show a backlink from "Hub"
+
+    Scenario: The user opens the open page's links with its keybinding
+      Given the page "Roadmap"
+      And the page "Hub" reads "Read [[Roadmap]] first."
+      When the user opens the page "Roadmap"
+      And the user presses the "space.links.open" keybinding
+      Then the links show a backlink from "Hub"
+
+    Scenario: The user starts a search from the command palette
+      Given the Space's sidebar is on screen
+      When the user runs "Search Space" from the command palette
+      Then the Space's search field has the keyboard
+
+    Scenario: The user starts a search with its keybinding
+      Given the Space's sidebar is on screen
+      When the user presses the "space.search.focus" keybinding
+      Then the Space's search field has the keyboard

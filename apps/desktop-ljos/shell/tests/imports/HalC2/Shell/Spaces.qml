@@ -47,6 +47,7 @@ QtObject {
     }
     readonly property QtObject search: QtObject {
         signal changed
+        signal focusRequested
         property string query: ""
         property bool active: false
         property bool loading: false

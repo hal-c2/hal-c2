@@ -301,10 +301,8 @@ fn set_folder(world: &mut World, project: &str, path: &str, open: bool) -> Outco
     wait_for_folder(world, project, path, open)
 }
 
-/// The sidebar drawn, the folder's row given the keyboard, and Right or Left
-/// pressed on it.
-fn fold_from_keyboard(world: &mut World, project: &str, path: &str, open: bool) -> Outcome {
-    look_at_section(world, project)?;
+/// The sidebar brick on screen, drawn once.
+fn show_sidebar(world: &mut World) -> Outcome<Brick> {
     let is_sidebar = world
         .part::<brick::Shown>()
         .0
@@ -319,7 +317,14 @@ fn fold_from_keyboard(world: &mut World, project: &str, path: &str, open: bool) 
             700.0,
         )?;
     }
-    let brick = brick::shown(world)?;
+    brick::shown(world)
+}
+
+/// The sidebar drawn, the folder's row given the keyboard, and Right or Left
+/// pressed on it.
+fn fold_from_keyboard(world: &mut World, project: &str, path: &str, open: bool) -> Outcome {
+    look_at_section(world, project)?;
+    let brick = show_sidebar(world)?;
     let name = format!("spaceProjectFolder:{project}:{path}");
     let (n, p, f) = (name.clone(), project.to_owned(), path.to_owned());
     world.wait_for_with(
@@ -458,6 +463,20 @@ pub fn register(steps: &mut Steps) {
 }
 
 fn register_sections(steps: &mut Steps) {
+    // The palette's "Search Space" and its key (features/space/search-and-links.feature).
+    steps.step("the Space's sidebar is on screen", |world, _, _| {
+        look_at_sidebar(world)?;
+        show_sidebar(world).map(|_| ())
+    });
+    steps.step(
+        "the Space's search field has the keyboard",
+        |world, _, _| {
+            let brick = brick::shown(world)?;
+            expect_shown(world, "the search field to have the keyboard", move |w| {
+                brick.focused_named(w, "spaceSearchField").unwrap_or(false)
+            })
+        },
+    );
     steps.step(
         &format!("{Q} has the file {Q} reading {Q}"),
         |world, c, _| {
