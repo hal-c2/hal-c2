@@ -57,6 +57,7 @@ fn bundle_label(bundle: &str) -> &str {
         "device-tools" => "Device tools",
         "ios" => "iOS",
         "mobile" => "Mobile",
+        "mobile-ljos" => "Mobile",
         "mobile-qt" => "Qt mobile",
         "server" => "Server",
         "web" => "Web",
