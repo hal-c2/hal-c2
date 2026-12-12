@@ -34,7 +34,9 @@
 //! driverLabel, label, accentColor, instanceId, instanceIdError ("" until
 //! moving on was tried), fields, saving, registry (see [`super::registry`])}.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
+use std::rc::Rc;
 
 use ljos::prelude::Engine;
 use serde_json::{Map, json};
@@ -711,12 +713,13 @@ impl ProviderSettings {
     }
 
     fn wizard_move(&mut self, engine: &Engine, submit: bool, payload: &Json) {
-        let ids = self.taken();
+        let mut ids = self.taken();
         // resolveAcpRegistryWizardNavigation: moving on from Provider needs an agent.
         let chosen = self.registry_selection_error().is_empty();
         let Some(wizard) = self.wizard.as_mut() else {
             return;
         };
+        ids.extend(wizard.refused.iter().cloned());
         let driver = wizard.driver.clone();
         // The wizard keeps a label or id being typed to itself and hands it over here.
         let identity = wizard.identity.entry(driver.clone()).or_default();
@@ -776,14 +779,39 @@ impl ProviderSettings {
         wizard.saving = true;
         let wizard_id = wizard.id;
         let saved_id = id.clone();
-        self.save(
+        // An add, not an edit: an id another client added since this one
+        // last read the settings is refused, never written over (#2272). The
+        // check runs on each read, a stale write's re-read included, and the
+        // MC's versioned write makes it hold at the version written.
+        let refused = Rc::new(Cell::new(false));
+        let refusing = refused.clone();
+        self.save_or_refuse(
             engine,
-            move |settings, _| instances::with(settings, &saved_id, instance.clone()),
+            Rc::new(move |settings, _| {
+                if instances::taken(&settings, &[]).contains(&saved_id) {
+                    refusing.set(true);
+                    return Err(format!(
+                        "An instance named '{saved_id}' already exists. Choose another ID."
+                    ));
+                }
+                Ok(instances::with(settings, &saved_id, instance.clone()))
+            }),
             Some(Box::new(
                 move |c: &mut ProviderSettings, engine: &Engine, saved| {
                     let Some(wizard) = c.wizard.as_mut().filter(|w| w.id == wizard_id) else {
                         return;
                     };
+                    if !saved && refused.get() {
+                        // Back to Identity with what was typed, the id shown as taken.
+                        wizard.refused.insert(id.clone());
+                        wizard
+                            .identity
+                            .entry(wizard.driver.clone())
+                            .or_default()
+                            .insert("instanceId".into(), Json::String(id.clone()));
+                        wizard.step = 1;
+                        wizard.attempted = true;
+                    }
                     if saved {
                         c.wizard = None;
                         toast(
@@ -1103,7 +1131,8 @@ impl ProviderSettings {
             Some(label) => label.as_str().unwrap_or_default().to_owned(),
             None => driver.label.to_owned(),
         };
-        let taken = self.taken();
+        let mut taken = self.taken();
+        taken.extend(wizard.refused.iter().cloned());
         let id = match identity.get("instanceId") {
             Some(id) => id.as_str().unwrap_or_default().to_owned(),
             None => drivers::derive_id(driver.id, &label, &taken),

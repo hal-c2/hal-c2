@@ -42,6 +42,10 @@ const STALE_RETRIES: u32 = 3;
 
 /// The new document from a target's current one and its environment id.
 pub type Edit = Rc<dyn Fn(Json, &str) -> Json>;
+/// An edit that may refuse the document it is given, with why: a create-only
+/// add whose key another writer took first. It runs on every read, a stale
+/// write's re-read included, so the refusal is judged on the version written.
+pub type Refusable = Rc<dyn Fn(Json, &str) -> Result<Json, String>>;
 /// What a pick reads from a target's document; `None` is undefined.
 pub type Pick<'a> = &'a dyn Fn(&Json, &str) -> Option<Json>;
 
@@ -218,6 +222,16 @@ impl EnvironmentSettings {
         edit: Edit,
         done: impl FnOnce(&Engine, Outcome) + 'static,
     ) -> Result<(), Outcome> {
+        self.change_or_refuse(Rc::new(move |settings, id| Ok(edit(settings, id))), done)
+    }
+
+    /// `change` with an edit that may refuse: a target whose document it
+    /// refuses fails with the edit's reason and is not written.
+    pub fn change_or_refuse(
+        &self,
+        edit: Refusable,
+        done: impl FnOnce(&Engine, Outcome) + 'static,
+    ) -> Result<(), Outcome> {
         let mut outcome = Outcome::default();
         let mut reachable = Vec::new();
         {
@@ -336,7 +350,13 @@ impl Inner {
 type Finish = Rc<dyn Fn(&Engine, Option<String>)>;
 
 /// One target's read, edit and write; a stale write reads and edits again.
-fn attempt(inner: Weak<Inner>, environment_id: String, edit: Edit, retries: u32, finish: Finish) {
+fn attempt(
+    inner: Weak<Inner>,
+    environment_id: String,
+    edit: Refusable,
+    retries: u32,
+    finish: Finish,
+) {
     let Some(strong) = inner.upgrade() else {
         return;
     };
@@ -361,7 +381,10 @@ fn attempt(inner: Weak<Inner>, environment_id: String, edit: Edit, retries: u32,
                 .filter(|s| s.is_object())
                 .cloned()
                 .unwrap_or_else(|| Json::Object(Default::default()));
-            let next = edit(settings.clone(), &id);
+            let next = match edit(settings.clone(), &id) {
+                Ok(next) => next,
+                Err(why) => return finish(engine, Some(why)),
+            };
             if same_json(&next, &settings) {
                 return finish(engine, None);
             }
