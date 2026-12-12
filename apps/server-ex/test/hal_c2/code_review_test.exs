@@ -8,7 +8,10 @@ defmodule HalC2.CodeReviewTest do
   """
   use ExUnit.Case, async: false
 
-  alias HalC2.Test.{FakeOpenShell, FakeSandbox}
+  # The plugin is compiled when it loads at runtime, after this file.
+  @compile {:no_warn_undefined, HalC2Plugins.CodeReview}
+
+  alias HalC2.Test.{FakeOpenShell, FakeSandbox, Wait}
 
   @moduletag :tmp_dir
   @id "code-review"
@@ -134,8 +137,8 @@ defmodule HalC2.CodeReviewTest do
         "workspaceRoot" => root
       })
 
-    # Bounds only a project that never lists; 5 s failed setups at load ~200.
-    assert_receive {:hal_c2_shell, {:rows, _, [{"api", _}]}}, 30_000
+    # Bounds only a project that never lists.
+    assert_receive {:hal_c2_shell, {:rows, _, [{"api", _}]}}, Wait.ms()
     {:ok, nil} = HalC2.PullRequests.invalidate(%{})
 
     plugins = Path.join(HalC2.Paths.data_dir(), "plugins")
@@ -185,7 +188,7 @@ defmodule HalC2.CodeReviewTest do
 
     {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => @id})
 
-    assert_receive {:DOWN, ^ref, :process, _, _}, 1_000
+    assert_receive {:DOWN, ^ref, :process, _, _}, Wait.ms()
   end
 
   # A look whose read of who stands behind #1 waits until `release/0` is called.
@@ -450,7 +453,7 @@ defmodule HalC2.CodeReviewTest do
        context do
     context = Map.merge(context, sandboxed!(context))
     start_untrusted()
-    assert_receive {:sandbox_turn, _}, 15_000
+    assert_receive {:sandbox_turn, _}, Wait.ms()
     # The run is over, its agent working in the sandbox.
     settle()
     %{"checkout" => checkout, "root" => root} = GenServer.call(@server, :reviews)[@key]
@@ -463,7 +466,7 @@ defmodule HalC2.CodeReviewTest do
 
     :ok = HalC2Plugins.CodeReview.sweep_checkouts()
 
-    assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+    assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
     refute File.exists?(checkout)
     assert FakeOpenShell.sandboxes(context.gateway) == %{}
   end
@@ -582,7 +585,7 @@ defmodule HalC2.CodeReviewTest do
     {thread_id, run} = stand_in_run(context)
     claimed = Path.join(context.dir, "claimed")
     send(run, {:claim, %{"checkout" => claimed, "headSha" => "h", "sandboxed" => false}})
-    assert_receive {:claimed, :ok}, 15_000
+    assert_receive {:claimed, :ok}, Wait.ms()
     send(@server, {:start_deadline, thread_id})
     settle([run])
 
@@ -2106,8 +2109,8 @@ defmodule HalC2.CodeReviewTest do
       call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
 
     # It runs in a sandbox, whose agent reports an approval.
-    assert_receive {:sandbox_reported, 200, _}, 15_000
-    assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+    assert_receive {:sandbox_reported, 200, _}, Wait.ms()
+    assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
     settle()
     assert %{"status" => "waiting", "sandboxed" => true} = review()
     assert posts(context) == []
@@ -2142,8 +2145,8 @@ defmodule HalC2.CodeReviewTest do
     {:ok, _} =
       call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
 
-    assert_receive {:sandbox_reported, 200, _}, 15_000
-    assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+    assert_receive {:sandbox_reported, 200, _}, Wait.ms()
+    assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
     settle()
     first = context.shas[1]
     assert %{"status" => "waiting", "approved" => %{"headSha" => ^first}} = review()
@@ -2192,8 +2195,8 @@ defmodule HalC2.CodeReviewTest do
     {:ok, _} =
       call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
 
-    assert_receive {:sandbox_reported, 200, _}, 15_000
-    assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+    assert_receive {:sandbox_reported, 200, _}, Wait.ms()
+    assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
     settle()
     assert %{"approved" => %{"baseBranch" => "main"}} = review()
 
@@ -3305,8 +3308,8 @@ defmodule HalC2.CodeReviewTest do
     approved = %{"headSha" => second, "baseBranch" => "main", "mergeBase" => merge_base}
     assert take(Map.put(ask, "approved", approved)) == {:ok, nil}
 
-    assert_receive {:sandbox_reported, 200, _}, 15_000
-    assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+    assert_receive {:sandbox_reported, 200, _}, Wait.ms()
+    assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
     settle()
 
     assert %{"status" => "waiting", "headSha" => ^second, "approved" => %{"headSha" => ^second}} =
@@ -3434,7 +3437,7 @@ defmodule HalC2.CodeReviewTest do
     send(Process.whereis(@server), {:nodeup, String.to_atom(peer)})
 
     assert_receive {:hal_c2_plugin_topic, _, "code-review", "reviews", %{"reviews" => [_ | _]}},
-                   1_000
+                   Wait.ms()
   end
 
   test "a review held while a machine could not hear of its start is published again once that machine is gone again",
@@ -3457,7 +3460,7 @@ defmodule HalC2.CodeReviewTest do
     send(Process.whereis(@server), {:nodedown, String.to_atom(peer)})
 
     assert_receive {:hal_c2_plugin_topic, _, "code-review", "reviews", %{"reviews" => [_ | _]}},
-                   1_000
+                   Wait.ms()
   end
 
   # A review run again keeps the run before it for its own prompt; clients never read
@@ -3501,7 +3504,7 @@ defmodule HalC2.CodeReviewTest do
 
     # The first `reviews` sent is the report's, not the same value again.
     assert_receive {:hal_c2_plugin_topic, _, "code-review", "reviews", %{"reviews" => sent}},
-                   1_000
+                   Wait.ms()
 
     assert %{"status" => status} = Enum.find(sent, &(&1["key"] == @key))
     assert status != "running"
@@ -3669,7 +3672,7 @@ defmodule HalC2.CodeReviewTest do
     stop = Task.async(fn -> HalC2.Orchestration.stop_plugin_thread(thread_id, @id) end)
     state = await_interrupt_requested(thread_id)
     File.rm!(hold)
-    assert :ok = Task.await(stop, 15_000)
+    assert :ok = Task.await(stop, Wait.ms())
 
     assert run_of(state, "queued-message")["status"] == "cancelled"
     assert run_of(HalC2.Streams.state(thread_id), "queued-message")["status"] == "cancelled"
@@ -3690,7 +3693,7 @@ defmodule HalC2.CodeReviewTest do
     stop = Task.async(fn -> HalC2.Orchestration.stop_plugin_thread(review["threadId"], @id) end)
     state = await_interrupt_requested(child)
     File.rm!(hold)
-    assert :ok = Task.await(stop, 15_000)
+    assert :ok = Task.await(stop, Wait.ms())
 
     assert run_of(state, "queued-message")["status"] == "cancelled"
     assert run_of(HalC2.Streams.state(child), "queued-message")["status"] == "cancelled"
@@ -3855,7 +3858,7 @@ defmodule HalC2.CodeReviewTest do
     {:ok, _} =
       call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
 
-    assert_receive {:sandbox_turn, _}, 15_000
+    assert_receive {:sandbox_turn, _}, Wait.ms()
     assert %{"status" => "running", "threadId" => thread_id} = review()
     reset = DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.to_iso8601()
 
@@ -3876,7 +3879,7 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "queued", "reviewedSha" => sha} = review()
     assert sha == context.shas[1]
     # Its sandbox was deleted, files and all; the fake's directory outlives it.
-    assert_receive {:openshell_request, "DeleteSandbox", _}, 5_000
+    assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
     File.rm_rf!(Path.join(context.sandbox_root, "src"))
 
     {:ok, _} = call("unapprove", %{"key" => @key})
@@ -3951,7 +3954,7 @@ defmodule HalC2.CodeReviewTest do
 
     # The listing for the page is held on its way to the thread...
     put_settings(%{"display" => "page"})
-    assert_receive {:held, unlisting}, 5_000
+    assert_receive {:held, unlisting}, Wait.ms()
     Application.delete_env(:hal_c2, :streams_hook)
 
     # ...while the threads are shown again, and lands after it.
@@ -3982,7 +3985,7 @@ defmodule HalC2.CodeReviewTest do
 
     # The listing for the threads is held on its way to the thread...
     put_settings(%{"display" => "threads"})
-    assert_receive {:held, listing}, 5_000
+    assert_receive {:held, listing}, Wait.ms()
     Application.delete_env(:hal_c2, :streams_hook)
 
     # ...while the review is discarded, and must not list it after it is gone.
@@ -4318,8 +4321,8 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "running", "checkout" => _} = review()
 
     File.rm!(hold)
-    assert_receive {^first, {:ok, _}}, 15_000
-    assert_receive {^second, {:error, message}}, 15_000
+    assert_receive {^first, {:ok, _}}, Wait.ms()
+    assert_receive {^second, {:error, message}}, Wait.ms()
     assert message =~ "run again"
     settle()
     assert [_] = posts(context)
@@ -4395,7 +4398,7 @@ defmodule HalC2.CodeReviewTest do
       # Codex runs in the sandbox's checkout, with none of this machine's environment.
       assert_receive {:sandbox_exec, ["codex", "app-server"],
                       %{workdir: "/review/src", environment: env}},
-                     15_000
+                     Wait.ms()
 
       refute Map.has_key?(env, "OPENAI_API_KEY")
       refute Map.has_key?(env, "PATH")
@@ -4405,10 +4408,13 @@ defmodule HalC2.CodeReviewTest do
       # OpenShell put in the sandbox's environment, never the key.
       assert_received {:sandbox_login, "openshell:resolve:env:fake_OPENAI_API_KEY"}
 
-      assert_receive {:sandbox_reported, 200, body}, 15_000
+      assert_receive {:sandbox_reported, 200, body}, Wait.ms()
       refute JSON.decode!(body)["result"]["isError"]
-      assert_receive {:openshell_request, "DeleteSandbox", %{name: "review-" <> _ = name}}, 15_000
-      assert_receive {:openshell_request, "DeleteProvider", %{name: ^name}}, 15_000
+
+      assert_receive {:openshell_request, "DeleteSandbox", %{name: "review-" <> _ = name}},
+                     Wait.ms()
+
+      assert_receive {:openshell_request, "DeleteProvider", %{name: ^name}}, Wait.ms()
 
       settle()
       assert %{"sandboxed" => true, "verdict" => "approve", "status" => status} = review()
@@ -4424,12 +4430,12 @@ defmodule HalC2.CodeReviewTest do
 
       assert_receive {:sandbox_exec, ["claude" | args],
                       %{workdir: "/review/src", environment: env}},
-                     15_000
+                     Wait.ms()
 
       refute Map.has_key?(env, "ANTHROPIC_API_KEY")
       assert ["--allowedTools", "mcp__hal-c2"] in Enum.chunk_every(args, 2, 1)
-      assert_receive {:sandbox_reported, 200, _}, 15_000
-      assert_receive {:openshell_request, "DeleteProvider", _}, 15_000
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
+      assert_receive {:openshell_request, "DeleteProvider", _}, Wait.ms()
 
       settle()
       assert %{"sandboxed" => true, "verdict" => "approve"} = review()
@@ -4442,20 +4448,20 @@ defmodule HalC2.CodeReviewTest do
       save_settings(%{"provider" => "claudeAgent", "model" => "claude-haiku-4-5"})
       start_untrusted()
 
-      assert_receive {:sandbox_exec, ["claude" | args], _}, 15_000
+      assert_receive {:sandbox_exec, ["claude" | args], _}, Wait.ms()
       refute "--disallowedTools" in args
-      assert_receive {:sandbox_reported, 200, _}, 15_000
-      assert_receive {:openshell_request, "DeleteProvider", _}, 15_000
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
+      assert_receive {:openshell_request, "DeleteProvider", _}, Wait.ms()
     end
 
     test "keeps the subagents of Codex in a sandbox while agents here are kept to the workers of HAL-C2" do
       {:ok, _} = HalC2.Settings.update(&Map.put(&1, "nativeSubagents", "hal-c2"))
       start_untrusted()
 
-      assert_receive {:sandbox_thread_start, params}, 15_000
+      assert_receive {:sandbox_thread_start, params}, Wait.ms()
       refute get_in(params, ["config", "features"])
-      assert_receive {:sandbox_reported, 200, _}, 15_000
-      assert_receive {:openshell_request, "DeleteProvider", _}, 15_000
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
+      assert_receive {:openshell_request, "DeleteProvider", _}, Wait.ms()
     end
 
     # Claude's launch arguments and home are this machine's: none of them reach the
@@ -4478,7 +4484,7 @@ defmodule HalC2.CodeReviewTest do
         )
 
       put_claude(%{"launchArgs" => launch_args, "homePath" => Path.join(dir, "claude-home")})
-      assert_receive {:sandbox_exec, ["claude" | args], %{environment: env}}, 15_000
+      assert_receive {:sandbox_exec, ["claude" | args], %{environment: env}}, Wait.ms()
       argv = Enum.join(args, " ")
 
       for host <- [dir, "sk-host-token", "host-helper", "host-only", "--mcp-config"],
@@ -4487,8 +4493,8 @@ defmodule HalC2.CodeReviewTest do
       refute "--dangerously-skip-permissions" in args
       refute Map.has_key?(env, "CLAUDE_CONFIG_DIR")
       refute Map.has_key?(env, "HOST_TOKEN")
-      assert_receive {:sandbox_reported, 200, _}, 15_000
-      assert_receive {:openshell_request, "DeleteProvider", _}, 15_000
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
+      assert_receive {:openshell_request, "DeleteProvider", _}, Wait.ms()
     end
 
     # Loading it runs or reads the checkout's own configuration on this machine.
@@ -4501,9 +4507,9 @@ defmodule HalC2.CodeReviewTest do
       )
 
       put_claude(%{})
-      assert_receive {:sandbox_exec, ["claude" | _], _}, 15_000
-      assert_receive {:sandbox_reported, 200, _}, 15_000
-      assert_receive {:openshell_request, "DeleteProvider", _}, 15_000
+      assert_receive {:sandbox_exec, ["claude" | _], _}, Wait.ms()
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
+      assert_receive {:openshell_request, "DeleteProvider", _}, Wait.ms()
       settle()
 
       # A file that is not there would have said so on the thread.
@@ -4522,8 +4528,8 @@ defmodule HalC2.CodeReviewTest do
       save_settings(%{"provider" => "claudeAgent", "model" => "claude-opus-5-5"})
       start_untrusted()
 
-      assert_receive {:sandbox_exec, ["claude" | _], _}, 15_000
-      assert_receive {:sandbox_reported, 200, _}, 15_000
+      assert_receive {:sandbox_exec, ["claude" | _], _}, Wait.ms()
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
       await_review(&(&1["verdict"] == "approve"))
     end
 
@@ -4540,8 +4546,8 @@ defmodule HalC2.CodeReviewTest do
       )
 
       start_untrusted()
-      assert_receive {:sandbox_exec, ["codex", "app-server"], _}, 15_000
-      assert_receive {:sandbox_reported, 200, _}, 15_000
+      assert_receive {:sandbox_exec, ["codex", "app-server"], _}, Wait.ms()
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
       await_review(&(&1["verdict"] == "approve"))
     end
 
@@ -4573,7 +4579,7 @@ defmodule HalC2.CodeReviewTest do
       })
 
       start_untrusted()
-      assert_receive {:sandbox_prompt, content}, 15_000
+      assert_receive {:sandbox_prompt, content}, Wait.ms()
 
       text =
         content
@@ -4582,7 +4588,7 @@ defmodule HalC2.CodeReviewTest do
 
       assert text =~ prompt
       refute text =~ home
-      assert_receive {:sandbox_reported, 200, _}, 15_000
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
     end
 
     # Claude keeps its task list in its own config folder, which in a sandbox is the
@@ -4609,7 +4615,7 @@ defmodule HalC2.CodeReviewTest do
 
       save_settings(%{"provider" => "claudeAgent", "model" => "claude-haiku-4-5"})
       start_untrusted()
-      assert_receive {:sandbox_reported, 200, _}, 15_000
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
       await_review(&(&1["verdict"] == "approve"))
       thread_id = review()["threadId"]
       await_idle(thread_id)
@@ -4639,9 +4645,9 @@ defmodule HalC2.CodeReviewTest do
       })
 
       start_untrusted()
-      assert_receive {:sandbox_exec, ["claude" | args], _}, 15_000
+      assert_receive {:sandbox_exec, ["claude" | args], _}, Wait.ms()
       assert ["--model", "claude-haiku-4-5"] in Enum.chunk_every(args, 2, 1)
-      assert_receive {:sandbox_reported, 200, _}, 15_000
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
       await_review(&(&1["verdict"] == "approve"))
     end
 
@@ -4658,8 +4664,8 @@ defmodule HalC2.CodeReviewTest do
     @tag sandbox: [reports: 2]
     test "takes one report of the two its agent sends at once", _context do
       start_untrusted()
-      assert_receive {:sandbox_reported, first, one}, 15_000
-      assert_receive {:sandbox_reported, second, other}, 15_000
+      assert_receive {:sandbox_reported, first, one}, Wait.ms()
+      assert_receive {:sandbox_reported, second, other}, Wait.ms()
 
       taken =
         for {200, body} <- [{first, one}, {second, other}],
@@ -4667,14 +4673,14 @@ defmodule HalC2.CodeReviewTest do
             do: body
 
       assert length(taken) == 1
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
     end
 
     # Git here would run this machine's filters on what the pull request's attributes
     # route through them, and the agent changed only the sandbox's copy anyway.
     test "a sandboxed review takes no checkpoint of its checkout", _context do
       start_untrusted()
-      assert_receive {:sandbox_reported, 200, _}, 15_000
+      assert_receive {:sandbox_reported, 200, _}, Wait.ms()
       await_review(&(&1["verdict"] == "approve"))
       thread_id = review()["threadId"]
       await_idle(thread_id)
@@ -4695,7 +4701,7 @@ defmodule HalC2.CodeReviewTest do
     @tag sandbox: [hold: :checkout]
     test "a review stopped while its sandbox is made keeps no checkout", _context do
       start_untrusted()
-      assert_receive {:sandbox_held, handler}, 15_000
+      assert_receive {:sandbox_held, handler}, Wait.ms()
       {:ok, _} = call("stop", %{"key" => @key})
       send(handler, :release)
       settle()
@@ -4711,14 +4717,14 @@ defmodule HalC2.CodeReviewTest do
     test "a review whose sandbox is not made in time fails, keeps no checkout and can be retried",
          _context do
       start_untrusted()
-      assert_receive {:sandbox_held, handler}, 15_000
+      assert_receive {:sandbox_held, handler}, Wait.ms()
       checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
       assert [_made] = Path.wildcard(Path.join(checkouts, "*/pr-1/*"))
       send(Process.whereis(@server), {:start_deadline, review()["threadId"]})
       await_review(&(&1["status"] == "failed"))
       # Its run was stopped mid-open; the sandbox and provider it made go anyway.
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
-      assert_receive {:openshell_request, "DeleteProvider", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
+      assert_receive {:openshell_request, "DeleteProvider", _}, Wait.ms()
       send(handler, :release)
       settle()
 
@@ -4726,7 +4732,7 @@ defmodule HalC2.CodeReviewTest do
       assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
 
       {:ok, _} = call("retry", %{"key" => @key})
-      assert_receive {:sandbox_held, handler}, 15_000
+      assert_receive {:sandbox_held, handler}, Wait.ms()
       assert review()["status"] == "running"
       send(handler, :release)
       settle()
@@ -4736,7 +4742,7 @@ defmodule HalC2.CodeReviewTest do
     test "a review past its token budget fails, saying so", _context do
       save_settings(%{"sandboxTokens" => 500})
       start_untrusted()
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
       await_review(&(&1["status"] == "failed"))
       assert review()["error"] =~ "used up its token budget"
     end
@@ -4750,7 +4756,7 @@ defmodule HalC2.CodeReviewTest do
       })
 
       start_untrusted()
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
       await_review(&(&1["status"] == "failed"))
       assert review()["error"] =~ "used up its token budget"
     end
@@ -4764,7 +4770,7 @@ defmodule HalC2.CodeReviewTest do
       })
 
       start_untrusted()
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
       await_review(&(&1["status"] == "failed"))
       assert review()["error"] =~ "used up its token budget"
     end
@@ -4778,7 +4784,7 @@ defmodule HalC2.CodeReviewTest do
       })
 
       start_untrusted()
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
       await_review(&(&1["status"] == "failed"))
       assert review()["error"] =~ "used up its token budget"
     end
@@ -4792,7 +4798,7 @@ defmodule HalC2.CodeReviewTest do
       })
 
       start_untrusted()
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
       await_review(&(&1["status"] == "failed"))
       assert review()["error"] =~ "used up its token budget"
     end
@@ -4801,7 +4807,7 @@ defmodule HalC2.CodeReviewTest do
     test "what subagents use counts against the budget of a Codex review", _context do
       save_settings(%{"sandboxTokens" => 500})
       start_untrusted()
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
       await_review(&(&1["status"] == "failed"))
       assert review()["error"] =~ "used up its token budget"
     end
@@ -4813,7 +4819,7 @@ defmodule HalC2.CodeReviewTest do
          _context do
       save_settings(%{"sandboxTokens" => 500})
       start_untrusted()
-      assert_receive {:sandbox_turn, _}, 15_000
+      assert_receive {:sandbox_turn, _}, Wait.ms()
       %{"threadId" => thread_id} = review()
       # The plugin, held, cannot close the sandbox as the turn ends: only the spend can.
       plugin = Process.whereis(@server)
@@ -4827,7 +4833,7 @@ defmodule HalC2.CodeReviewTest do
             "holdQueue" => false
           })
 
-        assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+        assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
         assert HalC2.OpenShell.Review.ended(thread_id) == "tokens"
       after
         :sys.resume(plugin)
@@ -4837,7 +4843,7 @@ defmodule HalC2.CodeReviewTest do
     @tag sandbox: [hang: true]
     test "a report taken whose answer cannot be sent still loses its sandbox", _context do
       start_untrusted()
-      assert_receive {:sandbox_turn, _}, 15_000
+      assert_receive {:sandbox_turn, _}, Wait.ms()
       %{"threadId" => thread_id} = review()
       %{mcp: %{authorization: authorization}} = HalC2.OpenShell.Review.binding(thread_id)
 
@@ -4858,16 +4864,16 @@ defmodule HalC2.CodeReviewTest do
         |> Dropped.wrap()
 
       assert_raise RuntimeError, fn -> HalC2.OpenShell.Broker.call(conn, []) end
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
       assert HalC2.OpenShell.Review.binding(thread_id) == nil
     end
 
     @tag sandbox: [hang: true]
     test "a review stopped from its row loses its sandbox", _context do
       start_untrusted()
-      assert_receive {:sandbox_turn, _}, 15_000
+      assert_receive {:sandbox_turn, _}, Wait.ms()
       assert {:ok, _} = call("stop", %{"key" => @key})
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
       settle()
       assert %{"status" => "failed", "error" => "Stopped."} = review()
     end
@@ -4879,7 +4885,7 @@ defmodule HalC2.CodeReviewTest do
       alias HalC2.Plugins.Host
 
       start_untrusted()
-      assert_receive {:sandbox_turn, _}, 15_000
+      assert_receive {:sandbox_turn, _}, Wait.ms()
       %{"threadId" => thread_id, "projectId" => project} = review()
 
       assert {:error, _} = Review.close(thread_id, "stopped", "other")
@@ -4915,7 +4921,7 @@ defmodule HalC2.CodeReviewTest do
     @tag sandbox: [hang: true]
     test "a stopped review takes no report from its sandbox", _context do
       start_untrusted()
-      assert_receive {:sandbox_turn, _}, 15_000
+      assert_receive {:sandbox_turn, _}, Wait.ms()
       %{"threadId" => thread_id} = review()
       assert {:ok, _} = call("stop", %{"key" => @key})
 
@@ -4952,7 +4958,7 @@ defmodule HalC2.CodeReviewTest do
     @tag sandbox: [hang: true]
     test "a review paused until its agent can work again loses its sandbox", %{gateway: g} do
       start_untrusted()
-      assert_receive {:sandbox_turn, _}, 15_000
+      assert_receive {:sandbox_turn, _}, Wait.ms()
       %{"threadId" => thread_id} = review()
 
       event = %{
@@ -4965,7 +4971,7 @@ defmodule HalC2.CodeReviewTest do
       }
 
       apply(@server, :handle_event, [event, %{}])
-      assert_receive {:openshell_request, "DeleteSandbox", _}, 15_000
+      assert_receive {:openshell_request, "DeleteSandbox", _}, Wait.ms()
       settle()
       assert %{"status" => "queued"} = review()
       assert HalC2.OpenShell.Review.binding(thread_id) == nil
@@ -5047,7 +5053,7 @@ defmodule HalC2.CodeReviewTest do
     assert message =~ "is being published"
 
     File.rm!(hold)
-    assert_receive {^posting, {:ok, _}}, 15_000
+    assert_receive {^posting, {:ok, _}}, Wait.ms()
     settle()
     assert %{"status" => "published", "comments" => [%{"dismissed" => false}]} = review()
 
@@ -5259,7 +5265,7 @@ defmodule HalC2.CodeReviewTest do
 
   defp await_stopped(thread_id) do
     unless sessions_stopped?(thread_id) do
-      assert_receive {:hal_c2_stream, ^thread_id, _}, 15_000
+      assert_receive {:hal_c2_stream, ^thread_id, _}, Wait.ms()
       await_stopped(thread_id)
     end
   end
@@ -5272,7 +5278,7 @@ defmodule HalC2.CodeReviewTest do
 
   defp await_no_runs(thread_id) do
     if active_runs(thread_id) != [] do
-      assert_receive {:hal_c2_stream, ^thread_id, _}, 15_000
+      assert_receive {:hal_c2_stream, ^thread_id, _}, Wait.ms()
       await_no_runs(thread_id)
     end
   end
@@ -5338,7 +5344,7 @@ defmodule HalC2.CodeReviewTest do
     await_state(thread_id, &(run_of(&1, "mid-stop")["status"] != "queued"))
 
     File.rm!(hold)
-    assert :ok = Task.await(stop, 15_000)
+    assert :ok = Task.await(stop, Wait.ms())
     Task.shutdown(next)
 
     assert active_runs(thread_id) == []
@@ -5356,7 +5362,7 @@ defmodule HalC2.CodeReviewTest do
 
   defp await_state(thread_id, done?) do
     unless done?.(HalC2.Streams.state(thread_id)) do
-      assert_receive {:hal_c2_stream, ^thread_id, _}, 5_000
+      assert_receive {:hal_c2_stream, ^thread_id, _}, Wait.ms()
       await_state(thread_id, done?)
     end
   end
@@ -5400,7 +5406,7 @@ defmodule HalC2.CodeReviewTest do
       receive do
         {:hal_c2_stream, ^thread_id, _} -> await_interrupt_requested(thread_id)
       after
-        5_000 -> flunk("the thread was never asked to stop")
+        Wait.ms() -> flunk("the thread was never asked to stop")
       end
     end
   end
@@ -5472,7 +5478,7 @@ defmodule HalC2.CodeReviewTest do
 
   defp await_reviews(done?) do
     unless done?.(review() || %{}) do
-      assert_receive {:hal_c2_plugin_topic, _, @id, "reviews", _}, 15_000
+      assert_receive {:hal_c2_plugin_topic, _, @id, "reviews", _}, Wait.ms()
       await_reviews(done?)
     end
   end
@@ -5496,7 +5502,8 @@ defmodule HalC2.CodeReviewTest do
   end
 
   defp review do
-    GenServer.call(@server, :snapshot)["reviews"] |> Enum.find(&(&1["key"] == @key))
+    GenServer.call(@server, :snapshot, Wait.ms())["reviews"]
+    |> Enum.find(&(&1["key"] == @key))
   end
 
   # The review as the user sees it, to publish: its key and the version of its findings.
@@ -5552,7 +5559,7 @@ defmodule HalC2.CodeReviewTest do
     # Runs, posts and the look are all linked; what the plugin monitors besides
     # them includes whatever it is calling, such as the file server. Synced first, so
     # an exit already handled has started its clean-up and linked it.
-    :sys.get_state(pid)
+    :sys.get_state(pid, Wait.ms())
     {:links, links} = Process.info(pid, :links)
 
     case Enum.filter(links, &(is_pid(&1) and &1 != parent and &1 not in held)) do
@@ -5564,7 +5571,7 @@ defmodule HalC2.CodeReviewTest do
 
       kids ->
         refs = Enum.map(kids, &Process.monitor/1)
-        assert_receive {:DOWN, ref, :process, _, _} when is_reference(ref), 15_000
+        assert_receive {:DOWN, ref, :process, _, _} when is_reference(ref), Wait.ms()
         Enum.each(refs, &Process.demonitor(&1, [:flush]))
         settle(held)
     end
@@ -5574,13 +5581,13 @@ defmodule HalC2.CodeReviewTest do
   defp await_look do
     pid = Process.whereis(@server)
 
-    with %{polling: polling} when polling != nil <- :sys.get_state(pid),
+    with %{polling: polling} when polling != nil <- :sys.get_state(pid, Wait.ms()),
          look when is_pid(look) <- look(pid) do
       ref = Process.monitor(look)
-      assert_receive {:DOWN, ^ref, :process, _, _}, 15_000
+      assert_receive {:DOWN, ^ref, :process, _, _}, Wait.ms()
     end
 
-    :sys.get_state(pid)
+    :sys.get_state(pid, Wait.ms())
   end
 
   # The look under way: the one process the plugin both links and monitors.
@@ -5592,13 +5599,24 @@ defmodule HalC2.CodeReviewTest do
 
   # Waits for the plugin's server to call the file server `fs`, traced for receives.
   defp await_file_call(fs) do
-    assert_receive {:trace, ^fs, :receive, {:"$gen_call", {from, _}, _}}, 5_000
+    assert_receive {:trace, ^fs, :receive, {:"$gen_call", {from, _}, _}}, Wait.ms()
     if from != Process.whereis(@server), do: await_file_call(fs)
   end
 
-  defp await_file(path) do
-    {_, 0} =
-      System.cmd("timeout", ["5", "sh", "-c", "until [ -e '#{path}' ]; do sleep 0.05; done"])
+  # Waits for a fake's subprocess to say it is held by writing `path`: a file is the only
+  # word a shell script can leave, so this looks for it, bounded as a receipt is.
+  defp await_file(path, deadline \\ System.monotonic_time(:millisecond) + Wait.ms()) do
+    cond do
+      File.exists?(path) ->
+        :ok
+
+      System.monotonic_time(:millisecond) > deadline ->
+        flunk("nothing wrote #{path} within #{Wait.ms()} ms")
+
+      true ->
+        Process.sleep(50)
+        await_file(path, deadline)
+    end
   end
 
   # The fake GitHub: pull request #1 of acme/api open at head commit `head`, listed
