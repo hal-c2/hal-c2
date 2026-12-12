@@ -1,4 +1,5 @@
 defmodule HalC2.GitTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   # `:git_command` is application-wide.
   use ExUnit.Case, async: false
 
@@ -108,7 +109,7 @@ defmodule HalC2.GitTest do
 
     File.write!(git, """
     #!/bin/sh
-    touch '#{marker}'
+    touch #{sh(marker)}
     head -c 600000 /dev/zero > "#{watched}/$PART"
     """)
 
@@ -168,7 +169,7 @@ defmodule HalC2.GitTest do
     File.write!(git, """
     #!/bin/sh
     sleep 60 &
-    echo $! > '#{dir}/child'
+    echo $! > #{sh(dir <> "/child")}
     wait
     """)
 
@@ -194,7 +195,7 @@ defmodule HalC2.GitTest do
     child = Path.join(dir, "child")
 
     {_, 0} =
-      System.cmd("timeout", ["5", "sh", "-c", "until [ -s '#{child}' ]; do sleep 0.05; done"])
+      System.cmd("timeout", ["5", "sh", "-c", "until [ -s #{sh(child)} ]; do sleep 0.05; done"])
 
     Process.exit(caller, :shutdown)
 
@@ -467,8 +468,8 @@ defmodule HalC2.GitTest do
     File.write!(git, """
     #!/bin/sh
     sleep 60 &
-    echo $! > '#{dir}/child'
-    head -c 2097152 /dev/zero > '#{watched}/big'
+    echo $! > #{sh(dir <> "/child")}
+    head -c 2097152 /dev/zero > #{sh(watched <> "/big")}
     wait
     """)
 

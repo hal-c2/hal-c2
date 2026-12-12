@@ -1,4 +1,5 @@
 defmodule HalC2.Acp.ThreadRuntimeTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   # Regressions from the review of hal-c2/hal-c2#1265: a prompt error whose JSON-RPC
   # `data` is not a map crashed the runtime in the OpenCode usage-limit check, and
   # the workers-only OpenCode config dropped the user's own config when it came
@@ -26,8 +27,8 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
 
     File.write!(wrapper, """
     #!/bin/sh
-    printf '%s %s\n' "$$" "$OPENCODE_CONFIG_CONTENT" >> '#{config_log}'
-    FAKE_ACP_TRACE='#{trace}' exec python3 -u '#{@fake_acp}' "$@"
+    printf '%s %s\n' "$$" "$OPENCODE_CONFIG_CONTENT" >> #{sh(config_log)}
+    FAKE_ACP_TRACE=#{sh(trace)} exec python3 -u #{sh(@fake_acp)} "$@"
     """)
 
     File.chmod!(wrapper, 0o755)

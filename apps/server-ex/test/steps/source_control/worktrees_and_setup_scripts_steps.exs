@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/source-control/worktrees-and-setup-scripts.feature`: new
   threads prepared in their own worktree (`HalC2.WorktreeSetup`, launched with
@@ -690,7 +692,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
     # What the script's terminal tells the tools in it comes back beside its folder.
     command =
-      ~s(pwd > '#{log}'; printf '%s|%s|%s' "$NO_COLOR" "$FORCE_COLOR" "$COLORTERM" > '#{log}.env')
+      ~s(pwd > #{sh(log)}; printf '%s|%s|%s' "$NO_COLOR" "$FORCE_COLOR" "$COLORTERM" > #{sh(log <> ".env")})
 
     context |> put_setup(title, command, false) |> Map.put(:setup_log, log)
   end
@@ -1339,7 +1341,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
 
     context
-    |> put_setup(title, "pwd > '#{log}'; echo \"setup done $((6*7))\"", false)
+    |> put_setup(title, "pwd > #{sh(log)}; echo \"setup done $((6*7))\"", false)
     |> World.create_thread("Work", title)
     |> agent_running()
     |> Map.put(:setup_log, log)
@@ -1350,7 +1352,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     World.worktree_services()
     log = Path.join(Mc.tmp_dir(context.mc, "setup"), "cwd")
     root = World.project(context, title).root
-    commit_setup_file(root, "pwd > '#{log}'; echo \"setup done $((6*7))\"")
+    commit_setup_file(root, "pwd > #{sh(log)}; echo \"setup done $((6*7))\"")
 
     context
     |> World.create_thread("Work", title)
@@ -1582,8 +1584,8 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     File.write!(script, """
     #!/bin/sh
-    echo fetch >> '#{count}'
-    [ "$(wc -l < '#{count}')" -ge 2 ] && rm -f '#{lock}'
+    echo fetch >> #{sh(count)}
+    [ "$(wc -l < #{sh(count)})" -ge 2 ] && rm -f #{sh(lock)}
     exec git-upload-pack "$@"
     """)
 
@@ -1987,7 +1989,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     pipe = Path.join(Mc.tmp_dir(context.mc, "hook"), "checkout")
     {_, 0} = System.cmd("mkfifo", [pipe])
     hook = Path.join(root, ".git/hooks/post-checkout")
-    File.write!(hook, "#!/bin/sh\necho \"$$ $(pwd)\" > '#{pipe}'\nexec sleep 600\n")
+    File.write!(hook, "#!/bin/sh\necho \"$$ $(pwd)\" > #{sh(pipe)}\nexec sleep 600\n")
     File.chmod!(hook, 0o755)
     {Task.async(fn -> Fifo.read!(pipe, 15_000) end), pipe}
   end

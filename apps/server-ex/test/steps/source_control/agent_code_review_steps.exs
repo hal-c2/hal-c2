@@ -1,4 +1,6 @@
 defmodule HalC2.Steps.SourceControl.AgentCodeReview do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   Steps for `features/source-control/agent-code-review.feature`, run against the real
   package in the repository's `plugins/code-review`, copied into the MC's plugins
@@ -2072,7 +2074,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     log = Path.join(dir, "commands")
     git = Path.join(dir, "git")
     real = System.find_executable("git")
-    File.write!(git, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '#{log}'\nexec '#{real}' \"$@\"\n")
+    File.write!(git, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> #{sh(log)}\nexec #{sh(real)} \"$@\"\n")
     File.chmod!(git, 0o755)
     World.put_app_env(:git_command, git)
     Map.put(context, :git_log, log)
@@ -2941,7 +2943,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
       %{
         "args" => ["--method POST", "pulls/12/reviews"],
         "run" =>
-          "echo $PPID > '#{gate}.pid'; while [ ! -e '#{gate}' ] && [ -d '#{context.mc.home}' ]; do sleep 0.05; done",
+          "echo $PPID > #{sh(gate <> ".pid")}; while [ ! -e #{sh(gate)} ] && [ -d #{sh(context.mc.home)} ]; do sleep 0.05; done",
         "stdout" => "{}"
       }
     ])
@@ -3030,7 +3032,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     pid = context.github_gate <> ".pid"
 
     assert {_, 0} =
-             System.cmd("timeout", ["5", "sh", "-c", "until [ -s '#{pid}' ]; do sleep 0.05; done"])
+             System.cmd("timeout", [
+               "5",
+               "sh",
+               "-c",
+               "until [ -s #{sh(pid)} ]; do sleep 0.05; done"
+             ])
 
     {_, context} = World.call!(context, "plugins.disable", %{"id" => @id})
     context

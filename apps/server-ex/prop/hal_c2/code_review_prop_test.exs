@@ -1,4 +1,6 @@
 defmodule HalC2.CodeReviewPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine model of the code-review plugin's MC process
   (`plugins/code-review/mc`), loaded and enabled through `HalC2.Plugins` as a user
@@ -129,13 +131,13 @@ defmodule HalC2.CodeReviewPropTest do
     #!/bin/sh
     for last; do :; done
     # The submodule acme/lib is not held: a hold is on the fetch of a pull request.
-    if [ -e '#{fx}/fetch.hold' ] && ! echo "$last" | grep -q 'acme/lib'; then
-      marker='#{fx}/holds/'$$
+    if [ -e #{sh(fx <> "/fetch.hold")} ] && ! echo "$last" | grep -q 'acme/lib'; then
+      marker=#{sh(fx <> "/holds/")}$$
       echo $PPID > "$marker.tmp" && mv "$marker.tmp" "$marker"
-      while [ -e '#{fx}/fetch.hold' ] && [ ! -e '#{fx}/holds/go-'$PPID ] && [ -d '#{fx}' ]; do sleep 0.05; done
+      while [ -e #{sh(fx <> "/fetch.hold")} ] && [ ! -e #{sh(fx <> "/holds/go-")}$PPID ] && [ -d #{sh(fx)} ]; do sleep 0.05; done
       rm -f "$marker"
     fi
-    cd '#{fx}/remotes' && exec sh -c "$last"
+    cd #{sh(fx <> "/remotes")} && exec sh -c "$last"
     """)
 
     File.chmod!(ssh, 0o755)
@@ -2023,10 +2025,10 @@ defmodule HalC2.CodeReviewPropTest do
     for name <- ~w(read.hold read.held), do: File.rm(fx_path(name))
     File.write!(fx_path("fetch.hold"), "")
     started = call("start", %{"repository" => "acme/#{repo}", "number" => number})
-    await_sh("[ -n \"$(ls '#{fx_path("holds")}' | grep -v go-)\" ]")
+    await_sh("[ -n \"$(ls #{sh(fx_path("holds"))} | grep -v go-)\" ]")
     File.write!(fx_path("read.hold"), "")
     File.rm(fx_path("fetch.hold"))
-    await_sh("[ -e '#{fx_path("read.held")}' ]")
+    await_sh("[ -e #{sh(fx_path("read.held"))} ]")
     stopped = call("stop", %{"key" => key})
     File.rm(fx_path("read.hold"))
     observe({started, stopped})
@@ -3043,7 +3045,7 @@ defmodule HalC2.CodeReviewPropTest do
 
   defp wait_for_file(path) do
     {_, 0} =
-      System.cmd("timeout", ["5", "sh", "-c", "until [ -s '#{path}' ]; do sleep 0.05; done"])
+      System.cmd("timeout", ["5", "sh", "-c", "until [ -s #{sh(path)} ]; do sleep 0.05; done"])
   end
 
   # Back once the process replacing `old` publishes, as it does on starting. The
@@ -3216,10 +3218,10 @@ defmodule HalC2.CodeReviewPropTest do
     fx = fx_dir()
 
     gate =
-      "echo $PPID >> '#{fx}/gate.pids'; while [ -e '#{fx}/gate.closed' ] && [ -d '#{fx}' ]; do sleep 0.05; done"
+      "echo $PPID >> #{sh(fx <> "/gate.pids")}; while [ -e #{sh(fx <> "/gate.closed")} ] && [ -d #{sh(fx)} ]; do sleep 0.05; done"
 
     hold =
-      "echo $PPID >> '#{fx}/list.pids'; while [ -e '#{fx}/list.hold' ] && [ -d '#{fx}' ]; do sleep 0.05; done"
+      "echo $PPID >> #{sh(fx <> "/list.pids")}; while [ -e #{sh(fx <> "/list.hold")} ] && [ -d #{sh(fx)} ]; do sleep 0.05; done"
 
     lists =
       for repo <- ~w(api web) do
@@ -3513,8 +3515,8 @@ defmodule HalC2.CodeReviewPropTest do
     # While `read.hold` exists a read of a pull request on its own waits, and says so
     # in `read.held`.
     read_hold =
-      "if [ -e '#{fx}/read.hold' ]; then touch '#{fx}/read.held'; " <>
-        "while [ -e '#{fx}/read.hold' ] && [ -d '#{fx}' ]; do sleep 0.05; done; fi"
+      "if [ -e #{sh(fx <> "/read.hold")} ]; then touch #{sh(fx <> "/read.held")}; " <>
+        "while [ -e #{sh(fx <> "/read.hold")} ] && [ -d #{sh(fx)} ]; do sleep 0.05; done; fi"
 
     for key <- @keys do
       {repo, number} = @prs[key]

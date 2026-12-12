@@ -1,4 +1,6 @@
 defmodule HalC2.CodeReviewClaimsPropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine model of how the code-review plugin (`plugins/code-review/mc`) shares
   the reviewing of a pull request's commits with another of the user's machines.
@@ -120,13 +122,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     File.write!(ssh, """
     #!/bin/sh
     for last; do :; done
-    if [ -e '#{fx}/fetch.hold' ]; then
-      marker='#{fx}/holds/'$$
+    if [ -e #{sh(fx <> "/fetch.hold")} ]; then
+      marker=#{sh(fx <> "/holds/")}$$
       echo $PPID > "$marker.tmp" && mv "$marker.tmp" "$marker"
-      while [ -e '#{fx}/fetch.hold' ] && [ -d '#{fx}' ]; do sleep 0.05; done
+      while [ -e #{sh(fx <> "/fetch.hold")} ] && [ -d #{sh(fx)} ]; do sleep 0.05; done
       rm -f "$marker"
     fi
-    cd '#{fx}/remotes' && exec sh -c "$last"
+    cd #{sh(fx <> "/remotes")} && exec sh -c "$last"
     """)
 
     File.chmod!(ssh, 0o755)

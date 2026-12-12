@@ -1,4 +1,6 @@
 defmodule HalC2.MuseRuntimePropTest do
+  import HalC2.Test.Shell, only: [sh: 1]
+
   @moduledoc """
   A state machine over one supervised Muse Code thread (`HalC2.Muse.ThreadRuntime`)
   driven through the orchestration commands a client sends: send a message whose turn
@@ -659,8 +661,8 @@ defmodule HalC2.MuseRuntimePropTest do
 
     File.write!(bin, """
     #!/bin/sh
-    export FAKE_DIR='#{dir}'
-    exec python3 -u '#{@fake_muse}' "$@"
+    export FAKE_DIR=#{sh(dir)}
+    exec python3 -u #{sh(@fake_muse)} "$@"
     """)
 
     File.chmod!(bin, 0o755)
