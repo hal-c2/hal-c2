@@ -4,6 +4,7 @@
 #   scenarios              a JSON list of the scenario groups to run
 #   named                  every directory those groups name, for `rest` to leave out
 #   proofs                 a JSON list of the Maude proofs to run
+#   desktop_ljos, mobile_ljos  "true" or "false": the Ljós scenario shards, main check only
 #
 # Run with HEAD a pull request's merge commit or a push to main, so HEAD^1..HEAD is the
 # whole change, unless a push to main holds several commits (a rebase merge). Then it is
@@ -14,7 +15,8 @@
 #             tests already ran on its pull request, and the nightly run covers the rest
 #   check     what the change needs (the main check, of the commits since `verified`)
 #   pr        what the change needs of the quick tier: mc_check, unit tests and the TUI.
-#             Properties, scenarios and proofs wait for the main check
+#             Properties, scenarios, proofs and the Ljós scenarios wait for the main check
+#             (the Ljós workflows run theirs on a pull request that changes the clients)
 #   skip      nothing: the main check has nothing new to look at (main-check-base.sh)
 #
 # Each path list names what a job cannot depend on, not what it does: a path no one
@@ -29,6 +31,9 @@ not_unit='^(features/|apps/server-ex/(prop|proof|test/steps)/)'
 not_props='^(features/|apps/server-ex/(proof|test/steps|test/hal_c2)/)'
 not_scenarios='^apps/server-ex/((prop|proof)/|test/hal_c2/)'
 scenarios_test=apps/server-ex/test/hal_c2/scenarios_test.exs
+# The Ljós workflows' own `paths`, which name what they do depend on: keep in step with them.
+desktop_ljos_paths='^(apps/desktop-ljos/|packages/qml/|apps/server-ex/VERSION$|features/|plugins/|native/syntax/|mise-tasks/desktop-ljos/audit$|\.github/(workflows/desktop-ljos\.yml|scripts/ljos-shards\.sh)$)'
+mobile_ljos_paths='^(apps/mobile-ljos/|apps/desktop-ljos/|packages/qml/|features/|\.github/(workflows/mobile-ljos\.yml|scripts/ljos-shards\.sh)$)'
 
 # Directories under features/ in the same group run in one job, sized to stay under a
 # quarter of an hour. `rest` runs every directory no other group names, new ones included.
@@ -74,8 +79,9 @@ scenario_groups_for() {
 mode=${1:-pr}
 if [ "$mode" = skip ]; then
   mc=false unit=false props=false tui=false scenarios='' selected=''
+  desktop_ljos=false mobile_ljos=false
 elif [ "$mode" = all ] || ! git rev-parse -q --verify HEAD^1 >/dev/null; then
-  mc=true unit=true props=true tui=true selected=$proofs
+  mc=true unit=true props=true tui=true selected=$proofs desktop_ljos=true mobile_ljos=true
   scenarios=$(printf '%s\n' "${scenario_groups[@]}")
 else
   # Without rename detection a moved file lists both paths: it left one place and reached another.
@@ -83,12 +89,16 @@ else
   mc=$(needed '^$')
   if [ "$mode" = merged ]; then
     unit=false props=false tui=false scenarios='' selected=''
+    desktop_ljos=false mobile_ljos=false
   else
     unit=$(needed "$not_unit")
     props=$(needed "$not_props")
     scenarios=$(scenario_groups_for | sort -u)
     tui=false
     if grep -qvE "$not_tui" <<<"$changed"; then tui=true; fi
+    desktop_ljos=false mobile_ljos=false
+    if grep -qE "$desktop_ljos_paths" <<<"$changed"; then desktop_ljos=true; fi
+    if grep -qE "$mobile_ljos_paths" <<<"$changed"; then mobile_ljos=true; fi
     if grep -qE "$all_proofs" <<<"$changed"; then
       selected=$proofs
     else
@@ -97,7 +107,7 @@ else
       selected=$(grep -Fx -f <(printf '%s\n' "$proofs") <<<"$touched" || true)
     fi
     if [ "$mode" = pr ]; then
-      props=false scenarios='' selected=''
+      props=false scenarios='' selected='' desktop_ljos=false mobile_ljos=false
     fi
   fi
 fi
@@ -131,3 +141,5 @@ echo "tui=$tui"
 echo "scenarios=$(json_list "$scenarios")"
 echo "named=$named"
 echo "proofs=$(json_list "$proof_jobs")"
+echo "desktop_ljos=$desktop_ljos"
+echo "mobile_ljos=$mobile_ljos"

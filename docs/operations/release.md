@@ -110,7 +110,8 @@ To cut one:
    to main runs only `MC check`; the rest of `ci.yml` waits for the main check, which runs every
    three hours on main's head, so preflight requires a scheduled or dispatched `ci.yml` run on that
    SHA, and every one of them green. With the commit still main's head, start one with
-   `gh workflow run ci.yml --ref main` rather than wait. `desktop-ljos.yml` only runs when its
+   `gh workflow run ci.yml --ref main` rather than wait; a dispatched one runs the desktop's scenario
+   shards too, which a push never does. A push runs `desktop-ljos.yml`'s other jobs only when its
    paths change, so dispatch it the same way when it skipped the commit. If a required check
    ever has to be forced, run `MIX_ENV=proof mise exec -- mix proof --only "test:test the model
    covers the code"` by hand first and say so in the PR.

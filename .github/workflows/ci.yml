@@ -1,7 +1,7 @@
 name: CI
 
-# The MC (apps/server-ex) and the TUI (apps/tui). The desktops build and
-# test in their own workflows.
+# The MC (apps/server-ex) and the TUI (apps/tui). The Ljós desktop and phone build and
+# test in their own workflows, whose scenario shards run here, in the main check.
 #
 # Cheapest first: `changes` picks the jobs a commit needs, and nothing of the MC's starts
 # until mc_check has passed, so a formatting slip costs a minute, not every runner the
@@ -11,11 +11,11 @@ name: CI
 # `CI result` is the one check main's ruleset requires. A merge to main runs only mc_check,
 # to save its build for pull requests.
 #
-# Properties, proofs and scenarios run on main instead, in the main check: every few hours
-# on what changed since `verified`, the last main commit that passed it, and nightly on
-# everything. A pass moves `verified` to the commit it checked; a failure opens an issue
-# labelled `main-check` (or comments on the open one) naming the failed jobs and the
-# commits since `verified` (main-check.sh).
+# Properties, proofs and scenarios, the Ljós ones included, run on main instead, in the
+# main check: every few hours on what changed since `verified`, the last main commit that
+# passed it, and nightly on everything. A pass moves `verified` to the commit it checked;
+# a failure opens an issue labelled `main-check` (or comments on the open one) naming the
+# failed jobs and the commits since `verified` (main-check.sh).
 
 on:
   pull_request:
@@ -54,6 +54,8 @@ jobs:
       scenarios: ${{ steps.changes.outputs.scenarios }}
       named: ${{ steps.changes.outputs.named }}
       proofs: ${{ steps.changes.outputs.proofs }}
+      desktop_ljos: ${{ steps.changes.outputs.desktop_ljos }}
+      mobile_ljos: ${{ steps.changes.outputs.mobile_ljos }}
       skip: ${{ steps.since.outputs.mode == 'skip' }}
     permissions:
       actions: read # whether a main check already ran on this commit
@@ -607,6 +609,27 @@ jobs:
           MISE_CONFIG_ROOT: ${{ github.workspace }}
         run: ../../mise-tasks/features/tui/all
 
+  # The Ljós desktop's and phone's scenario shards, which a push skips and a pull request
+  # runs only when it changes the clients: their workflows, called for those jobs alone.
+  # They check out this run's commit, and ci-changes.sh selects them only in the main check,
+  # by their workflows' paths. Their jobs are this run's, as `desktop-ljos / Features (…)`,
+  # so main-check.sh names them.
+  desktop_ljos:
+    name: desktop-ljos
+    needs: changes
+    if: contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && needs.changes.outputs.desktop_ljos == 'true'
+    uses: ./.github/workflows/desktop-ljos.yml
+    with:
+      features_only: true
+
+  mobile_ljos:
+    name: mobile-ljos
+    needs: changes
+    if: contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && needs.changes.outputs.mobile_ljos == 'true'
+    uses: ./.github/workflows/mobile-ljos.yml
+    with:
+      features_only: true
+
   # What the run says as one check: a skipped job passes; a failed or cancelled one does
   # not, and the check's annotations name it. Main's ruleset requires it.
   result:
@@ -623,6 +646,8 @@ jobs:
         mc_proofs,
         mc_scenarios,
         tui,
+        desktop_ljos,
+        mobile_ljos,
       ]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04

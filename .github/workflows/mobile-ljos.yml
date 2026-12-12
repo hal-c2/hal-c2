@@ -6,6 +6,11 @@ name: mobile-ljos
 # cache (the two lockfiles pin the same crates), so only the phone's own
 # crate and what its features change build cold. They never save a cache
 # of their own.
+#
+# Its scenario shares (`features`) run on a pull request only when it changes
+# the code they test (`changes`), never on a push. ci.yml's main check runs
+# them, calling this workflow with `features_only`. To run them on a pull
+# request: `gh workflow run mobile-ljos.yml --ref <its branch>`.
 
 on:
   push:
@@ -20,15 +25,23 @@ on:
       - "packages/qml/**"
       - "features/**"
       - ".github/workflows/mobile-ljos.yml"
+      - ".github/scripts/ljos-shards.sh"
   pull_request:
     paths: *paths
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      # The scenario shares only.
+      features_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# A call from ci.yml's main check takes a group of its own, as desktop-ljos.yml's.
 concurrency:
-  group: mobile-ljos-${{ github.event.pull_request.number || github.ref }}
+  group: mobile-ljos-${{ inputs.features_only && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 # As desktop-ljos.yml's: rust-cache keys on the CARGO_* variables, so these
@@ -46,6 +59,7 @@ defaults:
 jobs:
   phone:
     name: Unit tests and QML check
+    if: ${{ !inputs.features_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -144,6 +158,34 @@ jobs:
         working-directory: apps/mobile-ljos
         run: cargo run -q --target-dir ../desktop-ljos/target -p hal_c2_mobile -- --check
 
+  # The shares this run needs (ljos-shards.sh): all of them, or on a pull
+  # request that leaves the code they test alone, none. A change to
+  # features/ alone waits for the main check: a hash, not a directory, picks
+  # a scenario's share.
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.shards.outputs.shards }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - id: shards
+        working-directory: .
+        # Naming the shell turns on pipefail, so a failed script fails the step.
+        shell: bash
+        run: .github/scripts/ljos-shards.sh | tee -a "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          CLIENT: '^(apps/mobile-ljos/|apps/desktop-ljos/|packages/qml/|\.github/(workflows/mobile-ljos\.yml|scripts/ljos-shards\.sh)$)'
+          SHARDS: "[1, 2, 3]"
+
   features:
     name: Features (${{ matrix.shard }}/3)
     # The phone's proof (tests/features/RATCHET, about 1,100 scenarios of
@@ -152,13 +194,15 @@ jobs:
     # every scenario is in exactly one, whatever default-globs.txt gains.
     # Two at a time, so they do not hold every runner. One failing does not
     # cancel the rest.
+    needs: changes
+    if: needs.changes.outputs.shards != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
     steps:
       - *checkout
       - *rust
