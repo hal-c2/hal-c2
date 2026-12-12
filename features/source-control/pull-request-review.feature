@@ -975,6 +975,15 @@ Feature: Reviewing a pull request
     When the user holds a finger on "the docs" in the comment
     Then no hint to Ctrl-click the link is shown
 
+  # The hover card a pull request link shows (the same pointer signal as the hint above) is a
+  # mouse's or touchpad's: a finger resting on the link brings up no card, and the MC is not
+  # asked to read the pull request for it.
+  @mobile @priority-low
+  Scenario: A finger resting on a pull request link on the phone brings up no hover card
+    Given a message in "Tax work" mentions "https://github.com/acme/shop/pull/42"
+    When the user holds a finger on that link
+    Then no hover card is shown
+
   # As in an agent's reply, a plain click selects text, and a link opens on a Ctrl-click (Cmd on
   # macOS) or a tap. The same holds for a code review's summary and comments and a planner
   # run's summary.

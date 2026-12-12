@@ -458,8 +458,15 @@ Item {
             if (link.length > 0 && !link.startsWith("task:"))
                 root.linkActivated(link, external === true);
         }
+        // Tells the panel which link a mouse or touchpad rests on, so it reads
+        // that pull request for its card. A finger resting on a link sets
+        // hoveredLink too, and has no hover to show a card for.
+        function previewLink() {
+            if (root.linkPreviews !== null)
+                root.linkPreviews.hover(linkPointer.hovered && !hoveredLink.startsWith("task:") ? hoveredLink : "");
+        }
         // The link under the pointer is a pull request the panel can read: its card shows instead.
-        readonly property bool previewed: root.linkPreviews !== null && hoveredLink.length > 0 && root.linkPreviews.address === hoveredLink
+        readonly property bool previewed: linkPointer.hovered && root.linkPreviews !== null && hoveredLink.length > 0 && root.linkPreviews.address === hoveredLink
 
         textFormat: TextEdit.RichText
         wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
@@ -475,10 +482,7 @@ Item {
             if (link.startsWith("task:"))
                 root.linkActivated(link, false);
         }
-        onHoveredLinkChanged: {
-            if (root.linkPreviews !== null)
-                root.linkPreviews.hover(hoveredLink.startsWith("task:") ? "" : hoveredLink);
-        }
+        onHoveredLinkChanged: previewLink()
         onSelectedTextChanged: root.track(this)
         // Qt's own copy would carry the word joiners inline code is drawn with.
         Keys.onPressed: event => {
@@ -514,6 +518,7 @@ Item {
         HoverHandler {
             id: linkPointer
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onHoveredChanged: richText.previewLink()
         }
         PullRequestLinkCard {
             previews: root.linkPreviews

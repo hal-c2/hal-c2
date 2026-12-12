@@ -15,7 +15,7 @@ use crate::phone::PhoneWorld;
 use crate::steps::pull_request::{
     FakePullRequests, commented, describe, look_at, open_review, sync_links, wait_for_row,
 };
-use crate::steps::stream::THREAD;
+use crate::steps::stream::{THREAD, add_item, settle_run, start_run};
 use crate::world::World;
 
 /// Where `words` are drawn in a piece of prose on screen, in the window.
@@ -240,6 +240,57 @@ pub fn register(steps: &mut Steps) {
         },
     );
     // The desktop's hint shows after a pointer has rested on the link a while.
+    // The thread's conversation on the phone is the thread itself: no tab
+    // lists the pull request there, as the desktop's panel does.
+    steps.surface_step(&format!("a message in {Q} mentions {Q}"), |world, c, _| {
+        look_at(world, &c[0])?;
+        world.mc.part::<FakePullRequests>().mentioned = c[1].clone();
+        start_run(world, 30, "running")?;
+        add_item(
+            world,
+            "assistant_message",
+            serde_json::json!({"text": format!("I opened {} for the tax line.", c[1])}),
+        )?;
+        settle_run(world, "completed", 30)?;
+        world.open()?;
+        if panel_open(world) {
+            world.back()?;
+        }
+        world.wait_until(
+            |w| !panel_open(w) && w.find("composer").is_some(),
+            |w| format!("the thread; the screen says: {}", w.texts().join(" | ")),
+        )
+    });
+    // The same finger on the link a message mentions, in the conversation.
+    steps.step("the user holds a finger on that link", |world, _, _| {
+        let mentioned = world.mc.part::<FakePullRequests>().mentioned.clone();
+        world.wait_until(
+            |w| prose_point(w, &mentioned).is_some(),
+            |w| {
+                format!(
+                    "the message to show its link; the screen says: {}",
+                    w.texts().join(" | ")
+                )
+            },
+        )?;
+        let (x, y) = prose_point(world, &mentioned).unwrap_or_default();
+        world.pointer(|now| finger(PointerEvent::press(x, y, now)))?;
+        world.pointer(|now| finger(PointerEvent::moved(x + 1.0, y, MouseButtons::LEFT, now)))?;
+        // Past the card's delay, short of the hold that opens the link's menu.
+        world.advance(450)?;
+        world.sync()
+    });
+    steps.step("no hover card is shown", |world, _, _| {
+        world.advance(1000)?;
+        world.sync()?;
+        let card = world.find("pullRequestLinkCard");
+        expect!(
+            !card.is_some_and(|card| world.flag(card, "visible")),
+            "the phone shows the pull request's card; the screen says: {}",
+            world.texts().join(" | ")
+        );
+        Ok(())
+    });
     steps.step("no hint to Ctrl-click the link is shown", |world, _, _| {
         world.advance(1000)?;
         world.sync()?;

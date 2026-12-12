@@ -542,6 +542,7 @@ settings/updates.feature: The phone shows a provider update until it ends
 settings/updates.feature: The user copies the update command instead
 settings/updates.feature: Updating every machine confirms desktop hosts first
 source-control/pull-request-review.feature: A finger resting on a link on the phone is not offered a Ctrl-click
+source-control/pull-request-review.feature: A finger resting on a pull request link on the phone brings up no hover card
 source-control/pull-request-review.feature: A link in a pull request's text shows where it goes before it opens
 source-control/pull-request-review.feature: On the phone a tapped link in a pull request's text opens only on Open ["Cancel", nothing opens]
 source-control/pull-request-review.feature: On the phone a tapped link in a pull request's text opens only on Open ["Open", "https://example.com/docs" opens in the browser]
