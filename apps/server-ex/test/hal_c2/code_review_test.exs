@@ -547,7 +547,7 @@ defmodule HalC2.CodeReviewTest do
 
   # #1855: Stop failed the review but left its fetch running to its deadline, writing
   # a pull request's objects no review wanted. It ends the run checking out, and the
-  # programs its git started go with it.
+  # programs its git started and the repository its fetch wrote into go with it.
   test "stopping a review while its checkout is fetched ends the fetch", context do
     hold = Path.join(context.dir, "fetch.hold")
     File.write!(hold, "")
@@ -557,6 +557,9 @@ defmodule HalC2.CodeReviewTest do
     await_file(held)
     fetching = held |> File.read!() |> String.trim()
     thread_id = review()["threadId"]
+    data = HalC2.Plugins.Host.data_dir("code-review")
+    incoming = Path.join(data, "repos/*/acme/api.git/hal-c2-incoming/*")
+    assert [_] = Path.wildcard(incoming)
 
     [run] =
       for {pid, %{review: %{"threadId" => ^thread_id}}} <- :sys.get_state(@server).runs,
@@ -569,8 +572,9 @@ defmodule HalC2.CodeReviewTest do
 
     assert %{"status" => "failed", "error" => "Stopped."} = review()
     refute alive?(fetching)
-    checkouts = Path.join(HalC2.Plugins.Host.data_dir("code-review"), "checkouts")
-    assert Path.wildcard(Path.join(checkouts, "*/pr-1/*")) == []
+    assert Path.wildcard(Path.join(data, "checkouts/*/pr-1/*")) == []
+    # What the fetch wrote went with it, not at the next fetch of the clone.
+    assert Path.wildcard(incoming) == []
   end
 
   # A run that has its claim, here where no sandbox is made, began: its deadline,

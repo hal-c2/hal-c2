@@ -1302,8 +1302,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     Map.put(context, :fetching, held |> File.read!() |> String.trim())
   end
 
-  # The fetch's process is gone, or only waits to be reaped.
+  # The fetch's process is gone, or only waits to be reaped. Stop ends the run with an
+  # exit signal and returns before the run has gone, so this waits for it first.
   step "nothing fetches \#{int} any more", context do
+    drain_plugin()
+
     case File.read("/proc/#{context.fetching}/stat") do
       {:ok, stat} -> assert stat |> String.split(") ", parts: 2) |> List.last() =~ ~r/^Z/
       _ -> :ok

@@ -374,6 +374,17 @@ defmodule HalC2.CodeReviewPropTest do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:stop, ["acme/api#2"]}])
   end
 
+  # A run behind another on its clone's fetch lock holds no fetch: stopping it leaves
+  # the other's fetch held.
+  test "a run stopped behind another's held fetch leaves that fetch" do
+    replay([
+      {:hold, [true]},
+      {:start, ["acme/api#1"]},
+      {:start, ["acme/api#2"]},
+      {:stop, ["acme/api#2"]}
+    ])
+  end
+
   # hal-c2/hal-c2#2139: a run killed while the server held its claim was taken for one
   # that began, and its review stayed running with no agent.
   test "a run killed inside the lock of its claim fails its review" do
@@ -2021,18 +2032,20 @@ defmodule HalC2.CodeReviewPropTest do
 
   # A run held at its fetch is ended by the Stop (#1855): it goes, and its held git
   # with it, rather than fetching on to its deadline. Every run the server still tracks
-  # once the plugin settled is one held at its fetch.
+  # once the plugin settled is one held at its fetch or one behind it on the clone's
+  # fetch lock, which holds no git: only the first takes a marker with it.
   def stop(key) do
     server = Process.whereis(@server)
 
-    {fetching, refs} =
+    {fetching, refs, holders} =
       with true <- is_pid(server),
            %{reviews: reviews, runs: runs} <- :sys.get_state(server),
            thread when is_binary(thread) <- get_in(reviews, [key, "threadId"]) do
         held = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
-        {held, for({pid, %{review: %{"threadId" => ^thread}}} <- runs, do: Process.monitor(pid))}
+        pids = for {pid, %{review: %{"threadId" => ^thread}}} <- runs, do: pid
+        {held, Enum.map(pids, &Process.monitor/1), Enum.count(pids, &holds_a_fetch?/1)}
       else
-        _ -> {[], []}
+        _ -> {[], [], 0}
       end
 
     reply = call("stop", %{"key" => key})
@@ -2047,7 +2060,7 @@ defmodule HalC2.CodeReviewPropTest do
 
     left = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
 
-    if refs != [] and length(left) > length(fetching) - length(refs),
+    if length(left) > length(fetching) - holders,
       do: problem("the fetch of #{key} outlived its Stop: #{inspect(left)}")
 
     observe(reply)
@@ -2981,6 +2994,19 @@ defmodule HalC2.CodeReviewPropTest do
     case Process.info(pid, :current_stacktrace) do
       {:current_stacktrace, [{:global, :random_sleep, 1, _} | frames]} ->
         Enum.any?(frames, &match?({HalC2Plugins.CodeReview.Checkout, :prepare_attempt, 8, _}, &1))
+
+      _ ->
+        false
+    end
+  end
+
+  # Whether run `pid` holds its clone's fetch: it waits on its git inside the fetch
+  # lock, where a run behind it waits for the lock and has no git yet.
+  defp holds_a_fetch?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, frames} ->
+        Enum.any?(frames, &match?({HalC2.Git, _, _, _}, &1)) and
+          Enum.any?(frames, &match?({:global, :trans, _, _}, &1))
 
       _ ->
         false
