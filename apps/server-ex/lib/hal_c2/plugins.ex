@@ -962,8 +962,24 @@ defmodule HalC2.Plugins do
     :exit, _ -> []
   end
 
+  # A provider whose run is stopping is gone already: its `Run.Stopping` stops first,
+  # before the processes that drive its turns, so the turn queued behind one finds it
+  # gone however the run ends, though the host hears of a run that gave up only later.
+  defp stopping(sup) do
+    case List.keyfind(children(sup), HalC2.Plugins.Run.Stopping, 0) do
+      {_, pid, _, _} when is_pid(pid) -> pid
+      _ -> nil
+    end
+  end
+
   defp rows do
-    if :ets.whereis(@providers) != :undefined, do: :ets.tab2list(@providers)
+    if :ets.whereis(@providers) != :undefined,
+      do:
+        for(
+          {_, row} = entry <- :ets.tab2list(@providers),
+          Map.get(row, :stopping) == nil or Process.alive?(row.stopping),
+          do: entry
+        )
   rescue
     ArgumentError -> nil
   end
@@ -1361,6 +1377,15 @@ defmodule HalC2.Plugins do
     # scanned (`rows/0`), and an empty one made at start read as having no agents,
     # so a thread move to this MC was refused while the host came back.
     claimed = HalC2.Heir.claim(@heir, [@watchers, @providers | @scanned])
+
+    # The last run's providers answer until the scan, though their runs stop above:
+    # their `Run.Stopping` going says a run gave up only while its host runs (`rows/0`).
+    if @providers in claimed,
+      do:
+        for(
+          {key, row} <- :ets.tab2list(@providers),
+          do: :ets.insert(@providers, {key, Map.delete(row, :stopping)})
+        )
 
     if @watchers not in claimed,
       do: :ets.new(@watchers, [:named_table, :protected, :set] ++ HalC2.Heir.option(@heir))
@@ -2657,6 +2682,7 @@ defmodule HalC2.Plugins do
            id: id,
            module: plugin.module,
            sup: sup,
+           stopping: stopping(sup),
            provider: provider,
            bundled: plugin.bundled,
            settings: settings(plugin),
@@ -2776,6 +2802,13 @@ defmodule HalC2.Plugins do
         ],
         else: children
 
+    # Last, so the first to stop however the run ends: turned off, or given up after
+    # crashing repeatedly (`HalC2.Plugins.Run.Stopping`).
+    children =
+      if "providerAdapter" in plugin.kinds,
+        do: children ++ [{HalC2.Plugins.Run.Stopping, stopped_failure(plugin)}],
+        else: children
+
     spec = %{
       id: id,
       start:
@@ -2851,10 +2884,7 @@ defmodule HalC2.Plugins do
         if :ets.whereis(@providers) != :undefined,
           do: :ets.match_delete(@providers, {:_, %{id: id}})
 
-        HalC2.Orchestration.TurnWatch.stopping(
-          sup,
-          ~s(The provider plugin "#{name(plugin)}" stopped while this turn ran.)
-        )
+        HalC2.Orchestration.TurnWatch.stopping(sup, stopped_failure(plugin))
 
         DynamicSupervisor.terminate_child(state.supervisor, sup)
         put_in(state.plugins[id], %{plugin | sup: nil, pure_specs: %{}})
@@ -2863,6 +2893,9 @@ defmodule HalC2.Plugins do
         state
     end
   end
+
+  defp stopped_failure(plugin),
+    do: ~s(The provider plugin "#{name(plugin)}" stopped while this turn ran.)
 
   defp describe({exception, _stack}) when is_exception(exception),
     do: Exception.message(exception)
