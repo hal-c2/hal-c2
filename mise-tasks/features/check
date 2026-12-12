@@ -476,13 +476,15 @@ def main() -> int:
         print(f"features:check: retagged {n} scenario(s) at {len(retag)} tag line(s)")
         retag, ambiguous, unmatched, stale, unrun, unclaimed = analyse()
     lines = describe(retag, ambiguous, unmatched, stale, unrun, unclaimed)
+    # Run whether or not the ledger is clean, so a local run reports both.
+    steps_status = ambiguous_steps()
     if lines:
         print("\n".join(lines))
         if not fix and retag:
             print("Run `mise run features:check --fix` to add the missing @backlog-<surface> tags.")
         return 1
     print("features:check: every desktop/mobile scenario the ledger claims is held in a RATCHET, and every RATCHET id names a scenario")
-    return ambiguous_steps()
+    return steps_status
 
 
 if __name__ == "__main__":

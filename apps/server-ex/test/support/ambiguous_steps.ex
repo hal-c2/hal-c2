@@ -215,8 +215,40 @@ defmodule HalC2.Test.AmbiguousSteps do
     end
   end
 
-  defp literal_generator?({:<-, _, [_pattern, list]}), do: Macro.quoted_literal?(list)
+  defp literal_generator?({:<-, _, [_pattern, values]}), do: known_values?(values)
   defp literal_generator?(_filter_or_option), do: false
+
+  # A generator whose values are known without running any step code: a literal list, a `~w`
+  # without interpolation, or a range of integer literals. The first two are checked by shape
+  # and then evaluated; no other call is ever evaluated.
+  defp known_values?(values) do
+    cond do
+      Macro.quoted_literal?(values) and is_list(values) ->
+        true
+
+      match?(
+        {sigil, _, [{:<<>>, _, [text]}, _]}
+        when sigil in [:sigil_w, :sigil_W] and is_binary(text),
+        values
+      ) ->
+        true
+
+      range?(values) ->
+        true
+
+      true ->
+        false
+    end
+  end
+
+  defp range?({op, _, [first, last]}) when op == :.., do: integer_literals?([first, last])
+  defp range?({:..//, _, [first, last, step]}), do: integer_literals?([first, last, step])
+  defp range?(_values), do: false
+
+  defp integer_literals?(nodes), do: Enum.all?(nodes, &integer_literal?/1)
+  defp integer_literal?(n) when is_integer(n), do: true
+  defp integer_literal?({:-, _, [n]}) when is_integer(n), do: true
+  defp integer_literal?(_node), do: false
 
   defp literal(pattern) when is_binary(pattern), do: {:ok, pattern}
 
