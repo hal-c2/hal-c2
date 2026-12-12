@@ -179,6 +179,8 @@ struct Shared {
     /// Another machine's `config` while the route is there.
     config_environment: RefCell<String>,
     config_elsewhere: RefCell<Map<String, Json>>,
+    /// Whose config the hooks last heard of.
+    config_source: RefCell<ConfigSource>,
     checkouts: RefCell<HashMap<String, Checkout>>,
     place_changed: RefCell<Vec<Hook>>,
     git_changed: RefCell<Vec<Hook>>,
@@ -267,30 +269,55 @@ pub fn on_config_changed(engine: &Engine, f: impl Fn(&Engine) + 'static) {
 /// on (empty until it arrives, and while that machine is down).
 pub fn environment_config(engine: &Engine) -> Map<String, Json> {
     let shared = shared(engine);
+    let source = config_source(engine);
+    let mut config = if !source.elsewhere {
+        Settings::of(engine).config()
+    } else if source.environment_id == *shared.config_environment.borrow() {
+        shared.config_elsewhere.borrow().clone()
+    } else {
+        Map::new()
+    };
+    // Until it reports them, the providers it reported last, so a new task
+    // can still offer their models. Live always wins, even an empty list.
+    if !config.contains_key("providers")
+        && source.served
+        && let Some(kept) = shared.kept_providers.borrow().get(&source.environment_id)
+    {
+        config.insert("providers".into(), Json::Array(kept.clone()));
+    }
+    config
+}
+
+/// Whose config [`environment_config`] gives. A change of it changes the
+/// config without anything arriving: a route to a machine that is down
+/// watches nothing, as the route before it may not have.
+#[derive(Clone, Default, PartialEq)]
+struct ConfigSource {
+    environment_id: String,
+    /// Another machine's, not the shell's own MC's.
+    elsewhere: bool,
+    /// An MC of the cluster serves it, so what it reported last stands in.
+    served: bool,
+}
+
+fn config_source(engine: &Engine) -> ConfigSource {
     let own = controller::mc(engine).map(|mc| mc.environment());
-    let elsewhere = shared
+    let elsewhere = shared(engine)
         .place
         .borrow()
         .as_ref()
         .map(|p| p.environment_id.clone())
         .filter(|env| Some(env) != own.as_ref());
-    let (environment_id, mut config) = match elsewhere {
-        Some(env) if env == *shared.config_environment.borrow() => {
-            let config = shared.config_elsewhere.borrow().clone();
-            (env, config)
-        }
-        Some(env) => (env, Map::new()),
-        None => (own.unwrap_or_default(), Settings::of(engine).config()),
+    let (environment_id, elsewhere) = match elsewhere {
+        Some(env) => (env, true),
+        None => (own.unwrap_or_default(), false),
     };
-    // Until it reports them, the providers it reported last, so a new task
-    // can still offer their models. Live always wins, even an empty list.
-    if !config.contains_key("providers")
-        && store::with(engine, |s| s.serves_environment(&environment_id))
-        && let Some(kept) = shared.kept_providers.borrow().get(&environment_id)
-    {
-        config.insert("providers".into(), Json::Array(kept.clone()));
+    let served = store::with(engine, |s| s.serves_environment(&environment_id));
+    ConfigSource {
+        environment_id,
+        elsewhere,
+        served,
     }
-    config
 }
 
 /// What the cache kept of each environment's providers, under what
@@ -1233,6 +1260,11 @@ impl Workspace {
                 *env != self.mc.environment() && store::with(engine, |s| s.environment_online(env))
             });
         self.watch_config(engine, elsewhere.as_deref().unwrap_or(""));
+        let source = config_source(engine);
+        if *shared.config_source.borrow() != source {
+            *shared.config_source.borrow_mut() = source;
+            emit(engine, &shared.config_changed);
+        }
         // The row caught up with the switch.
         if self.optimistic_branch.is_some()
             && next.as_ref().is_some_and(|p| p.draft_id.is_empty())
