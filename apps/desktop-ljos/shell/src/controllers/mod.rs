@@ -38,6 +38,7 @@ pub mod plugin;
 pub mod preview_automation;
 pub mod project_actions;
 pub mod project_clone;
+pub mod project_mcp_configs;
 pub mod project_settings;
 pub mod projects;
 pub mod provider_notice;
@@ -186,6 +187,11 @@ pub fn registrations() -> Vec<Registration> {
             Scope::Window,
         ),
         Registration::new::<project_clone::ProjectClone>("projectClones", &[], Scope::Window),
+        Registration::new::<project_mcp_configs::ProjectMcpConfigs>(
+            "projectMcpConfigs",
+            &["projectMcpConfigs"],
+            Scope::Window,
+        ),
         Registration::new::<project_settings::ProjectSettings>(
             "projectSettings",
             &["projectSettings"],
