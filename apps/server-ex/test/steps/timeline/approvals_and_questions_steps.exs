@@ -217,6 +217,38 @@ defmodule HalC2.Steps.Timeline.ApprovalsAndQuestions do
     context
   end
 
+  # Codex's form of it: a request with no question to answer ("ask nothing").
+  step "the agent asked a question that has no options and allows no custom answer", context do
+    World.request_from_agent(context, "ask nothing", false)
+  end
+
+  step "the question is closed as unanswerable and the turn stops waiting", context do
+    title = World.current(context)
+
+    state =
+      World.await_thread(
+        context,
+        title,
+        &(StreamState.get(&1, "runtime-request")[context.request_id]["status"] != "pending")
+      )
+
+    request = StreamState.get(state, "runtime-request")[context.request_id]
+    assert %{"status" => "cancelled", "kind" => "user_input"} = request
+    refute Map.has_key?(request, "answers")
+
+    assert [%{"status" => "cancelled", "questions" => []}] =
+             state
+             |> StreamState.list("turn-item")
+             |> Enum.filter(&(&1["type"] == "user_input_request"))
+
+    assert StreamState.get(state, "node")[request["nodeId"]]["status"] == "completed"
+
+    # Nothing is left waiting on the user, and the turn ends.
+    state = await_idle(context)
+    refute Enum.any?(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+    context
+  end
+
   step "the agent is not given an answer", context do
     # The fake Codex logs the answer before it finishes the turn.
     await_idle(context)

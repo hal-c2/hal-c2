@@ -75,6 +75,8 @@ defmodule HalC2.Projection.Shell do
       |> Enum.filter(&(get(&1, "providerInstanceId") == session_instance))
       |> latest_by(&epoch_ms(get(&1, "updatedAt")))
 
+    {row_links, omitted} = thread |> PullRequests.of() |> PullRequests.for_row()
+
     local_count = Timeline.local_count(state)
 
     visible_count =
@@ -96,6 +98,9 @@ defmodule HalC2.Projection.Shell do
     |> Map.merge(
       if automatic_run?(state, latest_run), do: %{"latestRunAutomatic" => true}, else: %{}
     )
+    # Finished links beyond the row's share stay on the thread; readers that must see
+    # every link (`HalC2.PullRequests.linked_threads/1`) read the thread when this is set.
+    |> Map.merge(if omitted > 0, do: %{"pullRequestsOmitted" => omitted}, else: %{})
     |> Map.merge(%{
       "createdBy" => get(thread, "createdBy"),
       "creationSource" => get(thread, "creationSource"),
@@ -109,7 +114,7 @@ defmodule HalC2.Projection.Shell do
       "selectionRevision" => HalC2.Orchestration.Selection.revision(thread),
       "branch" => get(thread, "branch"),
       "worktreePath" => get(thread, "worktreePath"),
-      "pullRequests" => PullRequests.of(thread),
+      "pullRequests" => row_links,
       "lineage" => json(get(thread, "lineage")),
       "forkedFrom" => json(get(thread, "forkedFrom")),
       "activeProviderThreadId" => get(thread, "activeProviderThreadId"),

@@ -6,6 +6,7 @@
 #   apps/server-ex/lib/hal_c2/pi.ex (discovered extensions, MCP and project files; `--no-approve`
 #     per `pi --help` 1.7.0: "Ignore project-local files for this run")
 #   apps/server-ex/lib/hal_c2/{acp,claude,codex,pi}/thread_runtime.ex (a live session's trust)
+#   apps/server-ex/lib/hal_c2/projects.ex (a lookup of trust that fails, #1965)
 #   apps/server-ex/lib/hal_c2/claude/session.ex (HAL-C2's servers sent with mcp_set_servers,
 #     which `--strict-mcp-config` keeps: checked against Claude Code 2.1.333)
 #   features/mc/orchestration/mcp-connectors.feature (the user's connectors)
@@ -80,6 +81,37 @@ Feature: Provider workspace trust
     When "shop" is marked trusted
     And the thread in "shop" runs another turn
     Then <provider> starts again with repository configuration loaded
+
+    Examples:
+      | provider |
+      | Claude   |
+      | Codex    |
+      | OpenCode |
+      | Pi       |
+
+  # A lookup of trust that fails says nothing about it: a live session keeps the trust
+  # it launched with, rather than start again without the repository's configuration
+  # and again with it once the project reads (#1965).
+  Scenario Outline: A live <provider> session keeps its trust while the project cannot be read
+    Given "shop" is marked trusted
+    And a <provider> thread in "shop" runs a turn
+    When the MC cannot read the project's trust
+    And the thread in "shop" runs another turn
+    Then <provider> is not started again
+
+    Examples:
+      | provider |
+      | Claude   |
+      | Codex    |
+      | OpenCode |
+      | Pi       |
+
+  # A session that starts while trust cannot be read fails closed.
+  Scenario Outline: A new <provider> session starts untrusted while the project cannot be read
+    Given "shop" is marked trusted
+    And the MC cannot read the project's trust
+    When a <provider> thread in "shop" runs a turn
+    Then <provider> starts once with repository configuration deferred
 
     Examples:
       | provider |
