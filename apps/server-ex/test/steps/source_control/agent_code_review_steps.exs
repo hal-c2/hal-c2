@@ -3807,8 +3807,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         state
 
       _ ->
-        assert_receive {:trace, ^plugin, :receive, {:DOWN, _, :process, _, _}}, 15_000
-        await_poll_timer(plugin)
+        receive do
+          {:trace, ^plugin, :receive, {:DOWN, _, :process, _, _}} -> await_poll_timer(plugin)
+        after
+          15_000 -> flunk("code-review never armed its next look")
+        end
     end
   end
 
