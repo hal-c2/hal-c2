@@ -524,6 +524,8 @@ settings/updates.feature: A desktop app's install that fails is shown and can be
 settings/updates.feature: A dismissed update notice stays dismissed for that version
 settings/updates.feature: A machine that comes back after the wait ran out counts as updated
 settings/updates.feature: A server behind the app offers an update in the conversation
+settings/updates.feature: A session without server-update access sees why it cannot update [access:write]
+settings/updates.feature: A session without server-update access sees why it cannot update [terminal:operate]
 settings/updates.feature: A successful update names the version it reconnected on
 settings/updates.feature: An update that never comes back on a new version stops waiting
 settings/updates.feature: Maintenance of an environment needs a live connection and the operate scope [is connected without the operate scope]

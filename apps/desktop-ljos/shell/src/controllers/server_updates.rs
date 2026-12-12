@@ -14,9 +14,9 @@
 //! version from ConnectionHealth, and the effects are the MC call, the
 //! shell's one confirmation, its toasts and the clipboard.
 //!
-//! Publishes `serverUpdates`: {appVersion, machines: [{environmentId,
-//! label, version, online, behind, path, command, updating}],
-//! updatable}.
+//! Publishes `serverUpdates`: {appVersion, blockedReason, machines:
+//! [{environmentId, label, version, online, behind, path, command,
+//! updating, blockedReason}], updatable}.
 //!
 //! Actions: `serverUpdates.update {environmentId}`,
 //! `serverUpdates.copyCommand {environmentId}`,
@@ -42,6 +42,44 @@ use crate::store;
 
 const UPDATE_ALL: &str = "serverUpdates.updateAll";
 const UPDATE_ONE: &str = "serverUpdates.update";
+const SERVER_UPDATE_SCOPES: [&str; 2] = ["access:write", "terminal:operate"];
+
+/// One-line reason why a session described by `/api/auth/session` cannot
+/// start `server.updateServer`, or empty when it holds both required
+/// scopes (or an older MC lists no scopes).
+pub fn server_update_scope_reason(session: &Json) -> String {
+    let Some(object) = session.as_object() else {
+        return String::new();
+    };
+    if object.is_empty() {
+        return String::new();
+    }
+    let authenticated = object
+        .get("authenticated")
+        .and_then(Json::as_bool)
+        .unwrap_or(true);
+    let missing: Vec<&str> = if !authenticated {
+        SERVER_UPDATE_SCOPES.to_vec()
+    } else {
+        let Some(scopes) = object.get("scopes").and_then(Json::as_array) else {
+            // An MC that lists no scopes checks each request itself.
+            return String::new();
+        };
+        SERVER_UPDATE_SCOPES
+            .iter()
+            .copied()
+            .filter(|needed| !scopes.iter().any(|scope| scope.as_str() == Some(*needed)))
+            .collect()
+    };
+    if missing.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Updating a server needs a session that can manage this machine and use its terminal ({}).",
+            missing.join(", ")
+        )
+    }
+}
 
 #[derive(Clone)]
 struct Machine {
@@ -81,6 +119,8 @@ pub struct ServerUpdates {
     app_version: String,
     machines: Vec<Machine>,
     updating: HashSet<String>,
+    session_read: u64,
+    server_update_reason: String,
     active: bool,
 }
 
@@ -93,6 +133,8 @@ impl Controller for ServerUpdates {
             app_version: String::new(),
             machines: Vec::new(),
             updating: HashSet::new(),
+            session_read: 0,
+            server_update_reason: String::new(),
             active: false,
         }
     }
@@ -103,6 +145,19 @@ impl Controller for ServerUpdates {
         store::on_changed(engine, move |engine: &Engine| {
             me.run(engine, |c, engine| c.refresh(engine));
         });
+        let me = self.me.clone();
+        self.mc.on_ready_changed(Box::new(move |engine, ready| {
+            me.run(engine, move |c, engine| {
+                c.forget_session();
+                if ready {
+                    c.read_session(engine);
+                }
+                c.publish(engine);
+            });
+        }));
+        if self.mc.is_ready() {
+            self.read_session(engine);
+        }
         self.refresh(engine);
     }
 
@@ -123,6 +178,7 @@ impl Controller for ServerUpdates {
                         continue;
                     }
                     let id = machine.id.clone();
+                    let blocked = c.server_update_blocked(machine);
                     let mut choice = Choice::new(&machine.id, &machine.label, move |engine| {
                         let id = id.clone();
                         controller::with::<ServerUpdates, _>(engine, move |c, engine| {
@@ -130,12 +186,17 @@ impl Controller for ServerUpdates {
                             c.publish(engine);
                         });
                     });
-                    choice.description = if way == "command" {
-                        format!("Copy the update command (on {})", machine.version)
+                    if !blocked.is_empty() {
+                        choice.description = blocked.to_owned();
+                        choice.enabled = false;
                     } else {
-                        format!("On {}", machine.version)
-                    };
-                    choice.enabled = !c.updating.contains(&machine.id);
+                        choice.description = if way == "command" {
+                            format!("Copy the update command (on {})", machine.version)
+                        } else {
+                            format!("On {}", machine.version)
+                        };
+                        choice.enabled = !c.updating.contains(&machine.id);
+                    }
                     choices.push(choice);
                 }
                 choices
@@ -162,8 +223,43 @@ impl Controller for ServerUpdates {
 }
 
 impl ServerUpdates {
+    fn forget_session(&mut self) {
+        self.session_read += 1;
+        self.server_update_reason.clear();
+    }
+
+    /// Reads `/api/auth/session` to learn whether this session holds the
+    /// scopes `server.updateServer` requires.
+    pub fn read_session(&mut self, _engine: &Engine) {
+        self.session_read += 1;
+        let read = self.session_read;
+        let me = self.me.clone();
+        self.mc.get(
+            "/api/auth/session",
+            Box::new(move |engine, result| {
+                me.run(engine, move |c, engine| {
+                    if c.session_read != read {
+                        return;
+                    }
+                    c.server_update_reason = match result {
+                        Ok(session) => server_update_scope_reason(&session),
+                        Err(_) => String::new(),
+                    };
+                    c.publish(engine);
+                });
+            }),
+        );
+    }
+
     fn behind(&self, machine: &Machine) -> bool {
         server_behind(&self.app_version, &machine.version)
+    }
+
+    fn server_update_blocked(&self, machine: &Machine) -> &str {
+        match path(machine) {
+            "update" | "desktop" => &self.server_update_reason,
+            _ => "",
+        }
     }
 
     fn find(&self, environment_id: &str) -> Option<Machine> {
@@ -174,7 +270,7 @@ impl ServerUpdates {
     }
 
     /// The servers Update all reaches now: online, behind, updatable
-    /// from here and not already updating.
+    /// from here, allowed by the session's scopes and not already updating.
     fn updatable(&self) -> Vec<Machine> {
         self.machines
             .iter()
@@ -183,6 +279,7 @@ impl ServerUpdates {
                 machine.online
                     && self.behind(machine)
                     && !self.updating.contains(&machine.id)
+                    && self.server_update_blocked(machine).is_empty()
                     && (way == "update" || way == "desktop")
             })
             .cloned()
@@ -234,13 +331,16 @@ impl ServerUpdates {
 
     /// The user chose the offer for `environment_id`: updates it, asks
     /// first for a desktop app, or copies the command. Nothing for a
-    /// server not behind, one already updating, or one only its own
-    /// machine can update.
+    /// server not behind, one already updating, one whose session lacks
+    /// server-update scopes, or one only its own machine can update.
     fn update(&mut self, engine: &Engine, environment_id: &str) {
         let Some(machine) = self.find(environment_id) else {
             return;
         };
         if !machine.online || !self.behind(&machine) || self.updating.contains(environment_id) {
+            return;
+        }
+        if !self.server_update_blocked(&machine).is_empty() {
             return;
         }
         match path(&machine) {
@@ -257,6 +357,7 @@ impl ServerUpdates {
                     move |c, engine| {
                         if let Some(now) = c.find(&id)
                             && !c.updating.contains(&id)
+                            && c.server_update_blocked(&now).is_empty()
                         {
                             c.run(engine, &now, "Server update failed".into());
                         }
@@ -282,6 +383,7 @@ impl ServerUpdates {
             for id in &ids {
                 if let Some(machine) = c.find(id)
                     && !c.updating.contains(id)
+                    && c.server_update_blocked(&machine).is_empty()
                 {
                     let title = format!("{} update failed", machine.label);
                     c.run(engine, &machine, title);
@@ -406,11 +508,13 @@ impl ServerUpdates {
                         command(&self.app_version)
                     },
                     "updating": self.updating.contains(&machine.id),
+                    "blockedReason": self.server_update_blocked(machine),
                 })
             })
             .collect();
         json!({
             "appVersion": self.app_version,
+            "blockedReason": self.server_update_reason,
             "machines": machines,
             "updatable": self.updatable().len(),
         })
@@ -475,5 +579,53 @@ impl ServerUpdates {
         commands.set_listed(engine, UPDATE_ALL, updatable);
         commands.set_enabled(engine, UPDATE_ONE, behind);
         commands.set_listed(engine, UPDATE_ONE, behind);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_update_scope_reason;
+    use serde_json::json;
+
+    #[test]
+    fn scope_reason_requires_access_write_and_terminal_operate() {
+        assert_eq!(
+            server_update_scope_reason(&json!({
+                "authenticated": true,
+                "scopes": ["orchestration:operate", "access:write", "terminal:operate"]
+            })),
+            ""
+        );
+        assert_eq!(
+            server_update_scope_reason(&json!({
+                "authenticated": true,
+                "scopes": ["orchestration:operate", "terminal:operate"]
+            })),
+            "Updating a server needs a session that can manage this machine and use its terminal (access:write)."
+        );
+        assert_eq!(
+            server_update_scope_reason(&json!({
+                "authenticated": true,
+                "scopes": ["orchestration:operate", "access:write"]
+            })),
+            "Updating a server needs a session that can manage this machine and use its terminal (terminal:operate)."
+        );
+        assert_eq!(
+            server_update_scope_reason(&json!({
+                "authenticated": true,
+                "scopes": ["orchestration:operate"]
+            })),
+            "Updating a server needs a session that can manage this machine and use its terminal (access:write, terminal:operate)."
+        );
+        assert_eq!(
+            server_update_scope_reason(&json!({"authenticated": false})),
+            "Updating a server needs a session that can manage this machine and use its terminal (access:write, terminal:operate)."
+        );
+        // An older MC that omits `scopes` does not falsely block updates.
+        assert_eq!(
+            server_update_scope_reason(&json!({"authenticated": true})),
+            ""
+        );
+        assert_eq!(server_update_scope_reason(&json!({})), "");
     }
 }

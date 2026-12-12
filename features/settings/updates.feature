@@ -288,6 +288,20 @@ Feature: Updating the server, the desktop app and providers
       When the user updates "workstation" and its desktop app relaunches on "1.4.0"
       Then the user is told "workstation" was updated and the desktop app relaunched on "1.4.0"
 
+    # https://github.com/hal-c2/hal-c2/issues/2080: server.updateServer and the
+    # serverUpdate shape need both access:write and terminal:operate.
+    @shared
+    Scenario Outline: A session without server-update access sees why it cannot update
+      Given the user's session is missing <scope>
+      And "server" is behind the app
+      When the user looks at the update offer for "server"
+      Then the server update cannot be started and the user is told it needs <scope>
+
+      Examples:
+        | scope            |
+        | access:write     |
+        | terminal:operate |
+
   Rule: Updating the desktop app
 
     @desktop

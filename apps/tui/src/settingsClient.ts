@@ -50,6 +50,11 @@ export interface TuiSettingsClient {
   ) => Promise<T>;
   /** Send a file to an upload address the MC signed (`attachments.createUploadUrl`). */
   readonly uploadToMc: (relativeUrl: string, bytes: Uint8Array, mimeType: string) => Promise<void>;
+  /**
+   * The scopes granted to this client's session from `/api/auth/session`, or
+   * null when the MC lists no scopes or is not reachable yet.
+   */
+  readonly getSessionScopes?: () => Promise<ReadonlyArray<string> | null>;
   /** This machine's scheduled tasks: the whole list now and after every change. */
   readonly subscribeScheduledTasks: (
     onTasks: (tasks: ReadonlyArray<ScheduledTask>) => void,
@@ -137,6 +142,38 @@ export function makeTuiSettingsClient(
           )) as T;
         }),
       ),
+    getSessionScopes: async () => {
+      const prepared = await runtime.runPromise(
+        Effect.gen(function* () {
+          const supervisor = yield* EnvironmentSupervisor;
+          return yield* SubscriptionRef.get(supervisor.prepared);
+        }),
+      );
+      const baseUrl = Option.isSome(prepared) ? prepared.value.httpBaseUrl : origin;
+      if (!baseUrl) return null;
+      const auth = Option.isSome(prepared) ? prepared.value.httpAuthorization : null;
+      // Without a DPoP proof signer here, querying `/api/auth/session` would
+      // look unauthenticated; let the MC enforce scopes on the RPC itself.
+      if (auth?._tag === "Dpop") return null;
+      const headers: Record<string, string> = { accept: "application/json" };
+      if (auth?._tag === "Bearer" && auth.token.length > 0) {
+        headers.authorization = `Bearer ${auth.token}`;
+      }
+      try {
+        const response = await fetch(new URL("/api/auth/session", baseUrl), { headers });
+        if (!response.ok) return null;
+        const body = (await response.json()) as {
+          authenticated?: unknown;
+          scopes?: unknown;
+        } | null;
+        if (!body || typeof body !== "object") return null;
+        if (body.authenticated === false) return [];
+        if (!Array.isArray(body.scopes)) return null;
+        return body.scopes.filter((scope): scope is string => typeof scope === "string");
+      } catch {
+        return null;
+      }
+    },
     // The signed address is its own authorization, like the MC's other upload clients use it.
     uploadToMc: async (relativeUrl, bytes, mimeType) => {
       const response = await fetch(new URL(relativeUrl, origin || undefined), {
