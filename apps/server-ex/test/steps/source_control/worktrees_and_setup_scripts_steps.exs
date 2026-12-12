@@ -456,9 +456,9 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
       git "$@"
       while [ "$1" != "-b" ]; do shift; done
       path=$3
-      echo "$path" > "#{writer}.path"
+      echo "$path" > #{sh(writer <> ".path")}
       (i=0; while [ $i -lt 600 ]; do mkdir -p "$path"; : > "$path/late"; sleep 0.05; i=$((i + 1)); done) &
-      echo $! > "#{writer}.pid"
+      echo $! > #{sh(writer <> ".pid")}
       exec sleep 120;;
     esac
     exec git "$@"
@@ -519,7 +519,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     File.write!(git, """
     #!/bin/sh
-    case "$*" in *"branch -m"*) git "$@"; echo > "#{renamed}"; exec sleep 600;; esac
+    case "$*" in *"branch -m"*) git "$@"; echo > #{sh(renamed)}; exec sleep 600;; esac
     exec git "$@"
     """)
 

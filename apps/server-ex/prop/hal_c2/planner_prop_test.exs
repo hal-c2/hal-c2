@@ -3307,7 +3307,7 @@ defmodule HalC2.PlannerPropTest do
 
     took =
       if outcome == :ok,
-        do: "echo '#{number} #{title}' >> '#{Path.join(Process.get(:pl_gh), "named")}'",
+        do: "echo '#{number} #{title}' >> #{sh(Path.join(Process.get(:pl_gh), "named"))}",
         else: ":"
 
     rule = %{

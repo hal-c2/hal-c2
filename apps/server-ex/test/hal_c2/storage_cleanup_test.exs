@@ -1,4 +1,5 @@
 defmodule HalC2.StorageCleanupTest do
+  import HalC2.Test.Shell, only: [sh: 1]
   use ExUnit.Case, async: false
 
   @fake_gh Path.expand("../support/fake_gh.py", __DIR__)
@@ -274,7 +275,7 @@ defmodule HalC2.StorageCleanupTest do
     File.write!(ssh, """
     #!/bin/sh
     for arg; do last="$arg"; done
-    cd "#{remotes}" && exec sh -c "$last"
+    cd #{sh(remotes)} && exec sh -c "$last"
     """)
 
     File.chmod!(ssh, 0o755)

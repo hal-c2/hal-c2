@@ -3263,8 +3263,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     # The first read on this machine only: the peer's own reads go by. Bounded, so a
     # scenario that never lets it go fails rather than hangs.
     hold =
-      ~s([ "$HAL_C2_LABEL" = desk ] && mkdir "#{dir}/taken" 2>/dev/null && ) <>
-        ~s(timeout 30 sh -c 'echo held > "$1"; cat "$2" > /dev/null' _ "#{held}" "#{release}"; true)
+      ~s([ "$HAL_C2_LABEL" = desk ] && mkdir #{sh(dir)}/taken 2>/dev/null && ) <>
+        ~s(timeout 30 sh -c 'echo held > "$1"; cat "$2" > /dev/null' _ #{sh(held)} #{sh(release)}; true)
 
     context
     |> World.cli_rules([Map.put(detail_rule(context.prs[number]), "run", hold)])
