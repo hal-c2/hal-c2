@@ -490,7 +490,7 @@ fn dispatch(world: &mut World, action: &str, name: &str) -> Outcome {
 }
 
 fn open_panel(world: &mut World) -> Outcome {
-    if world.shell_subscriptions() == 0 {
+    if world.shell_subscriptions() == 0 && !world.unpaired() {
         world.connect()?;
         world.sync()?;
     }
@@ -921,6 +921,12 @@ pub fn register(steps: &mut Steps) {
         );
         world.mc.set_online(&c[0], false);
         Ok(())
+    });
+
+    steps.step("the user opens the Providers settings", |world, _, _| {
+        // What the page says in place of the providers.
+        world.told_in_place = Some(Rc::new(|w: &World| vec![text(&panel(w)["description"])]));
+        open_panel(world)
     });
 
     steps.step(&format!("{Q} reconnects"), |world, c, _| {
