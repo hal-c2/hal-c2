@@ -37,6 +37,8 @@ defmodule HalC2.OrchestrationPropTest do
   message too, closes the questions asked before it and still open for a message once
   the agent gets it (its run starts, or the running turn takes it): the agent reads it
   instead. A message still queued, the MC's own and a steer Codex refuses close none.
+  A question no one could answer (Codex asks with no question in it) is shown to no
+  one, so the MC dismisses it at once: it is cancelled and the turn does not wait on it.
 
   A thread can hold a proposed plan, which a message to it or to the other thread
   implements (the composer's "Implement it" and "Implement in a new thread"): the plan
@@ -442,7 +444,8 @@ defmodule HalC2.OrchestrationPropTest do
           {1, {:call, __MODULE__, :restart_stuck, [oneof(running)]}},
           {1, {:call, __MODULE__, :restart_capturing, [oneof(running)]}},
           {14,
-           {:call, __MODULE__, :ask, [oneof(running), oneof([:live, :message]), "ask-#{next}"]}}
+           {:call, __MODULE__, :ask,
+            [oneof(running), oneof([:live, :message, :unanswerable]), "ask-#{next}"]}}
         ]
 
     asked = for {t, thread} <- threads, rid <- Map.keys(thread.requests), do: {t, rid}
@@ -641,7 +644,14 @@ defmodule HalC2.OrchestrationPropTest do
     |> update(tid, fn thread ->
       # The messages written before it, which do not answer it (`close_written_over/2`).
       seen = MapSet.new(Map.keys(thread.messages))
-      put_in(thread.requests[rid], %{kind: kind, status: "pending", run: run.msg, seen: seen})
+
+      # One no one could answer is dismissed as it is asked.
+      request =
+        if kind == :unanswerable,
+          do: %{kind: :live, status: "cancelled", run: run.msg, seen: seen},
+          else: %{kind: kind, status: "pending", run: run.msg, seen: seen}
+
+      put_in(thread.requests[rid], request)
     end)
   end
 
@@ -2113,7 +2123,8 @@ defmodule HalC2.OrchestrationPropTest do
 
   # The provider asks the user a question in its running turn: one it waits on
   # (`item/tool/requestUserInput`), or one answered by message (an async agent
-  # message carrying questions).
+  # message carrying questions), or one it waits on with no question in it, which
+  # no one could answer: the MC dismisses that one, and the turn must not wait on it.
   def ask(tid, kind, rid) do
     [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, tid)
     runtime = :sys.get_state(pid)
@@ -2137,6 +2148,14 @@ defmodule HalC2.OrchestrationPropTest do
             }}}
         )
 
+      :unanswerable ->
+        send(
+          pid,
+          {:json_rpc, runtime.conn,
+           {:request, System.unique_integer([:positive]), "item/tool/requestUserInput",
+            %{"itemId" => rid, "questions" => []}}}
+        )
+
       :message ->
         send(
           pid,
@@ -2156,8 +2175,20 @@ defmodule HalC2.OrchestrationPropTest do
         )
     end
 
-    await_stream(tid, &(request_of(&1, rid)["status"] == "pending"))
-    reply({:ok, %{}}, [])
+    if kind == :unanswerable do
+      await_stream(tid, &(request_of(&1, rid)["status"] not in [nil, "pending"]))
+      state = current(tid)
+      request = request_of(state, rid)
+
+      # Its node is settled, so nothing shows the turn waiting on the user.
+      case StreamState.get(state, "node")[request["nodeId"]]["status"] do
+        "waiting" -> reply({:error, "the turn still waits on #{rid}"}, [])
+        _ -> reply({:ok, %{}}, [])
+      end
+    else
+      await_stream(tid, &(request_of(&1, rid)["status"] == "pending"))
+      reply({:ok, %{}}, [])
+    end
   end
 
   # Answers in text (`:full`), or a number where text belongs (`:number`).
