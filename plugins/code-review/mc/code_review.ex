@@ -3924,9 +3924,11 @@ defmodule HalC2Plugins.CodeReview do
   # away — or, up to `@peer_publish_retries` times, once per poll interval, that a peer
   # MC could not answer for or was restarting through — is tried again at the next
   # look that the limit lets through. A look in between (a peer going down or coming
-  # back looks at once) leaves the peer's post and its retries alone. One the user asked for (`autoPost` false) was checked against what
-  # they saw, so it waits for them, as does any other refusal: they may have to
-  # change the review first.
+  # back looks at once) leaves the peer's post and its retries alone.
+  #
+  # One the user asked for (`autoPost` false) was checked against what they saw, so
+  # it waits for them, as does any other refusal: they may have to change the review
+  # first.
   defp republish(state) do
     settings = state.settings
 
