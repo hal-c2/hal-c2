@@ -46,6 +46,8 @@ defmodule HalC2.Application do
       HalC2.Subprocess.Durable,
       {HalC2.Store, path: HalC2.Store.home_path()},
       HalC2.Auth,
+      # Holds Settings' tables through a restart of its supervisor, which takes its own heir.
+      HalC2.Heir,
       HalC2.Settings,
       # Before any agent starts: the sandboxed agents' only way out, listening again
       # for those an earlier MC left running.

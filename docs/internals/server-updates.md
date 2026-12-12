@@ -46,9 +46,11 @@ hand. What that asks of the MC's code:
 - **Supervisors only start children when they start.** Before the install
   [`HalC2.Upgrade.Tree`](../../apps/server-ex/lib/hal_c2/upgrade/tree.ex) keeps the specs every
   static supervisor of the MC was started from, and the relup's last step compares them with the
-  new code's: new children start, removed ones stop, changed ones restart. The snapshot's
-  `:persistent_term` key and shape pass from one version to the next, so they are a contract
-  between versions. Another application's changed supervisor is only loaded: re-reading its
+  new code's: new children start, removed ones stop, changed ones restart. A restart drops what
+  the service's heir held (`HalC2.Heir`: its watchers, its sessions), so a change that only gives
+  a service somewhere to keep its tables adds a child rather than changing the service's spec.
+  The snapshot's `:persistent_term` key and shape pass from one version to the next, so they are
+  a contract between versions. Another application's changed supervisor is only loaded: re-reading its
   specs runs its `init/1` again, which need not survive a second run (Finch's makes a named ETS
   table, and failing there is past the point of no return). A reload sees one whenever another
   Erlang compiler built the checkout's dependencies, even from the same source.
