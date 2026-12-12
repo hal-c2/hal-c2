@@ -80,7 +80,7 @@ async function openProjectPage(ctx: World, project: string): Promise<void> {
   await start(ctx);
   // A page left open by an earlier step is closed first (Ctrl+P), as a user would.
   if (sectionState(ctx).open) ctx.host!.dispatch("section.close");
-  await chooseCommand(ctx, `Project actions: ${project}`);
+  await chooseCommand(ctx, "Project settings");
   await settle(ctx);
   expect(sectionState(ctx)).toMatchObject({ id: "projects", title: `project · ${project}` });
 }

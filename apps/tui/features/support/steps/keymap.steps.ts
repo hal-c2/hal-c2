@@ -435,7 +435,7 @@ step("the selected thread does not change", async (ctx: KeymapWorld) => {
 
 step("the user opens settings from the command palette", async (ctx: KeymapWorld) => {
   await ensureRunning(ctx);
-  await runPaletteCommand(ctx, "Settings");
+  await runPaletteCommand(ctx, "Open settings");
   handled(ctx, "settings.open");
 });
 

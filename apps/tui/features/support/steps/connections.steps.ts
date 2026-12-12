@@ -408,7 +408,7 @@ step(
 step("reaches it with the same credential", async (ctx: ConnectionsWorld) => {
   // Its settings are read through the connection the client already has.
   ctx.host!.dispatch("settings.close");
-  await runPaletteCommand(ctx, "Storage settings");
+  await runPaletteCommand(ctx, "Storage");
   for (let guard = 0; guard < 4 && !/Applies to\s+studio/.test(pageText(ctx)); guard += 1) {
     await chooseRow(ctx, "Applies to");
   }

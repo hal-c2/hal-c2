@@ -20,10 +20,11 @@ defmodule HalC2.PullRequests.Wakes do
   through `HalC2.Settings.try_get/0`): while off, a check hears as a settled
   thread's does — a new link's baseline only, the news itself not marked
   heard — so turning them back on delivers what changed in one message (this
-  process watches settings and sweeps then). While the settings process is
-  between restarts, its table gone, the read reports `:unavailable` and this
-  process holds what it last heard and wakes nothing; `HalC2.Settings` keeps
-  its watchers across restarts (`HalC2.Heir`) and pushes the document it
+  process watches settings and sweeps then). Between restarts of the settings
+  process its heir keeps the last settings published, which this process reads
+  as usual. With no settings at all (no table) the read reports `:unavailable`
+  and this process holds what it last heard and wakes nothing; `HalC2.Settings`
+  keeps its watchers across restarts (`HalC2.Heir`) and pushes the document it
   reads on start, which sweeps any held news once settings are back and wakes
   are on, so nothing is lost. Each link's host plugin (`HalC2.PullRequests.host_plugin_on?/1`) gates
   it the same way, link by link: while that host's bundled plugin is off, the
@@ -139,10 +140,11 @@ defmodule HalC2.PullRequests.Wakes do
   # settings say otherwise to this process, whose hearing it sweeps. Anything
   # else takes the settings' word now, so turning the wakes off while a sweep
   # or a batch of rows is under way stops it at the next thread, whose news
-  # then waits unheard. While the settings cannot say (their process between
-  # restarts, their table gone) the gate is off, never their defaults, which
-  # read as on: `check_rows/2` then marks `wakes_enabled` nil so the settings
-  # message pushed on restart sweeps, and news kept unheard is not lost.
+  # then waits unheard. While the settings cannot say (no table: no settings
+  # process and no heir holding the last one's) the gate is off, never their
+  # defaults, which read as on: `check_rows/2` then marks `wakes_enabled` nil so
+  # the settings message pushed on restart sweeps, and news kept unheard is not
+  # lost.
   # Returns `{enabled?, unavailable?}` for one thread check. Only unavailable
   # when the switch was not already known off and auto actions are enabled —
   # i.e., when Settings being down actually held a wake back.

@@ -47,7 +47,7 @@ interface MovingWorld extends World {
   phases?: TuiConnectionPhase[];
 }
 
-const MOVE_COMMAND = "Move thread to another machine";
+const MOVE_COMMAND = "Move to another machine";
 
 const picker = (ctx: World) => ctx.host!.state.get("select") as TuiSelectState;
 const callsTo = (ctx: World, method: string) =>

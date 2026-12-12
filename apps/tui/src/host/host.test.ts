@@ -301,3 +301,41 @@ describe("sandboxed composer", () => {
     host.destroy();
   });
 });
+
+describe("command palette titles", () => {
+  it("uses the desktop/mobile titles for shared actions and keeps keyword search working", () => {
+    const { host, connect, get } = boot();
+    connect();
+    host.dispatch("palette.open");
+    const titles = (get("palette").commands as Array<{ title: string }>).map(
+      (command) => command.title,
+    );
+    expect(titles).toEqual(
+      expect.arrayContaining([
+        "Open settings",
+        "Open usage",
+        "Open flows",
+        "Open archived threads",
+        "Change theme",
+        "Open Space",
+        "Edit a project file as a page",
+        "Scan project for Space files",
+        "Project settings",
+        "Scheduled Tasks",
+        "Source Control",
+        "Storage",
+      ]),
+    );
+
+    host.dispatch("palette.query.set", { query: "spaces" });
+    expect((get("palette").commands as Array<{ title: string }>).map((c) => c.title)).toContain(
+      "Open Space",
+    );
+
+    host.dispatch("palette.query.set", { query: "colour" });
+    expect((get("palette").commands as Array<{ title: string }>).map((c) => c.title)).toContain(
+      "Change theme",
+    );
+    host.destroy();
+  });
+});

@@ -158,14 +158,14 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
 
     assert [{"t1", {"thread", _row}}] = rows
 
-    # Held across the takedown, so the rows are handled only in the gap:
-    # Settings' table gone with it and `Settings.get/0` fallen back to its
-    # defaults, which read as the wakes being on.
+    # Held across the takedown, so the rows are handled only in the gap: the
+    # heir keeps the settings last published, which say the wakes are off, not
+    # the defaults, which read as on.
     wakes_pid = Process.whereis(Wakes)
     :ok = :sys.suspend(wakes_pid)
     send(wakes_pid, {:hal_c2_shell, {:rows, node(), rows}})
     :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
-    assert :ets.whereis(HalC2.Settings) == :undefined
+    assert HalC2.Settings.settings()["pullRequestWakesEnabled"] == false
 
     :ok = :sys.resume(wakes_pid)
     drain_wakes()
@@ -174,37 +174,36 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
   end
 
-  test "a row arriving while Settings is down with wakes on waits and wakes once Settings is back" do
+  test "a row arriving while Settings is down with wakes on wakes by the settings last published, once" do
     # Re-enable wakes and settle back to a clean baseline with wakes on.
     {:ok, _} = HalC2.Settings.update(&Map.put(&1, "pullRequestWakesEnabled", true))
     drain_wakes()
     assert [_first_wake] = wakes()
 
     :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
-    assert :ets.whereis(HalC2.Settings) == :undefined
 
-    # New news arrives while Settings is down: Wakes must fail closed and mark
-    # nothing heard, then sweep once Settings restarts and pushes its settings.
+    # New news arrives while Settings is down: its heir keeps the settings last
+    # published, which say the wakes are on, so the news wakes now.
     sync("passing")
     :ok = HalC2.Streams.flush_shell("t1")
     :ok = GenServer.call(HalC2.Shell, :sync)
     drain_wakes()
 
-    assert length(wakes()) == 1
-    assert [%{"heard" => %{"checksState" => "failing"}}] = pull_requests()
-
-    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
-    drain_wakes()
-
     assert [_, second_wake] = wakes()
     assert second_wake["text"] =~ "Checks pass again."
     assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
+
+    # The settings Settings pushes when it is back wake nothing more.
+    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    drain_wakes()
+
+    assert [_, _] = wakes()
   end
 
   test "while Settings is down, a sweep wakes nothing and hears nothing" do
     drain_wakes()
     :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
-    assert :ets.whereis(HalC2.Settings) == :undefined
+    assert HalC2.Settings.settings()["pullRequestWakesEnabled"] == false
 
     :ok = Wakes.sweep()
 

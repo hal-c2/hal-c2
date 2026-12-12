@@ -74,7 +74,7 @@ step("the user is connected to an environment and opens Settings, Source Control
 
 step("the user opens source control settings in the terminal client", async (ctx: World) => {
   await connected(ctx);
-  await runPaletteCommand(ctx, "Source control settings");
+  await runPaletteCommand(ctx, "Source Control");
   expect(sectionState(ctx).id).toBe("sourceControl");
   expect(ctx.host!.state.get("mode")).toBe("section");
 });

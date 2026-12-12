@@ -392,6 +392,18 @@ defmodule HalC2.CodeReviewPropTest do
     ])
   end
 
+  # #2207: two edits make GitHub show the head's commit signed by GitHub with no
+  # committer linked, as it shows a bot's, on a branch of the repository. Its writers
+  # supplied it, so the trusted author's pull request is reviewed on its own.
+  test "a GitHub-signed commit linking no committer is supplied by the head's writers" do
+    replay([
+      {:comment, ["acme/api#1"]},
+      {:comment, ["acme/api#1"]},
+      {:save, [{"activation", "automatic"}]},
+      {:refresh, []}
+    ])
+  end
+
   # From hal-c2/hal-c2#990: two reviews start with the gate closed.
   test "two reviews started with the gate closed both get a checkout and a thread" do
     Process.flag(:trap_exit, true)
@@ -3315,9 +3327,11 @@ defmodule HalC2.CodeReviewPropTest do
       stranger = account("User", "stranger")
       supplied = world.prs[key].supplied
       # Who supplied its commits, as GitHub shows it, varies with each edit: signed by
-      # its supplier, or unsigned and on a branch only its writers can push to (the
-      # author's) or on the stranger's fork (the stranger's).
-      unsigned = rem(world.prs[key].edits, 2) == 1
+      # its supplier; or unsigned, or signed by GitHub for an account it links to no
+      # committer (as for a bot, #2207), and on a branch only its writers can push to
+      # (the author's) or on the stranger's fork (the stranger's).
+      shape = Enum.at([:signed, :unsigned, :github], rem(world.prs[key].edits, 3))
+      unsigned = shape != :signed
 
       [
         %{
@@ -3346,29 +3360,46 @@ defmodule HalC2.CodeReviewPropTest do
                   "commits" => %{
                     "pageInfo" => %{"hasNextPage" => false},
                     "nodes" => [
-                      if unsigned do
+                      case shape do
                         # No signature: its email links it to the author, which says
                         # nothing; whoever can push the head supplied it.
-                        %{
-                          "commit" => %{
-                            "committer" => %{"user" => author},
-                            "author" => %{"user" => author},
-                            "signature" => nil
-                          }
-                        }
-                      else
-                        signer = if supplied, do: author, else: stranger
-
-                        %{
-                          "commit" => %{
-                            "committer" => %{"user" => signer},
-                            "signature" => %{
-                              "isValid" => true,
-                              "wasSignedByGitHub" => false,
-                              "signer" => signer
+                        :unsigned ->
+                          %{
+                            "commit" => %{
+                              "committer" => %{"user" => author},
+                              "author" => %{"user" => author},
+                              "signature" => nil
                             }
                           }
-                        }
+
+                        # Signed by GitHub, committed by no linked account: its
+                        # author's email links the author, which says nothing either.
+                        :github ->
+                          %{
+                            "commit" => %{
+                              "committer" => %{"user" => nil},
+                              "author" => %{"user" => author},
+                              "signature" => %{
+                                "isValid" => true,
+                                "wasSignedByGitHub" => true,
+                                "signer" => account("User", "web-flow")
+                              }
+                            }
+                          }
+
+                        :signed ->
+                          signer = if supplied, do: author, else: stranger
+
+                          %{
+                            "commit" => %{
+                              "committer" => %{"user" => signer},
+                              "signature" => %{
+                                "isValid" => true,
+                                "wasSignedByGitHub" => false,
+                                "signer" => signer
+                              }
+                            }
+                          }
                       end
                     ]
                   },

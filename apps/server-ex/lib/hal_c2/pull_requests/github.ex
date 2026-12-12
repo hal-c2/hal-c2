@@ -2521,7 +2521,8 @@ defmodule HalC2.PullRequests.GitHub do
   where GitHub would not say. `committers` are the distinct accounts that supplied
   the head's commits, never by Git's own author or committer fields: a commit's
   signer where GitHub verified a user's signature; for a commit GitHub signed itself
-  (`web-flow`, the update-branch button), the account it made it for; for any other,
+  (`web-flow`, the update-branch button), the account it made it for, where it links
+  one (a commit GitHub made for a bot links none); for any other,
   whoever can push to the head repository: no one added on a branch of the
   repository itself, whose writers alone can push there, and the owner of a fork. A
   supplier GitHub links to no account (a gone fork) is an actor with a nil `login`. `committersComplete` is false when the head has more commits
@@ -2687,9 +2688,11 @@ defmodule HalC2.PullRequests.GitHub do
   # commit's self-reported email, which anyone can forge:
   # - signed with a user's key GitHub verified (`signature.signer`), that signer;
   # - signed by GitHub itself (`signature.wasSignedByGitHub`), the authenticated
-  #   account GitHub made it for (`author.user` for `web-flow`, else `committer.user`),
-  #   or `:unlinked` when it links none, as a bot's never does (`GitActor.user` is a
-  #   `User`);
+  #   account GitHub made it for (`author.user` for `web-flow`, else `committer.user`);
+  #   when it links none, as one GitHub made for a bot (Dependabot, a GitHub App)
+  #   never does, whoever can push to the head repository, as for an unsigned
+  #   commit. Such a commit's `author.user` is linked by its email alone, which a
+  #   commit made on a fork can carry too, so it names no one;
   # - anything else, whoever can push to the head repository: on a branch of the
   #   repository itself only its writers can, so `:writers`, which adds no supplier;
   #   on a fork its owner, or `:unlinked` when the fork or its owner is gone.
@@ -2714,7 +2717,7 @@ defmodule HalC2.PullRequests.GitHub do
             true -> committer
           end
 
-        if is_map(actor), do: {:account, actor}, else: :unlinked
+        if is_map(actor), do: {:account, actor}, else: pushers(pr)
 
       true ->
         pushers(pr)

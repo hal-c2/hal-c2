@@ -144,7 +144,7 @@ async function openTasks(ctx: TasksWorld): Promise<void> {
   fakeTasks(ctx);
   await connected(ctx);
   if (sectionState(ctx).id === "scheduledTasks") return;
-  await runPaletteCommand(ctx, "Scheduled tasks");
+  await runPaletteCommand(ctx, "Scheduled Tasks");
   expect(sectionState(ctx).id).toBe("scheduledTasks");
 }
 
