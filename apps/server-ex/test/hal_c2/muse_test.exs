@@ -109,8 +109,28 @@ defmodule HalC2.MuseTest do
     end
   end
 
+  test "an untrusted project's host does not trust the workspace" do
+    {:ok, argv, _env} = Muse.launch("muse", runtime_mode: "approval-required", trusted: false)
+    assert "serve" in argv
+    refute "--trust-workspace" in argv
+
+    {:ok, argv, _env} = Muse.launch("muse", runtime_mode: "approval-required", trusted: true)
+    assert "--trust-workspace" in argv
+  end
+
+  # A host a v4 runtime started was started trusted, so it serves on until the
+  # project's trust says otherwise.
+  test "a v4 runtime's host keeps serving a trusted project after a hot update" do
+    assert {:ok, %{v: 5, host: {"muse", "full-access", "/w", true}}} =
+             ThreadRuntime.code_change(
+               4,
+               %{v: 4, host: {"muse", "full-access", "/w"}, turn: nil},
+               nil
+             )
+  end
+
   test "a v1 runtime state keeps working after a hot update" do
-    assert {:ok, %{v: 4, last_ids: nil, started: true, subs: %{}} = state} =
+    assert {:ok, %{v: 5, last_ids: nil, started: true, subs: %{}} = state} =
              ThreadRuntime.code_change(1, %{v: 1, last_turn: "provider-turn:x", turn: nil}, nil)
 
     refute Map.has_key?(state, :last_turn)
@@ -122,7 +142,7 @@ defmodule HalC2.MuseTest do
       "t" => %{"itemId" => "t", "kind" => "toolCall"}
     }
 
-    assert {:ok, %{v: 4, subs: %{"sa" => :tool} = subs}} =
+    assert {:ok, %{v: 5, subs: %{"sa" => :tool} = subs}} =
              ThreadRuntime.code_change(3, %{v: 3, muse: muse, turn: nil}, nil)
 
     assert map_size(subs) == 1

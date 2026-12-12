@@ -3,8 +3,9 @@ defmodule HalC2.Muse.ThreadRuntime do
   Runs one thread's turns on a Muse Code host (`muse serve`, `HalC2.Muse`) and
   writes them into the thread's log.
 
-  One host serves the thread while its instance, access mode and checkout stay the
-  same (the sandbox is fixed when the host starts). The thread's native
+  One host serves the thread while its instance, access mode, checkout and the
+  project's workspace trust stay the same (the sandbox and Muse's workspace trust
+  are fixed when the host starts). The thread's native
   conversation is a Muse session, whose id HAL-C2 mints: a new host resumes it
   (`session/resume`), and a session Muse no longer has is started again. A
   message is a `turn/start` (`/compact` is `session/compact`), whose id is the
@@ -27,7 +28,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent}
 
-  @state_version 4
+  @state_version 5
   @registry HalC2.Muse.Registry
   # Muse's "overloaded" and "backpressured": the command may be sent again.
   @retryable [-32001, -32031]
@@ -459,6 +460,13 @@ defmodule HalC2.Muse.ThreadRuntime do
   # Every older state shape migrates forward here.
   defp migrate(%{v: @state_version} = state), do: state
 
+  # v5 starts a host for the project's workspace trust; one started before it was
+  # started trusted.
+  defp migrate(%{v: 4} = state) do
+    host = with {instance, mode, cwd} <- Map.get(state, :host), do: {instance, mode, cwd, true}
+    state |> Map.merge(%{v: 5, host: host}) |> migrate()
+  end
+
   # v4 shows Muse's subagents as subagents. One the running turn already showed as a
   # tool call stays one, so it is not shown twice.
   defp migrate(%{v: 3} = state) do
@@ -488,7 +496,7 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   defp ensure_session(state, turn) do
     instance = Entities.instance(turn.ids)
-    host = {instance, turn.runtime_mode, turn.cwd}
+    host = {instance, turn.runtime_mode, turn.cwd, HalC2.Projects.trusted?(turn[:project_id])}
 
     with {:ok, state} <- open_host(state, host, instance, turn),
          {:ok, state} <- open_session(state, turn) do
@@ -504,11 +512,12 @@ defmodule HalC2.Muse.ThreadRuntime do
   defp open_host(%{conn: conn, host: host} = state, host, _instance, _turn) when conn != nil,
     do: {:ok, state}
 
-  defp open_host(state, host, instance, turn) do
+  defp open_host(state, {_, _, _, trusted} = host, instance, turn) do
     state = close_host(state)
 
     case Muse.connect(instance, turn.cwd,
            runtime_mode: turn.runtime_mode,
+           trusted: trusted,
            log: state.thread_id,
            durable: state.thread_id,
            # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.

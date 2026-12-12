@@ -4,6 +4,7 @@ defmodule HalC2.Steps.Providers.WorkspaceTrust do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.StreamState
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -88,8 +89,41 @@ defmodule HalC2.Steps.Providers.WorkspaceTrust do
     context
   end
 
+  step "Muse Code starts with repository configuration deferred", context do
+    assert [_ | _] = hosts = launches(context, "Muse Code")
+    assert Enum.all?(hosts, &deferred?("Muse Code", &1)), "Muse hosts: #{inspect(hosts)}"
+    context
+  end
+
+  # A Gemini CLI agent from the ACP registry, running the fake ACP agent.
+  step "a {string} thread from the ACP registry in {string} runs a turn",
+       %{args: [name, _project]} = context do
+    context
+    |> World.acp_registry_agent("gemini", name)
+    |> World.run_turns("Work", "gemini", ["hello"])
+  end
+
+  # The notice a provider with no project-configuration switch leaves on an untrusted
+  # project's run (`HalC2.ProjectEnvironment.config_not_deferred/2`).
+  step ~r/^the turn says (?<label>.+) cannot defer repository configuration here$/,
+       %{args: [label]} = context do
+    notices =
+      for item <- context |> World.stream("Work") |> StreamState.list("turn-item"),
+          item["type"] == "system_notice",
+          do: item
+
+    assert Enum.any?(notices, fn notice ->
+             notice["title"] == "Project configuration not deferred" and
+               String.starts_with?(notice["message"], label <> " has no switch") and
+               notice["message"] =~ "not supported here"
+           end),
+           "notices: #{inspect(notices)}"
+
+    context
+  end
+
   # The session the second turn ran in was launched anew, under the trust it names.
-  step ~r/^(?<provider>Claude|Codex|OpenCode|Pi) starts again with repository configuration (?<state>deferred|loaded)$/,
+  step ~r/^(?<provider>Claude|Codex|OpenCode|Pi|Muse Code) starts again with repository configuration (?<state>deferred|loaded)$/,
        %{args: [provider, state]} = context do
     launches = launches(context, provider)
     assert length(launches) >= 2, "#{provider} was not launched again: #{inspect(launches)}"
@@ -114,6 +148,11 @@ defmodule HalC2.Steps.Providers.WorkspaceTrust do
 
   defp launches(context, "Pi"), do: HalC2.Test.FakeAcp.starts(context)
 
+  # Muse's thread hosts; a read-only host (titles and the like) runs without the
+  # workspace either way.
+  defp launches(context, "Muse Code"),
+    do: Enum.reject(HalC2.Test.FakeAcp.starts(context), &("--disable-write" in &1["argv"]))
+
   defp deferred?("Claude", argv),
     do: ["--setting-sources", "user"] in Enum.chunk_every(argv, 2, 1, :discard)
 
@@ -124,4 +163,5 @@ defmodule HalC2.Steps.Providers.WorkspaceTrust do
     do: get_in(start, ["env", "OPENCODE_DISABLE_PROJECT_CONFIG"]) == "1"
 
   defp deferred?("Pi", start), do: "--no-approve" in start["argv"]
+  defp deferred?("Muse Code", start), do: "--trust-workspace" not in start["argv"]
 end
