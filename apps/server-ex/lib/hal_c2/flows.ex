@@ -3,7 +3,7 @@ defmodule HalC2.Flows do
   Flows: graphs of typed nodes the user builds (`packages/contracts/src/flow.ts`).
 
   The `flows` stream holds one `flow` entity per flow, and `flow:<id>` that flow's
-  `flowNode`, `flowEdge`, `flowGrant` and `flowRun` entities. Every edit is a
+  `flowNode`, `flowEdge`, `flowGrant`, `flowRun` and `flowMeter` entities. Every edit is a
   `HalC2.Streams.transact/3` on the flow's stream, decided against
   `HalC2.Flows.Graph`'s rules, so clients follow flows as they follow Spaces.
 
@@ -11,7 +11,7 @@ defmodule HalC2.Flows do
   run at a time; each run is a `HalC2.Flows.Run`.
   """
 
-  alias HalC2.Flows.{Graph, Grants, Live, NodeTypes, Overrides, Run, Shipped, State}
+  alias HalC2.Flows.{Graph, Grants, Live, Meter, NodeTypes, Overrides, Run, Shipped, State}
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState, Streams}
 
@@ -129,7 +129,7 @@ defmodule HalC2.Flows do
 
       Streams.transact(stream_id(id), :flow, fn state ->
         changes =
-          for kind <- ~w(flowNode flowEdge flowGrant flowRun),
+          for kind <- ~w(flowNode flowEdge flowGrant flowRun flowMeter),
               {entity, _} <- StreamState.get(state, kind),
               do: {kind, entity, Patch.delete()}
 
@@ -379,13 +379,20 @@ defmodule HalC2.Flows do
       ids = Enum.filter(ids, &Map.has_key?(shown, &1))
       gone = MapSet.new(ids)
 
-      # A removed node's grants go with it; a plugin's node shown again asks anew.
+      # A removed node's grants and meter go with it; a plugin's node shown again asks
+      # anew and starts a fresh budget.
       grants =
         for {key, %{"nodeId" => node_id}} <- StreamState.get(state, "flowGrant"),
             MapSet.member?(gone, node_id),
             do: {"flowGrant", key, Patch.delete()}
 
-      {Shipped.changes(graph, Overrides.remove_nodes(graph, ids), flow_id) ++ grants, {:ok, %{}}}
+      meters =
+        for {node_id, _} <- StreamState.get(state, "flowMeter"),
+            MapSet.member?(gone, node_id),
+            do: {"flowMeter", node_id, Patch.delete()}
+
+      {Shipped.changes(graph, Overrides.remove_nodes(graph, ids), flow_id) ++ grants ++ meters,
+       {:ok, %{}}}
     end)
   end
 
@@ -529,6 +536,28 @@ defmodule HalC2.Flows do
 
   defp grant_id(node_id, permission), do: node_id <> ":" <> permission
 
+  @doc """
+  Takes one billed request for node `node_id` of the flow, in run `run_id`, from the
+  node's meter under its type's `limits` (`HalC2.Flows.Meter.take/5`): `:ok`, or
+  `{:error, why}` past the floor. Decided in the flow's stream, so it holds across the
+  requests of a batch, the flow's runs and a restart.
+  """
+  def bill(flow_id, node_id, run_id, limits, asked?) do
+    Streams.transact(stream_id(flow_id), :flow, fn state ->
+      meter = StreamState.get(state, "flowMeter")[node_id]
+      kept = meter && Map.delete(meter, "nodeId")
+
+      case Meter.take(kept, limits, run_id, Meter.now(), asked?) do
+        {:ok, next} ->
+          next = Map.put(next, "nodeId", node_id)
+          {[{"flowMeter", node_id, Patch.diff(meter, next)}], :ok}
+
+        {:error, _} = refused ->
+          {[], refused}
+      end
+    end)
+  end
+
   defp grantable(state, node_id, permission) do
     with %{} = node <- graph(state).nodes[node_id] || node_not_found(node_id) do
       if permission in ((NodeTypes.spec(node["type"]) || %{})["permissions"] || []),
@@ -594,8 +623,17 @@ defmodule HalC2.Flows do
             "scope" => scope,
             "consent" => consent.(node_id, permission, scope)
           }
+          |> put_limit(NodeTypes.spec(nodes[node_id]["type"]))
         end
       )
+    end
+  end
+
+  # The floor of a node that bills by the request, beside the consent it is granted with.
+  defp put_limit(need, spec) do
+    case Meter.sentence((spec || %{})["limits"]) do
+      nil -> need
+      sentence -> Map.put(need, "limit", sentence)
     end
   end
 

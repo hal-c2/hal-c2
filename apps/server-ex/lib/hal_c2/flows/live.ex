@@ -510,7 +510,16 @@ defmodule HalC2.Flows.Live do
   # with the run's append, which no edit comes between.
   defp queue(state, trigger, waiters) do
     run_id = HalC2.Environment.uuid4()
-    run = Run.queued(state.flow_id, run_id, trigger.node_id, trigger.key, trigger.summary)
+
+    run =
+      Run.queued(
+        state.flow_id,
+        run_id,
+        trigger.node_id,
+        trigger.key,
+        trigger.summary,
+        Map.get(trigger, :by_hand, false)
+      )
 
     armed =
       if Map.has_key?(trigger, :arm),

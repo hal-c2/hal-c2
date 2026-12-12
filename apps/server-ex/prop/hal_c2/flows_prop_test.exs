@@ -55,6 +55,13 @@ defmodule HalC2.FlowsPropTest do
   no loop of waits ever forms. Two runs taking keys at the same moment come to what
   one of them taking its key after the other would: of two closing a loop at once,
   exactly one is refused, and the other waits.
+
+  The eighth is a paid node's floor (`HalC2.Flows.Meter`), over runs fired by a
+  schedule, by hand and by an agent's tool, each asking to bill a few requests, the
+  clock moving on, and the flows' processes and streams restarting: in no window are
+  more requests billed than the budget; a run nobody asked for first bills no sooner
+  than the interval after the node last began billing; and each run bills exactly as
+  many requests as a model of the floor allows.
   """
 
   use ExUnit.Case, async: false
@@ -1430,6 +1437,222 @@ defmodule HalC2.FlowsPropTest do
 
       Map.put(acc, i, entry)
     end)
+  end
+
+  # A node that bills `n` requests (`n` from its trigger's payload), at most 4 an hour
+  # and on its own at most once every 30 minutes; it tells the case each one billed.
+  defmodule Paid do
+    @moduledoc false
+    @behaviour HalC2.Flows.NodeType
+    import HalC2.Flows.NodeType
+
+    @limits %{
+      "billed" => ["bill"],
+      "requests" => 4,
+      "windowMinutes" => 60,
+      "minIntervalMinutes" => 30
+    }
+
+    def limits, do: @limits
+
+    @impl true
+    def spec do
+      spec(%{
+        "type" => "prop.paid",
+        "label" => "Paid",
+        "description" => "Bills by the request.",
+        "category" => "integration",
+        "role" => "step",
+        "inputs" => [input("value", "Value", "any")],
+        "outputs" => [output("value", "Value", "any")],
+        "limits" => @limits
+      })
+    end
+
+    @impl true
+    def run(inputs, _config, ctx) do
+      case_pid = Application.get_env(:hal_c2, :prop_paid_case)
+      n = (inputs["value"] || %{})["n"] || 0
+
+      Enum.reduce_while(1..n//1, {:ok, %{"value" => n}}, fn _, ok ->
+        case ctx.bill.("bill") do
+          :ok ->
+            send(case_pid, {:billed, ctx.run_id, HalC2.Flows.Meter.now()})
+            {:cont, ok}
+
+          {:error, why} ->
+            {:halt, {:error, why}}
+        end
+      end)
+    end
+  end
+
+  @paid_start 1_800_000_000_000
+
+  property "a paid node never bills past its floor, across runs, triggers and restarts",
+    numtests: HalC2.Prop.numtests(40) do
+    forall steps <-
+             resize(
+               20,
+               list(
+                 frequency([
+                   {5, {:fire, oneof([:schedule, :hand, :agent]), choose(1, 3)}},
+                   {2, {:later, oneof([5, 10, 30, 45, 60])}},
+                   {1, :restart}
+                 ])
+               )
+             ) do
+      # More restarts than `HalC2.Flows.Supervisor`'s intensity end it.
+      steps = at_most(steps, :restart, 3)
+
+      trap_exit do
+        start()
+        HalC2.Prop.put_env(:flow_node_types, [Paid])
+        HalC2.Prop.put_env(:prop_paid_case, self())
+        clock = :counters.new(1, [])
+        HalC2.Prop.put_env(:flow_meter_clock, fn -> @paid_start + :counters.get(clock, 1) end)
+
+        try do
+          {flow_id, sources} = paid_flow()
+
+          {_model, billed, failures} =
+            Enum.reduce(steps, {nil, [], []}, fn
+              {:later, minutes}, acc ->
+                :counters.add(clock, 1, minutes * 60_000)
+                acc
+
+              :restart, acc ->
+                :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+                :ok = HalC2.Prop.restart_service(HalC2.Streams)
+                acc
+
+              {:fire, how, n}, {model, billed, failures} ->
+                {run_id, got} = paid_fire(flow_id, sources, how, n)
+                now = @paid_start + :counters.get(clock, 1)
+                {model, expected} = paid_model(model, run_id, now, how != :schedule, n)
+                broke = if got == expected, do: [], else: [{:bills, run_id, got, expected}]
+                times = List.duplicate({now, run_id, how}, got)
+                {model, billed ++ times, failures ++ broke}
+            end)
+
+          failures = failures ++ paid_floor(billed)
+
+          (failures == [])
+          |> when_fail(IO.inspect(%{steps: steps, failures: failures}))
+          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  # A flow that is on: a schedule-like manual trigger and an agent's tool, both feeding
+  # one paid node.
+  defp paid_flow do
+    {:ok, %{"id" => flow_id}} = Flows.create("Paid")
+
+    [manual, tool, paid] =
+      for {type, y, config} <- [
+            {"trigger.manual", 0, %{}},
+            {"trigger.mcpTool", 100, %{"name" => "paid"}},
+            {"prop.paid", 200, %{}}
+          ] do
+        {:ok, node} =
+          Flows.add_node(%{
+            "flowId" => flow_id,
+            "type" => type,
+            "position" => %{"x" => 0, "y" => y},
+            "config" => config
+          })
+
+        node["id"]
+      end
+
+    for {source, port} <- [{manual, "event"}, {tool, "arguments"}] do
+      {:ok, _} =
+        Flows.connect(%{
+          "flowId" => flow_id,
+          "from" => %{"nodeId" => source, "port" => port},
+          "to" => %{"nodeId" => paid, "port" => "value"}
+        })
+    end
+
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    {flow_id, %{manual: manual, tool: tool}}
+  end
+
+  # Fires the flow as `how` would and answers the run and how many requests it billed.
+  defp paid_fire(flow_id, sources, how, n) do
+    {node_id, by_hand} =
+      case how do
+        :schedule -> {sources.manual, false}
+        :hand -> {sources.manual, true}
+        :agent -> {sources.tool, false}
+      end
+
+    {:ok, run, _} =
+      Live.call(flow_id, %{
+        node_id: node_id,
+        payload: %{"n" => n},
+        key: "#{how}:" <> HalC2.Environment.uuid4(),
+        summary: "Prop",
+        coalesce: false,
+        by_hand: by_hand
+      })
+
+    {run["id"], paid_billed(run["id"], 0)}
+  end
+
+  defp paid_billed(run_id, seen) do
+    receive do
+      {:billed, ^run_id, _at} -> paid_billed(run_id, seen + 1)
+    after
+      0 -> seen
+    end
+  end
+
+  # The floor as the model keeps it: the times billed in the window and when the last
+  # run that billed began. Answers the model after a run asking `n`, and how many it bills.
+  defp paid_model(model, _run_id, now, asked?, n) do
+    %{"requests" => budget, "windowMinutes" => window, "minIntervalMinutes" => interval} =
+      Paid.limits()
+
+    {at, last} = model || {[], nil}
+    at = Enum.filter(at, &(&1 > now - window * 60_000))
+    waits? = not asked? and last != nil and now - last < interval * 60_000
+    bills = if waits?, do: 0, else: min(n, budget - length(at))
+
+    case bills do
+      0 -> {{at, last}, 0}
+      bills -> {{at ++ List.duplicate(now, bills), now}, bills}
+    end
+  end
+
+  # What the floor promises of everything billed, whatever the model says.
+  defp paid_floor(billed) do
+    %{"requests" => budget, "windowMinutes" => window, "minIntervalMinutes" => interval} =
+      Paid.limits()
+
+    over =
+      for {t, _, _} <- billed,
+          count = Enum.count(billed, fn {u, _, _} -> u > t - window * 60_000 and u <= t end),
+          count > budget,
+          uniq: true,
+          do: {:over_budget, t, count}
+
+    starts =
+      billed
+      |> Enum.uniq_by(fn {_, run, _} -> run end)
+
+    soon =
+      for {{t, run, :schedule}, i} <- Enum.with_index(starts),
+          i > 0,
+          {prev, _, _} = Enum.at(starts, i - 1),
+          t - prev < interval * 60_000,
+          do: {:too_soon, run, t - prev}
+
+    over ++ soon
   end
 
   defp start do
