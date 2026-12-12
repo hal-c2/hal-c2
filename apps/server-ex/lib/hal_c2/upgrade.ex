@@ -690,6 +690,10 @@ defmodule HalC2.Upgrade do
   # in beside the one there as `<vsn>+<build>`, named by its beams: the release
   # before keeps booting its own, and `HalC2.Upgrade.Release` sees a version change
   # to load. `{:ok, %{app => {vsn, vsn+build}}}`.
+  # The release and `.app` files read, and the directories copied, are those of a
+  # bundle `Source.fetch/2` checked (or the operator's own) and of this MC's release
+  # root, named by `mix release`: code this MC is about to run, not outside input.
+  # sobelow_skip ["DOS.Consult", "Traversal.FileModule"]
   defp rebuilt(bundle, root, target) do
     manifest = manifest(bundle) || %{}
     ours = Map.keys(manifest["dependencies"] || %{}) ++ (manifest["code"] || [])

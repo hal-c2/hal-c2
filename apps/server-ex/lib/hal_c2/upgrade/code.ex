@@ -80,6 +80,10 @@ defmodule HalC2.Upgrade.Code do
   `sys.config`. `HalC2.Upgrade` uses it with `from == to` for a dependency rebuilt
   at its version, which goes in at `<vsn>+<build>`.
   """
+  # `dir` is a release directory the update staged from this MC's release root or a
+  # bundle it checked; its `.boot` is the term `systools` wrote, read back as
+  # `release_handler` does.
+  # sobelow_skip ["Misc.BinToTerm", "Traversal.FileModule"]
   def repoint(dir, root, from, to, apps) do
     for name <- ~w(start start_clean), File.exists?(Path.join(dir, name <> ".boot")) do
       specs = Map.new(apps, fn {app, {_old, new}} -> {app, spec(root, app, new)} end)
