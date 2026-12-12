@@ -652,6 +652,24 @@ defmodule HalC2.SubprocessDurableTest do
     assert saved(dir).mcp == []
   end
 
+  # A crash mid-append can leave the ledger's last line torn: the save that takes the
+  # revocation onto the program's disk still clears its line, and Durable keeps running.
+  test "a torn ledger line does not stop a save clearing the ledger" do
+    start_supervised!(Durable)
+    start_supervised!(HalC2.Mcp)
+    %{dir: dir, revoked: revoked, state: state, point: point} = revoked_on_a_read_only_disk()
+    ledger = Path.join(HalC2.Paths.data_dir(), "durable-revoked")
+    File.write!(ledger, "torn", [:append])
+    durable = Process.whereis(Durable)
+
+    File.chmod!(dir, 0o755)
+    File.chmod!(revoked, 0o644)
+    Durable.checkpoint(point, __MODULE__, state, & &1)
+    assert File.read!(revoked) == "token\n"
+    assert Process.whereis(Durable) == durable
+    refute File.exists?(ledger)
+  end
+
   # What it holds in memory goes with the process: a runtime that crashed and is
   # restored after that restores no revoked credential either.
   test "a revocation the disk takes no part of outlives a restart of what remembers it" do

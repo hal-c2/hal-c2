@@ -609,15 +609,14 @@ defmodule HalC2.Subprocess.Durable do
       with {:ok, text} <- File.read(ledger()) do
         name = Path.basename(dir)
 
-        text
-        |> String.split("\n", trim: true)
-        |> Enum.map(&String.split(&1, " ", parts: 2))
-        |> Enum.reject(fn
-          [^name, token] -> tokens == :all or token in tokens
-          _ -> false
-        end)
-        |> Enum.map(fn [name, token] -> {Path.join(root(), name), token} end)
-        |> rewrite_ledger()
+        # A line torn by a crash mid-append is dropped, as `load_ledger/0` drops it.
+        kept =
+          for line <- String.split(text, "\n", trim: true),
+              [line_name, token] <- [String.split(line, " ", parts: 2)],
+              line_name != name or not (tokens == :all or token in tokens),
+              do: {Path.join(root(), line_name), token}
+
+        rewrite_ledger(kept)
       end
     end)
   end
