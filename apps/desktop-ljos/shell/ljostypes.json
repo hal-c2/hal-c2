@@ -5579,6 +5579,18 @@
               "constant": false,
               "group": false,
               "notify": "loadingEarlierChanged"
+            },
+            {
+              "name": "phone",
+              "type": "bool",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "phoneChanged"
             }
           ],
           "signals": [
