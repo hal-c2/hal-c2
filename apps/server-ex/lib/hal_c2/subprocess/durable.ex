@@ -57,7 +57,7 @@ defmodule HalC2.Subprocess.Durable do
   # credential restored while the dir's revocations could not be read, handed to no one
   # until a restore can read them, `{dir, {:unsaved, token}}` for a revocation neither
   # of its files took (`revoked/2`), and `{dir, {:revoked, token}}` for one its runtime
-  # has not saved since. `{:ledger, :unreadable}` when the ledger could not be read.
+  # has not saved since. `{:ledger, :loaded}` once the ledger is read into it.
   @memory __MODULE__.Memory
   # The `:unsaved` revocations, one `<dir name> <token>` line each, in the MC's data dir:
   # what a program dir refused outlives this process and this MC.
@@ -171,7 +171,8 @@ defmodule HalC2.Subprocess.Durable do
   Owns what program dirs have not taken yet (`revoked/2`). Started before the runtimes,
   so it is still there for the saves they make on the way down. It starts from the
   revocations the ledger holds, so neither its restart nor the MC's loses them, and
-  writes the ledger, one change at a time.
+  writes the ledger, one change at a time. Until it has read the ledger, no restore
+  hands a credential back (`restored/4`).
   """
   def start_link(_opts \\ []) do
     Agent.start_link(
@@ -535,7 +536,9 @@ defmodule HalC2.Subprocess.Durable do
   # fails, the program ends, so nothing is left to restore it to.
   defp unsaved(dir, tokens) do
     remember(dir, for(token <- tokens, do: {:unsaved, token}))
-    lines = for token <- tokens, do: [Path.basename(dir), ?\s, token, ?\n]
+    # Led by a newline too, so a line a crash tore off mid-append ends there and takes
+    # none of these with it; the readers skip the empty lines this leaves.
+    lines = for token <- tokens, do: [?\n, Path.basename(dir), ?\s, token, ?\n]
 
     case in_ledger(fn ->
            with :ok <- File.mkdir_p(HalC2.Paths.data_dir()),
@@ -585,12 +588,16 @@ defmodule HalC2.Subprocess.Durable do
               [name, token] <- [String.split(line, " ", parts: 2)],
               do: {Path.join(root(), name), token}
 
-        {kept, gone} = Enum.split_with(entries, fn {dir, _token} -> File.dir?(dir) end)
+        # Only a dir known gone: one that cannot be looked at now may still be restored.
+        {gone, kept} =
+          Enum.split_with(entries, fn {dir, _token} -> File.stat(dir) == {:error, :enoent} end)
+
         :ets.insert(@memory, for({dir, token} <- kept, do: {dir, {:unsaved, token}}))
         if gone != [], do: rewrite_ledger(kept)
+        :ets.insert(@memory, {:ledger, :loaded})
 
       {:error, :enoent} ->
-        :ok
+        :ets.insert(@memory, {:ledger, :loaded})
 
       {:error, reason} ->
         Logger.error(
@@ -598,7 +605,7 @@ defmodule HalC2.Subprocess.Durable do
             "no program's MCP credentials are restored"
         )
 
-        :ets.insert(@memory, {:ledger, :unreadable})
+        :ok
     end
   end
 
@@ -663,12 +670,13 @@ defmodule HalC2.Subprocess.Durable do
   # What a restore may hand back of `credentials` now, and what it holds back for a later
   # one: none once `mcp` is gone (`revoked/2`), never one revoked and still unsaved or
   # not yet left out by a save of its runtime, and while the revocations cannot be read,
-  # none now but the rest later, when they can.
+  # the ledger's included (unreadable, not yet loaded, or no memory running to hold
+  # them), none now but the rest later, when they can.
   defp unrevoked(credentials, dir) do
     gone = MapSet.new(remembered(dir, :unsaved) ++ remembered(dir, :revoked))
     credentials = Enum.reject(credentials, &MapSet.member?(gone, elem(&1, 0)))
 
-    with false <- ledger_unreadable?(),
+    with :loaded <- ledger_state(),
          true <- File.exists?(Path.join(dir, "mcp")),
          {:ok, revoked} <- tombstones(dir) do
       {Enum.reject(credentials, &MapSet.member?(revoked, elem(&1, 0))), []}
@@ -683,7 +691,10 @@ defmodule HalC2.Subprocess.Durable do
   # Which start of this module's memory, if any, a runtime's last save was under.
   defp generation, do: :ets.whereis(@memory)
 
-  defp ledger_unreadable?, do: memory?() and :ets.member(@memory, :ledger)
+  # `:loaded` once the memory holds every revocation the ledger does (`load_ledger/0`).
+  defp ledger_state do
+    if memory?() and :ets.member(@memory, :ledger), do: :loaded, else: :unknown
+  end
 
   defp remembered(dir, kind) do
     if memory?(), do: for({_dir, {^kind, item}} <- :ets.lookup(@memory, dir), do: item), else: []
