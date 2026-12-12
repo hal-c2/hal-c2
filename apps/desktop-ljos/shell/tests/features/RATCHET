@@ -1600,6 +1600,7 @@ plugins/plugin-contributions.feature: A failed plugin can be restarted from its 
 plugins/plugin-contributions.feature: A page that could not be fetched is asked for again once its environment is back
 plugins/plugin-contributions.feature: A page whose UI part fails to load shows the error in its tab
 plugins/plugin-contributions.feature: A plugin adds a section to the sidebar
+plugins/plugin-contributions.feature: A plugin card says when this machine cannot start the plugin's sandbox
 plugins/plugin-contributions.feature: A plugin page can be reached from the command palette
 plugins/plugin-contributions.feature: A plugin page is a tab beside the threads
 plugins/plugin-contributions.feature: A plugin page keeps its state while another tab is shown
