@@ -2583,6 +2583,25 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    steps.step(
+        &format!("a comment on pull request (\\d+) links {Q} to an address on a host of (\\d+) characters"),
+        |world, c, _| {
+            let length: usize = c[2].parse().unwrap_or(0);
+            // Labels of 63 characters, the longest one may be, joined by dots.
+            let host = vec!["a".repeat(63); length.div_ceil(64)].join(".");
+            let link = format!("https://{host}/docs");
+            let fake = world.mc.part::<FakeReview>();
+            fake.commented = c[0].parse().unwrap_or(0);
+            fake.long_link = link.clone();
+            fake.comments = vec![
+                json!({"id": "c2", "kind": "comment", "author": actor("ada"),
+                       "body": format!("See [{}]({link}).", c[1]),
+                       "createdAt": "2026-09-23T09:40:00Z",
+                       "reviewState": null}),
+            ];
+            Ok(())
+        },
+    );
     steps.step("the long address opens in the browser", |world, _, _| {
         let address = world.mc.part::<FakeReview>().long_link.clone();
         world.wait_for_with(

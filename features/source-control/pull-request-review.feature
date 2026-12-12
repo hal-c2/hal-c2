@@ -970,6 +970,45 @@ Feature: Reviewing a pull request
       | "https://evil.test\@example.com/" | "evil.test"   |
       | "https://example.com @evil.test/" | "evil.test"   |
 
+  # #1815: where a browser refuses the address, Open is not offered, in the confirmation or in the
+  # link's menu. Whitespace may sit in the "user@" before the host (the first example above), but
+  # not at the start of the host or inside it, and the host cannot be empty.
+  @mobile @priority-high
+  Scenario Outline: On the phone a tapped link a browser would refuse cannot be opened
+    Given a comment on pull request 42 links "the docs" to <address>
+    When the user points at "the docs" in the comment
+    Then the host shown is "Not a web address" and the address <address>
+    And "Open" under the address is disabled
+
+    Examples:
+      | address                         |
+      | "https:// example.com/"         |
+      | "https://exa mple.com/"         |
+      | "https://example.com /"         |
+      | "https://example.com: 80/"      |
+      | "https://user@/"                |
+
+  @mobile @priority-high
+  Scenario Outline: On the phone a held link a browser would refuse offers no Open link
+    Given a comment on pull request 42 links "the docs" to <address>
+    When the user holds a finger on "the docs" in the comment
+    Then "Open link" in the link's menu is <offered>
+
+    Examples:
+      | address                  | offered  |
+      | "https://example.com/"   | enabled  |
+      | "https:// example.com/"  | disabled |
+      | "https://exa mple.com/"  | disabled |
+
+  # #1815: a host too long for the window scrolls above the buttons, whole, never elided.
+  @mobile @priority-high
+  Scenario: A very long link host keeps the confirm buttons on screen
+    Given a comment on pull request 42 links "the docs" to an address on a host of 8000 characters
+    When the user points at "the docs" in the comment
+    Then "Open" under the address is within the window
+    When the user taps "Open" under the address
+    Then the long address opens in the browser
+
   # #1815: an address thousands of characters long scrolls inside the confirmation, and its
   # buttons stay in the window.
   @mobile @priority-high

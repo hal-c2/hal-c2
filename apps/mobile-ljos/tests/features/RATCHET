@@ -545,6 +545,15 @@ source-control/pull-request-review.feature: A finger resting on a link on the ph
 source-control/pull-request-review.feature: A finger resting on a pull request link on the phone brings up no hover card
 source-control/pull-request-review.feature: A link in a pull request's text shows where it goes before it opens
 source-control/pull-request-review.feature: A very long link address keeps the confirm buttons on screen
+source-control/pull-request-review.feature: A very long link host keeps the confirm buttons on screen
+source-control/pull-request-review.feature: On the phone a held link a browser would refuse offers no Open link ["https:// example.com/", disabled]
+source-control/pull-request-review.feature: On the phone a held link a browser would refuse offers no Open link ["https://exa mple.com/", disabled]
+source-control/pull-request-review.feature: On the phone a held link a browser would refuse offers no Open link ["https://example.com/", enabled]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https:// example.com/"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://exa mple.com/"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://example.com /"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://example.com: 80/"]
+source-control/pull-request-review.feature: On the phone a tapped link a browser would refuse cannot be opened ["https://user@/"]
 source-control/pull-request-review.feature: On the phone a tapped link in a pull request's text opens only on Open ["Cancel", nothing opens]
 source-control/pull-request-review.feature: On the phone a tapped link in a pull request's text opens only on Open ["Open", "https://example.com/docs" opens in the browser]
 source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://evil.test\@example.com/", "evil.test"]

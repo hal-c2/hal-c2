@@ -200,8 +200,7 @@ Item {
             ShellMenuItem {
                 objectName: "openWebLink"
                 text: qsTr("Open link")
-                // As ShellBridge::webLink, which still decides: an http or https address with a host.
-                enabled: /^https?:\/\/[^\/\\?#]+/i.test(linkMenu.link.replace(/[\t\n\r]/g, ""))
+                enabled: root.webHost(linkMenu.link).length > 0
                 onTriggered: root.linkActivated(linkMenu.link, false)
             }
             ShellMenuItem {
@@ -224,15 +223,9 @@ Item {
             id: confirm
 
             property string link: ""
-            // The host a browser opens, as ShellBridge::webLink reads it
-            // (WHATWG): a tab or newline anywhere is dropped, `\` ends the
-            // authority as `/` does, and a space does not end it, so
-            // `https://evil.test\@example.com/` and
-            // `https://example.com @evil.test/` go to evil.test.
-            readonly property string authority: (/^https?:\/\/([^\/\\?#]+)/i.exec(link.replace(/[\t\n\r]/g, "")) ?? ["", ""])[1]
-            readonly property string host: authority.replace(/^.*@/, "")
-            // What the window leaves the address once the host and the buttons are drawn.
-            readonly property real addressRoom: (parent?.height ?? 800) / scale - 32 - topPadding - bottomPadding - hostLabel.height - actions.height - 2 * Theme.space.sm
+            readonly property string host: root.webHost(link)
+            // What the window leaves the host and the address, with the buttons drawn.
+            readonly property real bodyRoom: (parent?.height ?? 800) / scale - 32 - topPadding - bottomPadding - actions.height - Theme.space.sm
 
             objectName: "webLinkConfirm"
             parent: Overlay.overlay
@@ -249,40 +242,46 @@ Item {
             background: ShellPopoverSurface {}
             contentItem: Column {
                 spacing: Theme.space.sm
-                Label {
-                    id: hostLabel
-
-                    objectName: "webLinkHost"
-                    width: parent.width
-                    text: confirm.host.length > 0 ? confirm.host : qsTr("Not a web address")
-                    font.pixelSize: Theme.type.title.size
-                    font.weight: Font.DemiBold
-                    color: Theme.palette.color("text", "#e4e4e7")
-                    wrapMode: Text.WrapAnywhere
-                }
                 Flickable {
-                    objectName: "webLinkAddressView"
+                    objectName: "webLinkBodyView"
                     width: parent.width
-                    height: Math.min(address.implicitHeight, Math.max(address.font.pixelSize * 3, confirm.addressRoom))
+                    height: Math.min(body.implicitHeight, Math.max(address.font.pixelSize * 4, confirm.bodyRoom))
                     contentWidth: width
-                    contentHeight: address.implicitHeight
+                    contentHeight: body.implicitHeight
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ScrollBar {
-                        Accessible.name: qsTr("Scroll the link's address")
+                        Accessible.name: qsTr("Scroll the link's host and address")
                     }
 
-                    Label {
-                        id: address
+                    Column {
+                        id: body
 
-                        objectName: "webLinkAddress"
                         width: parent.width
-                        text: confirm.link
-                        textFormat: Text.PlainText
-                        color: Theme.palette.color("textMuted", "#a1a1aa")
-                        font.family: root.monoFamily
-                        font.pixelSize: Theme.type.body.size
-                        wrapMode: Text.WrapAnywhere
+                        spacing: Theme.space.sm
+                        Label {
+                            id: hostLabel
+
+                            objectName: "webLinkHost"
+                            width: parent.width
+                            text: confirm.host.length > 0 ? confirm.host : qsTr("Not a web address")
+                            font.pixelSize: Theme.type.title.size
+                            font.weight: Font.DemiBold
+                            color: Theme.palette.color("text", "#e4e4e7")
+                            wrapMode: Text.WrapAnywhere
+                        }
+                        Label {
+                            id: address
+
+                            objectName: "webLinkAddress"
+                            width: parent.width
+                            text: confirm.link
+                            textFormat: Text.PlainText
+                            color: Theme.palette.color("textMuted", "#a1a1aa")
+                            font.family: root.monoFamily
+                            font.pixelSize: Theme.type.body.size
+                            wrapMode: Text.WrapAnywhere
+                        }
                     }
                 }
                 Row {
@@ -318,6 +317,20 @@ Item {
                 }
             }
         }
+    }
+
+    // The host a browser opens for `link`, or "" when it opens none. Read as
+    // ShellBridge::webLink does (WHATWG): a tab or newline anywhere is
+    // dropped, `\` ends the authority as `/` does, and a space does not, so
+    // `https://evil.test\@example.com/` and `https://example.com @evil.test/`
+    // go to evil.test. Whitespace may sit in the userinfo before the last `@`;
+    // the host after it, with its port, must be non-empty and hold none, or the
+    // address is refused (`https:// example.com/`). The menu's Open and the
+    // confirmation's Open both ask this.
+    function webHost(link: string): string {
+        const authority = (/^https?:\/\/([^\/\\?#]+)/i.exec(link.replace(/[\t\n\r]/g, "")) ?? ["", ""])[1];
+        const host = authority.replace(/^.*@/, "");
+        return /^[^\s:]\S*$/.test(host) ? host : "";
     }
 
     // The link at (x, y) in the brick, or "".

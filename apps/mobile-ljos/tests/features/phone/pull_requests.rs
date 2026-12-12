@@ -278,6 +278,50 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(
+        &format!("{Q} under the address is disabled"),
+        |world, c, _| {
+            let name = format!("webLink{}", c[0]);
+            world.wait_until(
+                |w| {
+                    w.find(&name).is_some_and(|button| {
+                        w.flag(button, "visible") && !w.flag(button, "enabled")
+                    })
+                },
+                |w| {
+                    format!(
+                        "{name} shown and disabled; the screen says: {}",
+                        w.texts().join(" | ")
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
+        &format!("{Q} in the link's menu is (enabled|disabled)"),
+        |world, c, _| {
+            expect!(
+                c[0] == "Open link",
+                "only the menu's Open link is known, not {}",
+                c[0]
+            );
+            let want = c[1] == "enabled";
+            world.wait_until(
+                |w| {
+                    w.find("openWebLink").is_some_and(|item| {
+                        w.flag(item, "visible") && w.flag(item, "enabled") == want
+                    })
+                },
+                |w| {
+                    format!(
+                        "Open link {}; the screen says: {}",
+                        c[1],
+                        w.texts().join(" | ")
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
         &format!("the host shown is {Q} and the address {Q}"),
         |world, c, _| {
             let (host, address) = (c[0].clone(), c[1].clone());
