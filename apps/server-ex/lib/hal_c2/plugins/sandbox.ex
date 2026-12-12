@@ -52,6 +52,7 @@ defmodule HalC2.Plugins.Sandbox do
   # Below what `HalC2.Plugins.Sandbox.Runner` and `HalC2.Subprocess` take.
   @max_request 8 * 1024 * 1024
   @apps [:kernel, :stdlib, :compiler, :elixir, :logger]
+  @purpose "Sandboxed plugin code"
   @namespaces ~w(--unshare-all --unshare-user --disable-userns)
 
   @type server :: String.t() | GenServer.server()
@@ -168,43 +169,20 @@ defmodule HalC2.Plugins.Sandbox do
     with {:ok, _tools} <- tools(), do: :ok
   end
 
-  # The tools, once bubblewrap has shown it can make the sandbox's namespaces. Not
-  # cached: it takes milliseconds, boots are rare, and a fixed machine works at once.
-  # bubblewrap as found on PATH, with fixed arguments and no shell.
-  # sobelow_skip ["CI.System"]
+  # The tools, once bubblewrap has shown it can make the sandbox's namespaces
+  # (`HalC2.Bwrap`, shared with the agent sandbox).
   defp tools do
-    with {:ok, tools} <- executables() do
-      argv = @namespaces ++ ~w(--ro-bind / / true)
-
-      case System.cmd(tools.bwrap, argv, stderr_to_stdout: true) do
-        {_, 0} ->
-          {:ok, tools}
-
-        {output, status} ->
-          {:error,
-           "Sandboxed plugin code needs unprivileged user namespaces, and bubblewrap could " <>
-             "not create them here (status #{status}: #{String.trim(output)}). Ubuntu 24.04 " <>
-             "and later block them with AppArmor: give bwrap an AppArmor profile, or set " <>
-             "the sysctl kernel.apparmor_restrict_unprivileged_userns=0."}
-      end
+    with {:ok, bwrap} <- HalC2.Bwrap.executable(@purpose),
+         {:ok, prlimit} <- prlimit(),
+         :ok <- HalC2.Bwrap.namespaces(bwrap, @namespaces, @purpose) do
+      {:ok, %{bwrap: bwrap, prlimit: prlimit}}
     end
   end
 
-  defp executables do
-    linux? = Application.get_env(:hal_c2, :os_type, :os.type()) == {:unix, :linux}
-
-    case {linux?, System.find_executable("bwrap"), System.find_executable("prlimit")} do
-      {false, _, _} ->
-        {:error, "Sandboxed plugin code runs only on Linux for now."}
-
-      {_, nil, _} ->
-        {:error, "Sandboxed plugin code needs bubblewrap (bwrap), which this machine lacks."}
-
-      {_, _, nil} ->
-        {:error, "Sandboxed plugin code needs prlimit (util-linux), which this machine lacks."}
-
-      {true, bwrap, prlimit} ->
-        {:ok, %{bwrap: bwrap, prlimit: prlimit}}
+  defp prlimit do
+    case HalC2.Bwrap.find("prlimit") do
+      nil -> {:error, "#{@purpose} needs prlimit (util-linux), which this machine lacks."}
+      prlimit -> {:ok, prlimit}
     end
   end
 
