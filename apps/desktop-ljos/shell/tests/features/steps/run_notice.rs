@@ -13,13 +13,11 @@ use ljos::prelude::{ObjectId, Value};
 use serde_json::{Value as Json, json};
 
 use super::settings::publish_providers;
-use super::stream::{
-    FakeStreams, PROJECT, THREAD, describe, iso, look, now, read, role, seed_turns,
-};
+use super::stream::{FakeStreams, PROJECT, THREAD, iso, look, now, read, role, seed_turns};
 use crate::brick::{self, Brick};
+use crate::expect;
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::world::World;
-use crate::{expect, fail};
 
 /// Whether the scenario showed the thread's error, so "the user dismisses
 /// the error" is this one's and not the Device tab's.
@@ -205,7 +203,7 @@ fn error_shows(world: &mut World, message: &str) -> Outcome {
                     .ok()
                     .flatten()
                     .is_some_and(|m| view.text_of(w, m, "text") == wanted)
-                && w.state("threadError")["message"] == Json::from(wanted.as_str())
+                && w.state("threadError")["message"] == wanted.as_str()
         },
         move |w| format!("the thread to show the error \"{message}\"; {}", seen(w)),
     )
@@ -525,7 +523,7 @@ fn register_background(steps: &mut Steps) {
         expect!(running_task(world, &c[0]), "{}", c[0]);
         world.sync()?;
         expect!(
-            notice(world)["description"] == Json::from(c[0].as_str()),
+            notice(world)["description"] == c[0].as_str(),
             "{}",
             seen(world)
         );
@@ -601,10 +599,9 @@ fn register_background(steps: &mut Steps) {
         let wanted = c[0].clone();
         world.wait_for_with(
             move |w| {
-                notice(w)["busy"] == json!(false)
-                    && notice(w)["description"] == Json::from(wanted.as_str())
+                notice(w)["busy"] == json!(false) && notice(w)["description"] == wanted.as_str()
             },
-            |w| seen(w),
+            seen,
         )?;
         let view = thread_view(world)?;
         let said = view
@@ -717,7 +714,7 @@ fn register_errors(steps: &mut Steps) {
                 w.state("threadError").is_null()
                     && !banner.is_some_and(|item| view.flag(w, item, "visible"))
             },
-            |w| seen(w),
+            seen,
         )?;
         // The MC's row still says it.
         expect!(
@@ -756,7 +753,7 @@ fn register_errors(steps: &mut Steps) {
                 w.state("threadError").is_null()
                     && !banner.is_some_and(|item| view.flag(w, item, "visible"))
             },
-            |w| seen(w),
+            seen,
         )
     });
 }
@@ -911,7 +908,7 @@ fn register_stack(steps: &mut Steps) {
     steps.step("the user asks for the other notices", |world, _, _| {
         let view = stack_view(world)?;
         view.click(world, "noticeStackToggle")?;
-        world.wait_for_with(|w| stack(w)["expanded"] == json!(true), |w| stack_seen(w))
+        world.wait_for_with(|w| stack(w)["expanded"] == json!(true), stack_seen)
     });
     steps.step(
         &format!("the answer to {Q} is shown as well"),
@@ -968,7 +965,7 @@ fn register_stack(steps: &mut Steps) {
                     !drawn_in(w, view, "noticeStackPeek")
                         && stack(w)["behind"].as_i64().unwrap_or(0) == 0
                 },
-                |w| stack_seen(w),
+                stack_seen,
             )
         },
     );
@@ -1017,7 +1014,7 @@ fn register_stack(steps: &mut Steps) {
                 w.state("threadError").is_null()
                     && !banner.is_some_and(|item| view.flag(w, item, "visible"))
             },
-            |w| seen(w),
+            seen,
         )?;
         expect!(
             !text(&world.mc.threads[THREAD]["lastError"]).is_empty(),
@@ -1031,7 +1028,7 @@ fn register_stack(steps: &mut Steps) {
         |world, c, _| {
             stack_view(world)?;
             leave_running(world, std::slice::from_ref(&c[0]));
-            world.wait_for_with(|w| notice(w)["kind"] == json!("background"), |w| seen(w))
+            world.wait_for_with(|w| notice(w)["kind"] == json!("background"), seen)
         },
     );
     steps.step(

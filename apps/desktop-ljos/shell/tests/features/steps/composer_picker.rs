@@ -1553,8 +1553,7 @@ fn register_more(steps: &mut Steps) {
         let (brick, item) = picker(world)?;
         let marked = rows_of(&brick, world, item)
             .iter()
-            .filter(|row| row["model"]["slug"] == json!(c[0]))
-            .last()
+            .rfind(|row| row["model"]["slug"] == json!(c[0]))
             .is_some_and(|row| row["model"]["isNew"] == json!(true));
         let row = part(world, &format!("modelPickerRow:codex:{}", c[0]))?;
         expect!(
@@ -1579,7 +1578,7 @@ fn register_more(steps: &mut Steps) {
                         .any(|m| m["slug"] == json!(c[0]))
                 })
                 .map(|entry| text(&entry["instanceId"]))
-                .last();
+                .next_back();
             let Some(instance_id) = instance_id else {
                 fail!("no provider lists {}", c[0]);
             };
