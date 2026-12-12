@@ -7,10 +7,14 @@
 #   apps/server-ex/lib/hal_c2/agent_sandbox.ex, agent_sandbox/bubblewrap.ex,
 #     agent_sandbox/seatbelt.ex, agent_sandbox/proxy.ex, apps/server-ex/lib/hal_c2/bwrap.ex
 #   apps/server-ex/lib/hal_c2/subprocess.ex (:contain)
+#   hal-c2/hal-c2#1999 (the sandbox a session started in outlives an MC restart with it)
 #   packages/contracts/src/settings.ts (agentSandbox, agentSandboxAllowedHosts)
 #   Decisions:
 #   - Off by default, per project. It applies from the provider session that starts next: turning
 #     it on or off restarts the thread's idle session before its next turn.
+#   - A provider program that outlives the MC keeps the sandbox it started in on its own record
+#     (its durable folder's meta), so an MC restart alone never restarts it; a sandbox changed
+#     while the MC was down restarts it once.
 #   - Linux uses bubblewrap: the whole system read-only, the home folder hidden but for the
 #     toolchains on PATH and the provider's own folders, writes only to the thread's checkout
 #     (and its repository's git folder), the provider's folders and the thread's temp folder.
@@ -78,6 +82,27 @@ Feature: Running agents in a sandbox
     When the user turns off the sandbox of "shop"
     And the Codex thread runs another turn
     Then the Codex session ran outside the sandbox
+
+  @mc
+  Scenario: A session keeps running across an MC restart when its sandbox setting has not changed
+    Given "shop" runs its agents in a sandbox
+    And a Codex thread in "shop" has run a turn on a program that outlives the MC
+    When the MC dies
+    And the MC restarts
+    And the Codex thread runs another turn
+    Then the Codex session ran in the sandbox
+    And Codex started once
+
+  @mc
+  Scenario: A session restarts once when its sandbox setting changed while the MC was down
+    Given "shop" runs its agents in a sandbox
+    And a Codex thread in "shop" has run a turn on a program that outlives the MC
+    When the MC dies
+    And the user turns off the sandbox of "shop"
+    And the MC restarts
+    And the Codex thread runs another turn
+    Then the Codex session ran outside the sandbox
+    And Codex started twice
 
   @mc
   Scenario Outline: A turn the machine cannot sandbox fails and says why
