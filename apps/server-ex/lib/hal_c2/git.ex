@@ -694,16 +694,57 @@ defmodule HalC2.Git do
     end
   end
 
-  # GIT_CONFIG_COUNT entries come after every config file, as `-c` does.
+  # GIT_CONFIG_COUNT entries come after every config file, as `-c` does. Every program
+  # the MC starts inherits them, so they are set in an order a concurrent spawn never
+  # sees half of: the key and value first, then the count that makes them visible.
   defp include(file) do
-    count = String.to_integer(System.get_env("GIT_CONFIG_COUNT") || "0")
+    {set, unset} = include_env(System.get_env(), file)
+    Enum.each(set, fn {name, value} -> System.put_env(name, value) end)
+    Enum.each(unset, &System.delete_env/1)
+  end
 
-    unless Enum.any?(0..(count - 1)//1, &(System.get_env("GIT_CONFIG_VALUE_#{&1}") == file)) do
-      System.put_env(%{
-        "GIT_CONFIG_KEY_#{count}" => "include.path",
-        "GIT_CONFIG_VALUE_#{count}" => file,
-        "GIT_CONFIG_COUNT" => Integer.to_string(count + 1)
-      })
+  @doc false
+  # The `{set, unset}` that has `env`'s GIT_CONFIG_COUNT entries include `file`, the
+  # count last in `set`. git refuses every entry when one of the first COUNT keys or
+  # values is missing (`missing config value GIT_CONFIG_VALUE_0`), and so would every
+  # program the MC starts: an MC started from such an environment keeps only the
+  # complete entries, as does one whose count is not a number. Nothing when `file` is
+  # already included and the entries are whole.
+  @spec include_env(%{String.t() => String.t()}, Path.t()) ::
+          {[{String.t(), String.t()}], [String.t()]}
+  def include_env(env, file) do
+    count =
+      case Integer.parse(env["GIT_CONFIG_COUNT"] || "0") do
+        {count, ""} when count >= 0 -> count
+        _ -> 0
+      end
+
+    whole =
+      for n <- 0..(count - 1)//1,
+          key when is_binary(key) <- [env["GIT_CONFIG_KEY_#{n}"]],
+          value when is_binary(value) <- [env["GIT_CONFIG_VALUE_#{n}"]],
+          do: {key, value}
+
+    entries =
+      if {"include.path", file} in whole, do: whole, else: whole ++ [{"include.path", file}]
+
+    if entries == whole and length(whole) == count and env["GIT_CONFIG_COUNT"] != nil do
+      {[], []}
+    else
+      set =
+        entries
+        |> Enum.with_index()
+        |> Enum.flat_map(fn {{key, value}, n} ->
+          [{"GIT_CONFIG_KEY_#{n}", key}, {"GIT_CONFIG_VALUE_#{n}", value}]
+        end)
+
+      unset =
+        for n <- length(entries)..(count - 1)//1,
+            name <- ["GIT_CONFIG_KEY_#{n}", "GIT_CONFIG_VALUE_#{n}"],
+            Map.has_key?(env, name),
+            do: name
+
+      {set ++ [{"GIT_CONFIG_COUNT", Integer.to_string(length(entries))}], unset}
     end
   end
 
