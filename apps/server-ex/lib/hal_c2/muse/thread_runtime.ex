@@ -486,7 +486,12 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   defp canonical(cwd), do: cwd
 
-  defp ensure_session(state, turn) do
+  # The host's launch and its session's servers share one project environment
+  # load (`HalC2.ProjectEnvironment.once/1`).
+  defp ensure_session(state, turn),
+    do: HalC2.ProjectEnvironment.once(fn -> launch_session(state, turn) end)
+
+  defp launch_session(state, turn) do
     instance = Entities.instance(turn.ids)
     host = {instance, turn.runtime_mode, turn.cwd}
 

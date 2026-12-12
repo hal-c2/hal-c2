@@ -43,7 +43,9 @@ defmodule HalC2.Mcp.ProjectConfig do
   settings document's shape (`"id"` is `project:<name>`, `"source"` the file), or
   none when the project is untrusted, the file is absent or unreadable, or `cwd` is
   not known. `vars` is the project environment, read only when the file uses a
-  variable (`HalC2.ProjectEnvironment.load/2` by default).
+  variable (`HalC2.ProjectEnvironment.load/2` by default, which reads back the
+  load the session's launch made in the same turn start,
+  `HalC2.ProjectEnvironment.once/1`).
   """
   def connectors(project_id, cwd, vars \\ nil)
 

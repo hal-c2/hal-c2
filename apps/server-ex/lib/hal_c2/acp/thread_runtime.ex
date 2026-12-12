@@ -1505,7 +1505,12 @@ defmodule HalC2.Acp.ThreadRuntime do
        else: ensure_session(%{state | session_id: nil}, turn)
   end
 
-  defp ensure_session(state, turn) do
+  # The agent's launch and its session's servers share one project environment
+  # load (`HalC2.ProjectEnvironment.once/1`).
+  defp ensure_session(state, turn),
+    do: HalC2.ProjectEnvironment.once(fn -> launch_session(state, turn) end)
+
+  defp launch_session(state, turn) do
     driver = turn.ids.driver
 
     with {:ok, state} <- launch(state, driver, turn.runtime_mode, turn) do
