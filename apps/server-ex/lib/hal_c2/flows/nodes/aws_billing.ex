@@ -10,6 +10,12 @@ defmodule HalC2.Flows.Nodes.AwsBilling do
   (`flow.grant`). The grant is asked again before every call, so a revoke stops it at
   its next one, and a node refused anything fails rather than answer in part. What it
   asked AWS is counted on the run (`ctx.counts`): Cost Explorer charges $0.01 a request.
+
+  So each node is held to a floor (`limits`, `HalC2.Flows.Meter`), asked before every
+  Cost Explorer request, pages included: at most 60 requests an hour, and on its own (a
+  schedule, an event) at most once every 30 minutes, the old AWS Budget plugin's least
+  `pollMinutes`. The budget leaves an agent about a request a minute. Budgets and STS
+  do not bill, and are not held.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -17,6 +23,7 @@ defmodule HalC2.Flows.Nodes.AwsBilling do
   alias HalC2.Aws.Billing
 
   @permission "aws:read"
+  @billed ~w(ce:GetCostAndUsage ce:GetCostForecast ce:GetAnomalies)
 
   @impl true
   def spec do
@@ -41,7 +48,14 @@ defmodule HalC2.Flows.Nodes.AwsBilling do
           "default" => Billing.ops()
         })
       ],
-      "permissions" => [@permission]
+      "permissions" => [@permission],
+      "limits" => %{
+        "billed" => @billed,
+        "unit" => "Cost Explorer requests",
+        "requests" => 60,
+        "windowMinutes" => 60,
+        "minIntervalMinutes" => 30
+      }
     })
   end
 
@@ -69,6 +83,8 @@ defmodule HalC2.Flows.Nodes.AwsBilling do
   def run(%{"requests" => requests}, _config, ctx) when is_list(requests) do
     # Counted across the processes the requests are asked from.
     refused = :counters.new(1, [:atomics])
+    # The first refusal past the node's floor, which the node fails with.
+    {:ok, floor} = Agent.start_link(fn -> nil end)
 
     allowed? = fn connection, op ->
       ok? =
@@ -79,12 +95,24 @@ defmodule HalC2.Flows.Nodes.AwsBilling do
       ok?
     end
 
-    result = HalC2.Aws.billing(requests, allowed?)
+    bill = fn op ->
+      with {:error, why} = refused <- ctx.bill.(op) do
+        Agent.update(floor, &(&1 || why))
+        refused
+      end
+    end
+
+    result = HalC2.Aws.billing(requests, allowed?, bill)
     if result["counts"] != %{}, do: ctx.counts.(result["counts"])
+    past_floor = Agent.get(floor, & &1)
+    Agent.stop(floor)
 
     cond do
       result["error"] ->
         {:error, result["error"]}
+
+      past_floor ->
+        {:error, past_floor}
 
       :counters.get(refused, 1) > 0 ->
         {:error, "This node is not granted all it asked for; grant it in the flow."}
