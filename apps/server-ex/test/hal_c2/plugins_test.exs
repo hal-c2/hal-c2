@@ -423,6 +423,61 @@ defmodule HalC2.PluginsTest do
     assert {:ok, "swap"} = call("runner", "swap", :all)
   end
 
+  # The host decides on the manifest it holds whether a call needs the shell's scope,
+  # and the caller then runs the module loaded when it dispatches (hal-c2/hal-c2#1817).
+  # The host is suspended while the caller's request reaches it, so the caller can be
+  # held between the reply and the dispatch while a version that marks the call exec is
+  # installed: that version must not load under the call, nor run it.
+  test "a reload between a call's reply and its dispatch cannot run a method it newly marks exec" do
+    reclassified_package("swapper", "1", [])
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "swapper", "acceptPermissions" => []})
+
+    host = Process.whereis(Plugins)
+    :ok = :sys.suspend(host)
+    :erlang.trace(host, true, [:receive])
+    me = self()
+    caller = spawn(fn -> send(me, {:answered, call("swapper", "swap", @operator)}) end)
+
+    assert_receive {:trace, ^host, :receive,
+                    {:"$gen_call", {^caller, _}, {:context, "swapper", "swap", false}}}
+
+    :erlang.trace(host, false, [:receive])
+    true = :erlang.suspend_process(caller)
+    :ok = :sys.resume(host)
+
+    # Taken after the caller's request, so the host has replied to it by now.
+    reclassified_package("swapper", "2", ["swap"])
+    Plugins.handle("rescan", %{})
+    true = :erlang.resume_process(caller)
+    assert_receive {:answered, {:ok, "swap 1"}}
+    assert %{"version" => "1", "reloadError" => error} = listed("swapper")
+    assert error =~ "swap is running for a session without terminal:operate"
+
+    # Once the call ended, the version loads, and the call needs the scope.
+    Plugins.handle("rescan", %{})
+    assert %{"version" => "2", "reloadError" => nil} = listed("swapper")
+
+    assert {:error, %{"_tag" => "EnvironmentScopeRequiredError"}} =
+             call("swapper", "swap", @operator)
+
+    assert {:ok, "swap 2"} = call("swapper", "swap", @operator ++ ["terminal:operate"])
+  end
+
+  test "a call made with the shell's scope does not hold back a version that marks it exec" do
+    reclassified_package("swapper", "1", [])
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "swapper", "acceptPermissions" => []})
+
+    assert {:ok, module, context, nil} =
+             GenServer.call(Plugins, {:context, "swapper", "swap", true})
+
+    reclassified_package("swapper", "2", ["swap"])
+    Plugins.handle("rescan", %{})
+    assert %{"version" => "2", "reloadError" => nil} = listed("swapper")
+    assert {:ok, "swap 2"} = module.call("swap", nil, context)
+  end
+
   test "a client's settings write cannot change whether a plugin is on, what it was granted or its settings" do
     package("notes", "1", ["slack:read"])
     Plugins.handle("rescan", %{})
@@ -1251,6 +1306,33 @@ defmodule HalC2.PluginsTest do
     """)
 
     Plugins.handle("rescan", %{})
+  end
+
+  # A package whose manifest marks `exec` the calls it is given; its MC part answers
+  # `swap` with its version.
+  defp reclassified_package(id, version, exec) do
+    dir = Path.join(plugins_dir(), id)
+    File.rm_rf!(dir)
+    File.mkdir_p!(Path.join(dir, "mc"))
+
+    File.write!(
+      Path.join(dir, "plugin.json"),
+      JSON.encode!(%{
+        "id" => id,
+        "name" => id,
+        "version" => version,
+        "description" => "A package whose update marks a call exec.",
+        "apiVersion" => 1,
+        "execCalls" => exec
+      })
+    )
+
+    File.write!(Path.join([dir, "mc", "swapper.ex"]), """
+    defmodule HalC2PluginsTest.Reclassified#{Macro.camelize(id)} do
+      @behaviour HalC2.Plugins.Extension
+      def call("swap", _input, _context), do: {:ok, "swap #{version}"}
+    end
+    """)
   end
 
   # A package with MC sources `[{name, source}]`, replacing what the directory held.

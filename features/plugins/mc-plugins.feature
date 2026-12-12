@@ -8,7 +8,7 @@
 #   apps/server-ex/lib/hal_c2/settings.ex (providerInstances, provider_enabled?)
 #   apps/server-ex/lib/hal_c2/plugins.ex, apps/server-ex/lib/hal_c2/plugins/kinds.ex (settings_changed: settings live, else a restart)
 #   apps/server-ex/lib/hal_c2/rpc.ex (required_scopes: what saving a plugin's settings needs)
-#   apps/server-ex/lib/hal_c2/plugins.ex (exec settings and calls need terminal:operate)
+#   apps/server-ex/lib/hal_c2/plugins.ex (exec settings and calls need terminal:operate; an update waits for unscoped calls it reclassifies)
 #   apps/server-ex/lib/hal_c2/settings.ex (a client's write keeps the MC's plugins key)
 #   apps/server-ex/lib/hal_c2/pull_requests.ex, apps/server-ex/lib/hal_c2/vcs.ex (git hosts)
 #   docs/orchestration-v2/provider-capability-system.md (adapter contract)
@@ -150,6 +150,16 @@ Feature: MC plugins
     When it saves a plugin setting that names the program the plugin runs
     Then the save is refused for want of the shell's scope
     And the previous settings are kept
+
+  # The host decides whether a call needs the shell's scope on the manifest it holds,
+  # and the call runs the code loaded when it dispatches (hal-c2/hal-c2#1817).
+  @mc
+  Scenario: An update that marks a call exec does not load under a call made without the shell's scope
+    Given a running plugin whose "swap" call needs no shell
+    When a session without the shell's scope calls "swap" while an update that marks it exec is installed
+    Then the call is answered by the version it was let run under
+    And the update loads once the call is done
+    And the session's next "swap" call is refused for want of the shell's scope
 
   # A client's settings document carries plugins as the MC holds them. Only the plugin
   # calls change them, so a write that edits them is refused rather than dropped.
