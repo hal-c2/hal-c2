@@ -28,13 +28,8 @@ ColumnLayout {
     readonly property string pageId: Spaces.pageId
     property string highlightedBlockId: ""
     property int lastRevealSeq: 0
-
-    Timer {
-        id: highlightTimer
-        interval: 1800
-        repeat: false
-        onTriggered: view.highlightedBlockId = ""
-    }
+    // The mark stays until the reader moves the list or another page opens: a timer would end it
+    // before a slow client had shown it.
 
     function applyReveal() {
         if (!visible || blocks.height <= 0)
@@ -48,7 +43,6 @@ ColumnLayout {
             return;
         lastRevealSeq = seq;
         highlightedBlockId = blockId;
-        highlightTimer.restart();
         Qt.callLater(() => {
             if (Spaces.revealSeq !== seq || Spaces.revealBlockId !== blockId)
                 return;
@@ -134,7 +128,6 @@ ColumnLayout {
     onPageIdChanged: {
         newKind = "paragraph";
         highlightedBlockId = "";
-        highlightTimer.stop();
         blocks.positionViewAtBeginning();
         applyReveal();
     }
@@ -209,6 +202,7 @@ ColumnLayout {
         id: blocks
 
         objectName: "spaceBlocks"
+        onMovementStarted: view.highlightedBlockId = ""
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true

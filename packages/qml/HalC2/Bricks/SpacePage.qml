@@ -35,13 +35,8 @@ Rectangle {
     property string replacing: ""
     property string highlightedBlockId: ""
     property int lastRevealSeq: 0
-
-    Timer {
-        id: highlightTimer
-        interval: 1800
-        repeat: false
-        onTriggered: page.highlightedBlockId = ""
-    }
+    // The mark stays until the reader moves the list or another page opens: a timer would end it
+    // before a slow client had shown it.
 
     function applyReveal() {
         if (!visible || blocks.height <= 0)
@@ -55,7 +50,6 @@ Rectangle {
             return;
         lastRevealSeq = seq;
         highlightedBlockId = blockId;
-        highlightTimer.restart();
         Qt.callLater(() => {
             if (Spaces.revealSeq !== seq || Spaces.revealBlockId !== blockId)
                 return;
@@ -74,7 +68,6 @@ Rectangle {
         target: Spaces
         function onPageIdChanged() {
             page.highlightedBlockId = "";
-            highlightTimer.stop();
             blocks.positionViewAtBeginning();
             page.applyReveal();
         }
@@ -731,6 +724,7 @@ Rectangle {
             id: blocks
 
             objectName: "spaceBlocks"
+            onMovementStarted: page.highlightedBlockId = ""
             onHeightChanged: if (height > 0) page.applyReveal()
             Layout.fillWidth: true
             Layout.fillHeight: true
