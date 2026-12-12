@@ -1068,9 +1068,8 @@ Feature: Formatted messages
       |         | as plain text          |
       | klingon | as plain text          |
 
-    # OpenTUI's tree-sitter ships no Python, Elixir or QML grammar, so the terminal
-    # client shows these plain until it carries them.
-    @backlog-tui
+    # OpenTUI's tree-sitter ships no Python, Elixir or QML grammar; the terminal client
+    # carries them in apps/tui/grammars.
     Examples:
       | fence | colouring          |
       | py    | coloured as Python |
