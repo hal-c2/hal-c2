@@ -733,8 +733,11 @@ fn a_ready_antigravity_provider_refuses_an_unlisted_model_but_allows_a_listed_on
         json!({"instanceId": "antigravity", "model": "gemini-3"}),
     );
     hub.dispatch("composer.submit", json!({}));
-    assert_eq!(commands(&hub).len(), 1);
-    assert_eq!(commands(&hub)[0]["type"], "message.dispatch");
+    // The pick persists on the thread first; the message follows once the
+    // MC takes it.
+    assert_eq!(commands(&hub)[0]["type"], "thread.model-selection.set");
+    hub.mc.answer(&hub.engine, DISPATCH, Ok(json!({})));
+    assert_eq!(commands(&hub)[1]["type"], "message.dispatch");
 }
 
 #[test]
@@ -799,22 +802,25 @@ fn a_new_thread_draft_also_refuses_excess_attachments_context_and_unready_antigr
     for ctx_id in ctx_ids {
         hub.dispatch("composer.terminalContext.remove", json!({"id": ctx_id}));
     }
-    publish_providers(
-        &hub,
+    // The picker only offers a ready provider's models, so the pick is made
+    // while Antigravity is ready and its setup is then lost.
+    let antigravity = |status: &str| {
         vec![json!({
             "instanceId": "antigravity",
             "driver": "antigravity",
             "displayName": "Antigravity",
             "enabled": true,
-            "installed": false,
-            "status": "error",
+            "installed": status == "ready",
+            "status": status,
             "models": [{"slug": "gemini-3", "name": "Gemini 3"}],
-        })],
-    );
+        })]
+    };
+    publish_providers(&hub, antigravity("ready"));
     hub.dispatch(
         "composer.model.select",
         json!({"instanceId": "antigravity", "model": "gemini-3"}),
     );
+    publish_providers(&hub, antigravity("error"));
     hub.dispatch("composer.submit", json!({}));
     assert_eq!(
         hub.mc

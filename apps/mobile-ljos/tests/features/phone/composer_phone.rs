@@ -982,35 +982,35 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the draft carries more referenced context than a message can hold",
         |world, _, _| {
+            // One excerpt past the 16M characters a message carries: a
+            // hundred chips would each republish the whole strip.
             let engine = world.engine().clone();
-            for i in 0..201 {
-                hal_c2_shell::bridge::Bridge::of(&engine).dispatch(
-                    &engine,
-                    "composer.terminalContext.add",
-                    json!({
-                        "terminalId": "term-1",
-                        "terminalLabel": "Shell",
-                        "lineStart": i + 1,
-                        "lineEnd": i + 1,
-                        "text": format!("line {i}"),
-                    }),
-                );
-            }
+            hal_c2_shell::bridge::Bridge::of(&engine).dispatch(
+                &engine,
+                "composer.terminalContext.add",
+                json!({
+                    "terminalId": "term-1",
+                    "terminalLabel": "Shell",
+                    "lineStart": 1,
+                    "lineEnd": 1,
+                    "text": "x".repeat(16_000_001),
+                }),
+            );
             world.sync()?;
             world.wait_until(
-                |w| composer(w)["terminalContexts"].as_array().map(Vec::len) == Some(201),
-                |w| format!("201 contexts; the composer is {}", show(&composer(w))),
+                |w| composer(w)["terminalContexts"].as_array().map(Vec::len) == Some(1),
+                |w| format!("1 context; the composer is {}", show(&composer(w))),
             )
         },
     );
     steps.step(
         "the user is told the context is too much and why",
         |world, _, _| {
-            toast_says(world, "Remove context items until there are at most 200")?;
+            toast_says(world, "This draft has too much context to send")?;
             let count = composer(world)["terminalContexts"]
                 .as_array()
                 .map_or(0, Vec::len);
-            expect!(count == 201, "the draft kept {count} contexts");
+            expect!(count == 1, "the draft kept {count} contexts");
             expect!(
                 turn(world)["waiting"].as_array().is_none_or(Vec::is_empty),
                 "the message waited in the outbox: {}",
