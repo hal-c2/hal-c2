@@ -56,11 +56,39 @@ fn prose_point(world: &World, words: &str) -> Option<(f64, f64)> {
     }
 }
 
-/// The host of `address`, as the confirmation names it: no `user@`.
+/// The host of `address`, as the confirmation names it: no `user@`, and a
+/// backslash ends it as a slash does.
 fn host_of(address: &str) -> &str {
     let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or(rest);
     authority.rsplit('@').next().unwrap_or(authority)
+}
+
+/// Whether `item` is drawn wholly inside the phone's window.
+fn within_window(world: &World, item: ObjectId) -> bool {
+    let engine = world.engine();
+    let Some(window) = crate::phone::root(engine) else {
+        return false;
+    };
+    let size = |of: ObjectId| {
+        (
+            engine.read_by_name(of, "width").to_number(),
+            engine.read_by_name(of, "height").to_number(),
+        )
+    };
+    let ((width, height), (right, bottom)) = (size(window), size(item));
+    let corner = |x: f64, y: f64| match engine.invoke_by_name(
+        item,
+        "mapToItem",
+        &[Js::Null, Js::from(x), Js::from(y)],
+    ) {
+        Ok(Js::Point(point)) => Some((point.x, point.y)),
+        _ => None,
+    };
+    let inside = |at: Option<(f64, f64)>| {
+        at.is_some_and(|(x, y)| x >= 0.0 && y >= 0.0 && x <= width && y <= height)
+    };
+    inside(corner(0.0, 0.0)) && inside(corner(right, bottom))
 }
 
 /// The confirmation shows `address` and its host.
@@ -215,6 +243,38 @@ pub fn register(steps: &mut Steps) {
                 world.texts().join(" | ")
             );
             Ok(())
+        },
+    );
+    steps.step(
+        &format!("{Q} under the address is within the window"),
+        |world, c, _| {
+            let name = format!("webLink{}", c[0]);
+            world.wait_until(
+                |w| {
+                    w.find(&name).is_some_and(|button| {
+                        w.flag(button, "visible")
+                            && w.flag(button, "enabled")
+                            && within_window(w, button)
+                    })
+                },
+                |w| {
+                    let place = w.find(&name).map(|button| {
+                        let engine = w.engine();
+                        engine.invoke_by_name(
+                            button,
+                            "mapToItem",
+                            &[Js::Null, Js::from(0.0), Js::from(0.0)],
+                        )
+                    });
+                    let window = crate::phone::root(w.engine()).map(|window| {
+                        (
+                            w.engine().read_by_name(window, "width").to_number(),
+                            w.engine().read_by_name(window, "height").to_number(),
+                        )
+                    });
+                    format!("{name} inside the window {window:?}; it is at {place:?}")
+                },
+            )
         },
     );
     steps.step(

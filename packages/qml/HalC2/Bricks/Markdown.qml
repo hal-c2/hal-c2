@@ -201,7 +201,7 @@ Item {
                 objectName: "openWebLink"
                 text: qsTr("Open link")
                 // As ShellBridge::webLink, which still decides: an http or https address with a host.
-                enabled: /^https?:\/\/[^\/?#\s]+/i.test(linkMenu.link)
+                enabled: /^https?:\/\/[^\/\\?#]+/i.test(linkMenu.link.replace(/[\t\n\r]/g, ""))
                 onTriggered: root.linkActivated(linkMenu.link, false)
             }
             ShellMenuItem {
@@ -215,7 +215,8 @@ Item {
     // Asks before a tapped link in text someone else wrote opens
     // (`webLinksOnly`): a finger has no hover to show where it goes, and the
     // link's words can name another address. The host, without any
-    // `user@` before it, stands out above the whole address (#1815).
+    // `user@` before it, stands out above the whole address (#1815). A long
+    // address scrolls between them and the buttons, which stay on screen.
     Component {
         id: webLinkConfirm
 
@@ -223,9 +224,15 @@ Item {
             id: confirm
 
             property string link: ""
-            // As ShellBridge::webLink, which still decides: an http or https address with a host.
-            readonly property string authority: (/^https?:\/\/([^\/?#\s]+)/i.exec(link) ?? ["", ""])[1]
+            // The host a browser opens, as ShellBridge::webLink reads it
+            // (WHATWG): a tab or newline anywhere is dropped, `\` ends the
+            // authority as `/` does, and a space does not end it, so
+            // `https://evil.test\@example.com/` and
+            // `https://example.com @evil.test/` go to evil.test.
+            readonly property string authority: (/^https?:\/\/([^\/\\?#]+)/i.exec(link.replace(/[\t\n\r]/g, "")) ?? ["", ""])[1]
             readonly property string host: authority.replace(/^.*@/, "")
+            // What the window leaves the address once the host and the buttons are drawn.
+            readonly property real addressRoom: (parent?.height ?? 800) / scale - 32 - topPadding - bottomPadding - hostLabel.height - actions.height - 2 * Theme.space.sm
 
             objectName: "webLinkConfirm"
             parent: Overlay.overlay
@@ -243,6 +250,8 @@ Item {
             contentItem: Column {
                 spacing: Theme.space.sm
                 Label {
+                    id: hostLabel
+
                     objectName: "webLinkHost"
                     width: parent.width
                     text: confirm.host.length > 0 ? confirm.host : qsTr("Not a web address")
@@ -251,17 +260,34 @@ Item {
                     color: Theme.palette.color("text", "#e4e4e7")
                     wrapMode: Text.WrapAnywhere
                 }
-                Label {
-                    objectName: "webLinkAddress"
+                Flickable {
+                    objectName: "webLinkAddressView"
                     width: parent.width
-                    text: confirm.link
-                    textFormat: Text.PlainText
-                    color: Theme.palette.color("textMuted", "#a1a1aa")
-                    font.family: root.monoFamily
-                    font.pixelSize: Theme.type.body.size
-                    wrapMode: Text.WrapAnywhere
+                    height: Math.min(address.implicitHeight, Math.max(address.font.pixelSize * 3, confirm.addressRoom))
+                    contentWidth: width
+                    contentHeight: address.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar {
+                        Accessible.name: qsTr("Scroll the link's address")
+                    }
+
+                    Label {
+                        id: address
+
+                        objectName: "webLinkAddress"
+                        width: parent.width
+                        text: confirm.link
+                        textFormat: Text.PlainText
+                        color: Theme.palette.color("textMuted", "#a1a1aa")
+                        font.family: root.monoFamily
+                        font.pixelSize: Theme.type.body.size
+                        wrapMode: Text.WrapAnywhere
+                    }
                 }
                 Row {
+                    id: actions
+
                     anchors.right: parent.right
                     topPadding: Theme.space.sm
                     spacing: Theme.space.sm

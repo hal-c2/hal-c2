@@ -954,8 +954,9 @@ Feature: Reviewing a pull request
       | "Open"   | "https://example.com/docs" opens in the browser |
       | "Cancel" | nothing opens                                   |
 
-  # #1815: the host stands out above the whole address, and a "user@" before it is not the
-  # host: a link to "https://example.com@evil.test/" goes to evil.test.
+  # #1815: the host stands out above the whole address, and it is the host the browser opens,
+  # read as a browser reads the address: a "user@" before it is not the host, a backslash ends
+  # it as a slash does, and a space does not.
   @mobile @priority-high
   Scenario Outline: On the phone a tapped link names the host it goes to
     Given a comment on pull request 42 links "the docs" to <address>
@@ -963,9 +964,21 @@ Feature: Reviewing a pull request
     Then the host shown is <host> and the address <address>
 
     Examples:
-      | address                          | host          |
-      | "https://example.com/docs"       | "example.com" |
-      | "https://example.com@evil.test/" | "evil.test"   |
+      | address                           | host          |
+      | "https://example.com/docs"        | "example.com" |
+      | "https://example.com@evil.test/"  | "evil.test"   |
+      | "https://evil.test\@example.com/" | "evil.test"   |
+      | "https://example.com @evil.test/" | "evil.test"   |
+
+  # #1815: an address thousands of characters long scrolls inside the confirmation, and its
+  # buttons stay in the window.
+  @mobile @priority-high
+  Scenario: A very long link address keeps the confirm buttons on screen
+    Given a comment on pull request 42 links "the docs" to a 4000-character address on "example.com"
+    When the user points at "the docs" in the comment
+    Then "Open" under the address is within the window
+    When the user taps "Open" under the address
+    Then the long address opens in the browser
 
   # A finger cannot Ctrl-click: the desktop's hint to, shown while a pointer rests on a link,
   # is not shown while a finger does.

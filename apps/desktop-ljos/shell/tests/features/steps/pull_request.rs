@@ -391,6 +391,8 @@ struct FakeReview {
     stack_reads: usize,
     /// The pull request a step gave a comment linking somewhere.
     commented: i64,
+    /// The address a step made long, to see it open whole.
+    long_link: String,
 }
 
 const CART_PATCH: &str = "diff --git a/src/cart.ts b/src/cart.ts\n--- a/src/cart.ts\n+++ b/src/cart.ts\n@@ -1,2 +1,2 @@\n const total = 0;\n-const tax = 1;\n+const tax = 2;\n";
@@ -2551,15 +2553,48 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| {
             let fake = world.mc.part::<FakeReview>();
             fake.commented = c[0].parse().unwrap_or(0);
+            // In angle brackets, the address is the link's as written: a
+            // backslash or a tab in it stays.
             fake.comments = vec![
                 json!({"id": "c2", "kind": "comment", "author": actor("ada"),
-                                        "body": format!("See [{}]({}).", c[1], c[2]),
+                                        "body": format!("See [{}](<{}>).", c[1], c[2]),
                                         "createdAt": "2026-09-23T09:40:00Z",
                                         "reviewState": null}),
             ];
             Ok(())
         },
     );
+    steps.step(
+        &format!("a comment on pull request (\\d+) links {Q} to a (\\d+)-character address on {Q}"),
+        |world, c, _| {
+            let length: usize = c[2].parse().unwrap_or(0);
+            let mut link = format!("https://{}/docs?q=", c[3]);
+            let fill = length.saturating_sub(link.len());
+            link.extend("abcdefghij".chars().cycle().take(fill));
+            let fake = world.mc.part::<FakeReview>();
+            fake.commented = c[0].parse().unwrap_or(0);
+            fake.long_link = link.clone();
+            fake.comments = vec![
+                json!({"id": "c2", "kind": "comment", "author": actor("ada"),
+                       "body": format!("See [{}]({link}).", c[1]),
+                       "createdAt": "2026-09-23T09:40:00Z",
+                       "reviewState": null}),
+            ];
+            Ok(())
+        },
+    );
+    steps.step("the long address opens in the browser", |world, _, _| {
+        let address = world.mc.part::<FakeReview>().long_link.clone();
+        world.wait_for_with(
+            move |w| w.opened_urls() == [address.clone()],
+            |w| {
+                format!(
+                    "the browser to open the long address; it opened {:?}",
+                    w.opened_urls()
+                )
+            },
+        )
+    });
     steps.step("the user opens pull request (\\d+)", |world, c, _| {
         open_review(world, c[0].parse().unwrap_or(0))
     });
