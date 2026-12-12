@@ -15,7 +15,10 @@ defmodule HalC2.Flows.Supervisor do
 
   use Supervisor
 
-  def start_link(opts), do: Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+  def start_link(opts) do
+    HalC2.Flows.Boot.first_start()
+    Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+  end
 
   @impl true
   def init(_opts) do

@@ -13,19 +13,22 @@ defmodule HalC2.Flows.Boot do
   require Logger
 
   @restarted "The MC's flows restarted during this run."
+  @started {__MODULE__, :started}
 
   def child_spec(step),
     do: %{id: {__MODULE__, step}, start: {GenServer, :start_link, [__MODULE__, step]}}
 
+  # The supervisor starting, not restarting its children: the next `:settle` is the
+  # first. An upgrade in place does not come through here.
+  def first_start, do: :persistent_term.erase(@started)
+
   @impl true
   def init(:settle) do
-    started = {__MODULE__, :started, supervisor()}
-
-    if :persistent_term.get(started, false) do
+    if :persistent_term.get(@started, false) do
       HalC2.Flows.fail_cut_off(@restarted)
     else
       HalC2.Flows.fail_cut_off()
-      :persistent_term.put(started, true)
+      :persistent_term.put(@started, true)
     end
 
     {:ok, :settle, :hibernate}
@@ -45,14 +48,5 @@ defmodule HalC2.Flows.Boot do
     end
 
     {:noreply, step, :hibernate}
-  end
-
-  # One key per run of the supervisor, put once: `$ancestors` names it first, by its
-  # registered name when it has one.
-  defp supervisor do
-    case hd(Process.get(:"$ancestors")) do
-      name when is_atom(name) -> Process.whereis(name)
-      pid -> pid
-    end
   end
 end
