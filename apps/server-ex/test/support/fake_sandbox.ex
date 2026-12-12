@@ -32,7 +32,7 @@ defmodule HalC2.Test.FakeSandbox do
   `stat -f` of the review's writable paths answers the tmpfs mounts it asked for,
   or an overlay with `disk: :unbounded`. `cat` of the sandbox's `cpu.max` and
   `memory.max` answers the 2 CPUs and 4 GiB it asked for, or no limits with
-  `limits: :none`.
+  `limits: :none`, or fails for want of memory.max with `limits: :no_memory`.
 
   `opts` may be a function giving them, asked again for each command. `test` hears
   `{:sandbox_exec, argv, %{workdir, environment}}` for every command, and
@@ -128,7 +128,15 @@ defmodule HalC2.Test.FakeSandbox do
   end
 
   # The cgroup limits the review asked for, unless `limits: :none`: a rootless
-  # runtime without the controllers delegated starts the sandbox with none.
+  # runtime without the controllers delegated starts the sandbox with none. With
+  # `limits: :no_memory` the memory controller is missing, and memory.max with it.
+  defp run(["cat", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.max"], io, %{
+         opts: %{limits: :no_memory}
+       }) do
+    io.stdout.("max 100000\n")
+    io.exit.(1)
+  end
+
   defp run(["cat", "/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/memory.max"], io, s) do
     io.stdout.(
       if s.opts[:limits] == :none,

@@ -264,6 +264,14 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert "/sys/fs/cgroup" in spec.policy.filesystem.read_only
   end
 
+  @tag sandbox: [limits: :no_memory]
+  test "a sandbox without the memory controller is told it is unlimited, not a failed checkout",
+       %{gateway: g, repo: repo} do
+    assert {:error, message} = Review.open(spec(repo))
+    assert message =~ "CPU and memory are not limited"
+    assert_gone(g)
+  end
+
   @tag sandbox: [limits: :none]
   test "a sandbox whose runtime left its CPU and memory unlimited gets no review", %{
     gateway: g,
